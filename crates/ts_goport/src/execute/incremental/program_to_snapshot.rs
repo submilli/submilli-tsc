@@ -445,7 +445,8 @@ fn same_references(a: Option<&FxIndexSet<Path>>, b: Option<&FxIndexSet<Path>>) -
 /// programtosnapshot.go:99).
 // PORT: perf. The hashes run on one new thread, so that they overlap the
 // bind and the checker start in `compute_program_file_changes` (the texts
-// are `'static`, or owned for a content-mapped file). With `--singleThreaded` they run here, before the bind.
+// are `'static`, or owned for a freeable file version). With
+// `--singleThreaded` they run here, before the bind.
 // One thread is enough: it reads each text once (about 16 MB for Effect),
 // which takes much less time than the bind.
 fn start_text_hashes(
@@ -456,23 +457,16 @@ fn start_text_hashes(
     let texts: Vec<std::borrow::Cow<'static, str>> = files
         .iter()
         .map(|&file| {
-            // Go: incremental/programtosnapshot.go:102 (tsgo#4712): a
-            // content-mapped file's version text is its original text and
-            // its transform identity.
-            if source_file_content_mapper(file).is_empty() {
-                // A freeable file version's text is not `'static`
-                // (`FileText`), so it is copied.
-                let text = source_file_text(file);
-                match text.as_static() {
-                    Some(text) => std::borrow::Cow::Borrowed(text),
-                    None => std::borrow::Cow::Owned(text.to_string()),
-                }
-            } else {
-                std::borrow::Cow::Owned(format!(
-                    "{}\x00{}",
-                    source_file_original_text(file),
-                    source_file_content_mapper_transform_identity(file)
-                ))
+            // PORT: Go gives a content-mapped file the version text of its
+            // original text and transform identity
+            // (programtosnapshot.go:102, tsgo#4712); DEL-001 deleted the
+            // content mappers.
+            // A freeable file version's text is not `'static`
+            // (`FileText`), so it is copied.
+            let text = source_file_text(file);
+            match text.as_static() {
+                Some(text) => std::borrow::Cow::Borrowed(text),
+                None => std::borrow::Cow::Owned(text.to_string()),
             }
         })
         .collect();
@@ -485,8 +479,7 @@ fn start_text_hashes(
             }
         }
     };
-    // wasm has one thread.
-    if single_threaded || cfg!(target_family = "wasm") {
+    if single_threaded {
         hash_texts();
     } else {
         crate::core::GoThread::new()

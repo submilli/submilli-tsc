@@ -50,7 +50,6 @@
 //! each started task to the end at once, in schedule order, so the one test
 //! file system and clock see one ordered sequence (see `build_all_tasks`).
 
-use crate::contentmapper;
 use crate::execute::build::build_task::*;
 use crate::execute::build::command_line::ParsedBuildCommandLine;
 use crate::execute::build::config_prefetch::{
@@ -61,7 +60,7 @@ use crate::execute::build::shared_outputs::{PathKeys, outputs_overlap};
 use crate::execute::incremental::build_info::{BuildInfo, resolve_build_info_file_name};
 use crate::execute::incremental::incremental::new_build_info_reader;
 use crate::execute::tsc::compile::{
-    CommandLineResult, ExitStatus, System, Watcher, Writer, new_content_mapper_host, write_str,
+    CommandLineResult, ExitStatus, System, Watcher, Writer, write_str,
 };
 use crate::execute::tsc::diagnostics::{
     DiagnosticReporter, DiagnosticsReporter, create_builder_status_reporter,
@@ -168,12 +167,8 @@ pub struct Orchestrator {
     pub(crate) opts: Options,
     pub(crate) compare_paths_options: ComparePathsOptions,
     pub(crate) host: Rc<BuildHost>,
-
-    // contentMapperHost transforms content-mapped files; it is created once per build session (when
-    // enabled) and shared across all projects so mapper processes are consolidated. It closes itself when
-    // the session context is cancelled (see contentmapper.New).
-    // PORT: Go nil is `None`.
-    pub(crate) content_mapper_host: Option<Rc<dyn contentmapper::Host>>,
+    // PORT: Go's `contentMapperHost` (tsgo#4712) went with the content
+    // mappers (DEL-001).
 
     // order generation result
     tasks: FxHashMap<Path, Rc<RefCell<BuildTask>>>,
@@ -354,9 +349,6 @@ impl Orchestrator {
                         // Reuse existing task if config is same
                         task = Some(existing.clone());
                     } else {
-                        if let Some(project) = &existing.borrow().content_mapper_project {
-                            let _ = project.close();
-                        }
                         build_info = existing.borrow().build_info_entry.clone();
                     }
                 }
@@ -538,20 +530,9 @@ impl Orchestrator {
             );
         }
         self.schedule_order = self.compute_schedule_order(&self.order);
-        if let Some(old_tasks) = old_tasks {
-            for (path, old_task) in old_tasks {
-                if self
-                    .tasks
-                    .get(path)
-                    .is_some_and(|task| Rc::ptr_eq(task, old_task))
-                {
-                    continue;
-                }
-                if let Some(project) = &old_task.borrow().content_mapper_project {
-                    let _ = project.close();
-                }
-            }
-        }
+        // PORT: Go closes the content mapper projects of the old tasks that
+        // are not reused here (tsgo#4712); DEL-001 deleted the content
+        // mappers.
         self.graph_generated = true;
     }
 
@@ -564,18 +545,14 @@ impl Orchestrator {
     pub fn start_exported(mut self: Box<Self>, ctx: &Context) -> CommandLineResult {
         // PORT: not in Go (perf). The process ends after `tsc -b`, and Go
         // does not free at exit: the orchestrator, its caches and the kept
-        // released programs (`released`) are not freed. With a content
-        // mapper host the orchestrator drops, as its projects close then.
+        // released programs (`released`) are not freed.
         let ends_process =
             !self.opts.command.compiler_options.watch.is_true() && self.opts.testing.is_none();
         self.ends_process.set(ends_process);
         let mut result = self.start(ctx, "", false /*onlyReferences*/).result;
-        // PORT: the wasm test is not in Go. A wasm build ends a watch build
-        // before this (execute_tsc.rs `wasm_unsupported`), so the wasm
-        // module leaves the watch code out.
-        if !cfg!(target_family = "wasm") && self.opts.command.compiler_options.watch.is_true() {
+        if self.opts.command.compiler_options.watch.is_true() {
             result.watcher = Some(self as Box<dyn Watcher>);
-        } else if ends_process && self.content_mapper_host.is_none() {
+        } else if ends_process {
             std::mem::forget(self);
         }
         result
@@ -597,15 +574,11 @@ impl Orchestrator {
     }
 
     // Go: build/orchestrator.go:306 (*Orchestrator).start (ts#64158)
-    // PORT: Go `defer o.contentMapperHost.Close()` runs at each return; the
-    // returns break out of the `'start` block, and the close follows it.
-    // Go also sets `result.Result.Watcher = o` (see `start_exported`).
+    // PORT: Go makes the content mapper host here and closes it at each
+    // return (tsgo#4712); DEL-001 deleted the content mappers. The returns
+    // break out of the `'start` block. Go also sets `result.Result.Watcher =
+    // o` (see `start_exported`).
     fn start(&mut self, ctx: &Context, project: &str, only_references: bool) -> OrchestratorResult {
-        self.content_mapper_host =
-            new_content_mapper_host(ctx, &self.opts.sys, &self.opts.command.compiler_options);
-        let close_content_mapper_host = self.content_mapper_host.clone().filter(|_| {
-            !self.opts.command.compiler_options.watch.is_true() || self.opts.testing.is_none()
-        });
         let result = 'start: {
             if self.opts.command.compiler_options.watch.is_true() {
                 // PORT: not in Go. From the second build of a file on, its
@@ -643,17 +616,13 @@ impl Orchestrator {
                 order.pop();
             }
             let result = self.build_or_clean_order(&order);
-            // PORT: the wasm test is not in Go (see `start_exported`).
-            if !cfg!(target_family = "wasm") && self.opts.command.compiler_options.watch.is_true() {
+            if self.opts.command.compiler_options.watch.is_true() {
                 self.watch(ctx);
             }
             result
         };
         // A build that did not take the prefetch reads drops them.
         self.prefetch_pool.borrow_mut().take();
-        if let Some(host) = close_content_mapper_host {
-            let _ = host.close();
-        }
         result
     }
 
@@ -1443,10 +1412,6 @@ impl BuildTaskOrchestrator for Orchestrator {
     fn testing(&self) -> Option<Rc<dyn CommandLineTesting>> {
         self.opts.testing.clone()
     }
-
-    fn content_mapper_host(&self) -> Option<Rc<dyn contentmapper::Host>> {
-        self.content_mapper_host.clone()
-    }
 }
 
 /// PORT: not in Go (perf). Go checks whether up to `numRoutines` projects
@@ -1521,7 +1486,6 @@ pub fn new_orchestrator(opts: Options) -> Orchestrator {
         opts,
         compare_paths_options,
         host,
-        content_mapper_host: None,
         tasks: FxHashMap::default(),
         order: Vec::new(),
         errors: Vec::new(),
@@ -1536,8 +1500,7 @@ pub fn new_orchestrator(opts: Options) -> Orchestrator {
         ends_process: std::cell::Cell::new(false),
         status_prefetch: RefCell::new(None),
     };
-    // PORT: the wasm test is not in Go (see `Orchestrator::start_exported`).
-    if !cfg!(target_family = "wasm") && orchestrator.opts.command.compiler_options.watch.is_true() {
+    if orchestrator.opts.command.compiler_options.watch.is_true() {
         orchestrator.watch_status_reporter = Some(create_watch_status_reporter(
             orchestrator.opts.sys.clone(),
             &orchestrator.opts.command.locale(),

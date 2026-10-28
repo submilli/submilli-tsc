@@ -16,10 +16,10 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: not applicable (the Go checker has no process-global node
   store).
 - Owner: ARC-003 removes the global store. Until then `scripts/check.sh`
-  runs tests with one test thread (`RUST_TEST_THREADS=1`); most of the
-  failing tests are deleted with their subsystems in DEL-001 and DEL-002.
-  (A twelfth failure, a formatter test reading `checker.ts` from the Go
-  checkout, needs only `TS_GO_REPO`, which `scripts/check.sh` sets.)
+  runs tests with one test thread (`RUST_TEST_THREADS=1`). DEL-001 deleted
+  the `format`, `ls` and `api` tests among them (and the twelfth, a
+  formatter test that read `checker.ts` from the Go checkout); DEL-002
+  deletes the `effect` ones.
 
 ## I-002 — Clippy does not lint the `go_baselines` test target
 
@@ -28,7 +28,10 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed: 87 errors in the harness: 41 in `units_platform/tspath.rs`, the
   rest in other `units_platform` files, `project_lsp`, `tsctests`,
   `tsoptions`, `support/iovfs.rs`, `units_emit/ls_tests.rs`,
-  `compiler_runner/harness.rs` and `compiler_runner/child.rs` (two). The `clippy` stage of
+  `compiler_runner/harness.rs` and `compiler_runner/child.rs` (two). After
+  DEL-001 (2026-10-28), which deleted `project_lsp`, `ls_tests.rs` and the
+  content mapper tests of `tsoptions`: 67, in `units_platform` (57),
+  `tsctests` (6), `compiler_runner` (3) and `support/iovfs.rs` (1). The `clippy` stage of
   `scripts/check.sh` runs `--workspace --all-targets`, which skips the
   target because it is `test = false` (as the old CI did), so no gate sees
   them. Found by FND-002, whose harness edits add none.
@@ -36,3 +39,20 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-001, which brings the lint ratchet and decides how test code is
   linted; most of the affected files are deleted earlier with their
   subsystems (DEL-001, DEL-003, DEL-004).
+
+## I-003 — A build info diagnostic with a negative position panics
+
+- Repro: a valid `.tsbuildinfo` of an incremental project whose
+  `semanticDiagnosticsPerFile` entry has a diagnostic with `"pos": -5,
+  "end": 3`; run `tsgo -p tsconfig.json` again so that the diagnostic is
+  reported from the build info (found by the DEL-001 review, 2026-10-28; the
+  base `794113e5` and the candidate behave the same).
+- Observed: panic "index out of range [-1]" at
+  `crates/ts_goport/src/scanner_util.rs:1621` (the line and column of the
+  position), with or without a `source` field.
+- Pin behavior: Go gets line -1 from `scanner.ComputeLineOfPosition`
+  (scanner.go:2656) and panics on `lineMap[line]`; the port reproduces that
+  panic on purpose (`go_panic` in `ecma_utf16_character_of_line_position`).
+  It is a Go-emulation panic on input, which the product must not have.
+- Owner: DEL-004 deletes incremental build info; if it is still read by then,
+  SAF-006 makes the position conversion fallible.

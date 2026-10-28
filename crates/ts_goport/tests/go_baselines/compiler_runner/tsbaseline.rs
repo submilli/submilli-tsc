@@ -1,7 +1,6 @@
 //! Go: internal/testutil/tsbaseline: error_baseline.go, js_emit_baseline.go,
 //! sourcemap_baseline.go, sourcemap_record_baseline.go,
-//! module_resolution_baseline.go, contentmapper_baseline.go (tsgo#4712),
-//! util.go and the `testing` wrappers of
+//! module_resolution_baseline.go, util.go and the `testing` wrappers of
 //! type_symbol_baseline.go (`DoTypeAndSymbolBaseline`, `checkBaselines`,
 //! `isTypeBaselineNodeReuseLine`). The walker itself is
 //! `ts_goport::baseline::type_symbol`.
@@ -11,14 +10,11 @@
 //! `assert.Check` failures (the error baseline counts) are collected in
 //! `checks` and fail the subtest after the comparison, as in Go.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ts_goport::api::to_rooted_path;
 use ts_goport::baseline::type_symbol::{TestFile, generate_baseline, new_type_writer_walker};
 use ts_goport::baseline::util::{is_default_library_file, remove_test_path_prefixes};
-use ts_goport::contentmapper::Mapper;
 use ts_goport::execute::tsc::compile::{Writer, write_str};
 use ts_goport::execute::tsc::diagnostics::{
     FormattingOptions, write_error_summary_text, write_flattened_diagnostic_message, write_location,
@@ -26,6 +22,7 @@ use ts_goport::execute::tsc::diagnostics::{
 use ts_goport::frontend::json::json_unmarshal;
 use ts_goport::frontend::parser::{SourceFileParseOptions, parse_source_file};
 use ts_goport::frontend::prelude::*;
+use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::sourcemap::generator::RawSourceMap;
 
 use super::go_regex;
@@ -171,9 +168,7 @@ fn format_location(file: Node, pos: i32, format_opts: &FormattingOptions) -> Str
 }
 
 /// Go `diag.File().FileName()` for an `*ast.Diagnostic` with a file: the
-/// file's own name (a supplemental mapper output keeps its own name). The
-/// compiler runner, the content mapper baseline and the transpile runner read
-/// it.
+/// file's own name. The transpile runner reads it.
 pub fn diagnostic_file_name(diagnostic: &Diagnostic) -> Option<String> {
     diagnostic
         .file
@@ -191,15 +186,12 @@ fn wrapped_diagnostic_file_name(diagnostic: &Diagnostic) -> Option<&'static str>
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:64 ASTDiagnostic.File (ts#63936)
-// The file name of `File()`: the canonical source file's name for a
-// supplemental mapper output, else the file's own name.
+// The file name of `File()`: the file's own name. Go gives a supplemental
+// mapper output its canonical source file's name; DEL-001 deleted the
+// content mappers.
 // PORT: the port writes diagnostics without the wrapper, so this is the part
 // of `File()` that `FileName()` reads.
 fn ast_diagnostic_file_name(file: Node) -> &'static str {
-    let canonical = ts_goport::ast::source_file_canonical_source_file(file);
-    if canonical.is_some() {
-        return source_file_file_name(canonical);
-    }
     source_file_file_name(file)
 }
 
@@ -448,20 +440,13 @@ fn iterate_error_baseline(
         .iter()
         .filter(|d| wrapped_diagnostic_file_name(d).is_some_and(is_ts_config_file))
         .count() as i64;
-    // Go: error_baseline.go:255 (tsgo#4712, ts#63936)
-    // PORT: the diagnostics are Go `*diagnosticwriter.ASTDiagnostic`, so this
-    // is the first branch: the file of the wrapped `ast.Diagnostic`.
-    let num_content_mapper_supplemental_diagnostics = diagnostics
-        .iter()
-        .filter(|d| {
-            d.file.is_some() && ts_goport::ast::source_file_is_content_mapper_supplemental(d.file)
-        })
-        .count() as i64;
+    // PORT: Go also counts the diagnostics of content mapper supplemental
+    // files (error_baseline.go:255, tsgo#4712, ts#63936); DEL-001 deleted
+    // the content mappers.
     // Verify we didn't miss any errors in total
     let total = total_errors_reported_in_non_library_non_tsconfig_files
         + num_library_diagnostics
-        + num_tsconfig_diagnostics
-        + num_content_mapper_supplemental_diagnostics;
+        + num_tsconfig_diagnostics;
     if total != diagnostics.len() as i64 {
         checks.push(format!(
             "assertion failed: {total} (int) != {} (int): total number of errors",
@@ -472,108 +457,8 @@ fn iterate_error_baseline(
     result
 }
 
-// ---------------------------------------------------------------------------
-// contentmapper_baseline.go (tsgo#4712)
-// ---------------------------------------------------------------------------
-
-// Go: contentmapper_baseline.go:19 contentMapperFormatOpts
-fn content_mapper_format_opts() -> FormattingOptions {
-    FormattingOptions {
-        new_line: "\n".to_string(),
-        ..FormattingOptions::default()
-    }
-}
-
-// Go: contentmapper_baseline.go:27 DoContentMapperBaseline
-// DoContentMapperBaseline writes a baseline for content-mapped files that shows the original source, the
-// transformed source the compiler actually checks, and the file's diagnostics. Diagnostics are rendered
-// with the standard diagnostic writer, which maps each one to the text it belongs to: mapper-produced
-// diagnostics render against the original source, compiler diagnostics on mappable code render against the
-// original source, and compiler diagnostics on synthesized code render against the transformed source. If
-// the program has no content-mapped files, no baseline is written.
-// PORT: Go takes the `compiler.ProgramLike`; here it is the compilation
-// result that holds the program.
-pub fn do_content_mapper_baseline(
-    baseline_path: &str,
-    program: &CompilationResult,
-    diagnostics: &[Diagnostic],
-    opts: &Options,
-) -> Result<(), String> {
-    let content = get_content_mapper_baseline(program, diagnostics);
-    if content.is_empty() {
-        return Ok(());
-    }
-    baseline::run(
-        &go_regex::replace_ts_extension(baseline_path, ".contentmapper"),
-        &content,
-        opts,
-    )
-}
-
-// Go: contentmapper_baseline.go:41 getContentMapperBaseline
-fn get_content_mapper_baseline(program: &CompilationResult, diagnostics: &[Diagnostic]) -> String {
-    let files = program.content_mapped_source_files();
-    if files.is_empty() {
-        return String::new();
-    }
-    let mapped: HashMap<String, Rc<Mapper>> = files
-        .iter()
-        .map(|(file, mapper)| (source_file_file_name(*file).to_string(), mapper.clone()))
-        .collect();
-
-    let mut b = String::new();
-    for (file, mapper) in &files {
-        // Go `%s` of `file.ScriptKind` and `%v` of the `[]string` extensions.
-        let _ = writeln!(
-            b,
-            "//// [{}] (ScriptKind: {}, ContentMapper: [{}])",
-            remove_test_path_prefixes(source_file_file_name(*file), false),
-            source_file_info(*file).script_kind,
-            mapper.definition.extensions.join(" ")
-        );
-        b.push_str("--- Original ---\n");
-        b.push_str(&ensure_trailing_newline(
-            &ts_goport::ast::source_file_original_text(*file),
-        ));
-        b.push_str("--- Transformed ---\n");
-        b.push_str(&ensure_trailing_newline(&source_file_text(*file)));
-        b.push('\n');
-    }
-
-    let file_diagnostics: Vec<Diagnostic> = diagnostics
-        .iter()
-        .filter(|d| diagnostic_file_name(d).is_some_and(|name| mapped.contains_key(&name)))
-        .cloned()
-        .collect();
-
-    b.push_str("=== Diagnostics ===\n\n");
-    if file_diagnostics.is_empty() {
-        b.push_str(NO_CONTENT);
-        b.push('\n');
-        return b;
-    }
-    // Go `FormatDiagnosticsWithColorAndContext` of
-    // `ToDiagnostics(WrapASTDiagnostics(fileDiagnostics))`.
-    let mut rendered = String::new();
-    format_diagnostics_with_color_and_context(
-        &mut rendered,
-        &file_diagnostics,
-        &content_mapper_format_opts(),
-    );
-    b.push_str(&remove_test_path_prefixes(
-        &go_regex::replace_ansi_escapes(&rendered),
-        false,
-    ));
-    b
-}
-
-// Go: contentmapper_baseline.go:88 ensureTrailingNewline
-fn ensure_trailing_newline(s: &str) -> String {
-    if s.is_empty() || s.ends_with('\n') {
-        return s.to_string();
-    }
-    format!("{s}\n")
-}
+// PORT: Go's contentmapper_baseline.go (tsgo#4712) went with the content
+// mappers (DEL-001).
 
 // ---------------------------------------------------------------------------
 // js_emit_baseline.go
@@ -806,9 +691,9 @@ fn prepare_declaration_compilation_context(
                     "Expected at least one declaration file to be emitted when emitDeclarationOnly:true and no errors were generated"
                 );
             }
-        } else if !result.has_content_mapped_source_files()
-            && result.dts.len() != result.get_number_of_js_files(false /*includeJson*/)
-        {
+        } else if result.dts.len() != result.get_number_of_js_files(false /*includeJson*/) {
+            // PORT: Go skips this check when content mappers made files
+            // (tsgo#4712); DEL-001 deleted the content mappers.
             panic!(
                 "There were no errors and declFiles generated did not match number of js files generated"
             );
@@ -858,12 +743,13 @@ fn prepare_declaration_compilation_context(
                         decl_other_files: &[TestFile]| {
         if is_declaration_file_name(&file.unit_name) || has_json_file_extension(&file.unit_name) {
             dts_files.push(file.clone());
-        } else if let Some(content_mapper) = result
-            .source_file_content_mapper(&to_rooted_path(&file.unit_name, &result.current_directory))
+        } else if result
+            .has_source_file(&to_rooted_path(&file.unit_name, &result.current_directory))
             && (has_ts_file_extension(&file.unit_name)
-                || (has_js_file_extension(&file.unit_name) && options.get_allow_js())
-                || !content_mapper.is_empty())
+                || (has_js_file_extension(&file.unit_name) && options.get_allow_js()))
         {
+            // PORT: Go also takes a content-mapped file here (tsgo#4712);
+            // DEL-001 deleted the content mappers.
             let decl_file = find_result_code_file(&file.unit_name);
             if let Some(decl_file) = decl_file
                 && !find_unit(&decl_file.unit_name, decl_input_files)
@@ -939,7 +825,6 @@ fn compile_declaration_files(
                 // `context.currentDirectory` (ts#64159).
                 base_directory: String::new(),
                 errors: Vec::new(),
-                content_mappers: context.config.content_mappers().to_vec(),
             });
     let decl_file_compilation_result = compile_files_ex(
         &context.decl_input_files,
@@ -1062,8 +947,9 @@ fn create_source_map_preview_link(source_map: &TestFile, result: &CompilationRes
                 if program_source.is_some() {
                     return Some(TestFile {
                         unit_name: source_file.unit_name.clone(),
-                        content: ts_goport::ast::source_file_original_text(program_source)
-                            .to_string(),
+                        // Go `OriginalText()` (ts#63936): the file's text,
+                        // as DEL-001 deleted the content mappers.
+                        content: source_file_text(program_source).to_string(),
                     });
                 }
             }

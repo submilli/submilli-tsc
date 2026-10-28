@@ -70,7 +70,6 @@ pub struct Message {
     /// The key of a message made with `Message::new`. `None` in a catalog
     /// entry: `key` makes its key from the text.
     key: Option<&'static str>,
-    /// "" in a catalog entry of the wasm build (`Message::catalog`).
     text: &'static str,
     reports_unnecessary: bool,
     elided_in_compatibility_pyramid: bool,
@@ -111,8 +110,7 @@ impl Message {
 
     /// An entry of the generated `CATALOG`. It drops `key` (159 KB for
     /// all), which the generated source keeps as Go has it: `key` makes the
-    /// key from the text. The wasm build also leaves out the text (151 KB):
-    /// `text` reads the texts that `parts/goport_util/build.rs` packed.
+    /// key from the text.
     #[doc(hidden)]
     #[must_use]
     pub const fn catalog(
@@ -129,21 +127,11 @@ impl Message {
             code,
             category: category_byte(category),
             key: None,
-            text: if cfg!(target_family = "wasm") {
-                ""
-            } else {
-                text
-            },
+            text,
             reports_unnecessary,
             elided_in_compatibility_pyramid,
             reports_deprecated,
         }
-    }
-
-    /// wasm: true for a catalog entry, which has no stored key.
-    #[cfg(target_family = "wasm")]
-    const fn packed(self) -> bool {
-        self.key.is_none()
     }
 
     #[must_use]
@@ -169,37 +157,9 @@ impl Message {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub const fn text(self) -> &'static str {
         self.text
-    }
-
-    /// wasm: the text. A catalog entry reads it from the packed texts of
-    /// the catalog, which the first read unpacks.
-    #[cfg(target_family = "wasm")]
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        if !self.packed() {
-            return self.text;
-        }
-        static TEXTS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-        let texts = TEXTS.get_or_init(|| {
-            let packed = include_bytes!(concat!(env!("OUT_DIR"), "/diagnostic_texts.lzma"));
-            let texts: &'static str =
-                Box::leak(crate::frontend::bundled::unpack(packed).into_boxed_str());
-            let texts: Vec<&'static str> = texts.split_terminator('\0').collect();
-            assert_eq!(
-                texts.len(),
-                CATALOG.len(),
-                "a packed text for each catalog entry"
-            );
-            texts
-        });
-        let index = CATALOG
-            .binary_search_by_key(&self.code, |message| message.code)
-            .expect("a catalog message");
-        texts[index]
     }
 
     #[must_use]
@@ -435,27 +395,11 @@ fn message_key(text: &str, code: u32) -> String {
     key
 }
 
-/// The catalog text reader of the wasm build (`parts/goport_util/build.rs`),
-/// for its test.
-#[cfg(test)]
-#[path = "../../parts/goport_util/catalog_texts.rs"]
-mod catalog_texts;
-
 #[cfg(test)]
 mod tests {
     use super::{
         CATALOG, Category, Diagnostic, EFFECT_CATALOG, message_by_code, message_by_key, message_key,
     };
-
-    /// The wasm build packs the texts that `catalog_texts` reads from the
-    /// catalog source; they must be the texts of the catalog.
-    #[test]
-    fn catalog_texts_reads_every_text() {
-        let texts = super::catalog_texts::catalog_texts(include_str!("catalog.rs"));
-        let texts: Vec<&str> = texts.split_terminator('\0').collect();
-        let want: Vec<&str> = CATALOG.iter().map(|message| message.text()).collect();
-        assert_eq!(texts, want);
-    }
 
     /// A catalog entry makes its key from its text (`message_key`); it must
     /// give the generated key of every message: the key argument of its

@@ -5,16 +5,9 @@
 //! `bundled:///libs/lib.*.d.ts` (see the oracle `*.files.txt` lists). The
 //! lib texts come from `crates/ts_goport/libs`, a copy of the pinned
 //! `internal/bundled/libs` (see its PROVENANCE.md).
-//!
-//! PORT: the wasm build embeds the libs packed (one LZMA stream, 0.31 MB in
-//! place of 3.79 MB; see `parts/goport_util/build.rs`) and unpacks the
-//! stream up to each lib on its first read. The names and texts do not
-//! change.
 
-#[cfg(not(target_family = "wasm"))]
 use super::{SNAPSHOT_TEXT_MIN, const_hash};
 use crate::frontend::prelude::*;
-#[cfg(not(target_family = "wasm"))]
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
@@ -57,7 +50,6 @@ pub fn is_bundled(path: &str) -> bool {
 /// brought every page of lib.dom (2.3 MB of the binary) into the RSS of a
 /// program that uses it. With this hash a load reads no page of the text.
 // PORT: not in Go.
-#[cfg(not(target_family = "wasm"))]
 #[must_use]
 pub fn embedded_text_hash(text: &str) -> Option<u64> {
     EMBEDDED_CONTENTS
@@ -66,28 +58,12 @@ pub fn embedded_text_hash(text: &str) -> Option<u64> {
         .map(|&(_, _, hash)| hash)
 }
 
-/// wasm: always `None`. The wasm build reads no snapshot
-/// (`bundled_lib_name`), so no key needs the hash.
-// PORT: not in Go.
-#[cfg(target_family = "wasm")]
-#[must_use]
-pub fn embedded_text_hash(_text: &str) -> Option<u64> {
-    None
-}
-
 /// The base name of bundled lib path `path` (`bundled:///libs/lib.dom.d.ts`
 /// gives `lib.dom.d.ts`). `None` for any other path. The lib parse and bind
 /// snapshots find a lib file by this name.
-///
-/// wasm: always `None`, so no lib loads a snapshot and the link drops the
-/// snapshot blobs (3 MB) and their decoders. On wasm a snapshot load took
-/// as long as the live parse and bind of the lib.
 // PORT: not in Go.
 #[must_use]
 pub fn bundled_lib_name(path: &str) -> Option<&str> {
-    if cfg!(target_family = "wasm") {
-        return None;
-    }
     split_path(path)?.strip_prefix("libs/")
 }
 
@@ -253,7 +229,6 @@ fn new_file_info(name: &str, mode: FileMode, size: i64) -> FileInfo {
 
 // Go: embed_generated.go:244 embeddedContents
 // PORT: the Go map is built once from `EMBEDDED_CONTENTS`.
-#[cfg(not(target_family = "wasm"))]
 fn embedded_contents(rest: &str) -> Option<&'static str> {
     static MAP: OnceLock<FxHashMap<&'static str, &'static str>> = OnceLock::new();
     MAP.get_or_init(|| {
@@ -266,81 +241,13 @@ fn embedded_contents(rest: &str) -> Option<&'static str> {
     .copied()
 }
 
-// Go: embed_generated.go:244 embeddedContents
-// PORT: wasm unpacks the one stream of build.rs (`libs.lzma`, the libs in
-// `PACKED_LIBS` order) on first use, all of it, and keeps the texts for the
-// life of the process. The reader goes with its 3.8 MB window. Unpacking
-// only up to the lib asked for kept the reader, and saved little: lib.es5,
-// which every program reads, is near the end of the stream.
-#[cfg(target_family = "wasm")]
-fn embedded_contents(rest: &str) -> Option<&'static str> {
-    use std::io::Read;
-    static TEXTS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    let index = packed_lib_index(rest)?;
-    let texts = TEXTS.get_or_init(|| {
-        let packed: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libs.lzma"));
-        let mut reader = lzma_rust2::LzmaReader::new_mem_limit(packed, u32::MAX, None)
-            .expect("build.rs packs the libs");
-        PACKED_LIBS
-            .iter()
-            .map(|&(_, len)| {
-                let mut text = vec![0; len];
-                reader
-                    .read_exact(&mut text)
-                    .expect("build.rs packs the libs");
-                let text = String::from_utf8(text).expect("a lib is UTF-8");
-                &*Box::leak(text.into_boxed_str())
-            })
-            .collect()
-    });
-    Some(texts[index])
-}
-
 /// The size of lib `rest` (`embedded_contents`) in bytes.
-#[cfg(not(target_family = "wasm"))]
 fn embedded_len(rest: &str) -> Option<usize> {
     embedded_contents(rest).map(str::len)
 }
 
-/// wasm: the size of lib `rest`, which unpacks nothing.
-#[cfg(target_family = "wasm")]
-fn embedded_len(rest: &str) -> Option<usize> {
-    packed_lib_index(rest).map(|index| PACKED_LIBS[index].1)
-}
-
-/// wasm: the position of lib `rest` in `PACKED_LIBS`, when it is one of the
-/// bundled libs (`EMBEDDED_CONTENTS`).
-#[cfg(target_family = "wasm")]
-fn packed_lib_index(rest: &str) -> Option<usize> {
-    if !EMBEDDED_CONTENTS.contains(&rest) {
-        return None;
-    }
-    let index = PACKED_LIBS.iter().position(|&(path, _)| path == rest);
-    Some(index.expect("build.rs packs each bundled lib"))
-}
-
-// wasm: `PACKED_LIBS`, the path and size of each lib in `libs.lzma` order.
-#[cfg(target_family = "wasm")]
-include!(concat!(env!("OUT_DIR"), "/libs.rs"));
-
-/// wasm: the text that `parts/goport_util/build.rs` packed (an `.lzma`
-/// stream): the diagnostic message texts.
-#[cfg(target_family = "wasm")]
-pub(crate) fn unpack(packed: &[u8]) -> String {
-    use std::io::Read;
-    let mut text = Vec::new();
-    lzma_rust2::LzmaReader::new_mem_limit(packed, u32::MAX, None)
-        .and_then(|mut reader| reader.read_to_end(&mut text))
-        .expect("build.rs packs the text");
-    String::from_utf8(text).expect("a packed text is UTF-8")
-}
-
 /// One `EMBEDDED_CONTENTS` entry (see `bundled_lib!`).
-#[cfg(not(target_family = "wasm"))]
 type EmbeddedLib = (&'static str, &'static str, u64);
-/// wasm: the path. The texts are in one stream (`embedded_contents`).
-#[cfg(target_family = "wasm")]
-type EmbeddedLib = &'static str;
 
 // PORT: one `EMBEDDED_CONTENTS` entry, from `crates/ts_goport/libs`: the
 // path, the text and its compile-time `snapshot_text_hash`. The include path
@@ -348,7 +255,6 @@ type EmbeddedLib = &'static str;
 // manifest dir is not `crates/ts_goport`.
 // `crates/ts_goport/scripts/copy-libs.sh` copies the same set for a noembed
 // build.
-#[cfg(not(target_family = "wasm"))]
 macro_rules! bundled_lib {
     ($name:literal) => {{
         const TEXT: &str = include_str!(concat!("../../../libs/", $name));
@@ -359,22 +265,12 @@ macro_rules! bundled_lib {
     }};
 }
 
-/// wasm: one `EMBEDDED_CONTENTS` entry: the path.
-// PORT: not in Go.
-#[cfg(target_family = "wasm")]
-macro_rules! bundled_lib {
-    ($name:literal) => {
-        concat!("libs/", $name)
-    };
-}
-
 /// `const_hash` of `text` for a lib of at least `SNAPSHOT_TEXT_MIN` bytes,
 /// else 0. Only these three libs are hashed, so the compile-time evaluation
 /// stays short (about 3 s for 3.4 MB). Two of them (lib.dom, lib.es5) get
 /// snapshot sections. lib.webworker gets none
 /// (`binder::lib_snapshot::SKIPPED_LIBS`), so no key check reads its hash
 /// at run time.
-#[cfg(not(target_family = "wasm"))]
 const fn snapshot_text_hash(text: &str) -> u64 {
     if text.len() >= SNAPSHOT_TEXT_MIN {
         const_hash(text.as_bytes())

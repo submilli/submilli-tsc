@@ -7,10 +7,7 @@
 use crate::prelude::*;
 
 use super::program_emit::{EmitResult, PoolJsPart, SourceMapEmitResult, WriteFile, WriteFileData};
-use crate::declarations::{
-    DeclarationTransformer, SupplementalReferencesTransformer,
-    new_supplemental_references_transformer,
-};
+use crate::declarations::DeclarationTransformer;
 use crate::frontend::outputpaths::OutputPaths;
 use crate::frontend::outputpaths::get_source_file_path_in_new_dir;
 use crate::frontend::tspath::{
@@ -67,9 +64,6 @@ pub struct Emitter {
 pub struct DeclarationPrint {
     /// The transformed SourceFile.
     pub source_file: Node,
-    /// Go `contentMappedSource`: the SourceFile before the transforms. The
-    /// print reads its span map for the declaration map.
-    pub content_mapped_source: Node,
     pub emit_declaration_map: bool,
     pub emit_context: Rc<EmitContext>,
     /// The Go `emitDeclarationFileOrBundle` trace event, which ends after
@@ -82,13 +76,11 @@ impl DeclarationPrint {
     #[must_use]
     pub fn new(
         source_file: Node,
-        content_mapped_source: Node,
         emit_declaration_map: bool,
         emit_context: Rc<EmitContext>,
     ) -> Self {
         Self {
             source_file,
-            content_mapped_source,
             emit_declaration_map,
             emit_context,
             trace: None,
@@ -138,16 +130,6 @@ impl DeclarationTransformerLike for DeclarationTransformer {
     }
 }
 
-impl DeclarationTransformerLike for SupplementalReferencesTransformer {
-    fn transform_source_file(&mut self, source_file: Node) -> Node {
-        SupplementalReferencesTransformer::transform_source_file(self, source_file)
-    }
-
-    fn get_diagnostics(&self) -> Vec<Diagnostic> {
-        SupplementalReferencesTransformer::get_diagnostics(self)
-    }
-}
-
 impl Emitter {
     fn writer(&self) -> std::cell::RefMut<'_, dyn EmitTextWriter> {
         self.writer.as_ref().expect("nil writer").borrow_mut()
@@ -193,8 +175,8 @@ impl Emitter {
     }
 
     // Go: compiler/emitter.go:62 emitter.getDeclarationTransformers
-    // #4712: takes the source file, and adds the supplemental references
-    // transformer.
+    // #4712: takes the source file, for the supplemental references
+    // transformer, which DEL-001 deleted with the content mappers.
     // ts#64649: takes the emit resolver of this emit.
     fn get_declaration_transformers(
         &self,
@@ -203,9 +185,7 @@ impl Emitter {
         declaration_file_path: &str,
         declaration_map_path: &str,
     ) -> Vec<Box<dyn DeclarationTransformerLike>> {
-        let force_dts_emit = self.emit_only == EmitOnly::BuilderSignature
-            || self.force_emit && self.emit_only == EmitOnly::Dts;
-        let mut transformers: Vec<Box<dyn DeclarationTransformerLike>> = Vec::with_capacity(2);
+        let mut transformers: Vec<Box<dyn DeclarationTransformerLike>> = Vec::with_capacity(1);
         transformers.push(Box::new(crate::declarations::new_declaration_transformer(
             self.host.clone(),
             emit_resolver,
@@ -213,14 +193,9 @@ impl Emitter {
             declaration_file_path,
             declaration_map_path,
         )));
-        // PORT: Go passes the source file, and the transformer reads its
-        // `SupplementalSourceFiles()`. The Rust transformer takes that list.
-        transformers.push(Box::new(new_supplemental_references_transformer(
-            self.host.clone(),
-            source_file_supplemental_source_files(source_file).to_vec(),
-            declaration_file_path,
-            force_dts_emit,
-        )));
+        // PORT: Go also runs the `SupplementalReferencesTransformer`
+        // (#4712), which references the declarations of a content-mapped
+        // file's supplemental files; DEL-001 deleted the content mappers.
         transformers
     }
 
@@ -501,7 +476,6 @@ impl Emitter {
         }
         let emit_declaration_map =
             self.emit_only != EmitOnly::BuilderSignature && options.declaration_map.is_true();
-        let content_mapped_source = source_file;
 
         let trace = crate::tracing::get().map(|tr| {
             tr.push(
@@ -548,7 +522,6 @@ impl Emitter {
 
         Some(DeclarationPrint {
             source_file,
-            content_mapped_source,
             emit_declaration_map,
             emit_context,
             trace,
@@ -566,7 +539,6 @@ impl Emitter {
         let options = options();
         let DeclarationPrint {
             source_file,
-            content_mapped_source,
             emit_declaration_map,
             emit_context,
             trace: _trace,
@@ -589,31 +561,10 @@ impl Emitter {
         };
 
         // create a printer to print the nodes
-        let mut print_handlers = PrintHandlers::default();
-        if let Some(span_map) = source_file_span_map(content_mapped_source)
-            && emit_declaration_map
-        {
-            let original_source: Rc<dyn crate::sourcemap::source::Source> =
-                Rc::new(new_declaration_map_source(content_mapped_source));
-            let content_mapped_file_name = source_file_file_name(content_mapped_source);
-            // PORT: Go takes and returns a `sourcemap.Source`. The printer's
-            // source is a source file node; `None` in the result is the
-            // source that Go returns unchanged, and a `None` result is Go
-            // `ok == false`.
-            print_handlers.map_source_position = Some(Rc::new(move |source: Node, pos: i32| {
-                if source_file_file_name(source) != content_mapped_file_name {
-                    return Some((None, pos));
-                }
-                let (mapped, ok) = crate::spanmap::SpanMap::virtual_to_original_position_exact(
-                    Some(span_map),
-                    pos,
-                );
-                if !ok {
-                    return None;
-                }
-                Some((Some(original_source.clone()), mapped))
-            }));
-        }
+        // PORT: Go maps the declaration map positions of a content-mapped
+        // file to its original text here (#4712, ts#63936); DEL-001 deleted
+        // the content mappers.
+        let print_handlers = PrintHandlers::default();
         let mut printer = new_printer(printer_options, print_handlers, Some(emit_context));
 
         let declaration_map_options = CompilerOptions {
@@ -908,38 +859,6 @@ impl Emitter {
     }
 }
 
-// Go: compiler/emitter.go:298 declarationMapSource
-struct DeclarationMapSource {
-    file_name: &'static str,
-    text: FileText,
-    line_map: Vec<i32>,
-}
-
-// Go: compiler/emitter.go:304 newDeclarationMapSource
-fn new_declaration_map_source(source_file: Node) -> DeclarationMapSource {
-    let text = source_file_original_text(source_file);
-    DeclarationMapSource {
-        file_name: source_file_original_file_name(source_file),
-        line_map: compute_ecma_line_starts(&text),
-        text,
-    }
-}
-
-// Go: compiler/emitter.go:313 declarationMapSource.FileName, Text, ECMALineMap
-impl crate::sourcemap::source::Source for DeclarationMapSource {
-    fn text(&self) -> &str {
-        &self.text
-    }
-
-    fn file_name(&self) -> &str {
-        self.file_name
-    }
-
-    fn ecma_line_map(&self) -> &[i32] {
-        &self.line_map
-    }
-}
-
 // Go: compiler/emitter.go:92 getModuleTransformer
 fn get_module_transformer(opts: &TransformOptions) -> Option<TransformerBox> {
     use crate::transformers::moduletransforms;
@@ -1100,9 +1019,6 @@ pub fn get_script_transformers(
         get_emit_module_format_of_file: Rc::new(|file| {
             get_emit_module_format_of_file(parsed_source_file(file))
         }),
-        // ts#64581
-        content_mapper_extension_rewrites: host.content_mapper_extension_rewrites(),
-        use_case_sensitive_file_names: host.use_case_sensitive_file_names(),
     };
 
     let mut push = |t: Option<TransformerBox>| {

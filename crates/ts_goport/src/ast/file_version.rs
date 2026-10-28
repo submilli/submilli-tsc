@@ -793,16 +793,12 @@ pub fn free_released_versions_in_background() {
 }
 
 /// Not in Go (perf, apiperf1): drops `garbage` on a thread that drops the
-/// values sent to it in order, or here when that thread cannot start
-/// (wasm32-wasip1 has no threads). A value still queued at exit is not
-/// dropped. `execute::build::build_task::drop_in_background` is the same
+/// values sent to it in order, or here when that thread cannot start. A
+/// value still queued at exit is not dropped.
+/// `execute::build::build_task::drop_in_background` is the same
 /// kind of thread (`goport-free`, a thread of its own) for the data of a
 /// build.
 fn free_in_background(garbage: Box<dyn Send>) {
-    if cfg!(target_family = "wasm") {
-        drop(garbage);
-        return;
-    }
     static QUEUE: OnceLock<Option<std::sync::mpsc::Sender<Box<dyn Send>>>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
         let (send, receive) = std::sync::mpsc::channel::<Box<dyn Send>>();

@@ -21,15 +21,9 @@
 use crate::prelude::*;
 
 pub use by_index::{sort_func, sort_slice, sort_stable_func, stable_sort_by};
-#[cfg(target_family = "wasm")]
-pub use by_index::{
-    sort_func as sort_func_hot, sort_stable_func as sort_stable_func_hot,
-    stable_sort_by as stable_sort_by_hot,
-};
 
 /// `stable_sort_by` for hot sites: Rust's stable `x.sort_by(cmp)`, with a
-/// copy per element and comparator type. On wasm it is `stable_sort_by`.
-#[cfg(not(target_family = "wasm"))]
+/// copy per element and comparator type.
 pub fn stable_sort_by_hot<T, F: FnMut(&T, &T) -> std::cmp::Ordering>(x: &mut [T], cmp: F) {
     x.sort_by(cmp);
 }
@@ -40,10 +34,8 @@ pub fn stable_sort_by_hot<T, F: FnMut(&T, &T) -> std::cmp::Ordering>(x: &mut [T]
 /// Go algorithms make the same comparisons, in the same order, and the same
 /// swaps on the indexes as on `x`, so the result is the same (for
 /// `stable_sort_by`, see there). A copy per element and comparator type is
-/// about 4 to 10 KB of native code (about 0.6 MB in all) and was 49 KB of
-/// the wasm module (123 copies) for the Go sorts, and 50 KB (15 copies) for
-/// std's stable sort. A slice of under 2 elements returns at once: no
-/// algorithm compares there.
+/// about 4 to 10 KB of native code (about 0.6 MB in all). A slice of under 2
+/// elements returns at once: no algorithm compares there.
 mod by_index {
     use super::{LessSwap, bits_len, pdqsort_cmp_func, pdqsort_func, stable_cmp_func};
     use std::cmp::Ordering;
@@ -171,7 +163,6 @@ mod by_index {
 /// PORT: `sort_func` (`by_index`) is this sort with one copy for all element
 /// types. This one is for hot sites: its copy per element and comparator
 /// type saves the index vector and the `dyn` calls.
-#[cfg(not(target_family = "wasm"))]
 pub fn sort_func_hot<T, F: FnMut(&T, &T) -> i32>(x: &mut [T], mut cmp: F) {
     let n = x.len() as isize;
     pdqsort_cmp_func(x, 0, n, bits_len(n as usize), &mut cmp);
@@ -184,7 +175,6 @@ pub fn sort_func_hot<T, F: FnMut(&T, &T) -> i32>(x: &mut [T], mut cmp: F) {
 ///
 /// PORT: for hot sites, as `sort_func_hot`; `sort_stable_func` is the copy
 /// for all element types.
-#[cfg(not(target_family = "wasm"))]
 pub fn sort_stable_func_hot<T, F: FnMut(&T, &T) -> i32>(x: &mut [T], mut cmp: F) {
     let n = x.len() as isize;
     stable_cmp_func(x, n, &mut cmp);

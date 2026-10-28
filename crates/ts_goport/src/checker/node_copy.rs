@@ -491,12 +491,11 @@ impl Checker {
         lit: Node,
     ) -> Node {
         let mut new_name = self.get_module_specifier_override(b, parent, lit);
+        // PORT: ts#64581 (nodecopy.go:274) rewrites the specifier with the
+        // content mapper output extensions first; DEL-001 deleted the
+        // content mappers, so that rewrite gives the specifier unchanged.
         if new_name.is_empty() {
-            // ts#64581 (nodecopy.go:274)
-            new_name = self.rewrite_content_mapped_module_specifier(b, lit.text().to_string());
-            if new_name == lit.text() {
-                return lit;
-            }
+            return lit;
         }
         let e = nb_e(b);
         let res = e.factory().new_string_literal(new_name, TokenFlags::NONE);

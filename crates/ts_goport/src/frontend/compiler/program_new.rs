@@ -3,7 +3,6 @@
 //! The `Program` type is `NewProgram` (the loader contract name), so it does
 //! not clash with the program state in program.rs.
 
-use crate::contentmapper::{Mapper, Project};
 use crate::frontend::prelude::*;
 use crate::gostd::GoError;
 use std::cell::OnceCell;
@@ -222,11 +221,6 @@ impl NewProgram {
         self.host().fs().file_exists(path)
     }
 
-    // Go: program.go:159 (*Program).ContentMapperProject (tsgo#4712)
-    pub fn content_mapper_project(&self) -> Option<Rc<dyn Project>> {
-        self.hosts.host.content_mapper_project()
-    }
-
     // Go: program.go:151 (*Program).BaseDirectory (ts#64159, rule R1)
     /// The directory that the program's paths resolve against: the config
     /// file's directory, or the current directory without a config file
@@ -434,10 +428,8 @@ impl NewProgram {
             &get_directory_path(origin.file_name()),
             &[&r.file_name],
         );
-        let supported_extensions_base = get_supported_extensions(
-            self.options(),
-            &self.command_line().content_mapper_extensions(),
-        );
+        // The empty list is Go's content mapper extensions (DEL-001).
+        let supported_extensions_base = get_supported_extensions(self.options(), &[]);
         let supported_extensions = get_supported_extensions_with_json_if_resolve_json_module(
             Some(self.options()),
             supported_extensions_base,
@@ -589,9 +581,9 @@ impl NewProgram {
     // PORT: Go nil `*Program` is `None`. The `createCheckerPool` parameter is
     // `ls_program::update_program`'s. Since ts#64519 Go does not call
     // `createModuleResolver` here: a clone reuses the resolutions.
-    // PORT: tsgo#4712 Go copies `contentMapperOptionDiagnostics` into the new
-    // program. `NewProgram` has no field for them: the program version keeps
-    // them (`program/go_frontend.rs` `content_mapper_option_diagnostics_of`).
+    // PORT: Go re-runs the transform of a content-mapped file and replaces
+    // its supplemental files too (tsgo#4712); DEL-001 deleted the content
+    // mappers.
     pub fn reuse_program(
         &self,
         changed_file_path: &Path,
@@ -604,35 +596,7 @@ impl NewProgram {
             .get(changed_file_path)
             .cloned()
             .expect("changed file is not in the program");
-        // tsgo#4712
-        let new_file;
-        let mut old_supplemental_files: Vec<Rc<ParsedSourceFile>> = Vec::new();
-        let mut new_supplemental_files: Vec<Rc<ParsedSourceFile>> = Vec::new();
-        if !old_file.content_mapper().is_empty() {
-            // Content-mapped files are produced by running an external transform, which a plain reparse can't
-            // reproduce. Re-run the transform through the host; any failure (or a missing file) falls back to
-            // a full rebuild so the file loader's failure policy runs.
-            // PORT: Go passes a nil mapper to the host when the new config
-            // has none for the file, and the transform then fails; here that
-            // is the same fallback.
-            let Some(mapper) = self
-                .opts
-                .config
-                .get_content_mapper_for_file_name(old_file.file_name())
-            else {
-                return (None, None, false);
-            };
-            match new_host.get_content_mapped_source_files(old_file.parse_options(), &mapper) {
-                Ok(files) => {
-                    new_file = files.canonical;
-                    old_supplemental_files = old_file.supplemental_source_files();
-                    new_supplemental_files = files.supplemental;
-                }
-                Err(_) => return (None, None, false),
-            }
-        } else {
-            new_file = new_host.get_source_file(old_file.parse_options());
-        }
+        let new_file = new_host.get_source_file(old_file.parse_options());
 
         // If this file is part of a package redirect group (same package installed in multiple
         // node_modules locations), we need to rebuild the program because the redirect targets
@@ -670,30 +634,6 @@ impl NewProgram {
         {
             return (None, Some(new_file), false);
         }
-        if old_supplemental_files.len() != new_supplemental_files.len() {
-            return (None, Some(new_file), false);
-        }
-        for (old_supplemental, new_supplemental) in
-            old_supplemental_files.iter().zip(&new_supplemental_files)
-        {
-            if old_supplemental.path() != new_supplemental.path()
-                || !self.can_replace_file_in_program(old_supplemental, Some(&**new_supplemental))
-            {
-                return (None, Some(new_file), false);
-            }
-            if self.has_import_helpers_import_specifier(old_supplemental.path())
-                || self.needs_import_helpers_import_specifier(new_supplemental)
-            {
-                return (None, Some(new_file), false);
-            }
-            if self.has_jsx_runtime_import_specifier(old_supplemental.path())
-                || !self
-                    .jsx_runtime_import_specifier(new_supplemental)
-                    .is_empty()
-            {
-                return (None, Some(new_file), false);
-            }
-        }
         // TODO: reverify compiler options when config has changed?
         // PORT: Go copies the `processedFiles` struct and shares its maps.
         // Rust clones it.
@@ -730,22 +670,6 @@ impl NewProgram {
             .processed_files
             .files_by_path
             .insert(new_file.path().clone(), new_file.clone());
-        // tsgo#4712
-        for (old_supplemental, new_supplemental) in
-            old_supplemental_files.iter().zip(&new_supplemental_files)
-        {
-            // PORT: Go `core.FindIndex` returns -1 and the index panics; so does this.
-            let supplemental_index = result
-                .files
-                .iter()
-                .position(|file| Rc::ptr_eq(file, old_supplemental))
-                .expect("supplemental file is not in the file list");
-            result.processed_files.files[supplemental_index] = new_supplemental.clone();
-            result
-                .processed_files
-                .files_by_path
-                .insert(new_supplemental.path().clone(), new_supplemental.clone());
-        }
         // Go: includeprocessor.go:28 updateFileIncludeProcessor (at
         // 673a5f17d713; removed by ts#64519: each program has its own
         // includeProcessor). The `IncludeProcessor` clone above starts its
@@ -946,33 +870,6 @@ impl NewProgram {
     // Go: program.go:535 (*Program).Options
     pub fn options(&self) -> &CompilerOptions {
         self.opts.config.compiler_options()
-    }
-
-    // Go: program.go:539 (*Program).GetContentMapper (tsgo#4712)
-    // GetContentMapper returns the content mapper that produced the given source file, or nil if the
-    // file was not produced by a content mapper.
-    pub fn get_content_mapper(&self, file: &ParsedSourceFile) -> Option<Rc<Mapper>> {
-        if file.content_mapper().is_empty() {
-            return None;
-        }
-        let mapper = self
-            .opts
-            .config
-            .get_content_mapper_for_file_name(file.file_name())?;
-        if mapper.identity() == file.content_mapper() {
-            return Some(mapper);
-        }
-        None
-    }
-
-    // Go: program.go:550 (*Program).ContentMapperExtensions (tsgo#4712)
-    pub fn content_mapper_extensions(&self) -> Vec<String> {
-        self.opts.config.content_mapper_extensions()
-    }
-
-    // Go: program.go:552 (*Program).ContentMapperExtensionRewrites (ts#64581)
-    pub fn content_mapper_extension_rewrites(&self) -> &[ExtensionRewrite] {
-        self.opts.config.content_mapper_extension_rewrites()
     }
 
     // Go: program.go:555 (*Program).CommandLine

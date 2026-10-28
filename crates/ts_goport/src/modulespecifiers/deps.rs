@@ -277,10 +277,6 @@ pub fn has_prefix_and_suffix_without_overlap(
 // Go: outputpaths/outputpaths.go:9 OutputPathsHost
 pub trait OutputPathsHost {
     fn common_source_directory(&self) -> String;
-    /// #4712: the file extensions of the configured content mappers.
-    fn content_mapper_extensions(&self) -> Vec<String>;
-    /// ts#64581: the output extension rewrites of the content mappers.
-    fn content_mapper_extension_rewrites(&self) -> Vec<crate::frontend::tspath::ExtensionRewrite>;
     fn get_current_directory(&self) -> String;
     fn use_case_sensitive_file_names(&self) -> bool;
 }
@@ -308,34 +304,20 @@ pub fn get_output_declaration_file_name_worker(
         dir = options.out_dir.as_str();
     }
     // #4712: Go `ChangeToDeclarationExtension`, not `ChangeExtension`.
-    change_to_declaration_extension(
-        &get_output_path_without_changing_extension(input_file_name, dir, host),
+    change_to_declaration_extension(&get_output_path_without_changing_extension(
+        input_file_name,
+        dir,
         host,
-    )
+    ))
 }
 
 // Go: outputpaths/outputpaths.go:186 ChangeToDeclarationExtension (#4712, ts#64581)
-/// A path whose extension a content mapper rewrites gets the declaration
-/// extension of its new extension. Another content mapper extension `.ext`
-/// becomes `.d.ext.ts`. Other paths get their declaration extension (Go
+/// `path` with its declaration extension (Go
 /// `GetDeclarationEmitExtensionForPath`).
-pub fn change_to_declaration_extension(path: &str, host: &dyn OutputPathsHost) -> String {
-    if let Some(rewritten) = crate::frontend::tspath::rewrite_file_extension(
-        path,
-        &host.content_mapper_extension_rewrites(),
-        host.use_case_sensitive_file_names(),
-    ) {
-        return change_to_declaration_extension_unexported(&rewritten);
-    }
-    let extension =
-        tspath::get_longest_extension_from_path(path, &host.content_mapper_extensions(), false);
-    if !extension.is_empty() {
-        return format!(
-            "{}.d{}.ts",
-            tspath::remove_extension(path, &extension),
-            extension
-        );
-    }
+// PORT: Go first gives a path whose extension a content mapper rewrites, or
+// that has a content mapper extension, a declaration extension of its own;
+// DEL-001 deleted the content mappers.
+pub fn change_to_declaration_extension(path: &str) -> String {
     change_to_declaration_extension_unexported(path)
 }
 

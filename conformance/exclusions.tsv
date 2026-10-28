@@ -19,3 +19,5 @@
 # Cells are separated by one tab. An exclusion is legitimate only for a
 # feature its owner deletes (AGENTS.md "Gates").
 kind	configuration	feature	owner	evidence
+contentmapper	*	content mappers (R-03)	DEL-001	the runner makes no contentmapper baseline once the content mappers are deleted (Go verifyContentMapper, compiler_runner.go:382): 13,728 floor passes
+*	local/compiler/contentMapper*	content mappers (R-03)	DEL-001	the 25 contentMapper*.ts cases (28 configurations) each set @runExternalCode and a tsconfig contentMappers entry; no other case does (rg -l contentMappers and runExternalCode over tsc/testdata/tests/cases)

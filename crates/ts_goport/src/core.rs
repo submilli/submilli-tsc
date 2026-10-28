@@ -460,29 +460,7 @@ impl PartialEq<Name> for String {
 
 /// The names of the bundled lib files, made by
 /// `crates/ts_goport/scripts/gen-lib-names.py` (`intern::lib_name`).
-#[cfg(not(target_family = "wasm"))]
 mod lib_names;
-
-/// wasm: an empty lib name table, so a lib name goes through the shards
-/// like any other name. The table only makes interning faster. Only the lib
-/// snapshots need its stable ids (`Name::stable_id`), and wasm reads no
-/// snapshot (`bundled::bundled_lib_name`). No output depends on an id:
-/// `Name` hashes and orders by its text, and tables compare ids only for
-/// equality.
-// PERF: the table is 184 KB of data. Without it the module is 185 KB
-// smaller raw, 75 KB smaller with gzip -9 and 62 KB smaller with brotli
-// -q 11. `scripts/wasm/bench.mjs` (query core, hono, zod; 10 interleaved
-// rounds) put each warm and cold median within -2.1% to +0.9% of the
-// module with the table. Packing the names with LZMA and building the
-// same table on first use saved only 37 KB gzip, and was not faster.
-#[cfg(target_family = "wasm")]
-mod lib_names {
-    pub(super) const COUNT: usize = 0;
-    pub(super) const BUCKET_BITS: u32 = 0;
-    pub(super) static TEXT: &str = "";
-    pub(super) static OFFSETS: [u32; COUNT + 1] = [0];
-    pub(super) static BUCKETS: [u16; (1 << BUCKET_BITS) + 1] = [0, 0];
-}
 
 /// The process-wide string interner behind `Name`. Text is copied once into
 /// leaked blocks and never freed. A name id is `seq << 1 | internal`, where
@@ -2707,7 +2685,7 @@ pub struct SymbolArena {
     /// Where `crate::ast::get_symbol_id` keeps the ids of these symbols.
     ids: SymbolIds,
     /// The state of the binder lineage that this arena copies
-    /// (`program::catch_up_checker`).
+    /// (`program::catch_up_checker` read it until DEL-001 deleted the API).
     seen: LineageSeen,
 }
 

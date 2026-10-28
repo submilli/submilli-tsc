@@ -161,10 +161,6 @@ thread_local! {
     static RELEASE_PENDING: RefCell<FxHashMap<u32, usize>> =
         RefCell::new(FxHashMap::default());
 
-    /// The number of live `ProgramHold`s of each program version, by program
-    /// version id.
-    static HOLDS: RefCell<FxHashMap<u32, usize>> = RefCell::new(FxHashMap::default());
-
     /// The number of programs in `PROGRAM_CHECKERS` that use each compiler
     /// host, by host address (`host_key`). A program uses its own host and
     /// its load host (`ProgramCheckers::load_host`).
@@ -324,8 +320,7 @@ pub fn enter(p: &NewProgram) -> ProgramGuard {
     enter_version(program_version(p))
 }
 
-/// `enter` for a program version. Use it for a version that no `NewProgram`
-/// makes (`program::new_alias_resolver_program`).
+/// `enter` for a program version, also one that no `NewProgram` makes.
 pub fn enter_version(version: &'static GoProgram) -> ProgramGuard {
     let token = NEXT_GUARD.with(|next| {
         let token = next.get();
@@ -375,69 +370,15 @@ impl Drop for ProgramGuard {
             (current, still_entered)
         });
         crate::core::set_thread_program(current);
-        if !still_entered && !is_held(self.version) {
+        if !still_entered {
             release_if_pending(self.version);
         }
     }
 }
 
-/// Not in Go: from `hold_program`. While it lives, `release_program` of its
-/// program waits, as for a live `ProgramGuard`, but the program is not
-/// current. It is `!Send`, so it drops on the thread that made it.
-// PORT: a Go background task that has a pointer to a snapshot reads its
-// programs also after the next snapshot change disposed it (the GC keeps
-// them). The snapshot change task takes a hold of each program of its new
-// snapshot instead (`project::Session::update_snapshot`).
-#[must_use = "the program stays readable only while the hold lives"]
-pub struct ProgramHold {
-    version: &'static GoProgram,
-    _not_send: std::marker::PhantomData<*const ()>,
-}
-
-/// Holds `p` registered, so its reads here work after `release_program` of
-/// it, until the hold drops. None for a program that is not registered (not
-/// made here, or released).
-pub fn hold_program(p: &NewProgram) -> Option<ProgramHold> {
-    let checkers =
-        PROGRAM_CHECKERS.with(|programs| programs.borrow().get(&program_key(p)).cloned())?;
-    let version = checkers.version;
-    HOLDS.with(|holds| *holds.borrow_mut().entry(version.id).or_insert(0) += 1);
-    Some(ProgramHold {
-        version,
-        _not_send: std::marker::PhantomData,
-    })
-}
-
-impl Drop for ProgramHold {
-    fn drop(&mut self) {
-        // A hold of a queued task that never ran drops with the queues of
-        // its thread when the thread ends; the registry may be gone then, and
-        // the thread's programs go with it.
-        if crate::gostd::local::is_ending() {
-            return;
-        }
-        let last = HOLDS.with(|holds| {
-            let mut holds = holds.borrow_mut();
-            let count = holds
-                .get_mut(&self.version.id)
-                .expect("a live hold is counted");
-            *count -= 1;
-            let last = *count == 0;
-            if last {
-                holds.remove(&self.version.id);
-            }
-            last
-        });
-        if last && !is_entered(self.version) {
-            release_if_pending(self.version);
-        }
-    }
-}
-
-/// True while a hold of `version` is alive on this thread.
-fn is_held(version: &'static GoProgram) -> bool {
-    HOLDS.with(|holds| holds.borrow().contains_key(&version.id))
-}
+// PORT: the project service's `ProgramHold` (`hold_program`), which kept a
+// released program readable for a snapshot task, went with the project
+// service (DEL-001).
 
 /// True while a guard of `version` is alive on this thread.
 fn is_entered(version: &'static GoProgram) -> bool {
@@ -517,13 +458,6 @@ pub fn update_program(
     (result, new_file, reused)
 }
 
-/// Not in Go: the number of programs that `new_program` or
-/// `update_program` made on this thread and `release_program` has not
-/// released. Tests check that no program is left behind with it.
-pub fn registered_programs() -> usize {
-    PROGRAM_CHECKERS.with(|programs| programs.borrow().len())
-}
-
 /// Go drops a program when no snapshot uses it (`programCounter.Deref`
 /// returns true) and no request holds it. This is the snapshot part: the
 /// checker pools of `p` and its program version are freed now, or when the
@@ -535,7 +469,7 @@ pub fn release_program(p: &NewProgram) {
     else {
         return;
     };
-    if is_entered(checkers.version) || is_held(checkers.version) {
+    if is_entered(checkers.version) {
         RELEASE_PENDING.with(|pending| {
             pending
                 .borrow_mut()
@@ -628,29 +562,10 @@ pub fn new_checker(p: &NewProgram) -> Checker {
 }
 
 /// `new_checker` for a program version. Go `checker.NewChecker(program)`
-/// takes any `checker.Program`; the autoimport alias resolver's program
-/// (`program::new_alias_resolver_program`) has no `NewProgram`.
+/// takes any `checker.Program`, also one with no `NewProgram`.
 pub fn new_checker_for_version(version: &'static GoProgram) -> Checker {
     let _program = enter_version(version);
     Checker::new(next_checker_index())
-}
-
-/// `new_checker` for the API's persistent checker
-/// (`project::checkerpool` `get_persistent_checker`). Its symbol arena
-/// copies the binder lineage as it is when the checker is made
-/// (`program::lineage_for_checker`), not the program's older copy
-/// (`program::bound_symbols`), which can still hold the chunks of versions
-/// that died after the program bound.
-// PORT: Go's API hands a symbol of any project to this checker
-// (api/session.go:2439 handleGetTypeOfSymbol), and a Go checker reads
-// `node.Symbol()` of every bound file. A port checker reads the lineage ids
-// of its copy, and `api::checker_symbol` catches it up to the lineage
-// (`program::catch_up_checker`) before a symbol of another checker enters
-// it. Lineage ids are global, so its reads of its own files do not change.
-pub fn new_api_checker(p: &NewProgram) -> Checker {
-    let _program = enter_version(program_version(p));
-    crate::program::bind_all();
-    Checker::with_symbols(next_checker_index(), crate::program::lineage_for_checker())
 }
 
 /// The next checker index (`Checker::new`): Go `nextCheckerID.Add(1) - 1`.
@@ -1167,7 +1082,6 @@ pub(super) fn start_checker_associations(program: &NewProgram) {
     if program.single_threaded()
         || crate::fast_mode::enabled()
         || crate::fast_mode::cost_split_enabled()
-        || cfg!(target_family = "wasm")
     {
         return;
     }
@@ -1747,9 +1661,8 @@ pub fn get_suggestion_diagnostics(
 pub fn get_program_diagnostics(p: &NewProgram) -> Vec<Diagnostic> {
     let _program = enter(p);
     let mut diagnostics = p.program_diagnostics.clone();
-    // #4712
-    diagnostics.extend(p.content_mapper_diagnostics.iter().cloned());
-    diagnostics.extend(content_mapper_option_diagnostics());
+    // PORT: Go adds the content mapper diagnostics here (#4712); DEL-001
+    // deleted the content mappers.
     diagnostics.extend(
         p.include_processor
             .get_diagnostics(p)

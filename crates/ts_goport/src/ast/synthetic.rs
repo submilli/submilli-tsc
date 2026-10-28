@@ -189,8 +189,6 @@ pub struct SyntheticSourceFileData {
     pub lib_reference_directives: Vec<FileReference>,
     pub common_js_module_indicator: Node,
     pub external_module_indicator: Node,
-    /// Go `contentMapperInfo` (tsgo#4712), set by `copyFrom`.
-    pub content_mapper_info: Option<&'static ContentMapperFileInfo>,
 }
 
 /// A list of the synthetic arena of a thread: a factory list
@@ -2110,37 +2108,9 @@ pub fn read_ast_node_miss<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R
 }
 
 /// `read_ast_node_miss` for a node that is not of the hot file version.
-#[cfg(not(target_family = "wasm"))]
 #[cold]
 #[inline(never)]
 fn read_ast_node_cold<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
-    if n.file_index() == SYNTHETIC_NODE_FILE {
-        return read(synthetic_ast_node(n).data.view());
-    }
-    crate::ast::store::read_store_node_miss(n, read)
-}
-
-/// wasm: `read_ast_node_miss` for a node that is not of the hot file
-/// version, with the miss code once (`read_ast_node_cold_dyn`): `read` runs
-/// through `&mut dyn FnMut`. One copy per reader type was 119 KB of the
-/// module (101 copies).
-#[cfg(target_family = "wasm")]
-#[cold]
-#[inline(never)]
-fn read_ast_node_cold<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
-    let mut read = Some(read);
-    let mut result = None;
-    read_ast_node_cold_dyn(n, &mut |node| {
-        result = Some((read.take().expect("the node is read once"))(node));
-    });
-    result.expect("the node is read once")
-}
-
-/// wasm: `read_ast_node_cold` with one copy for all readers.
-#[cfg(target_family = "wasm")]
-#[cold]
-#[inline(never)]
-fn read_ast_node_cold_dyn(n: Node, read: &mut dyn FnMut(NodeData<'_>)) {
     if n.file_index() == SYNTHETIC_NODE_FILE {
         return read(synthetic_ast_node(n).data.view());
     }
@@ -2936,7 +2906,6 @@ pub fn source_file_parser_fields(file: Node) -> SyntheticSourceFileData {
         lib_reference_directives: info.lib_reference_directives.clone(),
         common_js_module_indicator: info.common_js_module_indicator,
         external_module_indicator: info.external_module_indicator,
-        content_mapper_info: source_file_content_mapper_info(file),
     }
 }
 
@@ -2947,14 +2916,6 @@ pub fn source_file_copy_from(node: Node, other: Node) {
     // Do not copy fields set by NewSourceFile (Text, FileName, Path, or Statements)
     let o = source_file_parser_fields(other);
     update_synthetic_source_file(node, |d| {
-        // tsgo#4712
-        if let Some(info) = o.content_mapper_info {
-            // Go: node.SetContentMapperInfo(*other.contentMapperInfo)
-            if d.content_mapper_info.is_some() {
-                panic!("content mapper source file info already set");
-            }
-            d.content_mapper_info = Some(info);
-        }
         d.language_variant = o.language_variant;
         d.script_kind = o.script_kind;
         d.is_declaration_file = o.is_declaration_file;

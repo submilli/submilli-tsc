@@ -5,11 +5,9 @@ use crate::frontend::prelude::*;
 // Go: outputpaths/outputpaths.go:9 OutputPathsHost
 pub trait OutputPathsHost {
     fn common_source_directory(&self) -> String;
-    /// #4712: the file extensions of the configured content mappers.
-    fn content_mapper_extensions(&self) -> Vec<String>;
-    /// ts#64581: the output extension rewrites of the configured content
-    /// mappers (Go `ContentMapperExtensionRewrites`).
-    fn content_mapper_extension_rewrites(&self) -> Vec<ExtensionRewrite>;
+    // PORT: Go's `ContentMapperExtensions` and
+    // `ContentMapperExtensionRewrites` (#4712, ts#64581) went with the
+    // content mappers (DEL-001).
     fn get_current_directory(&self) -> String;
     fn use_case_sensitive_file_names(&self) -> bool;
 }
@@ -21,7 +19,6 @@ pub struct OutputPaths {
     source_map_file_path: String,
     declaration_file_path: String,
     declaration_map_path: String,
-    external_output_file_path: String,
 }
 
 impl OutputPaths {
@@ -43,13 +40,6 @@ impl OutputPaths {
     // Go: outputpaths/outputpaths.go:38 (*OutputPaths).DeclarationMapPath
     pub fn declaration_map_path(&self) -> &str {
         &self.declaration_map_path
-    }
-
-    // Go: outputpaths/outputpaths.go:42 (*OutputPaths).ExternalOutputFilePath (ts#64581)
-    /// The runtime output of a content-mapped file whose extension a mapper
-    /// rewrites. The mapper writes it, not the compiler.
-    pub fn external_output_file_path(&self) -> &str {
-        &self.external_output_file_path
     }
 }
 
@@ -85,21 +75,19 @@ pub fn get_output_paths_for(
     get_output_paths_for_file(
         source_file.file_name(),
         source_file.script_kind,
-        &source_file.content_mapper(),
         options,
         host,
         force,
     )
 }
 
-/// Go `GetOutputPathsFor` with the three source file fields it reads.
-/// Checker threads have no `ParsedSourceFile`, only the file name, the
-/// script kind and the content mapper (Go `sourceFile.ContentMapper()`,
-/// "" when no content mapper made the file).
+/// Go `GetOutputPathsFor` with the source file fields it reads. Checker
+/// threads have no `ParsedSourceFile`, only the file name and the script
+/// kind. Go's third field, the content mapper (#4712), is always "": DEL-001
+/// deleted the content mappers.
 pub fn get_output_paths_for_file(
     file_name: &str,
     script_kind: ScriptKind,
-    content_mapper: &str,
     options: &CompilerOptions,
     host: &dyn OutputPathsHost,
     force: ForceEmitPaths,
@@ -122,14 +110,8 @@ pub fn get_output_paths_for_file(
             },
         ) == 0;
     let mut paths = OutputPaths::default();
-    if !content_mapper.is_empty() {
-        paths.external_output_file_path = get_external_output_file_name(file_name, options, host);
-    }
     // #4699: `force.js`, `force.dts` and `force.declaration_map` (Go `ForceEmitPaths`).
-    // #4712: a content-mapped file gets no JS output. ts#63936: it keeps its
-    // declaration map.
-    if content_mapper.is_empty()
-        && (force.js || options.emit_declaration_only != Tristate::True)
+    if (force.js || options.emit_declaration_only != Tristate::True)
         && !is_json_emitted_to_same_location
     {
         paths.js_file_path = own_output_file_path;
@@ -150,22 +132,19 @@ pub fn get_output_paths_for_file(
 }
 
 // Go: outputpaths/outputpaths.go:78 ForEachEmittedFile (ts#64581)
-/// Runs `action` on the output paths of each file of `source_files`, then on
-/// the external output path of each file of `external_output_source_files`
-/// that `source_files` does not have. Stops when `action` returns true.
-// PORT: Go keys `seen` by the `*ast.SourceFile` pointer: `Rc::as_ptr`.
+/// Runs `action` on the output paths of each file of `source_files`. Stops
+/// when `action` returns true.
+// PORT: Go then runs `action` on the external output path of each
+// content-mapped file (`externalOutputSourceFiles`); DEL-001 deleted the
+// content mappers, so there is none.
 pub fn for_each_emitted_file(
     host: &dyn OutputPathsHost,
     options: &CompilerOptions,
     mut action: impl FnMut(&OutputPaths, Option<&Rc<ParsedSourceFile>>) -> bool,
     source_files: &[Rc<ParsedSourceFile>],
-    external_output_source_files: &[Rc<ParsedSourceFile>],
     force_dts_emit: bool,
 ) -> bool {
-    let mut seen: FxHashSet<*const ParsedSourceFile> =
-        FxHashSet::with_capacity_and_hasher(source_files.len(), Default::default());
     for source_file in source_files {
-        seen.insert(Rc::as_ptr(source_file));
         // #4699: Go `ForceEmitPaths{Dts: forceDtsEmit}`.
         if action(
             &get_output_paths_for(
@@ -182,22 +161,6 @@ pub fn for_each_emitted_file(
             return true;
         }
     }
-    for source_file in external_output_source_files {
-        if seen.contains(&Rc::as_ptr(source_file)) {
-            continue;
-        }
-        let paths = OutputPaths {
-            external_output_file_path: get_external_output_file_name(
-                source_file.file_name(),
-                options,
-                host,
-            ),
-            ..OutputPaths::default()
-        };
-        if action(&paths, Some(source_file)) {
-            return true;
-        }
-    }
     false
 }
 
@@ -207,9 +170,9 @@ pub fn get_output_js_file_name(
     options: &CompilerOptions,
     host: &dyn OutputPathsHost,
 ) -> String {
-    // #4712: a content-mapped file has no JS output.
-    if options.emit_declaration_only.is_true() || is_content_mapped_file_name(input_file_name, host)
-    {
+    // PORT: Go also gives a content-mapped file (#4712) no JS output;
+    // DEL-001 deleted the content mappers.
+    if options.emit_declaration_only.is_true() {
         return String::new();
     }
     let output_file_name = get_output_js_file_name_worker(input_file_name, options, host);
@@ -226,16 +189,6 @@ pub fn get_output_js_file_name(
         return output_file_name;
     }
     String::new()
-}
-
-// Go: outputpaths/outputpaths.go:118 isContentMappedFileName (#4712)
-fn is_content_mapped_file_name(file_name: &str, host: &dyn OutputPathsHost) -> bool {
-    !get_longest_extension_from_path(
-        file_name,
-        &host.content_mapper_extensions(),
-        !host.use_case_sensitive_file_names(),
-    )
-    .is_empty()
 }
 
 // Go: outputpaths/outputpaths.go:122 GetOutputJSFileNameWorker
@@ -261,28 +214,11 @@ pub fn get_output_declaration_file_name_worker(
         dir = options.out_dir.as_str();
     }
     // #4712: Go `ChangeToDeclarationExtension`, not `ChangeExtension`.
-    change_to_declaration_extension(
-        &get_output_path_without_changing_extension(input_file_name, dir, host),
+    change_to_declaration_extension(&get_output_path_without_changing_extension(
+        input_file_name,
+        dir,
         host,
-    )
-}
-
-// Go: outputpaths/outputpaths.go:136 GetExternalOutputFileName (ts#64581)
-/// The output path of a content-mapped file with its rewritten extension, or
-/// "" when no mapper rewrites its extension.
-pub fn get_external_output_file_name(
-    input_file_name: &str,
-    options: &CompilerOptions,
-    host: &dyn OutputPathsHost,
-) -> String {
-    let output_path =
-        get_output_path_without_changing_extension(input_file_name, &options.out_dir, host);
-    rewrite_file_extension(
-        &output_path,
-        &host.content_mapper_extension_rewrites(),
-        host.use_case_sensitive_file_names(),
-    )
-    .unwrap_or_default()
+    ))
 }
 
 // Go: outputpaths/outputpaths.go:145 GetOutputExtension
@@ -329,26 +265,16 @@ pub fn get_declaration_emit_output_file_path(
         file.to_string()
     };
     // #4712
-    change_to_declaration_extension(&path, host)
+    change_to_declaration_extension(&path)
 }
 
 // Go: outputpaths/outputpaths.go:186 ChangeToDeclarationExtension (#4712, ts#64581)
-/// A path whose extension a content mapper rewrites gets the declaration
-/// extension of its new extension. Another content mapper extension `.ext`
-/// becomes `.d.ext.ts`. Other paths get their declaration extension (Go
+/// `path` with its declaration extension (Go
 /// `GetDeclarationEmitExtensionForPath`).
-pub fn change_to_declaration_extension(path: &str, host: &dyn OutputPathsHost) -> String {
-    if let Some(rewritten) = rewrite_file_extension(
-        path,
-        &host.content_mapper_extension_rewrites(),
-        host.use_case_sensitive_file_names(),
-    ) {
-        return change_to_declaration_extension_unexported(&rewritten);
-    }
-    let extension = get_longest_extension_from_path(path, &host.content_mapper_extensions(), false);
-    if !extension.is_empty() {
-        return format!("{}.d{}.ts", remove_extension(path, &extension), extension);
-    }
+// PORT: Go first gives a path whose extension a content mapper rewrites, or
+// that has a content mapper extension, a declaration extension of its own;
+// DEL-001 deleted the content mappers.
+pub fn change_to_declaration_extension(path: &str) -> String {
     change_to_declaration_extension_unexported(path)
 }
 

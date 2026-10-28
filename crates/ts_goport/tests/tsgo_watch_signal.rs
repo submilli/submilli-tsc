@@ -4,7 +4,8 @@
 //! on `ctx.Done()` and the cycle channel:
 //!
 //! - A signal while the loop waits ends the run at once with exit code 0.
-//!   `tsgo_stdio_end.rs` has the `-w` case.
+//!   The port waited on the cycle channel with a 50 ms timeout and ended
+//!   `-w` up to 50 ms later.
 //! - A signal during a cycle ends the run after that cycle. When a change
 //!   came during the cycle, both cases are ready, and Go picks one at
 //!   random: it can run one more cycle first. The tests accept both orders
@@ -64,6 +65,34 @@ fn build_watch_ends_soon_after_sigint_or_sigterm() {
         assert_eq!(status.code(), Some(0), "{signal:?}: {status:?}");
         assert_eq!(tsgo.stderr(), "", "{signal:?}");
     }
+}
+
+#[test]
+fn watch_ends_soon_after_sigint_or_sigterm() {
+    let mut took = Vec::new();
+    for signal in [Signal::INT, Signal::TERM].into_iter().cycle().take(7) {
+        let dir = Project::new("w");
+        let mut tsgo = Tsgo::start(&["-w", "-p", "tsconfig.json"], &dir.proj);
+        tsgo.wait_stdout(WATCHING);
+        let start = Instant::now();
+        tsgo.signal(signal);
+        let (status, exited) = tsgo
+            .wait_exit(LIMIT)
+            .expect("tsgo -w did not end after the signal");
+        took.push(exited - start);
+        assert_eq!(status.code(), Some(0), "{signal:?}: {status:?}");
+        assert_eq!(tsgo.stderr(), "", "{signal:?}");
+    }
+    took.sort();
+    // From the signal to the first `try_wait` that sees the exit, the
+    // median on host Z is 1 to 4 ms (Go: about 5 ms). The old wait with a
+    // 50 ms timeout gives 50 to 53 ms: its wait starts when tsgo prints the
+    // line above.
+    assert!(
+        took[3] < Duration::from_millis(25),
+        "median {:?}, all {took:?}",
+        took[3]
+    );
 }
 
 /// A signal comes while a cycle reads `src/a.ts`, and a change of

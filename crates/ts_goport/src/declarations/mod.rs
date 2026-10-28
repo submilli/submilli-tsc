@@ -2,7 +2,6 @@
 //! transformer and the diagnostics it reports.
 
 pub mod diagnostics;
-pub mod supplementalreferences;
 pub mod tracker;
 pub mod transform;
 pub mod transform_p2;
@@ -11,7 +10,6 @@ pub mod transform_p4;
 pub mod util;
 
 pub use diagnostics::*;
-pub use supplementalreferences::*;
 pub use tracker::*;
 // The crate prelude also exports the checker `SymbolTrackerImpl`.
 pub use tracker::SymbolTrackerImpl;
@@ -35,8 +33,6 @@ pub trait OutputPaths {
 // only the bool.
 pub trait DeclarationEmitHost {
     fn get_current_directory(&self) -> String;
-    /// ts#64581: the output extension rewrites of the content mappers.
-    fn content_mapper_extension_rewrites(&self) -> Vec<crate::frontend::tspath::ExtensionRewrite>;
     fn use_case_sensitive_file_names(&self) -> bool;
     /// `Node::NIL` is Go nil.
     fn get_source_file_from_reference(&self, origin: Node, r#ref: &FileReference) -> Node;

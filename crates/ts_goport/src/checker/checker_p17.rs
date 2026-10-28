@@ -554,11 +554,8 @@ impl Checker {
                 ))
         {
             source_file = get_source_file_for_resolved_module(resolved_module.unwrap());
-            // PORT: an autoimport alias resolver reads and binds the file
-            // now; the checker's arena then adds its symbols.
-            if source_file.is_some() {
-                crate::program::catch_up_alias_resolver_checker(&mut self.symbols);
-            }
+            // PORT: Go's autoimport alias resolver read and bound the file
+            // here (DEL-001 deleted it with the language service).
         }
 
         if source_file.is_some() {
@@ -576,25 +573,10 @@ impl Checker {
             // ts#64638 (checker.go:15545): no disk-layout import
             // diagnostics for a custom (API) resolution.
             if error_node.is_some() && !rm.is_custom_resolution {
-                // ts#64581 (checker.go:15546): the content mapper output
-                // extensions. A relative specifier that one rewrites is
-                // checked in an ambient or type-only import too, when the
-                // declaration emit keeps it.
-                let rewrites = crate::program::content_mapper_extension_rewrites();
-                let case_sensitive = use_case_sensitive_file_names();
-                let specifier = module_reference;
-                let mapped_specifier = tspath::rewrite_module_specifier_extension(
-                    specifier,
-                    &rewrites,
-                    case_sensitive,
-                )
-                .is_some();
-                let check_declaration_rewrite = self.compiler_options.get_emit_declarations()
-                    && mapped_specifier
-                    && tspath_p17::path_is_relative(module_reference)
-                    && !with_source_file_info(importing_source_file, |info| {
-                        info.is_declaration_file
-                    });
+                // PORT: ts#64581 (checker.go:15546) also checks a relative
+                // specifier that a content mapper output extension rewrites
+                // (`checkDeclarationRewrite`). DEL-001 deleted the content
+                // mappers, so no specifier is rewritten that way.
                 if rm.resolved_using_ts_extension
                     && tspath_p17::is_declaration_file_name(module_reference)
                 {
@@ -647,35 +629,17 @@ impl Checker {
                     .compiler_options
                     .rewrite_relative_import_extensions
                     .is_true()
-                    && (!location.flags().intersects(NodeFlags::AMBIENT)
-                        || check_declaration_rewrite)
+                    && !location.flags().intersects(NodeFlags::AMBIENT)
                     && !tspath_p17::is_declaration_file_name(module_reference)
-                    && (!is_literal_import_type_node(location)
-                        && !is_part_of_type_only_import_or_export_declaration(location)
-                        || check_declaration_rewrite)
+                    && !is_literal_import_type_node(location)
+                    && !is_part_of_type_only_import_or_export_declaration(location)
                 {
-                    let should_rewrite = tspath::should_rewrite_module_specifier_extension(
-                        specifier,
-                        &rewrites,
-                        case_sensitive,
-                    );
-                    let source_content_mapper = source_file_content_mapper(source_file);
-                    let mut mapped_source = false;
-                    if !source_content_mapper.is_empty() {
-                        mapped_source = tspath::rewrite_file_extension(
-                            source_file_file_name(source_file),
-                            &rewrites,
-                            case_sensitive,
-                        )
-                        .is_some();
-                    }
-                    // ts#64581 (checker.go:15597): a content mapped file
-                    // whose output extension is rewritten resolves like a
-                    // TS extension.
-                    let resolved_using_rewritable_extension = rm.resolved_using_ts_extension
-                        || rm.resolved_using_extra_extensions
-                            && !source_content_mapper.is_empty()
-                            && mapped_source;
+                    let should_rewrite =
+                        tspath::should_rewrite_module_specifier_extension(module_reference);
+                    // PORT: ts#64581 (checker.go:15597) also counts a content
+                    // mapped file whose output extension is rewritten; DEL-001
+                    // deleted the content mappers.
+                    let resolved_using_rewritable_extension = rm.resolved_using_ts_extension;
                     if !resolved_using_rewritable_extension && should_rewrite {
                         // ts#64159 (checker.go:15600): the path relative to the importing
                         // file, or the resolved name when the two have different roots.
@@ -695,19 +659,10 @@ impl Checker {
                         );
                     } else if resolved_using_rewritable_extension
                         && !should_rewrite
-                        && (mapped_source || source_file_may_be_emitted(source_file, false))
+                        && source_file_may_be_emitted(source_file, false)
                     {
-                        let mut extension =
+                        let extension =
                             tspath_p17::get_any_extension_from_path(module_reference, &[], false);
-                        if mapped_source
-                            && let Some(rewrite) = tspath::get_file_extension_rewrite(
-                                source_file_file_name(source_file),
-                                &rewrites,
-                                case_sensitive,
-                            )
-                        {
-                            extension = rewrite.source.clone();
-                        }
                         self.error(
                             error_node,
                             diag::This_import_uses_a_0_extension_to_resolve_to_an_input_TypeScript_file_but_will_not_be_rewritten_during_emit_because_it_is_not_a_relative_path,

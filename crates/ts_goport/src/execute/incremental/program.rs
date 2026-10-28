@@ -159,10 +159,10 @@ pub fn build_info_program(
     }
     // If any configured content mapper's identity has changed, files it produced may be stale, so the
     // old program cannot be reused.
-    let content_mapper_project = host.content_mapper_project();
-    match content_mapper_identities(content_mapper_project.as_deref()) {
-        Ok(identities) if build_info.content_mapper_identities_match(identities.as_deref()) => {}
-        _ => return None,
+    // PORT: DEL-001 deleted the content mappers, so the current identities
+    // are Go's of a program without a mapper project (`None`).
+    if !build_info.content_mapper_identities_match(None) {
+        return None;
     }
 
     // Convert to information that can be used to create incremental program
@@ -770,17 +770,7 @@ impl Program {
         if !self.snapshot.borrow().build_info_emit_pending {
             return None;
         }
-        let build_info =
-            match snapshot_to_build_info(&self.snapshot.borrow(), &build_info_file_name) {
-                Ok(build_info) => build_info,
-                Err(err) => {
-                    return Some(EmitResult {
-                        emit_skipped: true,
-                        diagnostics: vec![content_mapper_project_diagnostic(&err)],
-                        ..EmitResult::default()
-                    });
-                }
-            };
+        let build_info = snapshot_to_build_info(&self.snapshot.borrow(), &build_info_file_name);
         let text = match marshal_build_info(&build_info) {
             Ok(text) => text,
             Err(err) => panic!("Failed to marshal build info: {err}"),

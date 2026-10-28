@@ -18,7 +18,7 @@ use ts_goport::frontend::module::{
     node_module_package_root_for_directory, node_module_package_root_for_file,
     normalize_path_for_cjs_resolution,
 };
-use ts_goport::frontend::tspath::{self, ExtensionRewrite, Path};
+use ts_goport::frontend::tspath::{self, Path};
 use ts_goport::frontend::vfs::{Fs, Replacements, wrapvfs_wrap};
 use ts_goport::modulespecifiers::deps::OutputPathsHost;
 use ts_goport::modulespecifiers::packagejson::InfoCacheEntry;
@@ -1815,8 +1815,6 @@ fn test_static_resolver() {
 // Go: modulespecifiers/specifiers_test.go:16 mockModuleSpecifierGenerationHost
 struct MockModuleSpecifierGenerationHost {
     current_dir: String,
-    // tsgo#4712
-    content_mapper_extensions: Vec<String>,
     use_case_sensitive_file_names: bool,
     symlink_cache: Option<Rc<KnownSymlinks>>,
     // ts#64159 (specifiers_test.go:16): `existing_files` None means every
@@ -1840,14 +1838,6 @@ impl OutputPathsHost for MockModuleSpecifierGenerationHost {
     fn use_case_sensitive_file_names(&self) -> bool {
         self.use_case_sensitive_file_names
     }
-    // tsgo#4712
-    fn content_mapper_extensions(&self) -> Vec<String> {
-        self.content_mapper_extensions.clone()
-    }
-    // Go: specifiers_test.go:135 ContentMapperExtensionRewrites (ts#64581)
-    fn content_mapper_extension_rewrites(&self) -> Vec<ExtensionRewrite> {
-        Vec::new()
-    }
 }
 
 impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
@@ -1856,14 +1846,6 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
     }
     fn common_source_directory(&self) -> String {
         self.current_dir.clone()
-    }
-    // Go: specifiers_test.go:131 ContentMapperExtensions (tsgo#4712)
-    fn content_mapper_extensions(&self) -> Vec<String> {
-        self.content_mapper_extensions.clone()
-    }
-    // Go: specifiers_test.go:135 ContentMapperExtensionRewrites (ts#64581)
-    fn content_mapper_extension_rewrites(&self) -> Vec<ExtensionRewrite> {
-        Vec::new()
     }
     fn get_global_typings_cache_location(&self) -> String {
         self.global_typings_cache_location.clone()
@@ -1921,7 +1903,6 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
 fn mock_host(symlink_cache: KnownSymlinks) -> MockModuleSpecifierGenerationHost {
     MockModuleSpecifierGenerationHost {
         current_dir: "/project".to_string(),
-        content_mapper_extensions: Vec::new(),
         use_case_sensitive_file_names: true,
         symlink_cache: Some(Rc::new(symlink_cache)),
         existing_files: None,

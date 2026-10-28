@@ -9,7 +9,7 @@ use std::path::Path;
 use ts_goport::jsnum::{MAX_SAFE_INTEGER, MIN_SAFE_INTEGER, Number, PseudoBigInt};
 
 use super::Failures;
-use crate::astnav_api::jstest;
+use crate::support::jstest;
 
 // Go: jsnum_test.go:15 assertEqualNumber
 fn equal_number(got: f64, want: f64) -> bool {

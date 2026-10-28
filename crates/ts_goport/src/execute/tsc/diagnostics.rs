@@ -430,7 +430,6 @@ const MAX_FILE_SIZE: usize = 10 << 20;
 // PORT: the path is raw bytes, as in Go. Go stops reading past
 // `maxFileSize` and fails; this reads the file and then checks the size.
 // Off unix a path must be UTF-8; another path fails, as a missing file.
-#[cfg(not(target_family = "wasm"))]
 fn read_file(name: &[u8]) -> Option<Vec<u8>> {
     #[cfg(unix)]
     let path = {
@@ -446,16 +445,6 @@ fn read_file(name: &[u8]) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// The wasm build reads no zone file: its hosts (npm/wasm/core.js) give the
-/// module no preopened directory (`fd_prestat_get`), so `std::fs` cannot
-/// open one, and `time.Local` is UTC, as in Go when no zone file is found.
-/// This leaves the zone file parser out of the wasm module.
-// PORT: not in Go.
-#[cfg(target_family = "wasm")]
-fn read_file(_name: &[u8]) -> Option<Vec<u8>> {
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Go diagnosticwriter/diagnosticwriter.go (the pieces the reporters call)
 // ---------------------------------------------------------------------------
@@ -463,16 +452,17 @@ fn read_file(_name: &[u8]) -> Option<Vec<u8>> {
 // Go: diagnosticwriter/diagnosticwriter.go:21 FileLike
 /// Go `diagnosticwriter.FileLike`: the file whose text a diagnostic is shown
 /// against.
-// PORT: the Go interface has three implementations here: the
-// `*ast.SourceFile` (a source file node), the `originalTextFile` of a
-// content-mapped file (tsgo#4712) and the `renamedFile` of a supplemental
-// file (ts#63936). Go compares the interface values as pointers, so two
-// values are equal when they are the same node or the same `Rc`.
+// PORT: the Go interface has two implementations here: the
+// `*ast.SourceFile` (a source file node) and the `originalTextFile` of a
+// diagnostic with an external source (tsgo#4712; such a diagnostic now
+// comes only from a build info, DIA-001). Go's `renamedFile` of a
+// supplemental file (ts#63936) went with the content mappers (DEL-001). Go
+// compares the interface values as pointers, so two values are equal when
+// they are the same node or the same `Rc`.
 #[derive(Clone)]
 pub enum FileLike {
     Source(Node),
     Original(Rc<OriginalTextFile>),
-    Renamed(Rc<RenamedFile>),
 }
 
 impl FileLike {
@@ -482,7 +472,6 @@ impl FileLike {
         match self {
             FileLike::Source(file) => source_file_file_name(*file),
             FileLike::Original(file) => file.file_name,
-            FileLike::Renamed(file) => file.file_name,
         }
     }
 
@@ -492,7 +481,6 @@ impl FileLike {
         match self {
             FileLike::Source(file) => source_file_text(*file),
             FileLike::Original(file) => file.text.clone(),
-            FileLike::Renamed(file) => source_file_text(file.file),
         }
     }
 
@@ -502,7 +490,6 @@ impl FileLike {
         match self {
             FileLike::Source(file) => LineMapRef::File(get_ecma_line_starts(*file)),
             FileLike::Original(file) => LineMapRef::Original(&file.line_map),
-            FileLike::Renamed(file) => LineMapRef::File(get_ecma_line_starts(file.file)),
         }
     }
 }
@@ -536,7 +523,6 @@ impl PartialEq for FileLike {
         match (self, other) {
             (FileLike::Source(a), FileLike::Source(b)) => a == b,
             (FileLike::Original(a), FileLike::Original(b)) => Rc::ptr_eq(a, b),
-            (FileLike::Renamed(a), FileLike::Renamed(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -549,7 +535,6 @@ impl Hash for FileLike {
         match self {
             FileLike::Source(file) => file.hash(state),
             FileLike::Original(file) => Rc::as_ptr(file).hash(state),
-            FileLike::Renamed(file) => Rc::as_ptr(file).hash(state),
         }
     }
 }
@@ -569,24 +554,22 @@ impl<'a> AstDiagnostic<'a> {
     }
 
     // Go: diagnosticwriter/diagnosticwriter.go:64 (*ASTDiagnostic).File (tsgo#4712, ts#63936)
+    // PORT: Go also gives a supplemental file the name of its canonical file
+    // and maps a compiler diagnostic of a content-mapped file to its original
+    // text (`resolve`); DEL-001 deleted the content mappers. A diagnostic
+    // with an external source (`Source() != ""`) still renders against the
+    // original text, which is the file's text now: a new `FileLike` per call,
+    // as Go's `newOriginalTextFile`, so the error summary keys each apart.
     pub fn file(self) -> Option<FileLike> {
         let file = self.0.file;
         if file.is_nil() {
             return None;
         }
-        let mut file_name = source_file_file_name(file);
-        let canonical = source_file_canonical_source_file(file);
-        if canonical.is_some() {
-            file_name = source_file_file_name(canonical);
-        }
-        if self.resolve().use_original {
-            // The mapper's own diagnostics (Source != "") already carry original ranges; compiler
-            // diagnostics have their transformed ranges mapped back. Both render against the original,
-            // untransformed text. Diagnostics in synthesized code (see resolve) keep the virtual text.
-            return Some(FileLike::Original(new_original_text_file(file, file_name)));
-        }
-        if file_name != source_file_file_name(file) {
-            return Some(FileLike::Renamed(Rc::new(RenamedFile { file, file_name })));
+        if !self.0.source().is_empty() {
+            return Some(FileLike::Original(new_original_text_file(
+                file,
+                source_file_file_name(file),
+            )));
         }
         Some(FileLike::Source(file))
     }
@@ -597,80 +580,31 @@ impl<'a> AstDiagnostic<'a> {
     }
 
     // Go: diagnosticwriter/diagnosticwriter.go:89 (*ASTDiagnostic).Pos (tsgo#4712)
+    // PORT: Go maps the range of a diagnostic in a content-mapped file to its
+    // original text (`resolve`); DEL-001 deleted the content mappers.
     pub fn pos(self) -> i32 {
-        self.resolve().loc.pos()
+        self.0.loc().pos()
     }
 
     // Go: diagnosticwriter/diagnosticwriter.go:90 (*ASTDiagnostic).End (ts#63935)
     pub fn end(self) -> i32 {
-        self.resolve().loc.end()
+        self.0.loc().end()
     }
 
     // Go: diagnosticwriter/diagnosticwriter.go:91 (*ASTDiagnostic).Len (tsgo#4712)
     // PORT: Go `TextRange.Len` subtracts the int32 ends, which wraps for a
     // bad range from a `.tsbuildinfo` (core/text.go:30).
     fn len(self) -> i32 {
-        let loc = self.resolve().loc;
+        let loc = self.0.loc();
         loc.end().wrapping_sub(loc.pos())
     }
 
-    // Go: diagnosticwriter/diagnosticwriter.go:104 (*ASTDiagnostic).resolve (tsgo#4712)
-    // resolve determines where and against which text a diagnostic should be reported. A content mapper's
-    // own diagnostics already carry original ranges. A compiler diagnostic on a content-mapped file has its
-    // virtual range mapped back to the original; if it falls entirely within synthesized code, there is no
-    // original location, so it is shown against the virtual text and flagged as synthesized.
-    fn resolve(self) -> ResolvedLocation {
-        let loc = self.0.loc();
-        let file = self.0.file;
-        let resolved = ResolvedLocation {
-            loc,
-            use_original: false,
-            synthesized: false,
-        };
-        if file.is_nil() {
-            return resolved;
-        }
-        if !self.0.source().is_empty() {
-            return ResolvedLocation {
-                use_original: true,
-                ..resolved
-            };
-        }
-        match source_file_span_map(file) {
-            Some(span_map) => {
-                let (mapped, fidelity) =
-                    crate::spanmap::SpanMap::virtual_to_original_span(Some(span_map), loc);
-                if fidelity == crate::spanmap::Fidelity::NONE {
-                    return ResolvedLocation {
-                        synthesized: true,
-                        ..resolved
-                    };
-                }
-                ResolvedLocation {
-                    loc: mapped,
-                    use_original: true,
-                    synthesized: false,
-                }
-            }
-            None => resolved,
-        }
-    }
-
     // Go: diagnosticwriter/diagnosticwriter.go:153 (*ASTDiagnostic).MessageChain (tsgo#4712)
-    // PORT: the chain entries are borrowed; the note is a new diagnostic.
+    // PORT: the chain entries are borrowed. Go adds a note to a diagnostic
+    // in the synthesized code of a content-mapped file; DEL-001 deleted the
+    // content mappers.
     pub fn message_chain(self) -> Vec<Cow<'a, Diagnostic>> {
-        let mut result: Vec<Cow<'a, Diagnostic>> =
-            self.0.message_chain.iter().map(Cow::Borrowed).collect();
-        if self.resolve().synthesized {
-            // The diagnostic points into synthesized virtual code; make clear the shown location is not in the
-            // original file, and which content mapper produced it.
-            let note = new_compiler_diagnostic(
-                diag::This_location_is_in_virtual_code_produced_by_the_content_mapper_0_and_has_no_corresponding_location_in_the_original_file,
-                args![source_file_content_mapper(self.0.file)],
-            );
-            result.push(Cow::Owned(note));
-        }
-        result
+        self.0.message_chain.iter().map(Cow::Borrowed).collect()
     }
 }
 
@@ -679,19 +613,10 @@ pub fn wrap_ast_diagnostic(d: &Diagnostic) -> AstDiagnostic<'_> {
     AstDiagnostic(d)
 }
 
-// Go: diagnosticwriter/diagnosticwriter.go:94 resolvedLocation (tsgo#4712)
-// resolvedLocation describes how a diagnostic on a content-mapped file should be reported.
-#[derive(Clone, Copy)]
-struct ResolvedLocation {
-    loc: TextRange,
-    use_original: bool, // render against the file's original, untransformed text
-    synthesized: bool,  // the range is in virtual code with no corresponding original location
-}
-
 // Go: diagnosticwriter/diagnosticwriter.go:125 originalTextFile (tsgo#4712)
-/// Go `originalTextFile`: a content-mapped source file's original
-/// (untransformed) text as a `FileLike`, so that diagnostics whose ranges
-/// point into that text render at the correct locations.
+/// Go `originalTextFile`: the original (untransformed) text of a diagnostic's
+/// file as a `FileLike`. With the content mappers gone (DEL-001) it is the
+/// file's text; a diagnostic with an external source renders against it.
 pub struct OriginalTextFile {
     file_name: &'static str,
     text: FileText,
@@ -699,21 +624,14 @@ pub struct OriginalTextFile {
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:131 newOriginalTextFile (tsgo#4712, ts#63936)
+// PORT: Go's `OriginalText()` is the file's text without a content mapper.
 fn new_original_text_file(file: Node, file_name: &'static str) -> Rc<OriginalTextFile> {
-    let text = source_file_original_text(file);
+    let text = source_file_text(file);
     Rc::new(OriginalTextFile {
         file_name,
         line_map: compute_ecma_line_starts(&text),
         text,
     })
-}
-
-// Go: diagnosticwriter/diagnosticwriter.go:144 renamedFile (ts#63936)
-/// Go `renamedFile`: a source file shown under another name (the name of
-/// its canonical source file); its text and line map are the file's own.
-pub struct RenamedFile {
-    file: Node,
-    file_name: &'static str,
 }
 
 // Go: scanner/scanner.go:2677 GetECMALineOfPosition

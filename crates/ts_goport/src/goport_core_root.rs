@@ -1,8 +1,6 @@
-//! Crate root of `goport_core`: the port below the language service (binder,
-//! checker, parser, emitter, `execute`, `effect`, ...). It is everything of
-//! `ts_goport` but `api`, `cmd`, `format`, `ls`, `lsp` and `project`, which
-//! stay in `ts_goport` (crate split step 2). An edit on either side rebuilds
-//! only that side and the crates above it.
+//! Crate root of `goport_core`: the port above `goport_util` (binder,
+//! checker, parser, emitter, `execute`, `effect`, ...). `ts_goport`
+//! re-exports it and holds the binaries and the tests.
 //! Its files stay in `crates/ts_goport/src` and keep their module paths.
 //! `ts_goport` re-exports each module at its old path, so `crate::` paths in
 //! these files and `ts_goport::` paths outside do not change.
@@ -17,17 +15,11 @@
     non_snake_case
 )]
 
-// jemalloc does not build for wasm (see Cargo.toml).
-#[cfg(all(feature = "jemalloc", target_family = "wasm"))]
-compile_error!("build goport_core for wasm without its jemalloc feature, as crates/ts_wasm does");
-
 pub mod ast;
 pub use goport_util::astdata;
 pub mod baseline;
 pub mod binder;
 pub mod checker;
-// Go `internal/contentmapper` and `internal/spanmap` (tsgo#4712).
-pub mod contentmapper;
 pub mod core;
 pub mod declarations;
 // Native Effect diagnostics (Effect-TS/tsgo port).
@@ -48,8 +40,6 @@ mod flags_macros {
     pub(crate) use goport_util::{go_enum, go_flags};
 }
 pub mod frontend;
-// Go `internal/ipc` (tsgo#4712).
-pub mod ipc;
 // The jemalloc arena layout at start: Linux only (THP).
 #[cfg(all(feature = "jemalloc", target_os = "linux"))]
 pub mod jemalloc_layout;
@@ -66,7 +56,6 @@ pub mod program;
 pub mod pseudochecker;
 pub mod scanner_util;
 pub mod sourcemap;
-pub mod spanmap;
 /// Test builds only: one test thread at a time builds node stores.
 #[cfg(test)]
 mod test_lock;
@@ -79,5 +68,4 @@ pub mod transpile;
 // keep working.
 pub use goport_util::{go_assert, unported};
 
-pub mod astnav;
-pub use goport_util::{fswatch, gostd, jsonrpc};
+pub use goport_util::{fswatch, gostd};

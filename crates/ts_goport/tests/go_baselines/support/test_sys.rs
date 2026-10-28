@@ -27,8 +27,6 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use ts_goport::api::to_rooted_path;
-use ts_goport::contentmapper::ProcessExitState;
 use ts_goport::core::version;
 use ts_goport::diag;
 use ts_goport::diagnostics::Message;
@@ -45,17 +43,16 @@ use ts_goport::frontend::json::json_unmarshal;
 use ts_goport::frontend::tsoptions::{
     CompilerOptionsValue, LIB_FILES_SET, LIB_MAP, target_to_lib_map,
 };
+use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::frontend::tspath::{
     ComparePathsOptions, EXTENSION_TS_BUILD_INFO, Path, file_extension_is,
     relative_path_from_directory, to_path,
 };
 use ts_goport::frontend::vfs::{Entries, FileInfo, Fs, FsError};
-use ts_goport::gostd::GoError;
 use ts_goport::locale::{self, Locale};
 use ts_goport::scanner_util::{go_string_bytes, go_string_from_bytes};
 
 use crate::support::child;
-use crate::support::contentmappertest;
 use crate::support::fsbaselineutil::{FsDiffer, sanitize_internal_symbol_name};
 use crate::support::harnessutil::{FAKE_TS_VERSION, TracerForBaselining};
 use crate::support::mock_watch_backend::MockWatchBackend;
@@ -988,18 +985,8 @@ impl System for TestSys {
             None => (String::new(), false),
         }
     }
-    // Go: sys.go:259 Spawn (tsgo#4712)
-    // Spawn serves the fake content mappers in-process, selecting the implementation by the exec command the
-    // mapper package declares (see internal/testutil/contentmappertest), so tests exercise the full IPC stack
-    // without spawning a subprocess.
-    fn spawn(
-        &self,
-        command: &[String],
-        dir: &str,
-        stderr: Option<Box<dyn std::io::Write + Send>>,
-    ) -> Result<Arc<dyn ProcessExitState>, GoError> {
-        contentmappertest::new_spawner().spawn(command, dir, stderr)
-    }
+    // PORT: Go's `Spawn` (sys.go:259, tsgo#4712) served the fake content
+    // mappers; DEL-001 deleted the content mappers.
     // Go: sys.go:178 Now
     fn now(&self) -> SystemTime {
         self.shared.clock.now()

@@ -555,45 +555,10 @@ impl Checker {
         {
             result.import_attributes_type = import_attributes_type;
         }
-        result.specifier = self.rewrite_content_mapped_module_specifier(b, result.specifier);
+        // PORT: Go rewrites the specifier with the content mapper output
+        // extensions (ts#64581, `rewriteContentMappedModuleSpecifier`);
+        // DEL-001 deleted the content mappers, so that gives it unchanged.
         result
-    }
-
-    // Go: checker/nodebuilderimpl.go:1349 rewriteContentMappedModuleSpecifier (ts#64581)
-    /// `specifier` with its content mapper output extension, when the node
-    /// builder rewrites module specifiers (declaration emit) and
-    /// `rewriteRelativeImportExtensions` is on.
-    // PORT: Go reads the rewrites and the case sensitivity of `b.ctx.host`.
-    // The host is the program (see `get_specifier_for_module_symbol`), so
-    // this reads the current program's.
-    pub fn rewrite_content_mapped_module_specifier(&self, b: &Nb, specifier: String) -> String {
-        if b.borrow()
-            .ctx
-            .borrow()
-            .internal_flags
-            .intersects(InternalNodeBuilderFlags::REWRITE_MODULE_SPECIFIERS)
-            && self
-                .compiler_options
-                .rewrite_relative_import_extensions
-                .is_true()
-        {
-            let rewrites = crate::program::content_mapper_extension_rewrites();
-            let case_sensitive = crate::program::use_case_sensitive_file_names();
-            if crate::frontend::tspath::should_rewrite_module_specifier_extension(
-                &specifier,
-                &rewrites,
-                case_sensitive,
-            ) && let Some(rewritten) =
-                crate::frontend::tspath::rewrite_module_specifier_extension(
-                    &specifier,
-                    &rewrites,
-                    case_sensitive,
-                )
-            {
-                return rewritten;
-            }
-        }
-        specifier
     }
 
     // Go: checker/nodebuilderimpl.go:1361 moduleSpecifierResolvesToSymbol

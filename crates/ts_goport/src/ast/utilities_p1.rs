@@ -946,55 +946,6 @@ pub fn install_id_seed(seed: IdSeed) {
     ID_LOG.with(|log| *log.borrow_mut() = None);
 }
 
-/// wasm: the ids of one checker of the inline checker pool
-/// (`program::WorkerState`), which a native checker worker keeps in its
-/// own thread. A job swaps them in (`swap_id_state`).
-// PORT: not in Go.
-#[cfg(target_family = "wasm")]
-pub struct IdState {
-    next_node_id: u64,
-    next_symbol_id: u64,
-    next_symbol_block_id: u64,
-    node_ids: PerFileMap<u64>,
-    symbol_ids: LineageIds,
-    own_symbol_ids: OwnSymbolIds,
-    block_ids_given: Option<u64>,
-    id_log: Option<IdLog>,
-}
-
-#[cfg(target_family = "wasm")]
-impl From<IdSeed> for IdState {
-    /// The ids of a new worker, as `install_id_seed` sets them.
-    fn from(seed: IdSeed) -> Self {
-        IdState {
-            next_node_id: seed.next_node_id,
-            next_symbol_id: seed.next_symbol_id,
-            next_symbol_block_id: seed.next_symbol_block_id,
-            node_ids: seed.node_ids,
-            symbol_ids: seed.symbol_ids,
-            own_symbol_ids: OwnSymbolIds::new(),
-            block_ids_given: None,
-            id_log: None,
-        }
-    }
-}
-
-/// wasm: swaps the ids of this thread with `state`.
-// PORT: not in Go.
-#[cfg(target_family = "wasm")]
-pub fn swap_id_state(state: &mut IdState) {
-    NEXT_NODE_ID.with(|next| state.next_node_id = next.replace(state.next_node_id));
-    NEXT_SYMBOL_ID.with(|next| state.next_symbol_id = next.replace(state.next_symbol_id));
-    NEXT_SYMBOL_BLOCK_ID.with(|next| {
-        state.next_symbol_block_id = next.replace(state.next_symbol_block_id);
-    });
-    NODE_IDS.with(|ids| std::mem::swap(&mut *ids.borrow_mut(), &mut state.node_ids));
-    SYMBOL_IDS.with(|ids| std::mem::swap(&mut *ids.borrow_mut(), &mut state.symbol_ids));
-    OWN_SYMBOL_IDS.with(|own| std::mem::swap(&mut *own.borrow_mut(), &mut state.own_symbol_ids));
-    BLOCK_IDS_GIVEN.with(|given| state.block_ids_given = given.replace(state.block_ids_given));
-    ID_LOG.with(|log| std::mem::swap(&mut *log.borrow_mut(), &mut state.id_log));
-}
-
 /// The next symbol id of this thread (Go `nextSymbolId.Add(1)`).
 fn next_global_id() -> u64 {
     NEXT_SYMBOL_ID.with(|next| {

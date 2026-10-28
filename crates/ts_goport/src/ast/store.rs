@@ -1447,24 +1447,10 @@ pub const DETACHED_STORE_LIMIT: usize = 0x4000_0000;
 pub(crate) const FILE_ID_LIMIT: usize = 1 << 28;
 /// AST node records, step 3: a file id below this has its entry in
 /// `FILE_BLOCKS`; a higher one in a chunk of `HIGH_BLOCKS`.
-#[cfg(not(target_family = "wasm"))]
 const LOW_BLOCKS: usize = 1 << 16;
 /// Entries per `HIGH_BLOCKS` chunk: 1 MiB of entries per chunk, and 16,380
 /// chunk cells (256 KiB of `.data`) up to `FILE_ID_LIMIT`.
-#[cfg(not(target_family = "wasm"))]
 const HIGH_CHUNK: usize = 1 << 14;
-/// wasm: linear memory holds all of `FILE_BLOCKS` from the start, set or
-/// not, so it has 8,192 entries (512 KiB, where 65,536 took 4 MiB). A large
-/// program can have more files (VS Code has 11,014), and file ids are never
-/// used again, so one big program, or `tsc -b` with more programs, goes
-/// past it. Each id from 8,192 on then has its entry in a `HIGH_BLOCKS`
-/// chunk (512 KiB, made on demand) and its reads take the slower path; the
-/// results are the same. Chunks of the same size: 32,767 chunk cells
-/// (256 KiB).
-#[cfg(target_family = "wasm")]
-const LOW_BLOCKS: usize = 1 << 13;
-#[cfg(target_family = "wasm")]
-const HIGH_CHUNK: usize = 1 << 13;
 
 // A real file id is never `LOCAL_STORE`, and the chunks end at the limit.
 const _: () = assert!(FILE_ID_LIMIT <= LOCAL_STORE);
@@ -1744,9 +1730,8 @@ const _: () = assert!(std::mem::size_of::<BlockEntry>() == 64);
 
 /// AST node records, step 3: the entries of the file ids below
 /// `LOW_BLOCKS`. A `OnceLock` is not all zero bytes, so this is `.data` in
-/// the binary. Native: 4 MiB, and a page of it costs memory only when an
-/// entry in it is set. wasm: 512 KiB, all of it in linear memory from the
-/// start.
+/// the binary: 4 MiB, and a page of it costs memory only when an entry in
+/// it is set.
 static FILE_BLOCKS: [BlockEntry; LOW_BLOCKS] = [const { BlockEntry(OnceLock::new()) }; LOW_BLOCKS];
 
 /// The entries of the file ids from `LOW_BLOCKS` on, in chunks of
@@ -1862,8 +1847,8 @@ fn set_file_block(file: usize, block: FileBlock) {
 }
 
 /// A new `HIGH_BLOCKS` chunk, made on the heap: `Box::new` of the array
-/// can make it on the stack first (1 MiB), which a test thread or wasm
-/// does not have.
+/// can make it on the stack first (1 MiB), which a test thread does not
+/// have.
 fn new_high_chunk() -> Box<[BlockEntry; HIGH_CHUNK]> {
     let chunk: Box<[BlockEntry]> = (0..HIGH_CHUNK)
         .map(|_| BlockEntry(OnceLock::new()))
@@ -4946,8 +4931,7 @@ const PUBLISH_THREADS: usize = 4;
 // thread. The result does not depend on the split.
 fn publish_stores(stores: &mut [FileStore], base: usize) {
     let total: usize = stores.iter().map(FileStore::publish_work).sum();
-    // wasm has one thread.
-    if cfg!(target_family = "wasm") || total < PARALLEL_PUBLISH_WORK {
+    if total < PARALLEL_PUBLISH_WORK {
         publish_run(stores, base);
         return;
     }

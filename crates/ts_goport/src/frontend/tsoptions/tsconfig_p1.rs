@@ -27,8 +27,6 @@ pub struct ExtendsResult {
     pub include: Option<Vec<CompilerOptionsValue>>,
     pub exclude: Option<Vec<CompilerOptionsValue>>,
     pub files: Option<Vec<CompilerOptionsValue>>,
-    // tsgo#4712
-    pub content_mappers: Option<Vec<CompilerOptionsValue>>,
     pub compile_on_save: bool,
     pub extended_source_files: FxHashSet<&'static str>,
 }
@@ -85,12 +83,6 @@ pub static TSCONFIG_ROOT_OPTIONS_MAP: LazyLock<&'static CommandLineOption> = Laz
                 name: "references",
                 kind: CommandLineOptionKind::LIST, // should be a list of projectReference
                 // Category: diagnostics.Projects,
-                ..Default::default()
-            }),
-            // tsgo#4712
-            leak_option(CommandLineOption {
-                name: "contentMappers",
-                kind: CommandLineOptionKind::LIST, // list of content mapper objects
                 ..Default::default()
             }),
             leak_option(CommandLineOption {

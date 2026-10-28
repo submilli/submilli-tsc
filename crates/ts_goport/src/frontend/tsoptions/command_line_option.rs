@@ -410,15 +410,6 @@ pub static COMMAND_LINE_OPTION_ELEMENTS: LazyLock<
                 ..OptionDecl::DEFAULT
             },
         ),
-        // tsgo#4712
-        (
-            "contentMappers",
-            OptionDecl {
-                name: "contentMappers",
-                kind: CommandLineOptionKind::OBJECT,
-                ..OptionDecl::DEFAULT
-            },
-        ),
         (
             "files",
             OptionDecl {

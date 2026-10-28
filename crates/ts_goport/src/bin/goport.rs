@@ -77,24 +77,6 @@ fn main() {
     // #4734: Go `osutil.Args()[1:]`.
     let args: Vec<String> = ts_goport::frontend::osutil::args()[1..].to_vec();
     install_panic_hook();
-    // Go: cmd/tsc/main.go runMain sends `--lsp` and `--api` to their own
-    // entry points; everything else continues below. Nothing may write to
-    // stdout before this point (stdout is the LSP channel). The panic hook
-    // keeps recovered unported panics quiet. Exit: the Go status, or
-    // EXIT_UNPORTED with the unported report on stderr when unported code
-    // ran.
-    if let Some(code) = ts_goport::cmd::tsgo::run_main(&args) {
-        let unported = unported_report();
-        if !unported.is_empty() {
-            let mut stderr = std::io::stderr().lock();
-            for (name, count) in &unported {
-                let _ = writeln!(stderr, "unported: {name} {count}");
-            }
-            let _ = stderr.flush();
-            std::process::exit(EXIT_UNPORTED);
-        }
-        std::process::exit(code);
-    }
     // The loading thread keeps the frontend program and the checker pool, so
     // the whole run stays on it. The checkers run on their own threads.
     // The thread ends the process itself once `run` has written the output,

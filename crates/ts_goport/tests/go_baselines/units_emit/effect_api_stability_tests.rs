@@ -69,7 +69,6 @@ fn with_type_parser(sources: &[(&str, &str)], body: impl FnOnce(&mut TypeParser<
         &bundled::lib_path(),
         None,
         None,
-        None,
     );
     let p = ls_program::new_program(
         ProgramOptions {

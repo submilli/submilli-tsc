@@ -14,7 +14,7 @@
 //!
 //! `tsgo_exits_with_the_holder`: tsgo still exits, with its exit code, in
 //! each mode that keeps the holder thread to the end (plain, worker,
-//! `--singleThreaded`, `-b`, `-w` and `--lsp`). Each tsgo has SIGKILL as
+//! `--singleThreaded`, `-b` and `-w`). Each tsgo has SIGKILL as
 //! its parent-death signal (`exec_tsgo`), so no tsgo stays when the test
 //! process is killed.
 #![cfg(all(target_os = "linux", feature = "jemalloc"))]
@@ -201,10 +201,9 @@ fn tsgo_exits_with_the_holder() {
         assert_eq!(status.code(), Some(0), "{args:?} GOPORT_LAUNCH={launch}");
     }
     // Watch mode ends with exit 0 on SIGINT after its first build (its own
-    // outDir shows the end of that build). The LSP server ends with exit 0
-    // when its input closes. Both have the holder until then, except under
-    // a memory limit (`run-cargo-capped.sh` sets one), where the layout does
-    // nothing.
+    // outDir shows the end of that build). It has the holder until then,
+    // except under a memory limit (`run-cargo-capped.sh` sets one), where
+    // the layout does nothing.
     let holder = ts_goport::gostd::stack::memory_limit().is_none();
     let out = dir.0.join("watch-out");
     let mut watch = tsgo(&["-w", "-p", p, "--outDir", out.to_str().unwrap()])
@@ -222,11 +221,6 @@ fn tsgo_exits_with_the_holder() {
     )
     .unwrap();
     assert_eq!(wait_limited(watch, &["-w"]).code(), Some(0), "-w");
-    let mut lsp = tsgo(&["--lsp", "--stdio"]).spawn().unwrap();
-    let lsp_dir = proc_dir(&lsp);
-    wait_for(&mut lsp, || !holder || has_thread(&lsp_dir, HOLDER_NAME));
-    drop(lsp.stdin.take());
-    assert_eq!(wait_limited(lsp, &["--lsp"]).code(), Some(0), "--lsp");
 }
 
 /// True in the process that `name` (this test) starts again, with
@@ -375,7 +369,7 @@ fn proc_dir(child: &Child) -> PathBuf {
 
 /// Waits until `ready` is true, at most `RUN_LIMIT`, while `child` runs.
 /// A `child` that ends first fails at once. On a timeout it kills `child`
-/// before the panic, so that no `-w` or `--lsp` tsgo stays after the test.
+/// before the panic, so that no `-w` tsgo stays after the test.
 fn wait_for(child: &mut Child, ready: impl Fn() -> bool) {
     let start = Instant::now();
     while !ready() {

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use ts_goport::api::to_rooted_path;
 use ts_goport::frontend::prelude::*;
+use ts_goport::frontend::tspath::to_rooted_path;
 
 use super::go_regex;
 use super::harness::get_config_name_from_file_name;

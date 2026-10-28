@@ -408,7 +408,7 @@ impl Diagnostic {
         } else {
             self.message_key()
         };
-        crate::diagnostics_loc::localize(locale, message, key, &self.display_message_args())
+        crate::diagnostics_loc::localize(locale, message, key, &self.message_args)
     }
 
     // Go: ast/diagnostic.go:125 String
@@ -420,54 +420,7 @@ impl Diagnostic {
         if !self.message_text.is_empty() {
             return self.message_text.clone();
         }
-        format_message(self.message, &self.display_message_args())
-    }
-
-    // Go: ast/diagnostic.go:134 displayMessageArgs (tsgo#4712)
-    // displayMessageArgs substitutes the original text for a complete alias span when a diagnostic argument
-    // exactly matches the virtual alias. Stored arguments remain unchanged for code fixes and serialization.
-    // PORT: returns the stored arguments borrowed, or a changed copy. Go
-    // slices the texts at any byte; a range that does not fall on char
-    // boundaries here (the port form of a Go string) cannot equal an
-    // argument, so it gives the stored arguments.
-    fn display_message_args(&self) -> std::borrow::Cow<'_, [String]> {
-        use std::borrow::Cow;
-        if self.file.is_nil() || !self.source.is_empty() {
-            return Cow::Borrowed(self.message_args.as_slice());
-        }
-        let (segment, ok) = crate::spanmap::SpanMap::alias_for_virtual_span(
-            source_file_span_map(self.file),
-            self.loc(),
-        );
-        if !ok {
-            return Cow::Borrowed(self.message_args.as_slice());
-        }
-        let virtual_text = source_file_text(self.file);
-        let original_text = source_file_original_text(self.file);
-        if segment.virtual_start < 0
-            || segment.virtual_end > virtual_text.len() as i32
-            || segment.original_start < 0
-            || segment.original_end > original_text.len() as i32
-        {
-            return Cow::Borrowed(self.message_args.as_slice());
-        }
-        let (Some(virtual_name), Some(original_name)) = (
-            virtual_text.get(segment.virtual_start as usize..segment.virtual_end as usize),
-            original_text.get(segment.original_start as usize..segment.original_end as usize),
-        ) else {
-            return Cow::Borrowed(self.message_args.as_slice());
-        };
-        let mut result: Option<Vec<String>> = None;
-        for (i, arg) in self.message_args.iter().enumerate() {
-            if arg != virtual_name {
-                continue;
-            }
-            result.get_or_insert_with(|| self.message_args.clone())[i] = original_name.to_string();
-        }
-        match result {
-            Some(result) => Cow::Owned(result),
-            None => Cow::Borrowed(self.message_args.as_slice()),
-        }
+        format_message(self.message, &self.message_args)
     }
 }
 

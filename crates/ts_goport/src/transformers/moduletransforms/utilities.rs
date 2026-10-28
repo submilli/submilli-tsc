@@ -22,15 +22,12 @@ pub(crate) fn is_declaration_name_of_enum_or_namespace(
 }
 
 // Go: transformers/moduletransforms/utilities.go:22 rewriteModuleSpecifier (ts#64581)
-/// A relative module specifier with an output extension: the extension of a
-/// content mapper rewrite, else the output extension of its TS extension.
-// PORT: Go `caseSensitivity` is `use_case_sensitive_file_names`.
+/// A relative module specifier with the output extension of its TS
+/// extension.
 pub(crate) fn rewrite_module_specifier(
     emit_context: &EmitContext,
     node: Node,
     compiler_options: &CompilerOptions,
-    rewrites: &[tspath::ExtensionRewrite],
-    use_case_sensitive_file_names: bool,
 ) -> Node {
     if node.is_nil()
         || !is_string_literal(node)
@@ -41,26 +38,16 @@ pub(crate) fn rewrite_module_specifier(
         return node;
     }
     let specifier = node.text();
-    if !tspath::should_rewrite_module_specifier_extension(
-        specifier,
-        rewrites,
-        use_case_sensitive_file_names,
-    ) {
+    if !tspath::should_rewrite_module_specifier_extension(specifier) {
         return node;
     }
     // Go `updatedSpecifier, rewritten := specifier.RewriteExtension(...)`;
-    // without a rewrite the TS extension gets its output extension.
-    let updated_text = tspath::rewrite_module_specifier_extension(
+    // with no content mapper rewrite (DEL-001 deleted the content mappers)
+    // the TS extension gets its output extension.
+    let updated_text = tspath::change_extension(
         specifier,
-        rewrites,
-        use_case_sensitive_file_names,
-    )
-    .unwrap_or_else(|| {
-        tspath::change_extension(
-            specifier,
-            get_output_extension(specifier, compiler_options.jsx),
-        )
-    });
+        get_output_extension(specifier, compiler_options.jsx),
+    );
     if updated_text != node.text() {
         let updated = emit_context
             .factory()

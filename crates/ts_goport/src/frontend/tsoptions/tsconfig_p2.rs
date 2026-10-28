@@ -1,4 +1,3 @@
-use crate::contentmapper::{Mapper, OptionPathSegment};
 use crate::frontend::prelude::*;
 
 // This file ports tsoptions/tsconfigparsing.go lines 901 to 1833.
@@ -446,18 +445,8 @@ pub fn parse_config(
                         }
                     }
                 }
-                // tsgo#4712. PORT: Go `result.contentMappers, _ = ....([]any)`
-                // sets nil for a value that is not an array.
-                if let Some(extended_raw_map) = raw_as_map(extends_raw)
-                    && extended_raw_map.contains_key("contentMappers")
-                {
-                    result.content_mappers = match extended_raw_map.get("contentMappers") {
-                        Some(CompilerOptionsValue::List(content_mappers)) => {
-                            Some(content_mappers.clone())
-                        }
-                        _ => None,
-                    };
-                }
+                // PORT: Go also inherits `contentMappers` here (tsgo#4712);
+                // DEL-001 deleted the content mappers.
                 if let Some(extended_raw_map) = raw_as_map(extends_raw)
                     && extended_raw_map.contains_key("compileOnSave")
                     && let Some(CompilerOptionsValue::Bool(compile_on_save)) =
@@ -485,15 +474,6 @@ pub fn parse_config(
         if let Some(files) = result.files.take() {
             raw_as_map_mut(&mut own_config.raw)
                 .insert("files".to_string(), CompilerOptionsValue::List(files));
-        }
-        // tsgo#4712
-        if let Some(content_mappers) = result.content_mappers.take()
-            && !raw_as_map_mut(&mut own_config.raw).contains_key("contentMappers")
-        {
-            raw_as_map_mut(&mut own_config.raw).insert(
-                "contentMappers".to_string(),
-                CompilerOptionsValue::List(content_mappers),
-            );
         }
         if result.compile_on_save
             && !raw_as_map_mut(&mut own_config.raw).contains_key("compileOnSave")
@@ -946,264 +926,8 @@ pub fn parse_json_config_file_content_worker(
         source_file.config_file_specs = Some(config_file_specs.clone());
     }
 
-    // tsgo#4712
-    let content_mapper_source_file = tsconfig_node;
-    let mut content_mappers: Vec<Mapper> = Vec::new();
-    let mut content_mapper_indices: Vec<i32> = Vec::new();
-    let content_mappers_of_raw = get_prop_from_raw(
-        &raw_config,
-        is_json,
-        &mut errors,
-        "contentMappers",
-        is_map_element,
-        "object",
-    );
-    for (i, element) in content_mappers_of_raw
-        .slice_value
-        .iter()
-        .flatten()
-        .enumerate()
-    {
-        let (mapper, mapper_errors) = parse_content_mapper(element);
-        for mapper_error in mapper_errors {
-            errors.push(set_content_mapper_diagnostic_location(
-                mapper_error,
-                content_mapper_source_file,
-                get_content_mapper_syntax(content_mapper_source_file, i as i32, ""),
-            ));
-        }
-        if let Some(mapper) = mapper {
-            content_mappers.push(mapper);
-            content_mapper_indices.push(i as i32);
-        }
-    }
-    let total_content_mapper_extensions: usize = content_mappers
-        .iter()
-        .map(|mapper| mapper.definition.extensions.len())
-        .sum();
-    let mut seen_content_mapper_extensions: FxHashSet<String> =
-        FxHashSet::with_capacity_and_hasher(total_content_mapper_extensions, Default::default());
-    let mut content_mapper_extensions: Vec<String> =
-        Vec::with_capacity(total_content_mapper_extensions);
-    let canonical_extension = |extension: &str| -> String {
-        get_canonical_file_name(extension, host.fs().use_case_sensitive_file_names())
-    };
-    for (j, mapper) in content_mappers.iter_mut().enumerate() {
-        let mut valid_extensions: Vec<String> =
-            Vec::with_capacity(mapper.definition.extensions.len());
-        for ext in &mapper.definition.extensions {
-            let ext_node = get_content_mapper_extension_syntax(
-                content_mapper_source_file,
-                content_mapper_indices[j],
-                ext,
-            );
-            let canonical_ext = canonical_extension(ext);
-            if !ext.starts_with('.') {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_file_extension_0_must_begin_with_a,
-                        args![ext],
-                    ),
-                    content_mapper_source_file,
-                    ext_node,
-                ));
-            } else if ext.contains(['/', '\\']) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_extension_0_must_not_contain_path_separators,
-                        args![ext],
-                    ),
-                    content_mapper_source_file,
-                    ext_node,
-                ));
-            } else if crate::contentmapper::has_reserved_source_extension(ext) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_file_extension_0_is_a_built_in_extension_and_cannot_be_registered_by_a_content_mapper,
-                        args![ext],
-                    ),
-                    content_mapper_source_file,
-                    ext_node,
-                ));
-            } else if seen_content_mapper_extensions.contains(&canonical_ext) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_file_extension_0_is_registered_by_more_than_one_content_mapper,
-                        args![ext],
-                    ),
-                    content_mapper_source_file,
-                    ext_node,
-                ));
-            } else {
-                seen_content_mapper_extensions.insert(canonical_ext);
-                content_mapper_extensions.push(ext.clone());
-                valid_extensions.push(ext.clone());
-            }
-        }
-        mapper.definition.extensions = valid_extensions;
-        // PORT: the `BTreeMap` iterates in Go's `slices.Sorted(maps.Keys(...))` order.
-        for (source_extension, output_extension) in
-            mapper.definition.output_extensions.iter().flatten()
-        {
-            let output_extensions_node = get_content_mapper_syntax(
-                content_mapper_source_file,
-                content_mapper_indices[j],
-                "outputExtensions",
-            );
-            if source_extension.contains(['/', '\\']) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_extension_0_must_not_contain_path_separators,
-                        args![source_extension],
-                    ),
-                    content_mapper_source_file,
-                    output_extensions_node,
-                ));
-            } else if !crate::contentmapper::is_valid_extension(source_extension) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_output_extension_0_must_be_non_empty_and_begin_with_a,
-                        args![source_extension],
-                    ),
-                    content_mapper_source_file,
-                    output_extensions_node,
-                ));
-            }
-            if output_extension.contains(['/', '\\']) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_extension_0_must_not_contain_path_separators,
-                        args![output_extension],
-                    ),
-                    content_mapper_source_file,
-                    output_extensions_node,
-                ));
-            } else if !crate::contentmapper::is_valid_extension(output_extension) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_output_extension_0_must_be_non_empty_and_begin_with_a,
-                        args![output_extension],
-                    ),
-                    content_mapper_source_file,
-                    output_extensions_node,
-                ));
-            }
-            if !mapper.definition.extensions.iter().any(|extension| {
-                canonical_extension(extension) == canonical_extension(source_extension)
-            }) {
-                errors.push(set_content_mapper_diagnostic_location(
-                    new_compiler_diagnostic(
-                        diag::Content_mapper_output_extension_mapping_source_0_is_not_registered_by_this_content_mapper,
-                        args![source_extension],
-                    ),
-                    content_mapper_source_file,
-                    output_extensions_node,
-                ));
-            }
-        }
-    }
-    if !content_mappers.is_empty()
-        && !parsed_config
-            .options
-            .as_ref()
-            .is_some_and(|options| options.run_external_code.is_true())
-    {
-        errors.push(set_content_mapper_diagnostic_location(
-            new_compiler_diagnostic(
-                diag::Content_mappers_require_the_runExternalCode_command_line_flag_to_be_enabled,
-                args![],
-            ),
-            content_mapper_source_file,
-            get_content_mappers_key_syntax(content_mapper_source_file),
-        ));
-        // Without the flag the mappers are not trusted to run, so drop them entirely: their extensions are
-        // not registered and their files are not intercepted (they are treated as unknown foreign files).
-        content_mappers = Vec::new();
-        content_mapper_extensions = Vec::new();
-    } else if !content_mappers.is_empty() {
-        // Resolve each mapper's package.json now so its name, version, and run command are available to
-        // everything downstream (diagnostics, build-info staleness) without executing anything.
-        let containing_file = if config_file_name.is_empty() {
-            combine_paths(&base_path_for_file_names, &["tsconfig.json"])
-        } else {
-            config_file_name.to_string()
-        };
-        let mut resolved_content_mappers: Vec<Mapper> = Vec::with_capacity(content_mappers.len());
-        for (j, mut mapper) in content_mappers.into_iter().enumerate() {
-            let (manifest, package_directory, diagnostic) =
-                resolve_content_mapper_manifest(host, &containing_file, &mapper.definition.package);
-            mapper.package_directory = package_directory;
-            if let Some(diagnostic) = diagnostic {
-                errors.push(set_content_mapper_diagnostic_location(
-                    diagnostic,
-                    content_mapper_source_file,
-                    get_content_mapper_syntax(
-                        content_mapper_source_file,
-                        content_mapper_indices[j],
-                        "package",
-                    ),
-                ));
-                continue;
-            }
-            mapper.manifest = manifest;
-            // ts#64581: a mapper without its own `outputExtensions` member
-            // (a null one counts as present) takes the manifest default.
-            let raw_has_output_extensions = matches!(
-                content_mappers_of_raw
-                    .slice_value
-                    .as_ref()
-                    .and_then(|values| values.get(content_mapper_indices[j] as usize)),
-                Some(CompilerOptionsValue::Map(raw_mapper)) if raw_mapper.contains_key("outputExtensions")
-            );
-            if !raw_has_output_extensions {
-                mapper.definition.output_extensions =
-                    mapper.manifest.default_output_extensions.clone();
-            }
-            let ignore_case = !host.fs().use_case_sensitive_file_names();
-            for source_extension in &mapper.definition.extensions {
-                let output_extension =
-                    super::parsed_command_line::get_content_mapper_output_extension(
-                        mapper.definition.output_extensions.as_ref(),
-                        source_extension,
-                        ignore_case,
-                    );
-                let Some(output_extension) = output_extension else {
-                    continue;
-                };
-                let identity = source_extension == output_extension
-                    || ignore_case
-                        && crate::frontend::stringutil_ls::equate_string_case_insensitive(
-                            source_extension,
-                            output_extension,
-                        );
-                if !identity
-                    && !parsed_config
-                        .options
-                        .as_ref()
-                        .is_some_and(|options| options.rewrite_relative_import_extensions.is_true())
-                {
-                    errors.push(set_content_mapper_diagnostic_location(
-                        new_compiler_diagnostic(
-                            diag::Content_mapper_output_extension_mapping_from_0_to_1_requires_rewriteRelativeImportExtensions_to_be_enabled,
-                            args![source_extension, output_extension],
-                        ),
-                        content_mapper_source_file,
-                        get_content_mapper_syntax(
-                            content_mapper_source_file,
-                            content_mapper_indices[j],
-                            "",
-                        ),
-                    ));
-                }
-            }
-            resolved_content_mappers.push(mapper);
-        }
-        content_mappers = resolved_content_mappers;
-        content_mapper_extensions = content_mappers
-            .iter()
-            .flat_map(|mapper| mapper.definition.extensions.iter().cloned())
-            .collect();
-    }
+    // PORT: Go parses and validates `contentMappers` here (tsgo#4712,
+    // ts#64581); DEL-001 deleted the content mappers.
 
     // Effect-TS/tsgo patch 030: validate the final Effect plugin options.
     if let Some(options) = parsed_config.options.as_ref() {
@@ -1218,7 +942,7 @@ pub fn parse_json_config_file_content_worker(
             &config_file_specs,
             &base_path_for_file_names,
             parsed_config_options,
-            &content_mapper_extensions,
+            &[], // Go's content mapper extensions (DEL-001)
         );
         if should_report_no_input_files(
             &file_names,
@@ -1315,7 +1039,6 @@ pub fn parse_json_config_file_content_worker(
             type_acquisition: parsed_config.type_acquisition,
             file_names,
             project_references,
-            content_mappers: content_mappers.into_iter().map(Rc::new).collect(),
         },
         config_file: source_file.map(Rc::new),
         raw: parsed_config.raw,
@@ -1574,151 +1297,6 @@ pub fn get_options_syntax_by_array_element_value(
         &[],
     )
     .unwrap_or(Node::NIL)
-}
-
-// Go: tsoptions/tsconfigparsing.go:1648 getContentMapperSyntax (tsgo#4712)
-// getContentMapperSyntax returns the tsconfig JSON node to attribute a diagnostic about the content
-// mapper at index to: the value of subKey within that mapper's object (when subKey is non-empty),
-// falling back to the mapper element, then to the "contentMappers" array. An index outside the array
-// (e.g. -1) yields the array itself. Returns nil when there is no source file (JSON API).
-// PORT: Go nil `*ast.Node` is `Node::NIL`.
-fn get_content_mapper_syntax(source_file: Node, index: i32, sub_key: &str) -> Node {
-    if source_file.is_nil() {
-        return Node::NIL;
-    }
-    for_each_tsconfig_prop_array(source_file, "contentMappers", |property| {
-        if !is_array_literal_expression(property.initializer()) {
-            return Some(property.initializer());
-        }
-        let elements = property.initializer().elements();
-        if index < 0 || index as usize >= elements.len() {
-            return Some(property.initializer());
-        }
-        let element = elements.get(index as usize);
-        if !sub_key.is_empty() && is_object_literal_expression(element) {
-            let node = for_each_property_assignment(
-                element,
-                sub_key,
-                |property| Some(property.initializer()),
-                &[],
-            );
-            if let Some(node) = node
-                && node.is_some()
-            {
-                return Some(node);
-            }
-        }
-        Some(element)
-    })
-    .unwrap_or(Node::NIL)
-}
-
-// Go: tsoptions/tsconfigparsing.go:1672 GetContentMapperOptionDiagnosticLocation (tsgo#4712)
-// PORT: Go returns `(*ast.SourceFile, core.TextRange)`; the file is a
-// `Node` (`Node::NIL` for nil). Go `slices.Index` compares the mapper
-// pointers (`Rc::ptr_eq`). Go indexes the array with a negative
-// `segment.Index` and panics; here a negative index finds no element.
-pub fn get_content_mapper_option_diagnostic_location(
-    config: Option<&ParsedCommandLine>,
-    mapper: &Rc<Mapper>,
-    path: &[OptionPathSegment],
-) -> (Node, TextRange) {
-    let Some(config) = config else {
-        return (Node::NIL, TextRange::undefined());
-    };
-    let Some(config_file) = &config.config_file else {
-        return (Node::NIL, TextRange::undefined());
-    };
-    let index = config
-        .content_mappers()
-        .iter()
-        .position(|m| Rc::ptr_eq(m, mapper))
-        .map_or(-1, |i| i as i32);
-    let mapper_node = get_content_mapper_syntax(config_file.source_file, index, "");
-    let mut node = get_content_mapper_syntax(config_file.source_file, index, "options");
-    if node.is_nil() {
-        node = mapper_node;
-    }
-    for segment in path {
-        let mut next = Node::NIL;
-        if segment.is_index && is_array_literal_expression(node) {
-            let elements = node.elements();
-            if let Ok(i) = usize::try_from(segment.index)
-                && i < elements.len()
-            {
-                next = elements.get(i);
-            }
-        } else if !segment.is_index && is_object_literal_expression(node) {
-            next = for_each_property_assignment(
-                node,
-                &segment.property,
-                |property| Some(property.initializer()),
-                &[],
-            )
-            .unwrap_or(Node::NIL);
-        }
-        if next.is_nil() {
-            break;
-        }
-        node = next;
-    }
-    if node.is_nil() {
-        return (Node::NIL, TextRange::undefined());
-    }
-    let file = config_file.source_file;
-    (
-        file,
-        TextRange::new(skip_trivia(&source_file_text(file), node.pos()), node.end()),
-    )
-}
-
-// Go: tsoptions/tsconfigparsing.go:1709 getContentMappersKeySyntax (tsgo#4712)
-// getContentMappersKeySyntax returns the "contentMappers" property key node, used to attribute a
-// diagnostic about the setting as a whole rather than a specific mapper.
-fn get_content_mappers_key_syntax(source_file: Node) -> Node {
-    if source_file.is_nil() {
-        return Node::NIL;
-    }
-    for_each_tsconfig_prop_array(source_file, "contentMappers", |property| {
-        Some(property.name())
-    })
-    .unwrap_or(Node::NIL)
-}
-
-// Go: tsoptions/tsconfigparsing.go:1720 getContentMapperExtensionSyntax (tsgo#4712)
-// getContentMapperExtensionSyntax returns the node for a specific extension string within the content
-// mapper at index, falling back to the "extensions" array or the mapper element.
-fn get_content_mapper_extension_syntax(source_file: Node, index: i32, ext: &str) -> Node {
-    let node = get_content_mapper_syntax(source_file, index, "extensions");
-    if node.is_some() && is_array_literal_expression(node) {
-        if let Some(element) = node
-            .elements()
-            .iter()
-            .find(|element| is_string_literal(*element) && element.text() == ext)
-        {
-            return element;
-        }
-    }
-    node
-}
-
-// Go: tsoptions/tsconfigparsing.go:1735 setContentMapperDiagnosticLocation (tsgo#4712)
-// setContentMapperDiagnosticLocation attaches a source location to a content mapper diagnostic when a
-// tsconfig source file and node are available (the jsonSourceFile API), leaving it as a location-less
-// compiler diagnostic otherwise (the JSON API).
-fn set_content_mapper_diagnostic_location(
-    mut diagnostic: Diagnostic,
-    source_file: Node,
-    node: Node,
-) -> Diagnostic {
-    if source_file.is_some() && node.is_some() {
-        diagnostic.set_file(source_file);
-        diagnostic.set_location(TextRange::new(
-            skip_trivia(&source_file_text(source_file), node.pos()),
-            node.end(),
-        ));
-    }
-    diagnostic
 }
 
 // Go: tsoptions/tsconfigparsing.go:1743 ForEachPropertyAssignment

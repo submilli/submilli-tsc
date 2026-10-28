@@ -17,7 +17,7 @@ Stages, in order:
   clippy       cargo clippy --workspace --all-targets -D warnings
   test         cargo test --release --workspace
   baselines    the go_baselines suites other than the corpus (tsoptions,
-               support, units_*, tsctests, project_lsp, astnav_api, transpile)
+               support, units_*, tsctests, transpile)
   ratchet      scripts/safety-ratchet.sh check (from SAF-001; skipped before)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
@@ -105,16 +105,10 @@ stage_clippy() { cargo clippy --locked --workspace --all-targets -- -D warnings;
 stage_test() { cargo test --release --locked --workspace --no-fail-fast; }
 
 # go_baselines is `test = false`, so --workspace skips it; the corpus
-# (compiler_runner::test_local) is the conformance stage. Three astnav tests
-# compare with TypeScript's JavaScript build, read from node_modules/typescript
-# beside the pinned checkout, which this repository does not install there
-# (the checkout is read-only, D-028); DEL-001 deletes astnav with them.
+# (compiler_runner::test_local) is the conformance stage.
 stage_baselines() {
   cargo test --release --locked -p ts_goport --test go_baselines --no-fail-fast -- \
-    --skip compiler_runner::test_local \
-    --skip astnav_api::astnav_tokens::test_find_preceding_token \
-    --skip astnav_api::astnav_tokens::test_get_token_at_position \
-    --skip astnav_api::astnav_tokens::test_get_touching_property_name
+    --skip compiler_runner::test_local
 }
 
 stage_ratchet() {

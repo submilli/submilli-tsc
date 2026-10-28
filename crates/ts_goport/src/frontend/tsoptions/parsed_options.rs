@@ -1,7 +1,7 @@
 //! Go: tsoptions/parsedoptions.go (tsgo#4712 moves `ParsedOptions` here
-//! from core/parsedoptions.go and adds `ContentMappers`).
+//! from core/parsedoptions.go and adds `ContentMappers`, which DEL-001
+//! deleted with the content mappers).
 
-use crate::contentmapper::Mapper;
 use crate::frontend::prelude::*;
 
 // Go: tsoptions/parsedoptions.go:11 ParsedOptions
@@ -10,8 +10,6 @@ use crate::frontend::prelude::*;
 // `Option`. Go `[]*ProjectReference` is `Option<Vec<ProjectReference>>`:
 // `None` is Go nil (no `references` in the config) and `Some(vec![])` is
 // Go `"references": []`. The build checks that difference.
-// PORT: Go `[]*contentmapper.Mapper` is `Vec<Rc<Mapper>>`; a nil slice is
-// empty. Go compares and keys mappers by pointer (`Rc::ptr_eq`).
 // PORT: `PartialEq` is Go `reflect.DeepEqual` (execute/watcher.go
 // recheckTsConfig). The `Option` keeps the Go nil and empty slice apart for
 // `project_references`; other `Vec` fields have no nil, so those two compare
@@ -23,8 +21,6 @@ pub struct ParsedOptions {
 
     pub file_names: Vec<String>,
     pub project_references: Option<Vec<ProjectReference>>,
-    // tsgo#4712
-    pub content_mappers: Vec<Rc<Mapper>>,
 }
 
 // PORT: the derived `==` with `CompilerOptions::deep_equal` for the options,
@@ -36,12 +32,10 @@ impl PartialEq for ParsedOptions {
             type_acquisition,
             file_names,
             project_references,
-            content_mappers,
         } = self;
         compiler_options.deep_equal(&other.compiler_options)
             && *type_acquisition == other.type_acquisition
             && *file_names == other.file_names
             && *project_references == other.project_references
-            && *content_mappers == other.content_mappers
     }
 }

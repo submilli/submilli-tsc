@@ -147,11 +147,9 @@ dependencies = [
  "indexmap",
  "jiff",
  "memchr",
- "miow",
  "nix",
  "rustc-hash",
  "rustix",
- "same-file",
  "signal-hook",
  "smallvec",
  "tikv-jemalloc-ctl",
@@ -159,20 +157,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "goport_lsproto"
-version = "7.0.0-dev"
-dependencies = [
- "goport_util",
- "indexmap",
- "rustc-hash",
-]
-
-[[package]]
 name = "goport_util"
 version = "7.0.0-dev"
 dependencies = [
  "indexmap",
- "lzma-rust2",
  "memchr",
  "name-to-handle-at",
  "nix",
@@ -320,12 +308,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
-name = "lzma-rust2"
-version = "0.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fde178a3caf126c440fa15628147772d8ee590a39477d711353fbe2e58a73a5b"
-
-[[package]]
 name = "memchr"
 version = "2.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -350,15 +332,6 @@ dependencies = [
  "libc",
  "log",
  "wasi",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "miow"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
-dependencies = [
  "windows-sys 0.61.2",
 ]
 
@@ -691,31 +664,17 @@ dependencies = [
 name = "ts_goport"
 version = "7.0.0-dev"
 dependencies = [
- "bumpalo",
  "flate2",
  "goport_core",
- "goport_lsproto",
  "goport_util",
  "indexmap",
- "jiff",
- "memchr",
- "miow",
  "nix",
  "rustc-hash",
  "rustix",
- "same-file",
  "signal-hook",
- "smallvec",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "xxhash-rust",
-]
-
-[[package]]
-name = "ts_wasm"
-version = "7.0.0-dev"
-dependencies = [
- "ts_goport",
 ]
 
 [[package]]

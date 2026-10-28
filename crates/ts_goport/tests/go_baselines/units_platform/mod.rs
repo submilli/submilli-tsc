@@ -33,7 +33,6 @@ mod fswatch_n;
 mod fswatch_walkdir;
 mod fswatch_watcher;
 mod jsnum;
-mod lspwatcher;
 mod nativepath;
 mod osvfs;
 mod packagejson;

@@ -43,7 +43,7 @@ use ts_goport::fswatch::{
 use ts_goport::fswatch::{ERR_FILESYSTEM_UNSUPPORTED, WatcherStruct, new_watcher};
 use ts_goport::gostd::{GoError, errors};
 
-use crate::astnav_api::panic_message;
+use crate::support::subtests::panic_message;
 
 // ----- temp dirs ---------------------------------------------------------
 

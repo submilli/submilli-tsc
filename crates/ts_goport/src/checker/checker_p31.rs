@@ -1083,20 +1083,11 @@ impl Checker {
                                     args![EXTERNAL_HELPERS_MODULE_NAME_TEXT, name, 5],
                                 );
                             }
-                        } else if helper
-                            .intersects(ExternalEmitHelpers::REWRITE_RELATIVE_IMPORT_EXTENSION)
-                            && !crate::program::content_mapper_extension_rewrites().is_empty()
-                        {
-                            // ts#64581 (checker.go:29227): the helper takes the
-                            // output extensions as a 4th parameter.
-                            if !self.has_signature_with_arity_greater_than(symbol, 3) {
-                                self.error(
-                                    location,
-                                    diag::This_syntax_requires_an_imported_helper_named_1_with_2_parameters_which_is_not_compatible_with_the_one_in_0_Consider_upgrading_your_version_of_0,
-                                    args![EXTERNAL_HELPERS_MODULE_NAME_TEXT, name, 4],
-                                );
-                            }
                         }
+                        // PORT: ts#64581 (checker.go:29227) checks the arity of
+                        // the rewriteRelativeImportExtension helper when content
+                        // mappers rewrite output extensions; DEL-001 deleted
+                        // the content mappers.
                     }
                 }
                 helper = ExternalEmitHelpers(helper.0 << 1);

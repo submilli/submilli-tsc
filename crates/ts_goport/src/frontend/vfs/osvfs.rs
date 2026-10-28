@@ -222,22 +222,6 @@ fn is_file_system_case_sensitive() -> bool {
             return false;
         }
 
-        // PORT: Go returns true for wasm. WASI has no executable path, so the port
-        // probes the current directory under a different case instead.
-        if cfg!(target_os = "wasi")
-            && let Ok(cwd) = os_current_dir()
-        {
-            let swapped = swap_case(&cwd);
-            if swapped != cwd {
-                return std::fs::metadata(os_path(&swapped)).is_err();
-            }
-        }
-
-        if cfg!(target_family = "wasm") {
-            // !!! Who knows; this depends on the host implementation.
-            return true;
-        }
-
         // As a proxy for case-insensitivity, we check if the current executable exists under a different case.
         // This is not entirely correct, since different OSs can have differing case sensitivity in different paths,
         // but this is largely good enough for our purposes (and what sys.ts used to do with __filename).
@@ -1375,45 +1359,6 @@ fn win_unc_len(path: &[u8], prefix_len: usize) -> usize {
 fn win_cut_path(path: &[u8]) -> Option<(&[u8], &[u8])> {
     let i = path.iter().position(|&c| win_is_path_separator(c))?;
     Some((&path[..i], &path[i + 1..]))
-}
-
-// PORT: not in Go (Go returns true for wasm). The WASI probe of
-// `is_file_system_case_sensitive` (#89) in a wasm32-wasip1 test binary.
-// Upstream's CI ran it in Node with a new empty temp dir as the root `/`.
-// The probe keeps its first answer, so each test needs its own process: the
-// second test is ignored, and was run alone with `--ignored`. No gate runs
-// wasm32 code now (D-028); DEL-001 deletes it.
-#[cfg(all(test, target_os = "wasi"))]
-mod wasi_tests {
-    use super::*;
-
-    /// The probe stats the current directory under a swapped case
-    /// (`/CASE-PROBE`). Its answer is the host's: here a file in the
-    /// directory and its name in the other case. Linux CI is case-sensitive.
-    #[test]
-    fn case_probe_answers_for_the_host_file_system() {
-        std::fs::create_dir_all("/case-probe").unwrap();
-        std::fs::write("/case-probe/a.txt", "a").unwrap();
-        let host = std::fs::metadata("/case-probe/A.TXT").is_err();
-        std::env::set_current_dir("/case-probe").unwrap();
-        assert_eq!(os_current_dir().unwrap(), "/case-probe");
-        assert_eq!(is_file_system_case_sensitive(), host);
-        assert_eq!(osvfs_fs().use_case_sensitive_file_names(), host);
-    }
-
-    /// The current directory under a swapped case exists, as on a
-    /// case-insensitive file system: here a twin directory `/CASE-PROBE`.
-    /// Then the file system is case-insensitive. Without the probe, wasm
-    /// gives true.
-    #[test]
-    #[ignore = "run alone (--ignored): the probe keeps its first answer"]
-    fn case_probe_finds_the_current_directory_under_a_swapped_case() {
-        std::fs::create_dir_all("/case-probe").unwrap();
-        std::fs::create_dir_all("/CASE-PROBE").unwrap();
-        std::env::set_current_dir("/case-probe").unwrap();
-        assert!(!is_file_system_case_sensitive());
-        assert!(!osvfs_fs().use_case_sensitive_file_names());
-    }
 }
 
 #[cfg(all(test, windows))]

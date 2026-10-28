@@ -120,7 +120,7 @@ fn new_deletion_test_program(
     let fs = osvfs_fs();
     let use_case_sensitive_file_names = fs.use_case_sensitive_file_names();
     let project = dir.path("/project");
-    let host = new_compiler_host(&project, fs, &dir.path("/lib"), None, None, None);
+    let host = new_compiler_host(&project, fs, &dir.path("/lib"), None, None);
     let paths = roots
         .iter()
         .map(|name| format!("{project}/{name}"))
@@ -501,11 +501,9 @@ fn test_unchecked_deleted_files_discard_pending_state() {
             "removed file {path:?} still pending emit"
         );
     }
-    let info = current
-        .with(|program| {
-            snapshot_to_build_info(&program.snapshot.borrow(), &options.ts_build_info_file)
-        })
-        .expect("snapshotToBuildInfo");
+    let info = current.with(|program| {
+        snapshot_to_build_info(&program.snapshot.borrow(), &options.ts_build_info_file)
+    });
     let names = info.file_names.as_ref().map_or(0, Vec::len);
     let infos = info.file_infos.as_ref().map_or(0, Vec::len);
     let changes = info.change_file_set.as_ref().map_or(0, Vec::len);
@@ -685,11 +683,9 @@ fn test_removed_pending_paths_without_file_info() {
             "discarding obsolete pending state did not mark build info pending"
         );
     }
-    let info = current
-        .with(|program| {
-            snapshot_to_build_info(&program.snapshot.borrow(), &options.ts_build_info_file)
-        })
-        .expect("snapshotToBuildInfo");
+    let info = current.with(|program| {
+        snapshot_to_build_info(&program.snapshot.borrow(), &options.ts_build_info_file)
+    });
     let names = info.file_names.as_ref().map_or(0, Vec::len);
     let infos = info.file_infos.as_ref().map_or(0, Vec::len);
     assert_eq!(names, infos, "invalid cached file state");

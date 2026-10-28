@@ -193,11 +193,10 @@ fn transpile_worker(
     let program_fs = TranspileFs { files };
     let case_sensitive = program_fs.use_case_sensitive_file_names();
     let fs: Rc<dyn Fs> = Rc::new(program_fs);
-    // tsgo#4712: the 6th argument is the content mapper project (Go nil).
     // PORT: Go N' `NewCompilerHost` has no current directory (ts#64159): the
     // program reads the base directory of its config. The port's host keeps
     // one, the same "/".
-    let host = new_compiler_host(INPUT_DIRECTORY, fs, LIB_DIRECTORY, None, None, None);
+    let host = new_compiler_host(INPUT_DIRECTORY, fs, LIB_DIRECTORY, None, None);
 
     // ts#64159: the config has the base directory "/" and the file system's
     // case sensitivity (`tsoptions.NewParsedCommandLine`). N left both

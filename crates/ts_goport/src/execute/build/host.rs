@@ -10,7 +10,6 @@
 //! PORT: Go `time.Time` is `Option<SystemTime>` (`None` = zero) and
 //! `time.Duration` is `Duration`, as in build_task.rs.
 
-use crate::contentmapper::{self, Mapper, Project, SourceFiles};
 use crate::execute::build::command_line::ParsedBuildCommandLine;
 use crate::execute::build::config_prefetch::PrefetchPool;
 use crate::execute::build::parse_cache::ParseCache;
@@ -887,22 +886,6 @@ impl CompilerHost for BuildHost {
         self.host.get_source_file(opts)
     }
 
-    // Go: build/host.go:58 (*host).GetContentMappedSourceFiles (tsgo#4712)
-    fn get_content_mapped_source_files(
-        &self,
-        _parse_options: &SourceFileParseOptions,
-        _mapper: &Rc<Mapper>,
-    ) -> Result<SourceFiles, GoError> {
-        Err(contentmapper::ERR_PROJECT_UNAVAILABLE.clone())
-    }
-
-    // Go: build/host.go:62 (*host).ContentMapperProject (tsgo#4712)
-    fn content_mapper_project(&self) -> Option<Rc<dyn Project>> {
-        panic!(
-            "build.Orchestrator.host does not support content mapper project; use an individual project's compiler host instead"
-        );
-    }
-
     // PORT: not in Go (see `CompilerHost::is_plain_os_fs`).
     fn is_plain_os_fs(&self) -> bool {
         self.host.is_plain_os_fs()
@@ -1045,12 +1028,11 @@ impl incremental::Host for BuildHost {
 
 // Go: build/compilerHost.go:13 compilerHost
 // PORT: the host that the build task gives `compiler.NewProgram`: the
-// build host with the task's trace writer. Go nil `contentMapperProject`
-// is `None`.
+// build host with the task's trace writer. Go's `contentMapperProject`
+// (tsgo#4712) went with the content mappers (DEL-001).
 pub struct BuildCompilerHost {
     pub host: Rc<BuildHost>,
     pub trace: TraceFn,
-    pub content_mapper_project: Option<Rc<dyn Project>>,
 }
 
 impl CompilerHost for BuildCompilerHost {
@@ -1083,35 +1065,6 @@ impl CompilerHost for BuildCompilerHost {
     // PORT: not in Go (see `BuildHost::prefetch`).
     fn prefetch_parses(&self) -> bool {
         self.host.prefetch_parses()
-    }
-
-    // Go: build/compilerHost.go:37 (*compilerHost).GetContentMappedSourceFiles (tsgo#4712)
-    // PORT: Go returns `(files, err)`; a file that cannot be read is `Ok`
-    // with no canonical file, as in the compiler host.
-    fn get_content_mapped_source_files(
-        &self,
-        parse_options: &SourceFileParseOptions,
-        mapper: &Rc<Mapper>,
-    ) -> Result<SourceFiles, GoError> {
-        let Some(project) = self.content_mapper_project() else {
-            return Err(contentmapper::ERR_PROJECT_UNAVAILABLE.clone());
-        };
-        crate::frontend::compiler::content_mapped_source_files(
-            &*CompilerHost::fs(self),
-            &*project,
-            parse_options,
-            mapper,
-        )
-    }
-
-    // PORT: not in Go (see `CompilerHost::prefetch_content_mapped`).
-    fn prefetch_content_mapped(&self) -> bool {
-        true
-    }
-
-    // Go: build/compilerHost.go:52 (*compilerHost).ContentMapperProject (tsgo#4712)
-    fn content_mapper_project(&self) -> Option<Rc<dyn Project>> {
-        self.content_mapper_project.clone()
     }
 
     // Go: build/compilerHost.go:56 (*compilerHost).GetResolvedProjectReference

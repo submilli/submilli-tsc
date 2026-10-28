@@ -404,8 +404,7 @@ impl<'a, C> NodeVisitor<'a, C> {
 }
 
 /// The `NodeVisitor` methods that the `visit_each_child_*` functions call:
-/// `factory` and the Go unexported, hook-aware methods. On wasm the
-/// functions get a `&mut dyn ChildVisitor` (see `Node::visit_each_child`).
+/// `factory` and the Go unexported, hook-aware methods.
 trait ChildVisitor {
     fn factory(&self) -> &NodeFactory;
     fn visit_node_hooked(&mut self, node: Node) -> Node;
@@ -520,13 +519,6 @@ impl Node {
     // Go: ast/ast_generated.go:9114 (n *Node) VisitEachChild
     /// Go `node.VisitEachChild(v)`: dispatches on the Go node data type.
     pub fn visit_each_child<C>(self, v: &mut NodeVisitor<'_, C>) -> Node {
-        // PERF(wasm): the dispatch and the `visit_each_child_*` functions are
-        // generic over the visitor, so the module had one copy of them per
-        // context type C. On wasm they get a `&mut dyn ChildVisitor`, so there
-        // is one copy: the module is 94 KB smaller raw, 6.1 KB gzip and 1.4 KB
-        // brotli. Native builds keep the static calls.
-        #[cfg(target_family = "wasm")]
-        let v: &mut dyn ChildVisitor = v;
         self.visit_each_child_with(v)
     }
 

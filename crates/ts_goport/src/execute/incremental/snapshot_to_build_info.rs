@@ -22,21 +22,15 @@ fn non_empty<T>(items: Vec<T>) -> Option<Vec<T>> {
 }
 
 // Go: incremental/snapshottobuildinfo.go:17 snapshotToBuildInfo
-// PORT: Go `program.ContentMapperProject()` is the Go frontend program's
-// (none when no program is loaded).
-pub fn snapshot_to_build_info(
-    snapshot: &Snapshot,
-    build_info_file_name: &str,
-) -> Result<BuildInfo, GoError> {
-    let content_mapper_project =
-        crate::program::go_frontend_program().and_then(|program| program.content_mapper_project());
-    let content_mapper_identities = content_mapper_identities(content_mapper_project.as_deref())?;
+// PORT: Go also records the content mapper identities of the program, and
+// fails when the mapper project cannot give them (tsgo#4712); DEL-001
+// deleted the content mappers, so this cannot fail.
+pub fn snapshot_to_build_info(snapshot: &Snapshot, build_info_file_name: &str) -> BuildInfo {
     // A standalone API process without the Effect rules writes plain build
     // info (`rulerunner::enabled_options`).
     let effect = crate::effect::rulerunner::enabled_options(snapshot.options);
     let build_info = BuildInfo {
         version: build_info_version(effect.is_some()).into_owned(),
-        content_mapper_identities,
         // Effect-TS/tsgo patch 028.
         effect: effect.map(crate::effect::etscore::EffectPluginOptions::to_value),
         ..BuildInfo::default()
@@ -75,7 +69,7 @@ pub fn snapshot_to_build_info(
     to.build_info.semantic_errors = snapshot.has_semantic_errors;
     to.build_info.check_pending = snapshot.check_pending;
     to.set_package_jsons();
-    Ok(to.build_info)
+    to.build_info
 }
 
 // Go: incremental/snapshottobuildinfo.go:60 toBuildInfo

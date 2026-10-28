@@ -21,10 +21,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // PORT: Go `tspath.ToRootedPath` (rooted_path.go:29) and its typed forms
-// are the API lane's copy until tspath has the ts#64159 rooted path types.
-use ts_goport::api::to_rooted_path;
+// are the port's `to_rooted_path` until tspath has the ts#64159 rooted path
+// types.
 use ts_goport::baseline::type_symbol::TestFile;
-use ts_goport::contentmapper::{self, Mapper, ProjectSpec};
 use ts_goport::core::{ProgramScope, enter_program};
 use ts_goport::emitter::program_emit::{EmitOptions, EmitResult, WriteFile, WriteFileData};
 use ts_goport::execute::incremental::build_info::BuildInfo;
@@ -39,12 +38,11 @@ use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{CompilerHost, ProgramOptions, new_compiler_host};
 use ts_goport::frontend::outputpaths::get_output_extension;
 use ts_goport::frontend::prelude::*;
+use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::frontend::vfs::{OsOverride, install_os_override};
-use ts_goport::gostd::context::background;
 use ts_goport::program as tsprogram;
 
 use crate::support::baseline::{is_merged_layout, test_data_path};
-use crate::support::contentmappertest;
 use crate::support::harnessutil::TracerForBaselining;
 use crate::support::vfstest::{self, MapFile, MapFs};
 use crate::tsoptions::tsoptionstest::type_script_submodule_path;
@@ -106,8 +104,9 @@ pub fn skip(message: String) -> ! {
 }
 
 /// The part of a Go `*tsoptions.ParsedCommandLine` that `CompileFilesEx`
-/// reads: `ConfigFile`, `Errors`, `ParsedConfig.ContentMappers` (tsgo#4712)
-/// and `BaseDirectory()` (ts#64159).
+/// reads: `ConfigFile`, `Errors` and `BaseDirectory()` (ts#64159). Go's
+/// `ParsedConfig.ContentMappers` (tsgo#4712) went with the content mappers
+/// (DEL-001).
 #[derive(Clone, Default)]
 pub struct TsConfigPart {
     pub config_file: Option<Rc<TsConfigSourceFile>>,
@@ -115,7 +114,6 @@ pub struct TsConfigPart {
     /// `ParsedCommandLine` keeps it in `compare_paths_options`.
     pub base_directory: String,
     pub errors: Vec<Diagnostic>,
-    pub content_mappers: Vec<Rc<Mapper>>,
 }
 
 impl TsConfigPart {
@@ -124,7 +122,6 @@ impl TsConfigPart {
             config_file: tsconfig.config_file.clone(),
             base_directory: tsconfig.compare_paths_options.current_directory.clone(),
             errors: tsconfig.errors.clone(),
-            content_mappers: tsconfig.parsed_config.content_mappers.clone(),
         }
     }
 }
@@ -260,10 +257,6 @@ pub fn compile_files_ex(
     // (`convertToOptionsWithAbsolutePaths`, harnessutil.go:162 at
     // 673a5f17d713): `getOptionValue` and the tsconfig parse root them.
 
-    let content_mappers: Vec<Rc<Mapper>> = tsconfig
-        .map(|tsconfig| tsconfig.content_mappers.clone())
-        .unwrap_or_default();
-
     // Create fake FS for testing
     let mut testfs: BTreeMap<String, MapFile> = BTreeMap::new();
     for file in input_files {
@@ -294,21 +287,8 @@ pub fn compile_files_ex(
     );
     let recorder = OutputRecorder::default();
 
-    // Content mappers, when trusted, are served in-process by the test mapper (see contentmappertest).
-    // The host is shared by the pre- and post-emit programs and torn down when this compilation finishes.
-    let content_mapper_host: Option<Rc<dyn contentmapper::Host>> =
-        (compiler_options.run_external_code.is_true() && !content_mappers.is_empty()).then(|| {
-            contentmapper::new_host(
-                &background(),
-                contentmappertest::new_spawner(),
-                ts_goport::locale::DEFAULT,
-            )
-        });
-    let _close_content_mapper_host = Defer(content_mapper_host.clone().map(|host| {
-        move || {
-            let _ = host.close();
-        }
-    }));
+    // PORT: Go serves the trusted content mappers in process here
+    // (tsgo#4712); DEL-001 deleted the content mappers.
 
     // ts#64159 (harnessutil.go:208): the base directory is the config's,
     // else the current directory. The program resolves against it (R1), so
@@ -326,28 +306,11 @@ pub fn compile_files_ex(
             current_directory: base_directory,
         },
     );
-    config.parsed_config.content_mappers = content_mappers;
     config.config_file = tsconfig.and_then(|tsconfig| tsconfig.config_file.clone());
     config.errors = tsconfig
         .map(|tsconfig| tsconfig.errors.clone())
         .unwrap_or_default();
     let config = Rc::new(config);
-    // PORT: Go `Host.Project` returns nil only after `Close`, which cannot
-    // happen here.
-    let content_mapper_project: Option<Rc<dyn contentmapper::Project>> =
-        content_mapper_host.as_ref().and_then(|host| {
-            host.project(ProjectSpec {
-                config_file_name: config.config_name().to_string(),
-                mappers: config.content_mappers().to_vec(),
-                compiler_options: Some(config.compiler_options().clone()),
-            })
-        });
-    let _close_content_mapper_project = Defer(content_mapper_project.clone().map(|project| {
-        move || {
-            let _ = project.close();
-        }
-    }));
-
     let tracer_bytes: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
     let tracer_writer: Writer = tracer_bytes.clone();
     let tracer = Rc::new(RefCell::new(TracerForBaselining::new(
@@ -358,7 +321,7 @@ pub fn compile_files_ex(
         tracer_writer,
         Some(tracer_bytes),
     )));
-    let host = create_compiler_host(current_directory, tracer.clone(), content_mapper_project);
+    let host = create_compiler_host(current_directory, tracer.clone());
     let mut result = compile_files_with_host(host, config, harness_options, &recorder);
     result.symlinks = symlinks.clone();
     result.trace = tracer.borrow().string();
@@ -656,7 +619,6 @@ fn go_atoi(value: &str) -> Option<i64> {
 fn create_compiler_host(
     current_directory: &str,
     tracer: Rc<RefCell<TracerForBaselining>>,
-    content_mapper_project: Option<Rc<dyn contentmapper::Project>>,
 ) -> Rc<dyn CompilerHost> {
     let fs = bundled::wrap_fs(global_fs().fs());
     new_compiler_host(
@@ -667,7 +629,6 @@ fn create_compiler_host(
         Some(Rc::new(move |msg: &'static Message, args: Vec<String>| {
             tracer.borrow_mut().trace(msg, args);
         })),
-        content_mapper_project,
     )
 }
 
@@ -709,7 +670,6 @@ fn compile_files_with_host(
         config.parsed_config.project_references.clone(),
         config.compare_paths_options.clone(),
     );
-    pre_config.parsed_config.content_mappers = config.content_mappers().to_vec();
     pre_config.config_file = config.config_file.clone();
     pre_config.errors = config.errors.clone();
     let pre_config = Rc::new(pre_config);
@@ -1062,66 +1022,12 @@ impl CompilationResult {
     /// Go `outputpaths.ChangeToDeclarationExtension(path, c.Program.Program())`
     /// (tsgo#4712).
     pub fn change_to_declaration_extension(&self, path: &str) -> String {
-        let _scope = self.enter_program_only();
-        let program =
-            tsprogram::go_frontend_program().expect("a harness program has a Go frontend");
-        ts_goport::frontend::outputpaths::change_to_declaration_extension(path, &*program)
+        ts_goport::frontend::outputpaths::change_to_declaration_extension(path)
     }
 
-    /// Go `c.Program.GetSourceFile(fileName).ContentMapper()`, or `None`
-    /// when the program has no such file (tsgo#4712).
-    pub fn source_file_content_mapper(&self, file_name: &str) -> Option<String> {
-        let _scope = self.enter_program_only();
-        let file = tsprogram::get_source_file(file_name);
-        file.is_some()
-            .then(|| ts_goport::ast::source_file_content_mapper(file).to_string())
-    }
-
-    /// Go `core.Some(c.Program.GetSourceFiles(), func(file) bool { return
-    /// file.ContentMapper() != "" })` (tsgo#4712).
-    pub fn has_content_mapped_source_files(&self) -> bool {
-        let _scope = self.enter_program_only();
-        tsprogram::source_files()
-            .into_iter()
-            .any(|file| !ts_goport::ast::source_file_content_mapper(file).is_empty())
-    }
-
-    /// The files of Go `c.Program.GetSourceFiles()` that a content mapper
-    /// made, with that mapper: Go `c.Program.Program().GetContentMapper(file)`
-    /// is not nil (tsgo#4712). In program order.
-    pub fn content_mapped_source_files(&self) -> Vec<(Node, Rc<Mapper>)> {
-        let _scope = self.enter_program_only();
-        tsprogram::source_files()
-            .into_iter()
-            .filter_map(|file| self.get_content_mapper(file).map(|mapper| (file, mapper)))
-            .collect()
-    }
-
-    // Go: compiler/program.go:539 (*Program).GetContentMapper (tsgo#4712)
-    // PORT: in Go only the compiler runner and the content mapper baseline
-    // call it, so the port keeps it with them. `p.opts.Config` is the
-    // command line that the program was made with.
-    fn get_content_mapper(&self, file: Node) -> Option<Rc<Mapper>> {
-        let content_mapper = ts_goport::ast::source_file_content_mapper(file);
-        if content_mapper.is_empty() {
-            return None;
-        }
-        let mapper = self
-            .command_line
-            .get_content_mapper_for_file_name(source_file_file_name(file))?;
-        (mapper.identity() == content_mapper).then_some(mapper)
-    }
-
-    /// Go `file.Content = sf.Text()` in `newCompilerTest` (tsgo#4712). Go
-    /// changes the `*TestFile` values that `CompileFiles` got, so its
-    /// `Repeat` closure compiles the new content. This gives `repeat` the
-    /// same files.
-    pub fn set_repeat_files(&mut self, input_files: &[TestFile], other_files: &[TestFile]) {
-        if let Some(inputs) = self.repeat_inputs.as_mut() {
-            inputs.input_files = input_files.to_vec();
-            inputs.other_files = other_files.to_vec();
-        }
-    }
+    // PORT: Go's `GetSourceFile(..).ContentMapper()`, the content-mapped
+    // files and `Program.GetContentMapper` (tsgo#4712) went with the content
+    // mappers (DEL-001).
 
     /// Makes the program current on this thread and its file system the
     /// shared one, until the scope drops.
@@ -1163,12 +1069,9 @@ impl CompilationResult {
     }
 
     /// Go `Program.GetSourceFile(fileName).OriginalText()`, or `None`
-    /// (ts#63936).
+    /// (ts#63936): the file's text, as DEL-001 deleted the content mappers.
     pub fn source_file_original_text(&self, file_name: &str) -> Option<String> {
-        let _scope = self.enter_program_only();
-        let file = tsprogram::get_source_file(file_name);
-        file.is_some()
-            .then(|| ts_goport::ast::source_file_original_text(file).to_string())
+        self.source_file_text(file_name)
     }
 
     /// Go `result.Repeat(testConfig)`.

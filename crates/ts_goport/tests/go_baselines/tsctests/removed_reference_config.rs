@@ -57,11 +57,27 @@ fn a_removed_reference_config_is_a_go_nil_dereference() {
                 .err()
                 .unwrap_or_else(|| panic!("--builders {builders}: no panic"));
                 assert_eq!(
-                    ts_goport::ipc::conn::recovered_value(payload.as_ref()),
+                    recovered_value(payload.as_ref()),
                     "runtime error: invalid memory address or nil pointer dereference",
                     "--builders {builders}"
                 );
             }
         },
     );
+}
+
+/// Go `%v` of the value `recover()` returns: the message of a Go panic
+/// (`core::go_panic`) or of a Rust panic, else "".
+// PORT: the API connections' `recovered_value` (`ipc::conn`) until DEL-001
+// deleted the API server.
+fn recovered_value(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(panic) = payload.downcast_ref::<ts_goport::core::GoPanic>() {
+        panic.message.clone()
+    } else if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        String::new()
+    }
 }

@@ -2067,14 +2067,6 @@ mod tests {
         fn common_source_directory(&self) -> String {
             unreachable!()
         }
-        fn content_mapper_extensions(&self) -> Vec<String> {
-            unreachable!()
-        }
-        fn content_mapper_extension_rewrites(
-            &self,
-        ) -> Vec<crate::frontend::tspath::ExtensionRewrite> {
-            unreachable!()
-        }
         fn get_current_directory(&self) -> String {
             "/project".to_string()
         }
@@ -2088,14 +2080,6 @@ mod tests {
             unreachable!()
         }
         fn common_source_directory(&self) -> String {
-            unreachable!()
-        }
-        fn content_mapper_extensions(&self) -> Vec<String> {
-            unreachable!()
-        }
-        fn content_mapper_extension_rewrites(
-            &self,
-        ) -> Vec<crate::frontend::tspath::ExtensionRewrite> {
             unreachable!()
         }
         fn get_global_typings_cache_location(&self) -> String {

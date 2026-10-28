@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
-use ts_goport::api::to_rooted_path;
 use ts_goport::baseline::type_symbol::TestFile;
 use ts_goport::frontend::prelude::*;
+use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::program as tsprogram;
 
 use super::go_regex;
@@ -458,7 +458,7 @@ pub fn new_compiler_test(
         named_configuration.map(|named| named.name.as_str()),
     );
 
-    let mut result = compile_files(
+    let result = compile_files(
         &inputs.to_be_compiled,
         &inputs.other_files,
         inputs.harness_config.as_ref(),
@@ -467,31 +467,11 @@ pub fn new_compiler_test(
         &inputs.symlinks,
     );
 
-    // Go: compiler_runner.go:350 (tsgo#4712)
-    // Content-mapped files are transformed during program construction; the transformed text is what the
-    // compiler actually parses and reports positions against. Baseline that text (rather than the original
-    // foreign source) so the type, symbol, and error baselines line up with the compiler's positions.
-    let mut to_be_compiled = inputs.to_be_compiled;
-    let mut other_files = inputs.other_files;
-    let mut changed = false;
-    for file in to_be_compiled.iter_mut().chain(other_files.iter_mut()) {
-        // ts#64159 (compiler_runner.go:320): the program lookup roots the
-        // unit name against the current directory.
-        let file_name = to_rooted_path(&file.unit_name, &inputs.current_directory);
-        if result
-            .source_file_content_mapper(&file_name)
-            .is_some_and(|content_mapper| !content_mapper.is_empty())
-        {
-            file.content = result
-                .source_file_text(&file_name)
-                .expect("the program has the file");
-            changed = true;
-        }
-    }
-    // PORT: Go changes the shared `*TestFile` values; `Repeat` sees them.
-    if changed {
-        result.set_repeat_files(&to_be_compiled, &other_files);
-    }
+    // PORT: Go baselines the transformed text of a content-mapped file here
+    // (compiler_runner.go:350, tsgo#4712); DEL-001 deleted the content
+    // mappers.
+    let to_be_compiled = inputs.to_be_compiled;
+    let other_files = inputs.other_files;
 
     CompilerTest {
         test_name: test_name.to_string(),
@@ -593,27 +573,17 @@ impl CompilerTest {
             ),
             || {
                 let _scope = self.result.enter();
-                let mut files: Vec<TestFile> = self
+                let files: Vec<TestFile> = self
                     .ts_config_files
                     .iter()
                     .chain(&self.to_be_compiled)
                     .chain(&self.other_files)
                     .cloned()
                     .collect();
-                let mut diagnostics = self.result.diagnostics.clone();
-                // tsgo#4712
-                // Content-mapped files' diagnostics are baselined separately (see verifyContentMapper), where they can
-                // be rendered against the correct text; the squiggle renderer here assumes a single coordinate space.
-                let content_mapped = self.content_mapped_file_names();
-                if !content_mapped.is_empty() {
-                    // ts#64159 (compiler_runner.go:350): unit names are rooted
-                    // already, so they are looked up as they are.
-                    files.retain(|f| !content_mapped.contains(&f.unit_name));
-                    diagnostics.retain(|d| {
-                        tsbaseline::diagnostic_file_name(d)
-                            .is_none_or(|name| !content_mapped.contains(&name))
-                    });
-                }
+                let diagnostics = self.result.diagnostics.clone();
+                // PORT: Go leaves out the files that content mappers made and
+                // their diagnostics here (tsgo#4712); DEL-001 deleted the
+                // content mappers.
                 tsbaseline::do_error_baseline(
                     &self.configured_name,
                     &files,
@@ -630,41 +600,9 @@ impl CompilerTest {
         );
     }
 
-    // Go: compiler_runner.go:382 verifyContentMapper
-    pub fn verify_content_mapper(&self, report: Report<'_>, suite_name: &str, is_submodule: bool) {
-        run_subtest(
-            report,
-            "contentmapper",
-            &format!(
-                "Panic on creating content mapper baseline for test {}",
-                self.filename
-            ),
-            || {
-                let _scope = self.result.enter();
-                tsbaseline::do_content_mapper_baseline(
-                    &self.configured_name,
-                    &self.result,
-                    &self.result.diagnostics,
-                    &Options {
-                        subfolder: suite_name.to_string(),
-                        is_submodule,
-                        ..Options::default()
-                    },
-                )
-            },
-        );
-    }
-
-    // Go: compiler_runner.go:392 contentMappedFileNames
-    // contentMappedFileNames returns the set of absolute file names that were produced by a content mapper.
-    // PORT: Go returns a nil map when there are none; that is an empty set.
-    fn content_mapped_file_names(&self) -> HashSet<String> {
-        self.result
-            .content_mapped_source_files()
-            .into_iter()
-            .map(|(file, _)| source_file_file_name(file).to_string())
-            .collect()
-    }
+    // PORT: Go's `verifyContentMapper` and `contentMappedFileNames`
+    // (compiler_runner.go:382-405, tsgo#4712) went with the content mappers
+    // (DEL-001), and with them the `contentmapper` baseline kind.
 
     // Go: compiler_runner.go:406 skippedEmitTests
     fn skipped_emit_test(&self) -> Option<&'static str> {
@@ -1244,7 +1182,6 @@ pub fn run_single_config_test(case: &ConfigCase, report: Report<'_>) {
     let suite = case.suite;
     let is_submodule = case.is_submodule;
     compiler_test.verify_diagnostics(report, suite, is_submodule);
-    compiler_test.verify_content_mapper(report, suite, is_submodule);
     compiler_test.verify_java_script_output(report, suite, is_submodule);
     compiler_test.verify_source_map_output(report, suite, is_submodule);
     compiler_test.verify_source_map_record(report, suite, is_submodule);

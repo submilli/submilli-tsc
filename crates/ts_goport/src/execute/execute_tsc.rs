@@ -24,10 +24,6 @@ use crate::frontend::prelude::*;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::contentmapper::{
-    Host as ContentMapperHost, Project as ContentMapperProject,
-    ProjectSpec as ContentMapperProjectSpec,
-};
 use crate::emitter::program_emit::{EmitOptions, WriteFile, WriteFileData};
 use crate::execute::build::command_line::parse_build_command_line;
 use crate::execute::build::host::TscExtendedConfigCache;
@@ -42,10 +38,8 @@ use crate::execute::tsc::{
     CommandLineResult, CompileTimes, CompilerProgram, DiagnosticReporter, DiagnosticsReporter,
     EmitInput, ExitStatus, ProgramLike, System, SystemParseConfigHost, create_diagnostic_reporter,
     create_report_error_summary, emit_and_report_statistics, get_trace_with_writer_from_sys,
-    new_content_mapper_host, print_build_help, print_help, print_version, write_config_file,
-    write_str,
+    print_build_help, print_help, print_version, write_config_file, write_str,
 };
-#[cfg(not(target_family = "wasm"))]
 use crate::execute::watcher::create_watcher;
 use crate::frontend::json::json_marshal_indent_write;
 use crate::frontend::tsoptions::convert_to_ts_config;
@@ -114,9 +108,7 @@ pub trait TscCompilationHooks {
 
     /// The reporter of each diagnostic in a compile that is not `-b`.
     /// `reporter` is Go's (`CreateDiagnosticReporter`), which writes the
-    /// diagnostic text to the system writer. The default keeps it. The
-    /// wasm package (crates/ts_wasm) returns one that keeps the diagnostics
-    /// as data.
+    /// diagnostic text to the system writer. The default keeps it.
     // PORT: not in Go.
     fn diagnostic_reporter(&self, reporter: DiagnosticReporter) -> DiagnosticReporter {
         reporter
@@ -144,19 +136,6 @@ fn result(status: ExitStatus) -> CommandLineResult {
         status,
         watcher: None,
     }
-}
-
-/// Ends a run that asks for `option`, which the wasm build cannot run:
-/// watch mode needs threads and file events, and `--pprofDir` profiles the
-/// process. crates/ts_wasm refuses both options before tsc runs, with the
-/// same text and status; a response file (`@file`) can still set them.
-/// The gates that call this let the link leave the watch and profile code
-/// out of the wasm module.
-// PORT: not in Go.
-#[cfg(target_family = "wasm")]
-fn wasm_unsupported(option: &str) -> CommandLineResult {
-    eprintln!("error: {option} is not supported by the wasm build");
-    result(ExitStatus::DiagnosticsPresentOutputsSkipped)
 }
 
 // Go: execute/tsc.go:28 startTracingIfNeeded, the warning part. The session
@@ -252,20 +231,8 @@ pub fn tsc_build_compilation(
         return result(ExitStatus::DiagnosticsPresentOutputsSkipped);
     }
 
-    // PORT: not in Go. A wasm build cannot watch or profile (see
-    // `wasm_unsupported`).
-    #[cfg(target_family = "wasm")]
-    if build_command.compiler_options.watch.is_true() {
-        return wasm_unsupported("--watch");
-    }
-    #[cfg(target_family = "wasm")]
-    if !build_command.compiler_options.pprof_dir.is_empty() {
-        return wasm_unsupported("--pprofDir");
-    }
-
     // PORT: Go `defer profileSession.Stop()`. The session stops when it
     // drops at the end of this function (see `crate::pprof`).
-    #[cfg(not(target_family = "wasm"))]
     let _profile_session = if build_command.compiler_options.pprof_dir.is_empty() {
         None
     } else {
@@ -324,15 +291,8 @@ pub fn tsc_compilation(
         return result(ExitStatus::DiagnosticsPresentOutputsSkipped);
     }
 
-    // PORT: not in Go. A wasm build cannot profile (see `wasm_unsupported`).
-    #[cfg(target_family = "wasm")]
-    if !command_line.compiler_options().pprof_dir.is_empty() {
-        return wasm_unsupported("--pprofDir");
-    }
-
     // PORT: Go `defer profileSession.Stop()`. The session stops when it
     // drops at the end of this function (see `crate::pprof`).
-    #[cfg(not(target_family = "wasm"))]
     let _profile_session = if command_line.compiler_options().pprof_dir.is_empty() {
         None
     } else {
@@ -506,11 +466,6 @@ pub fn tsc_compilation(
         return result(status);
     }
     if config_for_compilation.compiler_options().watch.is_true() {
-        // PORT: not in Go. A wasm build cannot watch (see
-        // `wasm_unsupported`).
-        #[cfg(target_family = "wasm")]
-        return wasm_unsupported("--watch");
-        #[cfg(not(target_family = "wasm"))]
         {
             // PORT: Go's symbol id counters are per process, so each build
             // counts on from the ids of the last
@@ -647,8 +602,7 @@ fn program_options(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) ->
 // check (`Program::take_started_check_time`), and its emit time the wait
 // for the rest of the emit.
 // PORT: `sys_rc` is the `Rc` so that the incremental program can keep
-// `sys.Now` (Go passes the method value) and the content mapper host can
-// keep `sys` as its spawner. The body uses `sys: &dyn System`.
+// `sys.Now` (Go passes the method value). The body uses `sys: &dyn System`.
 fn perform_incremental_compilation(
     ctx: &Context,
     sys_rc: &Rc<dyn System>,
@@ -662,16 +616,12 @@ fn perform_incremental_compilation(
 ) -> CommandLineResult {
     let sys: &dyn System = &**sys_rc;
     start_lib_prefetch(sys, &config, testing.is_some(), true);
-    let content_mapper_host = new_content_mapper_host(ctx, sys_rc, config.compiler_options());
-    let content_mapper_project = get_content_mapper_project(content_mapper_host.as_ref(), &config);
-    let _close_content_mapper_project = CloseContentMapperProject(content_mapper_project.clone());
     let host = new_cached_fs_compiler_host(
         &sys.get_current_directory(),
         sys.fs(),
         &sys.default_library_path(),
         Some(extended_config_cache as Rc<dyn ExtendedConfigCache>),
         Some(get_trace_from_sys(sys, config.locale(), testing.clone())),
-        content_mapper_project,
     );
     let config = Rc::new(config);
     let replacement = hooks.program_like();
@@ -703,9 +653,6 @@ fn perform_incremental_compilation(
         )),
     };
     compile_times.borrow_mut().changes_compute_time = since(sys, changes_compute_start);
-    if let Some(content_mapper_host) = &content_mapper_host {
-        compile_times.borrow_mut().content_mapper_times = content_mapper_host.timings();
-    }
     // PORT: the bin check after NewProgram (see `TscCompilationHooks`).
     if let Err(status) = hooks.program_created() {
         stop_tracing(sys);
@@ -752,8 +699,9 @@ fn perform_incremental_compilation(
 }
 
 // Go: execute/tsc.go:356 performCompilation
-// PORT: `sys_rc` is the `Rc` so that the content mapper host can keep
-// `sys` as its spawner. The body uses `sys: &dyn System`.
+// PORT: `sys_rc` is the `Rc` that the incremental compile takes too. The
+// body uses `sys: &dyn System`. Go's content mapper host and project
+// (tsgo#4712) went with the content mappers (DEL-001).
 fn perform_compilation(
     ctx: &Context,
     sys_rc: &Rc<dyn System>,
@@ -767,16 +715,12 @@ fn perform_compilation(
 ) -> CommandLineResult {
     let sys: &dyn System = &**sys_rc;
     start_lib_prefetch(sys, &config, testing.is_some(), true);
-    let content_mapper_host = new_content_mapper_host(ctx, sys_rc, config.compiler_options());
-    let content_mapper_project = get_content_mapper_project(content_mapper_host.as_ref(), &config);
-    let _close_content_mapper_project = CloseContentMapperProject(content_mapper_project.clone());
     let host = new_cached_fs_compiler_host(
         &sys.get_current_directory(),
         sys.fs(),
         &sys.default_library_path(),
         Some(extended_config_cache as Rc<dyn ExtendedConfigCache>),
         Some(get_trace_from_sys(sys, config.locale(), testing.clone())),
-        content_mapper_project,
     );
     let config = Rc::new(config);
 
@@ -785,9 +729,6 @@ fn perform_compilation(
     let parse_start = sys.now();
     install_program(host, config.clone());
     compile_times.borrow_mut().parse_time = since(sys, parse_start);
-    if let Some(content_mapper_host) = &content_mapper_host {
-        compile_times.borrow_mut().content_mapper_times = content_mapper_host.timings();
-    }
     // PORT: the bin check after NewProgram (see `TscCompilationHooks`).
     if let Err(status) = hooks.program_created() {
         stop_tracing(sys);
@@ -835,34 +776,6 @@ pub(crate) fn start_lib_prefetch(
         &sys.default_library_path(),
         roots,
     );
-}
-
-/// Go `defer contentMapperProject.Close()`: closes the project when the
-/// compile function returns.
-struct CloseContentMapperProject(Option<Rc<dyn ContentMapperProject>>);
-
-impl Drop for CloseContentMapperProject {
-    fn drop(&mut self) {
-        if let Some(project) = &self.0 {
-            let _ = project.close();
-        }
-    }
-}
-
-// Go: execute/tsc.go:411 getContentMapperProject (tsgo#4712)
-fn get_content_mapper_project(
-    host: Option<&Rc<dyn ContentMapperHost>>,
-    config: &ParsedCommandLine,
-) -> Option<Rc<dyn ContentMapperProject>> {
-    let host = host?;
-    if config.content_mappers().is_empty() {
-        return None;
-    }
-    host.project(ContentMapperProjectSpec {
-        config_file_name: config.config_name().to_string(),
-        mappers: config.content_mappers().to_vec(),
-        compiler_options: Some(config.compiler_options().clone()),
-    })
 }
 
 // Go: execute/tsc.go:422 showConfig

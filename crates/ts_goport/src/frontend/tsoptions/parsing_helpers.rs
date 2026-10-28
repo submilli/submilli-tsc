@@ -1,4 +1,3 @@
-use crate::contentmapper::Mapper;
 use crate::frontend::json_ext::JsonValue;
 use crate::frontend::prelude::*;
 
@@ -117,102 +116,6 @@ pub fn parse_project_reference(json: &CompilerOptionsValue) -> Option<ProjectRef
     None
 }
 
-// Go: tsoptions/parsinghelpers.go:138 parseContentMapper (tsgo#4712, ts#64581)
-// PORT: Go returns a nilable `*contentmapper.Mapper`; that is an owned
-// `Option<Mapper>`, which the caller changes and then puts in an `Rc`.
-pub fn parse_content_mapper(value: &CompilerOptionsValue) -> (Option<Mapper>, Vec<Diagnostic>) {
-    let CompilerOptionsValue::Map(v) = value else {
-        return (None, Vec::new());
-    };
-    let mut errors: Vec<Diagnostic> = Vec::new();
-    let mut mapper = Mapper::default();
-    if let Some(pkg) = v.get("package") {
-        match pkg {
-            CompilerOptionsValue::String(str) if !str.is_empty() => {
-                mapper.definition.package = str.clone();
-            }
-            _ => errors.push(new_compiler_diagnostic(
-                diag::Compiler_option_0_requires_a_value_of_type_1,
-                args!["contentMapper.package", "string"],
-            )),
-        }
-    } else {
-        errors.push(new_compiler_diagnostic(
-            diag::Compiler_option_0_requires_a_value_of_type_1,
-            args!["contentMapper.package", "string"],
-        ));
-    }
-    if let Some(extensions) = v.get("extensions") {
-        if let Some(strs) = parse_string_array_strict(extensions) {
-            mapper.definition.extensions = strs;
-        } else {
-            errors.push(new_compiler_diagnostic(
-                diag::Compiler_option_0_requires_a_value_of_type_1,
-                args!["contentMapper.extensions", "string[]"],
-            ));
-        }
-    } else {
-        errors.push(new_compiler_diagnostic(
-            diag::Compiler_option_0_requires_a_value_of_type_1,
-            args!["contentMapper.extensions", "string[]"],
-        ));
-    }
-    // A null `outputExtensions` leaves the map nil, and the caller then does
-    // not apply the manifest default (ts#64581).
-    if let Some(output_extensions) = v
-        .get("outputExtensions")
-        .filter(|value| !matches!(value, CompilerOptionsValue::Nil))
-    {
-        if let Some(values) = parse_string_string_map_strict(output_extensions) {
-            mapper.definition.output_extensions = Some(values);
-        } else {
-            errors.push(new_compiler_diagnostic(
-                diag::Compiler_option_0_requires_a_value_of_type_1,
-                args!["contentMapper.outputExtensions", "object or null"],
-            ));
-        }
-    }
-    if let Some(options) = v.get("options") {
-        if !matches!(options, CompilerOptionsValue::Map(_)) {
-            errors.push(new_compiler_diagnostic(
-                diag::Compiler_option_0_requires_a_value_of_type_1,
-                args!["contentMapper.options", "object"],
-            ));
-        } else {
-            // Go: `mapper.Options, _ = json.Marshal(options)` (compact JSON v2).
-            let mut json = String::new();
-            super::tsconfig_p2::stringify_json(options, &mut json);
-            // PORT: a `json.Value` holds Go bytes; the text is in the port
-            // form.
-            mapper.definition.options =
-                JsonValue(crate::scanner_util::go_string_bytes(&json).into_owned());
-        }
-    }
-    if !errors.is_empty() {
-        return (None, errors);
-    }
-    (Some(mapper), errors)
-}
-
-// Go: tsoptions/parsinghelpers.go:183 parseStringStringMapStrict (ts#64581)
-// PORT: Go `(map[string]string, bool)` is an `Option`; the Go map is a
-// `BTreeMap` (see `contentmapper::Definition`).
-pub fn parse_string_string_map_strict(
-    value: &CompilerOptionsValue,
-) -> Option<std::collections::BTreeMap<String, String>> {
-    let CompilerOptionsValue::Map(object) = value else {
-        return None;
-    };
-    let mut result = std::collections::BTreeMap::new();
-    for (key, value) in object {
-        let CompilerOptionsValue::String(str) = value else {
-            return None;
-        };
-        result.insert(key.clone(), str.clone());
-    }
-    Some(result)
-}
-
 // Go: tsoptions/parsinghelpers.go:201 parseStringArrayStrict (tsgo#4712)
 // parseStringArrayStrict returns the string slice and true only if value is an array whose
 // elements are all strings. A missing element or wrong element type yields false.
@@ -251,10 +154,6 @@ pub fn parse_json_to_string_key(
         }
         if let Some(v) = m.get("references") {
             result.insert("references".to_string(), v.clone());
-        }
-        // tsgo#4712
-        if let Some(v) = m.get("contentMappers") {
-            result.insert("contentMappers".to_string(), v.clone());
         }
         if let Some(v) = m.get("extends") {
             if let CompilerOptionsValue::String(str) = v {

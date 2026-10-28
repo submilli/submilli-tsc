@@ -1,4 +1,3 @@
-use crate::contentmapper::Mapper;
 use crate::frontend::prelude::*;
 use crate::frontend::stringutil_ls::equate_string_case_insensitive;
 use std::cell::OnceCell;
@@ -21,25 +20,14 @@ const RECURSIVE_FILE_GLOB_PATTERN: &str = "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,j
 
 impl ParsedCommandLine {
     // Go: tsoptions/parsedcommandline.go:31 (*ParsedCommandLine).fileGlobPatterns (tsgo#4712)
-    // fileGlobPatterns returns the include file glob patterns for this command line, augmenting the
-    // built-in patterns with the extensions registered by its content mappers so that created
-    // content-mapped files are recognized as possible root files.
+    // fileGlobPatterns returns the include file glob patterns for this command line.
+    // PORT: Go adds the extensions of the content mappers; DEL-001 deleted
+    // the content mappers.
     fn file_glob_patterns(&self) -> (String, String) {
-        let mapper_extensions = self.content_mapper_extensions();
-        if mapper_extensions.is_empty() {
-            return (
-                FILE_GLOB_PATTERN.to_string(),
-                RECURSIVE_FILE_GLOB_PATTERN.to_string(),
-            );
-        }
-        let mut extensions: Vec<&str> = Vec::with_capacity(9 + mapper_extensions.len());
-        extensions.extend(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "json"]);
-        for extension in &mapper_extensions {
-            extensions.push(extension.strip_prefix('.').unwrap_or(extension));
-        }
-        let file_glob = format!("*.{{{}}}", extensions.join(","));
-        let recursive_file_glob = format!("**/{file_glob}");
-        (file_glob, recursive_file_glob)
+        (
+            FILE_GLOB_PATTERN.to_string(),
+            RECURSIVE_FILE_GLOB_PATTERN.to_string(),
+        )
     }
 }
 
@@ -470,9 +458,6 @@ pub struct ParsedCommandLine {
     /// maps file names to their paths, used for quick lookups
     pub file_names_by_path: OnceCell<FxHashMap<Path, String>>,
 
-    /// ts#64581: the cache of `content_mapper_extension_rewrites`.
-    pub content_mapper_extension_rewrites: OnceCell<Vec<ExtensionRewrite>>,
-
     pub locale: OnceCell<crate::locale::Locale>,
 }
 
@@ -763,10 +748,10 @@ impl ParsedCommandLine {
                 })
                 .filter(|dts_file_name| !dts_file_name.is_empty())
                 .flat_map(move |dts_file_name| {
-                    // tsgo#4712: no declaration map for a content-mapped file.
-                    let declaration_map =
-                        (self.get_content_mapper_for_file_name(file_name).is_none()
-                            && opts.get_are_declaration_maps_enabled())
+                    // PORT: Go gives a content-mapped file no declaration
+                    // map (tsgo#4712); DEL-001 deleted the content mappers.
+                    let declaration_map = opts
+                        .get_are_declaration_maps_enabled()
                         .then(|| format!("{dts_file_name}.map"));
                     std::iter::once(dts_file_name).chain(declaration_map)
                 });
@@ -913,94 +898,6 @@ impl ParsedCommandLine {
         self.parsed_config.project_references.is_some()
     }
 
-    // Go: tsoptions/parsedcommandline.go:387 (*ParsedCommandLine).ContentMappers (tsgo#4712)
-    pub fn content_mappers(&self) -> &[Rc<Mapper>] {
-        &self.parsed_config.content_mappers
-    }
-
-    // Go: tsoptions/parsedcommandline.go:396 (*ParsedCommandLine).ContentMapperExtensions (tsgo#4712)
-    // ContentMapperExtensions returns the flattened list of file extensions registered by the
-    // config's content mappers.
-    // PORT: Go builds a new slice on each call (`core.FlatMap`).
-    pub fn content_mapper_extensions(&self) -> Vec<String> {
-        self.content_mappers()
-            .iter()
-            .flat_map(|m| m.definition.extensions.iter().cloned())
-            .collect()
-    }
-
-    // Go: tsoptions/parsedcommandline.go:402 (*ParsedCommandLine).ContentMapperExtensionRewrites (ts#64581)
-    /// The output extension rewrites of the content mappers, longest source
-    /// first. Empty (Go nil) when every mapping is an identity.
-    // PORT: a single-threaded `OnceCell` (see the file header); each copy of
-    // the command line computes it again, as Go's new `sync.Once` does.
-    pub fn content_mapper_extension_rewrites(&self) -> &[ExtensionRewrite] {
-        self.content_mapper_extension_rewrites
-            .get_or_init(|| self.compute_content_mapper_extension_rewrites())
-    }
-
-    // Go: tsoptions/parsedcommandline.go:409 (*ParsedCommandLine).computeContentMapperExtensionRewrites (ts#64581)
-    fn compute_content_mapper_extension_rewrites(&self) -> Vec<ExtensionRewrite> {
-        let mut result: Vec<ExtensionRewrite> = Vec::new();
-        let mut has_non_identity_mapping = false;
-        let ignore_case = !self.use_case_sensitive_file_names();
-        for mapper in self.content_mappers() {
-            let output_extensions = mapper.definition.output_extensions.as_ref();
-            for source in &mapper.definition.extensions {
-                let target = match get_content_mapper_output_extension(
-                    output_extensions,
-                    source,
-                    ignore_case,
-                ) {
-                    Some(target)
-                        if !(target == source
-                            || ignore_case && equate_string_case_insensitive(target, source)) =>
-                    {
-                        has_non_identity_mapping = true;
-                        target
-                    }
-                    _ => source,
-                };
-                result.push(ExtensionRewrite {
-                    source: source.clone(),
-                    target: target.to_string(),
-                });
-            }
-        }
-        if !has_non_identity_mapping {
-            return Vec::new();
-        }
-        // Identity entries prevent shorter mappings from claiming a longer registered extension.
-        // The runtime helper uses the first match, so emit the longest extensions first.
-        // PORT: `stable_sort_by` is stable, as Go `slices.SortStableFunc`.
-        crate::gostd::slices::stable_sort_by(&mut result, |a, b| {
-            b.source.len().cmp(&a.source.len())
-        });
-        result
-    }
-
-    // Go: tsoptions/parsedcommandline.go:452 (*ParsedCommandLine).GetContentMapperForFileName (tsgo#4712)
-    // GetContentMapperForFileName returns the configured content mapper whose extensions include fileName,
-    // or nil if no content mapper is registered for the file's extension.
-    // PORT: Go nil is `None`.
-    pub fn get_content_mapper_for_file_name(&self, file_name: &str) -> Option<Rc<Mapper>> {
-        let ignore_case = !self.use_case_sensitive_file_names();
-        let extension = get_longest_extension_from_path(
-            file_name,
-            &self.content_mapper_extensions(),
-            ignore_case,
-        );
-        for mapper in self.content_mappers() {
-            if mapper.definition.extensions.iter().any(|mapper_extension| {
-                extension == *mapper_extension
-                    || ignore_case && equate_string_case_insensitive(&extension, mapper_extension)
-            }) {
-                return Some(mapper.clone());
-            }
-        }
-        None
-    }
-
     // Go: tsoptions/parsedcommandline.go:465 (*ParsedCommandLine).ResolvedProjectReferencePaths
     pub fn resolved_project_reference_paths(&self) -> &[String] {
         self.resolved_project_reference_paths.get_or_init(|| {
@@ -1077,13 +974,8 @@ impl ParsedCommandLine {
                 }
             }
         }
-        // tsgo#4712
-        if self.get_content_mapper_for_file_name(file_name).is_some() {
-            let directory_path = path.get_directory_path();
-            if self.possibly_matches_directory_name(&directory_path) {
-                return true;
-            }
-        }
+        // PORT: Go also matches a content-mapped file name by its directory
+        // here (tsgo#4712); DEL-001 deleted the content mappers.
         let wildcard_directory_globs = self.wildcard_directory_globs();
         if !wildcard_directory_globs.is_empty() {
             for glob in wildcard_directory_globs {
@@ -1158,7 +1050,7 @@ impl ParsedCommandLine {
             self.get_current_directory(),
             Some(&**self.compiler_options()),
             fs,
-            &self.content_mapper_extensions(),
+            &[], // Go's content mapper extensions (DEL-001)
         );
         parsed_config.file_names = file_names;
         ParsedCommandLine {
@@ -1199,31 +1091,6 @@ impl ModuleResolvedProjectReference for ParsedCommandLine {
     }
 }
 
-// Go: tsoptions/parsedcommandline.go:436 getContentMapperOutputExtension (ts#64581)
-/// The output extension that `output_extensions` maps `source_extension` to:
-/// an exact key first, then, when the case is ignored, a key that is equal
-/// without case.
-// PORT: Go ranges over the map in random order for the case-insensitive
-// match; the `BTreeMap` gives the first key in sorted order.
-pub(crate) fn get_content_mapper_output_extension<'a>(
-    output_extensions: Option<&'a std::collections::BTreeMap<String, String>>,
-    source_extension: &str,
-    ignore_case: bool,
-) -> Option<&'a str> {
-    let output_extensions = output_extensions?;
-    if let Some(output) = output_extensions.get(source_extension) {
-        return Some(output);
-    }
-    if ignore_case {
-        for (source, output) in output_extensions {
-            if equate_string_case_insensitive(source, source_extension) {
-                return Some(output);
-            }
-        }
-    }
-    None
-}
-
 // Go: `*ParsedCommandLine` implements `outputpaths.OutputPathsHost`.
 impl OutputPathsHost for ParsedCommandLine {
     fn common_source_directory(&self) -> String {
@@ -1234,14 +1101,6 @@ impl OutputPathsHost for ParsedCommandLine {
     }
     fn use_case_sensitive_file_names(&self) -> bool {
         ParsedCommandLine::use_case_sensitive_file_names(self)
-    }
-    // tsgo#4712
-    fn content_mapper_extensions(&self) -> Vec<String> {
-        ParsedCommandLine::content_mapper_extensions(self)
-    }
-    // ts#64581
-    fn content_mapper_extension_rewrites(&self) -> Vec<ExtensionRewrite> {
-        ParsedCommandLine::content_mapper_extension_rewrites(self).to_vec()
     }
 }
 

@@ -1,7 +1,6 @@
 //! Go `internal/compiler/host.go`: the compiler host that reads and parses
 //! source files and resolves project references.
 
-use crate::contentmapper::{self, Mapper, Project, SourceFiles};
 use crate::frontend::prelude::*;
 use crate::gostd::GoError;
 
@@ -15,23 +14,8 @@ pub trait CompilerHost {
     fn get_current_directory(&self) -> String;
     fn trace(&self, msg: &'static Message, args: Vec<String>);
     fn get_source_file(&self, opts: &SourceFileParseOptions) -> Option<Rc<ParsedSourceFile>>;
-    // GetContentMappedSourceFile produces the source file for a content-mapped (foreign) file by running
-    // the given mapper's transform on the file's content. The caller resolves the mapper (and owns the
-    // failure accounting), so implementations must use it as-is. It returns nil if the file cannot be read,
-    // or an error if the transform fails or the mapper produces invalid position mappings. Implementations
-    // may cache successful results.
-    // Go: host.go:25 CompilerHost.GetContentMappedSourceFiles (tsgo#4712)
-    // PORT: Go returns `(contentmapper.SourceFiles, error)`; a file that
-    // cannot be read is `Ok` with no canonical file.
-    fn get_content_mapped_source_files(
-        &self,
-        parse_options: &SourceFileParseOptions,
-        mapper: &Rc<Mapper>,
-    ) -> Result<SourceFiles, GoError>;
-    // ContentMapperProject returns the project-scoped content mapper used by this host, or nil when the
-    // command line has no content mappers. The project owns transform identity and lifecycle state.
-    // Go: host.go:28 CompilerHost.ContentMapperProject (tsgo#4712)
-    fn content_mapper_project(&self) -> Option<Rc<dyn Project>>;
+    // PORT: Go's `GetContentMappedSourceFiles` and `ContentMapperProject`
+    // (tsgo#4712) went with the content mappers (DEL-001).
     fn get_resolved_project_reference(
         &self,
         file_name: &str,
@@ -89,19 +73,6 @@ pub trait CompilerHost {
         true
     }
 
-    /// True when the parse workers of a program load with this host send
-    /// the transform requests of the content-mapped files ahead of the
-    /// loader, once the loader's first transform opened the mapper project
-    /// (`FileLoader::concurrent_content_mapper_transform`). Then
-    /// `get_content_mapped_source_files` takes what they made
-    /// (`content_mapped_source_files`). The language server's project host
-    /// returns false: its parse cache makes each transform, of the editor
-    /// text.
-    // PORT: not in Go, where the parse goroutines send the transforms.
-    fn prefetch_content_mapped(&self) -> bool {
-        false
-    }
-
     /// The files that `get_source_file` gives now from the host's own
     /// cache, with no read and no parse, by name, with their references.
     /// The parse workers of a program load do not parse these files; they
@@ -139,36 +110,6 @@ pub trait CompilerHost {
     fn release(&self) {}
 }
 
-/// The body of Go `GetContentMappedSourceFiles` of the compiler host
-/// (host.go:100) and of the `tsc -b` project host (build/compilerHost.go:41),
-/// with the transform that a parse worker sent for the file
-/// (`take_prefetched_mapped`) in place of the host's own request.
-// PORT: the worker part is not in Go (see
-// `CompilerHost::prefetch_content_mapped`).
-pub(crate) fn content_mapped_source_files(
-    fs: &dyn Fs,
-    project: &dyn Project,
-    parse_options: &SourceFileParseOptions,
-    mapper: &Rc<Mapper>,
-) -> Result<SourceFiles, GoError> {
-    let (content, ok) = fs.read_file(&parse_options.file_name);
-    if !ok {
-        return Ok(SourceFiles::default());
-    }
-    let prefetched = take_prefetched_mapped(parse_options, &content);
-    let files = contentmapper::transform_and_parse_prefetched(
-        parse_options,
-        &content,
-        mapper,
-        project,
-        prefetched,
-    )?;
-    contentmapper::check_supplemental_file_name_collisions(&files, &|name: &str| {
-        fs.file_exists(name)
-    })?;
-    Ok(files)
-}
-
 /// Go trace callback `func(msg *diagnostics.Message, args ...any)`.
 pub type TraceFn = Rc<dyn Fn(&'static Message, Vec<String>)>;
 
@@ -182,8 +123,6 @@ pub struct CompilerHostImpl {
     // PORT: Go nil interface is `None`.
     extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
     trace: TraceFn,
-    // tsgo#4712. PORT: Go nil interface is `None`.
-    content_mapper_project: Option<Rc<dyn Project>>,
     /// `fs` is `bundled::is_wrapped_os_fs` (maybe behind the cache).
     plain_os_fs: bool,
 }
@@ -202,7 +141,6 @@ pub fn new_cached_fs_compiler_host(
     default_library_path: &str,
     extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
     trace: Option<TraceFn>,
-    content_mapper_project: Option<Rc<dyn Project>>,
 ) -> Rc<dyn CompilerHost> {
     let plain_os_fs = is_wrapped_os_fs(&fs);
     // PERF: on the plain OS file system, the cache's calls go through the
@@ -218,7 +156,6 @@ pub fn new_cached_fs_compiler_host(
         default_library_path,
         extended_config_cache,
         trace,
-        content_mapper_project,
         plain_os_fs,
     )
 }
@@ -240,7 +177,6 @@ pub fn new_compiler_host_over(
         default_library_path,
         None,
         None,
-        None,
         is_wrapped_os_fs(base),
     )
 }
@@ -252,7 +188,6 @@ pub fn new_compiler_host(
     default_library_path: &str,
     extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
     trace: Option<TraceFn>,
-    content_mapper_project: Option<Rc<dyn Project>>,
 ) -> Rc<dyn CompilerHost> {
     let plain_os_fs = is_wrapped_os_fs(&fs);
     new_compiler_host_with(
@@ -261,7 +196,6 @@ pub fn new_compiler_host(
         default_library_path,
         extended_config_cache,
         trace,
-        content_mapper_project,
         plain_os_fs,
     )
 }
@@ -274,7 +208,6 @@ fn new_compiler_host_with(
     default_library_path: &str,
     extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
     trace: Option<TraceFn>,
-    content_mapper_project: Option<Rc<dyn Project>>,
     plain_os_fs: bool,
 ) -> Rc<dyn CompilerHost> {
     // PORT: Go nil func is `None`.
@@ -285,7 +218,6 @@ fn new_compiler_host_with(
         default_library_path: default_library_path.to_string(),
         extended_config_cache,
         trace,
-        content_mapper_project,
         plain_os_fs,
     })
 }
@@ -348,8 +280,7 @@ impl CompilerHost for CompilerHostImpl {
             match take_prefetched(opts, script_kind, Some(text.as_str())) {
                 Prefetched::Parse(file) => return Some(Rc::new(file)),
                 Prefetched::Text(worker_text) => worker_text,
-                Prefetched::Nothing => unpacked_lib_text(&opts.file_name, &text)
-                    .unwrap_or_else(|| FileText::new(text, freeable)),
+                Prefetched::Nothing => FileText::new(text, freeable),
             }
         };
         // Not in Go: while `ast::free_file_versions` is on (`tsc --watch`,
@@ -360,28 +291,6 @@ impl CompilerHost for CompilerHostImpl {
         // that gets none is published static (its nodes are then leaked).
         let _owned_nodes = freeable.then(crate::ast::enter_freeable_parse);
         Some(Rc::new(parse_source_file(opts, text, script_kind)))
-    }
-
-    // Go: host.go:91 (*compilerHost).GetContentMappedSourceFiles (tsgo#4712)
-    fn get_content_mapped_source_files(
-        &self,
-        parse_options: &SourceFileParseOptions,
-        mapper: &Rc<Mapper>,
-    ) -> Result<SourceFiles, GoError> {
-        let Some(project) = &self.content_mapper_project else {
-            return Err(contentmapper::ERR_PROJECT_UNAVAILABLE.clone());
-        };
-        content_mapped_source_files(&*CompilerHost::fs(self), &**project, parse_options, mapper)
-    }
-
-    // PORT: not in Go (see `CompilerHost::prefetch_content_mapped`).
-    fn prefetch_content_mapped(&self) -> bool {
-        true
-    }
-
-    // Go: host.go:106 (*compilerHost).ContentMapperProject (tsgo#4712)
-    fn content_mapper_project(&self) -> Option<Rc<dyn Project>> {
-        self.content_mapper_project.clone()
     }
 
     // Go: host.go:110 (*compilerHost).GetResolvedProjectReference
@@ -404,19 +313,6 @@ impl CompilerHost for CompilerHostImpl {
     fn is_plain_os_fs(&self) -> bool {
         self.plain_os_fs
     }
-}
-
-/// wasm: the unpacked text of bundled lib `file_name` when the file system
-/// showed the same `text`. It lives as long as the process, so a parse of
-/// it leaks no copy. `None` on native, and for other files.
-// PORT: not in Go.
-fn unpacked_lib_text(file_name: &str, text: &str) -> Option<FileText> {
-    if !cfg!(target_family = "wasm") {
-        return None;
-    }
-    bundled_text(file_name)
-        .filter(|&lib| lib == text)
-        .map(FileText::from)
 }
 
 // PORT: Go passes the `*compilerHost` as a `tsoptions.ParseConfigHost`

@@ -23,7 +23,6 @@ pub use goport_util::frontend::vfs;
 // Language-service support files. Not glob-exported in the frontend prelude.
 pub use goport_util::frontend::core_bfs;
 pub use goport_util::frontend::core_binarysearch;
-pub use goport_util::frontend::core_context;
 pub mod core_ls_ext;
 pub use goport_util::frontend::core_nodemodules;
 pub mod core_textchange;

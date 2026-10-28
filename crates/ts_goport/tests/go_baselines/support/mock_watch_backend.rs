@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ts_goport::api::to_rooted_path;
 use ts_goport::execute::watchmanager::{WatchBackend, WatchDirectoryRequest};
 use ts_goport::frontend::tspath;
+use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::fswatch::{self, Event, EventKind};
 use ts_goport::gostd::{GoError, errors};
 

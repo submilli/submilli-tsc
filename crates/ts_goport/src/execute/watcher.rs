@@ -18,13 +18,12 @@
 //! next build has read it (Go drops the old program there). The rest of the
 //! old program is freed after the next build has reported its status.
 
-use crate::contentmapper::{self, Mapper, SourceFiles};
 use crate::execute::build::host::TscExtendedConfigCache;
 use crate::execute::execute_tsc::{get_trace_from_sys, new_frontend_program, os_write_file};
 use crate::execute::incremental;
 use crate::execute::tsc::compile::{
     CommandLineTesting, CompileAndEmitResult, CompileTimes, System, SystemParseConfigHost,
-    new_content_mapper_host, write_str,
+    write_str,
 };
 use crate::execute::tsc::diagnostics::{
     DiagnosticReporter, DiagnosticsReporter, create_watch_status_reporter,
@@ -169,26 +168,6 @@ impl CompilerHost for WatchCompilerHost {
         file
     }
 
-    // PORT: Go embeds the inner host, so these two go to it (tsgo#4712).
-    fn get_content_mapped_source_files(
-        &self,
-        parse_options: &SourceFileParseOptions,
-        mapper: &Rc<Mapper>,
-    ) -> Result<SourceFiles, GoError> {
-        self.compiler_host
-            .get_content_mapped_source_files(parse_options, mapper)
-    }
-
-    fn content_mapper_project(&self) -> Option<Rc<dyn contentmapper::Project>> {
-        self.compiler_host.content_mapper_project()
-    }
-
-    // PORT: not in Go (see `CompilerHost::prefetch_content_mapped`). The
-    // inner host takes the workers' transforms.
-    fn prefetch_content_mapped(&self) -> bool {
-        self.compiler_host.prefetch_content_mapped()
-    }
-
     fn get_resolved_project_reference(
         &self,
         file_name: &str,
@@ -251,14 +230,8 @@ pub struct Watcher {
     report_error_summary: DiagnosticsReporter,
     report_watch_status: DiagnosticReporter,
     testing: Option<Rc<dyn CommandLineTesting>>,
-
-    // contentMapperHost transforms content-mapped files; it is created once per watch session (when
-    // enabled) and reused across cycles. It closes itself when the session context is cancelled (see
-    // contentmapper.New).
-    // PORT: Go nil interfaces are `None`.
-    content_mapper_host: Option<Rc<dyn contentmapper::Host>>,
-    content_mapper_project: Option<Rc<dyn contentmapper::Project>>,
-
+    // PORT: Go's `contentMapperHost` and `contentMapperProject` (tsgo#4712)
+    // went with the content mappers (DEL-001).
     program: Option<incremental::program::Program>,
     /// PORT: not in Go. The program that the last build replaced, without
     /// its program version (released at once, see `retire_program`). Go
@@ -360,8 +333,6 @@ pub fn create_watcher(
             testing.clone(),
         ),
         testing,
-        content_mapper_host: None,
-        content_mapper_project: None,
         program: None,
         retired_program: None,
         extended_config_cache: None,
@@ -393,10 +364,6 @@ impl Watcher {
         // it is freed with its last holder, as Go's GC frees an old
         // `*ast.SourceFile`. The first version of each file stays static.
         crate::ast::set_watch_process();
-        self.content_mapper_host =
-            new_content_mapper_host(ctx, &self.sys, self.config.compiler_options());
-        let config = self.config.clone();
-        self.replace_content_mapper_project(&config);
         self.wm.borrow().lock();
         let extended_config_cache = Rc::new(TscExtendedConfigCache::default());
         self.extended_config_cache = Some(extended_config_cache.clone());
@@ -410,7 +377,6 @@ impl Watcher {
                 self.config.locale(),
                 self.testing.clone(),
             )),
-            self.content_mapper_project.clone(),
         );
         self.program = incremental::program::read_build_info_program(
             &self.config,
@@ -449,66 +415,10 @@ impl Watcher {
         self.wm.borrow().unlock();
 
         if self.testing.is_none() {
-            // The content mapper host closes itself when ctx is cancelled (see contentmapper.New).
             // PORT: Go passes the method value `w.DoCycle`.
             let wm = Rc::clone(&self.wm);
             wm.borrow().run_loop(ctx, &mut || self.do_cycle());
         }
-
-        // Go: if w.contentMapperHost != nil && w.testing == nil { defer w.contentMapperHost.Close() }
-        // PORT: `start` has no early return, so the deferred close runs here.
-        if self.testing.is_none() {
-            if let Some(host) = &self.content_mapper_host {
-                let _ = host.close();
-            }
-        }
-    }
-
-    // Go: execute/watcher.go:178 (*Watcher).replaceContentMapperProject
-    fn replace_content_mapper_project(&mut self, config: &ParsedCommandLine) {
-        let Some(host) = &self.content_mapper_host else {
-            return;
-        };
-        let project = host.project(contentmapper::ProjectSpec {
-            config_file_name: config.config_name().to_string(),
-            mappers: config.content_mappers().to_vec(),
-            compiler_options: Some(config.compiler_options().clone()),
-        });
-        if let Some(old) = &self.content_mapper_project {
-            let _ = old.close();
-        }
-        self.content_mapper_project = project;
-    }
-
-    // Go: execute/watcher.go:193 (*Watcher).contentMapperWatchedFiles
-    fn content_mapper_watched_files(&self) -> Vec<String> {
-        let mut files = Vec::new();
-        for mapper in self.config.content_mappers() {
-            if !mapper.package_directory.is_empty() && mapper.contribution_id.is_empty() {
-                files.push(combine_paths(&mapper.package_directory, &["package.json"]));
-            }
-        }
-        if let Some(project) = &self.content_mapper_project {
-            match project.watched_files() {
-                Ok(dynamic_files) => files.extend(dynamic_files),
-                Err(err) => {
-                    (self.report_diagnostic)(&content_mapper_project_diagnostic(&err));
-                    return files;
-                }
-            }
-        }
-        crate::gostd::slices::stable_sort_by(&mut files, Ord::cmp);
-        files.dedup();
-        files
-    }
-
-    /// The paths of `content_mapper_watched_files`, as a set (Go
-    /// `collections.NewSetFromItems(core.Map(..., tspath.ToPath))`).
-    fn content_mapper_watched_paths(&self, cwd: &str, case_sensitive: bool) -> FxHashSet<Path> {
-        self.content_mapper_watched_files()
-            .iter()
-            .map(|file_name| to_path(file_name, cwd, case_sensitive))
-            .collect()
     }
 
     // Go: execute/watcher.go:213 (*Watcher).computeDesiredWatches
@@ -616,7 +526,9 @@ impl Watcher {
         let (changed_paths, overflow) = self.wm.borrow().drain_events();
         let has_events = !changed_paths.is_empty() || overflow;
 
-        if self.recheck_ts_config(self.content_mapper_manifest_changed(&changed_paths)) {
+        // PORT: Go forces the recheck when a content mapper manifest changed
+        // (tsgo#4712); DEL-001 deleted the content mappers.
+        if self.recheck_ts_config(false) {
             self.wm.borrow().unlock();
             return;
         }
@@ -629,9 +541,6 @@ impl Watcher {
                 let cwd = self.sys.get_current_directory();
                 let program = self.get_program();
                 let program_files = program.files_by_path();
-                let content_mapper_watched_files =
-                    self.content_mapper_watched_paths(&cwd, case_sensitive);
-                let mut content_mapper_config_changed = false;
                 // PORT: Go ranges over a map (random order). Only flags are set.
                 for event_path in changed_paths.keys() {
                     if self.sys.fs().directory_exists(event_path) {
@@ -641,10 +550,6 @@ impl Watcher {
                         continue;
                     }
                     let p = to_path(event_path, &cwd, case_sensitive);
-                    if content_mapper_watched_files.contains(&p) {
-                        content_mapper_config_changed = true;
-                        self.force_full_rebuild = true;
-                    }
                     if self.config.config_file.is_some()
                         && self.config.possibly_matches_file_name(event_path)
                     {
@@ -657,14 +562,9 @@ impl Watcher {
                             continue;
                         }
                     }
-                    if program_files
-                        .get(&p)
-                        .is_some_and(|source_file| !source_file.content_mapper().is_empty())
-                    {
-                        // Canonical mapped files must be transformed again, and supplemental paths are failed
-                        // physical lookups reserved for virtual files. Neither can use single-file AST reuse.
-                        self.force_full_rebuild = true;
-                    } else if !program_files.contains_key(&p) && self.seen_files.contains(&p) {
+                    // PORT: Go forces a full rebuild for a content-mapped file
+                    // first (tsgo#4712); DEL-001 deleted the content mappers.
+                    if !program_files.contains_key(&p) && self.seen_files.contains(&p) {
                         // A non-source build dependency changed. Such dependencies
                         // (e.g. package.json or a previously-missing module path) are
                         // tracked in seenFiles but are not program source files, so a
@@ -672,18 +572,6 @@ impl Watcher {
                         // Module resolution may now differ, so the single-file fast
                         // path is unsafe; force a full rebuild.
                         self.force_full_rebuild = true;
-                    }
-                }
-                if content_mapper_config_changed {
-                    if let Some(project) = &self.content_mapper_project {
-                        if project.refresh().is_err() {
-                            (self.report_diagnostic)(&new_compiler_diagnostic(
-                                diag::The_content_mapper_process_could_not_be_started_or_initialized,
-                                args![],
-                            ));
-                            self.wm.borrow().unlock();
-                            return;
-                        }
                     }
                 }
             } else {
@@ -739,12 +627,10 @@ impl Watcher {
     ) -> bool {
         let case_sensitive = self.sys.fs().use_case_sensitive_file_names();
         let cwd = self.sys.get_current_directory();
-        let content_mapper_watched_files = self.content_mapper_watched_paths(&cwd, case_sensitive);
         for event_path in changed_paths.keys() {
             let p = to_path(event_path, &cwd, case_sensitive);
-            if content_mapper_watched_files.contains(&p) {
-                return true;
-            }
+            // PORT: Go first matches the content mapper watched files
+            // (tsgo#4712); DEL-001 deleted the content mappers.
             if self.seen_files.contains(&p) {
                 return true;
             }
@@ -847,7 +733,6 @@ impl Watcher {
                     self.config.locale(),
                     self.testing.clone(),
                 )),
-                self.content_mapper_project.clone(),
             );
             let host: Rc<dyn CompilerHost> = Rc::new(WatchCompilerHost {
                 compiler_host: inner_host,
@@ -913,7 +798,6 @@ impl Watcher {
                 self.config.locale(),
                 self.testing.clone(),
             )),
-            self.content_mapper_project.clone(),
         );
         let watch_host = Rc::new(WatchCompilerHost {
             compiler_host: inner_host,
@@ -938,9 +822,6 @@ impl Watcher {
         }
         for path in &self.config_file_paths {
             tfs.seen_files.borrow_mut().insert(path.clone());
-        }
-        for path in self.content_mapper_watched_files() {
-            tfs.seen_files.borrow_mut().insert(path);
         }
 
         // Go: compiler.NewProgram(compiler.ProgramOptions{Config, Host})
@@ -1105,10 +986,9 @@ impl Watcher {
         let mut changed_path: Option<&Path> = None;
         let mut changed_count = 0;
         // PORT: Go ranges over a map (random order); at most one path is kept.
-        for (path, file) in old_program.files_by_path() {
-            if !file.content_mapper().is_empty() {
-                continue;
-            }
+        // PORT: Go skips the content-mapped files here (tsgo#4712); DEL-001
+        // deleted the content mappers.
+        for path in old_program.files_by_path().keys() {
             if !self.source_file_cache.borrow().contains_key(path) {
                 changed_path = Some(path);
                 changed_count += 1;
@@ -1242,39 +1122,6 @@ impl Watcher {
         })
     }
 
-    // Go: execute/watcher.go:642 (*Watcher).contentMapperManifestChanged
-    // PORT: Go looks up the map by key; the order does not matter.
-    // ts#64544: the event paths and the manifest compare by path key, so a
-    // manifest event with other casing counts on a case-insensitive file
-    // system.
-    fn content_mapper_manifest_changed(
-        &self,
-        changed_paths: &FxHashMap<String, fswatch::EventKind>,
-    ) -> bool {
-        let compare_paths_options = self.compare_paths_options();
-        let to_key = |path: &str| {
-            to_path(
-                path,
-                &compare_paths_options.current_directory,
-                compare_paths_options.use_case_sensitive_file_names,
-            )
-        };
-        let mut changed_path_keys: Option<FxHashSet<Path>> = None;
-        for mapper in self.config.content_mappers() {
-            if mapper.package_directory.is_empty() || !mapper.contribution_id.is_empty() {
-                continue;
-            }
-            let changed_path_keys = changed_path_keys
-                .get_or_insert_with(|| changed_paths.keys().map(|path| to_key(path)).collect());
-            // ts#63936: `package_directory` is already a real path.
-            let manifest_path = combine_paths(&mapper.package_directory, &["package.json"]);
-            if changed_path_keys.contains(&to_key(&manifest_path)) {
-                return true;
-            }
-        }
-        false
-    }
-
     // Go: execute/watcher.go:663 (*Watcher).recheckTsConfig
     pub fn recheck_ts_config(&mut self, force: bool) -> bool {
         if self.config_file_name.is_empty() {
@@ -1327,7 +1174,6 @@ impl Watcher {
         if self.config.parsed_config != config_parse_result.parsed_config {
             self.config_modified = true;
         }
-        self.replace_content_mapper_project(&config_parse_result);
         self.config = config_parse_result;
         false
     }

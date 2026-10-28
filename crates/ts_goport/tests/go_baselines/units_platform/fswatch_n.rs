@@ -50,7 +50,7 @@ use super::Failures;
 use super::fswatch_watcher::{
     TmpDir, new_tmp_dir, pre_subscribe_sleep, settle_sleep, watcher_event_timeout_base,
 };
-use crate::astnav_api::panic_message;
+use crate::support::subtests::panic_message;
 
 // ----- harness -----------------------------------------------------------
 

@@ -16,7 +16,6 @@
 //!   arshaler: digits only, no fraction or exponent.
 
 use super::hash::*;
-use crate::contentmapper;
 use crate::frontend::prelude::*;
 use crate::gostd::GoError;
 // `vfs::FileInfo` is also in the frontend prelude.
@@ -1455,6 +1454,9 @@ pub struct BuildInfo {
     pub root: Option<Vec<BuildInfoRoot>>,
     pub package_jsons: Option<Vec<String>>,
     pub missing_package_jsons: Option<Vec<String>>,
+    // tsgo#4712. PORT: written only by a run with content mappers, which
+    // DEL-001 deleted; read so that such a build info is not reused
+    // (`content_mapper_identities_match`).
     pub content_mapper_identities: Option<Vec<String>>,
 
     // IncrementalProgram info
@@ -1587,19 +1589,6 @@ impl UnmarshalerFrom for BuildInfo {
     }
 }
 
-// Go: incremental/buildInfo.go:508 ContentMapperIdentities (tsgo#4712)
-// ContentMapperIdentities returns the project's sorted mapper transform identities. A nil project means
-// the compiler host has no configured content mappers.
-// PORT: Go nil (the slice and the project) is `None`.
-pub fn content_mapper_identities(
-    project: Option<&dyn contentmapper::Project>,
-) -> Result<Option<Vec<String>>, GoError> {
-    match project {
-        None => Ok(None),
-        Some(project) => project.identities().map(Some),
-    }
-}
-
 // Go: core/version.go Version, with Effect-TS/tsgo patch 021
 /// The version that build info records, and must record to be reused.
 /// `effect` is whether the program runs the Effect rules
@@ -1642,6 +1631,8 @@ impl BuildInfo {
     // ContentMapperIdentitiesMatch reports whether the content mapper identities recorded in this build info
     // match the given current identities (as produced by ContentMapperIdentities).
     // PORT: Go `slices.Equal` treats nil and empty alike, as `unwrap_or_default` does.
+    // DEL-001 deleted the content mappers, so the callers pass `None` (Go's
+    // identities of a program without a mapper project).
     #[must_use]
     pub fn content_mapper_identities_match(&self, current: Option<&[String]>) -> bool {
         self.content_mapper_identities

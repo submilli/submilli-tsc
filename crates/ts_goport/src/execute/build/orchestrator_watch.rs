@@ -141,49 +141,12 @@ impl Orchestrator {
             if config_changed {
                 continue;
             }
-            // tsgo#4712: a changed mapper package manifest reloads the config.
-            for mapper in resolved.content_mappers() {
-                if mapper.package_directory.is_empty() || !mapper.contribution_id.is_empty() {
-                    continue;
-                }
-                let manifest_path =
-                    self.to_path(&combine_paths(&mapper.package_directory, &["package.json"]));
-                if normalized_paths.contains_key(&manifest_path) {
-                    task.reset_config(self, &path);
-                    *needs_config_update = true;
-                    *needs_update = true;
-                    config_changed = true;
-                    break;
-                }
-            }
-            if config_changed {
-                continue;
-            }
+            // PORT: Go reloads the config when a mapper package manifest
+            // changed, and refreshes the mapper project when a file that a
+            // mapper watches changed (tsgo#4712); DEL-001 deleted the content
+            // mappers.
 
             let mut root_changed = false;
-            // tsgo#4712: a changed file that a mapper watches refreshes the
-            // mapper project. PORT: Go gets no files with the error.
-            if let Some(project) = task.content_mapper_project.clone() {
-                let watched_files = match project.watched_files() {
-                    Ok(watched_files) => watched_files,
-                    Err(err) => {
-                        task.content_mapper_project_err = Some(err);
-                        task.reset_status();
-                        *needs_update = true;
-                        root_changed = true;
-                        Vec::new()
-                    }
-                };
-                for file_name in &watched_files {
-                    if normalized_paths.contains_key(&self.to_path(file_name)) {
-                        task.refresh_content_mapper_project();
-                        task.reset_status();
-                        *needs_update = true;
-                        root_changed = true;
-                        break;
-                    }
-                }
-            }
             let file_names = resolved.file_names();
             let mut roots: FxHashSet<Path> =
                 FxHashSet::with_capacity_and_hasher(file_names.len(), Default::default());
@@ -311,8 +274,7 @@ impl Orchestrator {
         for config in &self.order {
             let path = self.to_path(config);
             let task = self.get_task(&path);
-            // PORT: mutable for Go `task.contentMapperProjectErr = err`.
-            let mut task = task.borrow_mut();
+            let task = task.borrow();
 
             // Watch config file directory
             let config_dir = get_directory_path(&task.config);
@@ -342,38 +304,10 @@ impl Orchestrator {
                     get_normalized_absolute_path(file_name, &self.opts.sys.get_current_directory());
                 // ts#64366: a program file's directory is watched at any depth.
                 self.add_program_file_watch_dir(&mut desired_dirs, &get_directory_path(&abs_path));
-                // tsgo#4712: the directories of the mapper package manifests.
-                // Go does this once per input file.
-                for mapper in resolved.content_mappers() {
-                    if mapper.package_directory.is_empty() || !mapper.contribution_id.is_empty() {
-                        continue;
-                    }
-                    // ts#63936: `package_directory` is already a real path.
-                    let manifest_path = combine_paths(&mapper.package_directory, &["package.json"]);
-                    let dir = get_directory_path(&manifest_path);
-                    if !desired_dirs.covered(&dir) && can_watch_directory(&dir) {
-                        desired_dirs.set(&dir, false);
-                    }
-                }
             }
-            // tsgo#4712: the directories of the files that the mappers watch.
-            // PORT: Go gets no files with the error.
-            if let Some(project) = task.content_mapper_project.clone() {
-                let watched_files = match project.watched_files() {
-                    Ok(watched_files) => watched_files,
-                    Err(err) => {
-                        task.content_mapper_project_err = Some(err);
-                        Vec::new()
-                    }
-                };
-                for file_name in &watched_files {
-                    let abs_path = fs.realpath(file_name);
-                    let dir = get_directory_path(&abs_path);
-                    if !desired_dirs.covered(&dir) && can_watch_directory(&dir) {
-                        desired_dirs.set(&dir, false);
-                    }
-                }
-            }
+            // PORT: Go also watches the directories of the mapper package
+            // manifests and of the files that the mappers watch (tsgo#4712);
+            // DEL-001 deleted the content mappers.
 
             // Non-root dependency directories from buildinfo (e.g. node_modules .d.ts files).
             // PORT: Go reads the entry under `buildInfoEntryMu`; one thread here.

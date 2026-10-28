@@ -1,10 +1,10 @@
 //! Go: internal/testutil/harnessutil/sourcemap_recorder.go, and
 //! `CompilationResult.GetSourceMapRecord` (harnessutil.go:909).
 
-use ts_goport::api::to_rooted_path;
 use ts_goport::baseline::type_symbol::TestFile;
 use ts_goport::frontend::json::append_json_quote;
 use ts_goport::frontend::prelude::*;
+use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::sourcemap::generator::RawSourceMap;
 use ts_goport::sourcemap::lineinfo::create_ecma_line_info;
 use ts_goport::sourcemap::util::try_get_source_mapping_url;

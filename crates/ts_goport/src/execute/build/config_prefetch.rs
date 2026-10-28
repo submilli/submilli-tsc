@@ -515,12 +515,6 @@ fn spawn_threads(shared: &Arc<Shared>, count: usize) {
     if count == 0 {
         return;
     }
-    // wasm32-wasip1 has no threads, so no thread can start. Saying so
-    // leaves the threads out of the wasm module.
-    if cfg!(target_family = "wasm") {
-        lock(&shared.queue).threads -= count;
-        return;
-    }
     let thread_shared = shared.clone();
     // A config parse and the JSON parse of a build info file are recursive
     // (nested JSON values, `extends` chains), so the thread gets the Go

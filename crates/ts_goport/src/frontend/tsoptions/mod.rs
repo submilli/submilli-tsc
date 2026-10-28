@@ -1,7 +1,6 @@
 //! Go package `tsoptions`.
 pub mod command_line_option;
 pub mod command_line_parser;
-pub mod content_mappers;
 pub mod decls;
 pub mod enum_maps;
 pub mod errors;
@@ -14,7 +13,6 @@ pub mod tsconfig_p2;
 pub mod wildcard;
 pub use command_line_option::*;
 pub use command_line_parser::*;
-pub use content_mappers::*;
 pub use decls::*;
 pub use enum_maps::*;
 pub use errors::*;

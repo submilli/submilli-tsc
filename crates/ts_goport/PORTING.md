@@ -5,8 +5,10 @@
 > (`docs/upstream.md`), and this fork works under `AGENTS.md`,
 > `docs/plan.md` and `docs/refactor-rules.md`. The upstream tooling this
 > file names (`scripts/goport`, `scripts/run-cargo-capped.sh`, the release
-> workflows, PGO, BOLT, the benchmark hosts) was deleted in FND-001;
-> ARC-001 replaces this file with `docs/architecture.md`.
+> workflows, PGO, BOLT, the benchmark hosts) was deleted in FND-001; the
+> language service, LSP, project service, API server, IPC, content mappers
+> and the wasm build it describes, with their tests, in DEL-001. ARC-001
+> replaces this file with `docs/architecture.md`.
 
 This crate is a line-by-line port of pinned typescript-go
 `dc37b5249ab60e2bbce936f71b883e6c8136167e`

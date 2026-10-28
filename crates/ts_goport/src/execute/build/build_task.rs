@@ -1,11 +1,10 @@
-use crate::contentmapper;
 use crate::emitter::program_emit::{EmitOptions, WriteFile, WriteFileData};
 use crate::execute::build::command_line::ParsedBuildCommandLine;
 use crate::execute::build::host::{BuildCompilerHost, BuildHost, WrittenPaths};
 use crate::execute::build::up_to_date_status::*;
 use crate::execute::incremental::build_info::{
-    BuildInfoRootInfoReader, build_info_version, content_mapper_identities,
-    is_build_info_file_name_default_library, resolve_build_info_file_name,
+    BuildInfoRootInfoReader, build_info_version, is_build_info_file_name_default_library,
+    resolve_build_info_file_name,
 };
 use crate::execute::incremental::emit_files::{
     buffer_early_emit_writes, flush_writes_on_this_thread, fs_error_text,
@@ -427,12 +426,6 @@ impl<T: Send + 'static> Drop for DropInBackground<T> {
 /// here when that thread cannot start. A value still queued at exit is not
 /// freed.
 pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
-    // wasm32-wasip1 has no threads, so the thread cannot start. Saying so
-    // leaves the thread out of the wasm module.
-    if cfg!(target_family = "wasm") {
-        drop(value);
-        return;
-    }
     type Garbage = Box<dyn Send>;
     static QUEUE: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Garbage>>>> =
         std::sync::OnceLock::new();
@@ -512,16 +505,16 @@ pub trait BuildTaskOrchestrator {
     fn testing(&self) -> Option<Rc<dyn CommandLineTesting>> {
         None
     }
-    // Go: `o.contentMapperHost` (tsgo#4712)
-    fn content_mapper_host(&self) -> Option<Rc<dyn contentmapper::Host>>;
+    // PORT: Go's `o.contentMapperHost` (tsgo#4712) went with the content
+    // mappers (DEL-001).
 }
 
 // Go: build/buildtask.go:56 BuildTask
 // PORT: Go `*tsoptions.ParsedCommandLine` shared with the host cache is
 // `Option<Rc<ParsedCommandLine>>`. Go `*upToDateStatus` is
-// `Option<UpToDateStatus>`. `pending` is a plain bool (see top). Go
-// `contentMapperProjectOnce` (a `sync.Once`) is a bool; Go nil project and
-// error are `None`.
+// `Option<UpToDateStatus>`. `pending` is a plain bool (see top). Go's
+// content mapper project fields (tsgo#4712) went with the content mappers
+// (DEL-001).
 pub struct BuildTask {
     pub config: String,
     pub resolved: Option<Rc<ParsedCommandLine>>,
@@ -546,10 +539,6 @@ pub struct BuildTask {
     pub pending: bool,
     pub is_initial_cycle: bool,
     pub dirty: bool,
-
-    content_mapper_project_once: bool,
-    pub content_mapper_project: Option<Rc<dyn contentmapper::Project>>,
-    pub content_mapper_project_err: Option<GoError>,
 
     // PORT: not in Go. The compile between `build_project_start` and
     // `build_project_finish`.
@@ -664,42 +653,8 @@ impl BuildTask {
             pending: true,
             is_initial_cycle,
             dirty: false,
-            content_mapper_project_once: false,
-            content_mapper_project: None,
-            content_mapper_project_err: None,
             compile: None,
             go_panic: None,
-        }
-    }
-
-    // Go: build/buildtask.go:84 (*BuildTask).getContentMapperProject (tsgo#4712)
-    pub(crate) fn get_content_mapper_project(
-        &mut self,
-        orchestrator: &dyn BuildTaskOrchestrator,
-    ) -> (Option<Rc<dyn contentmapper::Project>>, Option<GoError>) {
-        if !self.content_mapper_project_once {
-            self.content_mapper_project_once = true;
-            if let (Some(host), Some(resolved)) =
-                (orchestrator.content_mapper_host(), self.resolved.as_ref())
-                && !resolved.content_mappers().is_empty()
-            {
-                self.content_mapper_project = host.project(contentmapper::ProjectSpec {
-                    config_file_name: resolved.config_name().to_string(),
-                    mappers: resolved.content_mappers().to_vec(),
-                    compiler_options: Some(resolved.compiler_options().clone()),
-                });
-            }
-        }
-        (
-            self.content_mapper_project.clone(),
-            self.content_mapper_project_err.clone(),
-        )
-    }
-
-    // Go: build/buildtask.go:98 (*BuildTask).refreshContentMapperProject (tsgo#4712)
-    pub(crate) fn refresh_content_mapper_project(&mut self) {
-        if let Some(project) = &self.content_mapper_project {
-            self.content_mapper_project_err = project.refresh().err();
         }
     }
 
@@ -831,12 +786,8 @@ impl BuildTask {
             self.status = Some(self.get_up_to_date_status(orchestrator, path));
             self.report_up_to_date_status(orchestrator);
             if !self.handle_status_that_doesnt_require_build(orchestrator) {
-                if self.compile_and_emit_start(orchestrator, path) {
-                    return true;
-                }
-                // Go `compileAndEmit` returned before the program (the
-                // content mapper project failed); then `updateDownstream`.
-                self.update_downstream(orchestrator, path);
+                self.compile_and_emit_start(orchestrator, path);
+                return true;
             } else {
                 if let Some(resolved) = self.resolved.clone() {
                     for diagnostic in resolved.get_config_file_parsing_diagnostics() {
@@ -963,9 +914,9 @@ impl BuildTask {
     }
 
     // Go: build/buildtask.go:223 (*BuildTask).compileAndEmit, up to
-    // `incremental.NewProgram` (see `build_project_start`). It returns
-    // false when Go returns before the program (the content mapper project
-    // failed): then there is nothing for `compile_and_emit_finish`.
+    // `incremental.NewProgram` (see `build_project_start`). Go returns before
+    // the program when the content mapper project failed (tsgo#4712);
+    // DEL-001 deleted the content mappers.
     // PORT: the program is a program version of this multi-program process
     // (`program::new_program_version`), made on this thread, the loading
     // thread of every program of the build. It is current
@@ -981,7 +932,7 @@ impl BuildTask {
         &mut self,
         orchestrator: &dyn BuildTaskOrchestrator,
         path: &Path,
-    ) -> bool {
+    ) {
         self.errors = Vec::new();
         self.held_file_versions = Vec::new();
         let command = orchestrator.command();
@@ -1054,14 +1005,6 @@ impl BuildTask {
         }
         let build_info_read_start = sys.now();
         let mut old_program = None;
-        let (content_mapper_project, err) = self.get_content_mapper_project(orchestrator);
-        if let Some(err) = err {
-            // Go `t.reportDiagnostic` writes to `&t.result.builder`.
-            self.report_diagnostic(content_mapper_project_diagnostic(&err));
-            self.status = Some(UpToDateStatus::new(UpToDateStatusType::BuildErrors));
-            self.result_mut().exit_status = ExitStatus::DiagnosticsPresentOutputsSkipped;
-            return false;
-        }
         let compiler_host = Rc::new(BuildCompilerHost {
             host: host.clone(),
             trace: get_trace_with_writer_from_sys(
@@ -1069,7 +1012,6 @@ impl BuildTask {
                 command.locale(),
                 testing.clone(),
             ),
-            content_mapper_project,
         });
         if !command.build_options.force.is_true() {
             // Go: `ReadBuildInfoProgram(t.resolved, o.host, compilerHost)`.
@@ -1172,7 +1114,6 @@ impl BuildTask {
             emit_started,
             started_times,
         });
-        true
     }
 
     // Go: build/buildtask.go:223 (*BuildTask).compileAndEmit, from
@@ -1502,19 +1443,9 @@ impl BuildTask {
 
         // If a configured content mapper's identity has changed, files it produced may be stale.
         // (tsgo#4712)
-        let (content_mapper_project, err) = self.get_content_mapper_project(orchestrator);
-        let (content_mapper_identities, identity_err) =
-            match content_mapper_identities(content_mapper_project.as_deref()) {
-                Ok(identities) => (identities, None),
-                Err(identity_err) => (None, Some(identity_err)),
-            };
-        if let Some(identity_err) = &identity_err {
-            self.content_mapper_project_err = Some(identity_err.clone());
-        }
-        if err.is_some()
-            || identity_err.is_some()
-            || !build_info.content_mapper_identities_match(content_mapper_identities.as_deref())
-        {
+        // PORT: DEL-001 deleted the content mappers, so the project, its
+        // error and its identities are Go's of a task without mappers.
+        if !build_info.content_mapper_identities_match(None) {
             return UpToDateStatus::with_data(
                 UpToDateStatusType::OutOfDateOptions,
                 UpToDateStatusData::String(build_info_path),
@@ -1746,6 +1677,8 @@ impl BuildTask {
                     continue;
                 }
                 // ts#63936: a supplemental file that exists is an input like any other.
+                // PORT: the check reads only the shape of the path, so it
+                // stays after DEL-001 deleted the content mappers.
                 if is_content_mapper_supplemental_build_info_path(input_path, reader.roots())
                     && !orchestrator.fs().file_exists(input_file)
                 {
@@ -2195,8 +2128,8 @@ impl BuildTask {
 
     /// PORT: not in Go (perf). Drops what a prefetch thread made for the
     /// check of this task (`BuildInfoEntry::status_prefetch`) when the check
-    /// did not take it: it returned before (a content mapper error, errors
-    /// in the build info), or only the compile read the build info. The
+    /// did not take it: it returned before (errors in the build info), or
+    /// only the compile read the build info. The
     /// entry can outlive the build (watch reuses it when the compile writes
     /// no build info), and the mtimes in it are of this build: the check of
     /// a later build reads the file system, as Go's does
@@ -2368,10 +2301,17 @@ fn reader_of<'a>(
     }
 }
 
+// Go: contentmapper/contentmapper.go:64 supportedVirtualExtensions
+const SUPPORTED_VIRTUAL_EXTENSIONS: [&str; 9] =
+    ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "json"];
+
 // Go: build/buildtask.go:623 isContentMapperSupplementalBuildInfoPath (tsgo#4712)
 // PORT: Go `strconv.Atoi(index) == nil` is `index.parse::<i64>().is_ok()`:
 // both take an optional sign and decimal digits, and fail on an empty
 // text and on overflow of a 64-bit int.
+// PORT: Go `contentmapper.IsSupportedVirtualExtension("." + extension)`
+// is `SUPPORTED_VIRTUAL_EXTENSIONS`, without the dots (DEL-001 deleted the
+// `contentmapper` package).
 fn is_content_mapper_supplemental_build_info_path<'a>(
     input_path: &Path,
     roots: impl Iterator<Item = &'a Path>,
@@ -2390,9 +2330,7 @@ fn is_content_mapper_supplemental_build_info_path<'a>(
         if extension.is_empty() {
             continue;
         }
-        if index.parse::<i64>().is_ok()
-            && contentmapper::is_supported_virtual_extension(&format!(".{extension}"))
-        {
+        if index.parse::<i64>().is_ok() && SUPPORTED_VIRTUAL_EXTENSIONS.contains(&extension) {
             return true;
         }
     }

@@ -1,15 +1,16 @@
 pub mod baseline;
 pub mod child;
-pub mod contentmappertest;
 pub mod fsbaselineutil;
 pub mod harnessutil;
 pub mod iovfs;
+pub mod jstest;
 pub mod mock_watch_backend;
 pub mod patience;
 pub mod readable_build_info;
 pub mod runner;
 mod smoke;
 pub mod stringtestutil;
+pub mod subtests;
 pub mod test_sys;
 pub mod vfstest;
 mod vfstest_test;

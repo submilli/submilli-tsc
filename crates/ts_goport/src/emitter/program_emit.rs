@@ -580,12 +580,9 @@ fn file_emit(source_file: Node, target: &EmitterOptions) -> FileEmit {
     let emit_only = target.emit_only;
     let options = options();
     // With `noEmit` the JS part only sets `emit_skipped`: not worth a job.
-    // #4712: a content-mapped file has no JS output path
-    // (`get_output_paths_for_file`).
     let has_js = matches!(emit_only, EmitOnly::All | EmitOnly::Js)
         && !options.emit_declaration_only.is_true()
-        && !options.no_emit.is_true()
-        && source_file_content_mapper(source_file).is_empty();
+        && !options.no_emit.is_true();
     if !has_js || js_emit_needs_checker(source_file) {
         return FileEmit::OnChecker;
     }
@@ -1184,12 +1181,7 @@ enum TwinTree {
     /// A JS file (`JsPrint`).
     Js,
     /// A d.ts file (`DeclarationPrint`).
-    Declaration {
-        /// `DeclarationPrint::content_mapped_source`: a parsed SourceFile,
-        /// which every thread reads.
-        content_mapped_source: Node,
-        emit_declaration_map: bool,
-    },
+    Declaration { emit_declaration_map: bool },
 }
 
 /// The JS prints sent to twins in this process (`js_twin_print_count`).
@@ -1220,15 +1212,11 @@ impl TwinPrint {
     fn declaration(emitter: Emitter, print: DeclarationPrint, check: bool) -> Self {
         let root = print.source_file;
         let tree = TwinTree::Declaration {
-            content_mapped_source: print.content_mapped_source,
             emit_declaration_map: print.emit_declaration_map,
         };
-        // The walk skips a parsed `content_mapped_source`.
-        let (tables, pack) = export_print(
-            &print.emit_context,
-            &[root, print.content_mapped_source],
-            check,
-        );
+        // PORT: Go's `contentMappedSource` (#4712), a parsed SourceFile that
+        // the walk skipped, went with the content mappers (DEL-001).
+        let (tables, pack) = export_print(&print.emit_context, &[root], check);
         let expected = check
             .then(|| record_print(&emitter, |recorder| recorder.finish_declaration_part(print)));
         Self::from_parts(emitter, root, tree, tables, pack, expected)
@@ -1322,11 +1310,9 @@ impl TwinPrint {
         match self.tree {
             TwinTree::Js => emitter.finish_js_part(JsPrint::new(self.root, emit_context)),
             TwinTree::Declaration {
-                content_mapped_source,
                 emit_declaration_map,
             } => emitter.finish_declaration_part(DeclarationPrint::new(
                 self.root,
-                content_mapped_source,
                 emit_declaration_map,
                 emit_context,
             )),

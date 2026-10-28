@@ -1413,8 +1413,8 @@ impl Checker {
 // checkers. Here the checker binds the program first if nothing has
 // (`program::bind_all`), then copies the program's binder symbols
 // (`program::bound_symbols`) as its own symbol arena
-// (`SymbolArena::for_checker`). `with_symbols` takes another copy (the
-// API's persistent checker, `ls_program::new_api_checker`).
+// (`SymbolArena::for_checker`). `with_symbols` takes another copy (it was
+// the API's persistent checker's; DEL-001 deleted the API).
 // PORT: the checker reads its program through `program` and
 // `compiler_options`, but the `program.rs` functions it calls read the
 // current program (`prog()`). A thread that holds checkers of several

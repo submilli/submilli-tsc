@@ -305,16 +305,6 @@ impl OutputPathsHost for ProgramHost {
     fn use_case_sensitive_file_names(&self) -> bool {
         crate::program::use_case_sensitive_file_names()
     }
-
-    // tsgo#4712: Go `Program.ContentMapperExtensions` (program.go:550).
-    fn content_mapper_extensions(&self) -> Vec<String> {
-        crate::program::content_mapper_extensions()
-    }
-
-    // Go: compiler/program.go:552 ContentMapperExtensionRewrites (ts#64581)
-    fn content_mapper_extension_rewrites(&self) -> Vec<crate::frontend::tspath::ExtensionRewrite> {
-        crate::program::content_mapper_extension_rewrites()
-    }
 }
 
 impl ModuleSpecifierGenerationHost for ProgramHost {
@@ -331,16 +321,6 @@ impl ModuleSpecifierGenerationHost for ProgramHost {
 
     fn common_source_directory(&self) -> String {
         crate::program::common_source_directory().to_string()
-    }
-
-    // Go: compiler/program.go:550 ContentMapperExtensions (tsgo#4712)
-    fn content_mapper_extensions(&self) -> Vec<String> {
-        crate::program::content_mapper_extensions()
-    }
-
-    // Go: compiler/program.go:552 ContentMapperExtensionRewrites (ts#64581)
-    fn content_mapper_extension_rewrites(&self) -> Vec<crate::frontend::tspath::ExtensionRewrite> {
-        crate::program::content_mapper_extension_rewrites()
     }
 
     // Go: compiler/program.go:164 GetGlobalTypingsCacheLocation

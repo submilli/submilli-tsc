@@ -1,8 +1,7 @@
-//! Rust ports of the Go compiler, emit and language service unit tests
-//! (sub-track S3): ast, scanner, parser, sourcemap, module,
-//! modulespecifiers, outputpaths, compiler, checker, execute/build,
-//! execute/incremental, execute/tsc, printer, transformers/tstransforms, ls,
-//! ls/lsconv and ls/lsutil, with the Go test helpers testutil/parsetestutil
+//! Rust ports of the Go compiler and emit unit tests (sub-track S3): ast,
+//! scanner, parser, sourcemap, module, modulespecifiers, outputpaths,
+//! compiler, checker, execute/build, execute/incremental, execute/tsc,
+//! printer and transformers/tstransforms, with the Go test helpers testutil/parsetestutil
 //! and testutil/emittestutil. `effect_api_stability_tests` ports small
 //! Effect-TS/tsgo `internal/typeparser` tests.
 //!
@@ -22,7 +21,7 @@
 //! override are process-wide in the port.
 
 mod ast_tests;
-mod buildinfo_contentmapper_tests;
+mod buildinfo_identity_tests;
 mod checker_tests;
 mod checkerpool_tests;
 mod childprog;
@@ -30,8 +29,6 @@ mod clean_tests;
 mod effect_api_stability_tests;
 mod emittestutil;
 mod execute_tests;
-mod ls_tests;
-mod ls_userprefs;
 mod module_tests;
 mod outputpaths_tests;
 mod parsetestutil;
@@ -44,7 +41,7 @@ mod scanner_parser;
 mod sourcemap_generator;
 mod tstransforms;
 
-pub(crate) use crate::astnav_api::Subtests;
+pub(crate) use crate::support::subtests::Subtests;
 use ts_goport::prelude::*;
 
 /// Go `nil` for a node, node list or modifier list argument. The parameter

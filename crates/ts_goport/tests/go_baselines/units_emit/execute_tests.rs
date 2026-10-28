@@ -14,9 +14,7 @@ use crate::support::vfstest;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use ts_goport::contentmapper::ProcessExitState;
 use ts_goport::execute::build::command_line::parse_build_command_line;
 use ts_goport::execute::build::host::TscExtendedConfigCache;
 use ts_goport::execute::build::orchestrator::{Options, new_orchestrator};
@@ -29,7 +27,7 @@ use ts_goport::frontend::tsoptions::{
 use ts_goport::frontend::vfs::Fs;
 use ts_goport::frontend::vfs::wrapvfs::{Replacements, wrapvfs_wrap};
 use ts_goport::fswatch::EventKind;
-use ts_goport::gostd::{GoError, context};
+use ts_goport::gostd::context;
 
 // ---------------------------------------------------------------------------
 // execute/build/graph_test.go
@@ -434,14 +432,6 @@ impl System for SchedulingTestSystem {
     }
     fn get_environment_variable(&self, name: &str) -> (String, bool) {
         System::get_environment_variable(&*self.test_sys, name)
-    }
-    fn spawn(
-        &self,
-        command: &[String],
-        dir: &str,
-        stderr: Option<Box<dyn std::io::Write + Send>>,
-    ) -> Result<Arc<dyn ProcessExitState>, GoError> {
-        System::spawn(&*self.test_sys, command, dir, stderr)
     }
     fn now(&self) -> SystemTime {
         System::now(&*self.test_sys)

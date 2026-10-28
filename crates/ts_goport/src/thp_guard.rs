@@ -23,10 +23,9 @@
 //!   the run faulted before stay. The flag changes only the later faults.
 //!   The wait between two reads (`next_poll`) is 5 ms near the limit and
 //!   up to 50 ms far above it. A process that lives on after its first
-//!   build (`long_running`: watch mode, `--lsp`, `--api`) starts no
-//!   watcher. Its polls cost CPU on every edit for up to `WATCH_FOR`
-//!   (dropin1 diag: 9 to 22 ms per edit window), and an LSP server builds
-//!   nothing until a request comes.
+//!   build (`long_running`: watch mode) starts no watcher. Its polls cost
+//!   CPU on every edit for up to `WATCH_FOR` (dropin1 diag: 9 to 22 ms per
+//!   edit window).
 //!
 //! The guard also tells `bin/tsgo.rs` `launch` whether the run ends on
 //! 4 KiB pages (`huge_pages`), so that it runs the work in a worker process
@@ -258,24 +257,16 @@ pub fn thp_guard() -> bool {
 }
 
 /// Whether this process lives on after its first build, so `thp_guard`
-/// starts no watcher and `bin/tsgo.rs` `launch` starts no worker: `--lsp` or
-/// `--api` as the first argument (Go cmd/tsc `runMain`), or a watch option
-/// anywhere (`--watch` or `-w`; Go `getInputOptionName`: one or two leading
-/// '-', any case). It reads the process arguments, so it allocates.
+/// starts no watcher and `bin/tsgo.rs` `launch` starts no worker: a watch
+/// option anywhere (`--watch` or `-w`; Go `getInputOptionName`: one or two
+/// leading '-', any case). It reads the process arguments, so it allocates.
 pub fn long_running() -> bool {
-    let mut args = std::env::args_os().skip(1);
-    let watch = |a: &std::ffi::OsString| {
+    std::env::args_os().skip(1).any(|a| {
         a.to_str()
             .and_then(|a| a.strip_prefix('-'))
             .map(|a| a.strip_prefix('-').unwrap_or(a))
             .is_some_and(|a| a.eq_ignore_ascii_case("watch") || a.eq_ignore_ascii_case("w"))
-    };
-    match args.next() {
-        None => false,
-        Some(first) => {
-            first == "--lsp" || first == "--api" || watch(&first) || args.any(|a| watch(&a))
-        }
-    }
+    })
 }
 
 /// Prints `args` as one `goport thp_guard:` line on stderr when `debug`.

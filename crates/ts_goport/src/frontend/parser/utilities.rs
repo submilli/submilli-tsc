@@ -244,7 +244,6 @@ pub fn parse_with_options(
     if own.file_name != opts.file_name
         || own.path != opts.path
         || reads_module_indicator_options(file)
-        || !file.content_mapper().is_empty()
     {
         return None;
     }

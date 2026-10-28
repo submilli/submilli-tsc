@@ -89,16 +89,6 @@ pub(super) struct GoSharedState {
     /// Go `Program.toPath` inputs.
     current_directory: String,
     use_case_sensitive_file_names: bool,
-    /// #4712: Go `Program.ContentMapperExtensions` (the extensions of the
-    /// command line).
-    content_mapper_extensions: Vec<String>,
-    /// ts#64581: Go `Program.ContentMapperExtensionRewrites` (the output
-    /// extension rewrites of the command line).
-    content_mapper_extension_rewrites: Vec<crate::frontend::tspath::ExtensionRewrite>,
-    /// #4712: Go `Program.contentMapperOptionDiagnostics`.
-    // PORT: `NewProgram` has no field for it, so the program version keeps
-    // it (see `GoSharedState::new`).
-    content_mapper_option_diagnostics: Vec<Diagnostic>,
     /// Not in Go: true when the tables of this version started from those
     /// of the version it was updated from (`reused_tables`), false when
     /// they were built from its files alone (`full_tables`). Tests read it
@@ -259,14 +249,12 @@ pub(super) fn update_program_version(
     // the changed file. A new cached host over the OS file system reads it
     // again.
     let host_cwd = old_np.host().get_current_directory();
-    // #4712: no content mapper project (see `load_config`).
     let host = new_cached_fs_compiler_host(
         &host_cwd,
         bundled::wrap_fs(osvfs_fs()),
         &bundled::lib_path(),
         None,
         Some(trace_from_sys()),
-        None,
     );
     let changed_path = crate::frontend::tspath::to_path(
         changed_file,
@@ -367,7 +355,7 @@ fn finish_symlink_seed(
 /// never uses the cache makes none of its `realpath` calls, as in Go. Where
 /// a seed cannot be finished on another thread (`SymlinkSeed::of`), the
 /// cache itself. Does nothing on another thread, which was seeded after
-/// this, or for an alias resolver program.
+/// this, or for a program without a Go frontend.
 // PERF (syscut1): the cache took 62 `realpath` calls (open, readlink,
 // close) in a VS Code `--noEmit` check, where Go makes none.
 pub(super) fn build_lazy_shared_state() {
@@ -568,7 +556,6 @@ impl SymlinkSeed {
         let options = frontend.options();
         if !frontend.host().is_plain_os_fs()
             || !frontend.get_resolved_project_references().is_empty()
-            || !frontend.content_mapper_extensions().is_empty()
             || (options.get_emit_declarations() && !options.no_emit.is_true())
         {
             if let Some(stats) = stats {
@@ -744,7 +731,7 @@ pub(super) fn publish_parsed_files(cwd: &str) {
 // `ParseOptions()` (the name, path and module indicator options of
 // `info`), `ScriptKind` and `Text()` (the store text). So every file that
 // a node handle can read parses its JSDoc, with or without a program: a
-// file of the current program, of an alias resolver program, or of a
+// file of the current program, of a program without a Go frontend, or of a
 // released program version that only the parse cache keeps (editfuzz2
 // P2-1, which reached `unported!` when no live program had the file).
 pub(super) fn resolve_lazy_js_doc(
@@ -936,22 +923,10 @@ fn load_config(
     );
 
     // Go: tsc.go:307 NewCachedFSCompilerHost, tsc.go:321 NewProgram.
-    // #4712: the last argument is Go `contentMapperProject` (tsc.go:303
-    // `getContentMapperProject(tsc.NewContentMapperHost(ctx, sys, options),
-    // config)`).
-    // PORT: Go makes a content mapper host only with `runExternalCode`, and
-    // the host spawns the mapper processes through `sys.Spawn`. The port has
-    // no OS spawner here, so the host has no content mapper project: Go's
-    // value without `runExternalCode`. A content-mapped file then fails its
-    // transform with `ErrProjectUnavailable`, as in Go without that option.
-    let host = new_cached_fs_compiler_host(
-        &cwd,
-        fs,
-        &bundled::lib_path(),
-        None,
-        Some(trace_from_sys()),
-        None,
-    );
+    // PORT: Go's last argument, the content mapper project (tsgo#4712), went
+    // with the content mappers (DEL-001).
+    let host =
+        new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None, Some(trace_from_sys()));
     Ok(ProgramOptions {
         host,
         config: Rc::new(config),
@@ -1157,7 +1132,6 @@ fn build_program(
         cwd: intern_program_str(&cwd),
         use_case_sensitive_file_names,
         common_source_directory: Some(common_source_directory),
-        alias_resolver: false,
         tables: TablesSlot::new(tables, one_program),
     };
     assert!(program.state.set(program_state).is_ok());
@@ -1393,26 +1367,25 @@ impl TableParts {
                 })
                 .collect()
         };
-        let ((file_by_path, other_files), file_meta) =
-            if np.single_threaded() || cfg!(target_family = "wasm") {
+        let ((file_by_path, other_files), file_meta) = if np.single_threaded() {
+            beside();
+            (slots(), meta())
+        } else {
+            std::thread::scope(|scope| {
+                // `slots` and `meta` borrow only, so they are `Copy`: a
+                // part whose thread cannot start is made here.
+                let slots_thread = crate::program::helper_thread(scope, "goport-tables", slots);
+                let meta_thread = crate::program::helper_thread(scope, "goport-tables", meta);
                 beside();
-                (slots(), meta())
-            } else {
-                std::thread::scope(|scope| {
-                    // `slots` and `meta` borrow only, so they are `Copy`: a
-                    // part whose thread cannot start is made here.
-                    let slots_thread = crate::program::helper_thread(scope, "goport-tables", slots);
-                    let meta_thread = crate::program::helper_thread(scope, "goport-tables", meta);
-                    beside();
-                    fn join<T>(result: std::thread::Result<T>) -> T {
-                        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    }
-                    (
-                        slots_thread.map_or_else(slots, |thread| join(thread.join())),
-                        meta_thread.map_or_else(meta, |thread| join(thread.join())),
-                    )
-                })
-            };
+                fn join<T>(result: std::thread::Result<T>) -> T {
+                    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                }
+                (
+                    slots_thread.map_or_else(slots, |thread| join(thread.join())),
+                    meta_thread.map_or_else(meta, |thread| join(thread.join())),
+                )
+            })
+        };
         TableParts {
             source_file_order,
             other_files,
@@ -1536,35 +1509,6 @@ fn common_source_directory_of(p: &NewProgram) -> String {
         p.use_case_sensitive_file_names(),
         None,
     )
-}
-
-// Go: compiler/program.go:857 collectContentMapperOptionDiagnostics (#4712)
-// PORT: returns the list; Go sets `p.contentMapperOptionDiagnostics`.
-fn collect_content_mapper_option_diagnostics(p: &NewProgram) -> Vec<Diagnostic> {
-    // Go: compiler/program.go:159 ContentMapperProject
-    let Some(project) = p.host().content_mapper_project() else {
-        return Vec::new();
-    };
-    let option_diagnostics = project.diagnostics();
-    option_diagnostics
-        .iter()
-        .map(|diagnostic| {
-            let (file, loc) =
-                crate::frontend::tsoptions::get_content_mapper_option_diagnostic_location(
-                    Some(p.command_line().as_ref()),
-                    &diagnostic.mapper,
-                    &diagnostic.path,
-                );
-            crate::ast::new_external_diagnostic(
-                file,
-                loc,
-                &diagnostic.source,
-                crate::diagnostics::Category::Error,
-                diagnostic.code,
-                &diagnostic.message_text,
-            )
-        })
-        .collect()
 }
 
 /// Go `getTraceFromSys` (tsc.go:280) with no testing hooks:
@@ -1749,21 +1693,6 @@ impl GoSharedState {
             }
         });
         let resolved_modules = Arc::clone(&files.resolved_modules);
-        // #4712: Go `NewProgram` collects the content mapper option
-        // diagnostics (`collectContentMapperOptionDiagnostics`), and
-        // `ReuseProgram` clones the list of the program it reuses. A reused
-        // program shares the processed files of that program.
-        let content_mapper_option_diagnostics = match previous {
-            Some((old, old_shared))
-                if Arc::ptr_eq(
-                    &files.resolved_modules,
-                    &old.processed_files.resolved_modules,
-                ) =>
-            {
-                old_shared.content_mapper_option_diagnostics.clone()
-            }
-            _ => collect_content_mapper_option_diagnostics(p),
-        };
         let jsx_runtime_import_specifiers = files
             .jsx_runtime_import_specifiers
             .iter()
@@ -1917,11 +1846,6 @@ impl GoSharedState {
             // The directory of the program's path keys (`NewProgram::to_path`).
             current_directory: p.host().get_current_directory(),
             use_case_sensitive_file_names: p.use_case_sensitive_file_names(),
-            // #4712
-            content_mapper_extensions: p.command_line().content_mapper_extensions(),
-            // ts#64581
-            content_mapper_extension_rewrites: p.content_mapper_extension_rewrites().to_vec(),
-            content_mapper_option_diagnostics,
             resolved_modules,
             jsx_runtime_import_specifiers,
             import_helpers_import_specifiers,
@@ -1942,23 +1866,6 @@ impl GoSharedState {
             source_files_found_searching_node_modules,
             from_old_tables: reused.is_some(),
         }
-    }
-
-    // Go: compiler/program.go:550 ContentMapperExtensions (#4712)
-    pub(super) fn content_mapper_extensions(&self) -> &[String] {
-        &self.content_mapper_extensions
-    }
-
-    // Go: compiler/program.go:552 ContentMapperExtensionRewrites (ts#64581)
-    pub(super) fn content_mapper_extension_rewrites(
-        &self,
-    ) -> &[crate::frontend::tspath::ExtensionRewrite] {
-        &self.content_mapper_extension_rewrites
-    }
-
-    /// Go `Program.contentMapperOptionDiagnostics` (#4712).
-    pub(super) fn content_mapper_option_diagnostics(&self) -> &[Diagnostic] {
-        &self.content_mapper_option_diagnostics
     }
 
     // Go: compiler/program.go:207 GetSourceOfProjectReferenceIfOutputIncluded

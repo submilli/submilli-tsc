@@ -1,6 +1,6 @@
 //! Rust port of the pinned typescript-go baseline tests: execute/tsctests
-//! (tsc, tsbuild, tscWatch, tsbuildWatch), tsoptions, config, astnav and
-//! api. Each generated baseline is compared byte for byte with
+//! (tsc, tsbuild, tscWatch, tsbuildWatch), tsoptions, config, the compiler
+//! runner and the unit tests. Each generated baseline is compared byte for byte with
 //! `testdata/baselines/reference` of the Go checkout.
 //!
 //! Run: `cargo test --release -p ts_goport --test go_baselines`.
@@ -19,9 +19,7 @@
     clippy::type_complexity,
     dead_code
 )]
-mod astnav_api;
 mod compiler_runner;
-mod project_lsp;
 mod support;
 mod tsctests;
 mod tsoptions;

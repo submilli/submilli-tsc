@@ -12,8 +12,6 @@ use std::rc::Weak;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use crate::contentmapper::{ConcurrentTransform, PrefetchedTransform};
-
 // Go: filesparser.go:19 parseTask
 // PORT: Go `*parseTask` is shared by the root task list, sub task lists,
 // `parseTaskData.tasks` and `loadedTask`, and changed through all of them.
@@ -29,8 +27,6 @@ pub struct ParseTask {
     pub loaded: bool,
     pub started_sub_tasks: bool,
     pub is_for_automatic_type_directive: bool,
-    // tsgo#4712
-    pub is_content_mapper_supplemental: bool,
     pub failed_lookup: bool,
     pub include_reason: Option<Rc<FileIncludeReason>>,
     pub package_id: PackageId,
@@ -108,7 +104,9 @@ impl ParseTask {
             return;
         }
 
-        if !self.is_content_mapper_supplemental && has_extension(&self.normalized_file_path) {
+        // PORT: Go skips this check for a content mapper supplemental task
+        // (tsgo#4712); DEL-001 deleted the content mappers.
+        if has_extension(&self.normalized_file_path) {
             let compiler_options = loader.opts.config.compiler_options();
             let allow_non_ts_extensions = compiler_options.allow_non_ts_extensions.is_true();
             if !allow_non_ts_extensions {
@@ -156,26 +154,20 @@ impl ParseTask {
                 .unwrap_or_else(|| loader.load_source_file_meta_data(&self.normalized_file_path));
         }
 
-        // tsgo#4712: a content mapper supplemental task comes with its file.
+        // PORT: Go takes the file of a content mapper supplemental task
+        // (tsgo#4712), which comes with its file; DEL-001 deleted the
+        // content mappers, so every task parses here.
         TAKEN.with(|taken| taken.borrow_mut().take());
-        let file = match self.file.clone() {
-            Some(file) => Some(file),
-            None => loader.parse_source_file(self),
-        };
-        let Some(file) = file else {
+        let Some(file) = loader.parse_source_file(self) else {
             return;
         };
         // The worker parse that `parse_source_file` took, if `file` is it.
         let taken = TakenParse::of(&file);
 
         self.file = Some(file.clone());
-        let virtual_file_name = file.virtual_file_name();
-        if !virtual_file_name.is_empty() {
-            self.metadata.implied_node_format = get_implied_node_format_for_file(
-                virtual_file_name,
-                &self.metadata.package_json_type,
-            );
-        }
+        // PORT: Go takes the implied node format of a content-mapped file
+        // from its virtual file name (tsgo#4712); DEL-001 deleted the content
+        // mappers.
         self.sub_tasks = Vec::with_capacity(
             file.referenced_files.len() + file.imports.len() + file.module_augmentations.len(),
         );
@@ -232,21 +224,8 @@ impl ParseTask {
         }
 
         loader.resolve_imports_and_module_augmentations(self, taken);
-        // tsgo#4712
-        for supplemental in file.supplemental_source_files() {
-            self.sub_tasks.push(Rc::new(RefCell::new(ParseTask {
-                normalized_file_path: supplemental.file_name().to_string(),
-                // ts#64159 (filesparser.go:176)
-                path: loader.to_path(supplemental.file_name()),
-                file: Some(supplemental.clone()),
-                is_content_mapper_supplemental: true,
-                include_reason: Some(new_file_include_reason(
-                    FileIncludeKind::CONTENT_MAPPER_SUPPLEMENTAL,
-                    FileIncludeData::Path(self.path.clone()),
-                )),
-                ..Default::default()
-            })));
-        }
+        // PORT: Go adds a sub task for each content mapper supplemental file
+        // here (tsgo#4712); DEL-001 deleted the content mappers.
     }
 
     // Go: filesparser.go:187 (*parseTask).redirect
@@ -626,7 +605,7 @@ impl FilesParser {
             .rank_roots(tasks, ROOT_RANK_PER_WORKER * pool.threads.len());
         // The root jobs are queued now, so the added workers start at once.
         pool.add_workers(extra_worker_count(large));
-        self.run_queue(loader, Some(&mut pool));
+        self.run_queue(loader);
         // Closes the queue, then waits for the workers.
         drop(prefetch);
         let shared = Arc::clone(&pool.shared);
@@ -652,7 +631,7 @@ impl FilesParser {
     /// queue until it is empty.
     fn run(&mut self, loader: &FileLoader, tasks: &[ParseTaskRef]) {
         self.start(loader, tasks, 0);
-        self.run_queue(loader, None);
+        self.run_queue(loader);
     }
 
     // Go: core/workgroup.go singleThreadedWorkGroup.RunAndWait
@@ -660,46 +639,13 @@ impl FilesParser {
     // own goroutine unless single threaded. The port runs them here in
     // queue order. With `go_work_group_task`, a Go panic in a queued func
     // ends the run as it does in Go.
-    // PORT: with the parse workers (`pool`), a run that opened a mapper
-    // project queues the content-mapped jobs (`queue_mapped_prefetch`).
-    fn run_queue(&mut self, loader: &FileLoader, mut pool: Option<&mut PrefetchPool>) {
+    fn run_queue(&mut self, loader: &FileLoader) {
         while let Some(queued) = self.queue.pop() {
             if self.single_threaded {
                 self.run_queued(loader, queued);
             } else {
                 crate::core::go_work_group_task(|| self.run_queued(loader, queued));
             }
-            if let Some(pool) = pool.as_deref_mut()
-                && loader.mapped_prefetch_ready.replace(false)
-            {
-                self.queue_mapped_prefetch(loader, pool);
-            }
-        }
-    }
-
-    /// Queues the worker jobs of the content-mapped files of the queued
-    /// tasks once the loader's transform of a first file opened their
-    /// mapper project (`FileLoader::note_content_mapper_transform`), and
-    /// starts the workers of such jobs the first time. Later tasks get
-    /// their jobs when they are queued (`start`), so the workers start
-    /// also when no mapped task waits yet (the mapped files that later
-    /// imports reach).
-    // PORT: not in Go (see `PrefetchJob::mapped`).
-    fn queue_mapped_prefetch(&self, loader: &FileLoader, pool: &mut PrefetchPool) {
-        let requests: Vec<PrefetchRequest> = self
-            .queue
-            .iter()
-            .filter(|queued| !queued.loaded)
-            .filter_map(|queued| {
-                let task = queued.task.borrow();
-                self.prefetch_request(loader, &task, Some(task.path.clone()), queued.depth)
-            })
-            .filter(|request| matches!(request, PrefetchRequest::Mapped(..)))
-            .collect();
-        pool.shared.queue_batch(requests);
-        if !pool.mapped_workers {
-            pool.mapped_workers = true;
-            pool.add_mapped_workers(mapped_worker_count());
         }
     }
 
@@ -785,54 +731,18 @@ impl FilesParser {
         } else {
             depth
         };
-        // tsgo#4712: the loader never parses a content mapper supplemental
-        // file (it comes with its task).
         if task.is_for_automatic_type_directive
             || task.loaded
-            || task.is_content_mapper_supplemental
             || task.elide_on_depth && current_depth > self.max_depth
         {
             return None;
         }
         let file_name = &task.normalized_file_path;
-        // tsgo#4712: the host transforms a content-mapped file. PORT: a
-        // worker sends its transform and parses the virtual text ahead,
-        // once the loader's transform of a file of the mapper opened the
-        // mapper project (`FileLoader::concurrent_content_mapper_transform`);
-        // the host takes the result (`take_prefetched_mapped`).
-        let mapped = if !loader.content_mapper_extensions.is_empty()
-            && file_extension_is_one_of(
-                file_name,
-                &loader
-                    .content_mapper_extensions
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-            ) {
-            Some(loader.concurrent_content_mapper_transform(file_name)?)
-        } else {
-            None
-        };
+        // PORT: Go's host transforms a content-mapped file (tsgo#4712);
+        // DEL-001 deleted the content mappers, so no worker job transforms.
         let Some(path) = path else {
             return Some(PrefetchRequest::Known(file_name.clone()));
         };
-        if let Some(transform) = mapped {
-            // PORT: the metadata (package.json scope) is not known yet, as
-            // below; a parse that read other options is not used.
-            let external_module_indicator_options = get_external_module_indicator_options(
-                file_name,
-                &loader.opts.config.compiler_options(),
-                &SourceFileMetaData::default(),
-            );
-            return Some(PrefetchRequest::Mapped(
-                SourceFileParseOptions {
-                    file_name: file_name.clone(),
-                    path,
-                    external_module_indicator_options,
-                },
-                transform,
-            ));
-        }
         let script_kind = get_script_kind_from_file_name(file_name);
         if script_kind == ScriptKind::UNKNOWN
             || !has_extension(file_name)
@@ -1247,15 +1157,9 @@ impl FilesParser {
                             {
                                 self.duplicate_source_files.push(DuplicateSourceFile {
                                     parse_options: file.parse_options().clone(),
-                                    content_mapper_parse_options: file
-                                        .content_mapper_parse_options()
-                                        .clone(),
                                     text: file.text.clone(),
                                     hash: file.hash.get(),
                                     script_kind: file.script_kind,
-                                    content_mapper: file.content_mapper().to_string(),
-                                    is_content_mapper_failure_stub: file
-                                        .is_content_mapper_failure_stub(),
                                 });
                             }
                             // PORT: equal names give equal absolute paths, so
@@ -1360,15 +1264,9 @@ impl FilesParser {
                                 // the host, so snapshot disposal must release that extra owner.
                                 self.duplicate_source_files.push(DuplicateSourceFile {
                                     parse_options: file.parse_options().clone(),
-                                    content_mapper_parse_options: file
-                                        .content_mapper_parse_options()
-                                        .clone(),
                                     text: file.text.clone(),
                                     hash: file.hash.get(),
                                     script_kind: file.script_kind,
-                                    content_mapper: file.content_mapper().to_string(),
-                                    is_content_mapper_failure_stub: file
-                                        .is_content_mapper_failure_stub(),
                                 });
                             }
                             self.redirect_targets_map
@@ -1591,8 +1489,6 @@ impl FilesParser {
                 .map(Rc::new),
             redirect_targets_map: redirect_targets_map.map(Rc::new),
             redirect_files_by_path: redirect_files_by_path.map(Rc::new),
-            // tsgo#4712
-            content_mapper_diagnostics: loader.content_mapper_diagnostics.borrow().clone(),
         }
     }
 }
@@ -1658,7 +1554,7 @@ impl FileMaps {
             batch: Vec::new(),
             send: None,
         };
-        if single_threaded || cfg!(target_family = "wasm") {
+        if single_threaded {
             walk(&mut sink);
             return sink.maps;
         }
@@ -1837,16 +1733,6 @@ pub(crate) fn prefetch_worker_count() -> usize {
     ThreadBudget::current().parse_threads(false) - 1
 }
 
-/// The workers for content-mapped jobs (`PrefetchPool::add_mapped_workers`):
-/// as many as the other parse workers. `GOPORT_MAPPED_THREADS` sets it.
-// PORT: not in Go (see `PrefetchJob::mapped`).
-fn mapped_worker_count() -> usize {
-    std::env::var("GOPORT_MAPPED_THREADS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(prefetch_worker_count)
-}
-
 /// The parse workers that `FilesParser::parse` adds for a large program
 /// (`note_program_load`), up to `ThreadBudget::parse_large` parse threads.
 /// None when `GOPORT_PARSE_THREADS` sets the count.
@@ -1902,10 +1788,6 @@ struct PrefetchJob {
     /// What the worker that parsed the file resolved for the loader after
     /// the parse (`FilePrep`), once it is there.
     prep: Mutex<Option<Box<FilePrep>>>,
-    /// The transform of a content-mapped file: the worker parses the
-    /// mapper's virtual text (`prefetch_mapped`).
-    // PORT: not in Go, where the parse goroutines transform (tsgo#4712).
-    mapped: Option<Arc<ConcurrentTransform>>,
     /// When the job was queued, for the debug counts of a claim
     /// (`GOPORT_PREFETCH_STATS`). `None` without them.
     queued_at: Option<std::time::Instant>,
@@ -1976,15 +1858,6 @@ struct PrefetchResult {
     /// The metadata that the worker found before the parse and parsed
     /// with, when the loader takes worker answers (`take_prefetched_meta`).
     meta: Option<WorkerMeta>,
-    /// For a content-mapped file: the worker's transform result, whose
-    /// virtual text `parse` parsed (`take_prefetched_mapped`).
-    mapped: Option<MappedPrefetch>,
-}
-
-/// The transform result of a content-mapped job (`prefetch_mapped`).
-// PORT: not in Go (see `PrefetchJob::mapped`).
-struct MappedPrefetch {
-    result: Result<crate::contentmapper::Result, crate::gostd::GoError>,
 }
 
 /// Go `loadSourceFileMetaData` of a file on its parse worker: the metadata,
@@ -2263,11 +2136,6 @@ fn take_prefetched_meta(loader: &FileLoader, file_name: &str) -> Option<SourceFi
     }
     let shared = PREFETCH.with(|p| p.borrow().clone())?;
     let job = shared.job(file_name)?;
-    // A content-mapped job finds no metadata, so the loader does not wait
-    // for its transform here.
-    if job.mapped.is_some() {
-        return None;
-    }
     let mut state = lock(&job.state);
     let mut waited: Option<std::time::Instant> = None;
     let meta = loop {
@@ -2455,9 +2323,6 @@ enum PrefetchRequest {
     /// The file of a later task of a path that the loader has not reached:
     /// the file name of a job to move up, when one exists.
     Known(String),
-    /// The first task of a content-mapped file: a job that transforms it.
-    // PORT: not in Go (see `PrefetchJob::mapped`).
-    Mapped(SourceFileParseOptions, Arc<ConcurrentTransform>),
 }
 
 /// The parse jobs by file name (`PrefetchQueue::by_name`), in 64 shards by
@@ -2546,11 +2411,6 @@ struct PrefetchQueue {
     /// `PrefetchShared::queue`); a worker skips a job that is no longer
     /// queued.
     pending: Vec<Arc<PrefetchJob>>,
-    /// The content-mapped jobs no worker has taken yet, newest first too.
-    /// The workers of `PrefetchPool::add_mapped_workers` take only these;
-    /// the other workers take them when `pending` is empty.
-    // PORT: not in Go (see `PrefetchJob::mapped`).
-    mapped: Vec<Arc<PrefetchJob>>,
     /// The queued `lib.dom.d.ts` job. It is the largest file of most
     /// programs, so its parse starts first to end before the loader needs it.
     first: Option<Arc<PrefetchJob>>,
@@ -2584,10 +2444,6 @@ struct PrefetchQueue {
     /// The workers that wait on `PrefetchShared::ready` and no wake has
     /// reached yet (`PrefetchShared::wake`).
     sleepers: usize,
-    /// True once the workers of `PrefetchPool::add_mapped_workers` start.
-    /// They wait on `ready` too (`PrefetchShared::wake`).
-    // PORT: not in Go (see `PrefetchJob::mapped`).
-    mapped_workers: bool,
     /// True when the debug counts are kept (`GOPORT_PREFETCH_STATS`): jobs
     /// note when they are queued.
     timed: bool,
@@ -2603,7 +2459,6 @@ impl PrefetchQueue {
         &mut self,
         opts: SourceFileParseOptions,
         script_kind: ScriptKind,
-        mapped: Option<Arc<ConcurrentTransform>>,
     ) -> Option<Arc<PrefetchJob>> {
         if self.closed || self.next_job >= DETACHED_STORE_LIMIT {
             return None;
@@ -2615,7 +2470,7 @@ impl PrefetchQueue {
         let cached = self
             .cached
             .get(&opts.file_name)
-            .filter(|refs| mapped.is_none() && refs.fits(|| opts.external_module_indicator_options))
+            .filter(|refs| refs.fits(|| opts.external_module_indicator_options))
             .cloned();
         let freeable = !self.freeable.is_empty() && self.freeable.contains(&opts.path.0);
         let job = Arc::new(PrefetchJob {
@@ -2628,7 +2483,6 @@ impl PrefetchQueue {
             done: Condvar::new(),
             waited: AtomicBool::new(false),
             prep: Mutex::new(None),
-            mapped,
             queued_at: self.timed.then(std::time::Instant::now),
             under: AtomicBool::new(false),
             #[cfg(test)]
@@ -2644,28 +2498,14 @@ impl PrefetchQueue {
 
     /// Puts a job that no worker has taken on its stack.
     fn push_pending(&mut self, job: Arc<PrefetchJob>) {
-        if job.mapped.is_some() {
-            self.mapped.push(job);
-        } else {
-            self.pending.push(job);
-        }
+        self.pending.push(job);
     }
 
     /// The job of the file of `request`: the job that exists, or else for
     /// a `New` request a new one (`add`).
     fn job_of(&mut self, request: PrefetchRequest) -> Option<Arc<PrefetchJob>> {
-        let (opts, script_kind, mapped) = match request {
-            PrefetchRequest::New(opts, script_kind) => (opts, script_kind, None),
-            // The script kind is the one of the virtual text, which the
-            // worker finds.
-            // The loader loads the output `.d.ts` file of a redirected
-            // source (`redirects`), and sends no transform for it.
-            PrefetchRequest::Mapped(opts, _) if self.redirects.contains_key(&opts.file_name) => {
-                return None;
-            }
-            PrefetchRequest::Mapped(opts, transform) => {
-                (opts, ScriptKind::UNKNOWN, Some(transform))
-            }
+        let (opts, script_kind) = match request {
+            PrefetchRequest::New(opts, script_kind) => (opts, script_kind),
             PrefetchRequest::Known(file_name) => {
                 let file_name = match self.redirects.get(&file_name) {
                     Some((output, _)) => output,
@@ -2676,7 +2516,7 @@ impl PrefetchQueue {
         };
         match self.by_name.get(&opts.file_name) {
             Some(job) => Some(job),
-            None => self.add(opts, script_kind, mapped),
+            None => self.add(opts, script_kind),
         }
     }
 
@@ -2749,9 +2589,6 @@ struct WorkerResolveConfig {
     options: CompilerOptions,
     typings_location: String,
     project_name: String,
-    /// Go `opts.Config.ContentMapperExtensions()`, the resolver's extra
-    /// extensions (tsgo#4712).
-    extra_extensions: Vec<String>,
     /// The cache that the loader's resolver reads (`FileLoader::shared_resolution`).
     /// `None`: the worker answers are only hints for the parse queue.
     shared: Option<Arc<SharedResolutionCache>>,
@@ -2831,7 +2668,6 @@ impl WorkerResolveConfig {
             options: (**options).clone(),
             typings_location: loader.opts.typings_location.clone(),
             project_name: loader.opts.project_name.clone(),
-            extra_extensions: loader.content_mapper_extensions.clone(),
             prep: shared.is_some() && load_prep_enabled(),
             shared,
             references,
@@ -2842,15 +2678,14 @@ impl WorkerResolveConfig {
     }
 
     /// The config of the early pool of `config` (`start_default_lib_prefetch`):
-    /// `of_loader` of a tsc loader with no project references, no content
-    /// mappers and a new shared resolution cache. `None` when such a loader
+    /// `of_loader` of a tsc loader with no project references and a new
+    /// shared resolution cache. `None` when such a loader
     /// shares no resolution cache (`process_all_program_files`).
     fn of_config(config: &ParsedCommandLine) -> Option<Self> {
         let options = config.compiler_options();
         if !super::file_loader::workers_resolve_imports(options)
             || options.trace_resolution == Tristate::True
             || config.has_project_references()
-            || !config.content_mappers().is_empty()
         {
             return None;
         }
@@ -2858,7 +2693,6 @@ impl WorkerResolveConfig {
             options: (**options).clone(),
             typings_location: String::new(),
             project_name: String::new(),
-            extra_extensions: Vec::new(),
             shared: Some(Arc::default()),
             references: Vec::new(),
             redirects: FxHashMap::default(),
@@ -2879,7 +2713,6 @@ impl WorkerResolveConfig {
             && self.options == other.options
             && self.typings_location == other.typings_location
             && self.project_name == other.project_name
-            && self.extra_extensions == other.extra_extensions
             && self.references == other.references
             && self.redirects == other.redirects
             && self.prep == other.prep
@@ -3287,7 +3120,7 @@ impl PrefetchShared {
             }
             return false;
         }
-        let Some(job) = queue.add(opts, script_kind, None) else {
+        let Some(job) = queue.add(opts, script_kind) else {
             return false;
         };
         if !queue.is_first(&job) {
@@ -3391,11 +3224,8 @@ impl PrefetchShared {
     /// no waiter. Go runs each queued task on a goroutine of its own
     /// (core/workgroup.go:34 parallelWorkGroup.Queue), and its scheduler
     /// wakes an idle thread for a new goroutine only when a thread is idle
-    /// (runtime/proc.go `wakep`). Once the workers of content-mapped jobs
-    /// started, they wait on `ready` too, and one wake could reach a worker
-    /// that cannot take the job, so all wake. The lock keeps a worker from
-    /// starting to wait between the check and the wake.
-    // PORT: not in Go (see `PrefetchJob::mapped`).
+    /// (runtime/proc.go `wakep`). The lock keeps a worker from starting to
+    /// wait between the check and the wake.
     // PERF (syscut1): a VS Code load made about 10,000 wakes with no
     // worker asleep, most of them the loader's (`queue_batch`).
     fn wake(&self, queue: &mut PrefetchQueue, jobs: usize) {
@@ -3403,14 +3233,9 @@ impl PrefetchShared {
         if woken == 0 {
             return;
         }
-        if queue.mapped_workers {
-            queue.sleepers = 0;
-            self.ready.notify_all();
-        } else {
-            queue.sleepers -= woken;
-            for _ in 0..woken {
-                self.ready.notify_one();
-            }
+        queue.sleepers -= woken;
+        for _ in 0..woken {
+            self.ready.notify_one();
         }
     }
 
@@ -3503,7 +3328,7 @@ impl PrefetchShared {
             if queue.by_name.contains(&opts.file_name) {
                 continue;
             }
-            let Some(job) = queue.add(opts, script_kind, None) else {
+            let Some(job) = queue.add(opts, script_kind) else {
                 break;
             };
             if !queue.is_first(&job) {
@@ -3582,9 +3407,6 @@ impl PrefetchShared {
 struct PrefetchPool {
     shared: Arc<PrefetchShared>,
     threads: Vec<std::thread::JoinHandle<()>>,
-    /// True once the workers of content-mapped jobs started
-    /// (`FilesParser::queue_mapped_prefetch`).
-    mapped_workers: bool,
     /// True when a loader took the shared resolution cache of this early
     /// pool (`early_shared_resolution`). Its workers write that cache, so
     /// `discard` waits for them.
@@ -3600,7 +3422,6 @@ impl PrefetchPool {
         let mut pool = Self {
             shared: Arc::new(PrefetchShared::new(config)),
             threads: Vec::new(),
-            mapped_workers: false,
             handed: false,
             host: LOADER_HOSTS.with(Cell::get),
         };
@@ -3610,32 +3431,17 @@ impl PrefetchPool {
 
     /// Starts `workers` more parse workers on the queue of this pool.
     fn add_workers(&mut self, workers: usize) {
-        self.spawn_workers(workers, false);
+        self.spawn_workers(workers);
     }
 
-    /// Starts `workers` workers that only take content-mapped jobs. Such a
-    /// job mostly waits for the mapper, so these do not take CPU from the
-    /// parses of the other workers, and the mapper gets as many requests at
-    /// once as the parse goroutines of Go send.
-    // PORT: not in Go (see `PrefetchJob::mapped`).
-    fn add_mapped_workers(&mut self, workers: usize) {
-        lock(&self.shared.queue).mapped_workers = true;
-        self.spawn_workers(workers, true);
-    }
-
-    fn spawn_workers(&mut self, workers: usize, mapped_only: bool) {
-        // wasm32-wasip1 has no threads, so no worker can start. Saying so
-        // leaves the worker thread out of the wasm module.
-        if cfg!(target_family = "wasm") {
-            return;
-        }
+    fn spawn_workers(&mut self, workers: usize) {
         for _ in 0..workers {
             let shared = self.shared.clone();
             // A worker that cannot start only makes the parse less parallel.
             let spawned = std::thread::Builder::new()
                 .name("goport-parse".to_string())
                 .stack_size(crate::gostd::stack::max_stack_size())
-                .spawn(move || run_prefetch_worker(&shared, mapped_only));
+                .spawn(move || run_prefetch_worker(&shared));
             self.threads.extend(spawned.ok());
         }
     }
@@ -4014,24 +3820,11 @@ impl Drop for RunningJob<'_> {
 #[cfg(test)]
 pub(crate) static PANIC_IN_JOB: Mutex<Option<String>> = Mutex::new(None);
 
-/// The worker transforms that loads took (`take_prefetched_mapped`), for
-/// the tests: the file name, and whether a worker parse of the virtual text
-/// came with the transform.
-#[cfg(test)]
-pub(crate) static MAPPED_TAKEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-
-/// Content-mapped files whose worker job the loader does not claim, for
-/// the tests: `take_prefetched_mapped` waits up to 60 s for a worker to
-/// start it, so a worker sends its transform. Any thread's load sees it,
-/// so a test names files of its own temp dir.
-#[cfg(test)]
-pub(crate) static MAPPED_WAIT_FOR_WORKER: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
 /// A parse worker: parses queued files, newest first (the loader's queue
 /// is a stack too), until the queue closes. After each parse it queues the
 /// files that the parse references. The first free worker after the root
 /// tasks are queued ranks them (`PrefetchShared::rank_roots`).
-fn run_prefetch_worker(shared: &PrefetchShared, mapped_only: bool) {
+fn run_prefetch_worker(shared: &PrefetchShared) {
     // Go: sys.FS() is bundled.WrapFS(osvfs.FS()). The workers share one
     // stat cache, like the Go parse tasks share the host's cachedvfs.
     let os_fs = crate::frontend::bundled::wrap_fs(crate::frontend::vfs::osvfs_fs());
@@ -4050,27 +3843,22 @@ fn run_prefetch_worker(shared: &PrefetchShared, mapped_only: bool) {
                 if queue.closed {
                     return;
                 }
-                if !mapped_only {
-                    if let Some(job) = queue.first.take() {
-                        break job;
-                    }
-                    if let Some(names) = queue.roots.take() {
-                        drop(queue);
-                        shared.queue_roots(names);
-                        queue = lock(&shared.queue);
-                        continue;
-                    }
-                    if let Some((jobs, count)) = queue.rank.take() {
-                        drop(queue);
-                        shared.rank_largest(&*fs, jobs, count);
-                        queue = lock(&shared.queue);
-                        continue;
-                    }
-                    if let Some(job) = queue.pending.pop() {
-                        break job;
-                    }
+                if let Some(job) = queue.first.take() {
+                    break job;
                 }
-                if let Some(job) = queue.mapped.pop() {
+                if let Some(names) = queue.roots.take() {
+                    drop(queue);
+                    shared.queue_roots(names);
+                    queue = lock(&shared.queue);
+                    continue;
+                }
+                if let Some((jobs, count)) = queue.rank.take() {
+                    drop(queue);
+                    shared.rank_largest(&*fs, jobs, count);
+                    queue = lock(&shared.queue);
+                    continue;
+                }
+                if let Some(job) = queue.pending.pop() {
                     break job;
                 }
                 // A wake takes this worker off the count (`wake`).
@@ -4093,10 +3881,6 @@ fn run_prefetch_worker(shared: &PrefetchShared, mapped_only: bool) {
         #[cfg(test)]
         if lock(&PANIC_IN_JOB).as_deref() == Some(job.opts.file_name.as_str()) {
             panic!("test panic in the worker job of {}", job.opts.file_name);
-        }
-        if let Some(transform) = &job.mapped {
-            running.finish(prefetch_mapped(&*fs, &job, transform));
-            continue;
         }
         if resolver.is_none()
             && !resolver_failed
@@ -4300,7 +4084,7 @@ impl WorkerResolver {
             compiler_options: Some(options.clone()),
             typings_location: config.typings_location.clone(),
             project_name: config.project_name.clone(),
-            extra_extensions: config.extra_extensions.clone(),
+            extra_extensions: Vec::new(), // Go's content mapper extensions (DEL-001)
             package_json_cache: None,
         });
         resolver.caches.shared = config.shared.clone().map(|cache| SharedResolutionLink {
@@ -5576,155 +5360,8 @@ fn prefetch_parse(
         text,
         parse,
         meta: None,
-        mapped: None,
     };
     Some((result, names))
-}
-
-/// A parse worker's transform of a content-mapped file: the transform
-/// request that `transform_locked` sends, and the parse of the virtual text
-/// that `contentmapper::parse_result` would make. As in Go, the parse runs
-/// only for a result whose mappings and virtual extension pass the checks
-/// before it (`contentmapper::parses_canonical_output`). The loader takes both
-/// (`take_prefetched_mapped`): it reports an error and attaches the other
-/// outputs, so each file gets one request, as in Go. `None` when the file
-/// cannot be read (Go sends no request then either), or when the loader
-/// must send the request itself (`ConcurrentTransform::transform`).
-// PORT: not in Go (see `PrefetchJob::mapped`).
-fn prefetch_mapped(
-    fs: &dyn Fs,
-    job: &PrefetchJob,
-    transform: &ConcurrentTransform,
-) -> Option<PrefetchResult> {
-    let (content, ok) = fs.read_file(&job.opts.file_name);
-    if !ok {
-        return None;
-    }
-    let result = transform.transform(&job.opts.file_name, &content)?;
-    let parse = match &result {
-        Ok(result) if crate::contentmapper::parses_canonical_output(result, &content) => {
-            let mut opts = job.opts.clone();
-            if crate::contentmapper::is_module_virtual_extension(&result.virtual_extension) {
-                opts.external_module_indicator_options.force = true;
-            }
-            let script_kind = get_script_kind_from_file_name(&format!(
-                "{}{}",
-                job.opts.file_name, result.virtual_extension
-            ));
-            // The virtual text is leaked, as the loader leaks it
-            // (`contentmapper::parse_result`).
-            let virtual_text = FileText::new(result.text.clone(), false);
-            let before = (synthetic_slot_count(), next_ids());
-            let parse = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                parse_source_file_detached(job.job, &opts, virtual_text, script_kind)
-            }));
-            match parse {
-                Ok(parse) => (parse.store.is_self_contained()
-                    && (synthetic_slot_count(), next_ids()) == before)
-                    .then_some(parse),
-                Err(_) => {
-                    let _ = take_detached_file_store();
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
-    Some(PrefetchResult {
-        text: FileText::Shared(Arc::from(content.as_str())),
-        parse,
-        meta: None,
-        mapped: Some(MappedPrefetch { result }),
-    })
-}
-
-/// What the loader takes from the parse workers for the content-mapped
-/// file of `opts`, whose text it read as `content`: the worker's transform
-/// result, and its parse of the virtual text, adopted into the stores of
-/// this thread, when that parse equals what `contentmapper::parse_result`
-/// would make here now. Waits for a running worker. `None`, so that the
-/// loader sends the transform itself: no worker started the job (the
-/// loader takes it), the worker read other text, or it sent nothing.
-// PORT: not in Go (see `PrefetchJob::mapped`).
-pub(crate) fn take_prefetched_mapped(
-    opts: &SourceFileParseOptions,
-    content: &str,
-) -> Option<PrefetchedTransform> {
-    let shared = PREFETCH.with(|p| p.borrow().clone())?;
-    let job = shared.job(&opts.file_name)?;
-    job.mapped.as_ref()?;
-    let mut state = lock(&job.state);
-    #[cfg(test)]
-    if lock(&MAPPED_WAIT_FOR_WORKER).contains(&opts.file_name) {
-        job.waited.store(true, AtomicOrdering::Relaxed);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
-        while matches!(*state, PrefetchState::Queued) && std::time::Instant::now() < deadline {
-            // A worker sets `Running` without a wake, so this polls.
-            state = job
-                .done
-                .wait_timeout(state, std::time::Duration::from_millis(5))
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
-        }
-    }
-    let mut waited: Option<std::time::Instant> = None;
-    let result = loop {
-        match std::mem::replace(&mut *state, PrefetchState::Claimed) {
-            PrefetchState::Queued | PrefetchState::Claimed => {
-                shared.count(|c| c.claimed.push(opts.file_name.clone()));
-                return None;
-            }
-            PrefetchState::Running => {
-                *state = PrefetchState::Running;
-                waited.get_or_insert_with(std::time::Instant::now);
-                state = job.wait_done(state);
-            }
-            PrefetchState::Done(result) => break result,
-        }
-    };
-    drop(state);
-    if let Some(start) = waited {
-        shared.count(|c| {
-            c.waited += 1;
-            c.wait += start.elapsed();
-        });
-    }
-    let unusable = || shared.count(|c| c.unusable.push(opts.file_name.clone()));
-    let Some(PrefetchResult {
-        text,
-        parse,
-        mapped: Some(MappedPrefetch { result }),
-        ..
-    }) = result
-    else {
-        unusable();
-        return None;
-    };
-    if &*text != content {
-        unusable();
-        return None;
-    }
-    let parse = parse.zip(result.as_ref().ok()).and_then(|(parse, result)| {
-        let mut want = opts.clone();
-        if crate::contentmapper::is_module_virtual_extension(&result.virtual_extension) {
-            want.external_module_indicator_options.force = true;
-        }
-        let file_opts = &parse.file.parse_options;
-        let same = file_opts.file_name == want.file_name
-            && file_opts.path == want.path
-            && (!parse.read_module_indicator_options
-                || file_opts.external_module_indicator_options
-                    == want.external_module_indicator_options);
-        if !same {
-            unusable();
-            return None;
-        }
-        shared.count(|c| c.taken += 1);
-        Some(adopt_detached_parse(parse, &want))
-    });
-    #[cfg(test)]
-    lock(&MAPPED_TAKEN).push((opts.file_name.clone(), parse.is_some()));
-    Some(PrefetchedTransform { result, parse })
 }
 
 /// What the loader can take from the parse workers for the file of

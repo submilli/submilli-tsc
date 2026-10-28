@@ -1,8 +1,9 @@
 //! `tsgo`: the Go port of cmd/tsc.
 //!
-//! Go: cmd/tsc/main.go `runMain`. Every command line other than `--lsp`
-//! and `--api` goes to `execute_tsc::command_line` (Go
-//! `execute.CommandLine`), which parses all arguments.
+//! Go: cmd/tsc/main.go `runMain`. Every command line goes to
+//! `execute_tsc::command_line` (Go `execute.CommandLine`), which parses all
+//! arguments. Go's `--lsp` and `--api` entry points are not ported (DEL-001
+//! deleted the language server and the API server).
 //!
 //! The exit code is the Go `ExitStatus` (0 to 5). Unported Go code that a
 //! run reaches is listed on stderr as `unported: <name> <count>`. Such a
@@ -11,13 +12,9 @@
 //! (`core::go_panic`) ends the run as in Go: the output so far,
 //! `panic: <message>` on stderr and exit 2.
 //!
-//! `--lsp` and `--api` run `cmd::tsgo::lsp::run_lsp` and
-//! `cmd::tsgo::api::run_api` (Go cmd/tsc/lsp.go and api.go), the entry
-//! points that `goport --lsp` and `goport --api` run too.
-//!
-//! Go `signal.NotifyContext(ctx, SIGINT, SIGTERM)` is
-//! `cmd::tsgo::main::notify_context`. Only watch and build mode read the
-//! context; a plain compile goes on after a signal, as in Go.
+//! Go `signal.NotifyContext(ctx, SIGINT, SIGTERM)` is `notify_context`.
+//! Only watch and build mode read the context; a plain compile goes on
+//! after a signal, as in Go.
 //! Not Go: when the run gets 4 KiB pages, a worker copy of the binary does
 //! the work, so the exit does not wait for its memory to unmap (`launch`).
 //!
@@ -40,14 +37,20 @@
 use std::any::Any;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::time::Instant;
 
-use ts_goport::cmd::tsgo::api::run_api;
-use ts_goport::cmd::tsgo::lsp::run_lsp;
-use ts_goport::cmd::tsgo::main::notify_context;
+#[cfg(unix)]
+use signal_hook::consts::{SIGINT, SIGTERM};
+#[cfg(unix)]
+use signal_hook::iterator::Signals;
+
 use ts_goport::execute::execute_tsc::{GoTsc, command_line};
 use ts_goport::execute::tsc::{EXIT_UNPORTED, System, new_os_system};
-use ts_goport::gostd::context;
+use ts_goport::gostd::Context;
+use ts_goport::gostd::context::{self, CancelFunc};
+#[cfg(unix)]
+use ts_goport::gostd::errors;
 use ts_goport::prelude::*;
 
 const UNPORTED_PREFIX: &str = "unported Go code";
@@ -237,12 +240,11 @@ fn set_malloc_tunables(budget: &ThreadBudget) {
 /// `thp_guard` says the run gets 4 KiB pages (`huge_pages` false).
 /// `GOPORT_LAUNCH=0` never starts a worker and `GOPORT_LAUNCH=1` always
 /// does. None when this process runs the work: it is a worker, no worker is
-/// wanted, `--lsp`, `--api` or watch mode (`long_running`: they end on
-/// their own), or the worker cannot start. The launcher sends SIGINT,
-/// SIGTERM, SIGHUP and the signals that Go throws on to the worker
-/// (`forward_signals`), and drops the signals that Go drops, SIGCHLD too
-/// (`drop_go_signals`: an ignored SIGCHLD would make `wait` fail). When a
-/// signal kills the worker, the launcher ends by the same signal
+/// wanted, or watch mode (`long_running`: it ends on its own), or the
+/// worker cannot start. The launcher sends SIGINT, SIGTERM, SIGHUP and the
+/// signals that Go throws on to the worker (`forward_signals`), and drops
+/// the signals that Go drops, SIGCHLD too (`drop_go_signals`: an ignored
+/// SIGCHLD would make `wait` fail). When a signal kills the worker, the launcher ends by the same signal
 /// (`end_by_signal`; a pid 1 exits 128 + N, as Go does there), so the
 /// caller sees what a run without a worker would give.
 #[cfg(target_os = "linux")]
@@ -959,14 +961,6 @@ fn send_code(worker: Worker, code: i32) {
 fn run_main(start: Instant) -> i32 {
     let mut args: Vec<String> = ts_goport::frontend::osutil::args()[1..].to_vec();
 
-    if let Some(first) = args.first() {
-        match first.as_str() {
-            "--lsp" => return finish(catch_unwind(AssertUnwindSafe(|| run_lsp(&args[1..])))),
-            "--api" => return finish(catch_unwind(AssertUnwindSafe(|| run_api(&args[1..])))),
-            _ => {}
-        }
-    }
-
     // PORT: not in Go (fastmode1). Go has no `--fast`: where Go's parser
     // reads it as an option name, it becomes an empty argument, which Go's
     // option parsing skips (`take_flag`).
@@ -992,6 +986,88 @@ fn run_main(start: Instant) -> i32 {
     // `std::process::exit` runs no destructors, so flush here.
     let _ = sys.writer().borrow_mut().flush();
     finish(result)
+}
+
+// Moved from cmd/tsc/main.go's port (`cmd::tsgo::main`) by DEL-001.
+// Go: os/signal/signal.go:293 NotifyContext (go1.27.1)
+// NotifyContext returns a copy of the parent context that is marked done
+// (its Done channel is closed) when one of the listed signals arrives,
+// when the returned stop function is called, or when the parent context's
+// Done channel is closed, whichever happens first.
+// PORT: the signals are fixed. Every tsgo caller passes SIGINT
+// (`os.Interrupt`) and SIGTERM. Go `Notify(c.ch, ...)` is a signal-hook
+// `Signals`, and the goroutine is a thread that waits on it. Closing its
+// handle ends the wait: that is the `<-c.Done()` case of the `select`.
+// PORT: after Go `Stop(c.ch)`, a later SIGINT or SIGTERM kills the process
+// (the Go runtime default). The signal-hook handler stays installed, so
+// the port ignores such a signal. Every caller returns right after `stop`.
+#[cfg(unix)]
+fn notify_context(parent: &Context) -> (Context, CancelFunc) {
+    let (ctx, cancel) = context::with_cancel_cause(parent);
+    // Go: c.ch = make(chan os.Signal, 1); Notify(c.ch, c.signals...)
+    let mut signals =
+        Signals::new([SIGINT, SIGTERM]).expect("signal.Notify: cannot register SIGINT and SIGTERM");
+    let handle = signals.handle();
+    if ctx.err().is_none() {
+        // Go: the `<-c.Done()` case of the `select` below.
+        if let Some(done) = ctx.done() {
+            let handle = handle.clone();
+            let _ = done.register_waker(move || handle.close());
+        }
+        let cancel = cancel.clone();
+        ts_goport::core::GoThread::new()
+            .name("signal.NotifyContext".to_string())
+            .spawn(move || {
+                // Go: select { case s := <-c.ch: ...; case <-c.Done(): }
+                if let Some(s) = signals.forever().next() {
+                    let text = format!("{} signal received", signal_string(s));
+                    cancel(Some(errors::from_value(SignalError(text))));
+                }
+            });
+    }
+    // Go: signal.go:322 signalCtx.stop
+    let stop: CancelFunc = Arc::new(move || {
+        cancel(None);
+        // Go: Stop(c.ch)
+        handle.close();
+    });
+    (ctx, stop)
+}
+
+// PORT: off unix, signal-hook has no `Signals` iterator, so no signal
+// cancels the context: Ctrl+C ends the process (the OS default) where Go
+// cancels it. `stop` cancels it, as in Go. Not run on such a target.
+#[cfg(not(unix))]
+fn notify_context(parent: &Context) -> (Context, CancelFunc) {
+    let (ctx, cancel) = context::with_cancel_cause(parent);
+    let stop: CancelFunc = Arc::new(move || cancel(None));
+    (ctx, stop)
+}
+
+// Go: os/signal/signal.go:352 signalError
+// PORT: Go `Is(target error) bool` (true for `context.Canceled`) has no
+// port form. No port code reads the cause.
+#[cfg(unix)]
+#[derive(Debug, PartialEq)]
+struct SignalError(String);
+
+#[cfg(unix)]
+impl std::fmt::Display for SignalError {
+    // Go: signal.go:354 signalError.Error
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+// Go: syscall/syscall_unix.go Signal.String, with the Linux `signalList`
+// names of the two signals that `notify_context` registers.
+#[cfg(unix)]
+fn signal_string(s: i32) -> String {
+    match s {
+        SIGINT => "interrupt".to_string(),
+        SIGTERM => "terminated".to_string(),
+        _ => format!("signal {s}"),
+    }
 }
 
 /// Prints a Go panic and the unported counts and returns the exit code:

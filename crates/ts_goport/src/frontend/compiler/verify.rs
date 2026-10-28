@@ -475,11 +475,9 @@ impl NewProgram {
             // loop over `self.files` does not overlap the mutable borrow.
             let mut not_listed: Vec<Rc<ProcessingDiagnostic>> = Vec::new();
             for file in &self.files {
-                // ts#64407
-                let root_path = match file.canonical_source_file() {
-                    Some(canonical) => canonical.path().clone(),
-                    None => file.path().clone(),
-                };
+                // ts#64407: Go takes the path of a supplemental file's
+                // canonical file; DEL-001 deleted the content mappers.
+                let root_path = file.path().clone();
                 // #4699: Go `sourceFileMayBeEmitted(file, p, false, false)`.
                 if source_file_may_be_emitted(file, self, false, false)
                     && !root_paths.contains(&root_path)
@@ -967,20 +965,8 @@ impl NewProgram {
             // `ForEachEmittedFile` callback. The callback only reads, so the
             // names are collected first and then checked in the same order.
             let mut emit_file_names: Vec<String> = Vec::new();
-            // ts#64581: the content-mapped files of this project whose mapper
-            // writes a runtime output.
-            let external_output_source_files: Vec<Rc<ParsedSourceFile>> = self
-                .source_files()
-                .iter()
-                .filter(|source_file| {
-                    !source_file.content_mapper().is_empty()
-                        && !self.is_source_file_from_external_library(source_file)
-                        && self
-                            .get_project_reference_from_source(source_file.path())
-                            .is_none()
-                })
-                .cloned()
-                .collect();
+            // PORT: Go also checks the runtime outputs that content mappers
+            // write (ts#64581); DEL-001 deleted the content mappers.
             // #4699: Go `p.getSourceFilesToEmit(nil, false, false)`.
             let source_files_to_emit = self.get_source_files_to_emit(None, false, false);
             for_each_emitted_file(
@@ -995,15 +981,9 @@ impl NewProgram {
                         .push(emit_file_names_of_file.declaration_file_path().to_string());
                     emit_file_names
                         .push(emit_file_names_of_file.declaration_map_path().to_string());
-                    emit_file_names.push(
-                        emit_file_names_of_file
-                            .external_output_file_path()
-                            .to_string(),
-                    );
                     false
                 },
                 &source_files_to_emit,
-                &external_output_source_files,
                 false,
             );
             emit_file_names.push(self.opts.config.get_build_info_file_name());

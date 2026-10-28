@@ -22,16 +22,6 @@ Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 
 License: [licenses/TypeScript-LICENSE.txt](licenses/TypeScript-LICENSE.txt). Third-party notices
 of TypeScript: [licenses/TypeScript-NOTICE.txt](licenses/TypeScript-NOTICE.txt).
 
-## Language Server Protocol meta model
-
-Copyright (c) Microsoft Corporation. Licensed under the MIT License.
-
-`crates/ts_goport/src/lsp/lsproto/_generate/metaModelSchema.mts` is from
-[microsoft/vscode-languageserver-node](https://github.com/microsoft/vscode-languageserver-node),
-as TypeScript uses it.
-
-License: [licenses/vscode-languageserver-node-LICENSE.txt](licenses/vscode-languageserver-node-LICENSE.txt).
-
 ## Go
 
 Copyright (c) 2009 The Go Authors. Licensed under the BSD 3-Clause License.

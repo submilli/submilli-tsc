@@ -1,5 +1,5 @@
 //! Crate root of `goport_util`: the bottom part of the goport port (Go std
-//! pieces, `tspath`, `vfs`, `json`, `fswatch`, `jsonrpc`, `diag`, `locale`,
+//! pieces, `tspath`, `vfs`, `json`, `fswatch`, `diag`, `locale`,
 //! and the syntax model `astdata`, the message catalog `diagnostics` and
 //! `jsnum`, which were the crates `ts_ast`, `ts_core`, `ts_diagnostics` and
 //! `ts_jsnum`).
@@ -31,7 +31,6 @@ mod flags_macros;
 pub mod fswatch;
 pub mod gostd;
 pub mod jsnum;
-pub mod jsonrpc;
 pub mod locale;
 #[path = "util_prelude.rs"]
 pub mod prelude;
@@ -44,7 +43,6 @@ pub mod frontend {
     pub mod bundled;
     pub mod core_bfs;
     pub mod core_binarysearch;
-    pub mod core_context;
     pub mod core_nodemodules;
     pub mod core_workgroup;
     pub mod json;
