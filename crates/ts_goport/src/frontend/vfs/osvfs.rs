@@ -1379,10 +1379,10 @@ fn win_cut_path(path: &[u8]) -> Option<(&[u8], &[u8])> {
 
 // PORT: not in Go (Go returns true for wasm). The WASI probe of
 // `is_file_system_case_sensitive` (#89) in a wasm32-wasip1 test binary.
-// scripts/wasm/test-runner.mjs runs it in Node with a new empty temp dir as
-// the root `/` (CI job `wasm`). The probe keeps its first answer, so each
-// test needs its own process: the second test is ignored, and CI runs it
-// alone with `--ignored`.
+// Upstream's CI ran it in Node with a new empty temp dir as the root `/`.
+// The probe keeps its first answer, so each test needs its own process: the
+// second test is ignored, and was run alone with `--ignored`. No gate runs
+// wasm32 code now (D-028); DEL-001 deletes it.
 #[cfg(all(test, target_os = "wasi"))]
 mod wasi_tests {
     use super::*;

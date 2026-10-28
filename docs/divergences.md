@@ -50,7 +50,7 @@ Line counts are from the 2026-10-28 survey (`docs/research/2026-10-28-ts-rust-su
 
 | ID | What | Paths (lines) | Owner | Status |
 |---|---|---|---|---|
-| R-01 | Upstream project process: Theo's accountability rules, typechecker state, batch records, protected baselines, Blacksmith/zbook/dbook tooling, npm publishing, benchmarks, PGO/BOLT/memfast | `docs/typechecker-*` (87 MB), `docs/goport-*`, `scripts/goport` (27.5k), `scripts/{state*,upstream,audit,bench-apps,...}`, `npm/`, `UPSTREAM.*`, `.github/workflows/{release,bench-apps,testbox}.yml` | FND-001 | Planned |
+| R-01 | Upstream project process: Theo's accountability rules, typechecker state, batch records, protected baselines, Blacksmith/zbook/dbook tooling, npm publishing, benchmarks, PGO/BOLT/memfast | `docs/typechecker-*` (87 MB), `docs/goport-*`, `scripts/goport` (27.5k), `scripts/{state*,upstream,audit,bench-apps,...}`, `npm/`, `UPSTREAM.*`, `.github/workflows/{release,bench-apps,testbox}.yml` | FND-001 | Done |
 | R-02 | Language service, LSP, project service, formatter, token navigation | `ls` 66.9k, `lsp` 59.1k, `project` 23.8k, `format` 8.1k, `astnav` 1.1k, `program/ls_program.rs`, `ast/file_version.rs` | DEL-001 | Planned |
 | R-03 | Native API server, IPC, JSON-RPC, external content mappers | `api` 25.5k, `ipc` 5.6k, `jsonrpc`, `contentmapper` 7.8k, `spanmap.rs` | DEL-001 | Planned |
 | R-04 | WebAssembly build of the compiler (D-012) | `crates/ts_wasm`, `[profile.wasm]`, `scripts/wasm` | DEL-001 | Planned |

@@ -12,7 +12,11 @@ Stages, in order:
   plan         docs/plan.md table, owner references, decision ids (scripts/check-plan.py)
   refs         the pinned TypeScript checkout exists at the pin
   fmt          cargo fmt --check
+  codegen      the generated AST files match tools/ts_ast_codegen
+  clippy       cargo clippy --workspace --all-targets -D warnings
   test         cargo test --release --workspace
+  baselines    the go_baselines suites other than the corpus (tsoptions,
+               support, units_*, tsctests, project_lsp, astnav_api, transpile)
   ratchet      scripts/safety-ratchet.sh check (from SAF-001; skipped before)
   conformance  only with --conformance: the corpus floor in pin mode
 
@@ -87,7 +91,27 @@ stage_refs() {
 
 stage_fmt() { cargo fmt --all --check; }
 
+stage_codegen() {
+  cargo run --locked --quiet -p ts_ast_codegen -- check crates/ts_goport/src/astdata/syntax_kind.rs &&
+    cargo run --locked --quiet -p ts_ast_codegen -- check-ast crates/ts_goport/src/astdata/ast_generated.rs
+}
+
+stage_clippy() { cargo clippy --locked --workspace --all-targets -- -D warnings; }
+
 stage_test() { cargo test --release --locked --workspace --no-fail-fast; }
+
+# go_baselines is `test = false`, so --workspace skips it; the corpus
+# (compiler_runner::test_local) is the conformance stage. Three astnav tests
+# compare with TypeScript's JavaScript build, read from node_modules/typescript
+# beside the pinned checkout, which this repository does not install there
+# (the checkout is read-only, D-028); DEL-001 deletes astnav with them.
+stage_baselines() {
+  cargo test --release --locked -p ts_goport --test go_baselines --no-fail-fast -- \
+    --skip compiler_runner::test_local \
+    --skip astnav_api::astnav_tokens::test_find_preceding_token \
+    --skip astnav_api::astnav_tokens::test_get_token_at_position \
+    --skip astnav_api::astnav_tokens::test_get_touching_property_name
+}
 
 stage_ratchet() {
   if [[ -x scripts/safety-ratchet.sh ]]; then
@@ -130,7 +154,10 @@ stage_conformance() {
 gate plan stage_plan
 gate refs stage_refs
 gate fmt stage_fmt
+gate codegen stage_codegen
+gate clippy stage_clippy
 gate test stage_test
+gate baselines stage_baselines
 gate ratchet stage_ratchet
 gate conformance stage_conformance
 

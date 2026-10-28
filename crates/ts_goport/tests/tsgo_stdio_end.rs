@@ -91,7 +91,7 @@ fn watch_ends_soon_after_sigint_or_sigterm() {
     }
     took.sort();
     // From the signal to the first `try_wait` that sees the exit, the
-    // median on zbook is 1 to 4 ms (Go: about 5 ms). The old wait with a
+    // median on host Z is 1 to 4 ms (Go: about 5 ms). The old wait with a
     // 50 ms timeout gives 50 to 53 ms: its wait starts when tsgo prints the
     // line above.
     assert!(

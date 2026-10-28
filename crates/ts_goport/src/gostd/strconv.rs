@@ -3,7 +3,7 @@
 //! oracle). Go `%q` of a string is `quote(s)`.
 //!
 //! The `IsPrint` tables are generated from Go's `isprint.go`
-//! (`strconv_isprint.rs`, `scripts/goport/gen/unicode/gen.sh`), so the
+//! (`strconv_isprint.rs`, `crates/ts_goport/scripts/gen-unicode/gen.sh`), so the
 //! result equals Go's for every rune.
 //!
 //! PORT: Go strings may hold invalid UTF-8, which `Quote` writes as `\x..`.

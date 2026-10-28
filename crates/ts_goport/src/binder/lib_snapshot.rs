@@ -1200,7 +1200,7 @@ mod tests {
     /// How to write the blob again.
     const REGENERATE: &str = "run `cargo test -p goport_core --lib \
         binder::lib_snapshot::tests::generate_lib_bind_snapshot -- --ignored --exact` \
-        (through scripts/run-cargo-capped.sh)";
+        (scripts/lib-blobs.sh write writes both blobs in order)";
 
     /// Loads a program version that holds every snapshot lib and runs `f`
     /// on each lib file, in `snapshot_libs` order, with the program current.
@@ -1268,7 +1268,7 @@ mod tests {
         for_each_lib_file("generate", |lib, file| {
             assert!(
                 store_from_lib_parse_snapshot(file.file_index()),
-                "{lib}: the parse did not load from lib_parse.bin; write it first (scripts/goport/lib-blobs.sh write writes both blobs in order)"
+                "{lib}: the parse did not load from lib_parse.bin; write it first (scripts/lib-blobs.sh write writes both blobs in order)"
             );
             // The process-wide unported counts: run this test alone.
             let unported = unported_report();

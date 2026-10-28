@@ -2,10 +2,10 @@
 //! answers of the API and IPC (Go `debug.Stack()`), the LSP log
 //! (`core::go_recovered_stack`) and `GOPORT_TRACE` output.
 //!
-//! PORT: the shipped tsc has no symbol table (release.yml strips it). There
-//! std names no frame, and its short text is only `   N: <unknown>`. `text`
-//! then adds what the unstripped tsc needs to name each frame later
-//! (PORTING.md "Release builds", "Panic frames of a stripped tsc").
+//! PORT: the tsc that upstream shipped had no symbol table (its release
+//! workflow stripped it). There std names no frame, and its short text is
+//! only `   N: <unknown>`. `text` then adds what the unstripped tsc needs to
+//! name each frame later (PORTING.md "Release builds", "Panic frames of a stripped tsc").
 
 use std::backtrace::Backtrace;
 use std::fmt::Write as _;

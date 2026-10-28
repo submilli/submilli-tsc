@@ -1753,7 +1753,7 @@ mod tests {
     /// How to write the blob again.
     const REGENERATE: &str = "run `cargo test -p goport_core --lib \
         frontend::parser::lib_parse_snapshot::tests::generate_lib_parse_snapshot -- --ignored --exact` \
-        (through scripts/run-cargo-capped.sh)";
+        (scripts/lib-blobs.sh write writes both blobs in order)";
 
     /// The parse options and the text of bundled lib `lib`, as the program
     /// loader gives them (the path is not read by the parse).

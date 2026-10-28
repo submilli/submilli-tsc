@@ -33,8 +33,9 @@
 //!   the `submodule/transpile` (merged layout: `transpile`) baselines of
 //!   `ts_goport::transpile`.
 //!
-//! Run: `scripts/run-cargo-capped.sh test --release -p ts_goport --test
-//! go_baselines -- compiler_runner` (TestLocal and TestTranspile).
+//! Run: `cargo test --release -p ts_goport --test go_baselines --
+//! compiler_runner` (TestLocal and TestTranspile); `scripts/check.sh
+//! --conformance` runs TestLocal over the whole corpus.
 //! TestSubmodule is ignored (long): run it with `--include-ignored
 //! compiler_runner::test_submodule` and `COMPILER_RUNNER_SHARD=<i>/<n>`.
 //! At the merged layout `TestLocal` has every case (about 12,700 files),

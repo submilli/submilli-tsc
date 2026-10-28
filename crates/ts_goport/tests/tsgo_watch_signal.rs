@@ -159,7 +159,7 @@ impl Project {
     /// its build info. `-b -w` reads an input only when the input's time is
     /// after that time (Go execute/build/buildtask.go:441
     /// `getUpToDateStatus`; `onBuildInfoEmit` keeps `Sys.Now()` at :870). A
-    /// file system with coarse times (4 ms steps in the testbox /tmp) gives
+    /// file system with coarse times (4 ms steps in the CI host /tmp) gives
     /// a new file a time up to one step before the clock, and then neither
     /// Go nor the port reads the FIFO. The build is done when this runs, so
     /// the test sets the FIFO's time to now again until it is after the

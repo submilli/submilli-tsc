@@ -1896,8 +1896,8 @@ impl<T: Clone + Default> CowChunks<T> {
                 // 86.1 MiB on k3-memloop-60 and from 76.1 to 75.7 MiB on
                 // k3-memloop-10. m-kl-loop-10 and m-kl-loop-50 stayed at
                 // 182.2 and 194.8 MiB. Server CPU and wall time did not
-                // change (each p > 0.29). A first reading on zbook showed a
-                // rise of 2 to 4%, inside zbook's noise.
+                // change (each p > 0.29). A first reading on host Z showed a
+                // rise of 2 to 4%, inside host Z's noise.
                 _ => {
                     own.shrink_to_fit();
                     Chunk::Shared(Arc::new(own))
@@ -4938,7 +4938,7 @@ pub fn prog() -> &'static GoProgram {
 // This is a var so it can be overridden by ldflags.
 // PORT: Go release builds set it with `-ldflags -X ...core.version=<v>`
 // (Herebyfile.mjs getReleaseBuildFlags). The port reads the build-time env
-// var GOPORT_BUILD_VERSION instead (build-release.sh: RELEASE_VERSION).
+// var GOPORT_BUILD_VERSION instead (upstream's release script set it).
 // Without it the value is Go's default, as in the pinned reference build.
 pub(crate) const VERSION: &str = match option_env!("GOPORT_BUILD_VERSION") {
     Some(version) => version,

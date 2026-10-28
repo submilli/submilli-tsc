@@ -1,0 +1,5 @@
+# D-011: stable Rust, pinned. An upgrade is its own commit.
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

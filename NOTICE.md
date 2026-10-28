@@ -3,7 +3,7 @@
 ts-rust is licensed under the [MIT License](LICENSE).
 
 ts-rust is a port of other projects. Those parts keep their original licenses and notices, so the
-crates and npm packages say `MIT AND Apache-2.0`.
+crates say `MIT AND Apache-2.0`.
 
 ## TypeScript
 
@@ -12,10 +12,9 @@ Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 
 - The compiler source in `crates/` is a Rust port of the native TypeScript compiler (Go), from
   [microsoft/TypeScript](https://github.com/microsoft/TypeScript) and
   [microsoft/typescript-go](https://github.com/microsoft/typescript-go). We changed it: it is
-  rewritten in Rust. [UPSTREAM.md](UPSTREAM.md) records the upstream revision.
-- The lib files (`crates/ts_goport/libs`), the localized diagnostic messages
-  (`crates/ts_goport/data/loc`) and the JS launcher and JS API in the npm packages are copied from
-  TypeScript without change.
+  rewritten in Rust. [docs/upstream.md](docs/upstream.md) records the upstream revision.
+- The lib files (`crates/ts_goport/libs`) and the localized diagnostic messages
+  (`crates/ts_goport/data/loc`) are copied from TypeScript without change.
 
 - The AST schema (`tools/ts_ast_codegen/spec`) is copied from TypeScript, with edits for the Rust
   code generator ([PROVENANCE.md](tools/ts_ast_codegen/spec/PROVENANCE.md)).
@@ -51,14 +50,3 @@ The collation and normalization tables in `crates/ts_goport/src/gostd/data` and
 packages above.
 
 License: [licenses/Unicode-LICENSE.txt](licenses/Unicode-LICENSE.txt).
-
-## memfast
-
-Copyright (c) 2026 Theo Browne. Licensed under the MIT License.
-
-`crates/ts_goport/scripts/memfast.c` is `src/runtime/memfast.c` of
-[t3dotgg/lust-lang](https://github.com/t3dotgg/lust-lang) (commit 6ced2b86fd), without change
-below its header. The linux-x64 tsc links it in place of musl's memcpy, memmove, memcmp, bcmp and
-memchr.
-
-License: [licenses/memfast-LICENSE.txt](licenses/memfast-LICENSE.txt).

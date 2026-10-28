@@ -11,7 +11,7 @@
 //! colltab passes bytes here, so there is one `&[u8]` version.
 //!
 //! PORT: the tables are the Go values, dumped as little-endian binary files
-//! in `data/` by `scripts/goport/gen/unicode/gen.sh` (its
+//! in `data/` by `crates/ts_goport/scripts/gen-unicode/gen.sh` (its
 //! `norm/zz_dump_test.go` in a copy of the x/text v0.42.0 norm package,
 //! go1.27.1). Do not edit them by hand.
 

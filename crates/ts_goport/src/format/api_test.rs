@@ -38,13 +38,13 @@ pub(super) fn apply_bulk_edits(text: &str, edits: &[TextChange]) -> String {
 
 // Go: repo/paths.go TestDataPath
 // PORT: Go finds the repo root (`tsc/`) from the test source path. The port
-// reads the pinned Go checkout: `TS_GO_REPO` (set by goport-tests.sh), or
-// the default checkout path that `pin.py exec` binds.
+// reads the pinned Go checkout: `TS_GO_REPO` (set by scripts/check.sh), or
+// `~/git/refs/typescript/tsc` (scripts/fetch-references.sh).
 fn test_data_path() -> std::path::PathBuf {
     let repo = match std::env::var_os("TS_GO_REPO") {
         Some(repo) if !repo.is_empty() => std::path::PathBuf::from(repo),
         _ => std::path::Path::new(&std::env::var("HOME").unwrap_or_default())
-            .join(".explore/repos/microsoft__typescript-go"),
+            .join("git/refs/typescript/tsc"),
     };
     repo.join("testdata")
 }

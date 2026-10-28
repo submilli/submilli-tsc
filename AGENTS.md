@@ -252,7 +252,7 @@ attestation files.
 ## Gates
 
 ```text
-scripts/check.sh                 # plan table, fmt, build, tests, ratchet (from SAF-001)
+scripts/check.sh                 # plan, refs, fmt, codegen, clippy, tests, baselines, ratchet (from SAF-001)
 scripts/check.sh --conformance   # plus the corpus floor (pin mode; submilli mode from PRF-000)
 ```
 

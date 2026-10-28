@@ -3,7 +3,7 @@
 //! typescript-go reference baseline.
 //!
 //! Environment:
-//! - `TS_GO_REPO`: the Go checkout (default `DEFAULT_GO_REPO`), in either
+//! - `TS_GO_REPO`: the Go checkout (default `$HOME/` + `DEFAULT_GO_REPO`), in either
 //!   layout (`is_merged_layout`). The reference root is
 //!   `testdata/baselines/reference`. At the typescript-go layout the
 //!   submodule reference root is
@@ -32,14 +32,10 @@ use ts_goport::scanner_util::{go_string_bytes, go_string_from_bytes};
 
 use super::patience;
 
-/// The pinned typescript-go checkout.
-pub const DEFAULT_GO_REPO: &str = "/home/theo/.explore/repos/microsoft__typescript-go";
+/// The pinned checkout's `tsc/` directory, relative to `$HOME`
+/// (`scripts/fetch-references.sh` makes it).
+pub const DEFAULT_GO_REPO: &str = "git/refs/typescript/tsc";
 /// The local baseline root for `TS_GOPORT_BASELINE_LOCAL=1`.
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_LOCAL_ROOT: &str =
-    "/home/theo/Code/sandbox/ts-rust/target/continuation-r97-goport/go-baseline-tests/local";
-/// macOS: `/home` is an autofs mount there, so the default is under /tmp.
-#[cfg(target_os = "macos")]
 pub const DEFAULT_LOCAL_ROOT: &str = "/tmp/ts-rust-go-baseline-tests/local";
 pub const GO_REPO_ENV: &str = "TS_GO_REPO";
 pub const LOCAL_ENV: &str = "TS_GOPORT_BASELINE_LOCAL";
@@ -63,11 +59,11 @@ pub struct Options {
 // Go: testutil/baseline/baseline.go:21 NoContent
 pub const NO_CONTENT: &str = "<no content>";
 
-/// The typescript-go checkout: `TS_GO_REPO`, or `DEFAULT_GO_REPO`.
+/// The Go checkout: `TS_GO_REPO`, or `DEFAULT_GO_REPO` under `$HOME`.
 pub fn go_repo() -> PathBuf {
     match std::env::var_os(GO_REPO_ENV) {
         Some(repo) if !repo.is_empty() => PathBuf::from(repo),
-        _ => PathBuf::from(DEFAULT_GO_REPO),
+        _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(DEFAULT_GO_REPO),
     }
 }
 

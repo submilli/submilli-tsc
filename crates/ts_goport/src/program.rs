@@ -615,7 +615,7 @@ const MAX_EMIT_THREADS: usize = 32;
 /// not use. `GOPORT_EMIT_THREADS` sets the count at any core count (same
 /// maximum); 0 turns the pool off, so every emit runs on the checker
 /// threads as before the pool.
-// PERF (perf11 effecttail E9, dbook, effect emit, perf10 release tsgo, 30
+// PERF (perf11 effecttail E9, host D, effect emit, perf10 release tsgo, 30
 // paired rounds): at 32 threads (16 cores) a pool of 12 took 0.95% and
 // 1.25% less wall time than 32 (-7 to -9 ms, peak RSS -29 MiB); the 32
 // pool threads shared cores and L3 with the checkers. At 16 threads on 16
@@ -2011,7 +2011,7 @@ pub(crate) fn bind_thread_fingerprint() -> (usize, (u64, u64), u64, usize) {
 /// (`note_program_load`). On `WIDE_CORES` physical cores (`wide_cores`), a
 /// load with at least `WIDE_BIND_FILES` files to bind binds as a large load.
 /// `GOPORT_BIND_THREADS` sets it (below 2 binds serially).
-// PERF (perf11 W5, tscb `ab32`, dbook 32 threads, 20 paired rounds): the
+// PERF (perf11 W5, tscb `ab32`, host D 32 threads, 20 paired rounds): the
 // first program of the query chain build (`tsc -b`, 445 files, 27 root
 // tasks) bound in 5.6 ms less wall time on 16 bind threads than on 4.
 fn bind_thread_count(files: usize) -> usize {
@@ -2276,7 +2276,7 @@ impl ThreadBudget {
     ///   (`wide_cores`), a large load parses and binds on `WIDE_CORES`
     ///   threads (15 parse workers and the loading thread). The arenas do
     ///   not change: `tsgo` and `goport` use jemalloc.
-    // PERF (perf9 round 2, env-only runs on cup2 and zbook): with 8 parse
+    // PERF (perf9 round 2, env-only runs on cup2 and host Z): with 8 parse
     // threads at 8 and 16 cores, the parse threads shared arena locks. With
     // 5, the query parse on cup2 took 21 ms instead of 29 (wall 8% to 12%
     // less) and query peak RSS was 135 MB instead of 136 to 137 (Go 119).
@@ -2286,18 +2286,18 @@ impl ThreadBudget {
     // PERF (perf9 round 3, effect R3-E1): so only a large program starts
     // more parse workers (7 workers with 12 arenas at 16 threads: effect
     // parse -12 ms, zod -9 ms; 9 or 11 workers gave no more). tsgo query
-    // at 16 threads on zbook, env runs: `arena_max` 7 with 8 bind threads
+    // at 16 threads on host Z, env runs: `arena_max` 7 with 8 bind threads
     // (round 2) makes 7 arenas and 131 MB peak RSS; `arena_max` 10 with 8
     // bind threads makes 10 arenas and 135 MB, with 4 bind threads 7 arenas
     // and 129 MB (5 bind threads: 8 arenas). At 4 cores nothing changes:
     // the counts are the core count there, so there are no spare arenas.
-    // PERF (perf10 fix #4, effect-highcore.md section 8, env runs on dbook,
+    // PERF (perf10 fix #4, effect-highcore.md section 8, env runs on host D,
     // check mode): at 32 threads on 16 cores, 15 parse workers
     // (`GOPORT_PARSE_THREADS=15`) cut effect's parse from 38 to 31 ms and 16
     // bind threads its changes step from 20 to 16 ms (wall -6 to -10 ms).
     // At 16 threads on 8 cores (mini-743d) more threads gave nothing, so the
     // rule counts physical cores. Query is not a large load.
-    // PERF (perf11 Q12, qprof `knobs2`, dbook, 60 rounds, env-only on the
+    // PERF (perf11 Q12, qprof `knobs2`, host D, 60 rounds, env-only on the
     // perf10 release tsgo): the glibc arena locks of perf9 round 2 do not
     // apply to jemalloc. Query (not large) with 7 parse workers and 8 bind
     // threads: at 8 threads check -2.69 ms [-3.21, -2.07] and emit -2.47
@@ -2550,7 +2550,7 @@ const BIG_BIND_FILE: usize = 1 << 15;
 // files waited for a small early file (VS Code: mean 79 ms in a schedule
 // model), and the three passes after the bind cost 630 ms of thread time on
 // VS Code, against 117 ms with `--singleThreaded`. In file order they cost
-// 186 ms, and the bind ended 52 ms earlier (testbox, 16 bind threads). A
+// 186 ms, and the bind ended 52 ms earlier (CI host, 16 bind threads). A
 // large file still binds first, so it does not end the bind late: its own
 // passes run cold.
 fn bind_order(files: &[(Node, bool)]) -> Vec<usize> {
@@ -2819,7 +2819,7 @@ fn take_early_bind() -> Option<EarlyBind> {
 // (`core::skip_unported_hits`): the serial bind of `bind_all` counts it,
 // and a program that does not bind has none. PERF: the binds run while this
 // thread builds the program tables and the syntactic diagnostics
-// (loadstamp1: 5.8 ms on Sentry, 2.7 ms on VS Code, dbook-lan).
+// (loadstamp1: 5.8 ms on Sentry, 2.7 ms on VS Code, host D).
 pub(crate) fn start_early_bind(parsed: &[Rc<crate::frontend::parser::ParsedSourceFile>]) {
     if single_threaded()
         || crate::tracing::get().is_some()
@@ -2969,9 +2969,9 @@ fn run_bind_link<T>(
 /// the files are taken.
 // PERF (followups57): in bindonce1 the first bind thread took the seeds of
 // all the others before its first bind. On query (8 bind threads) the bind
-// time went from 2.0 to 2.6 ms (int74 timing, dbook-lan). With the chain,
+// time went from 2.0 to 2.6 ms (int74 timing, host D). With the chain,
 // query binds in 3.00 ms against 3.45 (R207) and 3.05 (R206): mean of 21,
-// plain release builds, dbook-lan. VS Code (105 ms) and TypeORM (15 ms)
+// plain release builds, host D. VS Code (105 ms) and TypeORM (15 ms)
 // keep their bindonce1 bind times.
 fn spawn_bind_chain<'scope, F>(
     scope: &'scope std::thread::Scope<'scope, '_>,
@@ -5084,7 +5084,7 @@ pub(crate) fn stealing_check() -> bool {
 // (`file_associations`), so its later work (emit, declaration diagnostics)
 // runs on the checker that has its types. Which checker checks a file then
 // depends on thread timing, and so can the output where Go's output depends
-// on the split. At 16 checkers on a 16 vCPU testbox, stealing took VS Code
+// on the split. At 16 checkers on a 16 vCPU CI host, stealing took VS Code
 // from 2.61 to 2.20 s and Sentry from 2.68 to 2.28 s. The tsrs order (heavy
 // files first in each queue) gave the same times (fastmode1 ab2).
 struct StealQueues(Mutex<StealState>);
@@ -5302,7 +5302,7 @@ pub fn get_syntactic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
 // so it can be true where Go's list is empty; then a program only binds late.
 // PERF: bindgapcost1. Without the parse mark, every unchecked JS file had
 // its facts computed here (jsheavy, 2,285 files: +38 ms of parse time,
-// bindgap1r2 skeptic on dbook-lan).
+// bindgap1r2 skeptic on host D).
 fn has_syntactic_diagnostics(
     file: &crate::frontend::parser::ParsedSourceFile,
     options: &CompilerOptions,

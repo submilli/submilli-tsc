@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 pub const FLAG: &str = "--fast";
 
 /// The most checkers fast mode starts by default (fastmode1: on a 16 vCPU
-/// testbox, 16 checkers were the fastest on VS Code and Sentry, and 12 to
+/// CI host, 16 checkers were the fastest on VS Code and Sentry, and 12 to
 /// 16 on the other apps; more than 16 was not measured).
 pub const MAX_CHECKERS: usize = 16;
 

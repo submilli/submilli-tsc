@@ -37,7 +37,7 @@
 //! for a small run a worker costs more than it saves (`huge_pages`).
 //!
 //! The limit is low (`DEFAULT_MIN_FREE_MIB`) because a run that finds
-//! enough free 2 MiB blocks is faster with THP. perf13 on dbook, with only
+//! enough free 2 MiB blocks is faster with THP. perf13 on host D, with only
 //! a start check at 1 GiB, fragmented memory: query and hono started with
 //! a median of 223 to 284 MiB free, and THP off made them 6% to 16%
 //! slower. zod started with 272 MiB but faults about 900 MiB, and THP kept
@@ -59,7 +59,7 @@
 //! more collect, the kernel reports them to the host, and the host takes
 //! their memory back. On x86-64 the order is 9 or less, so the free 2 MiB
 //! blocks that huge page faults take are reported, and the host must give
-//! each one memory again at its first touch. thpguard3 on Blacksmith
+//! each one memory again at its first touch. thpguard3 on the CI
 //! runners (2 to 32 vCPU; valibot and the 4 gate projects, `--noEmit`):
 //! with THP off and the worker, a run after a 10 s gap took 4.6% to 12.3%
 //! less wall and about 25% to 50% less sys, and after 60 s idle 5.6% to
@@ -104,7 +104,7 @@ const POLL_MIN: Duration = Duration::from_millis(5);
 const POLL_MAX: Duration = Duration::from_millis(50);
 
 /// The fastest fall of the free memory that `next_poll` plans for, in
-/// bytes per ms. thpguard1 traced the fall with no guard (1 ms reads, zbook
+/// bytes per ms. thpguard1 traced the fall with no guard (1 ms reads, host Z
 /// with other agents building, and cup2): at most 122 MiB in 5 ms, 168 MiB
 /// in 10 ms and 268 MiB in 50 ms (perf13b: 36 MiB in 5 ms). So a wait of
 /// 10 ms covers 2x the largest 10 ms fall, and a wait of 50 ms 6x the
@@ -378,7 +378,7 @@ enum Start {
 /// stalls in 250 runs on cup2). `Keep` there was slower all the same
 /// (thpguard2, release builds, 2 builds a side, 2 runs): cup2 wall +2.8%
 /// (geomean of 7 inputs as found and fragmented, query core +6%), and on
-/// zbook query core, hono and zod took 5% to 25% more page faults. The
+/// host Z query core, hono and zod took 5% to 25% more page faults. The
 /// cause is the start of the watcher, not its reads: with the watcher's
 /// first allocations (the argument list, its 32 KiB buffer, the thread) and
 /// a thread that only sleeps, the faults were within 5% of the watcher's.
@@ -410,7 +410,7 @@ fn start_step(enabled: &str, defrag: &str, reporting: bool, free: u64, min_free:
 /// Without a reporting device the value is -1 (Linux 6.2 and later) or
 /// `MAX_ORDER`, 11 on x86-64 (Linux 5.14 to 6.1, where it reports
 /// nothing), so neither counts. A device sets it when it registers, to the
-/// driver's order or `pageblock_order` (9 on x86-64): 9 on Blacksmith and
+/// driver's order or `pageblock_order` (9 on x86-64): 9 on the CI runners and
 /// Boat (thpguard3). A value from the kernel command line (Boat sets 9
 /// there too) reads the same without a device, and counts.
 fn reporting_on(order: &str) -> bool {
@@ -473,7 +473,7 @@ fn watch_step(elapsed: Duration, free: Option<u64>, min_free: u64) -> Watch {
 /// read cost 1.2% to 1.5% of the CPU of a single-threaded run on cup2),
 /// and a fall at `MAX_FALL_PER_MS` can pass the limit before the next
 /// read. Less than 192 MiB above `min_free`: 5 ms (at the default limit,
-/// less than 256 MiB free; zbook in cliperf1 gapA had 166 MiB). 1,600 MiB
+/// less than 256 MiB free; host Z in cliperf1 gapA had 166 MiB). 1,600 MiB
 /// or more above it: 50 ms (at the default limit, 1,664 MiB free).
 fn next_poll(free: u64, min_free: u64) -> Duration {
     let ms = free.saturating_sub(min_free) / MAX_FALL_PER_MS;
@@ -555,7 +555,7 @@ mod tests {
 
     const MIB: u64 = 1 << 20;
 
-    /// zbook: 1 + 29 + 477 blocks of 2 MiB and 2 + 1 + 10 of 4 MiB.
+    /// host Z: 1 + 29 + 477 blocks of 2 MiB and 2 + 1 + 10 of 4 MiB.
     const BUDDYINFO: &str = "\
 Node 0, zone      DMA      0      1      0      0      1      1      1      1      0      1      2
 Node 0, zone    DMA32    335   1658   2953   3171   2345   1679   1193    816    311     29      1
@@ -601,7 +601,7 @@ Node 0, zone   Normal 616681 607866 455781 337376 229283 129647  50350  16747   
         assert_eq!(start_step("madvise", defrag, false, 0, limit), Start::Keep);
     }
 
-    /// Free page reporting turns THP off at any free memory (Blacksmith:
+    /// Free page reporting turns THP off at any free memory (CI runners:
     /// madvise, madvise and 108 GB free), but not when `enabled` is `never`
     /// or does not parse.
     #[test]
@@ -621,7 +621,7 @@ Node 0, zone   Normal 616681 607866 455781 337376 229283 129647  50350  16747   
     /// Every `enabled` and `defrag` mode: `Off` below the limit and else
     /// `Watch` with `always` or `madvise` and `always`, `madvise` or
     /// `defer+madvise`. Else no watcher and THP stays on. `always` with
-    /// `madvise` (cup2) or `defer+madvise` (zbook) counts as `madvise`
+    /// `madvise` (cup2) or `defer+madvise` (host Z) counts as `madvise`
     /// (thpguard2: no watcher there was slower). With free page reporting,
     /// `Off` in every `defrag` mode with `always` or `madvise`, and `Keep`
     /// with `never`.
@@ -741,7 +741,7 @@ Node 0, zone   Normal 616681 607866 455781 337376 229283 129647  50350  16747   
         assert_eq!(next_poll(limit, limit), POLL_MIN);
         assert_eq!(next_poll(limit + 191 * MIB, limit), POLL_MIN);
         assert_eq!(next_poll(limit + 192 * MIB, limit), ms(6));
-        // zbook (cliperf1 gapA): 166 MiB free.
+        // host Z (cliperf1 gapA): 166 MiB free.
         assert_eq!(next_poll(166 * MIB, limit), POLL_MIN);
         assert_eq!(next_poll(limit + 320 * MIB, limit), ms(10));
         assert_eq!(next_poll(limit + 960 * MIB, limit), ms(30));

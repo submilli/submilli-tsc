@@ -118,20 +118,20 @@ fn main() {
 ///   less RSS (query: 140 MB against 160 MB).
 /// - `thp:always` makes jemalloc ask for huge pages (`madvise`) for its
 ///   data. Without it, a kernel in THP `madvise` mode gives jemalloc none
-///   (dbook: query 26k minor faults, effect 286k, against 1k and 6k for a
+///   (host D: query 26k minor faults, effect 286k, against 1k and 6k for a
 ///   static glibc build with the tunables below). release2 measurement,
 ///   geometric mean against that static build: without it 12 to 14% slower
-///   on dbook (THP `madvise`) and 3 to 7% slower on cup2 (THP `always`); with
-///   it 0.5 to 6% faster on dbook and 2 to 4% slower on cup2. On cup2
+///   on host D (THP `madvise`) and 3 to 7% slower on cup2 (THP `always`); with
+///   it 0.5 to 6% faster on host D and 2 to 4% slower on cup2. On cup2
 ///   jemalloc peak RSS is 2 to 11% above the static build. When little
 ///   memory is free in 2 MiB blocks, huge page faults wait in compaction;
-///   `thp_guard` (called first in `main`) then turns THP off. rss1 (dbook,
+///   `thp_guard` (called first in `main`) then turns THP off. rss1 (host D,
 ///   check): with 4 KiB pages (`thp:default` there) query has 18 MiB less
 ///   peak RSS (130 to 112 MiB), but check is 4% slower on query, 17% on
 ///   hono and 11% to 13% on zod and effect.
 /// - `metadata_thp:disabled` (the jemalloc default) and
 ///   `cache_oblivious:false` cut the RSS that huge pages add, at the same
-///   speed (rss1, dbook, THP `madvise`, peak RSS of check: query 145 to
+///   speed (rss1, host D, THP `madvise`, peak RSS of check: query 145 to
 ///   130 MiB, hono 325 to 300, zod 1007 to 940, effect 1106 to 1039; wall
 ///   time -0.6% to +0.7%). `metadata_thp:always` puts the jemalloc metadata
 ///   (7 MiB on query, 22 MiB on effect) in huge pages that it fills only in
@@ -179,7 +179,7 @@ fn main() {
 /// The run continues without the settings when the exec fails. A jemalloc
 /// build with `JEMALLOC_CONF` built in (see there) has the jemalloc settings
 /// from its start and execs only under a limit.
-// PERF (perf11 qprof, dbook, perf10 release tsgo with `_RJEM_MALLOC_CONF`
+// PERF (perf11 qprof, host D, perf10 release tsgo with `_RJEM_MALLOC_CONF`
 // set by the caller): without the exec, `--version` takes 0.46 to 0.53 ms
 // less and the time to `main` drops from 4.06 to 3.21 ms.
 fn set_malloc_tunables(budget: &ThreadBudget) {
