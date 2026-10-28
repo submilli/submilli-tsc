@@ -305,8 +305,8 @@ fn parse_integer_literal(text: &str) -> Option<Number> {
 /// The value of `digits` (valid digits of `radix`) when it is at most
 /// 2^53, so that the `f64` is exact and equals the `BigInt` path's.
 // PERF: Go `jsnum.FromString` tries `strconv.ParseInt` first too; most
-// literals are small. The Effect plugin's re-checks parse each literal again
-// (effperf3 item 8).
+// literals are small. The Effect plugin's re-checks (deleted by DEL-002)
+// parsed each literal again (effperf3 item 8).
 fn parse_safe_integer(digits: &str, radix: u32) -> Option<u64> {
     let mut value: u64 = 0;
     for byte in digits.bytes() {

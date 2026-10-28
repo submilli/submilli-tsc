@@ -2893,7 +2893,7 @@ mod build_status_64159 {
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
-    use ts_goport::execute::incremental::build_info::build_info_version;
+    use ts_goport::core::version;
 
     /// A new empty dir under the system temp dir; removed on drop.
     struct TmpDir(PathBuf);
@@ -3000,7 +3000,7 @@ mod build_status_64159 {
             format!("{}/weird/ver{}", &text[..start], &text[end..]),
         )
         .expect("write build info");
-        let current = build_info_version(false);
+        let current = version();
         assert_eq!(
             dir.tsgo(&["-b", "--verbose"]),
             (

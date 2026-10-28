@@ -1,5 +1,5 @@
 //! Crate root of `goport_core`: the port above `goport_util` (binder,
-//! checker, parser, emitter, `execute`, `effect`, ...). `ts_goport`
+//! checker, parser, emitter, `execute`, ...). `ts_goport`
 //! re-exports it and holds the binaries and the tests.
 //! Its files stay in `crates/ts_goport/src` and keep their module paths.
 //! `ts_goport` re-exports each module at its old path, so `crate::` paths in
@@ -22,8 +22,6 @@ pub mod binder;
 pub mod checker;
 pub mod core;
 pub mod declarations;
-// Native Effect diagnostics (Effect-TS/tsgo port).
-pub mod effect;
 pub use goport_util::diag;
 pub use goport_util::diagnostics;
 pub mod diagnostics_loc;

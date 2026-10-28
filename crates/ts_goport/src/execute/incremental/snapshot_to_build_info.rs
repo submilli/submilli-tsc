@@ -26,13 +26,8 @@ fn non_empty<T>(items: Vec<T>) -> Option<Vec<T>> {
 // fails when the mapper project cannot give them (tsgo#4712); DEL-001
 // deleted the content mappers, so this cannot fail.
 pub fn snapshot_to_build_info(snapshot: &Snapshot, build_info_file_name: &str) -> BuildInfo {
-    // A standalone API process without the Effect rules writes plain build
-    // info (`rulerunner::enabled_options`).
-    let effect = crate::effect::rulerunner::enabled_options(snapshot.options);
     let build_info = BuildInfo {
-        version: build_info_version(effect.is_some()).into_owned(),
-        // Effect-TS/tsgo patch 028.
-        effect: effect.map(crate::effect::etscore::EffectPluginOptions::to_value),
+        version: version().to_string(),
         ..BuildInfo::default()
     };
     let mut to = ToBuildInfo {

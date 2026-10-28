@@ -2,7 +2,6 @@ mod build_extends_cycle_order;
 mod build_info_corrupt;
 mod build_prefetch_rereads;
 mod checker_common_source_directory;
-mod effect_build_info;
 mod explain_files_cache;
 mod extended_counts;
 mod file_delete;

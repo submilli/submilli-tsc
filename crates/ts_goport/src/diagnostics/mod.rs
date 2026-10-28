@@ -3,12 +3,10 @@
 //! `tools/ts_diagnostics_codegen`.
 
 mod catalog;
-mod effect_catalog;
 
 use std::{error::Error, fmt};
 
 pub use catalog::CATALOG;
-pub use effect_catalog::EFFECT_CATALOG;
 
 /// Go `diagnostics.Category`, an `int32`. The four named values are
 /// TypeScript's diagnostic severity categories. A bad `.tsbuildinfo` can
@@ -79,8 +77,7 @@ pub struct Message {
 impl Message {
     /// A message made outside the catalog: `ast::NIL_MESSAGE` and the ad
     /// hoc messages (code 0, key ""), the messages that Go removed
-    /// (`diag.rs`) and the Effect messages. It keeps its key and text on
-    /// every target.
+    /// (`diag.rs`). It keeps its key and text on every target.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(
@@ -301,20 +298,11 @@ impl Error for FormatError {}
 /// Looks up a diagnostic message by its stable TypeScript code.
 #[must_use]
 pub fn message_by_code(code: u32) -> Option<&'static Message> {
-    let table = if code >= EFFECT_CODE_START {
-        EFFECT_CATALOG
-    } else {
-        CATALOG
-    };
-    table
+    CATALOG
         .binary_search_by_key(&code, |message| message.code())
         .ok()
-        .map(|index| &table[index])
+        .and_then(|index| CATALOG.get(index))
 }
-
-/// The first Effect diagnostic code. Effect messages (377000 to 377999) are
-/// in `EFFECT_CATALOG`, not in the generated TypeScript catalog.
-pub const EFFECT_CODE_START: u32 = 377_000;
 
 // Go: diagnostics/diagnostics.go keyToMessage
 /// Looks up a diagnostic message by its generated localization key.
@@ -397,9 +385,7 @@ fn message_key(text: &str, code: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CATALOG, Category, Diagnostic, EFFECT_CATALOG, message_by_code, message_by_key, message_key,
-    };
+    use super::{CATALOG, Category, Diagnostic, message_by_code, message_by_key, message_key};
 
     /// A catalog entry makes its key from its text (`message_key`); it must
     /// give the generated key of every message: the key argument of its
@@ -623,7 +609,7 @@ mod tests {
     #[test]
     fn catalog_keys_are_unique() {
         let mut seen = rustc_hash::FxHashSet::default();
-        for message in CATALOG.iter().chain(EFFECT_CATALOG) {
+        for message in CATALOG.iter() {
             assert!(
                 seen.insert(message.key()),
                 "duplicate key {}",
@@ -634,7 +620,7 @@ mod tests {
 
     #[test]
     fn lookup_by_key_finds_every_message() {
-        for message in CATALOG.iter().chain(EFFECT_CATALOG) {
+        for message in CATALOG.iter() {
             assert!(std::ptr::eq(
                 message_by_key(message.key()).unwrap(),
                 message

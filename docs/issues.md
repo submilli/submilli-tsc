@@ -19,7 +19,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   runs tests with one test thread (`RUST_TEST_THREADS=1`). DEL-001 deleted
   the `format`, `ls` and `api` tests among them (and the twelfth, a
   formatter test that read `checker.ts` from the Go checkout); DEL-002
-  deletes the `effect` ones.
+  deleted the `effect` ones.
 
 ## I-002 — Clippy does not lint the `go_baselines` test target
 
@@ -56,3 +56,23 @@ fixes an entry removes it in the same change. IDs are never reused.
   It is a Go-emulation panic on input, which the product must not have.
 - Owner: DEL-004 deletes incremental build info; if it is still read by then,
   SAF-006 makes the position conversion fallible.
+
+## I-004 — A build info diagnostic with an unknown message key panics
+
+- Repro: a valid `.tsbuildinfo` of an incremental `noEmit` project whose
+  `semanticDiagnosticsPerFile` entry has a diagnostic with a `messageKey`
+  that is not in the catalog (for example `floatingEffect_377001`, as a
+  tsc-rs build before its effectfix2 fix wrote with the Effect plugin on);
+  run `tsgo -p tsconfig.json` again so that the diagnostic is reported from
+  the build info (found by the DEL-002 review, 2026-10-29).
+- Observed: `panic: Unknown diagnostic message: <key>` at
+  `crates/ts_goport/src/diagnostics_loc.rs:242` when the diagnostic is
+  printed; exit 2. The base `f7777c38` panics the same way on any unknown
+  key, and also rebuilt (did not reuse) a file that had an `effect` member;
+  since DEL-002 (D-035) such a file is reused, as tsgo at the pin reuses it.
+- Pin behavior: Go `diagnostics.Localize` (diagnostics.go:88) panics with
+  the same message; `tsctests::build_info_corrupt::unknown_message_key_panics_when_printed`
+  pins it. It is a Go-emulation panic on input, which the product must not
+  have.
+- Owner: DEL-004 deletes incremental build info; if it is still read by then,
+  SAF-006 makes the lookup fallible.
