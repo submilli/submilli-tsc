@@ -1,0 +1,186 @@
+# Diagnostics for LLM authors
+
+Most Submilli programs are written by language models in a loop: write, check,
+read the errors, edit. A diagnostic is good when one read of it leads to one
+correct edit. This document is the specification for DIA-001 to DIA-005 and
+for every diagnostic a PRF or INT issue adds.
+
+## Principles
+
+1. **Locate exactly.** Path, 1-based line and column, the source line with a
+   caret under the span, and the span's end. Never a bare line number.
+2. **Keep TypeScript's words.** A ported check keeps the pin's code and
+   message text byte for byte (D-013). LLMs know TypeScript's messages, and
+   `pin` baselines compare on them. Everything Submilli adds is a separate
+   field.
+3. **Show the facts the fix needs.** What exists instead of what was asked
+   for (members, names, exports, packages, overloads), what was expected
+   (the signature, the declared type, the field-level difference), and where
+   the expectation comes from (a related location).
+4. **Offer the edit.** Where the fix is mechanical, a `Rewrite` with the span
+   and the replacement text. Where it is not, one sentence naming the choice.
+5. **One root error.** The error type poisons; a rejected construct produces
+   one diagnostic, not a cascade into "missing `main`".
+6. **Never truncate types.** `submilli` mode prints types in full
+   (`noErrorTruncation`), bounded only by the render budget.
+7. **Facts, not re-queries.** Hints are captured at the site that reports the
+   diagnostic, from facts the checker already holds. The renderer never calls
+   the checker.
+
+## Model
+
+```text
+Diagnostic {
+  code:      Code,            // TS2339 or STC0015
+  severity:  Error | Warning,
+  span:      Span { file, start, end },     // byte offsets
+  message:   String,          // the pin's text for TS codes
+  chain:     Vec<String>,     // the pin's message chain, flattened in order
+  related:   Vec<Related { span, message }>,
+  help:      Vec<Help>,
+  rule:      Option<RowId>,   // docs/divergences.md row for STC codes
+}
+
+Help =
+  | DidYouMean   { name }                       // best near miss
+  | Candidates   { kind: Members | Names | Exports | Packages | Overloads,
+                   items: Vec<String>, total: usize }   // ranked, capped
+  | Signature    { text, doc: Option<String> }  // the callee as declared
+  | Declaration  { text, span: Option<Span> }   // the receiver's type, lifted
+  | FieldDiff    { missing, extra, mismatched: Vec<(name, expected, actual)> }
+  | Rewrite      { span, replacement, label }   // a mechanical edit
+  | Note         { text }                       // one sentence, a choice or a runtime fact
+```
+
+Positions: the pin's `.errors.txt` uses 0-based lines and UTF-16 columns
+internally and prints them 1-based; the text renderer prints 1-based line and
+column in UTF-16 code units (what editors and LSP use); JSON carries byte
+offsets plus both line and column. Line breaks follow ECMAScript (LF, CR,
+CRLF, U+2028, U+2029).
+
+## Renderers
+
+- **Pin format** (`.errors.txt`): unchanged, for the floor. Help never
+  appears in it.
+- **Text** (CLI default, and what the runtime shows): rustc style, as the
+  runtime's renderer already does it.
+
+  ```text
+  error[TS2339]: Property 'add' does not exist on type 'Map<string, number>'.
+   --> probe.ts:11:3
+     |
+  10 | const m = new Map<string, number>();
+  11 | m.add("x", 1);
+     |   ^^^
+     |
+     = help: did you mean `set`?
+     = help: methods of `Map<string, number>`: clear, delete, entries, forEach,
+             get, has, keys, set, values (9)
+  ```
+
+- **JSON** (`--json`, and the API): versioned (`"schema": 1`), every field of
+  the model, so a tool can apply `Rewrite`s without parsing prose.
+- **Contract projection** onto upstream's `Diagnostic { severity, span,
+  message, help, notes }`, with no field added (CD-002, pending approval):
+  `message` is the message text; the chain lines, then each `Help` rendered
+  as one string, become `help` entries in order; each `Related` becomes a
+  note. The code, the rule id and machine-applicable edits stay in this
+  compiler's own text and JSON output; carrying them in upstream's struct
+  would be a further contract divergence to propose. (Upstream's server
+  JSON drops `help`; INT-009 puts that on the adoption list.)
+
+## Hint catalog
+
+| Family | Codes | Hints |
+|---|---|---|
+| Unknown member | TS2339, TS2551 | `DidYouMean`; `Candidates { Members }` grouped methods then properties, ranked by similarity, capped at 20 with the total; `Declaration` of the receiver type with doc summaries |
+| Unknown name | TS2304, TS2552 | `DidYouMean`; `Candidates { Names }` from the scope chain and the prelude; for a known global the runtime lacks (`Date`), `Note` with the replacement (`Temporal`) |
+| Unknown export or package | TS2305, TS2724, TS2307 | `Candidates { Exports }` of the module; for a package, `Candidates { Packages }` loaded for this compilation |
+| Call arity and arguments | TS2554, TS2555, TS2345, TS2769 | `Signature` of the callee (every overload for TS2769) with parameter names and doc summary; the failing argument as the primary span; for a missing argument, `Rewrite` inserting a placeholder named after the parameter |
+| Assignability | TS2322, TS2741, TS2739, TS2353 | `FieldDiff` (missing, extra, mismatched with expected and actual); `Related` to the declaration of the expected type; for an excess field, `DidYouMean` and the valid fields |
+| Possibly null or undefined | TS2532, TS18047, TS18048, TS2531 | the expression named; `Rewrite`s for `x!` (runtime-checked), `x ?? fallback` and a guard `if (x !== undefined) { … }`, each labeled with its runtime effect |
+| Implicit or explicit `any` | TS7006, TS7005, STC | `Rewrite` adding the inferred annotation when inference has one |
+| Profile rejections | STC | `rule` set; `Note` stating what Submilli does instead; `Rewrite` where mechanical (`var` → `let`, `x == null` → `x === null \|\| x === undefined`, `let n: number;` → `let n: number = 0;`); link to the `docs/divergences.md` row |
+| Cargo features off | STC0006, STC0015, ... | the feature's name and that this build has it off, then the rewrite without the feature |
+| Limits | STC0002 | which budget, its value, the span where it ran out, and what to simplify |
+| Internal | STC0001 | "internal compiler error", the stage, and "report this with the source program" (the runtime's wording) |
+
+## STC catalog
+
+Codes STC0001 to STC0024 keep submilli-tsc2's numbering and texts
+(`~/git/submilli-tsc2/crates/core/src/messages/stc.rs`), adapted where this
+plan's decisions changed the rule. STC0023 (submilli-tsc2's "check not
+implemented" deferral boundary) is retired: a complete port has no unported
+branches. New codes start at STC0025 and are added here by the issue that
+introduces them, with the `docs/divergences.md` row.
+
+| Code | Name | Row or use |
+|---|---|---|
+| STC0001 | internal compiler failure | the program boundary |
+| STC0002 | compiler limit | §14 limits |
+| STC0003 | surrogate pair split by a line continuation | scanner |
+| STC0004 | JSX | `jsx` |
+| STC0005 | decorators | `decorators` |
+| STC0006 | namespaces | feature `namespaces` |
+| STC0007 | `var` | `var` |
+| STC0008 | `delete` | `delete` |
+| STC0009 | `import =` | `import-equals` |
+| STC0010 | `export =` | `export-equals` |
+| STC0011 | `require` | `require` |
+| STC0012 | `with` | `with` |
+| STC0013 | runtime evaluation | `runtime-evaluation` |
+| STC0014 | dynamic import | `dynamic-import` |
+| STC0015 | async and await | feature `async` |
+| STC0016 | generators | feature `generators` |
+| STC0017 | `using` | `using` |
+| STC0018 | overloads | feature `overloads` |
+| STC0019 | symbols | feature `symbols` |
+| STC0020 | template index signatures | `template-index` |
+| STC0021 | JSDoc types | `jsdoc-types` |
+| STC0022 | suppression directive (warning here, D11) | `suppression-directives` |
+| STC0023 | retired | — |
+| STC0024 | intrinsic used as a value | `product-intrinsics` |
+
+## Today's output, and the target
+
+The pinned checker on a typical model-written mistake list (probe of
+2026-10-28, `--pretty false`):
+
+```ts
+interface User { id: number; name: string; email?: string }
+const users: User[] = [{ id: 1, name: "a" }];
+users.pussh({ id: 2, name: "b" });                   // TS2551 ... Did you mean 'push'?
+const n = users.lenght;                              // TS2551 ... Did you mean 'length'?
+const u: User = { id: 3, nme: "c" };                 // TS2561 ... Did you mean to write 'name'?
+function greet(user: User, loud: boolean): string { return user.name; }
+greet(users[0]);                                     // TS2554 Expected 2 arguments, but got 1.
+let total: number;                                   // accepted
+const s = "abc".toUppercase();                       // TS2551 ... Did you mean 'toUpperCase'?
+const m = new Map<string, number>();
+m.add("x", 1);                                       // TS2339 ... (no candidates)
+const r: string = users.find(x => x.id === 1).name;  // TS2532 Object is possibly 'undefined'.
+const x = [1, , 3];                                  // accepted
+async function f() { await 1; }                      // accepted
+```
+
+Targets, by issue:
+
+- `m.add`: did you mean `set`, plus the method list of `Map` (DIA-002).
+- `greet(users[0])`: the signature `greet(user: User, loud: boolean): string`
+  and a `Rewrite` inserting `, loud` (DIA-003).
+- `users.find(...).name`: names `users.find(x => x.id === 1)` and offers the
+  three rewrites (DIA-003).
+- `let total: number;`: rejected, `Rewrite` to `let total: number = 0;` or to
+  `number | undefined` (PRF-002, DIA-004).
+- `[1, , 3]`: rejected, "write `undefined` explicitly" (PRF-001).
+- `async function`: STC0015, Cargo feature `async` off (PRF-001).
+
+Every line also gets the excerpt and caret of the text renderer (DIA-001).
+
+## Testing
+
+- Tests assert the code, span, chain and structured help before the rendered
+  text; renderer goldens are separate.
+- DIA-005 keeps an evaluation set of at least 60 model-typical mistakes with
+  goldens and checks that each error has a location, an excerpt and at least
+  one actionable help.

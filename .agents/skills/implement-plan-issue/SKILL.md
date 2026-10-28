@@ -1,0 +1,199 @@
+---
+name: implement-plan-issue
+description: Implement one plan issue of this ts-rust fork (Submilli's compiler) end to end - change map, evidence, the change, gates, independent review, commit. Use for work selected from docs/plan.md; not for ad hoc edits or read-only reviews.
+---
+
+# Implement one plan issue
+
+Deliver exactly one issue from `docs/plan.md` as a tested, reviewed,
+committed change. Do not start a second issue in the same session.
+
+## Completion and stopping rule
+
+Follow AGENTS.md's completion and stopping rule: satisfy all of the issue's
+acceptance criteria, the required review, the gates and the commit, or stop
+only for a verified external blocker after reasonable remedies and
+independent work are exhausted. Honor an explicit user request to pause or
+change scope.
+
+A tested partial change is a checkpoint, not a deliverable that ends this
+workflow. Missing implementation, open findings, task size, elapsed time,
+context compaction and review rounds are not blockers. Keep working without
+asking the user to repeat "continue". Do not weaken acceptance, add an
+exclusion or move required work elsewhere to manufacture completion.
+
+For a real blocker, keep the changes and record in the work item and the final
+report: the unavailable prerequisite, exact failure evidence, remedies tried,
+why no authorized next step remains, and the external action needed. Only then
+set `Blocked`.
+
+## 1. Load the contract and size the issue
+
+Read `AGENTS.md`, `docs/refactor-rules.md`, `docs/clean-code.md`, the issue
+row and its dependencies in `docs/plan.md`, the headlines of
+`docs/decisions.md`, and `docs/issues.md` for the area. Then, by prefix:
+
+| Prefix | Also read |
+|---|---|
+| FND | `docs/research/2026-10-28-ts-rust-survey.md` §7-8 (tests, infrastructure) |
+| DEL | `docs/divergences.md` §1 (the issue's `R-` rows); the survey §2 for the subsystem |
+| ARC | `docs/architecture.md` (from ARC-001); the survey §3 and §6 |
+| SAF | `lints/README.md` and the ratchet (from SAF-001); the survey §4; `docs/architecture.md` |
+| DIA | `docs/diagnostics.md`; `docs/runtime-contract.md` §4; `docs/contract-divergences.md` |
+| PRF | the `docs/divergences.md` rows the issue owns and the hook table; the cited sections of `~/git/submilli/spec.md`; the runtime's code for each row |
+| INT | `docs/runtime-contract.md`; `docs/contract-divergences.md`; upstream's source in `~/git/submilli-public` at the commit the contract crate pins |
+| HRD, CLN | the rows and documents the issue names |
+
+Select the issue the user named, else the first `Ready` row in table order.
+
+Size it before writing code (AGENTS.md "Size before starting"): draft the
+change map, count the files and lines, split mechanical from semantic. If the
+issue is too large, re-plan first: split it or add a prerequisite issue,
+record the decision in `docs/decisions.md`, update `docs/plan.md`, and
+implement the first issue of the new order. Record the sizing in the work
+item.
+
+For a new issue, start from a clean tree and record the review base
+(`git rev-parse HEAD`). For a resumed issue, keep its uncommitted changes, work
+item and review base; the request to resume authorizes that. Set the row
+`In progress` and create or update `docs/work-items/<ID>.md` from
+`docs/work-items/README.md`.
+
+## 2. Change map
+
+Write the change map in the work item. Every item of the eventual diff
+belongs to a row, and each row names its kind from `docs/refactor-rules.md`:
+
+- **Deletion:** the items deleted, every inbound reference and how it is cut,
+  retained work the feature shared and how it is kept, the floor exclusions
+  expected with their evidence.
+- **Ownership, fallibility, representation:** the sites (or an inventory file
+  for many), the invariant each one guards, and whether it becomes
+  unrepresentable, an `Err`, a budget or a move.
+- **Profile:** the `docs/divergences.md` row, its hook site, its diagnostic,
+  its tests in both modes.
+- **Product:** the `docs/runtime-contract.md` section implemented and how it
+  is verified against upstream; for contract code, the upstream file each
+  item mirrors, and every difference from upstream with its
+  `docs/contract-divergences.md` row.
+
+When the issue needs a judgment call, decide it under AGENTS.md's decision
+policy, append it to `docs/decisions.md`, and continue. Unwritten code and
+missing infrastructure that can be built are remaining work, not blockers.
+
+The exception is a divergence from upstream's contract (compiler API,
+`PackageDeclaration`, `TypedAst`; `docs/contract-divergences.md` defines
+it). Look for a design that needs none first. If none exists, write a
+`Proposed` row with the upstream definition (file:line at the pin), the
+proposal, the reason, the zero-divergence alternative and what upstream would
+need to adopt it. Never write `Approved` or `Rejected`: only the operator
+does. Do not make code depend on a row until it is `Approved`; finish every
+other part of the issue, then set it `Blocked` naming the row. That is a
+verified external blocker.
+
+## 3. Evidence before the change
+
+- Run `scripts/check.sh --conformance` on the base (or reuse a run of the
+  same commit) and record the floor counts per kind and mode.
+- New behavior (PRF, INT, DIA, product code): write the tests first, run
+  them, record the command and the failure. Expected output comes from the
+  pin plus a `docs/divergences.md` row, or from the runtime's behavior, never
+  from current output.
+- SAF: record the ratchet counts of the touched modules and the crash-corpus
+  outcomes of the inputs the issue targets.
+- `perf` rows: time the base on this machine, in the same run you will time
+  the change.
+
+## 4. Make the change
+
+- Stay within the refactor boundary. The checker's algorithms are the pin's:
+  no simplified relation, heuristic, reordered check or dropped cache, even
+  when the floor would stay green. No stand-in for retained code.
+- Deletions keep the retained work a feature shared and cut callers at the
+  narrowest point. Every changed corpus result is an exclusion with evidence,
+  for the feature this issue deletes, and nothing else.
+- Code you add or rewrite meets the end state: no panics, unwraps, unchecked
+  indexing or arithmetic, globals, thread-locals or leaks; bounded recursion.
+  The ratchet must not rise in any file.
+- Hooks and gates only add diagnostics in `submilli` mode; `model` and
+  `relax` rows carry their decision and tests in both modes.
+- Update `docs/divergences.md` rows, `docs/diagnostics.md` codes and
+  `docs/architecture.md` in the same change. Mark an approved contract row
+  `Implemented` in the change that implements it.
+- Contract code mirrors upstream exactly (`docs/refactor-rules.md`, Product
+  boundary); a difference without an `Approved` row is a defect, not a
+  design choice.
+- When the floor breaks, find the cause and fix it. Do not exclude a
+  configuration to turn a gate green.
+- Keep the change focused; no scaffolding for later issues. Fix small
+  adjacent defects; log larger ones in `docs/issues.md`.
+
+## 5. Gates and the change-map audit
+
+```text
+scripts/check.sh
+scripts/check.sh --conformance
+```
+
+Fix failures; never weaken lints, tests, exclusions or expectations. Record
+the results and counts in the work item.
+
+Audit before `Review`: walk every change-map row against the diff and confirm
+its evidence exists; walk the diff and confirm every hunk has a row; check
+every acceptance criterion against the actual result, not the gates alone.
+Any gap is unfinished work. Then set the row `Review`.
+
+## 6. Independent review
+
+Reviewers by issue kind (D-015):
+
+- DEL, ARC, SAF, CLN: one reviewer, `reviewers/rust.md`, told it is the sole
+  reviewer, so it also runs the behavior-preservation checklist.
+- FND, PRF, INT, DIA: two reviewers in parallel, `reviewers/behavior.md` and
+  `reviewers/rust.md`.
+- Rows tagged `perf`: add `reviewers/performance.md`.
+
+Prepare for each reviewer: the issue row, the work item, and the complete
+diff against the review base, including untracked files:
+
+```sh
+git diff <base> > <scratch>/diff.patch
+git ls-files --others --exclude-standard -z |
+  xargs -0 -I{} git diff --no-index /dev/null {} >> <scratch>/diff.patch
+```
+
+Fill every `{{...}}` of the template (`reviewers/README.md`) and launch each
+reviewer as an independent read-only subagent with its own scratch directory.
+Do not pass one reviewer's findings to another. Wait for all of them.
+
+Consolidate, set the row back to `In progress`, fix every valid finding, rerun
+the gates. A finding you believe invalid goes back to its reviewer with
+evidence; it closes only when withdrawn or fixed.
+
+- After a round with a major finding: one more full round with fresh
+  reviewers over the whole updated diff.
+- After a round with only minor findings or none: the same reviewers run
+  `reviewers/fix-check.md` over the fix diff.
+
+No round cap. Recurring findings mean the cause was not found: re-audit
+before the next round. After three full rounds on one issue, decide again
+(continue, split, redesign) and record the decision; then continue. Keep the
+work item current: per round, counts and one line per finding with its fix.
+
+## 7. Finish
+
+Verify that no acceptance criterion, gate, finding or commit remains open. If
+work remains and there is no verified external blocker, go back to it.
+
+Set the row `Done`; promote every `Planned` row whose dependencies are now all
+`Done` to `Ready`; mark the `docs/divergences.md` rows the issue completed;
+complete the work item; run `scripts/check.sh` once more; commit everything
+as `<ID>: <title>`. Do not push.
+
+Report: the issue, what changed (lines deleted, moved, added), the floor
+before and after with the exclusions added, the ratchet delta, the review
+rounds and findings, the decisions and divergences recorded (so the operator
+can reverse them), contract rows proposed or implemented (proposals need the
+operator's decision), deferrals with their owners, and remaining work outside
+the issue. When the loop script started the session, end with its status
+line.

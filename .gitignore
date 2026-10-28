@@ -1,6 +1,7 @@
 target/
 *.tsbuildinfo
-.claude
+.claude/*
+!.claude/commands/
 
 __pycache__/
 /.tmp-cargo/

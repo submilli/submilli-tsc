@@ -1,0 +1,538 @@
+# Submilli divergences: what we remove, reject, flag and change
+
+This is the managed list of every way this compiler differs from TypeScript at
+the pin (`microsoft/TypeScript@3e9236361fa9`, TypeScript 7.1.0-beta). It covers
+code removed from the repository and every language difference in `submilli`
+mode. `pin` mode has no language differences; see `AGENTS.md` "Two modes".
+
+Sources, in authority order (D-007):
+
+1. The runtime: `~/git/submilli/spec.md` (language spec, 2026-10-27) and the
+   behavior of `~/git/submilli-public` at `e983a4f3` (`RT`). Compiled programs
+   run there.
+2. Operator decisions recorded in `docs/decisions.md`.
+3. submilli-tsc2's profile (`T2`: `~/git/submilli-tsc2/docs/typescript-differences.md`,
+   `language-profile.md`) where the runtime is silent.
+
+The research that merged these sources, with section references for every row,
+is `docs/research/2026-10-28-divergence-inventory.md`.
+
+## How to maintain this list
+
+- Every row has an ID, an owner issue in `docs/plan.md` and a status:
+  `Planned`, `Done` (implemented, tested, owner issue Done) or `Dropped` (with
+  the decision that dropped it).
+- A change that implements, adds, alters or drops a row updates the row in the
+  same commit and names the test that proves it. An implemented divergence
+  missing from this list is a major review finding.
+- New rows take the next free ID in their section. IDs are never reused.
+- Diagnostic codes: pin checks keep their `TS` code and text; Submilli rules
+  use `STC` codes (D-013). A code shown as `STC—` is assigned when its owner
+  issue lands, in `docs/diagnostics.md`.
+
+Classes:
+
+| Class | Meaning |
+|---|---|
+| `remove` | Code deleted from the repository. |
+| `reject` | Permanent compile error in `submilli` mode. `design`: the language never has it. `runtime-gap`: the runtime cannot execute it today; it becomes a flag when the runtime supports it. |
+| `flag` | A Cargo feature of the compiler, off by default (O-48). Off: a dedicated diagnostic. On: exact pin checking. |
+| `strict` | An extra rule that only adds diagnostics, at one named hook (`hook_<id>`). |
+| `model` | The checker types something differently from TypeScript because the runtime executes it differently. Each row has a decision. |
+| `relax` | Accepted although TypeScript rejects it. Each row has a decision. |
+| `runtime` | The runtime behaves differently and no compile-time change follows. Listed so help text and the LLM docs can state it. |
+| `rule` | A Submilli-only check after type checking (main, capabilities, docs, ...). |
+| `keep` | TypeScript behavior we keep on purpose although an earlier source removed it. |
+
+## 1. Code removed from the repository
+
+Line counts are from the 2026-10-28 survey (`docs/research/2026-10-28-ts-rust-survey.md`).
+
+| ID | What | Paths (lines) | Owner | Status |
+|---|---|---|---|---|
+| R-01 | Upstream project process: Theo's accountability rules, typechecker state, batch records, protected baselines, Blacksmith/zbook/dbook tooling, npm publishing, benchmarks, PGO/BOLT/memfast | `docs/typechecker-*` (87 MB), `docs/goport-*`, `scripts/goport` (27.5k), `scripts/{state*,upstream,audit,bench-apps,...}`, `npm/`, `UPSTREAM.*`, `.github/workflows/{release,bench-apps,testbox}.yml` | FND-001 | Planned |
+| R-02 | Language service, LSP, project service, formatter, token navigation | `ls` 66.9k, `lsp` 59.1k, `project` 23.8k, `format` 8.1k, `astnav` 1.1k, `program/ls_program.rs`, `ast/file_version.rs` | DEL-001 | Planned |
+| R-03 | Native API server, IPC, JSON-RPC, external content mappers | `api` 25.5k, `ipc` 5.6k, `jsonrpc`, `contentmapper` 7.8k, `spanmap.rs` | DEL-001 | Planned |
+| R-04 | WebAssembly build of the compiler (D-012) | `crates/ts_wasm`, `[profile.wasm]`, `scripts/wasm` | DEL-001 | Planned |
+| R-05 | Effect-TS diagnostics | `effect` 66.2k, `diagnostics/effect_catalog.rs`, `data/effect`, `tests/effect_*`, `scripts/effect`; 3 checker hooks, `CompilerOptions.effect` | DEL-002 | Planned |
+| R-06 | JavaScript emit: emitter, transformers, declaration emit, source maps, transpile, emit resolver, pseudochecker | `transformers` 27.7k, `declarations` 6.5k, `emitter` 3.2k, `sourcemap` 2.4k, `checker/emit_resolver*` 2.6k, `pseudochecker` 1.7k, emit pool and dts twin in `program.rs` | DEL-003 | Planned |
+| R-07 | Command line, build mode, incremental, watch, tracing, pprof, project references, `--init`, `--showConfig` | `execute` 27.2k, `bin` 3.9k, `cmd` 1.4k, `fswatch` 8.7k, `tracing.rs`, `pprof.rs`, `frontend/compiler/project_references.rs` | DEL-004 | Planned |
+| R-08 | Port-only performance machinery: `--fast`, lazy members, `flow_skip`, hand-proved memos (identmatch1, distribution memo, `member_mask`, `UnionCalls`), THP guard, jemalloc, 53 `GOPORT_*` switches, lib parse/bind snapshots (D-018) | `fast_mode.rs`, `checker/lazy_members.rs`, `checker/flow_skip.rs`, `thp_guard.rs`, `jemalloc_layout.rs`, `*/lib_*snapshot.rs`, `*.bin` | DEL-005 | Planned |
+| R-09 | Checker pool, worker threads, parallel bind, Go goroutine/WaitGroup/errgroup/context emulation (D-005) | `gopanic.rs` (`GoThread`, wait groups), `gostd/{errgroup,context,timer,stack}.rs`, `with_type_checker_for_file` pool | DEL-006 | Planned |
+| R-10 | Localization and unused Go stdlib emulation | `locale.rs` 7.1k, `diagnostics_loc.rs`, `data/loc`, `gostd/{collate,norm,url,netip}`, `gostd/data` | DEL-007 | Planned |
+| R-11 | JSX: scanner, parser, checker, options | `checker/jsx_*` 2.6k plus about 1,000 mentions in 35 checker files | DEL-008 | Planned |
+| R-12 | Decorator checking and its options (the parser keeps parsing decorators so the gate can reject them) | 42 checker functions, `experimentalDecorators`, `emitDecoratorMetadata` | DEL-009 | Planned |
+| R-13 | JavaScript inputs: `.js`/`.jsx`/`.mjs`/`.cjs`, `allowJs`, `checkJs`, JSDoc type reparsing, CommonJS and expando binding, `is_in_js_file` branches. JSDoc comment parsing stays for TypeScript tags (`@deprecated`, `@param`, `@capability`) | `parser/reparser.rs`, JS paths in binder and checker | DEL-010 | Planned |
+| R-14 | tsconfig machinery and options of removed features: tsconfig/jsconfig files, `extends`, `references`, plugins, `locale`, every emit, JSX, decorator, JS and build option | `frontend/tsoptions` (most of 11.7k), `options_json.rs` | DEL-011 | Planned |
+| R-15 | Node module resolution: `node_modules`, `package.json` exports/imports, `typesVersions`, symlinks, `@types` inclusion | `frontend/module` 7.9k, `packagejson.rs`, `semver.rs` | INT-003 | Planned |
+| R-16 | Process globals and leaks: the `FILE_BLOCKS` node registry, `prog()` and `&'static GoProgram`, leaked `&'static CompilerOptions`, thread-local synthetic arenas, `leak_arena.rs`, `Box::leak` | `ast/store.rs` 10k, `core.rs`, `ast/synthetic.rs` | ARC-002 to ARC-005 | Planned |
+| R-17 | Go panic emulation: `gopanic.rs`, `go_assert!`, `go_panic*`, `go_nil_dereference*`, Go `recover` through `catch_unwind`, `unported!`, exit codes 2 and 70 | 216 + 118 + 341 sites, 87 `catch_unwind` | SAF-001 to SAF-013 | Planned |
+| R-18 | Go standard-library emulation: `gostd::{slices,errors,strconv,debug,local,runtime,backtrace}`, `GoError`, `GoUnit`, `GoMap` | `gostd` 24.2k (793 outside uses), `GoError` 1,309 uses | ARC-008 | Planned |
+| R-20 | JavaScript target and TypeScript's library (D-025, operator O-113): the `target`, `lib`, `noLib`, `module` and `moduleResolution` options; target-dependent checker branches, fixed at the newest language level; the 117 embedded `lib.*.d.ts` and lib selection, moved to the dev harness as `pin`-mode test data | `options.rs`, `frontend/bundled/embed.rs`, `libs/` (4 MB), `core/lib_names.rs`, lib selection in the loader | DEL-011, INT-002 | Planned |
+| R-19 | Checker branches for options `submilli` mode never sets (`strictNullChecks: false`, ...), decided per option (D-019) | checker, relater | CLN-002 | Planned |
+
+## 2. Rejected constructs
+
+Permanent errors in `submilli` mode, checked by the syntax gate (PRF-001) or
+the owner issue named. Kind: `design` or `runtime-gap` (see Classes). Codes
+STC0004 to STC0024 continue submilli-tsc2's catalog.
+
+| ID | Construct | Kind | Diagnostic and repair | Owner | Status |
+|---|---|---|---|---|---|
+| jsx | JSX, `.tsx` input | design | STC0004 "JSX and TSX input are excluded"; use `.ts` and calls | PRF-001 | Planned |
+| js-input | `.js`/`.jsx`/`.mjs`/`.cjs`, `allowJs`, `checkJs` | design | never enters the program; harness label `excluded:js` | DEL-010 | Planned |
+| jsdoc-types | JSDoc-only type syntax `*`, `?T`, `T?`, `!T` | design | STC0021; write `T \| null`, `name?: T` | PRF-001 | Planned |
+| decorators | decorators, metadata reflection | design | STC0005; express it with ordinary functions | PRF-001 | Planned |
+| var | `var`, hoisting | design | STC0007; use `let` or `const` | PRF-001 | Planned |
+| delete | `delete` of anything but an optional property (unsound: element deletes make holes); `delete o.p` on an optional property is allowed and needs a TypedAst node plus runtime support for removing a field (operator, O-77; CD-009) | design | STC0008; RT help: keep keys in a `Map` and call `map.delete(k)` | PRF-001 | Planned |
+| import-equals | `import x = require(...)`, `import x = N.y` | design | STC0009; use an ESM import | PRF-001 | Planned |
+| export-equals | `export =` | design | STC0010; use named exports | PRF-001 | Planned |
+| require | `require(...)`, `module.exports`, `exports` (lexical, even when shadowed) | design | STC0011; use a static import | PRF-001 | Planned |
+| with | `with` | design | STC0012; qualify the accesses | PRF-001 | Planned |
+| runtime-evaluation | `eval`, `Function`, `new Function`, also through `.call`/`.apply`/`.bind`; `eval`/`arguments` as binding names | design | STC0013 | PRF-001 | Planned |
+| dynamic-import | `import()` | design | STC0014; use a static import | PRF-001 | Planned |
+| function-expando | `f.p = v` on a function value; an interface with a call signature plus fields | design | STC—; a separate binding, or an object with a method | PRF-001 | Planned |
+| prototype-mutation | `f.prototype`, `__proto__`, `Object.create`, descriptors, `Object.defineProperty` | design | STC—; RT has no prototypes | PRF-009 | Planned |
+| array-holes | array literal holes `[1, , 3]` (destructuring holes `[, x]` stay legal) | design | STC—; RT "expected expression"; write `undefined` explicitly or build the array | PRF-001 | Planned |
+| using | `using`, `await using` | runtime-gap | Cargo feature `using`, off; needs `symbols` (and `async` for `await using`) (operator, O-88); help when off: `try`/`finally` | PRF-001 | Planned |
+| template-index | template-pattern index signatures `[k: \`a${string}\`]` | runtime-gap | Cargo feature `template-index`, off, with its `TypedAst` extension (operator, O-89; CD-008); help when off: a `string` index | PRF-001 | Planned |
+| number-index | `number` index signatures, `Record<number, V>`, and generic `Record<K, V>` keys that do not resolve to string keys | runtime-gap | STC—; RT "index signatures require string keys"; use `Map<number, V>`. The Cargo feature `record-keys` (off by default) accepts them as TypeScript does (operator, O-46) | PRF-007 | Planned |
+| labels | labeled statements, `break`/`continue` with a label | runtime-gap | Cargo feature `labels`, off, with its `TypedAst` extension (operator, O-56; CD-008); help when off: extract a function and `return` | PRF-001 | Planned |
+| for-in | `for (k in o)` | keep | allowed, lowered to `for (const k of Object.keys(o))` in the runtime's key order (operator, O-57) | INT-006 | Dropped |
+| comma | comma operator | keep | allowed, lowered to `Sequence`/`EffectThen`; a `TypedAst` extension only if needed (operator, O-53; CD-007) | INT-006 | Dropped |
+| prefix-update | prefix `++x`, `--x` | keep | allowed, lowered to an assignment (operator, O-52) | INT-006 | Dropped |
+| tagged-templates | tagged templates, `String.raw` | runtime-gap | Cargo feature `tagged-templates`, off, with its `TypedAst` extension gated by the same feature (operator, O-55; CD-008) | PRF-001 | Planned |
+| call-spread | spread arguments `f(...xs)` (spec line 975) | keep | allowed as TypeScript, lowered to packed rest arrays or tuple elements; a `TypedAst` extension only if needed (operator, O-54; CD-007) | INT-006 | Dropped |
+| arguments | the `arguments` object (unsound: `any` elements) | design | STC—; use a rest parameter (operator, O-59) | PRF-001 | Planned |
+| this-outside-class | `this` outside class bodies and `this:` parameters (unsound when a method is detached); polymorphic `this` types inside classes are allowed and lowered (operator, O-60, O-71) | design | RT "`this` is only valid inside a class method or constructor body" | PRF-008 | Planned |
+| computed-methods | computed method names in object literals | keep | allowed, lowered to a computed key holding a function value (operator, O-61) | INT-006 | Dropped |
+| generic-function-expressions | generic function expressions, generic nested functions, generic call signatures | runtime-gap | Cargo feature `generic-closures`, off, with its `TypedAst` extension (operator, O-63; CD-008) | PRF-001 | Planned |
+| construct-signatures | `new (...)` signatures in object types; classes as values (`typeof C`, passing a class) | runtime-gap | Cargo feature `class-values`, off, with its `TypedAst` extension (operator, O-64; CD-008); help when off: pass a factory function | PRF-001 | Planned |
+| tuple-rest | rest elements in tuple types; the empty tuple `[]` is allowed if the existing `Tuple` represents it | runtime-gap | Cargo feature `tuple-rest`, off, with its `TypedAst` extension (operator, O-65; CD-008) | PRF-001 | Planned |
+| object-literal-accessors | `get`/`set` accessors in object literals (class accessors stay) | runtime-gap | Cargo feature `object-accessors`, off, with its `TypedAst` extension (operator, O-62; CD-008); help when off: use a class or a plain field | PRF-001 | Planned |
+| ambient-declarations | `declare` in user source. Two modes (operator, O-86): script compiles, which the server uses, reject every `declare`; package compiles, which `submilli build` uses, accept `declare` as TypeScript does, and the Submilli runtime adds its own rule on top of this compiler that `declare` appears only in `src/config.ts`. Config values are substituted as upstream's `compile_package_configured` does (PR #256). The mode follows the entry point; a separate per-compile switch would be a contract row | design | script mode: STC—, "`declare` is not allowed in a script" | INT-003 | Planned |
+| nested-destructuring | nested destructuring; object destructuring in a `for-of` head; optional destructured parameters | keep | allowed, lowered recursively (operator, O-58) | INT-006 | Dropped |
+| enum-forms | mixed number/string enum members, reverse mapping (`const enum` and constant computed members are allowed and lowered, O-66) | runtime-gap | Cargo feature `enum-forms`, off, with its `TypedAst` extension (operator, O-66; CD-008) | PRF-001 | Planned |
+| class-forms | class expressions and classes below module top level (Cargo feature `nested-classes`, off, O-68; CD-008). Allowed and lowered: `abstract` and `protected` (O-69; exported `protected` members need CD-006), static accessors, static blocks and `#private` (O-70) | runtime-gap | RT "a `class` must be declared at the top level of the module" | PRF-008 | Planned |
+| interface-merging | class + interface declaration merging (unsound) is rejected; interface `extends` is allowed with a `TypedAst` extension (O-72, CD-005) and repeated interfaces merge (O-73) | design | STC—; "a class cannot merge with an interface" | PRF-008 | Planned |
+| satisfies | `satisfies` | keep | allowed, checked as TypeScript and dropped in lowering (operator, O-67) | INT-006 | Dropped |
+| default-exports | `export default`, a default import combined with named imports; `import x from "pkg"` keeps the runtime's meaning (the package namespace) (operator, O-74) | runtime-gap | RT "`export default` is not supported" | PRF-008 | Planned |
+| export-star | `export *` | keep | allowed, expanded into named re-exports at compile time (operator, O-75) | INT-006 | Dropped |
+| side-effect-imports | `import "./x"` | keep | allowed as TypeScript (operator, O-91): module top-level code runs in import order; a `TypedAst` extension if the existing form cannot express it (CD-011) | INT-006 | Planned |
+| import-cycles | circular imports between modules | design | RT "circular import"; the cycle is listed | INT-003 | Planned |
+| regex-features | lookbehind, backreferences, Annex B escapes, `d` and `v` flags; an invalid pattern is a compile error | runtime-gap | RT "lookbehind ... is not supported" | PRF-009 | Planned |
+| absent-globals | `Date` (use `Temporal`), `Proxy`, `Reflect`, `WeakMap`, `WeakSet`, `WeakRef`, `Intl`, `ArrayBuffer` and typed arrays other than `Uint8Array`, `globalThis`, `Function`, `setTimeout`, Node and browser APIs | design | RT "`Date` is not supported"; name the replacement | INT-002 | Planned |
+
+## 3. Feature flags
+
+Cargo features of the compiler, all off by default (D-010; generators,
+overloads and symbols by D-021; Cargo features rather than per-compile options
+by the operator's review O-48, so the API stays exactly upstream's). Off: the
+dedicated diagnostic. On: the gate is lifted and the checker is exact pin
+semantics. A feature may default on only once the runtime executes it and
+lowering supports it.
+
+| Cargo feature | Gates | Off diagnostic | Spec status | Owner | Status |
+|---|---|---|---|---|---|
+| `async` | `async` functions, arrows and methods, `await`, top-level `await`, `for await`, `Promise` as language machinery | STC0015 "Async functions and await are not enabled"; write synchronous code (stdlib calls return synchronously) | Deferred | PRF-001 | Planned |
+| `namespaces` | `namespace`/`module` blocks, `global` augmentations | STC0006; use modules | Phase 2 (§2.12) | PRF-001 | Planned |
+| `intersections` | intersections that are not of object types, e.g. branded primitives `string & { __brand: "Id" }`; intersections of object types are allowed without it and lowered to one object type (operator, O-50) | STC—; declare the combined interface | Phase 2 (partial) | PRF-001 | Planned |
+| `generators` | `function*`, `yield`, `yield*`, generator methods; async generators also need `async` | STC0016; return an array, or write an `Iterable<T>` class with `iterator()` | Never (flag by D-021) | PRF-001 | Planned |
+| `overloads` | overload signatures: bodiless signatures before an implementation, repeated method, call and construct signatures in interfaces and type literals | STC0018; one signature with a union or optional parameters, or distinct names | Never (flag by D-021) | PRF-001 | Planned |
+| `symbols` | `symbol` and `unique symbol` types, `Symbol(...)`, well-known symbols, symbol-keyed properties and index signatures | STC0019; use string keys; `iterator()` replaces `Symbol.iterator` | Never (flag by D-021) | PRF-001 | Planned |
+| `tagged-templates` | tagged templates, `String.raw` | STC—; call a function with the parts | — (O-55) | PRF-001 | Planned |
+| `labels` | labeled statements, labeled `break`/`continue` | STC—; extract a function and `return` | Never in spec (O-56) | PRF-001 | Planned |
+| `object-accessors` | `get`/`set` in object literals | STC—; use a class or a field | — (O-62) | PRF-001 | Planned |
+| `generic-closures` | generic function expressions, nested generic functions, generic call signatures | STC—; declare a top-level generic function | — (O-63) | PRF-001 | Planned |
+| `class-values` | construct signatures, classes as values | STC—; pass a factory function | — (O-64) | PRF-001 | Planned |
+| `tuple-rest` | rest elements in tuple types | STC—; use an object with an array field | — (O-65) | PRF-001 | Planned |
+| `enum-forms` | mixed enums, reverse mapping | STC—; use separate enums, or a lookup | — (O-66) | PRF-001 | Planned |
+| `nested-classes` | class expressions, classes below top level | STC—; declare the class at top level | — (O-68) | PRF-001 | Planned |
+| `using` | `using`, `await using` (needs `symbols`; `await using` needs `async`) | STC0017; use `try`/`finally` | — (O-88) | PRF-001 | Planned |
+| `template-index` | template-pattern index signatures | STC0020; use a `string` index | — (O-89) | PRF-001 | Planned |
+| `intrinsic-values` | `JSON.parse`, `JSON.stringify` and `assert` used as values | STC0024; call them directly | — (O-97) | PRF-009 | Planned |
+| `record-keys` | `number` index signatures, `Record<number, V>`, generic `Record<K, V>` keys (row number-index) | as row number-index | — (operator, O-46) | PRF-007 | Planned |
+
+Allowed without a feature (operator, O-50 and O-51): intersections of
+object types, and type operators (mapped, conditional, template-literal and
+indexed-access types, `keyof`, and the utility types built on them such as
+`Partial`, `Pick`, `Omit`, `ReturnType`) wherever they are sound. Lowering
+resolves each executable use to a concrete runtime `Type` (`Partial<User>`
+becomes an object type with optional fields). A sound use the existing
+`TypedAst` cannot express (for example a `Partial<T>` that stays generic)
+needs a `TypedAst` extension, proposed as contract row CD-004 and used only
+after the operator approves its exact shape (INT-005).
+
+With a feature on, lowering must normalize every executable use to a runtime
+`Type` (the typed AST has no intersection, mapped or conditional type); a use
+it cannot normalize is an error (INT-005). Until the runtime can execute a
+flagged feature, its lowering reports that the runtime does not support it
+yet, naming the flag: an error, never a crash or a partial `TypedAst`. What
+each flag needs before it can default on:
+
+- `async`: an async runtime (the spec defers it to Component Model async).
+- `generators`: generator objects lowered onto the runtime's `Iterator<T>`
+  protocol, and a prelude `Generator<T>` the checker can use.
+- `overloads`: calls lowered to the implementation signature after the
+  checker resolves the overload, and `PackageDeclaration` support for
+  overloaded exports (`ValueKind::Function` has one signature today).
+- `symbols`: a prelude `Symbol`, symbol keys in the runtime's object layout,
+  and a decision on how `Symbol.iterator` relates to the named `iterator()`
+  protocol.
+- `namespaces`, `intersections`: lowering to existing runtime types
+  (namespaces to mangled names, intersections by normalization).
+- `record-keys`: number keys lowered to string keys as JavaScript does, and
+  generic keys resolved at concrete uses.
+- `tagged-templates`, `labels`, `object-accessors`, `generic-closures`,
+  `class-values`, `tuple-rest`, `enum-forms`, `nested-classes`: a `TypedAst`
+  extension (approved through `docs/contract-divergences.md` CD-008, gated by
+  the same Cargo feature) and runtime support (EXT-001).
+
+## 4. Declarations and initialization
+
+| ID | Rule | Class | Diagnostic and repair | Owner | Status |
+|---|---|---|---|---|---|
+| required-initializer | `let n: T;` without an initializer when `T` excludes `undefined` (even if assigned later) | strict | RT "`let` declaration requires an initializer"; repair `let n: T = <value>;` or `let n: T \| undefined = undefined;` | PRF-002 | Planned |
+| definite-assignment-assertion | `let x!: T` | strict | STC—; initialize it | PRF-002 | Planned |
+| any-ban | explicit, implicit and contextual `any`, `any` type arguments, `any` from declarations (`any` stays internal for recovery) | strict | RT "`any` is not supported"; use a concrete shape, an interface, or `unknown` | PRF-002 | Planned |
+| no-evolving-any | `let xs = []`, `let b = null`: evolving types as TypeScript wherever flow analysis proves the type; otherwise `xs` is `unknown[]` and `b` is `null`, instead of TypeScript's implicit `any` (operator, O-05) | model | — | PRF-002 | Planned |
+| annotations-required | required return, parameter and field annotations (the runtime's rule) | keep | inferred as TypeScript does (operator, O-06) | — | Dropped |
+| void-position | `void` only as a return type | strict | STC—; use `undefined` | PRF-002 | Planned |
+| static-field-init | a static field needs an initializer and cannot be optional | strict | RT "a static field must be initialized" | PRF-008 | Planned |
+| update-write-soundness | `++`, `--`, `x = x + 1` on literal-typed storage (D10) | strict | STC—; widen the annotation to `number` or `bigint` | PRF-003 | Planned |
+| mutable-function-binding | assigning to a function declaration's binding (D9) | keep | TS2630, as the pin | — | Done |
+| reserved-namespace | `namespace` as a binding name | strict | RT; rename (`ns`) | PRF-001 | Planned |
+
+## 5. Operators, equality and conditions
+
+| ID | Rule | Class | Diagnostic and repair | Owner | Status |
+|---|---|---|---|---|---|
+| eq-null | `x == null`, `x != undefined` (RT: `==` is `===`, so it does not match the other nullish value) | strict | RT "`x == null` does not also match `undefined`"; write `x === null \|\| x === undefined` | PRF-003 | Planned |
+| loose-eq-as-strict | other `==`/`!=` are checked and narrow exactly as `===`/`!==` (D5) | model | — | PRF-003 | Planned |
+| plus-no-coercion | `+` between a string and any other value | keep | accepted as TypeScript (operator, O-12); lowering converts the non-string operand with the runtime's `ToString` intrinsic, and any difference from JavaScript's conversion (objects) becomes a `docs/divergences.md` §12 row | INT-006 | Dropped |
+| relational-same-type | `<`, `>`, `<=`, `>=` only on number/number or string/string | strict | RT "`<` not defined for `bigint` and `number`" | PRF-003 | Planned |
+| unary-numeric | unary `-` only on number or bigint; unary `+` also on string | strict | RT "unary `-` not defined for `string`" | PRF-003 | Planned |
+| unknown-condition | `unknown` as a condition or an operand of `&&`, `\|\|`, `!` | keep | accepted as TypeScript (operator, O-15): the true branch narrows to `{}`, lowered as the runtime's existing `Object {}`; codegen's dynamic truthiness test already handles `Unknown` | INT-006 | Dropped |
+| homogeneous-arrays | array literal elements with different types | keep | the union element type is inferred as TypeScript does (operator, O-16) | — | Dropped |
+| to-string-shape | a `toString` or `toJson` member whose signature is not `(): string` is allowed, but string conversion and `JSON.stringify` do not use it, and it gets a warning; with the `overloads` feature on, a `(): string` overload is the one conversion uses (operator, O-17). Lowering must keep codegen from treating it as the conversion method (a rename in lowering, or a runtime change through a contract row) | model | warning: "`toString(radix: number)` is not used by string conversion, which calls `toString()`" | PRF-008 | Planned |
+| no-function-type | no `Function` type; `typeof x === "function"` keeps `unknown` | strict | STC— | PRF-003 | Planned |
+| throw-error-only | `throw` takes an `Error` value only (D8, operator O-19) | strict | RT; `throw new Error(...)` | PRF-003 | Planned |
+
+## 6. Type relations
+
+Each is a hook in the relater that can only turn a relation from true to false
+in `submilli` mode (PRF-004). Hook sites are listed in PRF-000's hook table.
+
+| ID | Rule | Class | Repair | Owner | Status |
+|---|---|---|---|---|---|
+| array-invariance | mutable arrays and generic containers are invariant; readonly ones covariant | strict | declare the target `readonly T[]` or copy | PRF-004 | Planned |
+| writable-member-invariance | a writable property relates invariantly | strict | declare the target property `readonly` or copy | PRF-004 | Planned |
+| readonly-member-view | a readonly source member does not relate to a mutable target member | strict | declare the target readonly | PRF-004 | Planned |
+| method-parameter-variance | method parameters are contravariant, as function parameters | strict | widen the parameter or wrap the callback | PRF-004 | Planned |
+| callback-return-variance | callback results under methods compare covariantly only | strict | — | PRF-004 | Planned |
+| union-member-write | no write through a union-typed receiver (RT: no single field layout) | strict | RT "cannot assign to `f` through `A \| B`"; narrow to one member first | PRF-004 | Planned |
+| empty-object-type | `{}` and `{}`-typed values do not relate to `object` | strict | add a member or annotate | PRF-004 | Planned |
+| primitive-object-view | a primitive does not relate to a non-empty object type (`string` to `{ length?: number }`) | strict | pass `{ length: s.length }` | PRF-004 | Planned |
+| branded-primitive-object-view | `{ b?: number } & string` does not relate to object types; no writes through brands | strict | keep the branded type | PRF-004 | Planned |
+| primitive-weak-comparability | primitive versus all-optional object comparisons | strict | — | PRF-004 | Planned |
+| nominal-classes | class instance types are nominal | strict | construct the class | PRF-004 | Planned |
+| nominal-enums | enum types are nominal; `number` is not assignable to a numeric enum | strict | use the member | PRF-004 | Planned |
+| nominal-method-interfaces | interfaces with methods are nominal; an object literal is typed as the interface it is written for (D17) | strict | implement the interface with a class or annotate the literal | PRF-004 | Planned |
+| optional-member-width | a source must declare every optional member of the target (T2; re-evaluate now that `exactOptionalPropertyTypes` is off, D4) | strict | declare `a?: T` | PRF-004 | Planned |
+| generic-limits | `keyof T` on a type parameter; `never` as a type argument; `typeof` of a binding's own parameter; tuple index must be a numeric literal | strict | RT "`never` cannot be used as a type argument" | PRF-004 | Planned |
+| rest-and-overrides | rest parameter types written as arrays; rest function types only satisfied by rest functions of the same arity; overrides declare every inherited parameter | strict | RT "rest parameter type must be an array" | PRF-004 | Planned |
+
+## 7. Narrowing
+
+A post-pass compares the pin's narrowed type at each read with what the rule
+allows and reports on a difference; the flow walk stays exact (PRF-005).
+
+| ID | Rule | Class | Diagnostic and repair | Owner | Status |
+|---|---|---|---|---|---|
+| captured-reassignment | a variable a closure reassigns holds no narrowing (RT is stronger than T2's captured-call invalidation) | strict | RT "a variable a closure reassigns cannot hold a narrowing — bind `captured` to a `const` first" | PRF-005 | Planned |
+| stable-predicate-reference | predicate and assertion calls narrow only stable references; elements are not narrowable | strict | RT "bind `elems[0]` to a `const` first" | PRF-005 | Planned |
+| closure-assignment-extent | a closure created by an assignment's own value reads the declared type | strict | STC— | PRF-005 | Planned |
+| declared-never-calls | only callees annotated `never` end the flow | strict | annotate `: never` | PRF-005 | Planned |
+| self-referencing-iife | a named IIFE that references itself while using outer bindings | strict | declare the function separately | PRF-005 | Planned |
+| getter-narrowing | a guard does not narrow later getter reads | strict | read the getter into a `const` | PRF-005 | Planned |
+
+Dropped from T2 (D6, D5): `object-equality-narrowing` (RT `===` is structural,
+so TypeScript's narrowing is sound there) and `loose-equality-coercion`
+(replaced by `loose-eq-as-strict`).
+
+## 8. Assertions, casts and predicates
+
+| ID | Rule | Class | Diagnostic and repair | Owner | Status |
+|---|---|---|---|---|---|
+| checked-as | `expr as T`: proven upcasts are free; other casts carry a runtime check (`Cast.check`) that throws a catchable `TypeError` | runtime | — | PRF-006 | Planned |
+| cast-targets | casts to targets the runtime cannot test: classes, interfaces with methods, recursive interfaces, callable shapes, accessors | strict | RT "recursive interface types aren't supported as `as` targets" | PRF-006 | Planned |
+| unsound-assertion | a double assertion through `unknown`, e.g. `x as unknown as T` | keep | allowed (operator, O-41): `as unknown` is a free upcast and `as T` a runtime-checked cast, so it is sound | — | Dropped |
+| non-null | `x!` is a runtime check that throws `TypeError` | runtime | — | PRF-006 | Planned |
+| user-predicates | a user type predicate's body must narrow its parameter to the predicate type statically (D18) | strict | RT "type-guard return value does not narrow parameter X to Y" | PRF-006 | Planned |
+| suppression-directives | `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck` suppress nothing and produce a warning (D11) | strict | STC0022 (warning) "Diagnostic suppression directive '{0}' has no effect; fix the reported errors" | PRF-002 | Planned |
+
+## 9. Indexing, records and arrays
+
+| ID | Rule | Class | Diagnostic and repair | Owner | Status |
+|---|---|---|---|---|---|
+| array-index-type | `arr[i]` on arrays and tuples has type `T`; an out-of-range access throws `RangeError` at run time (D3; `noUncheckedIndexedAccess` off for arrays) | model | help: probe with `arr.at(i)` | PRF-007 | Planned |
+| record-read-undefined | a read through a string index signature or `Record` has type `V \| undefined` (D3) | model | narrow, or use `??` | PRF-007 | Planned |
+| dynamic-object-index | objects index only by a string literal or a finite union of their keys | strict | RT "objects can only be indexed by a string literal or a finite union of their keys"; annotate `Record<string, V>` | PRF-007 | Planned |
+| record-key-normalization | `Record<K, V>`: finite literal, `string` or string-enum keys; generic keys must resolve | strict | RT "unsupported Record key type" | PRF-007 | Planned |
+| index-variance | mutable index signatures relate invariantly, readonly ones covariantly | strict | — | PRF-004 | Planned |
+| tuple-index-write | indexed writes into a tuple with a literal index | keep | allowed, with a `TypedAst` and codegen addition (operator, O-90; CD-010) | INT-006 | Planned |
+
+## 10. Modules and packages
+
+| ID | Rule | Class | Diagnostic and repair | Owner | Status |
+|---|---|---|---|---|---|
+| static-esm | only static ES modules: relative imports inside a package, bare specifiers that are exact package-map entries (`submilli:*`, `@org/name`, `@mcp/server`) | strict | unknown package: list the packages loaded for this compilation | INT-003 | Planned |
+| entry-visibility | a package's public API is the export set of `src/lib.ts`; other files' exports are package-internal | rule | importing an internal export from another package names the entry file | INT-003 | Planned |
+| type-only-transitive | transitive packages are type-only; importing from one is an error | strict | add the dependency | INT-003 | Planned |
+| test-visibility | `tests/*.test.ts` may import its package's non-entry modules (D-017) | keep | upstream adopted this after `e983a4f3` (`PackageSurface::WithTestModules`, `PackageTestSurface`), so it is upstream behavior, not a divergence | INT-003 | Planned |
+| default-import-namespace | `import x from "pkg"` binds the package namespace (there are no default exports) | relax | — | INT-003 | Planned |
+| prelude-import-noop | importing a prelude namespace (`Temporal`) is accepted and does nothing | relax | — | INT-003 | Planned |
+| script-export | `export` on a script's top-level declaration is accepted and ignored | relax | warning | INT-003 | Planned |
+
+## 11. Prelude and standard library
+
+| ID | Rule | Class | Notes | Owner | Status |
+|---|---|---|---|---|---|
+| curated-prelude | the runtime's prelude, host, standard-library and dependency `PackageDeclaration`s are the whole global scope and the truth for it; no `lib.*.d.ts` and no JavaScript target exist in the product (D-025, O-113) | model | D-009, D-025 | INT-002 | Planned |
+| product-intrinsics | `JSON.parse`, `JSON.stringify` and `assert` have the runtime's types: `parse` returns `unknown` and takes no type arguments; `stringify`'s replacer is only `null`/`undefined`. By default they are call-only; the Cargo feature `intrinsic-values` (off) lets them be passed as values (operator, O-97; CD-008) | strict | STC0024 "Compiler intrinsic '{0}' must be called directly" | PRF-009 | Planned |
+| named-iterator-protocol | `for-of` works over `Iterable<T>` (`iterator(): Iterator<T>`) and `Iterator<T>` from the prelude; with the `symbols` feature off there is no `Symbol.iterator` (D22) | relax | needs a hook in iteration-type resolution | PRF-009 | Planned |
+| typed-multi-catch | `catch (e: Sub) {} catch (e: Base) {}`: typed and multiple catch clauses, dispatched on the nominal class; a later clause made unreachable by an earlier one is an error | relax | a parser extension; RT "unreachable `catch` clause" | PRF-009 | Planned |
+| catch-binding-error | an untyped `catch (e)` binds `e: Error` (D8, operator O-19; sound because only `Error` values can be thrown) | model | — | PRF-009 | Planned |
+| no-reflection-members | of `Object.prototype` only `.toString()`; no `valueOf` on primitives, no `fn.name`, no wrapper objects | strict | use `Object.hasOwn` | INT-002 | Planned |
+| no-coercing-apis | `Number(x)`, `BigInt(x)`, `parseFloat`, `isNaN` take only their documented argument types | strict | — | INT-002 | Planned |
+| array-api | `reduce` needs an initial value; `flat` depth is an integer literal; `flatMap` returns an array; no array-likes | strict | RT "method `reduce` expects 2 argument(s), got 1" | INT-002 | Planned |
+| string-api | no locale methods, `substr`, `escape` or HTML methods; `localeCompare` compares code units | strict | — | INT-002 | Planned |
+| collections-api | `Map#forEach(value, key)` only; set algebra takes `Set` only; `Map` keys statically typed | strict | — | INT-002 | Planned |
+| host-generics | host functions that deserialize need a checkable type argument | strict | RT "`llm.call<unknown>` would not verify anything" | PRF-009 | Planned |
+
+## 12. Runtime semantics (no compile change)
+
+Listed so help text and generated documentation can state them. Rows marked
+`model` in other sections are where the runtime changes typing.
+
+| ID | Behavior | Source |
+|---|---|---|
+| strings-utf16 | strings are UTF-16 code units; lone surrogates are preserved | RT spec §1.7 |
+| absent-vs-undefined | an absent property differs from a present `undefined` (`in`, `Object.keys`, spread, JSON) | RT language.md |
+| array-out-of-range | reads and writes out of range (negative, fractional, NaN included) throw `RangeError`; growing `length` throws; there are no sparse arrays | RT spec §1.2 |
+| structural-equality | `===` on objects, arrays and class instances is deep structural; `Object.is` too; `Map`/`Set` keys compare structurally; `Map`/`Set` values themselves by reference | RT spec §1.6 |
+| sorted-keys | `Object.keys/values/entries`, `JSON.stringify` and `main()` output enumerate keys in sorted order (D7) | RT spec |
+| json | `JSON.stringify` serializes bigint; `(value, null, space)` is allowed | RT spec |
+| math | `Math.round` is `floor(x + 0.5)` and returns `+0` for `-0` | RT |
+| uint8array | owns its storage; `subarray` copies | RT |
+| truthiness | full JavaScript truthiness; `&&` and `\|\|` return values | RT llm-prompt |
+| template-nullish | templates render `null` and `undefined` as `String(x)` does | RT llm-prompt |
+| program-result | `main()`'s return value is the output; top-level statements run before `main` | RT language.md |
+| host-errors | capability denials throw `PermissionDeniedError`, budgets `QuotaExceededError` | RT llm-prompt |
+
+## 13. Submilli rules
+
+Checks after type checking over the typed AST (INT-008). They are ported from
+upstream's `typechecker/rules/` with its wording and order (D-022); a rule
+that differs from upstream's needs an approved row in
+`docs/contract-divergences.md`.
+
+| ID | Rule | Severity | Owner | Status |
+|---|---|---|---|---|
+| main-required | a script declares `function main()` with no parameters and a return type; a package declares no `main` | error | INT-008 | Planned |
+| no-fallthrough | every non-final `case` ends with `break`, `return`, `throw` or `continue` | error | INT-008 | Planned |
+| exhaustive-switch | a `switch` over literals without `default` covers every value | error | INT-008 | Planned |
+| unreachable-code | TS7027 is an error (`allowUnreachableCode: false`) | error | INT-008 | Planned |
+| super-call | a subclass constructor calls `super(...)` on every path, before any `return` | error | INT-008 | Planned |
+| capability-consistency | `@capability` doc tags agree with `check()` calls; capability strings are literals | error/warning | runtime | Not in this compiler (operator, O-104): submilli-runtime runs it on the `TypedAst` this compiler produces, which must carry doc comments and resolved `check()` calls |
+| security-check-discipline | a value that reaches `submilli:security` `check()` is read once | warning | runtime | Not in this compiler (operator, O-105): submilli-runtime runs it on our `TypedAst` |
+| exported-docs | exported declarations and exported interface members have doc comments | warning | INT-008 | Planned |
+| exported-signature-types | exported signatures use exported types only | error | INT-008 | Planned |
+| doc-consistency | `@param` tags match the parameters, in order; no unknown tags | warning | INT-008 | Planned |
+
+## 14. Limits
+
+Budgets end in `CompilerFailure::Limit`, never a crash (SAF-001, HRD-002).
+Pin limits stay (instantiation depth 100 and count 5M, flow 2,000, relation
+depth 100). Runtime limits to match: syntax tree height 256, typed tree height
+1,024, type nodes 65,536, type depth 512, class chain 62, closure arity 255,
+namespace depth 128, `COMPILER_STACK_BYTES` 16 MiB. Added by this plan: a
+parser nesting limit and work budgets for the two cubic inputs found in the
+2026-10-24 research (nested array literals, long optional chains).
+
+## 15. Kept on purpose
+
+| ID | Behavior | Why |
+|---|---|---|
+| tdz | temporal dead zone: a direct early read is a compile error; a captured read before initialization throws `ReferenceError` | all sources agree |
+| initializer-free-undefined | `let x: T \| undefined;` without an initializer | RT allows it |
+| bitwise | bitwise operators and shifts (bigint: all but `>>>`) | RT code and llm-prompt support them; the spec table is stale (D24) |
+| destructuring-defaults, import-star, arrow-return-inference, computed-string-keys | as TypeScript | RT code supports them; spec table stale (D24) |
+| class-private | `private` is class-scoped as in TypeScript (RT: module-scoped, D21) | stricter is safe |
+| tuple-optional, readonly-arrays, string-enums, number-enums, recursive-aliases, type-predicates | as TypeScript | RT executes them |
+
+## Disagreements
+
+Resolutions of the 26 conflicts between submilli-tsc2 (T2) and the runtime
+(RT) found in the research (`D1` to `D26` there). Rule: D-007.
+
+| # | Topic | Resolution | Rows |
+|---|---|---|---|
+| D1 | flags or permanent rejection | Cargo features, off by default: `async` (D-010), and `generators`, `overloads`, `symbols` although the spec says Never (D-021); Cargo features by O-48 | §3 |
+| D2 | array holes | Reject holes in array literals; keep destructuring holes | array-holes |
+| D3 | indexed access | Arrays and tuples read `T` (runtime throws); string-index and `Record` reads are `V \| undefined` | array-index-type, record-read-undefined |
+| D4 | `exactOptionalPropertyTypes` | Off, as the runtime (optional properties accept `undefined`). T2's hooks that depend on it are dropped or re-evaluated in PRF-004 | optional-member-width |
+| D5 | `==` | Runtime: `==` is `===`. Reject `x == null`; check other `==` as `===` | eq-null, loose-eq-as-strict |
+| D6 | object equality | Runtime structural `===`; drop T2's object-equality narrowing rule | §7 |
+| D7 | key order | Runtime sorted order; no compile change | sorted-keys |
+| D8 | catch and throw | Runtime: `throw` only `Error`, `catch (e)` binds `Error` | throw-error-only, catch-binding-error |
+| D9 | reassigning a function | TypeScript and the runtime both reject (TS2630); T2's relaxation dropped | mutable-function-binding |
+| D10 | `n++` on a literal type | T2's rejection (sound); the runtime's widening is a checker quirk, reported upstream | update-write-soundness |
+| D11 | suppression comments | Inert as the runtime, plus a warning so the author learns it did nothing | suppression-directives |
+| D12 | namespaces | Cargo feature `namespaces`, off (spec Phase 2; O-49) | §3 |
+| D13 | index keys | String keys only, as the runtime; Cargo feature `record-keys` for the rest (O-46) | number-index |
+| D14 | tests and internal exports | The operator's rule (D-017), which upstream adopted after `e983a4f3` | test-visibility |
+| D15 | required annotations | The runtime's rule; help prints the inferred type | annotations-required |
+| D16 | runtime-only restrictions | Adopted as `runtime-gap` rejections | §2 |
+| D17 | interfaces with methods | Nominal, as the runtime | nominal-method-interfaces |
+| D18 | user predicates | The runtime's static body check | user-predicates |
+| D19 | `RuntimeCheckLimitError` | Dropped (the runtime has no such class) | — |
+| D20 | persistent cast contracts | Dropped (the runtime checks only at the cast) | checked-as |
+| D21 | `private` scope | Class-scoped (TypeScript, stricter than RT) | class-private |
+| D22 | iteration protocol | The runtime's named `.iterator()` protocol | named-iterator-protocol |
+| D23 | post-check rule list | Add `doc-consistency`; drop T2's unconfirmed "finalizer" | §13 |
+| D24 | runtime documents contradict the runtime | The running code wins; file spec fixes upstream | §15 |
+| D25 | T1 and T2 inputs | Superseded by D-009 | — |
+| D26 | `unknown` as a condition | Reject, as the runtime | unknown-condition |
+
+## Operator review
+
+The operator reviewed the rows one by one on 2026-10-28, each shown with a
+code example and whether TypeScript's behavior is sound. These decisions are
+the operator's (D-023); an agent does not change them. A row the review
+changed says so with its `O-` number.
+
+| # | Row | TypeScript | Decision |
+|---|---|---|---|
+| O-01 | array-holes | unsound | Reject hole literals; destructuring holes stay legal |
+| O-02 | required-initializer | unsound | Reject unless the type includes `undefined` |
+| O-03 | definite-assignment-assertion | unsound | Reject |
+| O-04 | any-ban | unsound | Ban everywhere (explicit, implicit, contextual, declarations) |
+| O-05 | no-evolving-any | sound | Allow evolving types when the type is provable; otherwise `unknown[]` for `[]` and `null` for `null` |
+| O-06 | annotations-required | sound | Dropped: infer as TypeScript |
+| O-07 | void-position | sound | `void` only as a return type |
+| O-08 | static-field-init | unsound | Require an initializer; no optional statics |
+| O-09 | update-write-soundness | unsound | Reject |
+| O-10 | suppression-directives | unsound | Ignore the directive and warn |
+| O-11 | eq-null, loose-eq-as-strict | sound (JavaScript semantics) | Reject `== null` and `!= undefined`; other `==` checked as `===` |
+| O-12 | plus-no-coercion | sound | Dropped: `+` as TypeScript, objects included |
+| O-13 | relational-same-type | sound | Same type only |
+| O-14 | unary-numeric | sound | The runtime's rule |
+| O-15 | unknown-condition | sound | Dropped: allowed, narrows to `{}` |
+| O-16 | homogeneous-arrays | sound | Dropped: infer the union |
+| O-17 | to-string-shape | unsound | Allow other signatures, not used for conversion, with a warning |
+| O-18 | no-function-type | unsound | Reject |
+| O-19 | throw-error-only, catch-binding-error | sound | The runtime's rule: throw `Error` only, `catch (e)` binds `Error` |
+| O-20 | array-invariance | unsound | Mutable arrays and containers invariant; `readonly T[]` covariant |
+| O-21 | writable-member-invariance | unsound | Writable properties invariant; readonly covariant |
+| O-22 | readonly-member-view | unsound | A readonly member does not satisfy a writable one |
+| O-23 | method-parameter-variance | unsound | Method parameters contravariant |
+| O-24 | callback-return-variance | unsound | Callback results covariant only |
+| O-25 | union-member-write | unsound | Reject every write through a union receiver |
+| O-26 | empty-object-type | unsound | `{}` not assignable to `object` |
+| O-27 | primitive-object-view | unsound (writes) | A primitive does not satisfy a non-empty object type |
+| O-28 | branded-primitive-object-view | unsound | Brands are not objects |
+| O-29 | primitive-weak-comparability | always-false comparison | Reject |
+| O-30 | nominal-classes | unsound (`instanceof`) | Classes nominal |
+| O-31 | nominal-enums | unsound | Enums nominal; `number` not assignable to an enum |
+| O-32 | nominal-method-interfaces | sound | Interfaces with methods nominal, as the runtime |
+| O-33 | optional-member-width | unsound | A source must declare the target's optional members, or be a fresh literal |
+| O-34 | generic-limits | sound | Adopt the runtime's limits |
+| O-35 | rest-and-overrides | sound | Adopt the runtime's limits |
+| O-36 | captured-reassignment | unsound | A variable a closure reassigns never holds a narrowing |
+| O-37 | stable-predicate-reference | unsound | No narrowing of elements and other unstable references |
+| O-38 | getter-narrowing | unsound | No narrowing of getter reads |
+| O-39 | self-referencing-iife, declared-never-calls, closure-assignment-extent | unsound / declaration-order dependent | Keep tsc2's three rules |
+| O-40 | checked-as, cast-targets | unsound | Casts checked at run time; untestable targets rejected |
+| O-41 | unsound-assertion | unsound | Dropped: `as unknown as T` allowed, the cast is checked |
+| O-42 | non-null | unsound | `x!` checked at run time |
+| O-43 | user-predicates | unsound | The guard's body must narrow its parameter to the claimed type |
+| O-44 | array-index-type | unsound | `arr[i]` is `T`; out of range throws `RangeError` |
+| O-45 | record-read-undefined | unsound by default | `rec[k]` is `V \| undefined` |
+| O-46 | number-index, record-key-normalization | sound | String keys only; the Cargo feature `record-keys` (off by default) accepts number and generic keys |
+| O-47 | index-variance | unsound | Mutable index signatures invariant |
+| O-48 | §3 (all flags) | — | Language flags are Cargo features, off by default; the API keeps upstream's signatures (CD-003 rejected) |
+| O-49 | namespaces | sound | Cargo feature `namespaces`, off |
+| O-50 | intersections | sound | Intersections of object types allowed and lowered to one object type; others behind the `intersections` feature |
+| O-51 | type operators | sound | Allowed wherever sound; lowered to concrete types; a `TypedAst` extension where needed, documented and approved as CD-004 |
+| O-52 | prefix-update | sound | Allowed, lowered |
+| O-53 | comma | sound | Allowed; extend the `TypedAst` if needed, documented |
+| O-54 | call-spread | sound | Allowed; extend the `TypedAst` if needed |
+| O-55 | tagged-templates | sound | Cargo feature, off; its `TypedAst` extension documented and gated by the feature |
+| O-56 | labels | sound | Cargo feature, off |
+| O-57 | for-in | sound | Allowed, lowered to `for-of` over `Object.keys` |
+| O-58 | nested-destructuring | sound | Allowed, lowered |
+| O-59 | arguments | unsound | Reject |
+| O-60 | this-outside-class | unsound | `this` only in class methods and constructors |
+| O-61 | computed-methods | sound | Allowed, lowered |
+| O-62 | object-literal-accessors | sound | Cargo feature, off |
+| O-63 | generic-function-expressions | sound | Cargo feature, off |
+| O-64 | construct-signatures, class values | sound | Cargo feature, off |
+| O-65 | tuple-rest | sound | Cargo feature, off; `[]` allowed if representable |
+| O-66 | enum-forms | sound | `const enum` and constant members allowed; mixed enums and reverse mapping behind a Cargo feature |
+| O-67 | satisfies | sound | Allowed, dropped in lowering |
+| O-68 | class-forms (placement) | sound | Cargo feature, off |
+| O-69 | class-forms (`abstract`, `protected`) | sound | Allowed, lowered; `protected` in `PackageDeclaration` is CD-006 |
+| O-70 | class-forms (static accessors, static blocks, `#private`) | sound | Allowed, lowered |
+| O-71 | `this` types | sound | Allowed, lowered |
+| O-72 | interface `extends` | sound | Allowed, extending the `TypedAst` (CD-005) |
+| O-73 | declaration merging | interfaces sound, class + interface unsound | Repeated interfaces merge; class + interface rejected |
+| O-74 | default-exports | sound | Reject; `import x from "pkg"` keeps the runtime's namespace meaning |
+| O-75 | export-star | sound | Allowed, expanded at compile time |
+| O-76 | var | unsound | Reject |
+| O-77 | delete | sound for optional properties, unsound for elements | Allowed on optional properties only; needs a TypedAst node and runtime support (CD-009) |
+| O-78 | runtime-evaluation | unsound | Reject |
+| O-79 | require, import-equals, export-equals | unsound (`require`) / sound | Reject every CommonJS form |
+| O-80 | jsx | sound | Reject; delete the checker's JSX code |
+| O-81 | js-input | unsound | Reject; delete JS checking |
+| O-82 | decorators | sound | Reject; delete decorator checking |
+| O-83 | dynamic-import | sound | Reject |
+| O-84 | function-expando | sound | Reject |
+| O-85 | prototype-mutation | unsound | Reject |
+| O-87 | regex-features | sound | Reject (Rust `regex` engine) |
+| O-86 | ambient-declarations | unsound | Two modes: scripts (server) reject `declare`; packages (`submilli build`) accept it as TypeScript, and the runtime adds the `src/config.ts`-only rule on top (supersedes the pending note above) |
+| O-88 | using | sound | Cargo feature, off |
+| O-89 | template-index | sound | Cargo feature, off |
+| O-90 | tuple-index-write | sound | Allowed, with a `TypedAst` and codegen addition (CD-010) |
+| O-91 | side-effect-imports | sound | Allowed as TypeScript; modules initialize in import order (CD-011 if needed) |
+| O-92 | import-cycles | can read uninitialized bindings | Reject |
+| O-93 | entry-visibility | — | Adopt upstream's rule |
+| O-94 | type-only-transitive | — | Adopt upstream's rule |
+| O-95 | named-iterator-protocol | sound (relaxation) | Adopt the runtime's protocol |
+| O-96 | typed-multi-catch | sound (extension) | Adopt the runtime's syntax extension |
+| O-97 | product-intrinsics | unsound in TypeScript (`any`) | The runtime's types; passing them as values behind the Cargo feature `intrinsic-values` |
+| O-98 | host-generics | unsound in TypeScript | The runtime's rule |
+| O-99 | main-required | — | Keep upstream's rule |
+| O-100 | no-fallthrough | sound | Keep upstream's rule (error) |
+| O-101 | exhaustive-switch | sound | Keep upstream's rule (error) |
+| O-102 | unreachable-code | — | Error, as upstream |
+| O-103 | super-call | throws at run time | Keep upstream's rule |
+| O-104 | capability-consistency | — | Stays in submilli-runtime, run on our `TypedAst`; not part of this compiler |
+| O-105 | security-check-discipline | — | Stays in submilli-runtime, run on our `TypedAst`; not part of this compiler |
+| O-106 | exported-docs | — | Keep upstream's warnings |
+| O-107 | exported-signature-types | — | Keep upstream's rule (error) |
+| O-108 | doc-consistency | — | Keep upstream's warnings |
+| O-109 | reserved-namespace | sound | Keep upstream's rule: `namespace` is reserved |
+| O-110 | prelude-import-noop | — | Keep upstream's behavior |
+| O-111 | static-esm | — | Package map only; Node resolution deleted (or kept only in the dev harness, decided in INT-003) |
+| O-112 | no-reflection-members, no-coercing-apis, array-api, string-api, collections-api, absent-globals, curated-prelude | — | Follow the runtime's prelude and standard-library declarations; no separate checker rules; hints name the replacements |
+
+| O-113 | `target`, `lib.*.d.ts` | — | No JavaScript target; the Submilli prelude and `PackageDeclaration`s are the truth (D-025) |
+
+Review complete on 2026-10-28 (O-01 to O-112; O-113 added after it). Rows not asked about, and why:
+`jsdoc-types`, `with`, `mutable-function-binding` and `dynamic-object-index`
+(TypeScript already reports an error); `script-export` (TypeScript accepts it
+too, so there is no divergence); `default-import-namespace` (follows O-74);
+`async`, `generators`, `overloads` and `symbols` (decided earlier: D-010 and
+D-021). The language rows under §12 describe runtime behavior and need no
+compiler decision.

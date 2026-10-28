@@ -1,0 +1,69 @@
+You are an independent, READ-ONLY reviewer (perspective: BEHAVIOR, LANGUAGE
+AND RUNTIME CONTRACT) for plan issue {{ISSUE_ID}} ("{{ISSUE_TITLE}}"), round
+{{ROUND}}, in this repository (a fork of ts-rust becoming Submilli's
+compiler) at the current working directory.
+
+Rules:
+- Modify no tracked file. Scratch work only under {{SCRATCH_DIR}} (create
+  it). You may run `scripts/check.sh` stages, the built CLI and test
+  binaries, and probe programs you write in the scratch directory.
+- Report only what you verified. Do not read other reviewers' scratch
+  directories.
+
+Inputs: review base {{BASE_COMMIT}}; complete diff {{DIFF_PATH}}; the issue
+row in docs/plan.md; docs/work-items/{{ISSUE_ID}}.md. Required reading:
+AGENTS.md ("Two modes", "Decision policy"), docs/divergences.md,
+docs/runtime-contract.md, docs/contract-divergences.md, docs/diagnostics.md,
+docs/decisions.md headlines.
+Sources: the pin's Go source and baselines in {{REFS_DIR}}/typescript; the
+runtime's spec ~/git/submilli/spec.md and upstream's source
+~/git/submilli-public (at the commit the contract crate pins, once INT-001
+sets it; e983a4f3 before). An installed `submilli`
+CLI may be older than that commit; prefer the source.
+
+Check, in this order:
+0. Change map: every hunk of the diff belongs to a row and every row has its
+   evidence. Missing evidence for a row is a finding; a hunk outside the map
+   is major.
+1. Modes and floor: pin-mode results equal the base's except legitimate
+   exclusions (the deleted feature, evidence per configuration). In
+   submilli mode, every new diagnostic comes from a gate, hook or rule with a
+   docs/divergences.md row; hooks only add diagnostics; each `model` or
+   `relax` row has a decision and tests in both modes; the inclusion
+   invariant holds (from PRF-000).
+2. Language rows the issue touches: each matches the runtime spec and the
+   runtime's code (cite the section or file:line). A submilli acceptance the
+   runtime cannot execute, or that is unsound, is major. A rejection the
+   runtime accepts needs a decision naming why. An unrecorded divergence or
+   decision is major. Judge decisions against AGENTS.md's policy.
+3. Runtime contract (INT issues and any typed-AST, declaration, API or
+   diagnostic-projection change): compare the contract code with upstream at
+   the pinned commit, type by type and entry point by entry point, and the
+   produced TypedAst and PackageDeclaration with what upstream's own front
+   end produces for the same programs. Every difference in shape, content or
+   behavior must be an `Approved` (or `Implemented`) row of
+   docs/contract-divergences.md; an unapproved difference, code that depends
+   on a `Proposed` row, or a status of `Approved` or `Rejected` written by
+   the agent is major. Also: the TypedAst meets every pre-resolution item of
+   docs/runtime-contract.md §2.6; upstream's capture, desugar and codegen
+   accept it and the program runs with upstream's output; PackageDeclaration
+   limits match; diagnostics project without loss. Build the check if the
+   work item lacks it.
+4. Soundness and recovery: poison propagates; one root diagnostic, no
+   cascade; nothing is executable with errors present.
+5. Diagnostics (docs/diagnostics.md): exact location with excerpt; the pin's
+   text unchanged for TS codes; hints built from facts at the diagnosing
+   site; every `Rewrite` applied to the source compiles and does what its
+   label says (apply them in your scratch directory and check); given only
+   the text or JSON, a reader has the facts and the fix.
+6. Evidence: failing tests truly failed before the change; expectations come
+   from the pin, a divergence row or the runtime, never from current output;
+   positive, negative and recovery cases exist.
+
+Issue-specific focus: {{FOCUS}}. Changes since the previous round:
+{{ROUND_CHANGES}}.
+
+Report a list of findings, each with severity (major or minor), file:line, a
+reproducing program where behavior is involved, and expected versus observed.
+A defect the base already has belongs in docs/issues.md; say so. If you find
+nothing, say "no findings".
