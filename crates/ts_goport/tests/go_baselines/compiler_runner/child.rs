@@ -20,7 +20,10 @@
 //! `moduleresolution`, `unionordering` or `parentpointers`. For the
 //! transpile runner (transpile_runner.rs), it is `options`, `js` or `dts`.
 //! For both, `test` is a panic between the subtests. A child that ends
-//! without `done` is a `crash`.
+//! without `done` is a `crash`. The parent also reports each enumeration
+//! failure as a `test` failure: a test file whose configurations cannot be
+//! read, keyed by the file, and a duplicate base name, keyed by the file
+//! plus `#duplicate` (its cases still run).
 //!
 //! Environment of the parent. `<P>` is `COMPILER_RUNNER` for `TestLocal`
 //! and `TestSubmodule`, and `TRANSPILE_RUNNER` for `TestTranspile`, so a
@@ -47,7 +50,8 @@
 //! Known failures are in `known_failures.txt` next to this file: one
 //! `<kind> <key> <bug id>` per line. A listed failure passes the run; a
 //! listed case that passes is reported as recovered. Any other failure
-//! fails the run.
+//! fails the run. The gate does not use this list or the run's status: it
+//! compares the results file with the floor (`scripts/conformance.sh`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write as _;
@@ -57,8 +61,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::runner::{
-    CompilerTestType, ConfigCase, Outcome, enumerate_config_cases, new_compiler_baseline_runner,
-    payload_text, run_single_config_test,
+    CompilerTestType, ConfigCase, EnumerationFailure, Outcome, case_key, enumerate_config_cases,
+    new_compiler_baseline_runner, payload_text, run_single_config_test,
 };
 use super::transpile_runner;
 
@@ -460,13 +464,20 @@ pub fn run_compiler_tests(is_submodule: bool) {
         new_compiler_baseline_runner(CompilerTestType::Conformance, is_submodule),
     ];
 
-    let mut failures: Vec<String> = Vec::new();
+    let mut failures: Vec<EnumerationFailure> = Vec::new();
     let mut seen_tests: BTreeSet<String> = BTreeSet::new();
     for runner in &runners {
         for test in runner.enumerate_test_files() {
             let test = ts_goport::frontend::tspath::get_base_file_name(test);
             if !seen_tests.insert(test.clone()) {
-                failures.push(format!("Duplicate test file: {test}"));
+                failures.push(EnumerationFailure {
+                    key: case_key(
+                        runner.is_submodule,
+                        runner.test_suit_name,
+                        &format!("{test}#duplicate"),
+                    ),
+                    message: format!("Duplicate test file: {test}"),
+                });
             }
         }
     }
@@ -489,13 +500,14 @@ pub fn run_compiler_tests(is_submodule: bool) {
 
 /// The parent side of a runner: runs each case in a child process, reports
 /// the results and panics on a failure that `known_failures.txt` does not
-/// list. `failures` are the failures of the enumeration. `env_prefix` is
-/// the `<P>` of the module comment; `label` names the runner in the log.
+/// list. `enumeration` are the failures of the enumeration, reported as
+/// `test` failures of their test file. `env_prefix` is the `<P>` of the
+/// module comment; `label` names the runner in the log.
 pub fn run_cases(
     label: &str,
     env_prefix: &str,
     mut cases: Vec<ConfigCase>,
-    mut failures: Vec<String>,
+    enumeration: Vec<EnumerationFailure>,
 ) {
     let filter = runner_var(env_prefix, FILTER_VAR);
     let shard = shard(env_prefix);
@@ -559,6 +571,12 @@ pub fn run_cases(
     let mut recovered: Vec<String> = Vec::new();
     let mut known_hits = 0usize;
     let mut report_lines: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for EnumerationFailure { key, message } in &enumeration {
+        *counts.entry("test fail".to_string()).or_default() += 1;
+        report_lines.push(format!("fail\ttest\t{key}\t{}", escape(message)));
+        failures.push(format!("test {key}: {message}"));
+    }
     let mut slowest: Vec<(Duration, String)> = Vec::new();
     for (case, result) in cases.iter().zip(&results) {
         let key = case.key();

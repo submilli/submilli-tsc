@@ -1087,26 +1087,39 @@ impl ConfigCase {
     /// The key of the case in results and `known_failures.txt`:
     /// `<local|submodule>/<suite>/<configured name>`.
     pub fn key(&self) -> String {
-        format!(
-            "{}/{}/{}",
-            if self.is_submodule {
-                "submodule"
-            } else {
-                "local"
-            },
+        case_key(
+            self.is_submodule,
             self.suite,
-            configured_name(&self.filename, self.configuration.as_deref())
+            &configured_name(&self.filename, self.configuration.as_deref()),
         )
     }
 }
 
+/// `<local|submodule>/<suite>/<name>`, the key of a case or of a test file.
+pub fn case_key(is_submodule: bool, suite: &str, name: &str) -> String {
+    let layout = if is_submodule { "submodule" } else { "local" };
+    format!("{layout}/{suite}/{name}")
+}
+
+/// A failure of the enumeration (Go fails the test there): a test file
+/// whose configurations cannot be computed, keyed by its `case_key`, or a
+/// duplicate base name, keyed by that `case_key` plus `#duplicate` (its
+/// cases still run under the plain key). child.rs reports it as a `test`
+/// failure.
+#[derive(Clone, Debug)]
+pub struct EnumerationFailure {
+    pub key: String,
+    pub message: String,
+}
+
 // Go: compiler_runner.go:153 runTest (the subtest names)
 // PORT: returns the cases; child.rs runs them. A test file whose
-// configurations cannot be computed is an `Err` with the Go failure.
+// configurations cannot be computed is an `EnumerationFailure` with the Go
+// failure.
 pub fn enumerate_config_cases(
     runner: &CompilerBaselineRunner,
     file_index_start: usize,
-) -> (Vec<ConfigCase>, Vec<String>) {
+) -> (Vec<ConfigCase>, Vec<EnumerationFailure>) {
     let mut cases = Vec::new();
     let mut errors = Vec::new();
     for (i, filename) in runner.enumerate_test_files().iter().enumerate() {
@@ -1117,11 +1130,10 @@ pub fn enumerate_config_cases(
         let test = match catch_unwind(AssertUnwindSafe(|| get_compiler_file_based_test(filename))) {
             Ok(test) => test,
             Err(payload) => {
-                errors.push(format!(
-                    "{}/{basename}: {}",
-                    runner.test_suit_name,
-                    payload_text(payload.as_ref())
-                ));
+                errors.push(EnumerationFailure {
+                    key: case_key(runner.is_submodule, runner.test_suit_name, &basename),
+                    message: payload_text(payload.as_ref()),
+                });
                 continue;
             }
         };

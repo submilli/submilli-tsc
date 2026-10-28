@@ -30,7 +30,10 @@ use super::harness::{
     HarnessOptions, NamedTestConfiguration, enumerate_files, get_file_based_test_configurations,
     set_options_from_test_config,
 };
-use super::runner::{ConfigCase, Outcome, Report, SRC_FOLDER, payload_text, run_subtest};
+use super::runner::{
+    ConfigCase, EnumerationFailure, Outcome, Report, SRC_FOLDER, case_key, payload_text,
+    run_subtest,
+};
 use super::test_case_parser::{TestUnit, extract_compiler_settings, make_units_from_test};
 use super::tsbaseline;
 use crate::support::baseline::{self, Options};
@@ -139,8 +142,11 @@ fn format_transpile_configuration_name(name: &str) -> String {
 
 // Go: transpile_runner.go:52 RunTests (the subtest names)
 // PORT: returns the cases; child.rs runs them. A test file whose
-// configurations cannot be computed is an `Err` with the Go failure.
-fn enumerate_config_cases(runner: &TranspileBaselineRunner) -> (Vec<ConfigCase>, Vec<String>) {
+// configurations cannot be computed is an `EnumerationFailure` with the Go
+// failure.
+fn enumerate_config_cases(
+    runner: &TranspileBaselineRunner,
+) -> (Vec<ConfigCase>, Vec<EnumerationFailure>) {
     let mut cases = Vec::new();
     let mut errors = Vec::new();
     for (i, file_name) in runner.enumerate_test_files().iter().enumerate() {
@@ -150,10 +156,14 @@ fn enumerate_config_cases(runner: &TranspileBaselineRunner) -> (Vec<ConfigCase>,
         })) {
             Ok(configurations) => configurations,
             Err(payload) => {
-                errors.push(format!(
-                    "{TRANSPILE_SUITE}/{just_name}: {}",
-                    payload_text(payload.as_ref())
-                ));
+                errors.push(EnumerationFailure {
+                    key: case_key(
+                        runner.is_submodule,
+                        TRANSPILE_SUITE,
+                        &get_base_file_name(file_name),
+                    ),
+                    message: payload_text(payload.as_ref()),
+                });
                 continue;
             }
         };

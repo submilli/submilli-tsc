@@ -10,6 +10,7 @@ Usage: scripts/check.sh [--conformance] [--only STAGES]
 
 Stages, in order:
   plan         docs/plan.md table, owner references, decision ids (scripts/check-plan.py)
+  selftest     self-tests of the floor comparison (scripts/conformance-compare-test.py)
   refs         the pinned TypeScript checkout exists at the pin
   fmt          cargo fmt --check
   codegen      the generated AST files match tools/ts_ast_codegen
@@ -19,6 +20,7 @@ Stages, in order:
                support, units_*, tsctests, project_lsp, astnav_api, transpile)
   ratchet      scripts/safety-ratchet.sh check (from SAF-001; skipped before)
   conformance  only with --conformance: the corpus floor in pin mode
+               (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
 
 Options:
   --conformance    also run the conformance stage
@@ -76,6 +78,8 @@ gate() {
 
 stage_plan() { python3 scripts/check-plan.py; }
 
+stage_selftest() { python3 scripts/conformance-compare-test.py; }
+
 stage_refs() {
   local head
   head=$(git -C "$TS_GO_REPO" rev-parse HEAD 2>/dev/null) || {
@@ -121,37 +125,13 @@ stage_ratchet() {
   fi
 }
 
-# Until FND-002 commits the floor (conformance/baseline.tsv.gz) and its compare
-# script, every configuration must pass every baseline kind: that was the
-# state at the fork point (13,728 of 13,728).
-stage_conformance() {
-  if [[ -x scripts/conformance.sh ]]; then
-    scripts/conformance.sh check
-    return
-  fi
-  # Absolute: cargo runs the test binary from the crate directory.
-  local out=$PWD/target/conformance
-  local jobs=${CONFORMANCE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
-  rm -rf "$out/tmp" && mkdir -p "$out/tmp" || return 1
-  : >"$out/results.tsv"
-  COMPILER_RUNNER_JOBS=$jobs COMPILER_RUNNER_TMP=$out/tmp COMPILER_RUNNER_RESULTS=$out/results.tsv \
-    cargo test --release --locked -p ts_goport --test go_baselines -- compiler_runner::test_local \
-    >"$out/run.log" 2>&1
-  local status=$?
-  awk -F '\t' '$1 != "baseline" {count[$1 "\t" $2]++} END {for (k in count) print count[k] "\t" k}' \
-    "$out/results.tsv" | LC_ALL=C sort -k2
-  local bad
-  bad=$(awk -F '\t' '$1 != "baseline" && $1 != "pass" && $1 != "skip"' "$out/results.tsv" | head -n 20)
-  if [[ -n $bad ]]; then
-    echo 'results other than pass or skip (first 20):'
-    echo "$bad"
-    return 1
-  fi
-  grep -q . "$out/results.tsv" || { echo "no results; see $out/run.log"; return 1; }
-  ((status == 0)) || { echo "compiler runner failed; see $out/run.log"; tail -n 20 "$out/run.log"; return 1; }
-}
+# The corpus floor in pin mode (D-003, D-030): scripts/conformance.sh runs the
+# whole corpus and compares it with conformance/baseline.tsv.gz and
+# conformance/exclusions.tsv.
+stage_conformance() { scripts/conformance.sh check; }
 
 gate plan stage_plan
+gate selftest stage_selftest
 gate refs stage_refs
 gate fmt stage_fmt
 gate codegen stage_codegen

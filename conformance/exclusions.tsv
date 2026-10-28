@@ -1,0 +1,21 @@
+# Floor exclusions (D-003, D-030; docs/refactor-rules.md "Deletion"). One row
+# per group of floor entries (configuration x baseline kind) that an issue
+# loses by deleting a feature, read by scripts/conformance-compare.py.
+#
+#   kind           a baseline kind of conformance/baseline.tsv.gz (error,
+#                  types, config, ...), crash, test (a panic between
+#                  subtests or a test file the runner could not enumerate),
+#                  or * for every kind
+#   configuration  a shell-style pattern (fnmatch: *, ?, [...]) over the
+#                  runner's key <local>/<compiler|conformance>/<file base
+#                  name>[(<option>=<value>,...)], which has no source
+#                  subdirectory: e.g. local/*/*.tsx, local/*/*(jsx=*)*
+#   feature        the excluded feature, as docs/divergences.md names it
+#   owner          the plan issue that deletes it (In progress, Review or Done)
+#   evidence       why every matching configuration needs the feature (a
+#                  .tsx unit, an @allowJs directive, a TS code in the
+#                  baseline), with the count
+#
+# Cells are separated by one tab. An exclusion is legitimate only for a
+# feature its owner deletes (AGENTS.md "Gates").
+kind	configuration	feature	owner	evidence
