@@ -1110,7 +1110,6 @@ impl ResolutionState<'_> {
             .package_json_info_cache
             .get(&package_json_path)
         {
-            self.resolver.caches.log_package_json(&existing);
             if existing.contents.is_some() {
                 trace_write!(
                     self,
@@ -1153,7 +1152,6 @@ impl ResolutionState<'_> {
                 .resolver
                 .package_json_info_cache
                 .set(&package_json_path, result);
-            self.resolver.caches.log_package_json(&result);
             return Some(result.with_package_directory(package_directory));
         } else {
             if directory_exists {
@@ -1167,7 +1165,6 @@ impl ResolutionState<'_> {
                     contents: None,
                 }),
             );
-            self.resolver.caches.log_package_json(&stored);
         }
         None
     }

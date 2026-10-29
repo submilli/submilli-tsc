@@ -67,10 +67,10 @@ pub fn wrap_fs(fs: Rc<dyn Fs>) -> Rc<dyn Fs> {
 }
 
 /// True when `fs` is Go `sys.FS()` of this thread: `wrap_fs(osvfs_fs())`
-/// with no OS override installed. Then every thread reads the same bytes
-/// for a path (`bundled_text` for bundled paths, the OS file for others),
-/// so the loader can use the text that a parse worker read.
-// PORT: not in Go (the Go loader reads each file once, on its own task).
+/// with no OS override installed. Then a bundled path reads as its
+/// embedded text (`bundled_text`), so the compiler host takes that text
+/// with no copy (`CompilerHost::get_source_file`).
+// PORT: not in Go.
 pub fn is_wrapped_os_fs(fs: &Rc<dyn Fs>) -> bool {
     !os_override_installed()
         && WRAPPED_OS_FS.with(|os| os.get().is_some_and(|os| Rc::ptr_eq(os, fs)))

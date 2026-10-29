@@ -1,5 +1,5 @@
-//! The stat cache of a parallel load (`files_parser.rs` `SharedStatCache`,
-//! `LoaderStatFs`) must answer as Go's file system. One stat answers
+//! A load's file system must answer as Go's. The stat cache of the parallel
+//! load went with the threads (DEL-006); these checks stay. One stat answered
 //! `FileExists` and `DirectoryExists` of an OS path (Go `vfs.Common` answers
 //! each with a stat of its own), but not of a bundled path: Go
 //! `Stat("bundled:///")` is a directory while
@@ -8,9 +8,8 @@
 //! load saw a directory there and the single-threaded load did not.
 //!
 //! Each test checks `-p tsconfig.json --traceResolution` in a new scratch
-//! dir in the default mode (parse workers on a machine with more than one
-//! CPU) and with `--singleThreaded`. (A run with 4 parse workers on any
-//! machine went with its environment switch, DEL-005.) Each run
+//! dir with no option and with `--singleThreaded` (the same load since
+//! DEL-006). Each run
 //! must give the result of Go N prime (tsgo-oracle-fed0bf24149f) on the same
 //! files. A passing test deletes its dir. The checks ran `tsgo` until
 //! DEL-004; they now run through `ProjectCheck::on_disk`.

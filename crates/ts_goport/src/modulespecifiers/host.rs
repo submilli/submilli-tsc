@@ -132,9 +132,8 @@ struct ProgramCaches {
     typings_location: Option<Rc<str>>,
 }
 
-/// The most programs whose caches a thread keeps. A checker worker serves
-/// one program. A thread that serves several (the language server's) keeps
-/// the most recently used ones; a program found again after it was dropped
+/// The most programs whose caches a thread keeps. A thread that serves
+/// several (a test's) keeps the most recently used ones; a program found again after it was dropped
 /// fills its caches again, with the same values.
 const CACHED_PROGRAMS: usize = 8;
 
@@ -173,10 +172,9 @@ fn with_program_caches<R>(f: impl FnOnce(&mut ProgramCaches) -> R) -> R {
 // programs on the dispatch thread, and its language service and checkers
 // run there, so the location is read there. The probe for that thread is
 // `ls_program::parsed_source_file`: it finds only the programs that
-// `ls_program` made on this thread. Other threads get "": a compile checker
-// worker, a one-program process, and a language server search thread
-// (`ls/search_thread.rs`). Go gives "" for the first two. On a search
-// thread of a program with type acquisition, Go gives the location.
+// `ls_program` made on this thread. Other programs get "": a program
+// version of `program::try_load_version` and the program of a one-program
+// process, as Go gives "" for them.
 fn typings_location() -> Rc<str> {
     if let Some(location) = with_program_caches(|c| c.typings_location.clone()) {
         return location;

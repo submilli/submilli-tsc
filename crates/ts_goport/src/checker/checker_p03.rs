@@ -1,6 +1,5 @@
 //! Port of Go `checker/checker.go` lines 2056-2967.
 
-use crate::gostd::Context;
 use crate::prelude::*;
 
 // Go: checker/checker.go:2139 isImmediatelyUsedInInitializerOfBlockScopedVariable
@@ -226,8 +225,9 @@ impl Checker {
     }
 
     // Go: checker/checker.go:2263 checkSourceFile
-    pub fn check_source_file(&mut self, ctx: &Context, source_file: Node, check_unused: bool) {
-        self.ctx = Some(ctx.clone());
+    // PORT: Go's context and its cancellation checks went with the threads
+    // (DEL-006): a check is never canceled.
+    pub fn check_source_file(&mut self, source_file: Node, check_unused: bool) {
         if !self.source_file_links.get(source_file).type_checked {
             // Grammar checking
             self.check_grammar_source_file(source_file);
@@ -238,9 +238,7 @@ impl Checker {
                 self.check_external_module_exports(source_file);
                 self.register_for_unused_identifiers_check(source_file);
             }
-            if !with_source_file_info(source_file, |info| info.is_declaration_file)
-                && !self.is_canceled()
-            {
+            if !with_source_file_info(source_file, |info| info.is_declaration_file) {
                 self.check_unused_renamed_binding_elements();
             }
             self.produce_deferred_diagnostics();
@@ -249,9 +247,7 @@ impl Checker {
         }
         if check_unused && !self.source_file_links.get(source_file).unused_checked {
             // The unused identifiers check relies on a full type check having first been performed
-            if !with_source_file_info(source_file, |info| info.is_declaration_file)
-                && !self.is_canceled()
-            {
+            if !with_source_file_info(source_file, |info| info.is_declaration_file) {
                 let identifier_check_nodes = self
                     .source_file_links
                     .get(source_file)
@@ -261,10 +257,6 @@ impl Checker {
             }
             self.source_file_links.get(source_file).unused_checked = true;
         }
-        if self.is_canceled() {
-            self.was_canceled = true;
-        }
-        self.ctx = None;
     }
 
     // Go: checker/checker.go:2299 checkSourceElements
@@ -272,9 +264,6 @@ impl Checker {
     // copied ids), so callers do not copy a node list into a `Vec` first.
     pub fn check_source_elements(&mut self, nodes: impl IntoIterator<Item = Node>) {
         for node in nodes {
-            if self.is_canceled() {
-                break;
-            }
             self.check_source_element(node);
         }
     }
@@ -622,9 +611,6 @@ impl Checker {
                 Some(&node) => node,
                 None => break,
             };
-            if self.is_canceled() {
-                break;
-            }
             self.check_deferred_node(node);
             i += 1;
         }

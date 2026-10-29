@@ -15,9 +15,6 @@
 //! under `fixtures/multiprog`) at once, as the language server did. Each
 //! report must equal a fresh run of that project alone.
 //!
-//! The serial bind test runs `typesyms` and a fresh run with one bind thread
-//! and with four, and compares their outputs.
-//!
 //! The watch, build and incremental tests went with watch mode, build mode
 //! and the incremental program (DEL-004).
 //!
@@ -383,8 +380,9 @@ fn link_shelf(project: &Path) {
         .unwrap_or_else(|error| panic!("link shelf in {}: {error}", project.display()));
 }
 
-/// A program is released (its checker workers joined) while a job of another
-/// program waits on that program's pool. Both still report like fresh runs.
+/// A program is released (its checker dropped) while a check of another
+/// program on a second loading thread waits. Both still report like fresh
+/// runs.
 #[test]
 fn release_while_another_program_checks_on_the_pool() {
     let root = scratch_dir("release");

@@ -3,27 +3,26 @@
 //!
 //! The graph (files, parse trees, module resolution) comes from the Go
 //! frontend loader (`go_frontend`). This file has the Go `Program` methods
-//! as free functions, the Go checker pool and the tsc diagnostics pipeline
-//! and non-pretty formatter.
+//! as free functions, the Go checker pool of one checker and the tsc
+//! diagnostics pipeline and non-pretty formatter. One compilation runs on
+//! one thread, the caller's (D-005): the load, the bind and the check.
 //!
 //! Use: `install_new_program(options)?; bind_all();` then the diagnostics
 //! functions below. `install_new_program` installs the program for the
 //! process; the loading thread also keeps the frontend program and the
-//! checker pool.
+//! checker.
 //!
-//! A multi-program process (watch, language server, tests) loads program
-//! versions with `try_load_version` and `update_program_version`, reads one
-//! inside `core::enter_program`, and frees its checker pool with
-//! `release_program`. The loading thread keeps the frontend program and the
-//! checker pool of each version, by program id.
+//! A multi-program process (tests) loads program versions with
+//! `try_load_version` and `update_program_version`, reads one inside
+//! `core::enter_program`, and frees its checker with `release_program`. The
+//! loading thread keeps the frontend program and the checker of each
+//! version, by program id.
 
 use crate::frontend::parser::ExternalModuleIndicatorOptions;
 use crate::frontend::tspath;
-use crate::gostd::{Context, context};
 use crate::prelude::*;
 use std::borrow::Cow;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod go_frontend;
@@ -246,207 +245,6 @@ impl Deref for LateSourceFileInfo {
     }
 }
 
-/// The threads that join the workers of the checker pools that
-/// `shut_down_in_background` stopped, except those that had ended at the
-/// last stop (`wait_for_background_releases`).
-static BACKGROUND_STOPS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
-
-/// Waits until the checker workers of each program released in the
-/// background (`release_program_in_background`) have ended, so the tables
-/// and file versions that only they held are freed. A test reads the file
-/// version counts after it (the watch tests until DEL-004).
-pub fn wait_for_background_releases() {
-    let reapers = std::mem::take(
-        &mut *BACKGROUND_STOPS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    );
-    for reaper in reapers {
-        let _ = reaper.join();
-    }
-}
-
-/// Go `checkerPool` (compiler pool). Checkers are created on first use.
-/// Each checker lives on its own worker thread; the pool holds the job
-/// queue of each worker. Only the loading thread has pools, one for each
-/// program version (`POOLS`).
-struct CheckerPool {
-    workers: Vec<std::sync::mpsc::Sender<Job>>,
-    threads: Vec<std::thread::JoinHandle<()>>,
-    /// How the checkers hand their symbol ids back to the loading thread
-    /// (`carry_symbol_ids`). None for a pool that does not, or did.
-    carry: Option<IdCarry>,
-    /// The jobs sent to the checkers that have not given their result yet
-    /// (`send_thread_job`, `idle`).
-    pending: Arc<AtomicUsize>,
-}
-
-/// How a checker pool hands the symbol ids of its checkers back to the
-/// loading thread (`CheckerPool::carry_symbol_ids`), so the next program
-/// counts on from them as in Go (`symbol_id_carry_start`).
-#[derive(Clone, Copy)]
-struct IdCarry {
-    /// A one-checker `--singleThreaded` pool: the carry waits for the
-    /// checker's jobs when the next such pool is made, the next such
-    /// program binds, or the pool stops. Other pools carry only when they
-    /// have no job.
-    single: bool,
-    /// Outside `tsc -b` and watch mode (`carry_symbol_ids_of_every_pool`):
-    /// the next symbol id and block of the loading thread when the pool was
-    /// made. The loading thread takes the ids only when it gave none since.
-    only_from: Option<(u64, u64)>,
-}
-
-impl IdCarry {
-    /// What each worker of a pool of `count` checkers records for the carry
-    /// (`ast::record_symbol_ids`): None for no log, else whether it counts
-    /// its block ids. An `only_from` pool has one worker, whose ids keep
-    /// their numbers, so it needs no log. Only a merge of two workers or
-    /// more reads the block ids before each id (`ast::IdLog::clock`).
-    fn log(self, count: usize) -> Option<bool> {
-        self.only_from.is_none().then_some(count > 1)
-    }
-}
-
-impl CheckerPool {
-    /// Stops the workers: each drops its checker and frees its synthetic
-    /// nodes and synthetic flow nodes, then it closes their job queues and
-    /// waits for each thread to end, so their allocations are freed on return.
-    fn shut_down(self) {
-        for thread in self.stop() {
-            // A job panic stays in its job result, so a worker ends normally.
-            let _ = thread.join();
-        }
-    }
-
-    /// `shut_down` without the wait: the workers drop their checkers, free
-    /// their synthetic nodes and synthetic flow nodes and end while the
-    /// caller goes on. Only `wait_for_background_releases` waits for them;
-    /// at process exit a worker that is still freeing just stops.
-    fn shut_down_in_background(self) {
-        let threads = self.stop();
-        if threads.is_empty() {
-            return;
-        }
-        // A thread joins the workers, so each worker stack is freed when the
-        // worker ends (as with a detached thread), and
-        // `wait_for_background_releases` can wait for the joins.
-        let reaper = std::thread::spawn(move || {
-            for thread in threads {
-                // A job panic stays in its job result, so a worker ends
-                // normally.
-                let _ = thread.join();
-            }
-        });
-        let mut reapers = BACKGROUND_STOPS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        reapers.retain(|reaper| !reaper.is_finished());
-        reapers.push(reaper);
-    }
-
-    /// Sends each worker the job that drops its checker and frees its
-    /// synthetic nodes and synthetic flow nodes, closes the job queues and
-    /// returns the worker threads.
-    fn stop(mut self) -> Vec<std::thread::JoinHandle<()>> {
-        self.carry_symbol_ids(self.carry.is_some_and(|carry| carry.single));
-        let CheckerPool {
-            workers,
-            threads,
-            carry: _,
-            pending: _,
-        } = self;
-        // A pool that only ends with the process forgets its checkers and
-        // synthetic nodes and synthetic flow nodes (see `create_checkers`);
-        // a released program frees them here.
-        for worker in &workers {
-            let _ = worker.send(Box::new(|| {
-                drop(WORKER_CHECKER.with(|slot| slot.borrow_mut().take()));
-                free_synthetic_nodes();
-                crate::checker::free_synthetic_flows();
-                WORKER_RELEASED.with(|released| released.set(true));
-            }));
-        }
-        drop(workers);
-        threads
-    }
-
-    /// Hands the symbol ids of the checkers to this thread (the loading
-    /// thread), so the next program's checkers start from them
-    /// (`WorkerSeed`, `ast::carry_symbol_ids`). With `wait`, after the jobs
-    /// sent so far; else only when the pool has no job, so this thread does
-    /// not wait for a check. A pool hands its ids on once: the ids that its
-    /// checkers give later stay on their threads.
-    // PORT: Go's symbol id counters (global and block) are per process, so
-    // the ids of the next program (`tsc -b`, a watch cycle) count on from the
-    // last one, and a bound file keeps the ids of its symbols. Here each
-    // checker counts on its own (`ast::id_seed`).
-    fn carry_symbol_ids(&mut self, wait: bool) {
-        let Some(carry) = self.carry else {
-            return;
-        };
-        if !wait && !self.idle() {
-            return;
-        }
-        self.carry = None;
-        if carry
-            .only_from
-            .is_some_and(|from| (next_ids().1, next_symbol_block_id()) != from)
-        {
-            return;
-        }
-        crate::ast::carry_symbol_ids(|base| self.worker_symbol_ids(base));
-    }
-
-    /// True when every job sent to the checkers has given its result.
-    fn idle(&self) -> bool {
-        self.pending.load(Ordering::Acquire) == 0
-    }
-
-    /// The symbol ids of each checker that `base` (the loading thread's)
-    /// does not have, after the jobs sent to it so far
-    /// (`ast::worker_symbol_ids`), in pool order.
-    fn worker_symbol_ids(&self, base: &SymbolIdBase) -> Vec<WorkerSymbolIds> {
-        let receivers: Vec<_> = self
-            .workers
-            .iter()
-            .filter_map(|worker| {
-                let (sender, receiver) = std::sync::mpsc::channel();
-                let base = base.clone();
-                worker
-                    .send(Box::new(move || {
-                        let ids = worker_symbol_ids(&base);
-                        // Before the send: the loading thread takes its
-                        // lineage ids back (`ast::carry_symbol_ids`).
-                        drop(base);
-                        let _ = sender.send(ids);
-                    }))
-                    .ok()?;
-                Some(receiver)
-            })
-            .collect();
-        receivers
-            .into_iter()
-            .filter_map(|receiver| receiver.recv().ok())
-            .collect()
-    }
-}
-
-/// Work for one checker worker. It runs on the worker thread, where
-/// `with_checker_at` reaches that worker's checker.
-type Job = Box<dyn FnOnce() + Send>;
-
-/// The result of a job, or the payload of its panic.
-type JobResult<R> = std::thread::Result<R>;
-
-/// Where the result of a job arrives (`send_thread_job`, `job_result`).
-type JobReceiver<R> = std::sync::mpsc::Receiver<JobResult<R>>;
-
-/// Waits for the result of a job.
-fn job_result<R>(receiver: JobReceiver<R>) -> JobResult<R> {
-    receiver.recv().expect("checker thread stopped")
-}
-
 /// Program-level state that `GoProgram` does not hold. One per program
 /// version, in `GoProgram::state`; read it with `state()`. It is leaked with
 /// its `GoProgram`, so it holds only small values: its strings are interned
@@ -486,12 +284,9 @@ pub(crate) struct VersionTables {
     /// The Go `SourceFile` fields that the program sets, for each program
     /// file, by slot. Versions share it while it is equal.
     file_meta: Arc<Vec<FileProgramMeta>>,
-    /// Checker index for each file index (Go `fileAssociations`). Set when
-    /// the checker pool is made.
-    file_associations: OnceLock<Vec<AtomicUsize>>,
     /// The file system answers of Go `p.Host().FS()`, a `cachedvfs.FS`
-    /// (compiler/host.go:52), that worker threads read
-    /// (`go_frontend::file_exists`). Only its `file_exists` part is used.
+    /// (compiler/host.go:52), for a program with no frontend program on this
+    /// thread (`go_frontend::file_exists`). Only its `file_exists` part is used.
     /// Each version has its own: Go watch gives each build a new host cache
     /// (execute/watcher.go:431 and :462 `cachedvfs.From`).
     host_fs_cache: crate::modulespecifiers::host::HostFsCache,
@@ -510,9 +305,8 @@ pub(crate) struct VersionTables {
     /// in `FRONTENDS`, on the loading thread only.
     go: Option<go_frontend::GoSharedState>,
     /// The freeable file versions of the program files (lsshells M3a), in
-    /// no order. A thread that holds the tables keeps them alive, so a
-    /// worker thread can read its program files after the frontend program
-    /// is freed.
+    /// no order. A holder of the tables keeps them alive, so the program
+    /// files can be read after the frontend program is freed.
     file_versions: Vec<Arc<crate::ast::FileVersion>>,
     /// The binder symbols of the program (`bind_all`, `bound_symbols`): the
     /// binder lineage arena after the program files are bound, shared until
@@ -559,7 +353,6 @@ impl VersionTables {
             other_files,
             file_by_path,
             file_meta,
-            file_associations: OnceLock::new(),
             host_fs_cache: Default::default(),
             package_json_cache: Arc::default(),
             go: None,
@@ -652,9 +445,9 @@ impl TablesSlot {
 }
 
 thread_local! {
-    /// This thread's copy of the tables of one program version: the one it
-    /// read last, or the one from its `WorkerSeed`. A thread that holds the
-    /// tables of a released version keeps them alive until it lets go.
+    /// This thread's copy of the tables of the program version it read
+    /// last. It keeps the tables of a released version alive until the
+    /// next read of another version replaces it.
     static TABLES: RefCell<Option<(u32, Arc<VersionTables>)>> = const { RefCell::new(None) };
 }
 
@@ -692,18 +485,6 @@ fn slot_tables(id: u32, slot: &Mutex<Option<Arc<VersionTables>>>) -> Arc<Version
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .unwrap_or_else(|| panic!("program version {id} is released"))
-}
-
-/// A copy of the tables of the current program, for a new thread
-/// (`WorkerSeed`). None for the program of a one-program process, also
-/// before `build_program` gives it its state (`start_early_bind`).
-fn current_tables() -> Option<(u32, Arc<VersionTables>)> {
-    let program = prog();
-    program.state.get()?;
-    match held_tables(program) {
-        HeldTables::Leaked(_) => None,
-        HeldTables::Version(tables) => Some((program.id, tables)),
-    }
 }
 
 /// The tables of one program version, held: the leaked tables of a
@@ -759,16 +540,6 @@ impl GoProgram {
     #[must_use]
     pub fn source_file_order(&'static self) -> SourceFileOrder {
         SourceFileOrder(held_tables(self))
-    }
-
-    // Go: compiler/program.go:596 (*Program).SingleThreaded
-    // PORT: Go reads `opts.SingleThreaded` first, then the compiler option.
-    // Only test code sets the port's `ProgramConfig::single_threaded`, and
-    // a version keeps only the options, so this reads the option.
-    #[must_use]
-    #[inline]
-    pub fn single_threaded(&self) -> bool {
-        self.options.single_threaded.is_true()
     }
 }
 
@@ -924,8 +695,8 @@ pub(crate) fn loading_thread_frontend() -> Option<Rc<crate::frontend::compiler::
     FRONTENDS.with(|frontends| frontends.borrow().get(&id).cloned())
 }
 
-/// The Go frontend program, or None for a program without one. Panics
-/// on a checker worker thread, which must use the copies in
+/// The Go frontend program of the current program on this thread, or None
+/// for a program without one. Checker code reads the copies in
 /// `VersionTables::go`.
 fn go_frontend() -> Option<Rc<crate::frontend::compiler::NewProgram>> {
     let id = prog().id;
@@ -1111,19 +882,15 @@ pub fn lineage_live_chunks() -> usize {
 }
 
 // Go: compiler/program.go:600 BindSourceFiles
-// PORT: Go binds files in parallel into per-file symbol tables. Here every
-// file binds into the shared `LINEAGE` arena, and the program's binder
-// symbols (`bound_symbols`, in its `VersionTables`) are that arena after
-// the program files are bound (shared until the lineage changes). `Checker::new` uses the same initializer,
-// so the first of the two to run binds. Files bind in parallel, each into
-// its own arena (`bind_files_parallel`), and join the lineage in file order
-// with the ids a serial bind gives. With `--singleThreaded` they bind
-// last-queued-first (`bind_files_last_queued_first`). A file that an
-// earlier program version bound is not bound again. The binds give no
-// symbol ids; the ids that Go's binds give come after them
-// (`give_private_name_class_ids`). In a one-program `tsc` process the bind
-// threads start when the files are published (`start_early_bind`), and
-// this joins their files.
+// PORT: Go binds files into per-file symbol tables. Here every file binds
+// into the shared `LINEAGE` arena, and the program's binder symbols
+// (`bound_symbols`, in its `VersionTables`) are that arena after the
+// program files are bound (shared until the lineage changes).
+// `Checker::new` uses the same initializer, so the first of the two to run
+// binds. The files bind as in Go with `--singleThreaded`, last-queued-first
+// (`bind_files_last_queued_first`, D-005). A file that an earlier program
+// version bound is not bound again. The binds give no symbol ids; the ids
+// that Go's binds give come after them (`give_private_name_class_ids`).
 pub fn bind_all() {
     let program = prog();
     let tables = held_tables(program);
@@ -1134,23 +901,15 @@ pub fn bind_all() {
             .map(|file| file.root)
             .collect();
         let symbols = with_lineage(|lineage| {
-            if program.single_threaded() {
-                bind_files_last_queued_first(lineage);
-            } else {
-                bind_files_parallel(lineage);
-            }
+            bind_files_last_queued_first(lineage);
             for file in program.source_files() {
-                #[cfg(test)]
-                if file.file_bind.get().is_none() {
-                    TEST_SERIAL_BINDS.with(|files| files.borrow_mut().push(file.root));
-                }
                 lineage.bind(file.root);
             }
             // Checkers clone the arena. Each file published what it added
             // (`Lineage::add_file`).
             Arc::clone(&lineage.symbols)
         });
-        give_private_name_class_ids(&symbols, &unbound, program.single_threaded());
+        give_private_name_class_ids(&symbols, &unbound);
         // Every program file is bound now, by this program or an earlier
         // one (a kept parse): mark the program bound, so its include
         // processor reads the bound CommonJS indicator from here on
@@ -1165,32 +924,11 @@ pub fn bind_all() {
 /// Go binder.go:375: Go's bind gives each class with private names its
 /// symbol id (`ast.GetSymbolId`) when it names the first private member.
 /// The port's names hold a class key instead
-/// (`get_symbol_name_for_private_identifier`), so this gives those ids on
-/// this thread after the bind of `files`, before a checker copies the ids
-/// (`WorkerSeed`): in Go's `--singleThreaded` bind order, last-queued-first
-/// (core/workgroup.go:67), and in binder order in each file
-/// (`FileBindData::private_name_classes`). The port always takes this order,
-/// also for a parallel bind. Go's default parallel bind races, so its order
-/// changes from run to run, and more often with more files (R227 reviewer,
-/// at pin 3e9236361fa9: 2 files took this order in 114 of 120 runs, 4 files
-/// in 4 of 60 runs). No fixed order can equal every run of Go's parallel
-/// bind; the `--singleThreaded` order is Go's one fixed order. With `carry` (a
-/// `--singleThreaded` program) this thread first takes the ids of the last
-/// one-checker pool (`CheckerPool::carry_symbol_ids`), as the pool would
-/// when it is made, so the ids count on from the last program as in Go.
-fn give_private_name_class_ids(symbols: &SymbolArena, files: &[Node], carry: bool) {
-    let has_classes = |file: &Node| {
-        crate::ast::go_file(file.file_index())
-            .file_bind
-            .get()
-            .is_some_and(|bind| !bind.private_name_classes.is_empty())
-    };
-    if !files.iter().any(has_classes) {
-        return;
-    }
-    if carry {
-        carry_last_pool_symbol_ids();
-    }
+/// (`get_symbol_name_for_private_identifier`), so this gives those ids
+/// after the bind of `files`, before the checker is made: in Go's
+/// `--singleThreaded` bind order, last-queued-first (core/workgroup.go:67),
+/// and in binder order in each file (`FileBindData::private_name_classes`).
+fn give_private_name_class_ids(symbols: &SymbolArena, files: &[Node]) {
     for file in files.iter().rev() {
         let go_file = crate::ast::go_file(file.file_index());
         let Some(bind) = go_file.file_bind.get() else {
@@ -1206,8 +944,7 @@ fn give_private_name_class_ids(symbols: &SymbolArena, files: &[Node], carry: boo
 /// runs the queued binds last-queued-first (core/workgroup.go:67), so the
 /// files that are not bound yet bind, and trace, in reverse file order. Each
 /// file binds into its own arena, and the arenas join the lineage arena in
-/// file order, so the ids are those of a serial bind in file order (see
-/// `bind_files_parallel`). This thread keeps the state that binding makes.
+/// file order, so the ids are those of a serial bind in file order.
 fn bind_files_last_queued_first(lineage: &mut Lineage) {
     let queued: Vec<(Node, bool)> = prog()
         .source_files()
@@ -1231,1050 +968,6 @@ fn bind_files_last_queued_first(lineage: &mut Lineage) {
         file.remap(offsets);
         file.install();
     }
-}
-
-/// The state of this thread that binding must not change: synthetic nodes,
-/// ids and lazy JSDoc. A bind thread starts from a copy of the loading
-/// thread's state, so anything it adds would be lost.
-pub(crate) fn bind_thread_fingerprint() -> (usize, (u64, u64), u64, usize) {
-    (
-        synthetic_slot_count(),
-        next_ids(),
-        next_symbol_block_id(),
-        go_frontend::lazy_jsdoc_count(),
-    )
-}
-
-/// Number of bind threads for `files` files to bind:
-/// `ThreadBudget::bind_threads` of the last program load on this thread
-/// (`note_program_load`). On `WIDE_CORES` physical cores (`wide_cores`), a
-/// load with at least `WIDE_BIND_FILES` files to bind binds as a large load.
-// PERF (perf11 W5, tscb `ab32`, host D 32 threads, 20 paired rounds): the
-// first program of the query chain build (`tsc -b`, 445 files, 27 root
-// tasks) bound in 5.6 ms less wall time on 16 bind threads than on 4.
-fn bind_thread_count(files: usize) -> usize {
-    #[cfg(test)]
-    if let Some(count) = TEST_BIND_THREADS.get() {
-        return count;
-    }
-    let large = LARGE_LOAD.get() || files >= WIDE_BIND_FILES && wide_cores();
-    ThreadBudget::current().bind_threads(large)
-}
-
-#[cfg(test)]
-thread_local! {
-    /// While set, the bind thread count of the binds on this thread
-    /// (`bind_thread_count`), in place of the thread budget. A test sets it to compare a parallel bind with a
-    /// serial one on any machine.
-    pub(crate) static TEST_BIND_THREADS: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-    /// The files that `bind_all` bound serially on this thread, in order:
-    /// every file of a serial bind, and after a parallel bind the files
-    /// from the first one that it did not bind (`bind_files_parallel`).
-    pub(crate) static TEST_SERIAL_BINDS: std::cell::RefCell<Vec<Node>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// From this many files to bind on, a load binds as a large load on
-/// `WIDE_CORES` physical cores (`bind_thread_count`). Query (`-p`, 186
-/// files) stays below it: there 8 bind threads were faster than 16.
-const WIDE_BIND_FILES: usize = 300;
-
-/// A program load with at least this many root tasks (root files, `lib`
-/// entries and the automatic type directive task) is large.
-// PERF (perf9 round 3, effect R3-E1): root tasks are query 27, hono 190,
-// elysia 241, zod 324 and effect 459. At 16 threads, 7 parse workers
-// parsed effect 12 ms and zod 9 ms faster than 4, and hono in the same
-// time. With glibc malloc, query gained nothing from more parse threads
-// (lib.dom bounds its parse), and its peak RSS was near the 1.15x rule.
-const LARGE_LOAD_ROOT_TASKS: usize = 128;
-
-thread_local! {
-    /// Whether the last program load on this thread was large
-    /// (`note_program_load`). The bind of that program reads it.
-    static LARGE_LOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Records whether a program load on this thread with `root_tasks` root
-/// tasks is large, and returns it. A large load gets more parse threads
-/// (`ThreadBudget::parse_threads`) and bind threads
-/// (`ThreadBudget::bind_threads`). Call it when the load starts.
-pub(crate) fn note_program_load(root_tasks: usize) -> bool {
-    let large = root_tasks >= LARGE_LOAD_ROOT_TASKS;
-    LARGE_LOAD.set(large);
-    large
-}
-
-/// The cores that this process may run on: Go `GOMAXPROCS`
-/// (`gostd::runtime::gomaxprocs`, read once), so the `GOMAXPROCS` variable
-/// and a cgroup CPU limit size the pools as they size Go's.
-pub fn available_cores() -> usize {
-    crate::gostd::runtime::gomaxprocs()
-}
-
-/// Starts a scoped thread named `name` that runs `f`, for port-only work
-/// that the calling thread can do itself (not work Go runs on goroutines:
-/// use `GoThread` for that). `None` when the OS refuses the thread: the
-/// caller then does the work, and the result is the same.
-// PORT: not in Go. The same fallback as the resolve and config prefetch
-// workers (followups58: the serialgap1 threads). It is in goport_core, not
-// beside `GoThread` in goport_util, so that its test hook is `cfg(test)`:
-// its callers and their tests are all in this crate (followups60).
-pub(crate) fn helper_thread<'scope, 'env, F, T>(
-    scope: &'scope std::thread::Scope<'scope, 'env>,
-    name: &str,
-    f: F,
-) -> Option<std::thread::ScopedJoinHandle<'scope, T>>
-where
-    F: FnOnce() -> T + Send + 'scope,
-    T: Send + 'scope,
-{
-    #[cfg(test)]
-    if REFUSE_HELPER_THREADS.get() {
-        return None;
-    }
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .spawn_scoped(scope, f)
-        .ok()
-}
-
-#[cfg(test)]
-thread_local! {
-    /// While set, `helper_thread` on this thread starts no thread
-    /// (`refuse_helper_threads`).
-    static REFUSE_HELPER_THREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Runs `f` as if the OS refused every `helper_thread` that this thread
-/// starts, so a test reaches the fallback.
-#[cfg(test)]
-pub(crate) fn refuse_helper_threads<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            REFUSE_HELPER_THREADS.set(self.0);
-        }
-    }
-    let _restore = Restore(REFUSE_HELPER_THREADS.replace(true));
-    f()
-}
-
-/// From this many physical cores on (`wide_cores`), a large program load
-/// of a one-program process parses and binds on this many threads
-/// (`ThreadBudget::one_program`).
-const WIDE_CORES: usize = 16;
-
-/// True when this process may run on at least `WIDE_CORES` CPUs and
-/// `WIDE_CORES` physical cores. The physical cores are read only when
-/// `available_cores` is at least `WIDE_CORES`.
-fn wide_cores() -> bool {
-    available_cores() >= WIDE_CORES
-        && physical_core_count().is_some_and(|cores| cores >= WIDE_CORES)
-}
-
-/// `physical_cores`, read once: it reads a sysfs file per core. Only a
-/// large load (`ThreadBudget::widen`) or a bind of `WIDE_BIND_FILES` files
-/// reads it, and only on `WIDE_CORES` CPUs or more.
-fn physical_core_count() -> Option<usize> {
-    static PHYSICAL: OnceLock<Option<usize>> = OnceLock::new();
-    *PHYSICAL.get_or_init(physical_cores)
-}
-
-/// The physical cores that this process may run on: the CPUs of
-/// `Cpus_allowed_list` in `/proc/self/status`, where the SMT siblings of one
-/// core (`topology/thread_siblings_list` in sysfs) count once. None when a
-/// file cannot be read or does not parse (not Linux, no sysfs).
-fn physical_cores() -> Option<usize> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let allowed = status
-        .lines()
-        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
-    let mut covered: Vec<usize> = Vec::new();
-    let mut cores = 0;
-    for cpu in parse_cpu_list(allowed.trim())? {
-        if covered.contains(&cpu) {
-            continue;
-        }
-        let siblings = std::fs::read_to_string(format!(
-            "/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list"
-        ))
-        .ok()?;
-        covered.extend(parse_cpu_list(siblings.trim())?);
-        covered.push(cpu);
-        cores += 1;
-    }
-    Some(cores)
-}
-
-/// The CPUs of a Linux CPU list such as `0-3,8,10-11`. None when it does
-/// not parse or names a CPU at or above 65,536.
-fn parse_cpu_list(list: &str) -> Option<Vec<usize>> {
-    const MAX_CPU: usize = 1 << 16;
-    let mut cpus = Vec::new();
-    for part in list.split(',') {
-        let (first, last): (usize, usize) = match part.split_once('-') {
-            Some((first, last)) => (first.parse().ok()?, last.parse().ok()?),
-            None => {
-                let cpu = part.parse().ok()?;
-                (cpu, cpu)
-            }
-        };
-        if first > last || last >= MAX_CPU {
-            return None;
-        }
-        cpus.extend(first..=last);
-    }
-    Some(cpus)
-}
-
-/// The most parse threads (the loading thread included) and bind threads
-/// of a program load, and the glibc malloc arenas of the process, in one
-/// budget. A large program load (`note_program_load`) has its own limits.
-///
-/// glibc gives each thread that mallocs its own arena until `arena_max`
-/// arenas exist. A new thread first takes the arena of a thread that
-/// ended, if there is one. When `arena_max` arenas exist, a later thread
-/// shares the arena of another thread, and when both malloc at once they
-/// wait on its lock. Each arena in use also adds peak RSS, because freed
-/// per-file data stays in it. The parse mallocs most (a quarter of the
-/// parse thread cycles), so the parse threads must fit the arenas: with 7
-/// arenas at 16 cores, the 7 parse workers of effect made 3,763 futex waits
-/// (19 at 4 cores). The bind threads malloc little (about 5% of their
-/// cycles), so they can share arenas: 8 bind threads bind effect in the
-/// same time with 7 arenas as with 16. In the check, the checkers and the
-/// loading thread malloc. Main, and in `tsgo` the signal and text hash
-/// threads, hold an arena too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ThreadBudget {
-    /// The most parse threads, the loading thread included.
-    pub parse: usize,
-    /// The most parse threads of a large program load (see `widen`).
-    pub parse_large: usize,
-    /// The most bind threads of a large program load (see `widen`).
-    pub bind: usize,
-    /// The most bind threads of other program loads.
-    pub bind_small: usize,
-    /// `glibc.malloc.arena_max`.
-    pub arena_max: usize,
-    /// When the process may run on `WIDE_CORES` physical cores
-    /// (`wide_cores`), a large load parses and binds on `WIDE_CORES` threads
-    /// instead of `parse_large` and `bind`.
-    pub widen: bool,
-}
-
-static THREAD_BUDGET: OnceLock<ThreadBudget> = OnceLock::new();
-
-/// Go's default checker count (`checker_count`).
-const DEFAULT_CHECKERS: usize = 4;
-
-impl ThreadBudget {
-    /// A process that loads several programs at once (`tsc -b` until DEL-004: about
-    /// 20 threads per program), and the counts of a process that installs
-    /// no budget.
-    pub const WIDE: ThreadBudget = ThreadBudget {
-        parse: 8,
-        parse_large: 8,
-        bind: 8,
-        bind_small: 8,
-        arena_max: 16,
-        widen: false,
-    };
-
-    /// The budget of a one-program process (`tsgo`, `goport`) on the cores
-    /// of this process. `arena_max` gives one arena to each thread alive
-    /// while the checkers run (the checkers, main, the loading thread and
-    /// `extra`; `tsgo` has 1 extra, its signal thread), and one to each
-    /// parse worker that only a large load adds (the spare arenas).
-    /// - A load that is not large parses on as many threads as the check
-    ///   (4 workers and the loading thread), which fit the check arenas.
-    ///   With spare arenas, it binds on as many threads as it had parse
-    ///   workers. The bind threads then take the arenas of the parse
-    ///   workers, which ended, and make no new ones.
-    /// - A large load parses on up to 8 threads (the 3 workers more use the
-    ///   spare arenas) and binds on 8. When the process may run on
-    ///   `WIDE_CORES` physical cores or more (`wide_cores`), a large load
-    ///   parses and binds on `WIDE_CORES` threads (15 parse workers and the
-    ///   loading thread).
-    // PERF (perf9 round 2, env-only runs on cup2 and host Z): with 8 parse
-    // threads at 8 and 16 cores, the parse threads shared arena locks. With
-    // 5, the query parse on cup2 took 21 ms instead of 29 (wall 8% to 12%
-    // less) and query peak RSS was 135 MB instead of 136 to 137 (Go 119).
-    // 7 parse threads with 10 arenas were faster on effect, but query then
-    // needs 143 MB, over the 1.15x RSS rule. 4 bind threads cost zod 13 ms
-    // and effect 18 ms of bind.
-    // PERF (perf9 round 3, effect R3-E1): so only a large program starts
-    // more parse workers (7 workers with 12 arenas at 16 threads: effect
-    // parse -12 ms, zod -9 ms; 9 or 11 workers gave no more). tsgo query
-    // at 16 threads on host Z, env runs: `arena_max` 7 with 8 bind threads
-    // (round 2) makes 7 arenas and 131 MB peak RSS; `arena_max` 10 with 8
-    // bind threads makes 10 arenas and 135 MB, with 4 bind threads 7 arenas
-    // and 129 MB (5 bind threads: 8 arenas). At 4 cores nothing changes:
-    // the counts are the core count there, so there are no spare arenas.
-    // PERF (perf10 fix #4, effect-highcore.md section 8, host D, check
-    // mode): at 32 threads on 16 cores, 15 parse workers cut effect's parse
-    // from 38 to 31 ms and 16 bind threads its changes step from 20 to 16 ms
-    // (wall -6 to -10 ms). At 16 threads on 8 cores (mini-743d) more threads
-    // gave nothing, so the rule counts physical cores. Query is not a large
-    // load.
-    // PERF (progstart1): the physical cores are read at the first large
-    // load (`widen`), not here at process start: on 16 CPUs or more that is
-    // one sysfs file per core, which `tsgo --version` and small projects do
-    // not need.
-    pub fn one_program(extra: usize) -> Self {
-        let cores = available_cores();
-        let parse = DEFAULT_CHECKERS + 1;
-        let parse_large = parse + 3;
-        let spare = cores.min(parse_large) - cores.min(parse);
-        ThreadBudget {
-            parse,
-            parse_large,
-            bind: 8,
-            bind_small: if spare > 0 { parse - 1 } else { 8 },
-            arena_max: DEFAULT_CHECKERS + 2 + extra + spare,
-            widen: true,
-        }
-    }
-
-    /// Parse threads of a program load, the loading thread included: one
-    /// per core, up to `parse_large` for a large load and `parse` for others.
-    pub fn parse_threads(&self, large: bool) -> usize {
-        available_cores().min(if large {
-            self.large(self.parse_large)
-        } else {
-            self.parse
-        })
-    }
-
-    /// Bind threads of a program: one per core, up to `bind` for a large
-    /// load and `bind_small` for others.
-    pub fn bind_threads(&self, large: bool) -> usize {
-        available_cores().min(if large {
-            self.large(self.bind)
-        } else {
-            self.bind_small
-        })
-    }
-
-    /// The thread count of a large load: `WIDE_CORES` when `widen` and
-    /// `wide_cores`, else `count`.
-    fn large(&self, count: usize) -> usize {
-        if self.widen && wide_cores() {
-            WIDE_CORES
-        } else {
-            count
-        }
-    }
-
-    /// Makes this the budget of the program loads of this process. The
-    /// first install wins.
-    pub fn install(self) {
-        let _ = THREAD_BUDGET.set(self);
-    }
-
-    /// The installed budget, or `WIDE`.
-    pub fn current() -> Self {
-        THREAD_BUDGET.get().copied().unwrap_or(Self::WIDE)
-    }
-
-    /// The `GLIBC_TUNABLES` value of this budget (the bins'
-    /// `set_malloc_tunables` until DEL-004): the huge page settings,
-    /// `arena_max` and the top pad.
-    ///
-    /// Under an address space or data limit (`gostd::stack::memory_limit`),
-    /// `arena_max` is 1. Each thread that calls glibc malloc gets its own
-    /// arena, up to 8 per core, and each arena reserves 64 MiB of address
-    /// space, which the limit counts in full.
-    pub fn glibc_tunables(&self) -> Option<String> {
-        let limited = crate::gostd::stack::memory_limit().is_some();
-        let arena_max = if limited { 1 } else { self.arena_max };
-        Some(format!(
-            "glibc.malloc.hugetlb=1:glibc.malloc.arena_max={arena_max}:glibc.malloc.top_pad=67108864"
-        ))
-    }
-}
-
-/// The arena of one file bound on a bind thread, with its ids already moved
-/// to program ids and its binder output installed, or None when binding it
-/// made thread-local state or panicked.
-type ParallelBind = (usize, Option<PreparedFileArena>);
-
-/// The work queue of the bind threads (`bind_files_parallel`).
-struct BindQueue {
-    state: Mutex<BindQueueState>,
-    /// Signals new known offsets, a finished bind and `stop`.
-    changed: std::sync::Condvar,
-    /// Test hook: the chain link that `spawn_bind_chain` starts with this
-    /// `threads` panics after its seed install, before `run`.
-    #[cfg(test)]
-    panic_before_run: Option<usize>,
-}
-
-struct BindQueueState {
-    /// The next file to bind, as an index into the bind order.
-    next: usize,
-    /// The number of files being bound.
-    binding: usize,
-    /// The bind threads that can still bind: they take the files that are
-    /// left. It starts at the bind thread count, so it counts the threads
-    /// that `spawn_bind_chain` did not start. That is right: a thread is left
-    /// out only when no file is left or the bind stopped, and then no thread
-    /// reads the count. Each thread leaves the count one time
-    /// (`LinkBinders::leave`): at its first failed bind, or when it panics
-    /// before that. A link that panics before `run` also takes out the
-    /// threads that it would start.
-    binders: usize,
-    /// Set by the loading thread when it stops at a failed file.
-    stop: bool,
-    /// The arena counts of each bound file, by file index.
-    counts: Vec<Option<ArenaMark>>,
-    /// The id offsets of file `i` at index `i`. They are known when every
-    /// earlier file is bound: each file adds its counts to the offsets of the
-    /// file before it. Empty until `bind_all` gives the offsets of the first
-    /// file (`release`) for an early bind (`BindQueue::held`).
-    offsets: Vec<ArenaOffsets>,
-    /// Whether file `i` is a freeable file version. It and the file after
-    /// it start at a chunk start (`ArenaOffsets::aligned`), as
-    /// `Lineage::add_file` joins them (lsshells M3d).
-    freeable: Vec<bool>,
-}
-
-impl BindQueue {
-    /// The queue of files whose freeable flags are `freeable` for `threads`
-    /// bind threads, the first file at the offsets `first` (or at the next
-    /// chunk start when it is freeable).
-    fn new(freeable: Vec<bool>, first: ArenaOffsets, threads: usize) -> Self {
-        let queue = Self::held(freeable, threads);
-        queue.lock().release(first);
-        queue
-    }
-
-    /// `new` with the offsets of the first file not known yet: the threads
-    /// bind the files and hold each one until `release` gives them
-    /// (`start_early_bind`).
-    fn held(freeable: Vec<bool>, threads: usize) -> Self {
-        BindQueue {
-            state: Mutex::new(BindQueueState {
-                next: 0,
-                binding: 0,
-                binders: threads,
-                stop: false,
-                counts: vec![None; freeable.len()],
-                offsets: Vec::new(),
-                freeable,
-            }),
-            changed: std::sync::Condvar::new(),
-            #[cfg(test)]
-            panic_before_run: None,
-        }
-    }
-
-    /// Gives the first file of a `held` queue the offsets `first`, so the
-    /// threads move the ids of the files they hold (`bind_all`).
-    fn release(&self, first: ArenaOffsets) {
-        self.lock().release(first);
-        self.changed.notify_all();
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, BindQueueState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Stops the bind threads.
-    fn stop(&self) {
-        self.lock().stop = true;
-        self.changed.notify_all();
-    }
-
-    /// Whether a file is left for a bind thread to take.
-    fn files_left(&self) -> bool {
-        let state = self.lock();
-        !state.stop && state.next < state.counts.len()
-    }
-}
-
-impl BindQueueState {
-    /// Records the arena counts of bound file `i`. Returns true when that
-    /// made the offsets of more files known.
-    fn record(&mut self, i: usize, counts: ArenaMark) -> bool {
-        self.counts[i] = Some(counts);
-        self.extend_offsets()
-    }
-
-    /// Gives file 0 the offsets `first` (or the next chunk start when it is
-    /// freeable), and each file whose earlier files are bound its offsets.
-    fn release(&mut self, first: ArenaOffsets) {
-        debug_assert!(self.offsets.is_empty(), "the first offsets came two times");
-        let first = if self.freeable.first() == Some(&true) {
-            first.aligned()
-        } else {
-            first
-        };
-        self.offsets.push(first);
-        self.extend_offsets();
-    }
-
-    /// Adds the offsets of each file whose earlier files have their counts.
-    /// Returns true when that made the offsets of more files known. Before
-    /// `release` no offsets are known.
-    fn extend_offsets(&mut self) -> bool {
-        let known = self.offsets.len();
-        if known == 0 {
-            return false;
-        }
-        while let Some(&Some(file_counts)) = self.counts.get(self.offsets.len() - 1) {
-            let file = self.offsets.len() - 1;
-            let mut next = self.offsets[file].after(file_counts);
-            if self.freeable[file] || self.freeable.get(file + 1) == Some(&true) {
-                next = next.aligned();
-            }
-            self.offsets.push(next);
-        }
-        self.offsets.len() > known
-    }
-}
-
-/// A file of at least this many nodes binds before the others
-/// (`bind_order`).
-// PERF (bindonce1): VS Code has 5 files of 115k to 210k nodes (lib.dom and
-// 4 test files) and 15 more of 32k to 94k; a file of 32k nodes binds in
-// about 4 ms on a bind thread. In file order, such a file would hold the
-// offsets of every later file while it binds.
-const BIG_BIND_FILE: usize = 1 << 15;
-
-/// The order in which the bind threads take the files (`bind_files_parallel`):
-/// the files of at least `BIG_BIND_FILE` nodes, largest first, then the
-/// others in file order.
-// PERF (bindonce1): the offsets of a file are known when every earlier file
-// is bound, and the thread that bound it then moves its ids and installs it.
-// In file order that is a few files after its bind, while its data is still
-// in the cache of that core. When the largest files bound first (R204), most
-// files waited for a small early file (VS Code: mean 79 ms in a schedule
-// model), and the three passes after the bind cost 630 ms of thread time on
-// VS Code, against 117 ms with `--singleThreaded`. In file order they cost
-// 186 ms, and the bind ended 52 ms earlier (CI host, 16 bind threads). A
-// large file still binds first, so it does not end the bind late: its own
-// passes run cold.
-fn bind_order(files: &[(Node, bool)]) -> Vec<usize> {
-    let nodes: Vec<usize> = files
-        .iter()
-        .map(|(file, _)| file.go_file().parser_flags.len())
-        .collect();
-    let mut order: Vec<usize> = (0..files.len())
-        .filter(|&i| nodes[i] >= BIG_BIND_FILE)
-        .collect();
-    // A stable sort: files of the same size keep file order.
-    crate::gostd::slices::stable_sort_by(&mut order, |&a, &b| nodes[b].cmp(&nodes[a]));
-    order.extend((0..files.len()).filter(|&i| nodes[i] < BIG_BIND_FILE));
-    order
-}
-
-/// Binds the program files that are not bound yet on several threads, each
-/// file into its own arena, and joins the arenas into the lineage in file
-/// order (a freeable file version on chunks of its own,
-/// `Lineage::add_file`). It stops at the first file that made thread-local
-/// state while binding (for example a lazy JSDoc parse) or panicked;
-/// `bind_all` binds that file and the rest serially, which gives the same
-/// result as a serial bind of every file. Each bind that is dropped (that
-/// file, and the files after it that wait for its offsets) sets its node
-/// records back when it drops (`binder::NodeBindRecords`), before the scope
-/// ends.
-// PERF: a file's ids move to their program values on a bind thread, as soon
-// as every earlier file is bound, because its offsets are the sums of the
-// earlier file counts. The thread that bound the file moves them (in the
-// node records that got a symbol, bindonce2), installs the file's binder
-// output (`BoundFile::install`: the `GoFile` cells) and prepares its
-// chunks, before it binds the next file,
-// so the data is still in its core's cache (bindonce1, `bind_order`). Each
-// thread stays while a file it bound can still get its offsets, so every
-// file before the first failed one reaches the loading thread. The loading
-// thread only appends chunks, in file order. The ids are the ones that a
-// join on the loading thread gives. A file is installed before its chunks
-// join the lineage, but nothing reads them in between: this thread holds the
-// lineage lock until every file is joined.
-// PERF (progstart1): the install on the loading thread was 338 ms of the
-// 598 ms of its `bind_all` CPU over the 60 rwtime2 repos (colyseus 10.9 ms).
-fn bind_files_parallel(lineage: &mut Lineage) {
-    // Each file with whether it is a freeable file version.
-    let files: Vec<(Node, bool)> = prog()
-        .source_files()
-        .filter(|file| file.file_bind.get().is_none())
-        .map(|file| (file.root, file.version().is_some()))
-        .collect();
-    if let Some(early) = take_early_bind() {
-        if early.program == prog().id && early.binds.files == files {
-            early.join(lineage);
-            return;
-        }
-        early.drop_binds();
-    }
-    let threads = bind_thread_count(files.len()).min(files.len());
-    if single_threaded() || threads < 2 {
-        return;
-    }
-    let unported = unported_report();
-    let binds = ParallelBinds {
-        order: bind_order(&files),
-        queue: BindQueue::new(
-            files.iter().map(|&(_, freeable)| freeable).collect(),
-            lineage.symbols.next_file_offsets(),
-            threads,
-        ),
-        files,
-    };
-    let run = |sender, link: &mut LinkBinders<'_>| binds.run(sender, link);
-    let (sender, receiver) = std::sync::mpsc::channel::<ParallelBind>();
-    let complete = std::thread::scope(|scope| {
-        // PERF (bindonce1): a seed copies the synthetic nodes of this thread,
-        // 0.13 to 1.9 ms each on TypeORM, so 16 seeds took 3.9 ms of this
-        // thread before it built the lazy state below. This thread now takes
-        // one, and the bind threads take the others (`spawn_bind_chain`).
-        spawn_bind_chain(scope, threads, &run, &binds.queue, sender);
-        // PERF (progstart1): the bind threads do not read the shared state
-        // that the program makes on first use (the symlink cache), so this
-        // thread builds it while they bind, not before they start. A later
-        // seed (the checker pool) finds it built. It took 3.6 to 5.7 ms of
-        // this thread before the first bind thread started (colyseus,
-        // outline, umami). Go builds it on first use (program.go:2330).
-        go_frontend::build_lazy_shared_state();
-        binds.join(&receiver, lineage)
-    });
-    if !complete {
-        // The serial bind counts the hits of the files that it binds again.
-        restore_unported(&unported);
-    }
-}
-
-/// The files of a parallel bind, the order in which the bind threads take
-/// them, and their queue (`bind_files_parallel`).
-struct ParallelBinds {
-    /// Each file with whether it is a freeable file version.
-    files: Vec<(Node, bool)>,
-    order: Vec<usize>,
-    queue: BindQueue,
-}
-
-impl ParallelBinds {
-    /// The work of one bind thread, after it installed its seed. `sender`
-    /// takes its files to the thread that joins them (`join`).
-    fn run(&self, sender: std::sync::mpsc::Sender<ParallelBind>, link: &mut LinkBinders<'_>) {
-        let files = &self.files;
-        run_bind_link(
-            &self.queue,
-            &self.order,
-            link,
-            |i| {
-                let (file, _) = files[i];
-                // The fingerprints are in the catch too: nothing between the
-                // two changes of `binding` can panic, so a panic never
-                // leaves it counted.
-                let (bound, file_symbols) = std::panic::catch_unwind(|| {
-                    let before = bind_thread_fingerprint();
-                    let bound = {
-                        let mut file_symbols = SymbolArena::new_file();
-                        let bound = bind_source_file_detached(file, &mut file_symbols);
-                        (bound, file_symbols)
-                    };
-                    (bind_thread_fingerprint() == before).then_some(bound)
-                })
-                .ok()
-                .flatten()?;
-                let counts = file_symbols.mark();
-                Some(((bound, file_symbols), counts))
-            },
-            |i, ready| {
-                let prepared = ready.map(|((mut bound, file_symbols), offsets)| {
-                    bound.remap(offsets);
-                    // A ready file is always joined: every earlier file has
-                    // its counts, so it was bound and reaches the loading
-                    // thread.
-                    bound.install();
-                    file_symbols.prepare_file_arena(offsets, files[i].1)
-                });
-                let _ = sender.send((i, prepared));
-            },
-        );
-        // The scope ends when the thread's closure returns, but thread-locals
-        // drop only at thread exit. Let go of the program tables now, so a
-        // release after the bind frees them (`WorkerSeed`).
-        drop(TABLES.with(|cache| cache.borrow_mut().take()));
-    }
-
-    /// Joins the files into `lineage` in file order as they arrive on
-    /// `receiver`. Returns whether every file joined. The join stops at a
-    /// file that failed, or that no bind thread reached because each one
-    /// failed first. No later file was installed: its offsets need the
-    /// counts of that file.
-    fn join(
-        &self,
-        receiver: &std::sync::mpsc::Receiver<ParallelBind>,
-        lineage: &mut Lineage,
-    ) -> bool {
-        let mut pending = FxHashMap::default();
-        let mut joined = 0;
-        'join: for (i, result) in receiver {
-            pending.insert(i, result);
-            while let Some(result) = pending.remove(&joined) {
-                let Some(prepared) = result else {
-                    self.queue.stop();
-                    break 'join;
-                };
-                let (file, freeable) = self.files[joined];
-                lineage.add_file(file.file_index(), freeable, |symbols| {
-                    symbols.append_prepared_file_arena(prepared)
-                });
-                joined += 1;
-            }
-        }
-        joined == self.files.len()
-    }
-}
-
-/// The early bind of the program of a one-program process
-/// (`start_early_bind`), until `bind_all` takes it.
-static EARLY_BIND: Mutex<Option<EarlyBind>> = Mutex::new(None);
-
-/// Bind threads that started before `bind_all` (`start_early_bind`). They
-/// hold each file that they bound until `bind_all` gives the offsets of the
-/// first file (`BindQueue::held`).
-struct EarlyBind {
-    /// The `GoProgram::id` of the program.
-    program: u32,
-    binds: Arc<ParallelBinds>,
-    receiver: std::sync::mpsc::Receiver<ParallelBind>,
-    /// The thread whose scope holds the bind threads. It ends after them.
-    host: std::thread::JoinHandle<()>,
-}
-
-impl EarlyBind {
-    /// `bind_files_parallel` with these bind threads: gives the first file
-    /// the offsets that `lineage` gives now, then joins the files in file
-    /// order. When the join stops, `bind_all` binds the rest serially, and
-    /// the serial bind counts their unported hits (an early bind thread
-    /// counts none, `start_early_bind`).
-    fn join(self, lineage: &mut Lineage) {
-        self.binds
-            .queue
-            .release(lineage.symbols.next_file_offsets());
-        // PERF (progstart1): as in `bind_files_parallel`.
-        go_frontend::build_lazy_shared_state();
-        let _ = self.binds.join(&self.receiver, lineage);
-        self.end();
-    }
-
-    /// Stops the bind threads with no join. Each bind that they hold drops
-    /// and sets its node records back (`binder::NodeBindRecords`).
-    fn drop_binds(self) {
-        self.binds.queue.stop();
-        self.end();
-    }
-
-    /// Waits for the bind threads, and raises a panic of one of them on this
-    /// thread, as the scope of `bind_files_parallel` does.
-    fn end(self) {
-        if let Err(payload) = self.host.join() {
-            std::panic::resume_unwind(payload);
-        }
-    }
-}
-
-/// The early bind that `start_early_bind` left, if any.
-fn take_early_bind() -> Option<EarlyBind> {
-    EARLY_BIND
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-}
-
-/// Starts the parallel bind (`bind_files_parallel`) of the program files of
-/// a one-program `tsc` process when they are published
-/// (`go_frontend::build_program`, after `set_prog`). `parsed` are the
-/// program files in file order, all published by this program. Each bind
-/// thread holds the files that it bound; `bind_all` gives the offsets of the
-/// first file and joins them (`EarlyBind::join`). Off with
-/// `--singleThreaded`, with fewer than 2 bind threads and when a file has a
-/// syntactic diagnostic.
-// PORT: not in Go (bindgap1, go-note 5.2 B1). Go binds when the program is
-// made (program.go:600 BindSourceFiles), and the bind reads only its file
-// (binder.go:120 to :130, `file.BindOnce`), so an early bind gives the same
-// output when nothing sees it before `bind_all`. The ids, the join and
-// `give_private_name_class_ids` stay in `bind_all`, in file order, from the
-// lineage at that time. Nothing is installed before `bind_all`: `file_bind`
-// and the other `GoFile` cells stay empty, so the "Symbols" sum and the
-// file format lines read no bind. A bind writes the node records and the
-// binder bits of their flags (`BINDER_ADDED_FLAGS`) while it runs; no code
-// from the publish to `bind_all` reads them (bindgap1 report section 2).
-// Go binds a program with a syntactic diagnostic only to emit it or for
-// `--diagnostics` (program.go:2066-2080), so such a program starts no
-// early bind: an early bind could crash a program that Go never binds (a
-// deep file overflows the bind thread stack; R235 reviewer B2). Its late
-// bind is the bind of `bind_all`, as before bindgap1. The check
-// (`has_syntactic_diagnostics`) runs in the loop that finds the unbound
-// files. It reads the lists and marks of the parse, and walks the nodes of
-// an unchecked JS file only when its parse made a decorated parameter. That
-// walk computes the subtree facts of the whole file, on this thread, before
-// the binds start. A program that does not reach `bind_all` (a bin's
-// `program_created` hook can stop it) keeps the binds
-// until the process ends. A hit on a bind
-// thread fails its bind, so these threads count no unported hit
-// (`core::skip_unported_hits`): the serial bind of `bind_all` counts it,
-// and a program that does not bind has none. PERF: the binds run while this
-// thread builds the program tables and the syntactic diagnostics
-// (loadstamp1: 5.8 ms on Sentry, 2.7 ms on VS Code, host D).
-pub(crate) fn start_early_bind(parsed: &[Rc<crate::frontend::parser::ParsedSourceFile>]) {
-    if single_threaded() {
-        return;
-    }
-    let options = &prog().options;
-    let mut files: Vec<(Node, bool)> = Vec::with_capacity(parsed.len());
-    for file in parsed {
-        if has_syntactic_diagnostics(file, options) {
-            return;
-        }
-        let go_file = crate::ast::go_file(file.root.file_index());
-        if go_file.file_bind.get().is_none() {
-            files.push((file.root, go_file.version().is_some()));
-        }
-    }
-    let threads = bind_thread_count(files.len()).min(files.len());
-    if threads < 2 {
-        return;
-    }
-    let binds = Arc::new(ParallelBinds {
-        order: bind_order(&files),
-        queue: BindQueue::held(
-            files.iter().map(|&(_, freeable)| freeable).collect(),
-            threads,
-        ),
-        files,
-    });
-    // The program has no state yet, so the seed has no tables. A one-program
-    // process leaks its tables, so a seed never has them (`current_tables`).
-    let seed = WorkerSeed::take_unbuilt();
-    let (sender, receiver) = std::sync::mpsc::channel::<ParallelBind>();
-    let host = {
-        let binds = Arc::clone(&binds);
-        crate::core::GoThread::new().spawn(move || {
-            let run = |sender, link: &mut LinkBinders<'_>| {
-                crate::core::skip_unported_hits();
-                binds.run(sender, link);
-            };
-            std::thread::scope(|scope| {
-                spawn_bind_chain_with(scope, threads, &run, &binds.queue, sender, seed);
-            });
-        })
-    };
-    let early = EarlyBind {
-        program: prog().id,
-        binds,
-        receiver,
-        host,
-    };
-    let old = EARLY_BIND
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .replace(early);
-    assert!(old.is_none(), "two early binds");
-}
-
-/// The work of one bind thread of `bind_files_parallel`, after it installed
-/// its seed. It takes the files of `order` from `queue` and binds each with
-/// `bind`, which gives the bound file and its arena counts, or None when the
-/// bind made thread-local state or panicked. It gives each file that it bound
-/// to `join` with the offsets of the file when they are known, and each file
-/// whose bind failed with None. At the first failed bind, the thread leaves
-/// `BindQueueState::binders` through `link` and binds no more files.
-fn run_bind_link<T>(
-    queue: &BindQueue,
-    order: &[usize],
-    link: &mut LinkBinders<'_>,
-    mut bind: impl FnMut(usize) -> Option<(T, ArenaMark)>,
-    mut join: impl FnMut(usize, Option<(T, ArenaOffsets)>),
-) {
-    // The files bound on this thread that wait for their offsets, by file
-    // index. Their offsets are known in index order.
-    let mut waiting = std::collections::BTreeMap::<usize, T>::new();
-    // Set when a bind here made thread-local state or panicked: this thread
-    // binds no more files, as they could read that state, but it still moves
-    // the ids of the files it bound before.
-    let mut failed = false;
-    let mut state = queue.lock();
-    loop {
-        if state.stop {
-            break;
-        }
-        // Moving ids first: the loading thread waits for it, and the data of
-        // the file is still in this core's cache.
-        if let Some(entry) = waiting.first_entry()
-            && let Some(&offsets) = state.offsets.get(*entry.key())
-        {
-            drop(state);
-            let (i, bound) = entry.remove_entry();
-            join(i, Some((bound, offsets)));
-            state = queue.lock();
-            continue;
-        }
-        if !failed && let Some(&i) = order.get(state.next) {
-            state.next += 1;
-            state.binding += 1;
-            drop(state);
-            let result = bind(i);
-            state = queue.lock();
-            state.binding -= 1;
-            let Some((bound, counts)) = result else {
-                // Later files never get offsets now; waiting threads check
-                // whether to stay.
-                failed = true;
-                link.leave(&mut state);
-                queue.changed.notify_all();
-                join(i, None);
-                continue;
-            };
-            let more = state.record(i, counts);
-            waiting.insert(i, bound);
-            if more || state.binding == 0 {
-                queue.changed.notify_all();
-            }
-            continue;
-        }
-        // Nothing to bind here. Stay while a file bound here can still get
-        // its offsets: from a bind in progress, or from a file that is left
-        // for a thread that can bind. Else a file before it failed, or no
-        // thread can bind the files before it, and the join stops there.
-        // Before the offsets of the first file are given (a `held` queue),
-        // every file bound here waits for them.
-        if waiting.is_empty()
-            || (!state.offsets.is_empty()
-                && state.binding == 0
-                && (state.next >= order.len() || state.binders == 0))
-        {
-            break;
-        }
-        state = queue
-            .changed
-            .wait(state)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-    }
-    drop(state);
-    drop(waiting);
-}
-
-/// Starts `threads` bind threads in `scope` as a chain. Each thread runs
-/// `run` with a clone of `sender` and its `LinkBinders`. Before it runs, a thread takes the seed
-/// of the next thread from its own copy of the loading thread's state (the
-/// same state) and starts it, while `queue` has files left. So no thread
-/// copies more than one seed before it binds, and no thread starts when all
-/// the files are taken.
-// PERF (followups57): in bindonce1 the first bind thread took the seeds of
-// all the others before its first bind. On query (8 bind threads) the bind
-// time went from 2.0 to 2.6 ms (int74 timing, host D). With the chain,
-// query binds in 3.00 ms against 3.45 (R207) and 3.05 (R206): mean of 21,
-// plain release builds, host D. VS Code (105 ms) and TypeORM (15 ms)
-// keep their bindonce1 bind times.
-fn spawn_bind_chain<'scope, F>(
-    scope: &'scope std::thread::Scope<'scope, '_>,
-    threads: usize,
-    run: &'scope F,
-    queue: &'scope BindQueue,
-    sender: std::sync::mpsc::Sender<ParallelBind>,
-) where
-    F: Fn(std::sync::mpsc::Sender<ParallelBind>, &mut LinkBinders<'scope>) + Sync,
-{
-    spawn_bind_chain_with(
-        scope,
-        threads,
-        run,
-        queue,
-        sender,
-        WorkerSeed::take_unbuilt(),
-    );
-}
-
-/// `spawn_bind_chain` whose first thread starts from `seed`, a copy of the
-/// loading thread's state (`start_early_bind`).
-fn spawn_bind_chain_with<'scope, F>(
-    scope: &'scope std::thread::Scope<'scope, '_>,
-    threads: usize,
-    run: &'scope F,
-    queue: &'scope BindQueue,
-    sender: std::sync::mpsc::Sender<ParallelBind>,
-    seed: WorkerSeed,
-) where
-    F: Fn(std::sync::mpsc::Sender<ParallelBind>, &mut LinkBinders<'scope>) + Sync,
-{
-    spawn_bind_thread(scope, move || {
-        let mut binders = LinkBinders {
-            queue,
-            count: threads,
-        };
-        seed.install();
-        #[cfg(test)]
-        if queue.panic_before_run == Some(threads) {
-            panic!("test: a bind chain link panics before run");
-        }
-        if threads > 1 && queue.files_left() {
-            spawn_bind_chain(scope, threads - 1, run, queue, sender.clone());
-        }
-        // In `run` the link answers only for itself: the next link answers
-        // for the links after it, and a link that did not start stays in
-        // the count (`BindQueueState::binders`).
-        binders.count = 1;
-        run(sender, &mut binders);
-        binders.count = 0;
-    });
-}
-
-/// The bind threads that a chain link answers for in
-/// `BindQueueState::binders`: before `run`, the link and the links that it
-/// did not start; in `run`, the link. 0 after the link left the count
-/// (`leave`, at a failed bind in `run_bind_link`) and once `run` returns.
-/// On drop, so when the link panics, it takes the threads that it still
-/// answers for out of the count. A thread that waits for the files they
-/// would bind then does not wait forever (the scope then joins and raises
-/// the panic). A link whose bind failed and that then panics leaves the
-/// count one time only.
-// Not in Go: Go binds each file on its own goroutine.
-struct LinkBinders<'a> {
-    queue: &'a BindQueue,
-    count: usize,
-}
-
-impl LinkBinders<'_> {
-    /// Takes the threads that the link answers for out of `state.binders`
-    /// (`state` is the locked state of the link's queue). The link then
-    /// answers for none, so no thread leaves the count two times.
-    fn leave(&mut self, state: &mut BindQueueState) {
-        debug_assert!(
-            state.binders >= self.count,
-            "a bind thread leaves the binders two times"
-        );
-        state.binders = state.binders.saturating_sub(self.count);
-        self.count = 0;
-    }
-}
-
-impl Drop for LinkBinders<'_> {
-    fn drop(&mut self) {
-        if self.count > 0 {
-            let mut state = self.queue.lock();
-            self.leave(&mut state);
-            drop(state);
-            self.queue.changed.notify_all();
-        }
-    }
-}
-
-/// Starts bind thread `f` in `scope`, with the Go stack size.
-fn spawn_bind_thread<'scope>(
-    scope: &'scope std::thread::Scope<'scope, '_>,
-    f: impl FnOnce() + Send + 'scope,
-) {
-    // Go starts its threads on demand and fails the same way.
-    crate::core::GoThread::new()
-        .stack_size(crate::gostd::stack::max_stack_size())
-        .spawn_scoped(scope, f);
 }
 
 // ---------------------------------------------------------------------------
@@ -2451,27 +1144,25 @@ fn with_file_options_and_meta<R>(
 // PORT: the Go frontend program has the port, and this is a copy of its
 // value, built on first use (`go_frontend::known_symlinks`).
 pub fn get_go_symlink_cache() -> Option<Arc<crate::modulespecifiers::symlinks::KnownSymlinks>> {
-    Some(go_frontend::known_symlinks())
+    go_frontend::known_symlinks()
 }
 
 /// Go `compiler.NewProgram` for a config that is already parsed, in a
-/// one-program process (`tsc`, `goport`). It installs the program for the
-/// process, so call it once. `opts.host` carries the trace writer. The
-/// files start to bind when they are published (`start_early_bind`): the
-/// caller must not read their bind data before `bind_all`.
+/// one-program process (`submilli-tsc`). It installs the program for the
+/// process, so call it once. `opts.host` carries the trace writer.
 pub fn install_new_program(
     opts: crate::frontend::compiler::ProgramOptions,
 ) -> Result<&'static GoProgram, String> {
-    go_frontend::install_new_program(opts, true)
+    go_frontend::install_new_program(opts)
 }
 
 /// Go `compiler.NewProgram` for a multi-program process (watch, language
 /// server, tests), with the Go frontend. It loads a new program version and
 /// does not make it current: read it inside `core::enter_program`. Call it
-/// on the loading thread, which keeps the frontend and the checker pool of
-/// the version. `edit_options` edits the command line options of the
-/// config (for example `--noEmit`) before the files are built. The version
-/// is leaked; `release_program` frees its checker pool.
+/// on the loading thread, which keeps the frontend and the checker of the
+/// version. `edit_options` edits the command line options of the config
+/// (for example `--noEmit`) before the files are built. The version is
+/// leaked; `release_program` frees its checker.
 pub fn try_load_version(
     config_path: &str,
     edit_options: impl FnOnce(&mut CompilerOptions),
@@ -2562,129 +1253,64 @@ pub fn publish_parsed_files(cwd: &str) {
     go_frontend::publish_parsed_files(cwd);
 }
 
-/// Frees what the loading thread keeps for `program`: it stops the checker
-/// pool (and waits for its workers, which free their checkers and synthetic
-/// nodes), removes the frontend program from this thread and takes the
-/// program tables (`VersionTables`), which are freed when no other thread
-/// holds them. Do not use `program` after this: a read of its tables
-/// panics. The frontend program is freed with its last `Rc` holder. The
-/// `GoProgram` and the static file versions stay leaked; a freeable file
-/// version is freed with its last holder (`ast/file_version.rs`). Panics
-/// when `program` is current on this thread.
+/// Frees what the loading thread keeps for `program`: it drops the checker
+/// and frees the synthetic nodes and synthetic flow nodes that this thread
+/// made while the program was current (`program_checker`), removes the
+/// frontend program from this thread and takes the program tables
+/// (`VersionTables`), which are freed when nothing else holds them. Do not
+/// use `program` after this: a read of its tables panics. The frontend
+/// program is freed with its last `Rc` holder. The `GoProgram` and the
+/// static file versions stay leaked; a freeable file version is freed with
+/// its last holder (`ast/file_version.rs`). Panics when `program` is current
+/// on this thread.
 pub fn release_program(program: &'static GoProgram) {
-    drop(release_program_with(program, CheckerPool::shut_down));
+    drop(release_program_later(program));
 }
 
 /// `release_program` that frees the frontend program and the tables only
-/// when the result drops. The language server keeps the result until it
-/// has sent the answer (`ls_program::release_now`), so these frees are not
-/// in the answer time. The checker pool stops at once, as in
-/// `release_program`, so the old checkers do not add to the memory of the
-/// next program. Watch mode uses `release_program_in_background`.
+/// when the result drops. The language server kept the result until it had
+/// sent the answer (`ls_program::release_now`), so these frees were not in
+/// the answer time. The checker and its synthetic nodes go at once, as in
+/// `release_program`.
 pub fn release_program_later(program: &'static GoProgram) -> ReleasedProgram {
-    release_program_with(program, CheckerPool::shut_down)
-}
-
-/// What a released program version keeps until it drops: its frontend
-/// program (freed here when no other holder has it) and its tables (freed
-/// when no other thread holds them). The version cannot be read in the
-/// meantime: its slot is empty.
-#[must_use = "dropping it frees the released program at once"]
-pub struct ReleasedProgram {
-    frontend: Option<Rc<crate::frontend::compiler::NewProgram>>,
-    tables: Option<Arc<VersionTables>>,
-}
-
-impl Drop for ReleasedProgram {
-    // lsshells M3b: this thread drops its file version pins, and the other
-    // threads drop theirs at their next pinned read, so a freeable file
-    // version of the released program dies with its other holders (the
-    // fields below, the parse cache entry). The live versions are pinned
-    // again when they are read.
-    fn drop(&mut self) {
-        crate::ast::release_file_version_pins();
-    }
-}
-
-/// PORT: not in Go (perf). Frees `value` on a thread that frees the values
-/// sent to it in order, as Go's GC frees memory beside the build. Frees it
-/// here when that thread cannot start. A value still queued at exit is not
-/// freed.
-// PORT: moved from `execute/build/build_task.rs` (DEL-004).
-pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
-    type Garbage = Box<dyn Send>;
-    static QUEUE: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Garbage>>>> =
-        std::sync::OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Garbage>();
-        std::thread::Builder::new()
-            .name("goport-free".to_string())
-            .spawn(move || {
-                for garbage in receive {
-                    drop(garbage);
-                }
-            })
-            .ok()
-            .map(|_| Mutex::new(send))
-    });
-    let value: Garbage = Box::new(value);
-    let unsent = match queue {
-        Some(send) => send
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(value)
-            .err()
-            .map(|err| err.0),
-        None => Some(value),
-    };
-    drop(unsent);
-}
-
-/// `release_program` that does not wait for the checker workers: they free
-/// their checkers and synthetic nodes on their own threads while the caller
-/// goes on (Go frees a program in the background GC), and the program
-/// tables go when the last of them ends. `tsc -b` and watch mode use it,
-/// so the next project or rebuild does not wait for the free.
-pub fn release_program_in_background(program: &'static GoProgram) {
-    drop(release_program_with(
-        program,
-        CheckerPool::shut_down_in_background,
-    ));
-}
-
-/// `release_program_in_background` that frees the frontend program only
-/// when the result drops. The tables go at once, as in
-/// `release_program_in_background`: the checker threads keep them until
-/// they end, so the last of them frees them in the background. `tsc -b`
-/// drops the result when its orchestrator thread would wait anyway.
-pub fn release_program_in_background_later(program: &'static GoProgram) -> ReleasedProgram {
-    let mut released = release_program_with(program, CheckerPool::shut_down_in_background);
-    drop(released.tables.take());
-    released
-}
-
-/// `release_program` with the pool stop that `shut_down` names. The caller
-/// picks when the result drops.
-fn release_program_with(
-    program: &'static GoProgram,
-    shut_down: fn(CheckerPool),
-) -> ReleasedProgram {
     assert!(
         !try_prog().is_some_and(|current| std::ptr::eq(current, program)),
         "program {} is released while it is current",
         program.id
     );
-    let pool = POOLS.with(|pools| pools.borrow_mut().remove(&program.id));
-    if let Some(pool) = pool {
-        shut_down(pool);
-    }
+    drop(CHECKERS.with(|checkers| checkers.borrow_mut().remove(&program.id)));
+    crate::ast::free_synthetic_owner(program.id);
+    crate::checker::free_synthetic_flow_owner(program.id);
     // The map borrow ends before the frontend program can be freed.
     let frontend = FRONTENDS.with(|frontends| frontends.borrow_mut().remove(&program.id));
     let tables = program
         .state
         .get()
         .and_then(|state| release_tables(program.id, state));
-    ReleasedProgram { frontend, tables }
+    ReleasedProgram {
+        _frontend: frontend,
+        _tables: tables,
+    }
+}
+
+/// What a released program version keeps until it drops: its frontend
+/// program (freed here when no other holder has it) and its tables (freed
+/// when nothing else holds them). The version cannot be read in the
+/// meantime: its slot is empty.
+#[must_use = "dropping it frees the released program at once"]
+pub struct ReleasedProgram {
+    _frontend: Option<Rc<crate::frontend::compiler::NewProgram>>,
+    _tables: Option<Arc<VersionTables>>,
+}
+
+impl Drop for ReleasedProgram {
+    // lsshells M3b: this thread drops its file version pins, so a freeable
+    // file version of the released program dies with its other holders (the
+    // fields below, the parse cache entry). The live versions are pinned
+    // again when they are read.
+    fn drop(&mut self) {
+        crate::ast::release_file_version_pins();
+    }
 }
 
 /// The Go frontend program, or None for a program without one. Loading
@@ -2735,12 +1361,6 @@ pub fn get_config_file_parsing_diagnostics() -> Vec<Diagnostic> {
         return Vec::new();
     };
     go.get_config_file_parsing_diagnostics()
-}
-
-// Go: compiler/program.go:596 SingleThreaded, of the current program. Code
-// that has a program reads `GoProgram::single_threaded` of it.
-pub fn single_threaded() -> bool {
-    prog().single_threaded()
 }
 
 /// A module resolution of the current program (`get_resolved_module`).
@@ -3130,560 +1750,111 @@ fn packages_map(tables: &VersionTables) -> FxHashMap<String, bool> {
     packages_map
 }
 
+/// The stack size that a host gives the thread that compiles a program
+/// (D-005): the loader, the binder and the checker all run on the caller's
+/// thread. 1 GiB, the Go maximum goroutine stack, which the corpus is
+/// checked at; a Rust stack does not grow, so it is reserved at the start.
+/// It becomes the documented size of the API (the runtime's 16 MiB
+/// `COMPILER_STACK_BYTES`) once every recursion is bounded for it (D-043).
+pub const COMPILE_STACK_BYTES: usize = 1 << 30;
+
 // ---------------------------------------------------------------------------
-// Checker pool (Go compiler/checkerpool.go)
-// PORT: Go runs one goroutine task per checker on a work group. A Rust
-// checker is not Send (it holds Rc and thread-local state), so each checker
-// is made on its own worker thread and stays there. The loading thread
-// sends jobs to the workers and waits for the results, which it merges in
-// file order. Each checker sees only its own files, in file order, so the
-// results match the Go grouping and do not depend on thread timing.
+// The checker (Go compiler/checkerpool.go with one checker)
+// PORT: one program is checked by one checker on the caller's thread
+// (D-005): Go's pool of a `--singleThreaded` program (`checkerCount = 1`,
+// checkerpool.go:310), whose work groups run on the calling goroutine. Every
+// file is associated with that checker (Go `fileAssociations`), and Go's
+// association split (checkerpool.go:383, only for two checkers or more) is
+// not needed. The loading thread keeps the checker of each program version
+// (`CHECKERS`); `release_program` drops it.
 // ---------------------------------------------------------------------------
 
 thread_local! {
-    /// The checker pools of the loading thread, by `GoProgram::id`.
-    static POOLS: RefCell<FxHashMap<u32, CheckerPool>> = RefCell::new(FxHashMap::default());
-    /// The checker of a worker thread.
-    static WORKER_CHECKER: RefCell<Option<Checker>> = const { RefCell::new(None) };
-    /// The pool index of the checker of a worker thread.
-    static WORKER_INDEX: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// Set on a worker thread when `CheckerPool::stop` freed its checker and
-    /// synthetic nodes.
-    static WORKER_RELEASED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The thread-local state that a checker worker starts from: the current
-/// program and its tables, and the synthetic nodes, ids and lazy JSDoc of
-/// the loading thread when the pool is made. The language server's
-/// cross-project search threads start from it too (`ls/search_thread.rs`).
-/// The thread keeps its copy of the program tables until it ends, so it can
-/// finish its work after the program is released, as a Go goroutine that
-/// holds the program does. The tables hold the freeable file versions of
-/// the program files (`VersionTables::file_versions`), so the thread keeps
-/// those alive too.
-pub struct WorkerSeed {
-    program: &'static GoProgram,
-    tables: Option<(u32, Arc<VersionTables>)>,
-    synthetic: SyntheticSeed,
-    ids: IdSeed,
-    lazy_jsdoc: PerFileMap<&'static [Node]>,
-}
-
-impl WorkerSeed {
-    pub fn take() -> Self {
-        // The new thread cannot build them: it has no frontend program.
-        go_frontend::build_lazy_shared_state();
-        Self::take_unbuilt()
-    }
-
-    /// `take` without building the shared state values that the program
-    /// makes on first use (`go_frontend::build_lazy_shared_state`), for a
-    /// thread that does not read them (a bind thread). The caller builds them
-    /// before it seeds any other thread.
-    fn take_unbuilt() -> Self {
-        Self {
-            program: prog(),
-            tables: current_tables(),
-            synthetic: synthetic_seed(),
-            ids: id_seed(),
-            lazy_jsdoc: go_frontend::lazy_jsdoc_seed(),
-        }
-    }
-
-    pub fn install(self) {
-        crate::core::set_thread_program(Some(self.program));
-        if let Some(tables) = self.tables {
-            TABLES.with(|cache| *cache.borrow_mut() = Some(tables));
-        }
-        install_synthetic_seed(self.synthetic);
-        install_id_seed(self.ids);
-        go_frontend::install_lazy_jsdoc_seed(self.lazy_jsdoc);
-    }
-}
-
-/// Runs `f` on a new thread that starts from this thread's state and has
-/// the Go stack size, as a checker, bind, emit or search thread does
-/// (`WorkerSeed`). Tests use it.
-pub fn spawn_seeded_thread<R: Send + 'static>(
-    f: impl FnOnce() -> R + Send + 'static,
-) -> std::thread::JoinHandle<R> {
-    let seed = WorkerSeed::take();
-    crate::core::GoThread::new()
-        .stack_size(crate::gostd::stack::max_stack_size())
-        .spawn(move || {
-            seed.install();
-            f()
-        })
-}
-
-// Go: compiler/checkerpool.go:309 newCheckerPoolWithTracing (the count)
-fn checker_count() -> usize {
-    let program = prog();
-    let files = program.source_file_order().len();
-    let mut checker_count: i64 = 4;
-    if program.single_threaded() {
-        checker_count = 1;
-    } else if let Some(count) = program.options.checkers {
-        checker_count = i64::from(count);
-    }
-    checker_count.min(files as i64).min(256).max(1) as usize
-}
-
-// Go: compiler/checkerpool.go:367 createCheckers
-// PORT: binding runs first on this thread, so no worker binds and every
-// worker starts from the same bound program and thread-local state.
-// The file associations (#4313) come from the Go frontend program
-// (`ls_program::take_checker_associations`, which a thread may have made
-// ahead), whose files are in `source_file_order` order. A program without a
-// Go frontend keeps the round-robin order.
-// Go makes the checkers (checkerpool.go:370), then the associations
-// (:383). PERF: the checker threads make their checkers while this thread
-// makes the associations. A checker reads them only in a job, and the jobs
-// come after this returns. Making the associations reads the program and
-// changes no state that the threads copied (`WorkerSeed`).
-fn create_checkers() -> CheckerPool {
-    bind_all();
-    // Go builds the include processor diagnostics at their first read, and
-    // a checker reads them only after the bind that its creation runs. The
-    // checker threads read the copy that this thread builds here, after the
-    // bind (`go_frontend::fill_include_diagnostics`).
-    if let Some(np) = go_frontend_program() {
-        go_frontend::fill_include_diagnostics(&np);
-    }
-    let count = checker_count();
-    let pool = start_checkers(count);
-    let program = prog();
-    let source_file_order = program.source_file_order();
-    let associations = match go_frontend_program() {
-        Some(np) => ls_program::take_checker_associations(&np, count),
-        None => (0..source_file_order.len()).map(|i| i % count).collect(),
-    };
-    // One entry per file id up to the last program file.
-    let len = source_file_order.iter().max().map_or(0, |&last| last + 1);
-    let mut file_associations: Vec<AtomicUsize> = (0..len).map(|_| AtomicUsize::new(0)).collect();
-    for (i, &file_index) in source_file_order.iter().enumerate() {
-        file_associations[file_index] = AtomicUsize::new(associations[i]);
-    }
-    drop(source_file_order);
-    assert!(
-        with_tables(|tables| tables.file_associations.set(file_associations).is_ok()),
-        "checker pool made twice"
-    );
-    pool
+    /// The checker of each program version of this thread, by
+    /// `GoProgram::id`, made at its first use (`program_checker`).
+    static CHECKERS: RefCell<FxHashMap<u32, Rc<RefCell<Checker>>>> =
+        RefCell::new(FxHashMap::default());
 }
 
 // Go: compiler/checkerpool.go:367 createCheckers (one `checker.NewChecker`)
-/// Makes checker `index` of a pool of `count` on this thread.
-// PORT: Go makes every checker of the pool before the first check, and the
-// checkers share one global symbol id counter (`ast.GetSymbolId`). So the
-// first check of each checker comes after the global ids that all
-// `NewChecker` calls gave. A worker here counts its ids on its own
-// (`ast::id_seed`), so it skips the global ids that the other checkers'
-// `NewChecker` gave to their own symbols: each makes the same calls. The
-// link reads of `initializeChecker` (4 checker symbols) give block ids
-// (ts#64711), which count apart and are not skipped: so far no `NewChecker`
-// gives a global id. A binder symbol is shared, so Go gives it its id only
-// once in the pool (for example in the text of a merge error), and the
-// worker gave that id itself: it is not skipped. Late-bound names hold
-// symbol ids (`__@iterator@<id>`), and the node builder counts their length
-// toward truncation.
-fn new_pool_checker(index: usize, count: usize) -> Checker {
-    let before = own_symbol_id_count();
-    let checker = Checker::new(index);
-    let own = own_symbol_id_count() - before;
-    skip_symbol_ids(own * (count as u64 - 1));
+/// The checker of the current program, made first when it has none: the
+/// program binds (Go `NewChecker` binds the program), the include processor
+/// diagnostics are built (Go builds them at their first read, which comes
+/// after that bind), and the checker is made. A program version that a
+/// release can free owns the synthetic nodes and synthetic flow nodes that
+/// this thread makes while it is current from then on, so the release frees
+/// them (`release_program`); the program of a one-program process is never
+/// released.
+fn program_checker() -> Rc<RefCell<Checker>> {
+    let program = prog();
+    if let Some(checker) = CHECKERS.with(|checkers| checkers.borrow().get(&program.id).cloned()) {
+        return checker;
+    }
+    // Outside the `CHECKERS` borrow: the bind and the checker read the
+    // program.
+    bind_all();
+    if let Some(np) = go_frontend_program() {
+        go_frontend::fill_include_diagnostics(&np);
+    }
+    if is_releasable(program) {
+        crate::ast::open_synthetic_owner_once(program.id);
+        crate::checker::open_synthetic_flow_owner(program.id);
+    }
+    let checker = Rc::new(RefCell::new(Checker::new(0)));
+    CHECKERS.with(|checkers| {
+        checkers
+            .borrow_mut()
+            .insert(program.id, Rc::clone(&checker));
+    });
     checker
 }
 
-thread_local! {
-    /// Set on the loading thread of `tsc -b` and watch mode while they
-    /// build (`carry_symbol_ids_of_every_pool`).
-    static CARRY_EVERY_POOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// True for a program version that `release_program` can free: not the
+/// program of a one-program process (`install_new_program`), whose tables
+/// are leaked.
+fn is_releasable(program: &'static GoProgram) -> bool {
+    !matches!(
+        program.state.get().map(|state| &state.tables),
+        None | Some(TablesSlot::Leaked(_))
+    )
 }
 
-/// `tsc -b` and watch mode call it on their loading thread for each build:
-/// while the result lives, every checker pool that this thread makes hands
-/// its symbol ids back to it, so the programs made after count on from
-/// them, as Go's process counters do (`CheckerPool::carry_symbol_ids`). A
-/// pool does so when its `tsc -b` task is built, before watch mode makes
-/// the next program (`carry_symbol_ids_of`), or else when its program is
-/// released. Elsewhere only a one-checker `--singleThreaded` pool does (the
-/// API `emitProgram`); the language server's checkers are not in pools.
-pub fn carry_symbol_ids_of_every_pool() -> CarryEveryPool {
-    CarryEveryPool(CARRY_EVERY_POOL.with(|every| every.replace(true)))
-}
-
-/// `carry_symbol_ids_of_every_pool` until it drops: then the flag is as it
-/// was before. A pool keeps the carry that it was made with.
-#[must_use = "the pools of this thread carry their ids only while it lives"]
-pub struct CarryEveryPool(bool);
-
-impl Drop for CarryEveryPool {
-    fn drop(&mut self) {
-        CARRY_EVERY_POOL.with(|every| every.set(self.0));
-    }
-}
-
-/// The checker pool of `program`, whose check and emit are done, hands its
-/// symbol ids back to this thread (`CheckerPool::carry_symbol_ids`): when
-/// its `tsc -b` task is built, or before watch mode makes the next program.
-/// The programs made after count on from them. Go's builders share the
-/// counters, so a task that starts after another is built counts on from
-/// that one's ids. The ids of tasks that build at the same time race in Go;
-/// here a task that is not built yet hands its ids on later.
-pub fn carry_symbol_ids_of(program: &'static GoProgram) {
-    POOLS.with(|pools| {
-        if let Some(pool) = pools.borrow_mut().get_mut(&program.id) {
-            pool.carry_symbol_ids(pool.carry.is_some_and(|carry| carry.single));
-        }
-    });
-}
-
-/// `CheckerPool::carry` of a new pool of `count` checkers: every pool in
-/// `tsc -b` and watch mode (`carry_symbol_ids_of_every_pool`), and
-/// elsewhere a one-checker `--singleThreaded` pool (`singleThreaded` on the
-/// command line or in the project tsconfig). A `--singleThreaded` pool
-/// first takes the ids of the last such pool of this thread
-/// (`carry_last_pool_symbol_ids`): watch mode makes the next program
-/// before it releases the last one, so that pool can still be here. With
-/// more `tsc -b` builders it can still be checking: the carry then waits
-/// for its jobs, so such projects check one after the other (PORTING.md,
-/// Threads).
-fn symbol_id_carry_start(count: usize) -> Option<IdCarry> {
-    let single = count == 1 && single_threaded();
-    let every = CARRY_EVERY_POOL.with(std::cell::Cell::get);
-    if !single && !every {
-        return None;
-    }
-    if single {
-        carry_last_pool_symbol_ids();
-    }
-    Some(IdCarry {
-        single,
-        only_from: (!every).then(|| (next_ids().1, next_symbol_block_id())),
-    })
-}
-
-/// The carry of `symbol_id_carry_start`: the last one-checker
-/// `--singleThreaded` pool of this thread hands its symbol ids to this
-/// thread after its jobs (`CheckerPool::carry_symbol_ids`). The bind of the
-/// next such program takes them before it gives ids
-/// (`give_private_name_class_ids`).
-fn carry_last_pool_symbol_ids() {
-    let last = POOLS.with(|pools| {
-        pools
-            .borrow()
-            .iter()
-            .filter(|(_, pool)| pool.carry.is_some_and(|carry| carry.single))
-            .map(|(&id, _)| id)
-            .max()
-    });
-    let Some(id) = last else {
-        return;
-    };
-    POOLS.with(|pools| {
-        if let Some(pool) = pools.borrow_mut().get_mut(&id) {
-            pool.carry_symbol_ids(true);
-        }
-    });
-}
-
-/// Starts `count` checker workers, each on its own thread with its own
-/// checker, and returns the pool.
-fn start_checkers(count: usize) -> CheckerPool {
-    let carry = symbol_id_carry_start(count);
-    let (workers, threads): (Vec<_>, Vec<_>) = (0..count)
-        .map(|index| {
-            let (sender, receiver) = std::sync::mpsc::channel::<Job>();
-            let seed = WorkerSeed::take();
-            let thread = crate::core::GoThread::new()
-                .name(format!("checker-{index}"))
-                .stack_size(crate::gostd::stack::max_stack_size())
-                .spawn(move || {
-                    seed.install();
-                    if let Some(count_block_ids) = carry.and_then(|carry| carry.log(count)) {
-                        record_symbol_ids(count_block_ids);
-                    }
-                    let checker = new_pool_checker(index, count);
-                    WORKER_CHECKER.with(|slot| *slot.borrow_mut() = Some(checker));
-                    WORKER_INDEX.with(|slot| slot.set(Some(index)));
-                    for job in receiver {
-                        job();
-                    }
-                    // In a one-program process the queue closes only when
-                    // the loading thread ends, after every job sent its
-                    // result, so this runs once per checker, at the end of
-                    // the process. Like Go, which never frees a checker, the
-                    // checker, synthetic nodes and synthetic flow nodes are
-                    // not dropped: freeing the checker arenas at thread exit
-                    // cost 0.83% of query CPU. `release_program` frees them
-                    // first (`CheckerPool::stop`), so a released program does
-                    // not leak them.
-                    if !WORKER_RELEASED.with(std::cell::Cell::get) {
-                        std::mem::forget(WORKER_CHECKER.with(|slot| slot.borrow_mut().take()));
-                        forget_synthetic_nodes();
-                        crate::checker::forget_synthetic_flows();
-                    }
-                });
-            (sender, thread)
-        })
-        .unzip();
-    CheckerPool {
-        workers,
-        threads,
-        carry,
-        pending: Arc::default(),
-    }
-}
-
-/// PORT: not in Go (perf). Sends each checker thread of the current
-/// program a job that borrows no checker and drops a value that `signal`
-/// makes. It runs after the jobs sent to that thread before, so when every
-/// value has dropped, the check jobs sent before are done; a value also
-/// drops when its job can no longer run (the thread ended). Returns how many
-/// values it made: 0 when the program has no checker pool on this thread.
-/// `tsc -b` learns this way that the check that a task started is done
-/// (build/orchestrator.rs `build_all_tasks`).
-pub fn send_checker_barrier<T: Send + 'static>(signal: impl Fn() -> T) -> usize {
-    let id = prog().id;
-    POOLS.with(|pools| {
-        let mut pools = pools.borrow_mut();
-        let Some(pool) = pools.get_mut(&id) else {
-            return 0;
-        };
-        for worker in &pool.workers {
-            let value = signal();
-            worker
-                .send(Box::new(move || drop(value)))
-                .expect("checker thread stopped");
-        }
-        pool.workers.len()
-    })
-}
-
-/// Runs `f` with the checker pool of the current program, made first when
-/// it has none (`create_checkers`). A new pool is made outside the `POOLS`
-/// borrow: a `--singleThreaded` pool reads the pools of earlier programs
-/// (`symbol_id_carry_start`).
-fn with_pool<R>(f: impl FnOnce(&mut CheckerPool) -> R) -> R {
-    let id = prog().id;
-    if !POOLS.with(|pools| pools.borrow().contains_key(&id)) {
-        let pool = create_checkers();
-        POOLS.with(|pools| pools.borrow_mut().insert(id, pool));
-    }
-    POOLS.with(|pools| f(pools.borrow_mut().get_mut(&id).expect("checker pool")))
-}
-
-/// Starts `f` with checker `index` on its thread and returns where the
-/// result arrives. Jobs for one checker run in the order they are sent.
-fn send_job<R: Send + 'static>(
-    index: usize,
-    f: impl FnOnce(&mut Checker) -> R + Send + 'static,
-) -> JobReceiver<R> {
-    send_thread_job(index, move || with_checker_at(index, f))
-}
-
-/// `send_job` for work that borrows the checker itself (`with_checker_at`)
-/// when it needs it.
-fn send_thread_job<R: Send + 'static>(
-    index: usize,
-    f: impl FnOnce() -> R + Send + 'static,
-) -> JobReceiver<R> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    with_pool(|pool| {
-        let pending = Arc::clone(&pool.pending);
-        pending.fetch_add(1, Ordering::Relaxed);
-        let job: Job = Box::new(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-            // Before the result: a thread that has every result sees the
-            // pool idle (`CheckerPool::idle`). A job gives no id after it.
-            pending.fetch_sub(1, Ordering::Release);
-            let _ = sender.send(result);
-        });
-        pool.workers[index]
-            .send(job)
-            .expect("checker thread stopped");
-    });
-    receiver
-}
-
-/// Waits for a job result. A panic in the job continues on this thread.
-fn wait_job<R>(receiver: JobReceiver<R>) -> R {
-    match job_result(receiver) {
-        Ok(value) => value,
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
-}
-
-/// Waits for every job, then returns the results in order. The first
-/// panic, in job order, continues on this thread after all jobs end.
-fn wait_jobs<R>(receivers: Vec<JobReceiver<R>>) -> Vec<R> {
-    let results: Vec<JobResult<R>> = receivers.into_iter().map(job_result).collect();
-    results
-        .into_iter()
-        .map(|result| result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
-        .collect()
-}
-
-/// The pool index of this thread's checker, or None off the worker threads.
-fn worker_index() -> Option<usize> {
-    WORKER_INDEX.with(std::cell::Cell::get)
-}
-
-/// The checker index of `file` (Go `fileAssociations[file]`).
-fn checker_index_for_file(file: Node) -> usize {
-    let index = |tables: &VersionTables| {
-        Some(tables.file_associations.get()?[file.file_index()].load(Ordering::Relaxed))
-    };
-    if let Some(index) = with_tables(index) {
-        return index;
-    }
-    with_pool(|_| ());
-    with_tables(index).expect("checker pool not made")
+// PORT: replaces Go's checker mutex. Lends the checker of the current
+// program to `f`. The checker is borrowed for the call, so `f` must not ask
+// for it again (Go would deadlock on the mutex; the borrow panics).
+pub fn with_checker<R>(f: impl FnOnce(&mut Checker) -> R) -> R {
+    let checker = program_checker();
+    let mut checker = checker.borrow_mut();
+    f(&mut checker)
 }
 
 // Go: compiler/checkerpool.go:346 getCheckerForFileNonExclusive
 // PORT: Go returns the checker and a release function. Here the checker is
-// lent to `f` for the call, on the checker's own thread.
-pub fn with_type_checker_for_file<R: Send + 'static>(
-    file: Node,
-    f: impl FnOnce(&mut Checker) -> R + Send + 'static,
-) -> R {
-    let index = checker_index_for_file(file);
-    if worker_index().is_some() {
-        return with_checker_at(index, f);
-    }
-    wait_job(send_job(index, f))
-}
-
-/// A job sent to the checker thread of a file by `send_type_checker_job_for_file`.
-/// `CheckerJob::Inline` holds the result when the caller is itself a checker
-/// thread, where the job ran at once.
-pub enum CheckerJob<R> {
-    Sent(JobReceiver<R>),
-    Inline(R),
-}
-
-impl<R> CheckerJob<R> {
-    /// Waits for the result. A panic in the job continues on this thread.
-    pub fn wait(self) -> R {
-        match self {
-            CheckerJob::Sent(receiver) => wait_job(receiver),
-            CheckerJob::Inline(value) => value,
-        }
-    }
-}
-
-/// `with_type_checker_for_file` without the wait: jobs for several files can
-/// run on their checker threads at the same time (Go runs such loops in a
-/// `WorkGroup`). Jobs for one checker still run in the order they are sent.
-pub fn send_type_checker_job_for_file<R: Send + 'static>(
-    file: Node,
-    f: impl FnOnce(&mut Checker) -> R + Send + 'static,
-) -> CheckerJob<R> {
-    let index = checker_index_for_file(file);
-    if worker_index().is_some() {
-        return CheckerJob::Inline(with_checker_at(index, f));
-    }
-    CheckerJob::Sent(send_job(index, f))
-}
-
-// PORT: replaces Go's checker mutex. Lends checker `index` to `f`. Only
-// the worker thread of that checker can do this; the checker is borrowed
-// for the call, so `f` must not ask for it again.
-pub fn with_checker_at<R>(index: usize, f: impl FnOnce(&mut Checker) -> R) -> R {
-    let Some(worker) = worker_index() else {
-        panic!("checker {index} used off its worker thread");
-    };
-    assert!(
-        worker == index,
-        "checker {index} used on the thread of checker {worker}"
-    );
-    WORKER_CHECKER.with(|slot| f(slot.borrow_mut().as_mut().expect("worker checker")))
+// lent to `f` for the call (`with_checker`); every file has the one
+// checker.
+pub fn with_type_checker_for_file<R>(file: Node, f: impl FnOnce(&mut Checker) -> R) -> R {
+    let _ = file;
+    with_checker(f)
 }
 
 // Go: compiler/checkerpool.go:451 forEachCheckerParallel
-pub fn for_each_checker_parallel<R: Send + 'static>(cb: fn(usize, &mut Checker) -> R) -> Vec<R> {
-    let count = checker_count();
-    let receivers = (0..count)
-        .map(|index| send_job(index, move |checker| cb(index, checker)))
-        .collect();
-    wait_jobs(receivers)
+pub fn for_each_checker_parallel<R>(cb: fn(usize, &mut Checker) -> R) -> Vec<R> {
+    vec![with_checker(|checker| cb(0, checker))]
 }
 
 // Go: compiler/checkerpool.go:464 GetGlobalDiagnostics
 fn pool_get_global_diagnostics() -> Vec<Diagnostic> {
-    let receivers = (0..checker_count())
-        .map(|index| send_job(index, |checker| checker.get_global_diagnostics()))
-        .collect();
-    sort_and_deduplicate_diagnostics(wait_jobs(receivers).into_iter().flatten().collect())
+    sort_and_deduplicate_diagnostics(with_checker(|checker| checker.get_global_diagnostics()))
 }
 
 // Go: compiler/checkerpool.go:476 forEachCheckerGroupDo
 // PORT: returns the results of `cb` by file position instead of passing the
-// position to `cb`. A file with no result keeps an empty list.
+// position to `cb`. The one checker visits the files in their order.
 fn for_each_checker_group_do(
     files: &[Node],
     cb: fn(&mut Checker, Node) -> Vec<Diagnostic>,
 ) -> Vec<Vec<Diagnostic>> {
-    start_checker_group_do(files, cb).wait()
-}
-
-/// `for_each_checker_group_do` whose jobs are sent and not waited for yet.
-// PORT: not in Go. A Go caller that does not wait runs the group on its
-// own goroutine. Here the loading thread sends the jobs and reads the
-// results later. Jobs for one checker run in the order they are sent, so
-// the results are the same as with an immediate wait.
-struct PendingCheckerGroup {
-    files: Arc<Vec<Node>>,
-    receivers: Vec<JobReceiver<Vec<(usize, Vec<Diagnostic>)>>>,
-}
-
-impl PendingCheckerGroup {
-    /// Waits for every checker and returns the results of `cb` by file
-    /// position (see `for_each_checker_group_do`).
-    fn wait(self) -> Vec<Vec<Diagnostic>> {
-        let mut diagnostics = vec![Vec::new(); self.files.len()];
-        for (i, result) in wait_jobs(self.receivers).into_iter().flatten() {
-            diagnostics[i] = result;
-        }
-        diagnostics
-    }
-}
-
-/// The first half of `for_each_checker_group_do`: sends one job to each
-/// checker of the current program and returns without waiting.
-fn start_checker_group_do(
-    files: &[Node],
-    cb: fn(&mut Checker, Node) -> Vec<Diagnostic>,
-) -> PendingCheckerGroup {
-    let count = checker_count();
-    let files: Arc<Vec<Node>> = Arc::new(files.to_vec());
-    let receivers = (0..count)
-        .map(|checker_index| {
-            let files = Arc::clone(&files);
-            send_job(checker_index, move |checker| {
-                let mine: Vec<(usize, Node)> = with_tables(|tables| {
-                    let associations = tables
-                        .file_associations
-                        .get()
-                        .expect("checker pool not made");
-                    files
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .filter(|(_, file)| {
-                            associations[file.file_index()].load(Ordering::Relaxed) == checker_index
-                        })
-                        .collect()
-                });
-                mine.into_iter()
-                    .map(|(i, file)| (i, cb(checker, file)))
-                    .collect::<Vec<_>>()
-            })
-        })
-        .collect();
-    PendingCheckerGroup { files, receivers }
+    with_checker(|checker| files.iter().map(|&file| cb(checker, file)).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -3691,7 +1862,7 @@ fn start_checker_group_do(
 // ---------------------------------------------------------------------------
 
 // Go: compiler/program.go:696 collectDiagnostics
-// PORT: the per-file work runs serially (see the checker pool note).
+// PORT: the per-file work runs serially (D-005).
 fn collect_diagnostics(
     file: Node,
     collect: &mut dyn FnMut(Node) -> Vec<Diagnostic>,
@@ -3765,32 +1936,6 @@ pub fn get_syntactic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
     })
 }
 
-/// True when `get_syntactic_diagnostics` of `file`, a published file of the
-/// current program, is not empty. The parse gives every list but the one of
-/// `get_additional_js_syntactic_diagnostics` (a decorated parameter of an
-/// unchecked JS file). That list can only be non-empty when the parse made
-/// a decorated parameter (`ParsedSourceFile::has_decorated_parameter`), so
-/// only such a file is walked. The walk reads the subtree facts of each
-/// top-level statement, which computes the facts of the whole file.
-/// `start_early_bind` uses it.
-// PORT: Go `GetSyntacticDiagnostics` filters the list (`filterAndSortDiagnostics`
-// drops some unnecessary-code suggestions of a mapped file). This does not,
-// so it can be true where Go's list is empty; then a program only binds late.
-// PERF: bindgapcost1. Without the parse mark, every unchecked JS file had
-// its facts computed here (jsheavy, 2,285 files: +38 ms of parse time,
-// bindgap1r2 skeptic on host D).
-fn has_syntactic_diagnostics(
-    file: &crate::frontend::parser::ParsedSourceFile,
-    options: &CompilerOptions,
-) -> bool {
-    !file.diagnostics.is_empty()
-        || !file.js_diagnostics.is_empty()
-        || file.has_decorated_parameter
-            && matches!(file.script_kind, ScriptKind::JS | ScriptKind::JSX)
-            && !is_check_js_enabled_for_file(file.root, options)
-            && !get_additional_js_syntactic_diagnostics(file.root, options).is_empty()
-}
-
 // Go: compiler/program.go:791 getAdditionalJSSyntacticDiagnostics
 fn get_additional_js_syntactic_diagnostics(
     file: Node,
@@ -3837,70 +1982,18 @@ pub fn get_bind_diagnostics(source_file: Node) -> Vec<Diagnostic> {
 }
 
 // Go: compiler/program.go:827 GetSemanticDiagnostics
-// PORT: the compile path has no context; Go tsc passes context.Background()
-// (execute/tsc/emit.go:76). The same holds for the two functions below.
+// PORT: Go's context argument went with the threads (DEL-006); Go tsc
+// passes context.Background() (execute/tsc/emit.go:76).
 pub fn get_semantic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    collect_checker_diagnostics_with(source_file, |c, f| {
-        get_semantic_diagnostics_with_checker(&context::background(), c, f)
-    })
+    collect_checker_diagnostics_with(source_file, get_semantic_diagnostics_with_checker)
 }
 
-// Go: compiler/program.go:833 GetSemanticDiagnosticsForIncremental
-// GetSemanticDiagnosticsForIncremental includes newly discovered globals in each
-// file's cached diagnostics and leaves noEmit filtering to the builder.
-pub fn get_semantic_diagnostics_for_incremental(
-    source_files: &[Node],
-) -> FxHashMap<Node, Vec<Diagnostic>> {
-    start_semantic_diagnostics_for_incremental(source_files).wait()
-}
-
-/// A `get_semantic_diagnostics_for_incremental` check that runs on the
-/// checker threads while the caller goes on.
-pub struct PendingSemanticDiagnostics(PendingCheckerGroup);
-
-impl PendingSemanticDiagnostics {
-    /// The files that are checked, in the order they were given.
-    #[must_use]
-    pub fn files(&self) -> &[Node] {
-        &self.0.files
-    }
-
-    /// Waits for the check. Same result as
-    /// `get_semantic_diagnostics_for_incremental`.
-    #[must_use]
-    pub fn wait(self) -> FxHashMap<Node, Vec<Diagnostic>> {
-        let files = Arc::clone(&self.0.files);
-        files
-            .iter()
-            .zip(self.0.wait())
-            // #4712
-            .map(|(&file, diags)| (file, filter_and_sort_diagnostics(diags)))
-            .collect()
-    }
-}
-
-/// Sends the `get_semantic_diagnostics_for_incremental` check of
-/// `source_files` to the checkers of the current program and returns
-/// without waiting (Go `collectCheckerDiagnosticsFromFiles` with
-/// `getBindAndCheckDiagnosticsWithChecker(.., true /*includeDeferredGlobals*/)`).
-pub fn start_semantic_diagnostics_for_incremental(
-    source_files: &[Node],
-) -> PendingSemanticDiagnostics {
-    PendingSemanticDiagnostics(start_checker_group_do(source_files, |c, f| {
-        get_bind_and_check_diagnostics_with_checker(
-            &context::background(),
-            c,
-            f,
-            true, /*includeDeferredGlobals*/
-        )
-    }))
-}
+// PORT: Go `GetSemanticDiagnosticsForIncremental` (program.go:833) served
+// the incremental program, which went with the command line (DEL-004).
 
 // Go: compiler/program.go:844 GetSuggestionDiagnostics
 pub fn get_suggestion_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    collect_checker_diagnostics_with(source_file, |c, f| {
-        get_suggestion_diagnostics_with_checker(&context::background(), c, f)
-    })
+    collect_checker_diagnostics_with(source_file, get_suggestion_diagnostics_with_checker)
 }
 
 // Go: compiler/program.go:848 GetProgramDiagnostics
@@ -4028,14 +2121,14 @@ pub fn filter_no_emit_semantic_diagnostics(
 }
 
 // Go: compiler/program.go:1517 getSemanticDiagnosticsWithChecker
+// PORT: Go's context argument went with the threads (DEL-006), here and
+// in the two functions below.
 pub fn get_semantic_diagnostics_with_checker(
-    ctx: &Context,
     c: &mut Checker,
     source_file: Node,
 ) -> Vec<Diagnostic> {
     let mut diags = filter_no_emit_semantic_diagnostics(
         get_bind_and_check_diagnostics_with_checker(
-            ctx,
             c,
             source_file,
             false, /*includeDeferredGlobals*/
@@ -4051,7 +2144,6 @@ pub fn get_semantic_diagnostics_with_checker(
 // caller-provided checker, including bind diagnostics, checker diagnostics, and handling
 // of @ts-ignore/@ts-expect-error directives.
 pub fn get_bind_and_check_diagnostics_with_checker(
-    ctx: &Context,
     file_checker: &mut Checker,
     source_file: Node,
     include_deferred_globals: bool,
@@ -4069,12 +2161,9 @@ pub fn get_bind_and_check_diagnostics_with_checker(
     // Checker creation forces binding, so bind diagnostics will be populated.
     bind_all();
     let mut diags = file_bind_data(source_file).bind_diagnostics.clone();
-    diags.extend(file_checker.get_diagnostics_exported(ctx, source_file));
+    diags.extend(file_checker.get_diagnostics_exported(source_file));
 
     if include_deferred_globals {
-        if file_checker.was_canceled() {
-            return Vec::new();
-        }
         let current_globals = file_checker.get_global_diagnostics();
         if current_globals.len() > previous_globals.len() {
             for diagnostic in current_globals {
@@ -4177,7 +2266,6 @@ fn get_diagnostics_with_preceding_directives(
 
 // Go: compiler/program.go:1671 getSuggestionDiagnosticsWithChecker
 fn get_suggestion_diagnostics_with_checker(
-    ctx: &Context,
     file_checker: &mut Checker,
     source_file: Node,
 ) -> Vec<Diagnostic> {
@@ -4186,7 +2274,7 @@ fn get_suggestion_diagnostics_with_checker(
     }
 
     // #4776: no bind suggestion diagnostics.
-    file_checker.get_suggestion_diagnostics(ctx, source_file)
+    file_checker.get_suggestion_diagnostics(source_file)
 }
 
 // Go: compiler/program.go:1679 isCommentOrBlankLine
@@ -4680,81 +2768,6 @@ fn flatten_diagnostic_message_chain(
     }
 }
 
-// Emit support: run work on a file's checker thread without holding the checker.
-
-/// Runs `f(file)` for each file on the thread of the file's checker, with
-/// no checker borrowed, and returns the results in file order. The emit
-/// resolver borrows its checker itself (`with_checker_at`), so emit runs
-/// through this instead of `with_type_checker_for_file`.
-pub fn run_on_checker_threads_for_files<R: Send + 'static>(
-    files: &[Node],
-    f: impl Fn(Node) -> R + Send + Sync + 'static,
-) -> Vec<R> {
-    send_on_checker_threads_for_files(files, f).wait()
-}
-
-/// `run_on_checker_threads_for_files` without the wait: sends `f(file)` for
-/// each file to the thread of the file's checker and returns. Each checker
-/// thread runs its jobs in the order they are sent, after the jobs sent to
-/// it before. On a checker thread the jobs run here, at once.
-pub fn send_on_checker_threads_for_files<R: Send + 'static>(
-    files: &[Node],
-    f: impl Fn(Node) -> R + Send + Sync + 'static,
-) -> PendingCheckerJobs<R> {
-    if worker_index().is_some() {
-        return PendingCheckerJobs(
-            files
-                .iter()
-                .map(|&file| CheckerJob::Inline(f(file)))
-                .collect(),
-        );
-    }
-    let f = Arc::new(f);
-    PendingCheckerJobs(
-        files
-            .iter()
-            .map(|&file| {
-                let f = Arc::clone(&f);
-                CheckerJob::Sent(send_thread_job(checker_index_for_file(file), move || {
-                    f(file)
-                }))
-            })
-            .collect(),
-    )
-}
-
-/// The jobs of `send_on_checker_threads_for_files`, one per file.
-pub struct PendingCheckerJobs<R>(Vec<CheckerJob<R>>);
-
-impl<R> PendingCheckerJobs<R> {
-    /// Waits for every job, then returns the results in file order. The
-    /// first panic, in file order, continues on this thread after all jobs
-    /// end (as `wait_jobs`).
-    pub fn wait(self) -> Vec<R> {
-        self.wait_all()
-            .into_iter()
-            .map(|result| result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
-            .collect()
-    }
-
-    /// `wait` that returns each job's result or the payload of its panic,
-    /// in file order, and continues no panic.
-    pub fn wait_all(self) -> Vec<std::thread::Result<R>> {
-        self.0
-            .into_iter()
-            .map(|job| match job {
-                CheckerJob::Sent(receiver) => job_result(receiver),
-                CheckerJob::Inline(value) => Ok(value),
-            })
-            .collect()
-    }
-}
-
-/// The pool index of the checker for `file` (Go `fileAssociations[file]`).
-pub fn checker_index_of_file(file: Node) -> usize {
-    checker_index_for_file(file)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4964,247 +2977,15 @@ mod tests {
         }
     }
 
-    /// A program version of one empty file, for a test that needs a current
-    /// program and reads none of it.
-    fn small_program(name: &str) -> &'static GoProgram {
-        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.ts"), "export {};\n").unwrap();
-        std::fs::write(
-            dir.join("tsconfig.json"),
-            r#"{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["a.ts"] }"#,
-        )
-        .unwrap();
-        let config = dir.join("tsconfig.json");
-        let program = try_load_version(&config.to_string_lossy(), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
-        let _ = std::fs::remove_dir_all(&dir);
-        program
-    }
-
-    /// Runs a bind chain of `threads` links (`spawn_bind_chain`) on a queue
-    /// of `threads` files, with `program` current, on a thread of its own.
-    /// The link that starts with `before_run` threads panics before `run`,
-    /// and the link that reaches `run` as number `in_run` (from 0) panics
-    /// there. Each other link that runs waits until `binders` counts only
-    /// those links, as a thread whose bind failed waits while a thread that
-    /// can bind is counted. Returns whether the chain panicked, `binders` at
-    /// the end and the number of those links. Fails when the chain does not
-    /// end.
-    fn run_bind_chain(
-        program: &'static GoProgram,
-        threads: usize,
-        before_run: Option<usize>,
-        in_run: Option<usize>,
-    ) -> (bool, usize, usize) {
-        let (done, ended) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _program = crate::core::enter_program(Some(program));
-            let mut queue = BindQueue::new(
-                vec![false; threads],
-                SymbolArena::new().next_file_offsets(),
-                threads,
-            );
-            queue.panic_before_run = before_run;
-            let (arrived, ran) = (AtomicUsize::new(0), AtomicUsize::new(0));
-            let run = |_, _: &mut LinkBinders<'_>| {
-                let mut state = queue.lock();
-                if Some(arrived.fetch_add(1, Ordering::Relaxed)) == in_run {
-                    drop(state);
-                    panic!("test: a bind chain link panics in run");
-                }
-                // Under the queue lock, so no wait misses it.
-                ran.fetch_add(1, Ordering::Relaxed);
-                queue.changed.notify_all();
-                while state.binders != ran.load(Ordering::Relaxed) {
-                    state = queue
-                        .changed
-                        .wait(state)
-                        .unwrap_or_else(PoisonError::into_inner);
-                }
-            };
-            let (sender, _receiver) = std::sync::mpsc::channel();
-            let chain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                std::thread::scope(|scope| spawn_bind_chain(scope, threads, &run, &queue, sender));
-            }));
-            let _ = done.send((
-                chain.is_err(),
-                queue.lock().binders,
-                ran.load(Ordering::Relaxed),
-            ));
-        });
-        ended
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .expect("the bind chain does not end")
-    }
-
-    // followups61 (R211 reviewer items a and b): a bind chain link that
-    // panics before `run` takes itself and the links that it did not start
-    // out of `binders`, and a link that panics in `run` takes itself out
-    // (`LinkBinders`). The links that run then stop waiting for the files
-    // of those links, and the chain ends in the panic. Without the guard
-    // they wait forever.
+    // followups63 (R214 reviewer item 2): the binder names a pattern
+    // ambient module with import attributes after the node id of the
+    // attributes (Go binder.go:311 getDeclarationName, `ast.GetNodeId`). The
+    // bind thread that lost such an id went with the threads (DEL-006); the
+    // bind gives the ids on the loading thread.
     #[test]
-    fn a_bind_chain_link_that_panics_leaves_the_binders() {
-        let program = small_program("goport-bind-chain");
-        // 4 links. The third (2 threads) panics, so it and the fourth leave
-        // the count, and the first two run.
-        assert_eq!(run_bind_chain(program, 4, Some(2), None), (true, 2, 2));
-        // The first link panics: no link runs.
-        assert_eq!(run_bind_chain(program, 3, Some(3), None), (true, 0, 0));
-        // 3 links. The second to reach `run` panics there.
-        assert_eq!(run_bind_chain(program, 3, None, Some(1)), (true, 2, 2));
-    }
-
-    // followups61 round 2 (R211 reviewer item b, skeptic): a link whose bind
-    // failed left `binders` already (`LinkBinders::leave`), so when it then
-    // panics in `run`, its guard takes nothing out. When the guard took it
-    // out again, `binders` came to 0 while a link could still bind. A failed
-    // bind of that link then took it to usize::MAX (release builds), and the
-    // link waited forever for a file that no link takes.
-    #[test]
-    fn a_bind_chain_link_whose_bind_failed_leaves_the_binders_once() {
-        /// Sends on drop: at the exit of its thread, as a thread-local,
-        /// after the thread's `LinkBinders` dropped.
-        struct SendAtExit(std::sync::mpsc::Sender<()>);
-        impl Drop for SendAtExit {
-            fn drop(&mut self) {
-                let _ = self.0.send(());
-            }
-        }
-        thread_local! {
-            static AT_EXIT: std::cell::RefCell<Option<SendAtExit>> =
-                const { std::cell::RefCell::new(None) };
-        }
-        let program = small_program("goport-bind-chain-failed");
-        let (done, ended) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _program = crate::core::enter_program(Some(program));
-            // 4 files and 2 links. The links take the files last file first,
-            // so file 0 is the last file that a link takes.
-            let order = [3, 2, 1, 0];
-            let queue = BindQueue::new(vec![false; 4], SymbolArena::new().next_file_offsets(), 2);
-            let (exited, exit) = std::sync::mpsc::channel();
-            let exit = Mutex::new(exit);
-            let returned = AtomicUsize::new(0);
-            // The link that takes file 3 binds it when the other link took
-            // file 2, failed it, panicked and ended. The first link then
-            // fails file 1 and leaves the count, and its file 3 waits for the
-            // counts of file 0, which no link can take.
-            let run = |_, link: &mut LinkBinders<'_>| {
-                run_bind_link(
-                    &queue,
-                    &order,
-                    link,
-                    |i| {
-                        if i == 3 {
-                            exit.lock().unwrap().recv().unwrap();
-                        }
-                        (i == 3).then(|| ((), SymbolArena::new_file().mark()))
-                    },
-                    |i, _| {
-                        if i == 2 {
-                            let at_exit = SendAtExit(exited.clone());
-                            AT_EXIT.with(|cell| *cell.borrow_mut() = Some(at_exit));
-                            panic!("test: a bind chain link panics after a failed bind");
-                        }
-                    },
-                );
-                returned.fetch_add(1, Ordering::Relaxed);
-            };
-            let (sender, _receiver) = std::sync::mpsc::channel();
-            let chain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                std::thread::scope(|scope| spawn_bind_chain(scope, 2, &run, &queue, sender));
-            }));
-            let _ = done.send((
-                chain.is_err(),
-                queue.lock().binders,
-                returned.load(Ordering::Relaxed),
-            ));
-        });
-        // The chain ends in the panic. Each link left the count one time,
-        // and the link that did not panic returned.
-        let result = ended
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .expect("the bind chain does not end");
-        assert_eq!(result, (true, 0, 1));
-    }
-
-    // bindgap1: the queue of an early bind (`BindQueue::held`,
-    // `start_early_bind`) holds every bound file until `release` gives the
-    // offsets of the first file; then each file reaches the join with its
-    // offsets. A stop before the release drops the held files: none reaches
-    // the join, and the chain ends.
-    #[test]
-    fn a_held_bind_queue_holds_its_files_until_the_release() {
-        let program = small_program("goport-bind-held");
-        for release in [true, false] {
-            let (done, ended) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _program = crate::core::enter_program(Some(program));
-                let order = [0, 1, 2, 3];
-                let queue = BindQueue::held(vec![false; 4], 2);
-                let (joined, arrived) = std::sync::mpsc::channel();
-                let joined = Mutex::new(joined);
-                let run = |_, link: &mut LinkBinders<'_>| {
-                    let joined = joined.lock().unwrap().clone();
-                    run_bind_link(
-                        &queue,
-                        &order,
-                        link,
-                        |_| Some(((), SymbolArena::new_file().mark())),
-                        |i, ready| {
-                            let _ = joined.send((i, ready.is_some()));
-                        },
-                    );
-                };
-                let (sender, _receiver) = std::sync::mpsc::channel();
-                let mut early = Vec::new();
-                std::thread::scope(|scope| {
-                    spawn_bind_chain(scope, 2, &run, &queue, sender);
-                    // Every file is bound, and none reaches the join.
-                    while queue.files_left() || queue.lock().binding > 0 {
-                        std::thread::yield_now();
-                    }
-                    early.extend(arrived.try_iter());
-                    if release {
-                        queue.release(SymbolArena::new().next_file_offsets());
-                    } else {
-                        queue.stop();
-                    }
-                });
-                drop(joined);
-                let mut late: Vec<(usize, bool)> = arrived.iter().collect();
-                crate::gostd::slices::stable_sort_by(&mut late, Ord::cmp);
-                let _ = done.send((early, late));
-            });
-            let (early, late) = ended
-                .recv_timeout(std::time::Duration::from_secs(60))
-                .expect("the held bind chain does not end");
-            assert_eq!(early, Vec::new(), "a file joined before the release");
-            let expected: Vec<(usize, bool)> = if release {
-                (0..4).map(|i| (i, true)).collect()
-            } else {
-                Vec::new()
-            };
-            assert_eq!(late, expected, "release {release}");
-        }
-    }
-
-    // followups63 (R214 reviewer item 2): a real bind that fails on a bind
-    // thread. The binder names a pattern ambient module with import
-    // attributes after the node id of the attributes (Go binder.go:311
-    // getDeclarationName, `ast.GetNodeId`). A bind thread would give that
-    // id in its own copy of the loading thread's state, where it is lost
-    // (`bind_thread_fingerprint`), so the bind of the file fails there. That
-    // file and the files after it then bind serially (`bind_all`), and the
-    // result is that of a serial bind.
-    #[test]
-    fn a_bind_that_gives_a_node_id_on_a_bind_thread_matches_the_serial_bind() {
+    fn a_bind_names_pattern_modules_after_node_ids() {
         let dir = std::env::temp_dir().join(format!("goport-bind-node-id-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Two files give node ids. A bind thread that kept its ids would give
-        // a name or a next id that the serial bind does not give.
         let files = [
             ("a.d.ts", "declare const a: number;\n"),
             (
@@ -5228,92 +3009,134 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        // Loads and binds the program on `threads` bind threads. Returns the
-        // locals of each file (names, and symbol places from the first symbol
-        // of the program), the fingerprint of the loading thread after the
-        // bind and the indexes of the files that `bind_all` bound serially.
-        // Each load is on a new thread, so each starts from the same thread
-        // state (node ids).
-        let bind = |threads: usize| {
-            let config = config.clone();
-            std::thread::spawn(move || {
-                TEST_BIND_THREADS.set(Some(threads));
-                let program = try_load_version(&config.to_string_lossy(), |_| {})
-                    .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
-                let _program = crate::core::enter_program(Some(program));
-                bind_all();
-                let symbols = bound_symbols();
-                let locals: Vec<Vec<(String, u32)>> = program
-                    .source_files()
-                    .map(|file| {
-                        symbols
-                            .iter(file.root.locals())
-                            .map(|(name, symbol)| (name.to_string(), symbol.0))
-                            .collect()
-                    })
-                    .collect();
-                // A bound local is a lineage symbol. The odd chunks hold a
-                // checker's own symbols (`is_own_index`), and `place` does
-                // not count them, so a local there must fail the test.
-                for (name, id) in locals.iter().flatten() {
-                    assert!(
-                        !crate::core::is_own_index(*id),
-                        "local {name} has symbol id {id} in an odd chunk"
-                    );
-                }
-                let first = locals.iter().flatten().map(|&(_, id)| id).min().unwrap();
-                // The lineage holds the symbols of earlier loads, and of the
-                // earlier tests of this process. Its ids skip the odd chunks
-                // (`is_own_index`, a checker's own symbols), so a load that
-                // crosses a chunk end has a gap of a chunk. Count the lineage
-                // ids from the first symbol: the place of a symbol in its
-                // load does not depend on where in a chunk the load starts.
-                let place = |id: u32| {
-                    (first..id)
-                        .filter(|&i| !crate::core::is_own_index(i))
-                        .count()
-                };
-                let locals: Vec<Vec<(String, usize)>> = locals
-                    .into_iter()
-                    .map(|file| file.into_iter().map(|(n, id)| (n, place(id))).collect())
-                    .collect();
-                let serial_binds: Vec<usize> = TEST_SERIAL_BINDS
-                    .take()
-                    .into_iter()
-                    .map(|root| {
-                        program
-                            .source_files()
-                            .position(|file| file.root == root)
-                            .unwrap()
-                    })
-                    .collect();
-                (locals, bind_thread_fingerprint(), serial_binds)
-            })
-            .join()
-            .unwrap()
-        };
-        let serial = bind(1);
-        let parallel = bind(4);
+        let names: Vec<String> = std::thread::spawn(move || {
+            let program = try_load_version(&config.to_string_lossy(), |_| {})
+                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+            let scope = crate::core::enter_program(Some(program));
+            bind_all();
+            let symbols = bound_symbols();
+            let names = program
+                .source_files()
+                .flat_map(|file| {
+                    symbols
+                        .iter(file.root.locals())
+                        .map(|(name, _)| name.to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            drop(symbols);
+            drop(scope);
+            release_program(program);
+            names
+        })
+        .join()
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        let patterns = serial.0.iter().flatten();
         assert_eq!(
-            patterns
-                .filter(|(name, _)| name.contains("pattern@"))
+            names
+                .iter()
+                .filter(|name| name.contains("pattern@"))
                 .count(),
             2,
-            "the pattern modules are named after node ids: {:?}",
-            serial.0
+            "the pattern modules are named after node ids: {names:?}"
         );
-        assert_eq!((&parallel.0, parallel.1), (&serial.0, serial.1));
-        assert_eq!(serial.2, [0, 1, 2, 3, 4], "a serial bind binds every file");
-        // The bind threads bind a.d.ts, and the bind of b.d.ts (the first
-        // pattern module) fails there. bind_all then binds b.d.ts and the
-        // files after it serially: d.d.ts, the other pattern module, too.
-        assert_eq!(
-            parallel.2,
-            [1, 2, 3, 4],
-            "the serial fallback binds both pattern modules"
-        );
+    }
+
+    // DEL-006: the checker of a program version that a release can free is
+    // on the loading thread and owns the synthetic nodes and synthetic flow
+    // nodes that it makes (`program_checker`); the release frees them, and
+    // the entries of the thread stay. A type predicate inferred from
+    // `typeof` and used to narrow makes flow nodes
+    // (`check_if_expression_refines_parameter`), and the spread calls make
+    // synthetic nodes.
+    #[test]
+    fn a_release_frees_what_the_checker_made() {
+        let dir = std::env::temp_dir().join(format!("goport-release-owns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text: String = (0..10)
+            .map(|i| {
+                format!(
+                    "export function f{i}(x: string | number) {{ return typeof x === \"string\"; }}\n\
+                     declare const z{i}: string | number;\n\
+                     if (f{i}(z{i})) {{ const s{i}: number = z{i}; }}\n\
+                     declare function g{i}(a: number, b: string, ...c: boolean[]): void;\n\
+                     const t{i}: [number, string, boolean] = [1, \"a\", true];\n\
+                     g{i}(...t{i});\n\
+                     const o{i}: {{ a: {{ b: number }} }} = {{ a: {{ b: \"s\" }} }};\n"
+                )
+            })
+            .collect();
+        std::fs::write(dir.join("a.ts"), text).unwrap();
+        std::fs::write(
+            dir.join("tsconfig.json"),
+            r#"{ "compilerOptions": { "noLib": true, "types": [], "strict": true }, "files": ["a.ts"] }"#,
+        )
+        .unwrap();
+        let config = dir.join("tsconfig.json");
+        std::thread::spawn(move || {
+            let program = try_load_version(&config.to_string_lossy(), |_| {})
+                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+            assert!(is_releasable(program), "a program version can be released");
+            // Made with no current program: an entry of the thread.
+            let kept = crate::ast::NodeFactory::new().new_identifier("kept");
+            let (slots, flows) = (
+                crate::ast::synthetic_live_slot_count(),
+                crate::checker::live_synthetic_flow_count(),
+            );
+            let scope = crate::core::enter_program(Some(program));
+            let messages: usize = program
+                .source_files()
+                .map(|file| get_semantic_diagnostics(file.root).len())
+                .sum();
+            drop(scope);
+            assert!(messages > 0, "the check reports the object literals");
+            let checked = crate::ast::synthetic_live_slot_count();
+            assert!(checked > slots, "the check made synthetic nodes");
+            assert!(
+                crate::checker::live_synthetic_flow_count() > flows,
+                "the check made synthetic flow nodes"
+            );
+            release_program(program);
+            // The entries that the arena gives the thread stay: aliases of
+            // static parsed nodes and node slices (`ast/synthetic.rs`
+            // "Owners").
+            let released = crate::ast::synthetic_live_slot_count();
+            assert!(
+                released < checked,
+                "the release frees the checker's nodes: {slots}, {checked}, {released}"
+            );
+            assert_eq!(crate::checker::live_synthetic_flow_count(), flows);
+            assert_eq!(kept.text(), "kept", "the thread keeps its own entries");
+        })
+        .join()
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // DEL-006: the program of a one-program process (leaked tables) is
+    // never released, so its checker opens no owner (`is_releasable`).
+    #[test]
+    fn a_one_program_process_program_is_not_releasable() {
+        let shell = |one_program: bool| -> &'static GoProgram {
+            let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
+                id: crate::core::next_program_id(),
+                options: intern_compiler_options(&CompilerOptions::default()),
+                state: OnceLock::new(),
+            }));
+            let state = ProgramState {
+                cwd: "/",
+                use_case_sensitive_file_names: true,
+                common_source_directory: None,
+                tables: TablesSlot::new(
+                    VersionTables::new(Vec::new(), std::iter::empty()),
+                    one_program,
+                ),
+            };
+            assert!(program.state.set(state).is_ok());
+            program
+        };
+        assert!(!is_releasable(shell(true)), "the one-program process");
+        assert!(is_releasable(shell(false)), "a program version");
     }
 
     // privname1 (Bun corpus case 05-P4): Go's bind gives each class with
@@ -5321,8 +3144,8 @@ mod tests {
     // (binder.go:375), and the node builder prints that id in the name
     // (`typeof D.\u{FFFD}#1@#d`). `bind_all` gives the ids after the bind,
     // in Go's `--singleThreaded` order: b.ts first, then a.ts in binder
-    // order (function declarations first). The serial, parallel and
-    // `--singleThreaded` binds of the port give the same ids. Go with
+    // order (function declarations first). With or without
+    // `--singleThreaded` the port gives the same ids. Go with
     // `--singleThreaded` prints the two lines below with ids 1 and 4. Go's
     // default parallel bind races: it printed other ids (B=3, D=4) in 6 of
     // 120 runs (R227 reviewer).
@@ -5352,10 +3175,10 @@ mod tests {
             std::fs::write(dir.join(name), text).unwrap();
         }
         // Loads, binds and checks the program on a new thread, with
-        // `threads` bind threads and `singleThreaded` as given. Returns the
-        // classes of each file with their ids from the thread's first id,
-        // and the TS2322 messages.
-        let run = |name: &str, threads: usize, single_threaded: bool| {
+        // `singleThreaded` as given (it changes nothing since DEL-006).
+        // Returns the classes of each file with their ids from the thread's
+        // first id, and the TS2322 messages.
+        let run = |name: &str, single_threaded: bool| {
             let config = dir.join(format!("{name}.json"));
             std::fs::write(
                 &config,
@@ -5367,7 +3190,6 @@ mod tests {
             )
             .unwrap();
             std::thread::spawn(move || {
-                TEST_BIND_THREADS.set(Some(threads));
                 let program = try_load_version(&config.to_string_lossy(), |_| {})
                     .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
                 let scope = crate::core::enter_program(Some(program));
@@ -5400,9 +3222,8 @@ mod tests {
             .join()
             .unwrap()
         };
-        let serial = run("serial", 1, false);
-        let parallel = run("parallel", 4, false);
-        let single = run("single", 1, true);
+        let serial = run("serial", false);
+        let single = run("single", true);
         let _ = std::fs::remove_dir_all(&dir);
         let named = |names: &[(&str, u64)]| -> Vec<(String, u64)> {
             names.iter().map(|&(n, id)| (n.to_string(), id)).collect()
@@ -5416,16 +3237,11 @@ mod tests {
             ],
             "the classes in binder order, with Go's ids"
         );
-        assert_eq!(parallel.0, serial.0, "a parallel bind gives the same ids");
         assert_eq!(
             single.0, serial.0,
             "a --singleThreaded bind gives the same ids"
         );
-        for (start, messages) in
-            [serial.2, parallel.2, single.2]
-                .into_iter()
-                .zip([&serial.1, &parallel.1, &single.1])
-        {
+        for (start, messages) in [serial.2, single.2].into_iter().zip([&serial.1, &single.1]) {
             // The output writes the internal prefix as U+FFFD, as Go's does.
             let (b, d) = (start + 4, start + 1);
             assert!(
@@ -5515,40 +3331,33 @@ mod tests {
         ));
     }
 
-    // bindgapcost1: Go `getAdditionalJSSyntacticDiagnostics` reports only
-    // decorated parameters, so `has_syntactic_diagnostics` walks only a file
-    // whose parse made one (`ParsedSourceFile::has_decorated_parameter`).
-    // Class and member decorators do not mark a file. A decorated `this`
-    // parameter marks it, and the walk finds nothing (its facts are only
-    // `SUBTREE_CONTAINS_TYPESCRIPT`, ast.go `ParameterDeclaration`).
+    // Go `getAdditionalJSSyntacticDiagnostics` reports only decorated
+    // parameters: class and member decorators give none, and a decorated
+    // `this` parameter gives none (its facts are only
+    // `SUBTREE_CONTAINS_TYPESCRIPT`, ast.go `ParameterDeclaration`). The
+    // parse mark of decorated parameters went with the early bind (DEL-006).
     #[test]
-    fn only_a_parse_with_a_decorated_parameter_has_additional_js_diagnostics() {
+    fn only_decorated_parameters_give_additional_js_diagnostics() {
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
-        // (text, the parse mark, the additional diagnostics)
-        const CASES: [(&str, bool, usize); 6] = [
-            ("export class B { m(@d x) {} }\n", true, 1),
-            ("export class B { constructor(@d x, @e y) {} }\n", true, 2),
+        // (text, the additional diagnostics)
+        const CASES: [(&str, usize); 6] = [
+            ("export class B { m(@d x) {} }\n", 1),
+            ("export class B { constructor(@d x, @e y) {} }\n", 2),
             (
                 "export function f(@d x) { return function (@e y) { return x + y; }; }\n",
-                true,
                 2,
             ),
-            ("export function f(@d this) {}\n", true, 0),
-            (
-                "@d export class B { @d m(x) {} @d accessor y = 1; }\n",
-                false,
-                0,
-            ),
-            ("export function f(x) { return (y) => x + y; }\n", false, 0),
+            ("export function f(@d this) {}\n", 0),
+            ("@d export class B { @d m(x) {} @d accessor y = 1; }\n", 0),
+            ("export function f(x) { return (y) => x + y; }\n", 0),
         ];
         let options = CompilerOptions::default();
-        for (text, mark, count) in CASES {
+        for (text, count) in CASES {
             let opts = SourceFileParseOptions {
                 file_name: "/a.js".to_string(),
                 ..Default::default()
             };
             let parsed = parse_source_file(&opts, text, ScriptKind::JS);
-            assert_eq!(parsed.has_decorated_parameter, mark, "{text}");
             let found = get_additional_js_syntactic_diagnostics(parsed.root, &options);
             assert_eq!(found.len(), count, "{text}");
         }

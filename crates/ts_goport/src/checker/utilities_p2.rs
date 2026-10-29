@@ -1317,17 +1317,10 @@ impl Checker {
         self.sym(module_symbol).is_external_module()
     }
 
-    // Go: checker/utilities.go:1791 isCanceled
-    pub fn is_canceled(&self) -> bool {
-        self.ctx.as_ref().is_some_and(|ctx| ctx.err().is_some())
-    }
-
-    // Go: checker/utilities.go:1795 checkNotCanceled
-    pub fn check_not_canceled(&self) {
-        if self.was_canceled {
-            panic!("Checker was previously cancelled");
-        }
-    }
+    // PORT: Go `isCanceled` and `checkNotCanceled` (utilities.go:1791,
+    // :1795) read the context of a check, which another goroutine can
+    // cancel; they went with the threads (DEL-006). A check is never
+    // canceled, so every site runs as with an uncanceled context.
 
     // Go: checker/utilities.go:1801 getPackagesMap
     // PORT: the Go field is a nil-able map. The Rust field is a plain

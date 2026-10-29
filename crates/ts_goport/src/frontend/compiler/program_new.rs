@@ -13,15 +13,16 @@ use std::cell::OnceCell;
 // PORT: Go callers name each embedded part. The Rust literal keeps the flat
 // field list, so callers do not change; `split` gives the three parts, and
 // the program keeps only the config and the hosts.
-// PORT: `CreateCheckerPool` is the `create_checker_pool` argument of
-// `ls_program::new_program` (the checker pool stays in program.rs).
+// PORT: `CreateCheckerPool` went with the language server's pool (DEL-001,
+// DEL-006); the checker pool is in program.rs and `ls_program`.
 // `Tracing` went with tracing (DEL-004). `UseSourceOfProjectReference` went
-// with project references (DEL-012).
+// with project references (DEL-012). `SingleThreaded` went with the
+// threads (DEL-006): every program is checked as Go checks a
+// `--singleThreaded` one (D-005).
 #[derive(Clone)]
 pub struct ProgramOptions {
     pub host: Rc<dyn CompilerHost>,
     pub config: Rc<ParsedCommandLine>,
-    pub single_threaded: Tristate,
     pub typings_location: String,
     pub project_name: String,
     // ts#64299. PORT: a nil Go func is `None`.
@@ -41,7 +42,6 @@ impl ProgramOptions {
         (
             ProgramConfig {
                 config: self.config,
-                single_threaded: self.single_threaded,
                 typings_location: self.typings_location,
                 project_name: self.project_name,
                 skip_module_resolution: self.skip_module_resolution,
@@ -57,11 +57,11 @@ impl ProgramOptions {
 /// Go `compiler.ProgramConfig`: the options that a program keeps and that
 /// an updated program shares (ts#64519).
 // Go: program.go:44 ProgramConfig
-// PORT: no `UseSourceOfProjectReference` (see `ProgramOptions`).
+// PORT: no `UseSourceOfProjectReference` or `SingleThreaded` (see
+// `ProgramOptions`).
 #[derive(Clone)]
 pub struct ProgramConfig {
     pub config: Rc<ParsedCommandLine>,
-    pub single_threaded: Tristate,
     pub typings_location: String,
     pub project_name: String,
     // SkipModuleResolution avoids all module and type reference resolution while
@@ -381,12 +381,11 @@ fn new_program_of_parts(
     hosts: ProgramHosts,
     factories: ProgramFactories,
 ) -> NewProgram {
-    // PORT: Go builds `p` with a zero `processedFiles` and then calls
-    // `p.SingleThreaded()`. `ProcessedFiles` has no zero value, so the files
-    // are processed first. `SingleThreaded` reads only `opts`.
-    let single_threaded = single_threaded(&config);
+    // PORT: Go builds `p` with a zero `processedFiles` and then processes
+    // the files. `ProcessedFiles` has no zero value, so the files are
+    // processed first.
     let (processed_files, module_resolution_error) =
-        process_all_program_files(config.clone(), hosts.clone(), factories, single_threaded);
+        process_all_program_files(config.clone(), hosts.clone(), factories);
     let mut p = NewProgram {
         opts: config,
         hosts,
@@ -809,19 +808,9 @@ impl NewProgram {
         unresolved_imports
     }
 
-    // Go: program.go:596 (*Program).SingleThreaded
-    pub fn single_threaded(&self) -> bool {
-        single_threaded(&self.opts)
-    }
+    // PORT: Go `(*Program).SingleThreaded` (program.go:596) went with the
+    // threads (DEL-006).
 
     // Go: program.go:600 (*Program).BindSourceFiles
     // PORT: binding stays in program.rs (`bind_all`); not ported here.
-}
-
-// PORT: the body of Go `(*Program).SingleThreaded`. It reads only `opts`, so
-// `new_program` can call it before the program exists.
-fn single_threaded(opts: &ProgramConfig) -> bool {
-    opts.single_threaded
-        .default_if_unknown(opts.config.compiler_options().single_threaded)
-        .is_true()
 }

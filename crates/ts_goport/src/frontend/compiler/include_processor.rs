@@ -49,8 +49,9 @@ pub struct IncludeProcessor {
     /// lines with relative names, as in Go.
     pub(crate) collection_redirect_and_file_format: RefCell<FxHashMap<Path, Vec<Diagnostic>>>,
     /// True once the port reached a point where Go builds
-    /// `computed_diagnostics`. The checker threads set it
-    /// (`GoSharedState::get_include_processor_diagnostics`), so it is shared.
+    /// `computed_diagnostics`. The checker sets it
+    /// (`GoSharedState::get_include_processor_diagnostics`) through the
+    /// program's shared state.
     pub(crate) diagnostics_read: Arc<AtomicBool>,
     /// True once the bind of this program ran (`program::bind_all`, through
     /// `GoSharedState::mark_program_bound`). Until then the file format

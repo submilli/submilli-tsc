@@ -10,8 +10,7 @@
 //!   program (`NewProgram`) and each parse cache entry that has the parse
 //!   holds it;
 //! - the tables of each program version that has the file hold it
-//!   (`program::VersionTables`), so a checker, bind, emit or search thread
-//!   that was seeded from that version holds it too (`WorkerSeed`);
+//!   (`program::VersionTables`);
 //! - a thread that reads it pins it (`with_file_version`, `PINS`) until the
 //!   next program release, or the next release of a source file lease that
 //!   held the last parse holder (`release_file_version_pins`), or its end;
@@ -42,9 +41,8 @@
 //! (`program::Lineage`), and each program copy of the lineage lets go of
 //! them when its release frees its tables (M2c, `program::bound_symbols`).
 //! When the last holder lets go, the version is dead: its id goes to
-//! `DEAD_FILES` and leaves the registry, its store and `GoFile` are freed
-//! (after it, on a free thread, when a pin release of the stdio API or
-//! `tsc -b -w` takes its data: `take_data`), and each per-file thread-local
+//! `DEAD_FILES` and leaves the registry, its store and `GoFile` are freed,
+//! and each per-file thread-local
 //! map (`PerFileMap`) forgets the entries of that id when it is next
 //! written. A later read of its store, `GoFile` or node data panics
 //! with "file version N is released": ids are never reused, so a missed
@@ -79,11 +77,7 @@
 //! A process that turns it on (`set_editor_process`, the `multiprog` test
 //! driver with `--free-file-versions`) has
 //! `program::update_program_version` apply the same rule to its new parses
-//! (the compiler host opens the freeable parse scope for them, M3c). A parse that a parse worker made (prefetch) keeps its
-//! nodes in the leaked AST arena; its version still frees its store and
-//! `GoFile`. Watch mode parses ahead in its first build and after a config
-//! change or an overflow; there a worker parse of a published path owns
-//! its nodes (`CompilerHost::freeable_worker_parses`, watchcfg1).
+//! (the compiler host opens the freeable parse scope for them, M3c).
 
 use super::store::VersionStore;
 use crate::prelude::*;
@@ -93,8 +87,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-/// The owner of one freeable file version. It is `Send + Sync`: a program
-/// version's tables carry it to worker threads.
+/// The owner of one freeable file version. It is `Send + Sync`, as the
+/// program version's tables that hold it.
 pub struct FileVersion {
     /// The file id (the store id).
     file: usize,
@@ -163,26 +157,6 @@ impl FileVersion {
         self.published.get()
     }
 
-    /// The node count of the version (its parser flags), 0 before the
-    /// publish.
-    fn node_count(&self) -> usize {
-        self.published()
-            .map_or(0, |store| store.go_file().parser_flags.len())
-    }
-
-    /// Takes the data out of a version that dies (`PinRelease`): its store
-    /// and `GoFile`, name table, position map, declaration map and
-    /// identifier set. The version then drops with nothing to free.
-    fn take_data(&mut self) -> impl Send + use<> {
-        (
-            self.published.take(),
-            self.name_table.take(),
-            self.position_map.take(),
-            self.declaration_map.take(),
-            self.identifiers.take(),
-        )
-    }
-
     /// The `GoFile` of this version. Panics before the publish. A
     /// `FileRef::Pinned` getter starts here.
     #[inline]
@@ -197,7 +171,7 @@ impl FileVersion {
 
 impl Drop for FileVersion {
     // The store and `GoFile` (`published`) are freed after this, with the
-    // fields, unless a `PinRelease` took them out (`take_data`).
+    // fields.
     //
     // This runs after the strong count is 0, so a reader on another thread
     // can fail to upgrade the registry entry before the id is in
@@ -290,9 +264,7 @@ pub fn free_file_versions() -> bool {
 
 thread_local! {
     /// The paths that a publish on this thread published, while
-    /// `free_file_versions` is on (`note_published_path`). Shared with the
-    /// parse workers of a load (`published_paths`); a new path copies the
-    /// set while a load holds it.
+    /// `free_file_versions` is on (`note_published_path`).
     static PUBLISHED_PATHS: RefCell<Arc<FxHashSet<String>>> = RefCell::default();
 }
 
@@ -308,16 +280,6 @@ pub fn note_published_path(path: &str) {
             Arc::make_mut(&mut paths).insert(path.to_string());
         }
     });
-}
-
-/// The paths whose new parse on this thread is a freeable file version
-/// (`freeable_path`), for the parse workers of a program load, which
-/// cannot read this thread's state. Empty while `free_file_versions` is off.
-pub fn published_paths() -> Arc<FxHashSet<String>> {
-    if !free_file_versions() {
-        return Arc::default();
-    }
-    PUBLISHED_PATHS.with(|paths| paths.borrow().clone())
 }
 
 /// The freeable rule: true when a new parse of `path` gets a
@@ -679,19 +641,7 @@ thread_local! {
     /// True while a `PinRelease` of this thread waits for its drop
     /// (`release_file_version_pins_later`).
     static PIN_RELEASE_QUEUED: Cell<bool> = const { Cell::new(false) };
-    /// `Some(min_nodes)` on a thread whose `PinRelease` frees the data of a
-    /// dying version of `min_nodes` or more nodes on the free thread
-    /// (`free_released_versions_in_background`).
-    static FREE_IN_BACKGROUND: Cell<Option<usize>> = const { Cell::new(None) };
 }
-
-/// The node count from which the free of a dying version's data goes to the
-/// free thread (`free_released_versions_in_background`): about a 60 KB file.
-// PERF: (apiperf1) mini-743d. The free of a version of a 260 KB file (about
-// 70,000 nodes) took about 1 ms of each releaseSourceFile. For small texts
-// (about 150 nodes) the free thread made a loop of 3,000 leases 3 to 6%
-// slower: the next parse reused memory that the other thread freed.
-const BACKGROUND_FREE_MIN_NODES: usize = 10_000;
 
 /// `release_file_version_pins` when the value drops.
 struct PinRelease;
@@ -699,121 +649,21 @@ struct PinRelease;
 impl Drop for PinRelease {
     // Go has no counterpart: Go's GC frees the leased `*ast.SourceFile`
     // after api/session.go:1906 `lease.Release()` (handleReleaseSourceFile,
-    // :1893; project/snapshothost.go:47 `cache.Deref`). The free thread
-    // and the free at the thread's end are Rust-only.
+    // :1893; project/snapshothost.go:47 `cache.Deref`). A version that dies
+    // in the release is freed here; one that a `FileRef` guard of this
+    // thread shares lives until the guard lets go. The free thread of
+    // large versions went with the threads (DEL-006).
     fn drop(&mut self) {
         let _ = PIN_RELEASE_QUEUED.try_with(|queued| queued.set(false));
-        let pins = take_file_version_pins();
-        // At the thread's end (the release waited in the garbage of
-        // `gostd::local`, and the thread ended before `drop_garbage`), the
-        // pins drop here, so the end does not start the free thread.
-        let min_nodes = match FREE_IN_BACKGROUND.try_with(Cell::get) {
-            Ok(Some(min_nodes)) if !crate::gostd::local::is_ending() => min_nodes,
-            _ => {
-                drop(pins);
-                return;
-            }
-        };
-        let mut garbage = Vec::new();
-        for (_, pin) in pins {
-            // A pin that a `FileRef` guard of this thread shares drops here:
-            // the guard keeps the version.
-            let Ok(version) = Rc::try_unwrap(pin) else {
-                continue;
-            };
-            // The version dies here, before the send.
-            let Some((nodes, data)) = kill_and_take_data(version) else {
-                continue;
-            };
-            if nodes >= min_nodes {
-                garbage.push(data);
-            }
-            // Else its data drops here.
-        }
-        if !garbage.is_empty() {
-            free_in_background(Box::new(garbage));
-        }
+        drop(take_file_version_pins());
     }
-}
-
-/// Not in Go (perf): when this is the last holder of `version`, the version
-/// dies here and gives its node count and its data (`take_data`), for a
-/// free on a free thread. `try_unwrap` takes the strong count from 1 to 0
-/// in one step, so after it a registry upgrade fails on every thread, and
-/// the version's `Drop` here puts its id in `DEAD_FILES` and takes it out
-/// of the registry before the caller sends the data: a read of it panics
-/// (`released`) from now on. `None` when another holder keeps the version
-/// (a guard, or the tables of a program on another thread): the `Arc`
-/// drops here as usual, and the version dies with its last holder.
-fn kill_and_take_data(version: Arc<FileVersion>) -> Option<(usize, impl Send + use<>)> {
-    let mut version = Arc::try_unwrap(version).ok()?;
-    // Before `take_data`, which takes the store that it reads.
-    let nodes = version.node_count();
-    let data = version.take_data();
-    drop(version);
-    Some((nodes, data))
-}
-
-/// Not in Go (perf, followups32): the data of each version of `versions`
-/// whose last holder this is, for a free on a free thread. Each such
-/// version dies here (`kill_and_take_data`), so its id is dead before the
-/// send, as in a pin release (`PinRelease`). `tsc -b -w` frees the kept
-/// parses that a config change drops this way
-/// (`BuildHost::drop_kept_parses_whose_module_indicator_options_change`),
-/// as Go's GC frees the files of the old program.
-pub(crate) fn take_data_of_dying_versions(
-    versions: Vec<Arc<FileVersion>>,
-) -> Vec<impl Send + use<>> {
-    versions
-        .into_iter()
-        .filter_map(kill_and_take_data)
-        .map(|(_, data)| data)
-        .collect()
-}
-
-/// Not in Go (perf, apiperf1): on this thread, the pin release of a source
-/// file lease release (`release_file_version_pins_later`) gives the data of
-/// each version that dies in it with `BACKGROUND_FREE_MIN_NODES` or more
-/// nodes to the free thread (`free_in_background`), so it is freed there,
-/// beside the next requests, as Go's GC frees the leased
-/// `*ast.SourceFile`. The version itself dies in the release: its id is
-/// dead before the send, as with a free in the release. The stdio API
-/// server calls it with `gostd::local::keep_garbage`. Elsewhere the free
-/// runs in the release, so a test sees the data go at `drop_garbage`.
-pub fn free_released_versions_in_background() {
-    FREE_IN_BACKGROUND.with(|min_nodes| min_nodes.set(Some(BACKGROUND_FREE_MIN_NODES)));
-}
-
-/// Not in Go (perf, apiperf1): drops `garbage` on a thread that drops the
-/// values sent to it in order, or here when that thread cannot start. A
-/// value still queued at exit is not dropped.
-/// `program::drop_in_background` is the same
-/// kind of thread (`goport-free`, a thread of its own) for the data of a
-/// load.
-fn free_in_background(garbage: Box<dyn Send>) {
-    static QUEUE: OnceLock<Option<std::sync::mpsc::Sender<Box<dyn Send>>>> = OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Box<dyn Send>>();
-        std::thread::Builder::new()
-            .name("goport-free-versions".to_string())
-            .spawn(move || receive.into_iter().for_each(drop))
-            .ok()
-            .map(|_| send)
-    });
-    let unsent = match queue {
-        Some(send) => send.send(garbage).err().map(|err| err.0),
-        None => Some(garbage),
-    };
-    drop(unsent);
 }
 
 /// Not in Go: `release_file_version_pins` after the answer
 /// (`gostd::local::drop_later`; at once on a thread that does not keep
 /// garbage). The release of a source file lease whose freeable parse has no
 /// other holder calls it (`project::drop_released_lease`), so the version
-/// dies with the lease, as Go's GC frees the leased `*ast.SourceFile`; its
-/// data is freed on the free thread when this thread frees in the
-/// background (`free_released_versions_in_background`). One release waits
+/// dies with the lease, as Go's GC frees the leased `*ast.SourceFile`. One release waits
 /// at a time: the leases that one message releases (a session close) bump
 /// the pin epoch once.
 pub fn release_file_version_pins_later() {
@@ -1196,30 +1046,12 @@ mod tests {
         assert_eq!(map.get(&node(OTHER)), Some(&2));
     }
 
-    /// Holds the free thread until its sender sends or drops.
-    struct Blocker(std::sync::mpsc::Receiver<()>);
-
-    impl Drop for Blocker {
-        fn drop(&mut self) {
-            let _ = self.0.recv();
-        }
-    }
-
-    /// Starts the free thread when it has not started and blocks it: the
-    /// values sent to it after this wait until the returned sender sends or
-    /// drops.
-    fn block_free_thread() -> std::sync::mpsc::Sender<()> {
-        let (go, wait) = std::sync::mpsc::channel();
-        free_in_background(Box::new(Blocker(wait)));
-        go
-    }
-
     /// Publishes on this thread a freeable version of a file of one
     /// identifier per name and pins it. Gives the version (its other
     /// holder) and a weak handle to its text, which goes with its data (its
     /// store). The thread holds the store build lock to its end
-    /// (`crate::test_lock::hold`): the tests read the pin epoch and the free
-    /// thread, which other tests also use.
+    /// (`crate::test_lock::hold`): the tests read the pin epoch, which other
+    /// tests also use.
     fn publish_pinned(name: &'static str, names: &[&str]) -> (Arc<FileVersion>, Weak<str>) {
         crate::test_lock::hold();
         let text = FileText::Shared(Arc::from(names.join(";")));
@@ -1232,36 +1064,29 @@ mod tests {
         super::super::store::freeze_file_store(file);
         let version = FileVersion::new(file);
         crate::program::publish_parsed_files("/");
-        assert!(version.node_count() > 0, "the version is published");
+        assert!(version.published().is_some(), "the version is published");
         drop(pinned_file_version(file).expect("the version is live"));
         (version, weak)
     }
 
-    // apiperf1, followups30 item 3 (a): on a thread that frees in the
-    // background (the stdio API server), a version dies in the pin release
-    // of a lease release, also when the free thread is busy: its id is dead
-    // and a read of it panics. The data of a version of `min_nodes` or more
-    // nodes goes to the free thread, which frees it after the values queued
-    // before it. The data of a smaller version is freed in the release. A
-    // version with another holder lives until that holder lets go. Its
-    // thread holds the store build lock (`publish_pinned`).
+    // apiperf1, followups30 item 3 (a): a version dies in the pin release
+    // of a lease release: its id is dead, a read of it panics and its data
+    // is freed in the release. A version with another holder lives until
+    // that holder lets go. Its thread holds the store build lock
+    // (`publish_pinned`). The free thread of large versions went with the
+    // threads (DEL-006).
     #[test]
-    fn background_pin_release_frees_on_the_free_thread() {
-        // Its own thread, so the background mode stays there.
+    fn a_pin_release_frees_the_versions_that_die_in_it() {
         std::thread::spawn(|| {
             let (small_version, small_text) = publish_pinned("/fv/small.ts", &["a"]);
             let (big_version, big_text) = publish_pinned("/fv/big.ts", &["a", "b", "c", "d"]);
             let (kept, kept_text) = publish_pinned("/fv/kept.ts", &["a", "b", "c", "d"]);
-            let big_nodes = big_version.node_count();
-            assert!(small_version.node_count() < big_nodes);
             let [small, big] = [&small_version, &big_version].map(|version| version.file());
             let probes = [small, big, kept.file()].map(|file| {
                 file_version_probe(node(file)).expect("the pin of this thread holds the version")
             });
             // Only the pins of this thread hold small and big.
             drop((small_version, big_version));
-            let go = block_free_thread();
-            FREE_IN_BACKGROUND.with(|min_nodes| min_nodes.set(Some(big_nodes)));
             let dead = dead_file_versions();
             release_file_version_pins_later();
             assert!(
@@ -1285,22 +1110,9 @@ mod tests {
                 Some(&format!("file version {big} is released"))
             );
             assert!(
-                small_text.upgrade().is_none(),
-                "the release frees the data of a small version"
+                small_text.upgrade().is_none() && big_text.upgrade().is_none(),
+                "the release frees the data"
             );
-            assert!(
-                big_text.upgrade().is_some(),
-                "the data of a big version waits for the free thread"
-            );
-            go.send(()).expect("the free thread waits");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
-            while big_text.upgrade().is_some() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the free thread frees the data"
-                );
-                std::thread::yield_now();
-            }
         })
         .join()
         .expect("the test thread ends");
@@ -1308,19 +1120,13 @@ mod tests {
 
     // followups30 item 3 (b): a `PinRelease` that waits in the garbage of
     // `gostd::local` when its thread ends drops its pins there, so the
-    // thread's end frees the data and does not send it to the free thread
-    // (a thread-local destructor must not start that thread). Its inner
-    // thread holds the store build lock (`crate::test_lock::hold`) and
-    // blocks the free thread. The test thread does not block it: it would
-    // then wait for the inner thread, which waits for the lock, while a test
-    // that holds the lock waits for the free thread.
+    // thread's end frees the data. Its thread holds the store build lock
+    // (`crate::test_lock::hold`).
     #[test]
     fn a_pin_release_at_the_thread_end_frees_in_place() {
-        let (probe, text, go) = std::thread::spawn(|| {
+        let (probe, text) = std::thread::spawn(|| {
             // First, so its thread-local drops last, after the version dies.
             crate::test_lock::hold();
-            // Then the free thread, so it exists and the end does not start it.
-            let go = block_free_thread();
             // `PINS` before `LOCAL` (`keep_garbage`): the thread-local
             // destructors run in the reverse order of the first uses, so
             // `LOCAL` drops the release while the pins are still there.
@@ -1329,7 +1135,6 @@ mod tests {
             let file = version.file();
             drop(version);
             crate::gostd::local::keep_garbage();
-            FREE_IN_BACKGROUND.with(|min_nodes| min_nodes.set(Some(0)));
             release_file_version_pins_later();
             assert_eq!(
                 crate::gostd::local::garbage_len(),
@@ -1338,22 +1143,19 @@ mod tests {
             );
             let probe = file_version_probe(node(file)).expect("the pin holds the version");
             // The thread ends with no `drop_garbage`.
-            (probe, text, go)
+            (probe, text)
         })
         .join()
         .expect("the test thread ends");
         assert!(probe.is_freed(), "the end of the thread frees the version");
         assert!(
             text.upgrade().is_none(),
-            "the end of the thread frees the data, not the free thread"
+            "the end of the thread frees the data"
         );
-        go.send(()).expect("the free thread waits");
     }
 
     // followups32 (followups30 item 3 (a)): a version that dies in a pin
-    // release on a thread that frees in the background leaves the registry
-    // in the release (`FileVersion::drop`), before its data goes to the free
-    // thread, so a busy free thread leaves no entry of a dead version. Its
+    // release leaves the registry in the release (`FileVersion::drop`). Its
     // thread holds the store build lock (`publish_pinned`).
     #[test]
     fn a_pin_release_takes_a_dying_version_out_of_the_registry() {
@@ -1362,30 +1164,22 @@ mod tests {
             let file = version.file();
             drop(version);
             assert!(lock(&VERSIONS).contains_key(&file), "a live version");
-            let go = block_free_thread();
-            FREE_IN_BACKGROUND.with(|min_nodes| min_nodes.set(Some(0)));
             release_file_version_pins_later();
             assert!(
                 !lock(&VERSIONS).contains_key(&file),
                 "the registry has no entry of the dead version"
             );
-            assert!(
-                text.upgrade().is_some(),
-                "the data waits for the free thread"
-            );
-            go.send(()).expect("the free thread waits");
-            wait_for_free(&text);
+            assert!(text.upgrade().is_none(), "the release frees the data");
         })
         .join()
         .expect("the test thread ends");
     }
 
     // followups32 (followups30 item 3 (a)): a pin that a `FileRef` guard of
-    // this thread shares does not unwrap in a pin release (`Rc::try_unwrap`
-    // fails): the pin drops there, and the guard keeps the version, which
-    // stays live and in the registry. When the guard drops, the version
-    // dies there, and its data is freed with it, not on the free thread. Its
-    // thread holds the store build lock (`publish_pinned`).
+    // this thread shares does not die in a pin release: the pin drops there,
+    // and the guard keeps the version, which stays live and in the registry.
+    // When the guard drops, the version dies there, and its data is freed
+    // with it. Its thread holds the store build lock (`publish_pinned`).
     #[test]
     fn a_pin_release_keeps_a_version_that_a_guard_shares() {
         std::thread::spawn(|| {
@@ -1394,8 +1188,6 @@ mod tests {
             let probe = file_version_probe(node(file)).expect("a live version");
             let guard = pinned_file_version(file).expect("the pin of this thread");
             drop(version);
-            let go = block_free_thread();
-            FREE_IN_BACKGROUND.with(|min_nodes| min_nodes.set(Some(0)));
             let dead = dead_file_versions();
             release_file_version_pins_later();
             assert!(!probe.is_freed(), "the guard keeps the version");
@@ -1410,88 +1202,8 @@ mod tests {
             assert!(probe.is_freed(), "the version dies with the guard");
             assert!(
                 text.upgrade().is_none(),
-                "the data is freed with the version, not on the free thread"
+                "the data is freed with the version"
             );
-            go.send(()).expect("the free thread waits");
-        })
-        .join()
-        .expect("the test thread ends");
-    }
-
-    /// Starts the load's free thread (`program::drop_in_background`)
-    /// when it has not started and blocks it, as `block_free_thread`.
-    fn block_build_free_thread() -> std::sync::mpsc::Sender<()> {
-        let (go, wait) = std::sync::mpsc::channel();
-        crate::program::drop_in_background(Blocker(wait));
-        go
-    }
-
-    /// Waits up to 60 s for a free thread to free the data of `text`.
-    fn wait_for_free(text: &Weak<str>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
-        while text.upgrade().is_some() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the free thread frees the data"
-            );
-            std::thread::yield_now();
-        }
-    }
-
-    // followups32 item 6: `tsc -b -w` frees the kept parses that a config
-    // change drops with `take_data_of_dying_versions`
-    // (`BuildHost::drop_kept_parses_whose_module_indicator_options_change`):
-    // a version whose last holder that is dies there, before its data goes
-    // to the build's free thread, so its id is dead, it is not in the
-    // registry and a read of it panics while the free thread is busy. The
-    // free thread frees its data later. A version with another holder lives
-    // until that holder lets go. Its thread holds the store build lock
-    // (`publish_pinned`).
-    #[test]
-    fn a_dropped_kept_parse_dies_before_its_data_goes_to_the_free_thread() {
-        std::thread::spawn(|| {
-            let (version, text) = publish_pinned("/fv/kept-parse.ts", &["a"]);
-            let (shared, shared_text) = publish_pinned("/fv/kept-shared.ts", &["a"]);
-            let file = version.file();
-            let probes = [file, shared.file()]
-                .map(|file| file_version_probe(node(file)).expect("a live version"));
-            // The pins of this thread go, so `version` is its last holder.
-            release_file_version_pins();
-            let go = block_build_free_thread();
-            let dead = dead_file_versions();
-            let data = take_data_of_dying_versions(vec![version, shared.clone()]);
-            assert_eq!(data.len(), 1, "only a version with no other holder dies");
-            crate::program::drop_in_background(data);
-            assert!(probes[0].is_freed(), "the version dies before the send");
-            assert!(
-                !lock(&VERSIONS).contains_key(&file),
-                "the registry has no entry of the dead version"
-            );
-            // Versions of other tests can die meanwhile.
-            let (died, _) = dead_files_since(dead);
-            assert!(
-                died.contains(&file) && !died.contains(&shared.file()),
-                "{died:?}"
-            );
-            let read = std::panic::catch_unwind(|| pinned_file_version(file).is_some());
-            let message = read.expect_err("a read of a dead version panics");
-            assert_eq!(
-                message.downcast_ref::<String>(),
-                Some(&format!("file version {file} is released"))
-            );
-            assert!(
-                text.upgrade().is_some(),
-                "the data waits for the free thread"
-            );
-            assert!(!probes[1].is_freed(), "its other holder keeps a version");
-            drop(shared);
-            assert!(probes[1].is_freed(), "the last holder frees the version");
-            assert!(
-                shared_text.upgrade().is_none(),
-                "the last holder frees the data"
-            );
-            go.send(()).expect("the free thread waits");
-            wait_for_free(&text);
         })
         .join()
         .expect("the test thread ends");

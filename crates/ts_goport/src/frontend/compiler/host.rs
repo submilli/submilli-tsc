@@ -28,63 +28,6 @@ pub trait CompilerHost {
         f();
     }
 
-    /// True when `fs()` shows the plain OS file system (Go `sys.FS()`,
-    /// maybe behind `cachedvfs`), so a parse worker thread reads the same
-    /// files, directories and bytes as this host. Then the loader can use
-    /// what the workers read and resolved.
-    // PORT: not in Go. Go reads and resolves on the host in every parse
-    // task; here the parse workers use the OS file system of their thread.
-    fn is_plain_os_fs(&self) -> bool {
-        false
-    }
-
-    /// The cache where `fs()` keeps its `FileExists`, `DirectoryExists`,
-    /// `Realpath` and `GetAccessibleEntries` lookups, when it keeps them
-    /// where the parse workers can use them too (`BuildStatCache`). Only
-    /// the `tsc -b` host does: its cache lasts for all programs of a build.
-    // PORT: not in Go. Go parse tasks share the host's cachedvfs.
-    fn stat_cache(&self) -> Option<std::sync::Arc<BuildStatCache>> {
-        None
-    }
-
-    /// True when a program load with this host starts parse workers that
-    /// parse the queued files ahead of the loader (`FilesParser::parse`).
-    /// A host that gives most files from its own cache returns false: the
-    /// loader does not use a worker parse of a cached file, and the nodes
-    /// of that parse stay in the worker's AST arena. With false, the loader
-    /// parses each file itself, so the output is the same.
-    // PORT: not in Go. Go parses only when the host asks (`GetSourceFile`).
-    fn prefetch_parses(&self) -> bool {
-        true
-    }
-
-    /// The files that `get_source_file` gives now from the host's own
-    /// cache, with no read and no parse, by name, with their references.
-    /// The parse workers of a program load do not parse these files; they
-    /// resolve and queue their references (`FilesParser::parse`). When the
-    /// map has every root file, the load starts no worker. The `tsc -b`
-    /// host shares the parsed `.d.ts` and `.json` files between the
-    /// programs of a build; the language server's project host has the
-    /// session's parse cache.
-    // PORT: not in Go (see `prefetch_parses`). A name, not the full parse
-    // options: the workers only guess the options. A cached parse with
-    // other options is a cache miss, and the loader then parses the file
-    // itself, with the same result.
-    fn cached_source_file_refs(&self) -> FxHashMap<String, std::sync::Arc<FileRefs>> {
-        FxHashMap::default()
-    }
-
-    /// True when a parse worker's parse of a path that this thread
-    /// published before is a freeable parse (`ast::freeable_path`), as the
-    /// loader's own parse of it is: its store owns its nodes, so the file
-    /// version frees them, and a parse that the loader does not take is
-    /// freed after the load. False: such a worker parse is static, and a
-    /// file version of it leaks its nodes. The watch hosts return true.
-    // PORT: not in Go (see `prefetch_parses`).
-    fn freeable_worker_parses(&self) -> bool {
-        false
-    }
-
     /// Drops the data that the host keeps for its programs (for example a
     /// snapshot file system). `ls_program` calls it when the last live
     /// program that uses this host is released. The host must not read
@@ -128,39 +71,12 @@ pub fn new_cached_fs_compiler_host(
     trace: Option<TraceFn>,
 ) -> Rc<dyn CompilerHost> {
     let plain_os_fs = is_wrapped_os_fs(&fs);
-    // PERF: on the plain OS file system, the cache's calls go through the
-    // stat cache of the parse workers (`LoaderStatFs`).
-    let fs: Rc<dyn Fs> = if plain_os_fs {
-        Rc::new(super::files_parser::LoaderStatFs::new(fs))
-    } else {
-        fs
-    };
     new_compiler_host_with(
         current_directory,
         cachedvfs_from(fs),
         default_library_path,
         trace,
         plain_os_fs,
-    )
-}
-
-/// Go `NewCompilerHost` on `fs`, a file system that caches the lookups of
-/// `base` (Go `cachedvfs.From(base)`, as the `tsc -b` host makes it). The
-/// host shows the plain OS file system (`CompilerHost::is_plain_os_fs`)
-/// when `base` is the wrapped OS file system.
-// PORT: not in Go. `new_compiler_host` cannot see through the cache.
-pub fn new_compiler_host_over(
-    current_directory: &str,
-    fs: Rc<dyn Fs>,
-    base: &Rc<dyn Fs>,
-    default_library_path: &str,
-) -> Rc<dyn CompilerHost> {
-    new_compiler_host_with(
-        current_directory,
-        fs,
-        default_library_path,
-        None,
-        is_wrapped_os_fs(base),
     )
 }
 
@@ -182,7 +98,8 @@ pub fn new_compiler_host(
 }
 
 /// Go `NewCompilerHost` body. `plain_os_fs`: `fs` shows the plain OS file
-/// system (`CompilerHost::is_plain_os_fs`).
+/// system (Go `sys.FS()`, maybe behind `cachedvfs`), where a bundled lib
+/// reads as its embedded text (`get_source_file`).
 fn new_compiler_host_with(
     current_directory: &str,
     fs: Rc<dyn Fs>,
@@ -223,43 +140,27 @@ impl CompilerHost for CompilerHostImpl {
     }
 
     // Go: host.go:83 (*compilerHost).GetSourceFile
-    // PORT: a parse worker may have parsed the file already (`FilesParser`
-    // prefetch, `take_prefetched`). A file text is leaked for the program
-    // lifetime, except the text of a freeable file version (`FileText::new`),
-    // which goes with the version.
+    // PORT: a file text is leaked for the program lifetime, except the text
+    // of a freeable file version (`FileText::new`), which goes with the
+    // version.
     fn get_source_file(&self, opts: &SourceFileParseOptions) -> Option<Rc<ParsedSourceFile>> {
         let script_kind = ensure_script_kind_from_file_name(&opts.file_name);
         let freeable = crate::ast::freeable_path(&opts.path.0);
-        let text: FileText = if self.plain_os_fs {
-            // PERF: on the plain OS file system a worker read the same
-            // bytes, so the file is read once, as in Go. A bundled lib is
-            // its embedded text (what `WrappedFs::read_file` copies).
-            match take_prefetched(opts, script_kind, None) {
-                Prefetched::Parse(file) => return Some(Rc::new(file)),
-                Prefetched::Text(text) => text,
-                Prefetched::Nothing => match bundled_text(&opts.file_name) {
-                    Some(text) => text.into(),
-                    None => {
-                        let (text, ok) = self.fs.read_file(&opts.file_name);
-                        if !ok {
-                            return None;
-                        }
-                        FileText::new(text, freeable)
-                    }
-                },
-            }
+        // A bundled lib on the plain OS file system is its embedded text
+        // (what `WrappedFs::read_file` copies).
+        let bundled = if self.plain_os_fs {
+            bundled_text(&opts.file_name)
         } else {
-            let (text, ok) = CompilerHost::fs(self).read_file(&opts.file_name);
-            if !ok {
-                return None;
-            }
-            // Another file system can show other bytes than the worker's
-            // OS file system, so a worker result is used only for the same
-            // text.
-            match take_prefetched(opts, script_kind, Some(text.as_str())) {
-                Prefetched::Parse(file) => return Some(Rc::new(file)),
-                Prefetched::Text(worker_text) => worker_text,
-                Prefetched::Nothing => FileText::new(text, freeable),
+            None
+        };
+        let text: FileText = match bundled {
+            Some(text) => text.into(),
+            None => {
+                let (text, ok) = CompilerHost::fs(self).read_file(&opts.file_name);
+                if !ok {
+                    return None;
+                }
+                FileText::new(text, freeable)
             }
         };
         // Not in Go: while `ast::free_file_versions` is on (`tsc --watch`,
@@ -270,9 +171,5 @@ impl CompilerHost for CompilerHostImpl {
         // that gets none is published static (its nodes are then leaked).
         let _owned_nodes = freeable.then(crate::ast::enter_freeable_parse);
         Some(Rc::new(parse_source_file(opts, text, script_kind)))
-    }
-
-    fn is_plain_os_fs(&self) -> bool {
-        self.plain_os_fs
     }
 }

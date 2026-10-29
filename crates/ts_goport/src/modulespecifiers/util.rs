@@ -49,8 +49,8 @@ struct RegexPatternCacheKey {
 }
 
 // Go: modulespecifiers/util.go:27 regexPatternCache
-// PORT: Go guards the map with a sync.RWMutex. Checker threads can reach
-// this code (the declaration emitter), so the port keeps the lock. A panic
+// PORT: Go guards the map with a sync.RWMutex; the port keeps the lock in a
+// process static (ARC-004 makes it checker-owned state). A panic
 // under the lock (an unported regexp feature) must not block later calls,
 // so a poisoned lock is used as is.
 static REGEX_PATTERN_CACHE: LazyLock<

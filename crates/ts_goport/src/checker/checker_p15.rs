@@ -1,7 +1,6 @@
 //! Port of typescript-go `internal/checker/checker.go` lines 13025-13928.
 
 use crate::diagnostics::Message;
-use crate::gostd::Context;
 use crate::prelude::*;
 
 // PORT: Go `checkObjectLiteral` builds its result with a closure
@@ -518,9 +517,6 @@ impl Checker {
     pub fn check_contextual_deprecations(&mut self, node: Node) {
         let contextual_type = self.get_apparent_type_of_contextual_type(node, ContextFlags::NONE);
         for property in node.properties().to_vec() {
-            if self.is_canceled() {
-                return;
-            }
             let name = property.name();
             if name.is_some() && !is_computed_property_name(name) {
                 self.check_deprecated_property(name, contextual_type);
@@ -1730,40 +1726,25 @@ impl Checker {
     }
 
     // Go: checker/checker.go:14219 GetDiagnostics
-    pub fn get_diagnostics_exported(
-        &mut self,
-        ctx: &Context,
-        source_file: Node,
-    ) -> Vec<Diagnostic> {
-        self.get_diagnostics(ctx, source_file, false)
+    pub fn get_diagnostics_exported(&mut self, source_file: Node) -> Vec<Diagnostic> {
+        self.get_diagnostics(source_file, false)
     }
 
     // Go: checker/checker.go:14223 GetSuggestionDiagnostics
-    pub fn get_suggestion_diagnostics(
-        &mut self,
-        ctx: &Context,
-        source_file: Node,
-    ) -> Vec<Diagnostic> {
-        self.get_diagnostics(ctx, source_file, true)
+    pub fn get_suggestion_diagnostics(&mut self, source_file: Node) -> Vec<Diagnostic> {
+        self.get_diagnostics(source_file, true)
     }
 
     // Go: checker/checker.go:14227 getDiagnostics
     // PORT: the Go `collection *ast.DiagnosticsCollection` pointer is `is_suggestion`
     // (true selects `suggestion_diagnostics`, false selects `diagnostics`).
-    pub fn get_diagnostics(
-        &mut self,
-        ctx: &Context,
-        source_file: Node,
-        is_suggestion: bool,
-    ) -> Vec<Diagnostic> {
-        self.check_not_canceled();
+    // PORT: Go's context and its cancellation checks went with the threads
+    // (DEL-006).
+    pub fn get_diagnostics(&mut self, source_file: Node, is_suggestion: bool) -> Vec<Diagnostic> {
         let check_unused = self.compiler_options.no_unused_locals.is_true()
             || self.compiler_options.no_unused_parameters.is_true()
             || is_suggestion;
-        self.check_source_file(ctx, source_file, check_unused);
-        if self.was_canceled {
-            return Vec::new();
-        }
+        self.check_source_file(source_file, check_unused);
         // Go (#4825) passes the source file, not its name.
         if is_suggestion {
             self.suggestion_diagnostics
@@ -1775,7 +1756,6 @@ impl Checker {
 
     // Go: checker/checker.go:14237 GetGlobalDiagnostics
     pub fn get_global_diagnostics(&mut self) -> Vec<Diagnostic> {
-        self.check_not_canceled();
         self.produce_deferred_diagnostics();
         self.diagnostics.get_global_diagnostics()
     }

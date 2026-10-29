@@ -99,11 +99,11 @@ pub fn child_entry() {
         .map(str::to_string)
         .collect();
     let stdout_file = std::env::var_os(STDOUT_ENV).expect("the stdout file");
-    // The loading thread keeps the frontends and checker pools of every
+    // The loading thread keeps the frontends and checkers of every
     // version, so the whole run stays on it.
     let worker = std::thread::Builder::new()
         .name(name.clone())
-        .stack_size(ts_goport::gostd::stack::max_stack_size())
+        .stack_size(ts_goport::program::COMPILE_STACK_BYTES)
         .spawn(move || {
             let mut stdout = String::new();
             let code = match name.as_str() {
@@ -180,7 +180,6 @@ fn fresh(args: &[String], stdout: &mut String) -> i32 {
     let program = install_new_program(ProgramOptions {
         host: compiler_host,
         config: std::rc::Rc::new(parsed.expect("a parsed config")),
-        single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,

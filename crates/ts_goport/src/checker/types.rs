@@ -384,9 +384,9 @@ impl<T: Copy> ExactSizeIterator for SharedListIter<T> {}
 
 thread_local! {
     /// Long `SharedList`s and union and intersection data of a one-program
-    /// process. They live as long as the checker, which is never dropped
-    /// there (`program.rs` forgets it at thread exit), so each one costs a
-    /// pointer bump, not a malloc. The arena is leaked and never frees, like
+    /// process. They live as long as the checker, which lives until the
+    /// compile thread ends (`program::CHECKERS`; the process ends then), so
+    /// each one costs a pointer bump, not a malloc. The arena is leaked and never frees, like
     /// the AST arena in `ast/store.rs`. rss2: it grows in fixed-size chunks
     /// (`LeakArena`).
     static CHECKER_ARENA: &'static LeakArena = LeakArena::leak();

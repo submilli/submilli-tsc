@@ -22,7 +22,6 @@
 
 mod ast_tests;
 mod checker_tests;
-mod checkerpool_tests;
 mod childprog;
 mod emittestutil;
 mod module_tests;

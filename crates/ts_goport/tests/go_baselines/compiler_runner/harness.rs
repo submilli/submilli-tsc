@@ -858,18 +858,13 @@ impl CompilationResult {
 // entry, the `incremental` configurations included, equals the base's
 // (D-038 C).
 fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> &'static GoProgram {
-    // Go: testutil.TestProgramIsSingleThreaded() is true unless
-    // TS_TEST_PROGRAM_SINGLE_THREADED says otherwise or the race detector runs.
-    let single_threaded = if test_program_is_single_threaded() {
-        Tristate::True
-    } else {
-        Tristate::Unknown
-    };
-
+    // PORT: Go passes `SingleThreaded: testutil.TestProgramIsSingleThreaded()`
+    // (true unless TS_TEST_PROGRAM_SINGLE_THREADED says otherwise or the
+    // race detector runs). Every program is single-threaded here (D-005),
+    // so the option and the variable went with the threads (DEL-006).
     let program_options = ProgramOptions {
         config,
         host,
-        single_threaded,
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
@@ -882,21 +877,6 @@ fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> 
         Rc::new(new_program(program_options))
     };
     tsprogram::new_program_version(&np, None)
-}
-
-// Go: testutil.go:40 testProgramIsSingleThreaded
-fn test_program_is_single_threaded() -> bool {
-    // Leave Program in SingleThreaded mode unless explicitly configured or in race mode.
-    if let Ok(v) = std::env::var("TS_TEST_PROGRAM_SINGLE_THREADED")
-        && !v.is_empty()
-    {
-        match v.as_str() {
-            "1" | "t" | "T" | "TRUE" | "true" | "True" => return true,
-            "0" | "f" | "F" | "FALSE" | "false" | "False" => return false,
-            _ => {}
-        }
-    }
-    true
 }
 
 // Go: harnessutil.go:987 EnumerateFiles
@@ -1274,9 +1254,8 @@ fn install_global_fs(fs: &MapFs, current_directory: &str, use_case_sensitive_fil
 
 // Go: recorderfs.go:11 OutputRecorderFS
 // PORT: emit writes through the `WriteFile` callback (see
-// `create_compiler_host`). The callback runs on the checker threads, so it
-// writes through `osvfs_fs()`, which the override makes a view of
-// `GLOBAL_FS`.
+// `create_compiler_host`). The callback writes through `osvfs_fs()`, which
+// the override makes a view of `GLOBAL_FS`.
 #[derive(Clone, Default)]
 pub struct OutputRecorder {
     inner: Arc<Mutex<RecordedOutputs>>,

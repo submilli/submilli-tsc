@@ -1,10 +1,12 @@
-//! Go's split of the program files over the checkers
-//! (`ls_program::take_checker_associations`, Go `fileAssociations`). The
-//! test checks a project in a new scratch dir (`ProjectCheck::on_disk`); a
+//! One checker per program (D-005, DEL-006): a project whose Go output
+//! depends on which files share a checker gives Go's one-checker output
+//! (`--checkers 1`) with any `--checkers` count. Go's split of the files
+//! over more checkers (`fileAssociations`) went with the threads. The test
+//! checks a project in a new scratch dir (`ProjectCheck::on_disk`); a
 //! passing test deletes its dir.
 //!
 //! It ran `tsgo` until DEL-004 (`tests/tsgo_fast.rs`), and with fast mode
-//! until DEL-005 deleted fast mode; what it shows of Go's split stays.
+//! until DEL-005 deleted fast mode.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -64,15 +66,13 @@ fn split_go(checkers: usize) -> String {
 }
 
 /// On a project whose output depends on which files share a checker, the
-/// check gives Go's `--checkers 4` output without `--checkers` in each of 5
-/// runs (with 7 source files the count is 4 on every machine), and Go's
-/// output for N with `--checkers N` in each of 3 runs, for each other N from
-/// 2 to 7. The `--checkers 1` run shows that the output depends on the
-/// split.
+/// check gives Go's `--checkers 1` output with no `--checkers`, with
+/// `--singleThreaded`, and with `--checkers N` for N from 2 to 7: the
+/// option no longer changes the checker count.
 ///
 /// `skipLibCheck` keeps the lib files out of the check work.
 #[test]
-fn output_follows_go_split_for_each_checker_count() {
+fn output_is_go_one_checker_output_for_every_checker_count() {
     let mut files = vec![("deep.ts".to_string(), format!("{REC_TS}\n"))];
     files.extend((1..=6).map(|i| {
         (
@@ -85,21 +85,16 @@ fn output_follows_go_split_for_each_checker_count() {
         r#"{ "compilerOptions": { "noEmit": true, "strict": true, "skipLibCheck": true, "types": [], "lib": ["es2015"] }, "files": ["deep.ts", "f1.ts", "f2.ts", "f3.ts", "f4.ts", "f5.ts", "f6.ts"] }"#.into(),
     ));
     let dir = scratch("split", &files);
-    let check_with = |args: &[&str], checkers: usize, label: &str| {
+    let check_with = |args: &[&str], label: &str| {
         let result = check(&dir, args);
-        assert_eq!(result.output, split_go(checkers), "{label}");
+        assert_eq!(result.output, split_go(1), "{label}");
         assert_eq!(result.status, 2, "{label}");
     };
-    check_with(&["--checkers", "1"], 1, "--checkers 1");
-    for run in 0..5 {
-        check_with(&[], 4, &format!("no --checkers, run {run}"));
-    }
-    for checkers in [2, 3, 5, 6, 7] {
+    check_with(&[], "no --checkers");
+    check_with(&["--singleThreaded"], "--singleThreaded");
+    for checkers in 1..=7 {
         let count = checkers.to_string();
-        for run in 0..3 {
-            let label = format!("--checkers {checkers}, run {run}");
-            check_with(&["--checkers", &count], checkers, &label);
-        }
+        check_with(&["--checkers", &count], &format!("--checkers {checkers}"));
     }
     fs::remove_dir_all(&dir).unwrap();
 }

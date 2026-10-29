@@ -11,7 +11,6 @@ use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{CompilerHost, new_compiler_host};
 use ts_goport::frontend::tsoptions::{ParseConfigHost, get_parsed_command_line_of_config_file};
 use ts_goport::frontend::vfs::Fs;
-use ts_goport::gostd::context;
 use ts_goport::prelude::*;
 use ts_goport::program::ls_program;
 
@@ -84,7 +83,7 @@ export type E = D;"#,
                 new_program_with_config(map_fs.fs(), cd, Rc::new(parsed.expect("parsed config")));
             let _current = ls_program::enter(&p);
             ls_program::bind_source_files(&p);
-            let (c, done) = ls_program::get_type_checker(&p, &context::background());
+            let (c, done) = ls_program::get_type_checker(&p);
             let file = source_file(&p, "/main.ts").root;
             let import_clause_at = |index: usize| file.statements().get(index).import_clause();
             // An import clause without a default binding has no symbol of its own. A type-only one

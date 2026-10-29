@@ -334,7 +334,6 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
     tsprogram::install_new_program(ProgramOptions {
         host: compiler_host,
         config,
-        single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,

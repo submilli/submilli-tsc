@@ -8,37 +8,87 @@ use crate::prelude::*;
 /// `&ast.FlowNode{}` values; here a thread-local list owns them.
 pub const SYNTHETIC_FLOW_FILE: usize = 0xffff_ffff;
 
+/// The synthetic flow nodes of one thread. A slot is `None` once its owner
+/// frees it; a freed slot is never used again, so an id never names another
+/// flow node.
+#[derive(Default)]
+struct SyntheticFlows {
+    flows: Vec<Option<Rc<FlowNode>>>,
+    /// The slots of each program version that owns flow nodes on this
+    /// thread (`open_synthetic_flow_owner`), by program version id.
+    owners: FxHashMap<u32, Vec<usize>>,
+}
+
 thread_local! {
-    static SYNTHETIC_FLOWS: RefCell<Vec<Rc<FlowNode>>> = const { RefCell::new(Vec::new()) };
+    static SYNTHETIC_FLOWS: RefCell<SyntheticFlows> = RefCell::new(SyntheticFlows::default());
 }
 
-/// Reads a flow node that `new_synthetic_flow_node` created.
+/// Reads a flow node that `new_synthetic_flow_node` created. A read of a
+/// flow node whose owner freed it panics, as a read of a freed synthetic
+/// node does: only the checker of the owner reads it, and the release
+/// drops that checker first. The one invariant site stands where the base
+/// indexed a list that the worker's exit had emptied (D-044); SAF-002 makes
+/// the flow walk's reads fallible.
 pub fn synthetic_flow(id: FlowNodeId) -> Rc<FlowNode> {
-    SYNTHETIC_FLOWS.with(|f| Rc::clone(&f.borrow()[id.local_index()]))
+    let flow = SYNTHETIC_FLOWS.with(|f| f.borrow().flows.get(id.local_index()).cloned().flatten());
+    flow.unwrap_or_else(|| panic!("synthetic flow node {} is freed", id.local_index()))
 }
 
-fn push_synthetic_flow(flow: FlowNode) -> FlowNodeId {
+/// The synthetic flow nodes of this thread whose owner is not freed. Tests
+/// read it.
+#[cfg(test)]
+pub(crate) fn live_synthetic_flow_count() -> usize {
     SYNTHETIC_FLOWS.with(|f| {
-        let mut f = f.borrow_mut();
-        f.push(Rc::new(flow));
-        FlowNodeId::new(SYNTHETIC_FLOW_FILE, f.len() - 1)
+        f.borrow()
+            .flows
+            .iter()
+            .filter(|flow| flow.is_some())
+            .count()
     })
 }
 
-/// Frees the synthetic flow nodes of this thread. Their ids must not be read
-/// again on this thread. A checker worker of a released program calls it
-/// after dropping its checker (`program::release_program`).
-pub fn free_synthetic_flows() {
-    let flows = SYNTHETIC_FLOWS.with(|f| std::mem::take(&mut *f.borrow_mut()));
-    drop(flows);
+/// Adds `flow`. It belongs to the current program version when that version
+/// is an owner on this thread, else to the thread.
+fn push_synthetic_flow(flow: FlowNode) -> FlowNodeId {
+    let owner = crate::core::try_prog().map(|program| program.id);
+    SYNTHETIC_FLOWS.with(|f| {
+        let mut f = f.borrow_mut();
+        let slot = f.flows.len();
+        f.flows.push(Some(Rc::new(flow)));
+        if let Some(slots) = owner.and_then(|owner| f.owners.get_mut(&owner)) {
+            slots.push(slot);
+        }
+        FlowNodeId::new(SYNTHETIC_FLOW_FILE, slot)
+    })
 }
 
-/// Leaks the synthetic flow nodes of this thread instead of freeing them when
-/// the thread ends. A checker worker of a one-program process calls it at the
-/// end of the process, where freeing only costs time (like the checker, see
-/// `program::create_checkers`).
-pub fn forget_synthetic_flows() {
-    SYNTHETIC_FLOWS.with(|f| std::mem::forget(std::mem::take(&mut *f.borrow_mut())));
+/// Makes program version `id` an owner on this thread: the synthetic flow
+/// nodes made while it is current belong to it, until
+/// `free_synthetic_flow_owner(id)` frees them. The checker of a releasable
+/// program version opens it (`program::program_checker`), as it opens the
+/// owner of its synthetic nodes (`ast::open_synthetic_owner_once`).
+pub fn open_synthetic_flow_owner(id: u32) {
+    SYNTHETIC_FLOWS.with(|f| {
+        f.borrow_mut().owners.entry(id).or_default();
+    });
+}
+
+/// Frees the synthetic flow nodes of program version `id` on this thread
+/// (`program::release_program`). Their ids must not be read again. It does
+/// nothing when `id` is not an owner. A holder of a flow node (`get_flow`)
+/// keeps it until it lets go.
+pub fn free_synthetic_flow_owner(id: u32) {
+    let freed: Vec<Rc<FlowNode>> = SYNTHETIC_FLOWS.with(|f| {
+        let mut f = f.borrow_mut();
+        let Some(slots) = f.owners.remove(&id) else {
+            return Vec::new();
+        };
+        slots
+            .into_iter()
+            .filter_map(|slot| f.flows.get_mut(slot).and_then(Option::take))
+            .collect()
+    });
+    drop(freed);
 }
 
 impl Checker {
@@ -87,35 +137,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn synthetic_flow_guard_survives_free() {
-        std::thread::spawn(|| {
-            let id0 = push_synthetic_flow(FlowNode {
-                flags: FlowFlags::START,
-                node: Node::NIL,
-                antecedent: FlowNodeId::NIL,
-                antecedents: Vec::new(),
-            });
-            let id1 = push_synthetic_flow(FlowNode {
-                flags: FlowFlags::TRUE_CONDITION,
-                node: Node(1),
-                antecedent: id0,
-                antecedents: Vec::new(),
-            });
-            let held = id0.get_flow();
-            assert_eq!(held.flags, FlowFlags::START);
-            assert_eq!(held.node, Node::NIL);
-            assert_eq!(held.antecedent, FlowNodeId::NIL);
-            {
-                let flow = id1.get_flow();
-                assert_eq!(flow.flags, FlowFlags::TRUE_CONDITION);
-                assert_eq!(flow.node, Node(1));
-                assert_eq!(flow.antecedent, id0);
-            }
-            free_synthetic_flows();
-            assert_eq!(held.flags, FlowFlags::START);
-        })
-        .join()
+    fn synthetic_flow_guard_survives_its_owner_free() {
+        let dir = std::env::temp_dir().join(format!("flow_owner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.ts"), "export {};\n").unwrap();
+        std::fs::write(
+            dir.join("tsconfig.json"),
+            r#"{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["a.ts"] }"#,
+        )
         .unwrap();
+        let config = dir.join("tsconfig.json");
+        let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
+            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scope = crate::core::enter_program(Some(program));
+        open_synthetic_flow_owner(program.id);
+        let id0 = push_synthetic_flow(FlowNode {
+            flags: FlowFlags::START,
+            node: Node::NIL,
+            antecedent: FlowNodeId::NIL,
+            antecedents: Vec::new(),
+        });
+        let id1 = push_synthetic_flow(FlowNode {
+            flags: FlowFlags::TRUE_CONDITION,
+            node: Node(1),
+            antecedent: id0,
+            antecedents: Vec::new(),
+        });
+        drop(scope);
+        // Made with no current program: it belongs to the thread.
+        let kept = push_synthetic_flow(FlowNode {
+            flags: FlowFlags::UNREACHABLE,
+            node: Node::NIL,
+            antecedent: FlowNodeId::NIL,
+            antecedents: Vec::new(),
+        });
+        let held = id0.get_flow();
+        assert_eq!(held.flags, FlowFlags::START);
+        {
+            let flow = id1.get_flow();
+            assert_eq!(flow.flags, FlowFlags::TRUE_CONDITION);
+            assert_eq!(flow.node, Node(1));
+            assert_eq!(flow.antecedent, id0);
+        }
+        free_synthetic_flow_owner(program.id);
+        assert_eq!(held.flags, FlowFlags::START);
+        assert!(SYNTHETIC_FLOWS.with(|f| f.borrow().flows[id1.local_index()].is_none()));
+        assert_eq!(kept.get_flow().flags, FlowFlags::UNREACHABLE);
+        crate::program::release_program(program);
     }
 }
 

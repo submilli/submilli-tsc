@@ -31,13 +31,12 @@
 //! freeable parse owns (lsshells M3c, `ast/store.rs` `OwnedAst`) is read the
 //! same way as a synthetic node: in a scope (`with_scoped_ast_node`,
 //! `read_scoped_ast_node`), with lists as handles (`ast::StoreList`, whose
-//! selector has a small id, `SelectorSite`). A checker worker of a released
-//! program frees all of it (`free_synthetic_nodes`, called by
-//! `program::release_program`). A one-program process leaks it at the end
-//! instead (`forget_synthetic_nodes`), like the checker itself.
+//! selector has a small id, `SelectorSite`). The release of a program
+//! version frees the entries that it owns (`free_synthetic_owner`, called
+//! by `program::release_program`); the other entries go with the thread.
 //!
-//! Owners: the language server makes the nodes of every program version on
-//! its dispatch thread. There each program version owns the entries made
+//! Owners: the checker of every program version makes its nodes on the
+//! loading thread (D-005). There each program version owns the entries made
 //! while it is current (`open_synthetic_owner`), and its release frees them
 //! (`free_synthetic_owner`, called by `ls_program`). Other entries belong to
 //! the thread (the base owner). The tables are in chunks, and each chunk
@@ -453,40 +452,6 @@ impl<T> ChunkTable<T> {
                 .enumerate()
                 .filter_map(move |(i, chunk)| Some((base + i, chunk.as_ref()?))),
         )
-    }
-
-    /// The same chunks, each mapped by `f`.
-    fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> ChunkTable<U> {
-        ChunkTable {
-            near: self
-                .near
-                .iter()
-                .map(|chunk| chunk.as_ref().map(&mut f))
-                .collect(),
-            base: self.base,
-            far: self.far.iter().map(|(&c, chunk)| (c, f(chunk))).collect(),
-            live: self.live,
-            no_cut_empty: self.no_cut_empty,
-        }
-    }
-
-    /// `map` that moves the chunks.
-    fn into_map<U>(self, mut f: impl FnMut(T) -> U) -> ChunkTable<U> {
-        ChunkTable {
-            near: self
-                .near
-                .into_iter()
-                .map(|chunk| chunk.map(&mut f))
-                .collect(),
-            base: self.base,
-            far: self
-                .far
-                .into_iter()
-                .map(|(c, chunk)| (c, f(chunk)))
-                .collect(),
-            live: self.live,
-            no_cut_empty: self.no_cut_empty,
-        }
     }
 
     /// Moves `base` up when most of `near` is empty (`COMPACT_MIN_EMPTY`):
@@ -1170,6 +1135,16 @@ pub fn open_synthetic_owner(id: u32) {
     });
 }
 
+/// `open_synthetic_owner(id)` unless program version `id` is an owner on
+/// this thread already: the checker of a program version
+/// (`program::program_checker`) opens it, and so does `ls_program` for its
+/// own checkers of the same version.
+pub fn open_synthetic_owner_once(id: u32) {
+    if !ARENA.with(|a| a.borrow().owners.contains_key(&id)) {
+        open_synthetic_owner(id);
+    }
+}
+
 /// Owner of the synthetic imports of one program load (FileLoader::create_synthetic_import).
 /// Go: fileloader.go:960 makes them with the loader's factory, and only the program's maps
 /// (filesparser.go:535-544) reach them, so the GC frees them with the program. ProcessedFiles
@@ -1598,52 +1573,6 @@ impl Drop for SyntheticOwnerScope {
     }
 }
 
-/// A copy of the synthetic nodes of one thread (see `synthetic_seed`). It
-/// owns deep copies of the node data, so it can move to another thread.
-pub struct SyntheticSeed {
-    slots: ChunkTable<SlotChunk>,
-    aliases: FxHashMap<Node, u32>,
-    /// The cells of each chunk of `SyntheticArena::datas`, up to the last
-    /// filled one (`None` for an empty cell).
-    datas: ChunkTable<Vec<Option<crate::astdata::Node>>>,
-    lists: ChunkTable<Vec<OwnList>>,
-    slices: Vec<Box<[Node]>>,
-    slots_made: usize,
-}
-
-/// A copy of the synthetic nodes made on this thread so far whose owner is
-/// not freed. Each entry keeps its index (a freed chunk stays a hole). A
-/// checker worker starts from the nodes of the loading thread
-/// (`install_synthetic_seed`), so the nodes that the parser and the binder
-/// made keep their handles on every thread.
-// PORT: Go factory nodes are shared pointers. Each checker thread owns a
-// copy of the nodes made before the checkers started, and the nodes it
-// makes itself.
-#[must_use]
-pub fn synthetic_seed() -> SyntheticSeed {
-    ARENA.with(|a| {
-        let a = a.borrow();
-        debug_assert_eq!(a.print.depth, 0, "a synthetic seed in a print scope");
-        SyntheticSeed {
-            slots: a.slots.clone(),
-            aliases: a.aliases.clone(),
-            datas: a.datas.map(|chunk| {
-                // Empty cells stay in place: a print call that ended empties
-                // its cells, and a chunk that a pinned call gave to another
-                // owner can have live cells after them (`exit_print_scope`).
-                let mut cells: Vec<_> = chunk.iter().map(|cell| cell.get().cloned()).collect();
-                while cells.last().is_some_and(Option::is_none) {
-                    cells.pop();
-                }
-                cells
-            }),
-            lists: a.lists.clone(),
-            slices: a.slices.clone(),
-            slots_made: a.slots_made,
-        }
-    })
-}
-
 /// The number of synthetic slots made on this thread, freed or not. Work
 /// that must not make synthetic nodes compares it before and after.
 #[must_use]
@@ -1663,57 +1592,9 @@ pub fn synthetic_live_slot_count() -> usize {
     })
 }
 
-/// Makes `seed` the synthetic nodes of this thread. Every chunk of the seed
-/// belongs to the thread, and new entries start new chunks.
-pub fn install_synthetic_seed(seed: SyntheticSeed) {
-    let arena = SyntheticArena {
-        slots: seed.slots.into_map(|chunk| SlotChunk {
-            owner: OwnerKey::Base,
-            slots: chunk.slots,
-        }),
-        aliases: seed.aliases,
-        datas: seed.datas.into_map(|cells| {
-            cells
-                .into_iter()
-                .map(|cell| cell.map_or_else(OnceCell::new, OnceCell::from))
-                .collect::<DataChunk>()
-        }),
-        lists: seed.lists,
-        slices: seed.slices,
-        base: OwnerChunks::default(),
-        owners: FxHashMap::default(),
-        loads: FxHashMap::default(),
-        alias_files: FxHashMap::default(),
-        dead_seen: 0,
-        last: None,
-        slots_made: seed.slots_made,
-        shared: None,
-        print: PrintState::EMPTY,
-    };
-    ARENA.with(|a| *a.borrow_mut() = arena);
-}
-
-/// Leaks the synthetic nodes of this thread instead of freeing them when the
-/// thread ends. A checker worker of a one-program process calls it at the
-/// end of the process, where freeing only costs time (like the checker, see
-/// `program::create_checkers`).
-pub fn forget_synthetic_nodes() {
-    ARENA.with(|a| {
-        debug_assert_eq!(
-            a.borrow().print.depth,
-            0,
-            "synthetic nodes forgotten in a print scope"
-        );
-        std::mem::forget(std::mem::replace(
-            &mut *a.borrow_mut(),
-            SyntheticArena::new(),
-        ));
-    });
-}
-
 /// Frees the synthetic nodes of this thread. Their handles must not be read
-/// again on this thread. A checker worker of a released program calls it
-/// (`program::release_program`).
+/// again on this thread. Tests use it; a released program frees only the
+/// entries of its owner (`free_synthetic_owner`).
 pub fn free_synthetic_nodes() {
     let nodes = ARENA.with(|a| {
         debug_assert_eq!(
@@ -3182,16 +3063,6 @@ mod tests {
             let last_text = format!("n{}", 2 * DATA_CHUNK.max(LIST_CHUNK) - 1);
             assert_eq!(last.nodes().get(0).text(), last_text);
 
-            // The seed copy keeps every index.
-            let seed = synthetic_seed();
-            std::thread::spawn(move || {
-                install_synthetic_seed(seed);
-                assert_eq!(list.nodes().to_vec(), vec![first]);
-                assert_eq!(first.text(), "first");
-                assert_eq!(last.nodes().get(0).text(), last_text);
-            })
-            .join()
-            .expect("seed thread panicked");
             free_synthetic_nodes();
         })
         .join()
@@ -3251,16 +3122,6 @@ mod tests {
             assert!(fresh != statement && fresh != block);
             assert_eq!(fresh.text(), "fresh");
 
-            // A seed keeps the base indexes and the holes.
-            let seed = synthetic_seed();
-            std::thread::spawn(move || {
-                install_synthetic_seed(seed);
-                assert_eq!(base.text(), "base");
-                assert_eq!(fresh.text(), "fresh");
-                assert!(std::panic::catch_unwind(|| block.kind()).is_err());
-            })
-            .join()
-            .expect("seed thread panicked");
             free_synthetic_nodes();
         })
         .join()
@@ -3520,17 +3381,7 @@ mod tests {
             exit_print_scope();
             assert!(read_panic(|| next.text()).is_some());
             let base = printer.new_identifier("base");
-
-            let seed = synthetic_seed();
-            std::thread::spawn(move || {
-                install_synthetic_seed(seed);
-                assert_eq!(kept.text(), "kept");
-                assert_eq!(list.nodes().to_vec(), vec![kept]);
-                assert_eq!(base.text(), "base");
-                assert!(read_panic(|| gone.text()).is_some());
-            })
-            .join()
-            .expect("seed thread panicked");
+            assert_eq!(base.text(), "base");
             free_synthetic_nodes();
         })
         .join()

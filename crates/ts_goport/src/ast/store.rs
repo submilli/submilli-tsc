@@ -1875,9 +1875,7 @@ fn block_resolve_slot(b: &FileBlock, file: usize, index: usize) -> Node {
 
 /// The store and `GoFile` of a freeable file version (lsshells M3b), owned
 /// by its `FileVersion` (`ast::file_version`). The publish moves them here
-/// instead of leaking them. They are freed when the version dies, or after
-/// it on a free thread when a pin release of the stdio API or the build
-/// takes them out of the dying version (`FileVersion::take_data`). The
+/// instead of leaking them. They are freed when the version dies. The
 /// block of its id is its node shell (`node_shell`), whose `BlockFile` has
 /// no store and no `GoFile`.
 pub(crate) struct VersionStore {
@@ -1903,8 +1901,7 @@ impl VersionStore {
 
 impl Drop for VersionStore {
     // The version is dead: `FileVersion::drop` put its id in the dead ids
-    // and took it out of the registry before its fields drop, or before a
-    // free thread drops this store (`FileVersion::take_data`).
+    // and took it out of the registry before its fields drop.
     fn drop(&mut self) {
         give_back_pool_block(std::mem::take(&mut self.block));
     }
@@ -1963,9 +1960,7 @@ impl PoolBlock {
 /// 2) of an older version of the file, where each shell leaked them before.
 /// The blocks never go back to the allocator.
 /// - A version's store gives its block back when it drops (`VersionStore`):
-///   when the version dies, or a little after on a free thread when a pin
-///   release or the build takes the store out of the dying version
-///   (`FileVersion::take_data`). The pin epoch is read at that drop. The
+///   when the version dies. The pin epoch is read at that drop. The
 ///   block waits in `quarantine` until `QUARANTINE_RELEASES` more pin
 ///   releases (`file_version::pin_epoch`) have happened, then goes to the
 ///   free list of its size class (`pool_class`). A pin release is a
@@ -3250,7 +3245,7 @@ pub fn owned_node_count() -> usize {
 /// The node datas, pending lists and parse lists of a freeable parse
 /// (lsshells M3c, `enter_freeable_parse`), owned by its store and so, after
 /// the publish, by its `FileVersion`: they are freed with its store, when
-/// the version dies or after it on a free thread (`VersionStore`). A static
+/// the version dies (`VersionStore`). A static
 /// parse keeps them in the leaked AST arena (`AST_ARENA`).
 ///
 /// A node slot names its data by cell (`cell_of`). Its `FileStore::nodes`
@@ -4888,58 +4883,11 @@ impl FileStore {
             self.make_facts();
         }
     }
-
-    /// About how much work `publish` does, in slots: a fixed part for the
-    /// maps it drops and one per slot when it still makes the facts.
-    fn publish_work(&self) -> usize {
-        let mut work = PUBLISH_WORK_PER_STORE;
-        if !self.facts_made {
-            work += self.records.len();
-        }
-        work
-    }
 }
 
-/// `FileStore::publish_work` of one store without tables to make: about
-/// the cost of its map drops, in slots.
-const PUBLISH_WORK_PER_STORE: usize = 32;
-/// `publish_stores` uses scoped threads from this much work on. Below it
-/// the thread starts cost more than they save.
-const PARALLEL_PUBLISH_WORK: usize = 1 << 17;
-/// Threads for `publish_stores`, the calling thread included.
-const PUBLISH_THREADS: usize = 4;
-
 /// `FileStore::publish` for every store; store `i` has id `base + i`.
-// PERF: effect R2-13. The stores are independent, so a large program is
-// split into `PUBLISH_THREADS` runs of about equal work, one per scoped
-// thread. The result does not depend on the split.
 fn publish_stores(stores: &mut [FileStore], base: usize) {
-    let total: usize = stores.iter().map(FileStore::publish_work).sum();
-    if total < PARALLEL_PUBLISH_WORK {
-        publish_run(stores, base);
-        return;
-    }
-    let share = total.div_ceil(PUBLISH_THREADS);
-    std::thread::scope(|scope| {
-        let mut rest = stores;
-        let mut first = base;
-        for _ in 1..PUBLISH_THREADS {
-            if rest.is_empty() {
-                break;
-            }
-            let mut end = 0;
-            let mut work = 0;
-            while end < rest.len() && work < share {
-                work += rest[end].publish_work();
-                end += 1;
-            }
-            let (run, tail) = std::mem::take(&mut rest).split_at_mut(end);
-            scope.spawn(move || publish_run(run, first));
-            first += end;
-            rest = tail;
-        }
-        publish_run(rest, first);
-    });
+    publish_run(stores, base);
 }
 
 /// `FileStore::publish` for `stores`, whose first store has id `first`.

@@ -343,7 +343,6 @@ impl Checker {
         &mut self,
         b: &Rc<RefCell<NodeBuilderImpl>>,
     ) -> Rc<RefCell<RecoveryBoundary>> {
-        self.check_not_canceled();
         let ctx = nb_ctx(b);
         let bound = {
             let c = ctx.borrow();

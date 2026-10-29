@@ -121,3 +121,19 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-011 (long narrowing chains bounded), with SAF-002's work
   budget charged at the flow walk; the product must end such input within
   its budget, not take minutes.
+
+## I-007 — Freed synthetic flow slots stay on the loading thread
+
+- Repro: a thread that loads, checks and releases many program versions
+  (the `multi_program` drivers, a host that reuses one thread for many
+  compiles), each with functions whose type predicate is inferred and used
+  (`check_if_expression_refines_parameter` makes about 3 synthetic flow
+  nodes per such parameter). Found by the DEL-006 review (2026-10-29).
+- Observed: `free_synthetic_flow_owner` (`checker/extras.rs`) frees the flow
+  nodes of a released version but keeps their slots as `None`, so a slot
+  never names another flow node; the slot list grows by one word per
+  synthetic flow node ever made on the thread. At the base a released
+  program's checker worker freed its whole list when it ended.
+- Pin behavior: not applicable (Go's GC frees the flow nodes).
+- Owner: ARC-004, which makes the synthetic arenas and flow nodes checker-
+  or program-owned state; then a release drops the whole list.

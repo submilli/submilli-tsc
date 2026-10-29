@@ -40,9 +40,6 @@
 //! - `COMPILER_RUNNER_TMP` (default `tests2/S1/tmp`): request,
 //!   response and stderr files, deleted after use unless
 //!   `COMPILER_RUNNER_KEEP=1`.
-//! - `TS_TEST_PROGRAM_SINGLE_THREADED=false` (the Go variable, read by
-//!   `harness::create_program`): programs use more than one checker, as in
-//!   the Go CI job "concurrent test programs". The references are the same.
 //!
 //! Known failures are in `known_failures.txt` next to this file: one
 //! `<kind> <key> <bug id>` per line. A listed failure passes the run; a
@@ -226,7 +223,7 @@ pub fn child_entry() {
         })
         .expect("spawn the compile thread");
     let _ = handle.join();
-    // Checker threads can still hold the program; the process ends here.
+    // The process ends here: the case's program is not freed.
     std::process::exit(0);
 }
 

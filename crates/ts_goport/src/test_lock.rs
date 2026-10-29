@@ -78,8 +78,8 @@ pub(crate) fn begin_build() {
 
 /// Takes the lock for this thread and keeps it until the thread ends. For a
 /// test that reads process state of the store registry past one build: the
-/// published count, the block pool, file version deaths, the pin epoch or
-/// the free thread. Its other threads must not build stores or release
+/// published count, the block pool, file version deaths or the pin epoch.
+/// Its other threads must not build stores or release
 /// pins.
 pub(crate) fn hold() {
     begin_build();

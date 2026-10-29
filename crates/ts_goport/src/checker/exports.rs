@@ -258,10 +258,8 @@ impl Checker {
         self.get_declaration_modifier_flags_from_symbol(s)
     }
 
-    // Go: checker/exports.go:183 WasCanceled
-    pub fn was_canceled(&self) -> bool {
-        self.was_canceled
-    }
+    // PORT: Go `WasCanceled` (exports.go:183) went with the threads
+    // (DEL-006): a check is never canceled.
 
     // Go: checker/exports.go:187 GetSignaturesOfType
     pub fn get_signatures_of_type_exported(

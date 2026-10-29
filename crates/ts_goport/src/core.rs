@@ -3764,8 +3764,8 @@ pub struct Diagnostic {
     /// Go `skippedOnNoEmit`: dropped from semantic diagnostics when noEmit is set.
     pub skipped_on_no_emit: bool,
     /// Go `repopulateInfo`: lets an incremental build recompute a module
-    /// resolution diagnostic chain. `Arc` because diagnostics cross the
-    /// checker threads.
+    /// resolution diagnostic chain. `Arc` as the port's checker threads
+    /// shared diagnostics until DEL-006 (ARC-002 may make it `Rc`).
     pub repopulate_info: Option<std::sync::Arc<crate::ast::RepopulateDiagnosticInfo>>,
 }
 
@@ -4712,8 +4712,8 @@ pub fn register_program_version(program: &'static GoProgram) {
     );
 }
 
-/// Sets the current program of this thread with no restore. Only for thread
-/// setup (`program::WorkerSeed` on checker and bind threads).
+/// Sets the current program of this thread with no restore: the program
+/// guards of `program::ls_program` and the setup of a test thread.
 pub fn set_thread_program(program: Option<&'static GoProgram>) {
     CURRENT.set(program);
 }

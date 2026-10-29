@@ -10,7 +10,6 @@
 //! `crate::flags` and are not repeated here.
 
 use crate::diagnostics::Message;
-use crate::gostd::Context;
 use crate::jsnum::{Number, PseudoBigInt};
 use crate::prelude::*;
 use std::sync::LazyLock;
@@ -844,8 +843,9 @@ impl FlatKey for TypeId {
 //   arenas at the end (`symbols`, `types`, `signatures`, `index_infos`,
 //   `type_predicates`, `mappers`, `inference_contexts`), see `PORTING.md`.
 // - `regExpScanner` (Go scanner) and `mu` are out of scope (scanner object,
-//   concurrency) and are not fields. The nil-able Go `ctx` is
-//   `Option<Context>`. `tracer` went with tracing (DEL-004).
+//   concurrency) and are not fields. `ctx` and `wasCanceled` (Go's
+//   cancellation from another goroutine) went with the threads (DEL-006).
+//   `tracer` went with tracing (DEL-004).
 //   `emitResolverLinks` (ts#64649) is `emit_resolver_links`.
 // - `sync.Once` fields become `bool` "done" flags.
 // - `*T` pools and shared structs (`*Relation`, `*Relater`,
@@ -897,7 +897,6 @@ pub struct Checker {
     pub can_collect_symbol_alias_accessibility_data: bool,
     // ts#64649, Go N' checker.go:893
     pub emit_resolver_links: crate::checker::emit_support::EmitResolverLinks,
-    pub was_canceled: bool,
     pub array_variances: SharedList<VarianceFlags>,
     pub globals: SymbolTable,
     pub evaluate: Evaluator,
@@ -1212,7 +1211,6 @@ pub struct Checker {
     pub _jsx_namespace: String,
     pub _jsx_factory_entity: Node,
     pub skip_direct_inference_nodes: FxHashSet<Node>,
-    pub ctx: Option<Context>,
     pub packages_map: FxHashMap<String, bool>,
     pub active_mappers: Vec<MapperId>,
     pub active_type_mappers_caches: Vec<ActiveMapperCache>,
@@ -1440,7 +1438,6 @@ impl Checker {
                 .verbatim_module_syntax
                 .is_false_or_unknown(),
             emit_resolver_links: Default::default(),
-            was_canceled: false,
             array_variances: vec![VarianceFlags::COVARIANT].into(),
             globals: SymbolTable::NIL,
             evaluate: nil_evaluator(),
@@ -1719,7 +1716,6 @@ impl Checker {
             _jsx_namespace: String::new(),
             _jsx_factory_entity: Node::NIL,
             skip_direct_inference_nodes: FxHashSet::default(),
-            ctx: None,
             packages_map: FxHashMap::default(),
             active_mappers: Vec::new(),
             active_type_mappers_caches: Vec::new(),

@@ -15,7 +15,12 @@
 > machinery (fast mode, lazy members, the flow walk skip, the hand-proved
 > memos, the THP guard, jemalloc, the `goport` release profile, the lib parse
 > and bind snapshots, resolve ahead and the environment switches) in
-> DEL-005. ARC-001 replaces this file with `docs/architecture.md`.
+> DEL-005; the threads (the checker pools and their id carry, parallel and
+> early bind, the parse workers and their shared caches, the free threads,
+> `GoThread`, the Go work groups, `errgroup`, `context`, timers, the
+> goroutine stack size and `GOMAXPROCS`) in DEL-006, which leaves one
+> checker per program on the caller's thread (see "Threads"). ARC-001
+> replaces this file with `docs/architecture.md`.
 
 This crate is a line-by-line port of pinned typescript-go
 `dc37b5249ab60e2bbce936f71b883e6c8136167e`
@@ -1150,287 +1155,45 @@ process (bin/tsgo.rs `unblock_go_signals`, `go_runtime_start`).
 
 ## Threads
 
+Since DEL-006 one compilation runs on one thread, the caller's (D-005): the
+loader, the binder and the checker spawn no thread, and the paragraphs of
+this file that describe pools, workers, seeds or free threads are history.
+
 - `prog()` is the current program of the thread. A one-program process
-  calls `core::set_prog` once, and every thread with no current program
-  reads that program. `WorkerSeed` sets it on checker and bind threads. A
-  multi-program process (watch, `tsc -b`, language server, tests)
-  registers each version with `core::register_program_version` and makes
-  one current for a scope with `core::enter_program`. There, `prog()`
-  panics on a thread with no current program.
-- Programs and the program state are read only after load, so they hold
-  only thread-safe data (`Arc`, `OnceLock`, `Mutex`).
-- Files bind in parallel, each into its own arena, and join the binder
-  lineage in file order (`program::bind_all`). The ids equal a serial bind.
-  A file version binds once (Go `BindOnce`): a later program version binds
-  only its new file versions and adds them to the same lineage. The
-  program's binder symbols (`program::bound_symbols()`, a `BoundSymbols`
-  guard) are a copy of the lineage in its `VersionTables`, so a release
-  frees them (lsshells M2c). A freeable file version starts and ends on a
-  chunk start (`SymbolArena::end_chunk`), so its ids and the ids after it
-  skip to that start, and its chunks are freed when it dies (M3d). Ids are
-  never used again.
-- Each program has its own checker pool. Each checker is made on its own
-  worker thread and stays there (Go `checkerPool`: 4 checkers, file `i`
-  goes to checker `i % 4`). The loading thread sends jobs and merges the
-  results in file order. `program::release_program` joins the workers of
-  the pool; the released program must not be current on the calling thread.
-- Thread-local state (synthetic nodes, node and symbol ids, lazy JSDoc,
-  caches) is per thread. A worker starts from a copy of the loading
-  thread's state (`WorkerSeed`), so each checker's results depend only on
-  its own files, not on thread timing.
+  calls `core::set_prog` once. A multi-program process (tests) registers
+  each version with `core::register_program_version` and makes one current
+  for a scope with `core::enter_program`.
+- The loader runs Go's single-threaded work group: the queued parse tasks
+  run last-queued-first on the loading thread (`FilesParser::run_queue`).
+- Files bind as Go binds them with `--singleThreaded`: last-queued-first,
+  each into its own arena, and the arenas join the binder lineage in file
+  order (`program::bind_all`). The ids of the classes with private names
+  are given after the bind, in that order (`give_private_name_class_ids`).
+- Each program has one checker (Go's pool of a `--singleThreaded`
+  program), made at its first use on the loading thread
+  (`program::program_checker`) and dropped by `program::release_program`.
+  `with_type_checker_for_file` lends it to a closure; every file has it.
+  The `checkers` and `singleThreaded` options are parsed and change
+  nothing (DEL-011 removes them).
+- Thread-local state (synthetic nodes, synthetic flow nodes, node and
+  symbol ids, lazy JSDoc, caches) is the loading thread's. A program
+  version that a release can free owns the synthetic nodes and synthetic
+  flow nodes made while it is current once its checker exists
+  (`ast::open_synthetic_owner_once`, `checker::open_synthetic_flow_owner`),
+  and the release frees them. The node and symbol id counters run on from
+  one program to the next on the thread, as Go's process counters do.
 - Symbol ids: Go has two kinds (ts#64711). A `valueSymbolLinks` read (Go
   `symbolLinkStore`) gives a symbol that has no id a block id: 2^48 + n,
   from a block of 256 ids that the store's generator takes from the block
-  counter (`ast::SymbolIdGenerator` in `ValueSymbolLinkStore`). An explicit
-  `ast.GetSymbolId` call (node builder, symbol accessibility, key builder,
-  enum relation key, emit resolver, `compareSymbols`, private names, LS,
-  API) gives a global id. A symbol keeps its first id, of either kind. The
-  port gives each kind where Go does. The store is a type of its own, so a
-  read that gives no id does not compile; the 2 reads of a pushed type
-  resolution (`get_noted`) and the parameter memo (`try_get_without_id`)
-  are the named exceptions. Ids reach output: a late-bound name holds an id
-  (`__@k@<id>`), the node builder counts its length toward truncation, and
-  `compareSymbols` compares names as text before ids (the member order of a
-  mapped type over unique symbols). So the block offset is Go's (15
-  digits). Go's node link stores also give block node ids; the port gives
-  none, as no node id reaches output. Each thread keeps both counters
-  (`ast::id_seed`): a lineage cell can hold a block id, so a thread must
-  not count blocks from 0 again. Go's checkers share the counters: a worker
-  skips the global ids that the other checkers' `NewChecker` gave to their
-  own symbols (`program::new_pool_checker`; none at the pin, as
-  `initializeChecker` reads links). It does not skip block ids: only their
-  order and length reach output. It does not skip the ids of binder
-  symbols that `NewChecker` gave (merge error texts): Go gives each of
-  those once in the pool. Go also gives each class with private names an
-  id at bind time (binder.go:375). The port's binds give no ids: the
-  binder notes the class (`FileBindData::private_name_classes`), and
-  `program::bind_all` gives the ids on the loading thread after the binds,
-  before the checkers copy its ids, in Go's `--singleThreaded` bind order
-  (last file first; Go's parallel bind races). The names hold a class key,
-  and the node builder and the API print Go's id (`go_symbol_name`). The 4
-  check-time private name sites give an id to the symbol that they look
-  in, as Go does: the class, or the symbol of the type that the site looks
-  in (`Checker::private_identifier_symbol_name`).
-
-  What is equal to Go and what is not:
-  - One checker (`--singleThreaded`, `--checkers 1`): each id comes where
-    Go's does, and the output of the gate projects is equal. The number of
-    blocks is not always equal: on Effect the port takes about 7% more
-    blocks than Go (linkids1 skeptic trace: Go 4,187, port 4,501; the first
-    difference is early). Only the order and length of block ids reach
-    output, so that output stays equal.
-  - More checkers in one program: each checker has its own id cells, and
-    does not see the ids that the other checkers gave. In Go the id is on
-    the symbol, so a checker sees them. Known gap: the idcarry1 case
-    b4only (a local `unique symbol` `hasInstance` and a mapped type over it
-    and `SymbolConstructor["hasInstance"]`) prints `2; 1` on Go with every
-    checker count (80 of 80 runs), and `1; 2` here with 3 and 4 checkers.
-    The fix is Go's model (one id per symbol for all threads, process
-    counters), which also makes the port's output race where Go's does.
-  - Ids that Go's checkers give at the same time race in Go (a lost
-    compare-and-swap burns an id, `ast/utilities.go:40`); the port burns
-    none.
-- Several programs in one process: Go's counters run on from one program
-  to the next, and a bound file keeps the ids of its symbols. Each checker
-  pool here hands the ids of its checkers back to the loading thread
-  (`program::CheckerPool::carry_symbol_ids`, `ast::carry_symbol_ids`), so
-  the next program's checkers start from them:
-  - `tsc -b` and watch mode (`program::carry_symbol_ids_of_every_pool`,
-    set while a build or a watch cycle runs): every pool made then, when its
-    task is built or before watch mode makes the next program
-    (`program::carry_symbol_ids_of`), or else when its program is
-    released. Each worker logs the global ids that it gave. The merge
-    keeps an id that the loading thread has. Else
-    the worker that gave the symbol an id first wins, by a clock (the ids
-    that the worker gave before it, of both kinds), as the first id wins in
-    Go. Only a pool of more than one worker counts its block ids for the
-    clock (`ast::record_symbol_ids`): each one then takes the other path of
-    `SymbolIdGenerator::next_id` (`at_last`). One worker's log order is
-    its clock order, so a one-checker pool, a `--singleThreaded` program
-    and a `tsc -p` without watch pay nothing per block id. A worker has one
-    generator and only it moves its block counter, so the log does not
-    list the blocks: block k starts k blocks after the counter at
-    `record_symbol_ids`. On a worker that counts its block ids, k * 256
-    block ids come before block k. A worker that does not count them (the
-    one worker of its pool) logs 0 there, as no clock is read. The global
-    counter counts on by the winning global ids and the
-    global ids of the workers' own symbols, in clock order; the block
-    counter counts on by every block, whole blocks in clock order of the
-    takes. The ids are new numbers, so two workers' ids do not collide.
-    With one worker and no id on the loading thread since the pool was
-    made, every id stays. This gives Go's output on the idcarry1 cases
-    build-def (default `#37 #38`, `--checkers 1` and `2` `#38 #39`), w1
-    (watch: default `#39`, `#40`, `--checkers 1` and `2` `#40`, `#41`) and
-    the main Go variant of b2 and build3def. The clock is a model of time:
-    with 4 checkers Go gives `SharedArrayBuffer` a block id before another
-    checker names it, and with 2 checkers the name comes first; the clock
-    picks both.
-  - A pool hands its ids on once, and only when it has no job, so the
-    loading thread does not wait for a check. Projects that Go's builders
-    build at the same time race in Go; here a task that is not built yet
-    when another starts hands its ids on later (idcarry1 privb-def: the
-    port prints `#1 #2 #3 #4`, one of Go's 4 variants; with `--builders 1`
-    both print `#1 #2 #5 #6`). Which tasks are built when another starts
-    depends on timing outside tests, as in Go; a test builds each task to
-    the end before the next one starts.
-  - wasm makes each checker of a pool at its first job. Before a pool
-    that carries hands its ids on (when its task is built or watch mode
-    makes the next program, when its program is released, and before the
-    next `--singleThreaded` pool takes them), it makes each checker that
-    had no job (`program::make_unmade_checkers`), with the pool's program
-    current and outside the `POOLS` borrow. Go makes every checker of a
-    pool at once
-    (checkerpool.go:367), and a native worker makes its checker when it
-    starts, so the ids of each `NewChecker` count. A checker has no job
-    when a syntax error stops the check (program.go:2066) and it owns no
-    emitted file.
-  - A one-checker pool of a `--singleThreaded` program (on the command
-    line or in the project tsconfig, `program::single_threaded`) also
-    hands its ids on when the next such pool is made or the next such
-    program binds, after its jobs. With more `tsc -b` builders the pool of
-    each such project first waits for the check and emit of the last one
-    (`symbol_id_carry_start`), so their checks run one after the other,
-    where Go's builders run them at once. This is a speed cost only.
-  - The API `emitProgram` of a project whose tsconfig has
-    `"singleThreaded": true`. Its one-checker compile pool is on the
-    dispatch thread. When the pool stops or the next such pool is made, and
-    the dispatch thread gave no ids after the pool was made, the dispatch
-    thread counts on from the ids of the emit. Such a pool, outside `tsc -b`
-    and watch mode (`program::IdCarry::only_from`), keeps no log: its
-    worker's ids keep their numbers, and its counters become the dispatch
-    thread's. So the API symbol handles
-    (symbol ids) that come after are larger. The handles that the client
-    already has do not change. Go emits with the project's checkers, which
-    share the one counter with the other requests, so its later handles
-    also count on after an emit, but not by the same number.
-
-  Other API pools and the language server's programs and search threads
-  do not carry ids: each program's checkers count from the loading
-  thread's ids. This includes the API build orchestrator (`handleBuild`,
-  ts#64158): it builds `tsc -b` tasks but does not call
-  `carry_symbol_ids_of_every_pool`, so only its one-checker
-  `--singleThreaded` pools carry, as above. Go's builds there share the
-  process counters with the other requests, so a later build counts on
-  from the ids before it. Known gap; no test covers it.
-- One thread can hold checkers of several programs (the language server's
-  dispatch thread). Make a checker's program current while the checker runs
-  (`core::enter_program`): the `program.rs` functions that checker code
-  calls read `prog()`. The ids of the symbols that a checker adds are kept
-  per checker arena (`SymbolArena::for_checker`, `ast::get_symbol_id`), and
-  the module specifier caches per program (`modulespecifiers/host.rs`), so
-  checkers of different programs do not share them.
-- The Go frontend program is not thread-safe. Only the loading thread reads
-  it (one frontend per program version); checker code reads the copies in
-  `program::go_frontend::GoSharedState`.
-- Emit (`emitter/`, `transformers/`, `printer/`, `bin/goport_emit.rs`)
-  runs each file on its checker's thread with no checker borrowed
-  (`program::run_on_checker_threads_for_files`); the emit resolver borrows
-  the checker itself.
-- Each program also has an emit pool (not in Go; `program::send_emit_pool_jobs`):
-  up to 32 threads with no checker, one per core, made on the first emit
-  that uses it. There is no pool when the cores are not more than the
-  checkers: then it has no spare core and only slows the checker threads.
-  The JS part of a file goes there when its transforms make no checker
-  call (`emitter::emitter::js_emit_needs_checker`: Go's binder
-  reference resolver case of `getScriptTransformers`, and no enum in the
-  file). The d.ts part, and a JS part that needs the checker, stay on the
-  checker thread, so each checker gets the same calls in the same order.
-  The pool's emit resolver panics on every call
-  (`emitter::no_checker`), so a wrong rule ends the run (exit 70) and
-  cannot change an output. The binder reference resolver reads the
-  program's binder symbols (`transformers::reference_resolver::BinderSymbols`),
-  on every thread. A d.ts part waits for its file's JS part before it
-  writes, so a file's outputs are written in Go's order. It also waits for
-  the JS transforms before its own transforms, and imports what they wrote
-  on parse-tree nodes (ts#64649: Go runs both parts of a file in one emit
-  context; `printer::emit_context::ParseEmitNodes`). A file whose two
-  parts run on its checker (the twins below) does the same. The pool is off
-  with `--singleThreaded`, `--generateTrace`, an emit called on a checker
-  thread and a process with no spare core.
-  With `noEmit` or `emitDeclarationOnly` no JS part moves. An emit that
-  moves no JS part runs as with the pool off and makes no pool. The
-  language server does not emit through `program_emit`.
-- While the emit pool is on, each checker thread also has a twin (not in
-  Go; `program::send_dts_twin_job`): a thread with no checker that prints
-  and writes the parts whose transforms ran on the checker, so the
-  checker goes on with its next file. The d.ts part of a split file prints
-  there. So do both parts of a file whose JS transforms call the checker
-  (jstwin1, `program_emit::emit_on_twin`): the checker runs the JS
-  transforms, then the declaration transforms, as before, and the twin
-  prints and writes the JS part, then the d.ts part, in Go's order (map,
-  JS, declaration map, d.ts). Each job brings the transformed tree, a copy
-  of the synthetic nodes that it reaches (`PrintPack`) and the side
-  tables of its emit context. The twin's emit host has no checker, so a
-  checker call in a print ends the run (exit 70). A panic in the
-  declaration transforms goes on after the twin wrote the JS part, as in
-  Go. A panic in the JS print on the twin comes after the checker ran the
-  declaration transforms, which Go does not run then (`emit_on_twin` says
-  what differs). A forced emit and a builder signature emit stay on the
-  checker.
-- The content mapper host is dispatch-thread state (`contentmapper`
-  module docs). Each mapper connection (`contentmapper::muxconn::MuxConn`)
-  reads on its own thread, as Go's `AsyncConn.Run` goroutine does, and
-  answers a request from the mapper on a short thread (Go `handlers.Go`).
-  Once the loader's transform of a first file of a mapper opened the
-  mapper project, the parse workers send the transform requests of the
-  later files of that mapper (`ConcurrentTransform`) and parse the virtual
-  texts, as Go's parse goroutines do. The loader takes each result in load
-  order (`take_prefetched_mapped`), so a file gets one request, and the
-  ids, diagnostics and failure budget are those of a serial load. Mapped
-  jobs have their own workers (as many as the parse workers), because such a job mostly waits for the mapper. The
-  compiler host, the `tsc -b` project host and the watch host take part
-  (`CompilerHost::prefetch_content_mapped`); the language server
-  transforms on its dispatch thread.
-- A thread that runs Go code (the work thread of a binary, the parse,
-  bind, checker, emit, search and goroutine threads, the `tsc -b` config
-  and build info threads, the file watcher thread and the LSP read thread)
-  gets the stack size of `gostd::stack::max_stack_size`: 1 GiB, the Go
-  maximum goroutine stack. A Rust stack does not grow, so it is reserved
-  at the start. Under an address space or data limit (`ulimit -v`,
-  `ulimit -d`), the size is 1/64 of the limit and glibc malloc gets one
-  arena (`ThreadBudget::glibc_tunables`), so the threads start and the
-  heap keeps room. The 1/64 share does not count the threads, so with many
-  checkers a run under a low limit can still fail where Go runs (see
-  `gostd/stack.rs`).
-- `tsc -p` with an incremental program starts its emit with the check (not
-  in Go; `incremental::Program::start_check_and_emit`). Go waits for the
-  whole check, reads the global diagnostics again, then emits. Here the
-  loading thread sends each checker its check job, its global diagnostics
-  job and its emit jobs in that order, with no wait between them, and the
-  pool jobs go out at the same time. Each checker thread runs the same jobs
-  in the same order as with the waits, so each checker emits when its own
-  check ends and the pool emits the JS parts during the check. All state
-  that emit writes is per thread, per checker, per emit, loading thread
-  only or a pure cache, except the file system: a check can probe files
-  (the TS2834/TS2835 import extension suggestion, module specifiers in type
-  text). `program_emit::emit_can_start_with_check` starts early only when
-  no such probe can reach an output (no extensionless relative import in a
-  checked file with node16 or nodenext, no program file in `outDir` or
-  `declarationDir`, no `node_modules` in them, no `preserveSymlinks`, no
-  `outFile`). `noEmit`, `noEmitOnError`, `--singleThreaded` and a trace
-  keep Go's order. `tsc -b`, watch, the plain
-  program and the goport bins do not start early. With the early start
-  (and in `tsc -b`, which starts the check when it makes the program),
-  `--extendedDiagnostics` "Check time" is the time that `start_check`
-  spent on the affected files (`Program::take_started_check_time`) plus
-  the wait for the check, less the nested declaration emit time, as in Go.
-  "Emit time" is that nested emit time plus the wait for the rest of the
-  emit.
-- In `programToSnapshot` the referenced files job of each file also
-  compares the new set with the old one (`ReferencedFiles::same_as_old`;
-  t3inc2), as Go does in its per-file work group (programtosnapshot.go:111),
-  not on the loading thread. The job gives back the old set when it has the
-  same program files in another order
-  (`ReferencedFileSet::same_as`): a set read from build info is in file id
-  order, and no reader of a set of program files depends on its order (Go
-  iterates a set in random order). On T3 Code apps/web after a contracts
-  change (327,661 references), the loading thread's own work in the change
-  loop went from about 29 ms to about 16 ms.
-- Transformers return factory (synthetic) SourceFiles. `source_file_info`
-  and the printer's identifier set map one to the parsed file with the same
-  path (Go `copyFrom`). `get_ecma_line_starts` caches its line map by node,
-  because all synthetic nodes share one file index. Read fields that the
-  transforms set with `source_file_parser_fields`.
+  counter (`ast::SymbolIdGenerator`). An explicit `ast.GetSymbolId` call
+  gives a global id. A symbol keeps its first id, of either kind. Ids reach
+  output: a late-bound name holds an id (`__@k@<id>`), the node builder
+  counts its length toward truncation, and `compareSymbols` compares names
+  as text before ids. The ids of the symbols that a checker adds are kept
+  per checker arena (`SymbolArena::for_checker`, `ast::get_symbol_id`).
+- The host gives the compile thread `program::COMPILE_STACK_BYTES` (1 GiB,
+  Go's maximum goroutine stack; D-043) until every recursion is bounded
+  for the runtime's 16 MiB.
 
 ## Release builds
 

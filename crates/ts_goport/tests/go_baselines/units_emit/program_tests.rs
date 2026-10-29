@@ -17,7 +17,6 @@ use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{CompilerHost, new_compiler_host};
 use ts_goport::frontend::tsoptions::{ParseConfigHost, get_parsed_command_line_of_config_file};
 use ts_goport::frontend::vfs::{Fs, Replacements, wrapvfs_wrap};
-use ts_goport::gostd::context;
 use ts_goport::prelude::*;
 use ts_goport::program::ls_program;
 
@@ -521,7 +520,7 @@ foo.bar;";
         let p = new_program_with_config(map_fs.fs(), cd, Rc::new(parsed.expect("parsed config")));
         let _current = ls_program::enter(&p);
         ls_program::bind_source_files(&p);
-        let (c, done) = ls_program::get_type_checker(&p, &context::background());
+        let (c, done) = ls_program::get_type_checker(&p);
         let file = source_file(&p, "/foo.ts").root;
         let statements = file.statements();
         let interface_id = statements.get(0).name();
@@ -585,11 +584,10 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
                 new_program_with_config(map_fs.fs(), "/", Rc::new(parsed.expect("parsed config")));
             let _current = ls_program::enter(&p);
             let file = source_file(&p, "/a.ts").root;
-            let codes: Vec<i32> =
-                ls_program::get_semantic_diagnostics(&p, &context::background(), file)
-                    .iter()
-                    .map(Diagnostic::code)
-                    .collect();
+            let codes: Vec<i32> = ls_program::get_semantic_diagnostics(&p, file)
+                .iter()
+                .map(Diagnostic::code)
+                .collect();
             assert_eq!(codes, Vec::<i32>::new());
         },
     );
@@ -702,7 +700,7 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
                 new_program_with_config(map_fs.fs(), "/", Rc::new(parsed.expect("parsed config")));
             let _current = ls_program::enter(&p);
             ls_program::bind_source_files(&p);
-            let (checker, done) = ls_program::get_type_checker(&p, &context::background());
+            let (checker, done) = ls_program::get_type_checker(&p);
             let statements = source_file(&p, "/a.ts").root.statements();
             {
                 let mut c = checker.borrow_mut();
@@ -801,7 +799,6 @@ fn install_like_tsc(config: &str) {
     ts_goport::program::install_new_program(ts_goport::frontend::compiler::ProgramOptions {
         host,
         config: Rc::new(parsed.expect("a parsed config")),
-        single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,

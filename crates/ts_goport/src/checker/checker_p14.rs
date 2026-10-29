@@ -2084,11 +2084,7 @@ mod binary_chain_tests {
     fn check_on_a_stack(stack: usize, name: &'static str, text: String) -> Vec<String> {
         on_a_stack(stack, name, text, move |checker, file| {
             let diagnostics = crate::program::sort_and_deduplicate_diagnostics(
-                crate::program::get_semantic_diagnostics_with_checker(
-                    &crate::gostd::context::background(),
-                    checker,
-                    file,
-                ),
+                crate::program::get_semantic_diagnostics_with_checker(checker, file),
             );
             diagnostics
                 .iter()

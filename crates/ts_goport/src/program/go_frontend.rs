@@ -13,7 +13,7 @@ use crate::diagnostics::Message;
 use crate::frontend::bundled;
 use crate::frontend::compiler::{
     NewProgram, ProgramOptions, TraceFn, new_cached_fs_compiler_host, new_program,
-    start_default_lib_prefetch, with_loader_state_forgotten,
+    with_loader_state_forgotten,
 };
 use crate::frontend::parser::{ParsedSourceFile, SourceFileParseOptions};
 use crate::frontend::tsoptions::{
@@ -62,9 +62,6 @@ pub(super) struct GoSharedState {
     /// Shared with the version this one was updated from when the frontend
     /// shares the cache (Go `tryReuse`).
     known_symlinks: OnceLock<Arc<crate::modulespecifiers::symlinks::KnownSymlinks>>,
-    /// The loading thread's part of `known_symlinks`, when another thread
-    /// can finish it (`SymlinkSeed`, `build_lazy_shared_state`).
-    symlink_seed: SymlinkSeedSlot,
     /// Go `processedFiles.sourceFilesFoundSearchingNodeModules`, by path.
     /// Shared like `resolved_modules`.
     source_files_found_searching_node_modules: Arc<FxHashSet<String>>,
@@ -93,34 +90,14 @@ thread_local! {
     /// Go `SourceFile.jsdocCache` entries added by lazy JSDoc parses on this
     /// thread. PORT: the parsed file is shared and read only, so the lazy
     /// entries live here. The slices are leaked to give `NodeSlice` a static
-    /// borrow. The parsed nodes are synthetic nodes of this thread, so each
-    /// thread keeps its own entries (see `WorkerSeed`). The entries of a
+    /// borrow. The parsed nodes are synthetic nodes of this thread. The entries of a
     /// dead file version go, and so do its JSDoc nodes (a file scope,
     /// `resolve_lazy_js_doc`).
     static LAZY_JSDOC: RefCell<PerFileMap<&'static [Node]>> = const { RefCell::new(PerFileMap::new()) };
-    /// The file system of a checker worker thread (Go `host.FS()` without
-    /// the cache; the program's `HostFsCache` caches its answers).
-    static WORKER_FS: Rc<dyn Fs> = bundled::wrap_fs(osvfs_fs());
-}
-
-/// The lazy JSDoc entries of this thread, to seed a checker worker.
-pub(super) fn lazy_jsdoc_seed() -> PerFileMap<&'static [Node]> {
-    LAZY_JSDOC.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        // The copy has no entries of dead file versions.
-        cache.write();
-        cache.clone()
-    })
-}
-
-/// The number of lazy JSDoc entries on this thread.
-pub(super) fn lazy_jsdoc_count() -> usize {
-    LAZY_JSDOC.with(|cache| cache.borrow().len())
-}
-
-/// Installs the entries of `lazy_jsdoc_seed` on a new checker worker.
-pub(super) fn install_lazy_jsdoc_seed(seed: PerFileMap<&'static [Node]>) {
-    LAZY_JSDOC.with(|cache| *cache.borrow_mut() = seed);
+    /// The file system of a program with no frontend program on this
+    /// thread (Go `host.FS()` without the cache; the program's
+    /// `HostFsCache` caches its answers).
+    static OS_FS: Rc<dyn Fs> = bundled::wrap_fs(osvfs_fs());
 }
 
 /// Go `tsc.System` as `ParseConfigHost` (FS and current directory).
@@ -212,31 +189,20 @@ pub(super) fn mark_freeable_parses(np: &NewProgram) {
 }
 
 // Go: compiler/program.go:2343 GetSymlinkCache (`get_go_symlink_cache`)
-// PORT: Go builds the cache on first use, on any goroutine. The port
-// builds it from the frontend program, which only the loading thread has,
-// and keeps a thread-safe copy in the program's shared state. The loading
-// thread builds it on first use. A thread seeded from it finishes the
-// seed that the loading thread made when it seeded the thread
-// (`build_lazy_shared_state`), or finds the cache built.
-pub(super) fn known_symlinks() -> Arc<crate::modulespecifiers::symlinks::KnownSymlinks> {
+// PORT: Go builds the cache on first use. The port builds it from the
+// frontend program of the loading thread, and keeps a copy in the
+// program's shared state, where the checker reads it. None for a program
+// with no frontend program on this thread.
+pub(super) fn known_symlinks() -> Option<Arc<crate::modulespecifiers::symlinks::KnownSymlinks>> {
     if let Some(built) = with_go(GoSharedState::built_known_symlinks) {
-        return built;
+        return Some(built);
     }
     let id = prog().id;
-    let Some(frontend) = FRONTENDS.with(|frontends| frontends.borrow().get(&id).cloned()) else {
-        // A seeded thread: the first one finishes the seed, and a thread
-        // that asks meanwhile waits for it (`OnceLock::get_or_init`).
-        return with_go(|go| finish_symlink_seed(go, SymlinkSeed::finish));
-    };
-    // PORT: the parallel bind seeds threads while the project host still
-    // tracks its file system calls, before Go makes any use of the cache. A
-    // Go first use after the host is frozen (project/compilerhost.go:57)
-    // makes no tracked calls. So when the frontend has not built its value,
-    // the copy is built with the tracking paused, and the frontend's own
-    // value is left for its first use (the auto-import registry, which can
-    // come before the freeze, as in Go). Else a node_modules/<dependency>
-    // Created event marks the project dirty where Go only clones the
-    // snapshot (editfuzz3 H3).
+    let frontend = FRONTENDS.with(|frontends| frontends.borrow().get(&id).cloned())?;
+    // PORT: a Go first use after the project host is frozen
+    // (project/compilerhost.go:57) makes no tracked calls. So when the
+    // frontend has not built its value, the copy is built with the tracking
+    // paused, and the frontend's own value is left for its first use.
     let copy = match frontend.symlink_cache_if_built() {
         Some(built) => Arc::new((*built).clone()),
         None => {
@@ -244,325 +210,12 @@ pub(super) fn known_symlinks() -> Arc<crate::modulespecifiers::symlinks::KnownSy
             frontend
                 .host()
                 .without_fs_tracking(&mut || built = Some(frontend.build_symlink_cache()));
-            Arc::new(built.expect("without_fs_tracking runs its callback"))
+            Arc::new(built?)
         }
     };
-    with_go(|go| {
-        let built = Arc::clone(go.known_symlinks.get_or_init(|| copy));
-        // No thread finishes the seed now: free it and the load's lookups
-        // that it keeps.
-        go.symlink_seed.discard();
-        built
-    })
-}
-
-/// `known_symlinks` on a seeded thread: the cache, which the first caller
-/// makes with `finish` from the loading thread's seed. A caller that comes
-/// meanwhile waits for it (`OnceLock::get_or_init`).
-fn finish_symlink_seed(
-    go: &GoSharedState,
-    finish: impl FnOnce(SymlinkSeed) -> crate::modulespecifiers::symlinks::KnownSymlinks,
-) -> Arc<crate::modulespecifiers::symlinks::KnownSymlinks> {
-    Arc::clone(
-        go.known_symlinks
-            .get_or_init(|| Arc::new(go.symlink_seed.finish(finish))),
-    )
-}
-
-/// Makes the shared state values that the current program makes on first
-/// use (`known_symlinks`) ready for a thread seeded from this one
-/// (`WorkerSeed`), when this thread loaded the program: a seeded thread
-/// cannot read the frontend program. For the symlink cache, that is its
-/// seed (`SymlinkSeed`), which makes no file system call, so a program that
-/// never uses the cache makes none of its `realpath` calls, as in Go. Where
-/// a seed cannot be finished on another thread (`SymlinkSeed::of`), the
-/// cache itself. Does nothing on another thread, which was seeded after
-/// this, or for a program without a Go frontend.
-// PERF (syscut1): the cache took 62 `realpath` calls (open, readlink,
-// close) in a VS Code `--noEmit` check, where Go makes none.
-pub(super) fn build_lazy_shared_state() {
-    let id = prog().id;
-    let Some(frontend) = FRONTENDS.with(|frontends| frontends.borrow().get(&id).cloned()) else {
-        return;
-    };
-    let ready = with_go(|go| go.known_symlinks.get().is_some() || go.symlink_seed.is_set());
-    if ready {
-        return;
-    }
-    match SymlinkSeed::of(&frontend) {
-        Some(seed) => with_go(|go| go.symlink_seed.set(seed)),
-        None => {
-            let _ = known_symlinks();
-        }
-    }
-}
-
-/// The symlink cache seed of a program (`SymlinkSeed`), until the first
-/// thread that uses the cache takes it to finish it (`finish`). A seed that
-/// no thread finishes (the loading thread built the cache itself, or no
-/// thread used it) frees with the load's lookups that it keeps on the free
-/// thread (`SymlinkSeed::free`): when the cache is built (`discard`), or
-/// when the program's shared state drops.
-// PORT: not in Go (see `SymlinkSeed`).
-#[derive(Default)]
-pub(super) struct SymlinkSeedSlot(std::sync::Mutex<SeedState>);
-
-#[derive(Default)]
-enum SeedState {
-    /// The loading thread made no seed yet, or the seed is gone: a thread
-    /// finished it, or the loading thread built the cache.
-    #[default]
-    Empty,
-    Ready(SymlinkSeed),
-    /// The finish of the seed panicked, and this is a copy of its payload.
-    /// The seed is gone, so each later user of the cache raises it again.
-    Panicked(FinishPanic),
-}
-
-impl SymlinkSeedSlot {
-    fn lock(&self) -> std::sync::MutexGuard<'_, SeedState> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// True when the loading thread made the seed: it is here, or its
-    /// finish panicked.
-    fn is_set(&self) -> bool {
-        !matches!(*self.lock(), SeedState::Empty)
-    }
-
-    fn set(&self, seed: SymlinkSeed) {
-        *self.lock() = SeedState::Ready(seed);
-    }
-
-    /// The symlink cache: the seed finished with `finish`, for the first
-    /// thread that uses the cache. When `finish` panics, its panic goes on,
-    /// and each later caller raises a copy of it: the seed is gone, and the
-    /// first panic is the cause.
-    fn finish(
-        &self,
-        finish: impl FnOnce(SymlinkSeed) -> crate::modulespecifiers::symlinks::KnownSymlinks,
-    ) -> crate::modulespecifiers::symlinks::KnownSymlinks {
-        let seed = {
-            let mut state = self.lock();
-            match std::mem::take(&mut *state) {
-                SeedState::Ready(seed) => seed,
-                SeedState::Panicked(panic) => {
-                    let again = panic.copy();
-                    *state = SeedState::Panicked(panic);
-                    drop(state);
-                    again.raise()
-                }
-                SeedState::Empty => {
-                    drop(state);
-                    panic!(
-                        "the loading thread made the symlink cache seed (`build_lazy_shared_state`)"
-                    )
-                }
-            }
-        };
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finish(seed))) {
-            Ok(symlinks) => symlinks,
-            Err(payload) => {
-                *self.lock() = SeedState::Panicked(FinishPanic::of(&*payload));
-                std::panic::resume_unwind(payload)
-            }
-        }
-    }
-
-    /// Lets go of the seed (`SymlinkSeed::free`): the cache is built.
-    fn discard(&self) {
-        let state = std::mem::take(&mut *self.lock());
-        if let SeedState::Ready(seed) = state {
-            seed.free();
-        }
-    }
-}
-
-impl Drop for SymlinkSeedSlot {
-    fn drop(&mut self) {
-        self.discard();
-    }
-}
-
-/// A copy of the payload of a panic in `SymlinkSeed::finish`
-/// (`SymlinkSeedSlot::finish`): a Go panic (`GoPanic`), so that the run
-/// ends as Go ends it whichever thread reports it, or the text of any
-/// other panic.
-enum FinishPanic {
-    Go(crate::core::GoPanic),
-    Text(String),
-}
-
-impl FinishPanic {
-    fn of(payload: &(dyn std::any::Any + Send)) -> Self {
-        if let Some(panic) = payload.downcast_ref::<crate::core::GoPanic>() {
-            return FinishPanic::Go(crate::core::GoPanic {
-                message: panic.message.clone(),
-                go_type: panic.go_type,
-                repanicked: panic.repanicked,
-                recovered_before: panic.recovered_before.clone(),
-                fault_address: panic.fault_address,
-                location: panic.location,
-            });
-        }
-        let text = payload
-            .downcast_ref::<&str>()
-            .map(|text| (*text).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            // The text that Rust prints for any other payload.
-            .unwrap_or_else(|| "Box<dyn Any>".to_string());
-        FinishPanic::Text(text)
-    }
-
-    fn copy(&self) -> Self {
-        match self {
-            FinishPanic::Go(panic) => FinishPanic::of(panic),
-            FinishPanic::Text(text) => FinishPanic::Text(text.clone()),
-        }
-    }
-
-    fn raise(self) -> ! {
-        match self {
-            FinishPanic::Go(panic) => std::panic::panic_any(panic),
-            FinishPanic::Text(text) => std::panic::panic_any(text),
-        }
-    }
-}
-
-/// The loading thread's part of the symlink cache
-/// (`NewProgram::symlink_cache_seed`), and what a resolver of the program
-/// needs, so that the thread that first uses the cache finishes it with its
-/// own resolver (`finish`).
-// PORT: not in Go, where any goroutine reads the program (see
-// `known_symlinks`).
-pub(super) struct SymlinkSeed {
-    seed: crate::frontend::compiler::SymlinkCacheSeed,
-    options: crate::options::CompilerOptions,
-    typings_location: String,
-    project_name: String,
-    current_directory: String,
-    /// The lookups of the program's host (Go `p.Host().FS()`, a
-    /// `cachedvfs`) that another thread can read. `None` when it has none
-    /// (see `of`).
-    stats: Option<crate::frontend::compiler::HostStatCache>,
-}
-
-impl SymlinkSeed {
-    /// The seed of `frontend`. `None` where the loading thread builds the
-    /// cache itself: a host that does not show the plain OS file system (a
-    /// new resolver of another thread would not see its files), and a
-    /// program that
-    /// emits declarations, which uses the cache.
-    ///
-    /// A load with no parse workers leaves its lookups only in the host's
-    /// `CachedFs`, which only the loading thread reads. These are
-    /// `--singleThreaded` (`FilesParser::parse` starts no workers; its one
-    /// checker has a thread of its own), and the loads where
-    /// `parse_workers_enabled` is false: a thread budget of 1 CPU and a load
-    /// inside another load's prefetch.
-    /// Its seed has none, so the finish makes the lookups that it needs
-    /// (`HostStatCache::empty`). This is nearer to Go, which builds the
-    /// cache on first use in every mode (program.go:2330 `GetSymlinkCache`).
-    // PERF (followups66): the eager build of a `--singleThreaded` VS Code
-    // `--noEmit` check made 61 more readlink calls than the default mode.
-    fn of(frontend: &NewProgram) -> Option<Self> {
-        use crate::frontend::compiler::HostStatCache;
-        let stats = frontend
-            .host()
-            .stat_cache()
-            .map(HostStatCache::Build)
-            .or_else(|| frontend.load_stats.take());
-        let options = frontend.options();
-        if !frontend.host().is_plain_os_fs()
-            || (options.get_emit_declarations() && !options.no_emit.is_true())
-        {
-            if let Some(stats) = stats {
-                stats.free();
-            }
-            return None;
-        }
-        Some(SymlinkSeed {
-            seed: frontend.symlink_cache_seed(),
-            options: options.clone(),
-            typings_location: frontend.get_global_typings_cache_location(),
-            project_name: frontend.opts.project_name.clone(),
-            current_directory: frontend.host().get_current_directory(),
-            stats,
-        })
-    }
-
-    /// Lets go of a seed that no thread finishes (`SymlinkSeedSlot::discard`):
-    /// the loading thread built the cache itself, or the program's tables
-    /// dropped with the seed unused. A seed with lookups goes to the free
-    /// thread (`drop_in_background`). A load's lookups
-    /// (`HostStatCache::Load`) come only from a load with parse workers,
-    /// which started that thread. A seed with no lookups (a load with no
-    /// parse workers, see `of`) is small and drops here, so that run starts
-    /// no thread for it.
-    ///
-    /// In `tsc -b` the seed holds only a reference to the build host's
-    /// lookups (`HostStatCache::Build`), and the host keeps them for the
-    /// whole build. The seed goes to the free thread too, and only the seed
-    /// and that reference free there (`HostStatCache::free` drops a `Build`
-    /// in place). The orchestrator releases a task's program when the task
-    /// is built (`release_task_program`). The tables drop then, or when the
-    /// last checker thread that holds them ends.
-    fn free(self) {
-        if self.stats.is_some() {
-            crate::program::drop_in_background(self);
-        }
-    }
-
-    /// The symlink cache: the seed finished with a new resolver of the
-    /// program on the OS file system of this thread, with the lookups of
-    /// the host (Go `newResolver`, program.go:191, on the host's
-    /// `cachedvfs`).
-    fn finish(self) -> crate::modulespecifiers::symlinks::KnownSymlinks {
-        use crate::frontend::module::{ResolutionHost, ResolverOptions, new_resolver};
-        struct OsHost {
-            fs: Rc<dyn Fs>,
-            current_directory: String,
-        }
-        impl ResolutionHost for OsHost {
-            fn fs(&self) -> &dyn Fs {
-                &*self.fs
-            }
-            fn get_current_directory(&self) -> &str {
-                &self.current_directory
-            }
-        }
-        // The finish's own lookups, when the host has none that this thread
-        // can read, are few: they drop here with the resolver.
-        let stats = self.stats.clone();
-        let resolver = new_resolver(ResolverOptions {
-            host: Some(Rc::new(OsHost {
-                fs: Rc::new(crate::frontend::compiler::HostStatFs::new(
-                    self.stats
-                        .unwrap_or_else(crate::frontend::compiler::HostStatCache::empty),
-                )),
-                current_directory: self.current_directory,
-            })),
-            compiler_options: Some(Rc::new(self.options)),
-            typings_location: self.typings_location,
-            project_name: self.project_name,
-            extra_extensions: Vec::new(),
-            package_json_cache: None,
-        });
-        let symlinks = self.seed.finish(|dep, package_json_name| {
-            resolver.resolve_package_directory(
-                dep,
-                package_json_name,
-                crate::options::RESOLUTION_MODE_COMMON_JS,
-            )
-        });
-        drop(resolver);
-        if let Some(stats) = stats {
-            stats.free();
-        }
-        symlinks
-    }
+    Some(with_go(|go| {
+        Arc::clone(go.known_symlinks.get_or_init(|| copy))
+    }))
 }
 
 /// `new_program_version` (program.rs).
@@ -587,8 +240,8 @@ pub(super) fn new_program_version(
 
 /// Builds the include processor diagnostics of `p`, the current program,
 /// where Go first reads them (`GetProgramDiagnostics`), or after the bind
-/// that comes before any checker read (`create_checkers`, and the bind of a
-/// project version). Does nothing when they are built.
+/// that comes before any checker read (`program::program_checker`, and
+/// `ls_program::bind_source_files`). Does nothing when they are built.
 pub(super) fn fill_include_diagnostics(p: &NewProgram) {
     let tables = held_tables(prog());
     if let Some(go) = &tables.go {
@@ -692,12 +345,12 @@ pub(crate) fn cached_lazy_js_doc(node: Node) -> Option<&'static [Node]> {
 }
 
 // Go: compiler/program.go:146 FileExists (the Go frontend program)
-// PORT: the loading thread asks the program host (with its cache). Another
-// thread (a checker worker) cannot read that cache. It asks the program's
-// thread-safe cache (Go `cachedvfs.FS`, compiler/host.go:49), which asks
-// this thread's copy of the file system on a miss. Module specifier
-// generation probes the same paths for many types (`tryGetAnyFileFromPath`):
-// realworld3 lexical made 8.6M uncached stat calls, Go 8,768.
+// PORT: the loading thread asks the program host (with its cache). A
+// program with no frontend program on this thread asks the program's cache
+// (Go `cachedvfs.FS`, compiler/host.go:49), which asks the OS file system
+// on a miss. Module specifier generation probes the same paths for many
+// types (`tryGetAnyFileFromPath`): realworld3 lexical made 8.6M uncached
+// stat calls, Go 8,768.
 pub(super) fn file_exists(path: &str) -> bool {
     let id = prog().id;
     if let Some(go) = FRONTENDS.with(|frontends| frontends.borrow().get(&id).cloned()) {
@@ -706,7 +359,7 @@ pub(super) fn file_exists(path: &str) -> bool {
     super::with_tables(|tables| {
         tables
             .host_fs_cache
-            .file_exists(path, || WORKER_FS.with(|fs| fs.file_exists(path)))
+            .file_exists(path, || OS_FS.with(|fs| fs.file_exists(path)))
     })
 }
 
@@ -829,15 +482,6 @@ fn load_config(
         return Err(messages.join("\n"));
     }
     let config = config.ok_or_else(|| format!("cannot parse {config_abs}"))?;
-    // PERF: the default lib and root file parses start now, before the
-    // host and the loader exist (`start_default_lib_prefetch`).
-    start_default_lib_prefetch(
-        &config,
-        &cwd,
-        fs.use_case_sensitive_file_names(),
-        &bundled::lib_path(),
-        true,
-    );
 
     // Go: tsc.go:307 NewCachedFSCompilerHost, tsc.go:321 NewProgram.
     // PORT: Go's last argument, the content mapper project (tsgo#4712), went
@@ -846,7 +490,6 @@ fn load_config(
     Ok(ProgramOptions {
         host,
         config: Rc::new(config),
-        single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
@@ -856,12 +499,7 @@ fn load_config(
 
 /// Go `compiler.NewProgram` for a config that is already parsed. It builds
 /// the Go files and installs the program for the process. Call it once.
-/// With `early_bind` the files start to bind when they are published
-/// (`program::start_early_bind`).
-pub(super) fn install_new_program(
-    opts: ProgramOptions,
-    early_bind: bool,
-) -> Result<&'static GoProgram, String> {
+pub(super) fn install_new_program(opts: ProgramOptions) -> Result<&'static GoProgram, String> {
     let cwd = current_directory()?;
     // PERF: the program of a one-program process is never freed, so its
     // loader state is not freed either (`with_loader_state_forgotten`). The
@@ -869,21 +507,13 @@ pub(super) fn install_new_program(
     // exit, so the exit does not free it either.
     let new_program = Rc::new(with_loader_state_forgotten(|| new_program(opts)));
     std::mem::forget(Rc::clone(&new_program));
-    Ok(build_program(
-        &new_program,
-        Entry::Only { early_bind },
-        cwd,
-        None,
-        false,
-    ))
+    Ok(build_program(&new_program, Entry::Only, cwd, None, false))
 }
 
 /// How `build_program` makes a program known.
 enum Entry {
-    /// The program of a one-program process (`core::set_prog`). With
-    /// `early_bind` its files start to bind after the publish
-    /// (`program::start_early_bind`).
-    Only { early_bind: bool },
+    /// The program of a one-program process (`core::set_prog`).
+    Only,
     /// A program version of a multi-program process
     /// (`core::register_program_version`). The caller parses and builds it
     /// inside `core::enter_program(None)`.
@@ -930,11 +560,6 @@ fn build_program(
             .map(|file| (file.store, file))
             .collect()
     }
-    // PERF (serialgap1): the checker split of a one-program process runs
-    // beside the build and the bind (`start_checker_associations`).
-    if matches!(entry, Entry::Only { .. }) {
-        super::ls_program::start_checker_associations(np);
-    }
     let parsed = match &replaced {
         Some(replaced) => new_files(replaced.iter().map(|r| r.file)),
         None => new_files(files.iter()),
@@ -974,9 +599,9 @@ fn build_program(
             _ => files.iter().for_each(assert_published),
         }
     };
-    // PERF (serialgap1): a program that needs its full tables builds their
-    // per-file part on two threads while this thread makes and publishes
-    // the Go files (`TableParts::build`). Port only: Go has no tables.
+    // A program that needs its full tables builds their per-file part with
+    // the publish of the Go files (`TableParts::build`). Port only: Go has
+    // no tables.
     let parts = if replaced.is_none() {
         Some(TableParts::build(np, publish))
     } else {
@@ -989,14 +614,8 @@ fn build_program(
         state: OnceLock::new(),
     }));
     let one_program = match entry {
-        Entry::Only { early_bind } => {
+        Entry::Only => {
             set_prog(program);
-            // PERF (bindgap1): the files bind while this thread builds the
-            // tables, only when this program published every file and no
-            // file has a syntactic diagnostic (`start_early_bind`).
-            if early_bind && parsed.len() == files.len() {
-                super::start_early_bind(files);
-            }
             true
         }
         Entry::Version => {
@@ -1213,13 +832,9 @@ struct TableParts {
 }
 
 impl TableParts {
-    /// The table parts of `np`, while this thread runs `beside`. Unless the
-    /// program is single-threaded, the slots of the paths and the program
-    /// fields are built on two threads of their own, from borrowed paths and
-    /// maps that the threads can read (a part whose thread cannot start is
-    /// built on this thread); `beside` must not change the program.
-    // PERF (serialgap1): in build_program `beside` makes and publishes the
-    // Go files (VS Code: the two parts took 6.9 ms of the 16 ms build).
+    /// The table parts of `np`, after `beside` runs; `beside` must not
+    /// change the program. In build_program `beside` makes and publishes
+    /// the Go files.
     fn build(np: &NewProgram, beside: impl FnOnce()) -> TableParts {
         let files = np.source_files();
         let source_file_order: Vec<usize> = files.iter().map(|file| file.store).collect();
@@ -1284,25 +899,9 @@ impl TableParts {
                 })
                 .collect()
         };
-        let ((file_by_path, other_files), file_meta) = if np.single_threaded() {
-            beside();
-            (slots(), meta())
-        } else {
-            std::thread::scope(|scope| {
-                // `slots` and `meta` borrow only, so they are `Copy`: a
-                // part whose thread cannot start is made here.
-                let slots_thread = crate::program::helper_thread(scope, "goport-tables", slots);
-                let meta_thread = crate::program::helper_thread(scope, "goport-tables", meta);
-                beside();
-                fn join<T>(result: std::thread::Result<T>) -> T {
-                    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                }
-                (
-                    slots_thread.map_or_else(slots, |thread| join(thread.join())),
-                    meta_thread.map_or_else(meta, |thread| join(thread.join())),
-                )
-            })
-        };
+        beside();
+        let (file_by_path, other_files) = slots();
+        let file_meta = meta();
         TableParts {
             source_file_order,
             other_files,
@@ -1699,7 +1298,6 @@ impl GoSharedState {
             redirect_targets,
             references,
             known_symlinks,
-            symlink_seed: SymlinkSeedSlot::default(),
             source_files_found_searching_node_modules,
             from_old_tables: reused.is_some(),
             check_tables: false,
@@ -1798,10 +1396,9 @@ impl GoSharedState {
 
     // Go: compiler/program.go:869 GetIncludeProcessorDiagnostics (the
     // include processor part)
-    // PORT: a read on the loading thread builds them. A checker thread reads
-    // them after the loading thread built them (`fill_include_diagnostics`);
-    // a first read on a checker thread panics (`go_frontend`). The test
-    // `include_diagnostics_are_built_before_checker_threads_read` pins it.
+    // PORT: a read builds them. The checker reads them after they are
+    // built (`fill_include_diagnostics`). The test
+    // `include_diagnostics_are_built_before_the_checker_reads` pins it.
     pub(super) fn get_include_processor_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
         // Go builds the collection here (`includeProcessor.getDiagnostics`).
         self.include_diagnostics_read
@@ -2005,30 +1602,6 @@ pub(super) mod tests {
         np
     }
 
-    // followups58 (R208 reviewer): a table thread that cannot start leaves
-    // its part to the calling thread, and the parts are the same. The program
-    // has a package dedup redirect path (`redirects`).
-    #[test]
-    fn table_parts_without_their_threads_are_the_same() {
-        let _scope = crate::core::enter_program(None);
-        let np = redirect_group_program("goport-table-parts");
-        assert!(np.files_by_path().len() > np.source_files().len());
-        let parts = || {
-            let mut beside = false;
-            let parts = TableParts::build(&np, || beside = true);
-            assert!(beside);
-            (
-                parts.source_file_order,
-                parts.other_files,
-                parts.file_by_path,
-                parts.file_meta,
-            )
-        };
-        let threaded = parts();
-        let fallback = crate::program::refuse_helper_threads(parts);
-        assert_eq!(fallback, threaded);
-    }
-
     // followups4 (R153 reviewer): editfast1 gives a full build when a
     // replaced file is in a package redirect group (`replaced_files`). Go's
     // ReuseProgram checks only the changed file, not the content-mapper
@@ -2117,9 +1690,7 @@ pub(super) mod tests {
 
     // progtables1: Go builds the symlink cache on first use
     // (program.go:2330 GetSymlinkCache, a `lazyValue`). A load does not
-    // build it. A seeded thread cannot read the frontend program, so the
-    // loading thread makes the cache's seed when it seeds one, and both
-    // read the same copy.
+    // build it. Every read gives the same copy.
     #[cfg(unix)]
     #[test]
     fn symlink_cache_is_built_on_first_use() {
@@ -2131,17 +1702,13 @@ pub(super) mod tests {
             frontend.known_symlinks.get().is_none(),
             "the load built the symlink cache"
         );
-        let (seeded, built) = {
+        let (first, built) = {
             let _scope = crate::core::enter_program(Some(program));
-            let seeded = crate::program::spawn_seeded_thread(|| {
-                crate::program::get_go_symlink_cache().expect("a Go frontend program")
-            })
-            .join()
-            .expect("the seeded thread reads the cache");
+            let first = crate::program::get_go_symlink_cache().expect("a Go frontend program");
             let built = crate::program::get_go_symlink_cache().expect("a Go frontend program");
-            (seeded, built)
+            (first, built)
         };
-        assert!(Arc::ptr_eq(&seeded, &built), "two copies of the cache");
+        assert!(Arc::ptr_eq(&first, &built), "two copies of the cache");
         let directories = |symlinks: &crate::modulespecifiers::symlinks::KnownSymlinks| {
             symlinks.directories().keys().cloned().collect::<Vec<_>>()
         };
@@ -2160,41 +1727,14 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // syscut1: seeding a thread does not build the symlink cache, so a
-    // program that never uses it makes none of its `realpath` calls, as in
-    // Go. The seeded thread that first uses it finishes the loading
-    // thread's seed (`SymlinkSeed`) and finds the symlink of a runtime
-    // dependency that nothing imports (`dep`, found only by
-    // `ResolvePackageDirectory`, program.go:2367) as the frontend does.
+    // syscut1: the cache finds the symlink of a runtime dependency that
+    // nothing imports (`dep`, found only by `ResolvePackageDirectory`,
+    // program.go:2367) as the frontend does. The seed of the cache for
+    // another thread went with the threads (DEL-006).
     #[cfg(unix)]
     #[test]
-    fn seeded_thread_finishes_the_symlink_cache() {
-        assert_seeded_thread_finishes_the_symlink_cache("goport-seed-symlinks", false);
-    }
-
-    // followups66: a `--singleThreaded` load has no parse workers, so no
-    // other thread can read its lookups. Its one checker runs on a seeded
-    // thread, which finishes the seed with lookups of its own: the load
-    // does not build the cache, as in Go (`GetSymlinkCache` is a
-    // `lazyValue` in every mode).
-    #[cfg(unix)]
-    #[test]
-    fn single_threaded_seeded_thread_finishes_the_symlink_cache() {
-        assert_seeded_thread_finishes_the_symlink_cache("goport-seed-symlinks-st", true);
-    }
-
-    /// The body of `seeded_thread_finishes_the_symlink_cache`, for a
-    /// project dir named `name`, `--singleThreaded` when `single_threaded`.
-    #[cfg(unix)]
-    fn assert_seeded_thread_finishes_the_symlink_cache(name: &str, single_threaded: bool) {
-        let dir = symlinked_package_project(name);
-        if single_threaded {
-            std::fs::write(
-                format!("{dir}/tsconfig.json"),
-                r#"{"compilerOptions":{"types":[],"singleThreaded":true},"files":["index.ts"]}"#,
-            )
-            .unwrap();
-        }
+    fn symlink_cache_finds_runtime_dependencies() {
+        let dir = symlinked_package_project("goport-seed-symlinks");
         std::fs::write(
             format!("{dir}/package.json"),
             r#"{"name":"app","dependencies":{"pkg":"1.0.0","dep":"1.0.0"}}"#,
@@ -2215,108 +1755,26 @@ pub(super) mod tests {
         let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
             .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let frontend = frontend_of(program);
-        let seeded = {
+        let cache = {
             let _scope = crate::core::enter_program(Some(program));
-            assert_eq!(crate::program::single_threaded(), single_threaded);
-            crate::program::spawn_seeded_thread(|| ())
-                .join()
-                .expect("the seeded thread ends");
-            assert!(
-                with_go(|go| go.known_symlinks.get().is_none()),
-                "seeding a thread built the symlink cache"
-            );
-            crate::program::spawn_seeded_thread(|| {
-                crate::program::get_go_symlink_cache().expect("a Go frontend program")
-            })
-            .join()
-            .expect("the seeded thread reads the cache")
+            crate::program::get_go_symlink_cache().expect("a Go frontend program")
         };
         let directories = |symlinks: &crate::modulespecifiers::symlinks::KnownSymlinks| {
             symlinks.directories().keys().cloned().collect::<Vec<_>>()
         };
         assert_eq!(
-            directories(&seeded),
+            directories(&cache),
             directories(&frontend.build_symlink_cache())
         );
         for name in ["pkg", "dep"] {
             assert!(
-                directories(&seeded)
+                directories(&cache)
                     .iter()
                     .any(|path| path.0.ends_with(&format!("/node_modules/{name}/"))),
                 "node_modules/{name} is not a known symlink"
             );
         }
         drop(frontend);
-        crate::program::release_program(program);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    // followups66: when the loading thread builds the symlink cache itself
-    // (here after it seeded a thread that did not use it), no thread
-    // finishes the seed, so the seed and the load's lookups that it keeps
-    // go at once (`SymlinkSeedSlot::discard`), not when the program drops.
-    #[cfg(unix)]
-    #[test]
-    fn loading_thread_build_frees_the_symlink_seed() {
-        let dir = symlinked_package_project("goport-seed-discard");
-        let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
-        {
-            let _scope = crate::core::enter_program(Some(program));
-            crate::program::spawn_seeded_thread(|| ())
-                .join()
-                .expect("the seeded thread ends");
-            assert!(
-                with_go(|go| go.symlink_seed.is_set()),
-                "seeding a thread made no symlink cache seed"
-            );
-            let _ = crate::program::get_go_symlink_cache().expect("a Go frontend program");
-            assert!(
-                !with_go(|go| go.symlink_seed.is_set()),
-                "the symlink cache seed outlived the cache"
-            );
-        }
-        crate::program::release_program(program);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    // followups66: a panic in the finish of the symlink cache seed takes
-    // the seed with it. The next thread that uses the cache raises the same
-    // panic again (here a Go panic, so the run still ends as Go ends it),
-    // not a panic about a missing seed.
-    #[cfg(unix)]
-    #[test]
-    fn symlink_seed_finish_panic_is_raised_again() {
-        let dir = symlinked_package_project("goport-seed-panic");
-        let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
-        let go_panic_message = |result: std::thread::Result<()>| {
-            let payload = result.expect_err("the cache use panics");
-            payload
-                .downcast_ref::<crate::core::GoPanic>()
-                .map(|panic| panic.message.clone())
-                .unwrap_or_else(|| panic!("not a Go panic"))
-        };
-        let (first, again) = {
-            let _scope = crate::core::enter_program(Some(program));
-            type Finish = fn(SymlinkSeed) -> crate::modulespecifiers::symlinks::KnownSymlinks;
-            let use_cache = |finish: Option<Finish>| {
-                crate::program::spawn_seeded_thread(move || {
-                    std::panic::catch_unwind(|| match finish {
-                        Some(finish) => drop(with_go(|go| finish_symlink_seed(go, finish))),
-                        None => drop(crate::program::get_go_symlink_cache()),
-                    })
-                })
-                .join()
-                .expect("the seeded thread ends")
-            };
-            let first = use_cache(Some(|_| {
-                crate::core::go_panic("the first cause".to_string())
-            }));
-            (go_panic_message(first), go_panic_message(use_cache(None)))
-        };
-        assert_eq!(first, "the first cause");
-        assert_eq!(again, "the first cause");
         crate::program::release_program(program);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2418,7 +1876,7 @@ pub(super) mod tests {
     }
 
     // specstat1 (realworld3 gap 1): a thread without the frontend program
-    // (a checker worker) asks the program's `HostFsCache`, as Go checkers
+    // asks the program's `HostFsCache`, as Go checkers
     // ask the program host's `cachedvfs.FS` (compiler/host.go:52). So the
     // first answer for a path stays for the program version. Before, each
     // call asked the disk: lexical made 8.6M stat calls, Go 8,768.
@@ -2458,102 +1916,6 @@ pub(super) mod tests {
         assert!(index);
     }
 
-    /// Set in the child process of
-    /// `a_program_with_a_syntactic_diagnostic_starts_no_early_bind`: its case.
-    const EARLY_BIND_CHILD: &str = "EARLY_BIND_TEST_CASE";
-    const EARLY_BIND_TEST: &str =
-        "program::go_frontend::tests::a_program_with_a_syntactic_diagnostic_starts_no_early_bind";
-
-    // bindgap1 round 2 (R235 reviewer B2): Go binds a program with a
-    // syntactic diagnostic only to emit it or for `--diagnostics`
-    // (program.go:2066-2080), so the `tsc` install starts no early bind for
-    // it (`start_early_bind`). The cases: a parse error, a JS-only syntax
-    // error, and a parameter decorator in an unchecked JS file, which only
-    // the decorator check of the program finds (Go TS1206). A program with
-    // none starts one. A process installs one program, so each case runs in
-    // a child process.
-    #[test]
-    fn a_program_with_a_syntactic_diagnostic_starts_no_early_bind() {
-        // (case, second file, its text, early bind)
-        const CASES: [(&str, &str, &str, bool); 4] = [
-            ("none", "b.ts", "export const b = 1;\n", true),
-            ("parse error", "b.ts", "export const b = (1 + ;\n", false),
-            (
-                "JS syntax",
-                "b.js",
-                "export const b = (x: number) => x;\n",
-                false,
-            ),
-            (
-                "JS decorator",
-                "b.js",
-                "export class B { m(@d x) {} }\n",
-                false,
-            ),
-        ];
-        if let Ok(case) = std::env::var(EARLY_BIND_CHILD) {
-            let &(_, file, text, early) = CASES.iter().find(|c| c.0 == case).unwrap();
-            let config = format!(
-                r#"{{"compilerOptions":{{"noLib":true,"types":[],"allowJs":true,"noEmit":true}},"files":["a.ts","{file}"]}}"#
-            );
-            let dir = write_project(
-                "goport-early-bind-syntax",
-                &[
-                    ("tsconfig.json", &config),
-                    ("a.ts", "export const a = 1;\n"),
-                    (file, text),
-                ],
-            );
-            let opts = load_config(&format!("{dir}/tsconfig.json"), |_| {}).unwrap();
-            crate::program::TEST_BIND_THREADS.set(Some(2));
-            install_new_program(opts, true).unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
-            if case == "JS decorator" {
-                assert!(
-                    prog().source_files().all(|file| {
-                        let info = source_file_info(file.root);
-                        info.diagnostics.is_empty() && info.js_diagnostics.is_empty()
-                    }),
-                    "the parse found the decorator"
-                );
-            }
-            let started = crate::program::EARLY_BIND
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some();
-            assert_eq!(started, early, "{case}: early bind");
-            return;
-        }
-        // `/proc/self/exe` still names this binary when a build replaces it.
-        let proc_exe = std::path::Path::new("/proc/self/exe");
-        let exe = if proc_exe.exists() {
-            proc_exe.to_path_buf()
-        } else {
-            std::env::current_exe().expect("test binary")
-        };
-        for (case, ..) in CASES {
-            let output = std::process::Command::new(&exe)
-                .args([
-                    "--exact",
-                    EARLY_BIND_TEST,
-                    "--nocapture",
-                    "--test-threads",
-                    "1",
-                ])
-                .env(EARLY_BIND_CHILD, case)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .expect("run the child test");
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed"),
-                "{case} ({}):\n{stdout}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-    }
-
     // followups82 (R238 reviewer, loadparity2): Go builds the include
     // processor diagnostics at their first read (includeprocessor.go:37
     // getDiagnostics, a sync.Once that any goroutine can run). A checker
@@ -2561,12 +1923,12 @@ pub(super) mod tests {
     // NewChecker calls BindSourceFiles), so on any goroutine that first
     // read gives the bound collection. The port reads the frontend program on the loading thread
     // only (`program::go_frontend`), so it builds that same collection
-    // there, after the bind and before a checker thread can read it:
-    // `create_checkers` (tsc) and `bind_source_files` (LSP). This pins the
-    // rule: a load builds nothing, each path builds, and the checker threads
-    // read the built copy (a first read there would panic).
+    // there, after the bind and before the checker reads it:
+    // `program_checker` (tsc) and `bind_source_files` (LSP). This pins the
+    // rule: a load builds nothing, each path builds, and the checker reads
+    // the built copy.
     #[test]
-    fn include_diagnostics_are_built_before_checker_threads_read() {
+    fn include_diagnostics_are_built_before_the_checker_reads() {
         let dir = std::env::temp_dir().join(format!("goport-include-diags-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2598,8 +1960,8 @@ pub(super) mod tests {
             .unwrap();
             config.to_string_lossy().replace('\\', "/")
         };
-        // tsc: `create_checkers` builds them after its bind, with one
-        // checker thread and with more.
+        // tsc: `program_checker` builds them after its bind, with and
+        // without `singleThreaded` (which changes nothing since DEL-006).
         for (name, single_threaded) in [("tsc-single", true), ("tsc", false)] {
             let config = config_of(name, single_threaded);
             let messages = std::thread::spawn(move || {
@@ -2622,14 +1984,14 @@ pub(super) mod tests {
             .unwrap();
             assert!(
                 messages.len() == 1 && messages[0].contains("TS6053"),
-                "{name}: the checker thread reads the include diagnostic: {messages:?}"
+                "{name}: the checker reads the include diagnostic: {messages:?}"
             );
         }
         // LSP: `bind_source_files` builds them after its bind.
         let config = config_of("lsp", false);
         std::thread::spawn(move || {
             let opts = load_config(&config, |_| {}).unwrap();
-            let p = super::super::ls_program::new_program(opts, None);
+            let p = super::super::ls_program::new_program(opts);
             let version = super::super::ls_program::program_version(&p);
             let built = || {
                 held_tables(version)

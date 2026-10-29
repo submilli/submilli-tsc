@@ -1107,10 +1107,9 @@ impl NewProgram {
 /// the symlinks of the resolutions, and the runtime dependencies of each
 /// package.json of an emitted file. `finish` resolves the dependencies,
 /// which makes the `realpath` calls.
-// PORT: Go builds the cache in one step on first use, on any goroutine. A
-// thread seeded from the loading thread has no frontend program to read, so
-// the loading thread makes the seed, and the thread that first uses the
-// cache finishes it (`go_frontend::known_symlinks`).
+// PORT: Go builds the cache in one step on first use. The port splits the
+// step in two: the part that reads the program, and the resolutions that
+// read the file system (`NewProgram::build_symlink_cache`).
 pub struct SymlinkCacheSeed {
     known_symlinks: KnownSymlinks,
     packages: Vec<SymlinkCachePackage>,

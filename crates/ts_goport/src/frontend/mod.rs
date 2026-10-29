@@ -27,6 +27,5 @@ pub use goport_util::frontend::core_binarysearch;
 pub mod core_ls_ext;
 pub use goport_util::frontend::core_nodemodules;
 pub mod core_textchange;
-pub use goport_util::frontend::core_workgroup;
 pub use goport_util::frontend::json_ext;
 pub use goport_util::frontend::stringutil_ls;

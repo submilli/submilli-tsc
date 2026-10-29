@@ -9,8 +9,8 @@
 //! port form, as Go `vfs/internal` does.
 //!
 //! PORT: sharing. Go shares one `*MapFS` between goroutines. `MapFs` is a
-//! cheap `Clone` handle over `Arc<RwLock<..>>` and is `Send + Sync`, so emit
-//! writes from checker threads reach the same map.
+//! cheap `Clone` handle over `Arc<RwLock<..>>` and is `Send + Sync`, so the
+//! threads of a test reach the same map.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};

@@ -22,9 +22,10 @@
 //!
 //! followups38 added the ids that `NewChecker` gives to binder symbols
 //! (merge errors) and the programs of one process with `--singleThreaded`
-//! (`tsc -b`, watch), whose counters run on from one program to the next
-//! (`program::CheckerPool::carry_symbol_ids`). idcarry1 added the same for
-//! the default checkers and `--checkers N`.
+//! (`tsc -b`, watch), whose counters run on from one program to the next.
+//! Since DEL-006 one checker checks each program, so `--checkers N` and the
+//! default give the `--checkers 1` output, and the counters are the
+//! loading thread's.
 
 use crate::support::project_check::ProjectCheck;
 
@@ -146,7 +147,8 @@ fn pool_checkers_skip_only_the_ids_of_their_own_symbols() {
     // hidden by skipLibCheck) give `d0` to `d25` global ids. They are
     // binder symbols, so Go gives each id once in the pool of 4 checkers.
     // `k4` gets a block id. Go 673a5f17d713 gave it the global id 47 (4 * 4
-    // + 26 + 5), not 125, and w14 showed with a pad of 8.
+    // + 26 + 5), not 125, and w14 showed with a pad of 8. Since DEL-006 the
+    // port checks with one checker; the output is the same.
     let files = [
         ("globals.d.ts", format!("{GLOBALS}{}", lets(26))),
         ("dup1.d.ts", lets(26)),

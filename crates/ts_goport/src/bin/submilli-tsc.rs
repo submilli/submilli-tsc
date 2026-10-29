@@ -90,11 +90,12 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    // The program runs on a thread with the stack size the checker is
-    // measured at; a panic there ends that thread, not the process.
+    // The program runs on one thread with the stack size of a compile
+    // (`program::COMPILE_STACK_BYTES`); a panic there ends that thread, not
+    // the process.
     let worker = std::thread::Builder::new()
         .name("submilli-tsc".to_string())
-        .stack_size(ts_goport::gostd::stack::max_stack_size())
+        .stack_size(program::COMPILE_STACK_BYTES)
         .spawn(move || run_check(&check));
     let report = match worker {
         Ok(handle) => handle.join(),
@@ -189,7 +190,6 @@ fn run_check(check: &Check) -> Result<Report, String> {
     program::install_new_program(ProgramOptions {
         host,
         config: Rc::new(config),
-        single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,

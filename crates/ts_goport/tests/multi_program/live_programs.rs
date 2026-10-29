@@ -24,9 +24,9 @@
 //!    symbol has.
 //!
 //! `release <out-dir> <tsconfig-p> <tsconfig-q>` checks (`check` mode) P on
-//! this thread and Q on a second loading thread, then releases P (and joins
-//! its workers) while a job of Q waits on Q's checker pool, and reports P
-//! again while that job waits. It writes `p.txt`, `p.status`, `q.txt` and
+//! this thread and Q on a second loading thread, then releases P (and drops
+//! its checker) while a check of Q holds Q's checker, and reports P again
+//! while that check waits. It writes `p.txt`, `p.status`, `q.txt` and
 //! `q.status`. Every later report must equal the first one.
 //!
 //! A failed check or an unported hit panics. Exit codes: 0 when every check
@@ -221,11 +221,7 @@ fn check_on_this_thread(lives: &[Live]) -> Vec<[Box<Checker>; 2]> {
 fn check_file(checker: &mut Checker, file: Node, text: &mut String) {
     let info = source_file_info(file);
     let _ = writeln!(text, "== {}", info.file_name);
-    for diagnostic in get_semantic_diagnostics_with_checker(
-        &ts_goport::gostd::context::background(),
-        checker,
-        file,
-    ) {
+    for diagnostic in get_semantic_diagnostics_with_checker(checker, file) {
         let _ = writeln!(text, "{}", format_diagnostic(&diagnostic));
     }
     if info.is_declaration_file {
@@ -304,7 +300,7 @@ fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
     // Q loads after P is loaded and bound, so the two loads do not overlap.
     let q_thread = std::thread::Builder::new()
         .name("second-loading-thread".to_string())
-        .stack_size(ts_goport::gostd::stack::max_stack_size())
+        .stack_size(ts_goport::program::COMPILE_STACK_BYTES)
         .spawn(move || {
             let q = load_check(&q_config);
             let q_first = report_check(q);
@@ -319,7 +315,7 @@ fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
             .root;
             let before =
                 with_type_checker_for_file(file, move |checker| diagnostics_text(checker, file));
-            // This job holds a checker of Q while P is released.
+            // This check holds the checker of Q while P is released.
             let during = with_type_checker_for_file(file, move |checker| {
                 busy_sender.send(()).expect("the first thread waits");
                 released.recv().expect("the first thread releases P");
@@ -354,9 +350,9 @@ fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
 }
 
 /// The formatted semantic diagnostics of `file`, with the checker of its
-/// program on a worker thread.
+/// program.
 fn diagnostics_text(checker: &mut Checker, file: Node) -> String {
-    get_semantic_diagnostics_with_checker(&ts_goport::gostd::context::background(), checker, file)
+    get_semantic_diagnostics_with_checker(checker, file)
         .iter()
         .map(|diagnostic| format_diagnostic(diagnostic) + "\n")
         .collect()

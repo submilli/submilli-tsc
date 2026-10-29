@@ -64,18 +64,14 @@ pub(crate) fn new_program_with_config(
     config: Rc<ParsedCommandLine>,
 ) -> Rc<NewProgram> {
     let host = new_compiler_host(cwd, bundled::wrap_fs(fs), &bundled::lib_path(), None);
-    ls_program::new_program(
-        ProgramOptions {
-            host,
-            config,
-            single_threaded: Tristate::Unknown,
-            typings_location: String::new(),
-            project_name: String::new(),
-            create_module_resolver: None,
-            skip_module_resolution: false,
-        },
-        None,
-    )
+    ls_program::new_program(ProgramOptions {
+        host,
+        config,
+        typings_location: String::new(),
+        project_name: String::new(),
+        create_module_resolver: None,
+        skip_module_resolution: false,
+    })
 }
 
 /// Go `p.GetSourceFile(fileName)`.

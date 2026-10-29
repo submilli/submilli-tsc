@@ -1,8 +1,8 @@
 //! The parts of Go `internal/packagejson` that modulespecifiers uses.
 //!
 //! PORT: the full port in `src/frontend/packagejson.rs` is not thread-safe
-//! (`Rc`), and module specifier generation runs on checker threads. This
-//! file keeps the same data model (JSONValue, Expected, ExportsOrImports,
+//! (`Rc`), and module specifier generation ran on checker threads until
+//! DEL-006 (ARC-003 or ARC-007 may drop the copy). This file keeps the same data model (JSONValue, Expected, ExportsOrImports,
 //! VersionPaths, InfoCacheEntry) as a thread-safe copy of a frontend value
 //! (`PackageJson::of_frontend`), or with a small strict JSON parser:
 //! - Duplicate object members are allowed and the last one wins, as with

@@ -1460,8 +1460,7 @@ pub struct MatchingReferenceMemo {
 /// chunk leaves a hole that is never used again). That last rule holds
 /// because of two rules that no code checks: a checker never moves to
 /// another thread (the arena is thread-local), and no call replaces the
-/// thread's arena (`install_synthetic_seed`, `forget_synthetic_nodes`,
-/// `free_synthetic_nodes`) while a checker lives
+/// thread's arena (`free_synthetic_nodes`) while a checker lives
 /// on the thread. All 4 creators pass a `this` expression, so `expression`
 /// is never nil (with a nil expression Go's walk returns false, and
 /// `fill_synthetic_access_memo` would panic on the kind read).

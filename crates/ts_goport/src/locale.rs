@@ -31,28 +31,9 @@
 
 use crate::prelude::*;
 
-use crate::gostd::context::{self, Context, ContextKey};
-
-// Go: locale/locale.go:9 contextKey
-static CONTEXT_KEY: ContextKey<Locale> = ContextKey::new("contextKey(0)");
-
-// Go: locale/locale.go:22 WithLocale
-pub fn with_locale(ctx: &Context, locale: Locale) -> Context {
-    context::with_value(ctx, &CONTEXT_KEY, locale)
-}
-
-// Go: locale/locale.go:26 FromContext
-pub fn from_context(ctx: &Context) -> Locale {
-    match ctx.value(&CONTEXT_KEY) {
-        Some(locale) => (*locale).clone(),
-        None => Locale::default(),
-    }
-}
-
-// Go: locale/locale.go:31 HasLocale (ts#64163)
-pub fn has_locale(ctx: &Context) -> bool {
-    ctx.value(&CONTEXT_KEY).is_some()
-}
+// PORT: Go `WithLocale`, `FromContext` and `HasLocale` (locale/locale.go:22,
+// :26, :31) keep the locale in a Go `context`, which went with the threads
+// (DEL-006); no caller was left.
 
 // Go: locale/locale.go:11 Locale
 /// Go `locale.Locale` (`language.Tag`).

@@ -43,7 +43,6 @@ pub mod frontend {
     pub mod core_bfs;
     pub mod core_binarysearch;
     pub mod core_nodemodules;
-    pub mod core_workgroup;
     pub mod json;
     pub mod json_ext;
     pub mod json_indexmap;

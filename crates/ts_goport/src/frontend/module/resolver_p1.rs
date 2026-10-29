@@ -446,55 +446,12 @@ impl DefaultResolver {
     }
 
     // Go: module/resolver.go:412 PackageJsonCacheEntries (tsgo#4301, ts#64519)
-    // PORT: the entries include the package.json lookups of the parse
-    // worker answers that this resolver took (`Caches::worker_package_jsons`),
-    // so that they are what the one Go cache of all parse tasks holds: after
-    // the cache's own entries, each lookup whose package.json the cache and
-    // the lookups before it do not have, as the worker saw it. Go's lookup
-    // reads each package.json that exists; the worker read it, and its
-    // `exists` flag is `InfoCacheEntry::exists` of what it read, so the
-    // entry is not read again (`PackageJsonCacheEntry`). The order of the
-    // entries is not defined, as in Go.
+    // PORT: the order of the entries is not defined, as in Go.
     pub fn package_json_cache_entries(
         &self,
-        mut f: impl FnMut(&Path, PackageJsonCacheEntry<'_>) -> bool,
+        f: impl FnMut(&Path, PackageJsonCacheEntry<'_>) -> bool,
     ) {
-        let mut go_on = true;
-        self.resolution_data
-            .package_json_cache_entries(|key, entry| {
-                go_on = f(key, entry);
-                go_on
-            });
-        if !go_on {
-            return;
-        }
-        let cache = &self.package_json_info_cache;
-        let worker_package_jsons = self.caches.worker_package_jsons.borrow();
-        let mut seen: FxHashSet<Path> = FxHashSet::default();
-        for lookup in worker_package_jsons
-            .iter()
-            .flat_map(|lookups| lookups.iter())
-        {
-            let key = cache.key(&combine_paths(&lookup.package_directory, &["package.json"]));
-            if cache.contains_key(&key) || !seen.insert(key.clone()) {
-                continue;
-            }
-            let entry = PackageJsonCacheEntry {
-                package_directory: &lookup.package_directory,
-                directory_exists: lookup.directory_exists,
-                exists: lookup.exists,
-            };
-            if !f(&key, entry) {
-                return;
-            }
-        }
-    }
-
-    /// Takes the file system lookups of the parse worker answers that this
-    /// resolver took (`Caches::worker_lookups`).
-    // PORT: not in Go (see `BuildStatCache`).
-    pub fn take_worker_lookups(&self) -> Vec<Arc<[StatLookup]>> {
-        std::mem::take(&mut *self.caches.worker_lookups.borrow_mut())
+        self.resolution_data.package_json_cache_entries(f);
     }
 }
 
@@ -527,23 +484,8 @@ impl DefaultResolver {
             {
                 return (cached, Vec::new());
             }
-            // PERF: a parse worker may have resolved this key already (Go
-            // shares one cache between all parse tasks). The answer is the
-            // same, so it goes into this resolver's cache as its own.
-            if let Some(shared) = &self.caches.shared
-                && let Some(found) = shared.cache.get_type_ref_directive(&cache_key)
-            {
-                self.caches.note_worker_package_jsons(&found.package_jsons);
-                self.caches.note_worker_lookups(&found.lookups);
-                let found = Rc::new((*found.value).clone());
-                self.caches
-                    .type_ref_directive_resolution_cache
-                    .set(cache_key, found.clone());
-                return (found, Vec::new());
-            }
         }
 
-        self.caches.start_package_json_log();
         let compiler_options = &self.compiler_options;
 
         let (type_roots, from_config) =
@@ -581,16 +523,6 @@ impl DefaultResolver {
                 .trace_type_reference_directive_result(type_reference_directive_name, &result);
         }
 
-        if let Some(shared) = self.caches.shared.as_ref().filter(|shared| shared.publish) {
-            shared.cache.set_type_ref_directive(
-                cache_key.clone(),
-                SharedResolution {
-                    value: Arc::new((*result).clone()),
-                    package_jsons: self.caches.take_package_json_log(),
-                    lookups: self.caches.take_worker_lookup_log(),
-                },
-            );
-        }
         self.caches
             .type_ref_directive_resolution_cache
             .set(cache_key, result.clone());
@@ -658,23 +590,9 @@ impl DefaultResolver {
             if let Some(cached) = self.caches.module_resolution_cache.get(&key_parts) {
                 return (cached, Vec::new());
             }
-            // PERF: a parse worker may have resolved this key already (see
-            // `resolve_type_reference_directive`).
-            if let Some(shared) = &self.caches.shared
-                && let Some(found) = shared.cache.get_module(&key_parts)
-            {
-                self.caches.note_worker_package_jsons(&found.package_jsons);
-                self.caches.note_worker_lookups(&found.lookups);
-                self.caches.module_resolution_cache.set(
-                    ModuleResolutionCacheKey::from_parts(key_parts),
-                    found.value.clone(),
-                );
-                return (found.value, Vec::new());
-            }
         }
         let cache_key = ModuleResolutionCacheKey::from_parts(key_parts);
 
-        self.caches.start_package_json_log();
         let compiler_options = &self.compiler_options;
         if let Some(trace_builder) = &trace_builder {
             trace_builder.borrow_mut().write(
@@ -745,18 +663,6 @@ impl DefaultResolver {
             result,
             &trace_builder,
         ));
-        if let Some(shared) = self.caches.shared.as_ref().filter(|shared| shared.publish) {
-            let package_jsons = self.caches.take_package_json_log();
-            let lookups = self.caches.take_worker_lookup_log();
-            shared.cache.set_module(
-                cache_key.clone(),
-                SharedResolution {
-                    value: Arc::clone(&final_result),
-                    package_jsons,
-                    lookups,
-                },
-            );
-        }
         self.caches
             .module_resolution_cache
             .set(cache_key, final_result.clone());

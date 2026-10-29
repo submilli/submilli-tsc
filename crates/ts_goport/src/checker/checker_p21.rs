@@ -2154,9 +2154,8 @@ type T9 = string;
             .expect("a.ts is not in the program")
             .root;
         let result = crate::program::with_type_checker_for_file(file, move |checker| {
-            let ctx = crate::gostd::context::background();
             let codes = checker
-                .get_diagnostics_exported(&ctx, file)
+                .get_diagnostics_exported(file)
                 .iter()
                 .map(|d| d.code)
                 .collect();
@@ -2853,9 +2852,8 @@ export = o.s;
                 .copied()
                 .find(|&file| source_file_file_name(file).ends_with("/y.ts"))
                 .expect("y.ts is not in the program");
-            let ctx = crate::gostd::context::background();
             let y_codes: Vec<i32> = c
-                .get_diagnostics_exported(&ctx, y)
+                .get_diagnostics_exported(y)
                 .iter()
                 .map(|d| d.code)
                 .collect();
@@ -2906,8 +2904,7 @@ export const o12 = { k0: 0, k1: 0, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0, k7: 0, k8:
                 .copied()
                 .find(|&file| source_file_file_name(file).ends_with("/a.ts"))
                 .expect("a.ts is not in the program");
-            let ctx = crate::gostd::context::background();
-            let diags = crate::program::get_semantic_diagnostics_with_checker(&ctx, c, file);
+            let diags = crate::program::get_semantic_diagnostics_with_checker(c, file);
             crate::program::sort_and_deduplicate_diagnostics(diags)
                 .iter()
                 .map(|d| {

@@ -2374,8 +2374,8 @@ mod tests {
         }
     }
 
-    /// A parse worker's parse of `TEXT` makes no synthetic slot and no id,
-    /// so the loader can adopt it (`files_parser.rs` `prefetch_parse`). Go
+    /// A detached parse of `TEXT` makes no synthetic slot and no id, so the
+    /// loader could adopt it (the parse workers' parses until DEL-006). Go
     /// makes those lists with the parser's factory (ast/visitor.go
     /// `VisitNodes`, `VisitModifiers`).
     #[test]
