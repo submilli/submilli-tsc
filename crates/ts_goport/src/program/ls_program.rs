@@ -1067,11 +1067,8 @@ thread_local! {
 // VS Code 27 ms, Sentry 23 ms of the loading thread after the bind.
 pub(super) fn start_checker_associations(program: &NewProgram) {
     let files = &program.files;
-    // The count of `program::checker_count`. Fast mode picks its own.
-    if program.single_threaded()
-        || crate::fast_mode::enabled()
-        || crate::fast_mode::cost_split_enabled()
-    {
+    // The count of `program::checker_count`.
+    if program.single_threaded() {
         return;
     }
     let checker_count = program

@@ -117,10 +117,6 @@ pub struct ProjectCheck {
     pub cwd: String,
     pub args: Vec<String>,
     pub disk: bool,
-    /// Variables set in the child (the others are inherited).
-    pub env: Vec<(String, String)>,
-    /// Variables unset in the child.
-    pub env_remove: Vec<String>,
 }
 
 /// What a check gives.
@@ -166,18 +162,6 @@ impl ProjectCheck {
         }
     }
 
-    /// This check with the variable `name` set to `value` in the child.
-    pub fn env(mut self, name: &str, value: &str) -> ProjectCheck {
-        self.env.push((name.to_string(), value.to_string()));
-        self
-    }
-
-    /// This check with the variable `name` unset in the child.
-    pub fn env_remove(mut self, name: &str) -> ProjectCheck {
-        self.env_remove.push(name.to_string());
-        self
-    }
-
     /// Runs the check in a child process and gives its result.
     pub fn run(&self) -> CheckResult {
         let (request, response) = new_file_pair();
@@ -195,11 +179,7 @@ impl ProjectCheck {
             // shell sets it.
             command.current_dir(&self.cwd).env("PWD", &self.cwd);
         }
-        for name in &self.env_remove {
-            command.env_remove(name);
-        }
         let output = command
-            .envs(self.env.iter().map(|(name, value)| (name, value)))
             .output()
             .unwrap_or_else(|err| panic!("cannot run {CHILD_TEST}: {err}"));
         let _ = std::fs::remove_file(&request);

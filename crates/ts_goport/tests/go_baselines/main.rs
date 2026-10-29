@@ -8,7 +8,7 @@
 //! Run: `cargo test --release -p ts_goport --test go_baselines`.
 //! `test = false` keeps it out of `cargo test --workspace`: it needs the Go
 //! checkout (`TS_GO_REPO`, see `support::baseline`).
-//! `TS_GOPORT_BASELINE_LOCAL=1` also writes each generated baseline under
+//! `TS_BASELINE_LOCAL=1` also writes each generated baseline under
 //! `support::baseline::DEFAULT_LOCAL_ROOT`.
 
 // The support modules port whole Go packages; the tests use only part of

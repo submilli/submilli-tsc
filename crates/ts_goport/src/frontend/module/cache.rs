@@ -307,229 +307,13 @@ pub struct Caches {
     /// The load adds them to the build host's cache at its end
     /// (`DefaultResolver::take_worker_lookups`, `BuildStatCache::end_load`).
     pub worker_lookups: RefCell<Vec<Arc<[StatLookup]>>>,
-
-    /// The loader's resolver during a resolve-ahead program load
-    /// (compiler/resolve_ahead.rs). The load removes it at its end.
-    pub ahead: RefCell<Option<AheadLink>>,
-}
-
-/// The loader's resolver in a resolve-ahead program load
-/// (compiler/resolve_ahead.rs): the answers of the workers, the check before
-/// the loader takes one, and the keys of the load.
-// PORT: not in Go (perf).
-pub struct AheadLink {
-    /// The answers of the resolve-ahead workers of this load. `None` when
-    /// no worker runs; the load then only records its keys.
-    pub answers: Option<Arc<SharedResolutionCache>>,
-    /// Checks the calls of a worker answer for a key on the loader's file
-    /// system and replays their side effects. False: a call gives another
-    /// answer there, and the loader resolves the key itself.
-    pub accept: AheadAccept,
-    /// The keys that the loader resolved or took in this load, in its
-    /// order: the keys for the workers of the next load.
-    pub keys: RefCell<KeyList>,
-    /// The workers' queue of the previous load's keys. `None` when no
-    /// worker runs.
-    pub queue: Option<Arc<AheadQueue>>,
-    /// The index in the queue after the last key of the loader that was
-    /// found there (`AheadQueue::find`).
-    pub cursor: Cell<usize>,
-    pub stats: Cell<AheadStats>,
-    /// The package scope of each directory that the load asked for, by
-    /// directory (`Caches::package_scope_ahead`).
-    pub scopes: RefCell<FxHashMap<String, Option<PackageScope>>>,
-}
-
-/// The keys of the previous load, which the resolve-ahead workers resolve
-/// in order, and who resolves each one: the loader takes a key that no
-/// worker has started, so no key is resolved twice, and it waits for a key
-/// that a worker resolves now.
-// PORT: not in Go (perf).
-pub struct AheadQueue {
-    pub keys: Arc<KeyList>,
-    /// The index of the next key for a worker.
-    pub next: std::sync::atomic::AtomicUsize,
-    /// Per key: `KEY_FREE`, `KEY_WORKER`, `KEY_DONE` or `KEY_LOADER`.
-    states: Box<[std::sync::atomic::AtomicU8]>,
-    /// The key that the loader waits for on `done_cv`, or `usize::MAX`.
-    waiting: std::sync::atomic::AtomicUsize,
-    done_lock: std::sync::Mutex<()>,
-    done_cv: std::sync::Condvar,
-    /// A worker panicked outside a resolution (`fail`).
-    failed: std::sync::atomic::AtomicBool,
-}
-
-const KEY_FREE: u8 = 0;
-/// A worker resolves the key now.
-const KEY_WORKER: u8 = 1;
-/// A worker ended the key: its answer is published, unless the
-/// resolution could not be shared or panicked.
-const KEY_DONE: u8 = 2;
-/// The loader resolves the key itself.
-const KEY_LOADER: u8 = 3;
-
-/// How many times the loader checks a key that a worker resolves before
-/// it sleeps (`AheadQueue::wait_or_take`): about 2 to 4 microseconds.
-///
-/// A longer spin does not make the waits shorter. On import edits (effect
-/// and query-core, two hosts, 200 loads each) the loader waited 14 to 28
-/// times per load, 30 to 40 microseconds each, 0.4 to 1.0 ms per load in
-/// all. A spin of up to 50 or 200 microseconds took the sleeps away but
-/// not the wait time: the loader has caught up with the workers there, so
-/// it waits for their work, not for the wake (loadcuts1, cut 4).
-const WAIT_SPINS: u32 = 64;
-
-/// How many keys after the cursor `AheadQueue::find` looks at. The loader
-/// meets the keys of the previous load in its order, less removed keys
-/// and with new ones between them.
-const FIND_AHEAD: usize = 4;
-
-impl AheadQueue {
-    #[must_use]
-    pub fn new(keys: Arc<KeyList>) -> Self {
-        let states = (0..keys.len())
-            .map(|_| std::sync::atomic::AtomicU8::new(KEY_FREE))
-            .collect();
-        AheadQueue {
-            keys,
-            next: std::sync::atomic::AtomicUsize::new(0),
-            states,
-            waiting: std::sync::atomic::AtomicUsize::new(usize::MAX),
-            done_lock: std::sync::Mutex::new(()),
-            done_cv: std::sync::Condvar::new(),
-            failed: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    /// A worker panicked outside a resolution (compiler/resolve_ahead.rs
-    /// `run_task`): the loader takes no more answers of this load and
-    /// resolves the rest of its keys itself, and the workers take no more
-    /// keys. It does not close the job: the workers still store their
-    /// lookups until the load ends.
-    pub fn fail(&self) {
-        self.failed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// `fail` was called.
-    #[must_use]
-    pub fn failed(&self) -> bool {
-        self.failed.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn lock_done(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.done_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// A worker takes the next key that the loader did not take: its index
-    /// and parts. `None` when no key is left.
-    pub fn take_next(&self) -> Option<(usize, (&str, &str, ResolutionMode))> {
-        use std::sync::atomic::Ordering;
-        loop {
-            let index = self.next.fetch_add(1, Ordering::Relaxed);
-            let key = self.keys.get(index)?;
-            if self.states[index]
-                .compare_exchange(KEY_FREE, KEY_WORKER, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Some((index, key));
-            }
-        }
-    }
-
-    /// A worker ended key `index` (after it published the answer), and
-    /// wakes the loader when it waits for the key.
-    pub fn done(&self, index: usize) {
-        use std::sync::atomic::Ordering;
-        self.states[index].store(KEY_DONE, Ordering::SeqCst);
-        if self.waiting.load(Ordering::SeqCst) == index {
-            let _done = self.lock_done();
-            self.done_cv.notify_all();
-        }
-    }
-
-    /// The index of the loader's key `key`, from `cursor` on, and moves
-    /// the cursor after it.
-    fn find(&self, cursor: &Cell<usize>, key: (&str, &str, ResolutionMode)) -> Option<usize> {
-        let start = cursor.get();
-        let index = (start..self.keys.len().min(start + FIND_AHEAD))
-            .find(|&index| self.keys.get(index) == Some(key))?;
-        cursor.set(index + 1);
-        Some(index)
-    }
-
-    /// For the loader's key `index` that has no answer: true when a worker
-    /// resolved it (it waits while a worker resolves it now), so the answer
-    /// may be published now. False: the loader resolves it itself, and no
-    /// worker starts it. A wait counts in `stats`.
-    fn wait_or_take(&self, index: usize, stats: &mut AheadStats) -> bool {
-        use std::sync::atomic::Ordering;
-        let state = &self.states[index];
-        match state.compare_exchange(KEY_FREE, KEY_LOADER, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) | Err(KEY_LOADER) => false,
-            Err(_) => {
-                // Most resolutions end within a few microseconds: spin a
-                // little, then sleep until the worker ends the key (`done`).
-                let start = std::time::Instant::now();
-                let mut ended = false;
-                for _ in 0..WAIT_SPINS {
-                    if state.load(Ordering::Acquire) != KEY_WORKER {
-                        ended = true;
-                        break;
-                    }
-                    std::hint::spin_loop();
-                }
-                if !ended {
-                    stats.slept += 1;
-                    self.waiting.store(index, Ordering::SeqCst);
-                    let mut done = self.lock_done();
-                    while state.load(Ordering::SeqCst) == KEY_WORKER {
-                        done = self
-                            .done_cv
-                            .wait(done)
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    }
-                    drop(done);
-                    self.waiting.store(usize::MAX, Ordering::SeqCst);
-                }
-                stats.waited += 1;
-                let waited = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                stats.wait_ns = stats.wait_ns.saturating_add(waited);
-                true
-            }
-        }
-    }
-}
-
-/// The check of a worker answer (`AheadLink::accept`): the answer and the
-/// file system calls that made it.
-pub type AheadAccept = Rc<dyn Fn(AheadAnswer<'_>, &[AheadCall]) -> bool>;
-
-/// A worker answer that the loader checks (`AheadAccept`).
-#[derive(Clone, Copy)]
-pub enum AheadAnswer<'a> {
-    /// The answer for a module resolution key.
-    Module(ModuleKeyParts<'a>, &'a ResolvedModule),
-    /// The package scope of a directory (`Caches::package_scope_ahead`).
-    Scope(&'a str, Option<&'a PackageScope>),
-}
-
-impl std::fmt::Debug for AheadAnswer<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AheadAnswer::Module(key, _) => write!(f, "module key {key:?}"),
-            AheadAnswer::Scope(directory, _) => write!(f, "package scope of {directory:?}"),
-        }
-    }
 }
 
 /// The parts of a package scope (Go `GetPackageScopeForPath`) that Go
 /// `loadSourceFileMetaData` reads: the directory of the package.json and
 /// its `type` field. `None` (no scope) when no package.json exists in the
 /// directory or above it.
-// PORT: not in Go (resolve ahead). A worker sends these parts to the loader,
+// PORT: not in Go (perf). A parse worker sends these parts to the loader,
 // as its package.json parses stay on the worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageScope {
@@ -556,102 +340,6 @@ impl PackageScope {
     }
 }
 
-/// The module resolution keys of one program load, and the directories
-/// whose package scope it found, in the load's order
-/// (`AheadLink::keys`). A package scope key has an empty module name (a
-/// module key never has one) and no mode (`push_scope`). The keys share
-/// one text, so the loader records a key with no allocation of its own,
-/// and the list frees in two.
-// PORT: not in Go (perf).
-#[derive(Default)]
-pub struct KeyList {
-    text: String,
-    /// Per key: the end of its containing directory and of its module name
-    /// in `text`, and its resolution mode. A key starts where the one
-    /// before it ends.
-    ends: Vec<(usize, usize, ResolutionMode)>,
-    /// How many of the keys are package scope keys.
-    scopes: usize,
-}
-
-impl KeyList {
-    /// An empty list with room for the keys of `like`.
-    #[must_use]
-    pub fn with_capacity_of(like: &KeyList) -> Self {
-        KeyList {
-            text: String::with_capacity(like.text.len()),
-            ends: Vec::with_capacity(like.ends.len()),
-            scopes: 0,
-        }
-    }
-
-    pub fn push(&mut self, containing_directory: &str, module_name: &str, mode: ResolutionMode) {
-        self.text.push_str(containing_directory);
-        let directory_end = self.text.len();
-        self.text.push_str(module_name);
-        self.ends.push((directory_end, self.text.len(), mode));
-    }
-
-    /// Records the package scope key of `directory`.
-    pub fn push_scope(&mut self, directory: &str) {
-        self.push(directory, "", RESOLUTION_MODE_NONE);
-        self.scopes += 1;
-    }
-
-    /// The number of keys, package scope keys included.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.ends.len()
-    }
-
-    /// The number of package scope keys.
-    #[must_use]
-    pub fn scopes(&self) -> usize {
-        self.scopes
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.ends.is_empty()
-    }
-
-    /// The containing directory, module name and mode of key `index`.
-    #[must_use]
-    pub fn get(&self, index: usize) -> Option<(&str, &str, ResolutionMode)> {
-        let &(directory_end, end, mode) = self.ends.get(index)?;
-        let start = index.checked_sub(1).map_or(0, |before| self.ends[before].1);
-        Some((
-            &self.text[start..directory_end],
-            &self.text[directory_end..end],
-            mode,
-        ))
-    }
-}
-
-/// What the loader did with the keys of a resolve-ahead load that its own
-/// cache did not have.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AheadStats {
-    /// Worker answers that passed the check.
-    pub taken: usize,
-    /// Worker answers that failed the check.
-    pub rejected: usize,
-    /// Keys with no worker answer (not resolved yet, new or not shareable),
-    /// or after a worker panic (`AheadQueue::fail`).
-    pub missing: usize,
-    /// Keys whose worker answer the loader waited for.
-    pub waited: usize,
-    /// Of `waited`: the waits that slept after the spin.
-    pub slept: usize,
-    /// The time of all the waits, in nanoseconds.
-    pub wait_ns: u64,
-    /// `taken`, `rejected` and `missing` of the package scope keys (the
-    /// other counts have both kinds of keys).
-    pub scopes_taken: usize,
-    pub scopes_rejected: usize,
-    pub scopes_missing: usize,
-}
-
 impl Caches {
     /// Drops the cached resolutions when no program uses this resolver any
     /// more (`DefaultResolver::release_caches`).
@@ -663,14 +351,12 @@ impl Caches {
         self.parsed_patterns_for_paths.clear();
         let worker_package_jsons = std::mem::take(&mut *self.worker_package_jsons.borrow_mut());
         let worker_lookups = std::mem::take(&mut *self.worker_lookups.borrow_mut());
-        drop(type_ref_directives);
-        // PERF: in the language server, resolve-ahead workers made most of
-        // these answers; they free them (with none, they drop here).
-        crate::frontend::compiler::resolve_ahead::drop_on_worker(Box::new((
+        drop((
+            type_ref_directives,
             modules,
             worker_package_jsons,
             worker_lookups,
-        )));
+        ));
     }
 }
 
@@ -696,9 +382,8 @@ pub struct SharedResolutionCache {
         TypeRefDirectiveResolutionCacheKey,
         SharedResolution<Arc<ResolvedTypeReferenceDirective>>,
     >,
-    /// The package scopes that resolve-ahead workers found, by directory
-    /// (`DefaultResolver::publish_package_scope`), or that parse workers
-    /// found for the metadata of the files they parse (`store_scope`).
+    /// The package scopes that parse workers found for the metadata of the
+    /// files they parse, by directory (`store_scope`).
     scopes: SharedMap<String, SharedResolution<Option<PackageScope>>>,
     /// The first read of each package.json that a parse worker made in this
     /// load, by file name (`store_package_json_read`).
@@ -733,13 +418,6 @@ impl<K, V> SharedMap<K, V> {
     /// The locked shard of the key whose hash is `hash` (`key_hash`).
     fn shard(&self, hash: u64) -> std::sync::MutexGuard<'_, FxHashMap<K, V>> {
         lock_shared(&self.shards[shard_index(hash)])
-    }
-
-    /// Calls `f` with each value, one shard at a time.
-    fn for_each_value(&self, mut f: impl FnMut(&V)) {
-        for shard in &self.shards {
-            lock_shared(shard).values().for_each(&mut f);
-        }
     }
 
     /// Takes every value out of the map.
@@ -780,275 +458,6 @@ pub struct SharedResolution<T> {
     /// cache did not have (`note_worker_lookup`). `None` when the worker
     /// does not log them (no `tsc -b` host).
     pub lookups: Option<Arc<[StatLookup]>>,
-    /// The file system calls of a resolve-ahead worker's resolution, with
-    /// their answers (`AheadCall`). `None` from other parse workers. The
-    /// loader takes a resolve-ahead answer only with them.
-    pub ahead: Option<Arc<[AheadCall]>>,
-}
-
-/// One file system call of a resolve-ahead worker's resolution
-/// (compiler/resolve_ahead.rs), with its answer. Before the loader takes
-/// the answer, it checks each call on its own file system and replays the
-/// side effects of the call (`AheadLink::accept`). The name of a
-/// `FileExists` or `DirectoryExists` call is its path (the worker does not
-/// share an answer with another name), so the loader's caches by name and
-/// by path both find it.
-// PORT: not in Go (perf). Go resolves in each parse task on the host's
-// file system, which tracks the calls itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AheadCall {
-    /// `file_exists` of `path`. `known`: the worker took the answer from
-    /// what the workers found in earlier loads, not from the OS during
-    /// this load, so the loader asks its own file system.
-    FileExists {
-        path: Path,
-        exists: bool,
-        known: bool,
-    },
-    /// `directory_exists` of `path`.
-    DirectoryExists { path: Path, exists: bool },
-    /// `realpath` of `name`.
-    Realpath { name: String, real: String },
-    /// `read_file`: the xxh3 hash of the text, `None` when the file could
-    /// not be read.
-    Read {
-        file_name: String,
-        hash: Option<u128>,
-    },
-    /// The calls of Go `getPackageJsonInfo` for one package.json cache
-    /// entry (no `PackageJson` in them). One worker's answers that read the
-    /// entry share them, so the loader checks them once per load.
-    PackageJson(Arc<[AheadCall]>),
-    /// A `DirectoryExists` or `Realpath` that all the answers of the job
-    /// share (compiler/resolve_ahead.rs `WorkerStats`), so the loader checks
-    /// it once per load.
-    Shared(Arc<AheadCall>),
-}
-
-impl AheadCall {
-    /// Calls `f` with each call of `calls`, the calls of a `PackageJson`
-    /// or `Shared` in its place.
-    pub fn each(calls: &[AheadCall], f: &mut impl FnMut(&AheadCall)) {
-        for call in calls {
-            match call {
-                AheadCall::PackageJson(group) => AheadCall::each(group, f),
-                AheadCall::Shared(call) => AheadCall::each(std::slice::from_ref(&**call), f),
-                call => f(call),
-            }
-        }
-    }
-}
-
-/// How the resolve-ahead call log of a resolution ended
-/// (`Caches::take_ahead_log`).
-pub enum AheadLogEnd {
-    /// This thread does not log (it is no resolve-ahead worker).
-    NotLogged,
-    /// The resolution made a call that the loader cannot check (a read of
-    /// an open file, a directory listing, a stat). Its answer is not
-    /// published.
-    Unshareable,
-    Logged(Arc<[AheadCall]>),
-}
-
-/// The state of a resolve-ahead worker thread.
-struct AheadThread {
-    current_directory: String,
-    use_case_sensitive_file_names: bool,
-    /// The calls of the resolution that runs now. `None` between
-    /// resolutions.
-    calls: Option<Vec<AheadCall>>,
-    /// False when the resolution made a call that the loader cannot check.
-    shareable: bool,
-    /// The hash of each file that this worker read, by name. The
-    /// package.json cache of the worker's resolver keeps the parses of
-    /// these texts (from job to job, compiler/resolve_ahead.rs), and a
-    /// later resolution that reads the cache logs the read again
-    /// (`Caches::log_package_json`).
-    reads: FxHashMap<String, Option<u128>>,
-    /// The calls of each package.json cache entry of this job, by the
-    /// entry's address (the cache keeps each entry for the whole job).
-    /// `None`: the entry's file was not read from a file that the loader
-    /// can check.
-    package_jsons: FxHashMap<usize, Option<Arc<[AheadCall]>>>,
-    /// The package.json files whose cache entries the worker kept from an
-    /// earlier job (`begin_ahead_thread`).
-    kept: FxHashSet<String>,
-    /// Whether a directory exists now on the worker's file system, with
-    /// no log (`begin_ahead_thread`).
-    directory_exists: Rc<dyn Fn(&str) -> bool>,
-}
-
-thread_local! {
-    /// Set on a resolve-ahead worker thread (`begin_ahead_thread`).
-    static AHEAD: RefCell<Option<AheadThread>> = const { RefCell::new(None) };
-}
-
-/// Makes this thread a resolve-ahead worker: its resolutions log their file
-/// system calls (`note_ahead_call`). `current_directory` and
-/// `use_case_sensitive_file_names` make the paths, as the host's `to_path`.
-/// `reads` has the hash of the text of each package.json that the
-/// worker's package.json cache has already; `kept` names those that the
-/// cache kept from an earlier job. `directory_exists` answers whether a
-/// directory exists now, as the worker's file system does, with no log.
-pub fn begin_ahead_thread(
-    current_directory: &str,
-    use_case_sensitive_file_names: bool,
-    reads: FxHashMap<String, Option<u128>>,
-    kept: FxHashSet<String>,
-    directory_exists: Rc<dyn Fn(&str) -> bool>,
-) {
-    AHEAD.with(|ahead| {
-        *ahead.borrow_mut() = Some(AheadThread {
-            current_directory: current_directory.to_string(),
-            use_case_sensitive_file_names,
-            calls: None,
-            shareable: true,
-            reads,
-            package_jsons: FxHashMap::default(),
-            kept,
-            directory_exists,
-        });
-    });
-}
-
-/// True on a resolve-ahead worker (`begin_ahead_thread`).
-#[must_use]
-pub fn on_ahead_thread() -> bool {
-    AHEAD.with(|ahead| ahead.borrow().is_some())
-}
-
-/// Ends `begin_ahead_thread`: the hashes of the files that the worker read
-/// (`AheadThread::reads`).
-#[must_use]
-pub fn end_ahead_thread() -> FxHashMap<String, Option<u128>> {
-    AHEAD
-        .with(|ahead| ahead.borrow_mut().take())
-        .map(|state| state.reads)
-        .unwrap_or_default()
-}
-
-/// Logs `call` in the resolution that runs on this thread, if it logs.
-pub fn note_ahead_call(call: AheadCall) {
-    AHEAD.with(|ahead| {
-        if let Some(calls) = ahead
-            .borrow_mut()
-            .as_mut()
-            .and_then(|state| state.calls.as_mut())
-        {
-            calls.push(call);
-        }
-    });
-}
-
-/// Logs a read of `file_name` (`hash` of its text, `None` when it could not
-/// be read) in the resolution that runs on this thread, and keeps the hash
-/// for later reads of the same parse.
-pub fn note_ahead_read(file_name: &str, hash: Option<u128>) {
-    AHEAD.with(|ahead| {
-        if let Some(state) = ahead.borrow_mut().as_mut() {
-            state.reads.insert(file_name.to_string(), hash);
-            if let Some(calls) = state.calls.as_mut() {
-                calls.push(AheadCall::Read {
-                    file_name: file_name.to_string(),
-                    hash,
-                });
-            }
-        }
-    });
-}
-
-/// Logs the file system calls of Go `getPackageJsonInfo` for `entry` in
-/// the resolve-ahead resolution that runs on this thread. A resolution that
-/// finds the entry in the worker's package.json cache makes no call, but
-/// the loader's own resolution makes them when its cache does not have the
-/// entry. So each resolution that reads the entry lists them, as
-/// `Caches::log_package_json` does for the `tsc -b` lookups, as one
-/// `AheadCall::PackageJson` that the worker's answers share. A call that
-/// the worker made for this entry is then listed twice, which the loader's
-/// check and replay allow.
-fn log_ahead_package_json(entry: &InfoCacheEntry) {
-    AHEAD.with(|ahead| {
-        let mut ahead = ahead.borrow_mut();
-        let Some(state) = ahead.as_mut().filter(|state| state.calls.is_some()) else {
-            return;
-        };
-        let key = std::ptr::from_ref(entry) as usize;
-        let group = match state.package_jsons.get(&key) {
-            Some(group) => group.clone(),
-            None => {
-                let group = package_json_calls(entry, state);
-                state.package_jsons.insert(key, group.clone());
-                group
-            }
-        };
-        match (group, state.calls.as_mut()) {
-            (Some(group), Some(calls)) => calls.push(AheadCall::PackageJson(group)),
-            // The worker did not read the package.json from a file that the
-            // loader can check.
-            _ => state.shareable = false,
-        }
-    });
-}
-
-/// The calls of Go `getPackageJsonInfo` for `entry`. `None` when the worker
-/// did not read its package.json from a file that the loader can check,
-/// when a name is not its path (`AheadCall`), or when the entry was kept
-/// from an earlier job and its directory is gone now: Go's lookup asks
-/// whether the directory exists. The next job drops such an entry. The
-/// worker knows the package.json of a kept entry from an earlier job, so
-/// the loader asks its own file system for it (`known`).
-fn package_json_calls(entry: &InfoCacheEntry, state: &mut AheadThread) -> Option<Arc<[AheadCall]>> {
-    let to_path = |name: &str| {
-        Some(to_path(
-            name,
-            &state.current_directory,
-            state.use_case_sensitive_file_names,
-        ))
-        .filter(|path| path.as_str() == name)
-    };
-    let directory = AheadCall::DirectoryExists {
-        path: to_path(&entry.package_directory)?,
-        exists: entry.directory_exists,
-    };
-    if !entry.directory_exists {
-        return Some(Arc::new([directory]));
-    }
-    let file_name = combine_paths(&entry.package_directory, &["package.json"]);
-    let kept = state.kept.contains(&file_name);
-    let exists = AheadCall::FileExists {
-        path: to_path(&file_name)?,
-        exists: entry.exists(),
-        known: kept,
-    };
-    if !entry.exists() {
-        return Some(Arc::new([directory, exists]));
-    }
-    if kept && !(state.directory_exists)(&entry.package_directory) {
-        state.reads.remove(&file_name);
-        return None;
-    }
-    let hash = *state.reads.get(&file_name)?;
-    Some(Arc::new([
-        directory,
-        exists,
-        AheadCall::Read { file_name, hash },
-    ]))
-}
-
-/// Marks the resolution that runs on this thread as not shareable: it made
-/// a call that the loader cannot check. With `file_name`, it read that
-/// file from a source that the loader cannot check (an open file), so a
-/// later resolution that uses its parse is not shareable either.
-pub fn note_ahead_unshareable(file_name: Option<&str>) {
-    AHEAD.with(|ahead| {
-        if let Some(state) = ahead.borrow_mut().as_mut() {
-            state.shareable = false;
-            if let Some(file_name) = file_name {
-                state.reads.remove(file_name);
-            }
-        }
-    });
 }
 
 /// A lookup that Go `cachedvfs` caches (all but `Stat`).
@@ -1301,33 +710,14 @@ impl SharedResolutionCache {
         }
     }
 
-    /// Calls `f` with the resolve-ahead calls of each module answer and
-    /// package scope (`SharedResolution::ahead`).
-    // PORT: not in Go (resolve ahead, compiler/resolve_ahead.rs).
-    pub fn for_each_ahead_calls(&self, mut f: impl FnMut(&[AheadCall])) {
-        self.modules
-            .for_each_value(|value| f(value.ahead.as_deref().unwrap_or_default()));
-        self.scopes
-            .for_each_value(|value| f(value.ahead.as_deref().unwrap_or_default()));
-    }
-
     /// The package scope of `directory` that a worker found.
-    // PORT: not in Go (resolve ahead).
+    // PORT: not in Go (perf).
     #[must_use]
     pub fn get_scope(&self, directory: &str) -> Option<SharedResolution<Option<PackageScope>>> {
         self.scopes
             .shard(key_hash(directory))
             .get(directory)
             .cloned()
-    }
-
-    /// Publishes the package scope of `directory` (the first value wins).
-    // PORT: not in Go (resolve ahead).
-    pub fn set_scope(&self, directory: String, value: SharedResolution<Option<PackageScope>>) {
-        self.scopes
-            .shard(key_hash(directory.as_str()))
-            .entry(directory)
-            .or_insert(value);
     }
 
     /// Stores `read()`, a parse worker's read of the package.json
@@ -1468,7 +858,6 @@ impl Caches {
                     );
                 }
             }
-            log_ahead_package_json(entry);
         }
     }
 
@@ -1551,159 +940,7 @@ impl Caches {
             if WORKER_LOOKUP_LOG.with(Cell::get) {
                 WORKER_LOOKUPS.with(|log| *log.borrow_mut() = Some(Vec::new()));
             }
-            AHEAD.with(|ahead| {
-                if let Some(state) = ahead.borrow_mut().as_mut() {
-                    state.calls = Some(Vec::new());
-                    state.shareable = true;
-                }
-            });
         }
-    }
-
-    /// Takes the resolve-ahead call log of the resolution that just ended
-    /// (`start_package_json_log` to here), and stops it.
-    pub fn take_ahead_log(&self) -> AheadLogEnd {
-        AHEAD.with(|ahead| {
-            let mut ahead = ahead.borrow_mut();
-            let Some(state) = ahead.as_mut() else {
-                return AheadLogEnd::NotLogged;
-            };
-            match state.calls.take() {
-                None => AheadLogEnd::NotLogged,
-                Some(calls) if state.shareable => AheadLogEnd::Logged(calls.into()),
-                Some(_) => AheadLogEnd::Unshareable,
-            }
-        })
-    }
-
-    /// The loader's resolver in a resolve-ahead load: records `key` for
-    /// the next load (`AheadLink::keys`), and gives the worker answer for
-    /// `key` when there is one and it passes the check
-    /// (`AheadLink::accept`). `None`: the loader resolves the key itself.
-    pub fn take_resolved_ahead(&self, key: ModuleKeyParts<'_>) -> Option<Arc<ResolvedModule>> {
-        let ahead = self.ahead.borrow();
-        let ahead = ahead.as_ref()?;
-        let (containing_directory, module_name, mode) = key;
-        // An empty name is a package scope key (`KeyList`). The loader
-        // resolves no empty name (`resolveImportsAndModuleAugmentations`
-        // skips it).
-        if module_name.is_empty() {
-            return None;
-        }
-        ahead
-            .keys
-            .borrow_mut()
-            .push(containing_directory, module_name, mode);
-        let answers = ahead.answers.as_ref()?;
-        let mut stats = ahead.stats.get();
-        if ahead.queue.as_ref().is_some_and(|queue| queue.failed()) {
-            stats.missing += 1;
-            ahead.stats.set(stats);
-            return None;
-        }
-        let mut found = answers.get_module(&key);
-        if let Some(queue) = &ahead.queue
-            && let Some(index) = queue.find(&ahead.cursor, key)
-            && found.is_none()
-            && queue.wait_or_take(index, &mut stats)
-        {
-            found = answers.get_module(&key);
-        }
-        let accepted = match found
-            .as_ref()
-            .and_then(|found| Some((found, found.ahead.as_ref()?)))
-        {
-            None => {
-                stats.missing += 1;
-                false
-            }
-            Some((found, calls)) => {
-                let accepted = (ahead.accept)(AheadAnswer::Module(key, &found.value), calls);
-                if accepted {
-                    stats.taken += 1;
-                } else {
-                    stats.rejected += 1;
-                }
-                accepted
-            }
-        };
-        ahead.stats.set(stats);
-        let found = found.filter(|_| accepted)?;
-        self.note_worker_package_jsons(&found.package_jsons);
-        Some(found.value)
-    }
-
-    /// The loader's resolver in a resolve-ahead load: the package scope of
-    /// `directory`, as Go `loadSourceFileMetaData` reads it
-    /// (`GetPackageScopeForPath`). `None` when the load does not resolve
-    /// ahead.
-    ///
-    /// The first file of a directory in the load records the directory for
-    /// the workers of the next load (`KeyList::push_scope`). It takes the
-    /// workers' scope when the answer passes the check (`AheadLink::accept`),
-    /// as a module answer; else `find` finds the scope. The later files of
-    /// the directory get the same scope with no call: Go's lookups for them
-    /// find each package.json of the first lookup in the cache.
-    // PORT: not in Go (perf). Go finds the scope in each parse task.
-    pub fn package_scope_ahead(
-        &self,
-        directory: &str,
-        find: impl FnOnce() -> Option<PackageScope>,
-    ) -> Option<Option<PackageScope>> {
-        let ahead = self.ahead.borrow();
-        let ahead = ahead.as_ref()?;
-        if let Some(scope) = ahead.scopes.borrow().get(directory) {
-            return Some(scope.clone());
-        }
-        ahead.keys.borrow_mut().push_scope(directory);
-        let scope = self.take_scope_ahead(ahead, directory).unwrap_or_else(find);
-        ahead
-            .scopes
-            .borrow_mut()
-            .insert(directory.to_string(), scope.clone());
-        Some(scope)
-    }
-
-    /// The workers' package scope of `directory`, when there is one and it
-    /// passes the check (`package_scope_ahead`).
-    fn take_scope_ahead(&self, ahead: &AheadLink, directory: &str) -> Option<Option<PackageScope>> {
-        let answers = ahead.answers.as_ref()?;
-        let mut stats = ahead.stats.get();
-        let mut found = None;
-        if !ahead.queue.as_ref().is_some_and(|queue| queue.failed()) {
-            found = answers.get_scope(directory);
-            if let Some(queue) = &ahead.queue
-                && let Some(index) =
-                    queue.find(&ahead.cursor, (directory, "", RESOLUTION_MODE_NONE))
-                && found.is_none()
-                && queue.wait_or_take(index, &mut stats)
-            {
-                found = answers.get_scope(directory);
-            }
-        }
-        let taken = match found
-            .as_ref()
-            .and_then(|found| Some((found, found.ahead.as_ref()?)))
-        {
-            None => {
-                stats.scopes_missing += 1;
-                false
-            }
-            Some((found, calls)) => {
-                let accepted =
-                    (ahead.accept)(AheadAnswer::Scope(directory, found.value.as_ref()), calls);
-                if accepted {
-                    stats.scopes_taken += 1;
-                } else {
-                    stats.scopes_rejected += 1;
-                }
-                accepted
-            }
-        };
-        ahead.stats.set(stats);
-        let found = found.filter(|_| taken)?;
-        self.note_worker_package_jsons(&found.package_jsons);
-        Some(found.value)
     }
 
     /// Takes the package.json lookups of the resolution that just ended.
@@ -1995,65 +1232,5 @@ mod tests {
                 Some("c-first".to_string())
             ]
         );
-    }
-
-    /// The loader's wait for a key in a worker's hands (`wait_or_take`): a
-    /// free key is the loader's, an ended key needs no sleep, and a key
-    /// that a worker holds past the spin makes the loader sleep until the
-    /// worker's `done`. The load stats count the waits, the sleeps and the
-    /// time.
-    #[test]
-    fn loader_waits_spin_then_sleep() {
-        let mut keys = KeyList::default();
-        for name in ["./a", "./b", "./c"] {
-            keys.push("/p/", name, ResolutionMode::NONE);
-        }
-        let queue = Arc::new(AheadQueue::new(Arc::new(keys)));
-        let mut stats = AheadStats::default();
-
-        // Key 0 is free: the loader takes it, and no worker starts it.
-        assert!(!queue.wait_or_take(0, &mut stats));
-        assert_eq!(stats, AheadStats::default());
-        assert_eq!(queue.take_next().map(|(index, _)| index), Some(1));
-
-        // Key 1 ended: the answer is there, with no sleep.
-        queue.done(1);
-        assert!(queue.wait_or_take(1, &mut stats));
-        assert_eq!((stats.waited, stats.slept), (1, 0));
-
-        // Key 2 stays with a worker until the loader sleeps: the loader
-        // spins, then sleeps until the worker ends it. The worker waits for
-        // the loader's `waiting` mark, which the loader sets only after the
-        // spin, so the order does not depend on the host's load. The 5 ms
-        // after the mark is the least time that the wait can count. If the
-        // mark does not come in 60 s (the loader did not sleep), the worker
-        // still ends the key, so the loader cannot hang, and the test fails.
-        assert_eq!(queue.take_next().map(|(index, _)| index), Some(2));
-        let worker = {
-            let queue = queue.clone();
-            std::thread::spawn(move || {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
-                let mut marked = true;
-                while queue.waiting.load(std::sync::atomic::Ordering::SeqCst) != 2 {
-                    if std::time::Instant::now() > deadline {
-                        marked = false;
-                        break;
-                    }
-                    std::thread::yield_now();
-                }
-                if marked {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                queue.done(2);
-                marked
-            })
-        };
-        assert!(queue.wait_or_take(2, &mut stats));
-        assert!(
-            worker.join().unwrap(),
-            "the loader set no waiting mark in 60 s"
-        );
-        assert_eq!((stats.waited, stats.slept), (2, 1));
-        assert!(stats.wait_ns >= 5_000_000, "{stats:?}");
     }
 }

@@ -49,15 +49,8 @@ impl DriverRun {
     }
 }
 
-/// Runs driver `name` with `args` in `cwd`, with `env` set and each of
-/// `env_remove` unset.
-pub fn run_driver(
-    cwd: &Path,
-    name: &str,
-    args: &[String],
-    env: &[(&str, &str)],
-    env_remove: &[&str],
-) -> DriverRun {
+/// Runs driver `name` with `args` in `cwd`.
+pub fn run_driver(cwd: &Path, name: &str, args: &[String]) -> DriverRun {
     let stdout_file = std::env::temp_dir().join(format!(
         "multi-program-driver-{}-{}",
         std::process::id(),
@@ -80,11 +73,7 @@ pub fn run_driver(
         .env(ARGS_ENV, args.join(&ARG_SEPARATOR.to_string()))
         .env(STDOUT_ENV, &stdout_file)
         .stdin(std::process::Stdio::null());
-    for var in env_remove {
-        command.env_remove(var);
-    }
     let output = command
-        .envs(env.iter().copied())
         .output()
         .unwrap_or_else(|err| panic!("cannot run driver {name}: {err}"));
     let stdout = std::fs::read(&stdout_file).unwrap_or_default();

@@ -8,8 +8,9 @@
 //! load saw a directory there and the single-threaded load did not.
 //!
 //! Each test checks `-p tsconfig.json --traceResolution` in a new scratch
-//! dir in the default mode, with 4 parse workers (`GOPORT_PARSE_THREADS=4`,
-//! so a small machine runs them too) and with `--singleThreaded`. Each run
+//! dir in the default mode (parse workers on a machine with more than one
+//! CPU) and with `--singleThreaded`. (A run with 4 parse workers on any
+//! machine went with its environment switch, DEL-005.) Each run
 //! must give the result of Go N prime (tsgo-oracle-fed0bf24149f) on the same
 //! files. A passing test deletes its dir. The checks ran `tsgo` until
 //! DEL-004; they now run through `ProjectCheck::on_disk`.
@@ -19,18 +20,8 @@ use std::path::PathBuf;
 
 use crate::support::project_check::ProjectCheck;
 
-/// One run of a test: the extra arguments and variables.
-type Mode = (
-    &'static [&'static str],
-    &'static [(&'static str, &'static str)],
-);
-
-/// The runs of each test.
-const MODES: [Mode; 3] = [
-    (&[], &[]),
-    (&[], &[("GOPORT_PARSE_THREADS", "4")]),
-    (&["--singleThreaded"], &[]),
-];
+/// The runs of each test: their extra arguments.
+const MODES: [&[&str]; 2] = [&[], &["--singleThreaded"]];
 
 /// Writes `files` to a new scratch dir, checks `-p tsconfig.json
 /// --traceResolution` there in each of `MODES`, and returns the dir and,
@@ -44,14 +35,10 @@ fn runs(name: &str, files: &[(&str, &str)]) -> (PathBuf, Vec<(Option<i32>, Strin
     }
     let runs = MODES
         .iter()
-        .map(|(args, vars)| {
+        .map(|args| {
             let mut all = vec!["-p", "tsconfig.json", "--traceResolution"];
             all.extend_from_slice(args);
-            let mut check = ProjectCheck::on_disk(&dir, &all).env_remove("GOPORT_PARSE_THREADS");
-            for (name, value) in *vars {
-                check = check.env(name, value);
-            }
-            let result = check.run();
+            let result = ProjectCheck::on_disk(&dir, &all).run();
             (i32::try_from(result.status).ok(), result.output)
         })
         .collect();
@@ -73,11 +60,11 @@ fn type_roots_at_the_bundled_root() {
             ("a.ts", "export const x: number = 1;\n"),
         ],
     );
-    for ((args, vars), run) in MODES.iter().zip(&runs) {
+    for (args, run) in MODES.iter().zip(&runs) {
         assert_eq!(
             run,
             &(Some(0), String::new()),
-            "{args:?} {vars:?}: kept {}",
+            "{args:?}: kept {}",
             dir.display()
         );
     }
@@ -107,7 +94,7 @@ Loading module as file / folder, candidate module location 'bundled:///', target
 Directory 'bundled:///' does not exist, skipping all lookups in it.
 a.ts(1,20): error TS2307: Cannot find module 'x' or its corresponding type declarations.
 ";
-    for ((args, vars), (code, text)) in MODES.iter().zip(&runs) {
+    for (args, (code, text)) in MODES.iter().zip(&runs) {
         let lines: String = text
             .lines()
             .filter(|line| line.contains("bundled:///") || line.contains("error TS"))
@@ -116,7 +103,7 @@ a.ts(1,20): error TS2307: Cannot find module 'x' or its corresponding type decla
         assert_eq!(
             (*code, lines.as_str()),
             (Some(2), go),
-            "{args:?} {vars:?}: kept {}",
+            "{args:?}: kept {}",
             dir.display()
         );
     }

@@ -8,11 +8,11 @@
 //!   `testdata/baselines/reference`. At the typescript-go layout the
 //!   submodule reference root is
 //!   `_submodules/TypeScript/tests/baselines/reference`.
-//! - `TS_GOPORT_BASELINE_LOCAL`: unset (or empty) compares only. `1` writes
+//! - `TS_BASELINE_LOCAL`: unset (or empty) compares only. `1` writes
 //!   every generated baseline under `DEFAULT_LOCAL_ROOT` in the Go layout
 //!   (`<subfolder>/<name>`, the submodule diff files, `.delete` markers).
 //!   Any other value is the local root.
-//! - `TS_GOPORT_BASELINE_TRACK=<file>`: appends `<subfolder>/<name>` of each
+//! - `TS_BASELINE_TRACK=<file>`: appends `<subfolder>/<name>` of each
 //!   compared baseline to the file (Go `baseline.Track`).
 //!
 //! PORT: Go reports through `t.Errorf` and `t.Fatalf`. `run` returns every
@@ -35,11 +35,11 @@ use super::patience;
 /// The pinned checkout's `tsc/` directory, relative to `$HOME`
 /// (`scripts/fetch-references.sh` makes it).
 pub const DEFAULT_GO_REPO: &str = "git/refs/typescript/tsc";
-/// The local baseline root for `TS_GOPORT_BASELINE_LOCAL=1`.
+/// The local baseline root for `TS_BASELINE_LOCAL=1`.
 pub const DEFAULT_LOCAL_ROOT: &str = "/tmp/ts-rust-go-baseline-tests/local";
 pub const GO_REPO_ENV: &str = "TS_GO_REPO";
-pub const LOCAL_ENV: &str = "TS_GOPORT_BASELINE_LOCAL";
-pub const TRACK_ENV: &str = "TS_GOPORT_BASELINE_TRACK";
+pub const LOCAL_ENV: &str = "TS_BASELINE_LOCAL";
+pub const TRACK_ENV: &str = "TS_BASELINE_TRACK";
 
 /// A Go `func(string) string` diff fixup.
 pub type DiffFixup = Arc<dyn Fn(&str) -> String + Send + Sync>;
@@ -112,7 +112,7 @@ pub fn submodule_reference_root() -> PathBuf {
 // Go: testutil/baseline/baseline.go:83 localRoot
 /// The local baseline root, or `None` when local baselines are off.
 // PORT: Go always writes changed baselines to `testdata/baselines/local`.
-// The port writes only when `TS_GOPORT_BASELINE_LOCAL` is set.
+// The port writes only when `TS_BASELINE_LOCAL` is set.
 pub fn local_root() -> Option<PathBuf> {
     let value = std::env::var_os(LOCAL_ENV)?;
     if value.is_empty() {
@@ -572,7 +572,7 @@ fn show_line(line: Option<&[char]>, column: usize) -> String {
 }
 
 // Go: testutil/baseline/testmain.go:66 recordBaseline
-/// Appends `relative_path` to the `TS_GOPORT_BASELINE_TRACK` file, once per
+/// Appends `relative_path` to the `TS_BASELINE_TRACK` file, once per
 /// process.
 // PORT: Go collects the paths in a set and writes one file per package when
 // the tests end (`Track`). The port appends each new path at once under a

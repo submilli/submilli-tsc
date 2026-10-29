@@ -487,12 +487,8 @@ pub(crate) struct VersionTables {
     /// file, by slot. Versions share it while it is equal.
     file_meta: Arc<Vec<FileProgramMeta>>,
     /// Checker index for each file index (Go `fileAssociations`). Set when
-    /// the checker pool is made. Only the work-stealing check pass of fast
-    /// mode changes an entry (`StealQueues`); Go never does.
+    /// the checker pool is made.
     file_associations: OnceLock<Vec<AtomicUsize>>,
-    /// fastmode1: set by the first check pass of the pool, which is the
-    /// only one that steals (`start_stealing_group_do`). Not in Go.
-    steal_pass_done: AtomicBool,
     /// The file system answers of Go `p.Host().FS()`, a `cachedvfs.FS`
     /// (compiler/host.go:52), that worker threads read
     /// (`go_frontend::file_exists`). Only its `file_exists` part is used.
@@ -564,7 +560,6 @@ impl VersionTables {
             file_by_path,
             file_meta,
             file_associations: OnceLock::new(),
-            steal_pass_done: AtomicBool::new(false),
             host_fs_cache: Default::default(),
             package_json_cache: Arc::default(),
             go: None,
@@ -654,14 +649,6 @@ impl TablesSlot {
             TablesSlot::Version(Mutex::new(Some(Arc::new(tables))))
         }
     }
-}
-
-/// True when `GOPORT_KEEP_VERSION_TABLES=1`: a released program version
-/// keeps its tables, as before lsshells M2a (for A/B runs, and as a field
-/// fallback). Read once.
-fn keep_version_tables() -> bool {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    *KEEP.get_or_init(|| std::env::var("GOPORT_KEEP_VERSION_TABLES").is_ok_and(|v| v == "1"))
 }
 
 thread_local! {
@@ -860,15 +847,14 @@ pub fn bound_symbols_of(program: &'static GoProgram) -> Option<BoundSymbols> {
 }
 
 /// Frees the tables of program `id` when no other thread holds them: takes
-/// them from the slot and from this thread's copy. With
-/// `keep_version_tables` they stay.
+/// them from the slot and from this thread's copy.
 /// Takes the tables of program `id` out of its slot and out of this
 /// thread's cache. The caller frees them when it drops the result (other
 /// threads can still hold them).
 fn release_tables(id: u32, state: &ProgramState) -> Option<Arc<VersionTables>> {
     let slot = match &state.tables {
-        TablesSlot::Version(slot) if !keep_version_tables() => slot,
-        TablesSlot::Version(_) | TablesSlot::Leaked(_) => return None,
+        TablesSlot::Version(slot) => slot,
+        TablesSlot::Leaked(_) => return None,
     };
     let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
     let cached = TABLES.with(|cache| {
@@ -1263,19 +1249,12 @@ pub(crate) fn bind_thread_fingerprint() -> (usize, (u64, u64), u64, usize) {
 /// `ThreadBudget::bind_threads` of the last program load on this thread
 /// (`note_program_load`). On `WIDE_CORES` physical cores (`wide_cores`), a
 /// load with at least `WIDE_BIND_FILES` files to bind binds as a large load.
-/// `GOPORT_BIND_THREADS` sets it (below 2 binds serially).
 // PERF (perf11 W5, tscb `ab32`, host D 32 threads, 20 paired rounds): the
 // first program of the query chain build (`tsc -b`, 445 files, 27 root
 // tasks) bound in 5.6 ms less wall time on 16 bind threads than on 4.
 fn bind_thread_count(files: usize) -> usize {
     #[cfg(test)]
     if let Some(count) = TEST_BIND_THREADS.get() {
-        return count;
-    }
-    if let Some(count) = std::env::var("GOPORT_BIND_THREADS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-    {
         return count;
     }
     let large = LARGE_LOAD.get() || files >= WIDE_BIND_FILES && wide_cores();
@@ -1285,8 +1264,7 @@ fn bind_thread_count(files: usize) -> usize {
 #[cfg(test)]
 thread_local! {
     /// While set, the bind thread count of the binds on this thread
-    /// (`bind_thread_count`), in place of `GOPORT_BIND_THREADS` and the
-    /// thread budget. A test sets it to compare a parallel bind with a
+    /// (`bind_thread_count`), in place of the thread budget. A test sets it to compare a parallel bind with a
     /// serial one on any machine.
     pub(crate) static TEST_BIND_THREADS: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
@@ -1309,8 +1287,6 @@ const WIDE_BIND_FILES: usize = 300;
 // parsed effect 12 ms and zod 9 ms faster than 4, and hono in the same
 // time. With glibc malloc, query gained nothing from more parse threads
 // (lib.dom bounds its parse), and its peak RSS was near the 1.15x rule.
-// With jemalloc, a load that is not large parses on 8 threads too
-// (`ThreadBudget::one_program`).
 const LARGE_LOAD_ROOT_TASKS: usize = 128;
 
 thread_local! {
@@ -1510,21 +1486,16 @@ impl ThreadBudget {
     /// while the checkers run (the checkers, main, the loading thread and
     /// `extra`; `tsgo` has 1 extra, its signal thread), and one to each
     /// parse worker that only a large load adds (the spare arenas).
-    /// - With glibc malloc (a build without the `jemalloc` feature), a load
-    ///   that is not large parses on as many threads as the check (4
-    ///   workers and the loading thread), which fit the check arenas. With
-    ///   spare arenas, it binds on as many threads as it had parse workers.
-    ///   The bind threads then take the arenas of the parse workers, which
-    ///   ended, and make no new ones.
-    /// - With jemalloc (the default feature and the shipped build), which
-    ///   does not read `arena_max`, a load that is not large parses and
-    ///   binds on up to 8 threads (7 parse workers and the loading thread).
-    /// - A large load parses on up to 8 threads (with glibc malloc, the 3
-    ///   workers more use the spare arenas) and binds on 8. When the
-    ///   process may run on `WIDE_CORES` physical cores or more
-    ///   (`wide_cores`), a large load parses and binds on `WIDE_CORES`
-    ///   threads (15 parse workers and the loading thread). The arenas do
-    ///   not change: `tsgo` and `goport` use jemalloc.
+    /// - A load that is not large parses on as many threads as the check
+    ///   (4 workers and the loading thread), which fit the check arenas.
+    ///   With spare arenas, it binds on as many threads as it had parse
+    ///   workers. The bind threads then take the arenas of the parse
+    ///   workers, which ended, and make no new ones.
+    /// - A large load parses on up to 8 threads (the 3 workers more use the
+    ///   spare arenas) and binds on 8. When the process may run on
+    ///   `WIDE_CORES` physical cores or more (`wide_cores`), a large load
+    ///   parses and binds on `WIDE_CORES` threads (15 parse workers and the
+    ///   loading thread).
     // PERF (perf9 round 2, env-only runs on cup2 and host Z): with 8 parse
     // threads at 8 and 16 cores, the parse threads shared arena locks. With
     // 5, the query parse on cup2 took 21 ms instead of 29 (wall 8% to 12%
@@ -1540,19 +1511,12 @@ impl ThreadBudget {
     // bind threads makes 10 arenas and 135 MB, with 4 bind threads 7 arenas
     // and 129 MB (5 bind threads: 8 arenas). At 4 cores nothing changes:
     // the counts are the core count there, so there are no spare arenas.
-    // PERF (perf10 fix #4, effect-highcore.md section 8, env runs on host D,
-    // check mode): at 32 threads on 16 cores, 15 parse workers
-    // (`GOPORT_PARSE_THREADS=15`) cut effect's parse from 38 to 31 ms and 16
-    // bind threads its changes step from 20 to 16 ms (wall -6 to -10 ms).
-    // At 16 threads on 8 cores (mini-743d) more threads gave nothing, so the
-    // rule counts physical cores. Query is not a large load.
-    // PERF (perf11 Q12, qprof `knobs2`, host D, 60 rounds, env-only on the
-    // perf10 release tsgo): the glibc arena locks of perf9 round 2 do not
-    // apply to jemalloc. Query (not large) with 7 parse workers and 8 bind
-    // threads: at 8 threads check -2.69 ms [-3.21, -2.07] and emit -2.47
-    // [-2.94, -2.08], at 16 and 32 threads -2.4 to -2.7 ms, peak RSS -1.5
-    // MiB. 15 workers and 16 bind threads were slower there than 7 and 8
-    // (-1.6 against -2.6 ms). At 4 cores the counts do not change.
+    // PERF (perf10 fix #4, effect-highcore.md section 8, host D, check
+    // mode): at 32 threads on 16 cores, 15 parse workers cut effect's parse
+    // from 38 to 31 ms and 16 bind threads its changes step from 20 to 16 ms
+    // (wall -6 to -10 ms). At 16 threads on 8 cores (mini-743d) more threads
+    // gave nothing, so the rule counts physical cores. Query is not a large
+    // load.
     // PERF (progstart1): the physical cores are read at the first large
     // load (`widen`), not here at process start: on 16 CPUs or more that is
     // one sysfs file per core, which `tsgo --version` and small projects do
@@ -1562,12 +1526,11 @@ impl ThreadBudget {
         let parse = DEFAULT_CHECKERS + 1;
         let parse_large = parse + 3;
         let spare = cores.min(parse_large) - cores.min(parse);
-        let jemalloc = cfg!(feature = "jemalloc");
         ThreadBudget {
-            parse: if jemalloc { parse_large } else { parse },
+            parse,
             parse_large,
             bind: 8,
-            bind_small: if spare > 0 && !jemalloc { parse - 1 } else { 8 },
+            bind_small: if spare > 0 { parse - 1 } else { 8 },
             arena_max: DEFAULT_CHECKERS + 2 + extra + spare,
             widen: true,
         }
@@ -1615,23 +1578,15 @@ impl ThreadBudget {
     }
 
     /// The `GLIBC_TUNABLES` value of this budget (the bins'
-    /// `set_malloc_tunables` until DEL-004), or `None` to set none.
-    /// - glibc malloc (a build without the `jemalloc` feature): the huge
-    ///   page settings, `arena_max` and the top pad.
-    /// - jemalloc: glibc malloc serves only glibc itself (the thread-local
-    ///   destructor list and the attributes of each thread), so it needs
-    ///   nothing with no limit.
+    /// `set_malloc_tunables` until DEL-004): the huge page settings,
+    /// `arena_max` and the top pad.
     ///
     /// Under an address space or data limit (`gostd::stack::memory_limit`),
     /// `arena_max` is 1. Each thread that calls glibc malloc gets its own
     /// arena, up to 8 per core, and each arena reserves 64 MiB of address
-    /// space, which the limit counts in full. With jemalloc, effect at
-    /// `ulimit -v 2G` then gives Go's output (without it: out of memory).
+    /// space, which the limit counts in full.
     pub fn glibc_tunables(&self) -> Option<String> {
         let limited = crate::gostd::stack::memory_limit().is_some();
-        if cfg!(feature = "jemalloc") {
-            return limited.then(|| String::from("glibc.malloc.arena_max=1"));
-        }
         let arena_max = if limited { 1 } else { self.arena_max };
         Some(format!(
             "glibc.malloc.hugetlb=1:glibc.malloc.arena_max={arena_max}:glibc.malloc.top_pad=67108864"
@@ -2039,8 +1994,8 @@ fn take_early_bind() -> Option<EarlyBind> {
 /// program files in file order, all published by this program. Each bind
 /// thread holds the files that it bound; `bind_all` gives the offsets of the
 /// first file and joins them (`EarlyBind::join`). Off with
-/// `--singleThreaded`, with fewer than 2 bind threads, with
-/// `GOPORT_EARLY_BIND=0` and when a file has a syntactic diagnostic.
+/// `--singleThreaded`, with fewer than 2 bind threads and when a file has a
+/// syntactic diagnostic.
 // PORT: not in Go (bindgap1, go-note 5.2 B1). Go binds when the program is
 // made (program.go:600 BindSourceFiles), and the bind reads only its file
 // (binder.go:120 to :130, `file.BindOnce`), so an early bind gives the same
@@ -2069,8 +2024,7 @@ fn take_early_bind() -> Option<EarlyBind> {
 // thread builds the program tables and the syntactic diagnostics
 // (loadstamp1: 5.8 ms on Sentry, 2.7 ms on VS Code, host D).
 pub(crate) fn start_early_bind(parsed: &[Rc<crate::frontend::parser::ParsedSourceFile>]) {
-    if single_threaded() || std::env::var_os("GOPORT_EARLY_BIND").is_some_and(|value| value == "0")
-    {
+    if single_threaded() {
         return;
     }
     let options = &prog().options;
@@ -2522,7 +2476,18 @@ pub fn try_load_version(
     config_path: &str,
     edit_options: impl FnOnce(&mut CompilerOptions),
 ) -> Result<&'static GoProgram, String> {
-    go_frontend::try_load_version(config_path, edit_options)
+    go_frontend::try_load_version(config_path, edit_options, false)
+}
+
+/// `try_load_version`, and checks the version's include processor
+/// diagnostics against the frontend's when they are built (a panic
+/// otherwise), as `update_program_version_checked` does. A debug build
+/// checks every version so.
+pub fn try_load_version_checked(
+    config_path: &str,
+    edit_options: impl FnOnce(&mut CompilerOptions),
+) -> Result<&'static GoProgram, String> {
+    go_frontend::try_load_version(config_path, edit_options, true)
 }
 
 /// Go `Program.UpdateProgram`: a new version of `old` after an edit of
@@ -2530,15 +2495,28 @@ pub fn try_load_version(
 /// absolute). It reads `changed_file` from disk again. When the edit keeps
 /// the imports and references, the new version shares every other file
 /// version with `old` and the second value is true. Else every file is
-/// parsed again. `old` stays usable. Loading thread only. With
-/// `GOPORT_FREE_FILE_VERSIONS=1`, each new parse of a path that was
-/// published before is a freeable file version (lsshells M3b), as in the
-/// language server and `tsc --watch`.
+/// parsed again. `old` stays usable. Loading thread only. In a process that
+/// frees file versions (`ast::set_editor_process`), each new parse of a path
+/// that was published before is a freeable file version (lsshells M3b), as
+/// in the language server and `tsc --watch`.
 pub fn update_program_version(
     old: &'static GoProgram,
     changed_file: &str,
 ) -> (&'static GoProgram, bool) {
-    go_frontend::update_program_version(old, changed_file)
+    go_frontend::update_program_version(old, changed_file, false)
+}
+
+/// `update_program_version`, and checks the new version: when it replaces
+/// files of `old` in place, its tables are built again from its files alone
+/// and must equal the reused ones, and its include processor diagnostics
+/// must equal the frontend's when they are built (a panic otherwise). A
+/// debug build checks every version so; the `multiprog` test driver asks
+/// for it with `--check-version-tables`.
+pub fn update_program_version_checked(
+    old: &'static GoProgram,
+    changed_file: &str,
+) -> (&'static GoProgram, bool) {
+    go_frontend::update_program_version(old, changed_file, true)
 }
 
 /// Go `compiler.NewProgram` and `Program.UpdateProgram` for a
@@ -3247,16 +3225,6 @@ fn checker_count() -> usize {
         checker_count = 1;
     } else if let Some(count) = program.options.checkers {
         checker_count = i64::from(count);
-    } else if crate::fast_mode::enabled() {
-        // PORT: not in Go (fastmode1): fast mode's count, from the files
-        // that are not declaration files.
-        let source_files = go_frontend_program().map_or(files, |np| {
-            np.files
-                .iter()
-                .filter(|file| !file.is_declaration_file)
-                .count()
-        });
-        checker_count = crate::fast_mode::checker_count(source_files) as i64;
     }
     checker_count.min(files as i64).min(256).max(1) as usize
 }
@@ -3287,10 +3255,6 @@ fn create_checkers() -> CheckerPool {
     let program = prog();
     let source_file_order = program.source_file_order();
     let associations = match go_frontend_program() {
-        // PORT: not in Go (fastmode2 experiment, `GOPORT_FAST_SPLIT=cost`).
-        Some(np) if count > 1 && crate::fast_mode::cost_split_enabled() => {
-            fast_cost_split(&np, &source_file_order, count)
-        }
         Some(np) => ls_program::take_checker_associations(&np, count),
         None => (0..source_file_order.len()).map(|i| i % count).collect(),
     };
@@ -3306,60 +3270,6 @@ fn create_checkers() -> CheckerPool {
         "checker pool made twice"
     );
     pool
-}
-
-/// fastmode2: `crate::fast_mode::cost_split` for the files of `np` (file ids
-/// `source_file_order`, in the same order), in that order. A file's cost is
-/// Go's base weight of the split, 0 when the check skips it; its imports
-/// are its resolved imports that are program files. Not in Go.
-fn fast_cost_split(
-    np: &crate::frontend::compiler::NewProgram,
-    source_file_order: &[usize],
-    count: usize,
-) -> Vec<usize> {
-    let nodes: FxHashMap<usize, Node> = source_files()
-        .into_iter()
-        .map(|file| (file.file_index(), file))
-        .collect();
-    let positions: FxHashMap<usize, usize> = np
-        .files
-        .iter()
-        .enumerate()
-        .map(|(i, file)| (file.store, i))
-        .collect();
-    let mut weights = Vec::with_capacity(np.files.len());
-    let mut costs = Vec::with_capacity(np.files.len());
-    let mut imports = Vec::with_capacity(np.files.len());
-    for (position, (file, file_index)) in np.files.iter().zip(source_file_order).enumerate() {
-        let weight = ls_program::get_checker_association_base_weight(
-            file.node_count as i64,
-            file.text.len() as i64,
-        ) as u64;
-        let checked = nodes
-            .get(file_index)
-            .is_some_and(|&node| !skip_type_checking(node, false));
-        weights.push(weight);
-        costs.push(if checked { weight } else { 0 });
-        let mut targets: Vec<usize> = np
-            .processed_files
-            .resolved_modules
-            .get(file.path())
-            .into_iter()
-            .flat_map(|resolved_modules| resolved_modules.values())
-            .filter(|resolved| resolved.is_resolved())
-            .filter_map(|resolved| {
-                let target = np.get_source_file_for_resolved_module(resolved)?;
-                positions
-                    .get(&target.store)
-                    .copied()
-                    .filter(|&target| target != position)
-            })
-            .collect();
-        crate::gostd::slices::stable_sort_by(&mut targets, Ord::cmp);
-        targets.dedup();
-        imports.push(targets);
-    }
-    crate::fast_mode::cost_split(&costs, &weights, &imports, count)
 }
 
 // Go: compiler/checkerpool.go:367 createCheckers (one `checker.NewChecker`)
@@ -3481,41 +3391,15 @@ fn carry_last_pool_symbol_ids() {
 /// Starts `count` checker workers, each on its own thread with its own
 /// checker, and returns the pool.
 fn start_checkers(count: usize) -> CheckerPool {
-    // PERF (perfplan4 R7): with `--singleThreaded` the one checker allocates
-    // in the jemalloc arena of the loading thread, which waits for it. It
-    // then reuses the pages that the parse and the bind freed, where it
-    // faulted new ones in an arena of its own (spawn1 t1 and t4, stable
-    // builds: query check -2.9% to -3.6%, hono check -1.9% to -2.4%). With
-    // more checkers each keeps its own arena: they run at once.
-    let arena = if single_threaded() {
-        jemalloc_thread_arena()
-    } else {
-        None
-    };
-    // PERF (arenabind1): with more checkers, no two of them share an arena
-    // (`ArenaClaims`).
-    #[cfg(all(feature = "jemalloc", target_os = "linux"))]
-    let claims = arena
-        .is_none()
-        .then(Arc::<crate::jemalloc_layout::ArenaClaims>::default);
     let carry = symbol_id_carry_start(count);
     let (workers, threads): (Vec<_>, Vec<_>) = (0..count)
         .map(|index| {
             let (sender, receiver) = std::sync::mpsc::channel::<Job>();
             let seed = WorkerSeed::take();
-            #[cfg(all(feature = "jemalloc", target_os = "linux"))]
-            let claims = claims.clone();
             let thread = crate::core::GoThread::new()
                 .name(format!("checker-{index}"))
                 .stack_size(crate::gostd::stack::max_stack_size())
                 .spawn(move || {
-                    if let Some(arena) = arena {
-                        set_jemalloc_thread_arena(arena);
-                    }
-                    // A manual arena of fast mode goes back to the process's
-                    // list when this thread ends (`ManualArena`).
-                    #[cfg(all(feature = "jemalloc", target_os = "linux"))]
-                    let _manual_arena = claims.and_then(|claims| claims.claim());
                     seed.install();
                     if let Some(count_block_ids) = carry.and_then(|carry| carry.log(count)) {
                         record_symbol_ids(count_block_ids);
@@ -3639,30 +3523,6 @@ fn wait_jobs<R>(receivers: Vec<JobReceiver<R>>) -> Vec<R> {
         .into_iter()
         .map(|result| result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
         .collect()
-}
-
-/// The jemalloc arena of this thread (`thread.arena`), or None in a build
-/// without jemalloc.
-fn jemalloc_thread_arena() -> Option<u32> {
-    #[cfg(all(feature = "jemalloc", not(windows)))]
-    {
-        use tikv_jemalloc_ctl::{Access, AsName};
-        b"thread.arena\0".name().read().ok()
-    }
-    #[cfg(not(all(feature = "jemalloc", not(windows))))]
-    None
-}
-
-/// Makes this thread allocate in jemalloc arena `arena` (`thread.arena`,
-/// from `jemalloc_thread_arena`). A failure keeps its arena.
-fn set_jemalloc_thread_arena(arena: u32) {
-    #[cfg(all(feature = "jemalloc", not(windows)))]
-    {
-        use tikv_jemalloc_ctl::{Access, AsName};
-        let _ = b"thread.arena\0".name().write(arena);
-    }
-    #[cfg(not(all(feature = "jemalloc", not(windows))))]
-    let _ = arena;
 }
 
 /// The pool index of this thread's checker, or None off the worker threads.
@@ -3799,11 +3659,6 @@ fn start_checker_group_do(
 ) -> PendingCheckerGroup {
     let count = checker_count();
     let files: Arc<Vec<Node>> = Arc::new(files.to_vec());
-    if stealing_check()
-        && let Some(queues) = StealQueues::first_pass(&files, count)
-    {
-        return start_stealing_group_do(files, cb, queues);
-    }
     let receivers = (0..count)
         .map(|checker_index| {
             let files = Arc::clone(&files);
@@ -3825,138 +3680,6 @@ fn start_checker_group_do(
                 mine.into_iter()
                     .map(|(i, file)| (i, cb(checker, file)))
                     .collect::<Vec<_>>()
-            })
-        })
-        .collect();
-    PendingCheckerGroup { files, receivers }
-}
-
-/// True when the first check pass of the current program steals
-/// (`StealQueues`): fast mode with `GOPORT_FAST_STEAL=1`
-/// (`crate::fast_mode::steal`), more than one checker, and not `--noCheck`
-/// (that pass checks nothing). Loading thread only.
-pub(crate) fn stealing_check() -> bool {
-    crate::fast_mode::steal() && !options().no_check.is_true() && checker_count() > 1
-}
-
-/// fastmode1: the queues of the work-stealing check pass of fast mode
-/// (`crate::fast_mode::steal`). Not in Go: Go checks each file on the
-/// checker of its static split, so a checker that ends early waits.
-// PERF (fastmode1, tsrs model): each checker starts with the files that
-// Go's split gives it, in the given order, and then takes the last file of
-// the queue with the most weight left. The stolen file moves to the taker
-// (`file_associations`), so its later work (emit, declaration diagnostics)
-// runs on the checker that has its types. Which checker checks a file then
-// depends on thread timing, and so can the output where Go's output depends
-// on the split. At 16 checkers on a 16 vCPU CI host, stealing took VS Code
-// from 2.61 to 2.20 s and Sentry from 2.68 to 2.28 s. The tsrs order (heavy
-// files first in each queue) gave the same times (fastmode1 ab2).
-struct StealQueues(Mutex<StealState>);
-
-struct StealState {
-    /// Positions in the pass's `files`, by checker, in the given order.
-    queues: Vec<std::collections::VecDeque<usize>>,
-    /// The weight of each queue.
-    left: Vec<u64>,
-    /// The weight of each file, by position.
-    weights: Vec<u64>,
-}
-
-impl StealQueues {
-    /// The queues of the first check pass of the current program's pool, or
-    /// None for any later pass: those keep the files where the first pass
-    /// put them.
-    fn first_pass(files: &[Node], count: usize) -> Option<Arc<Self>> {
-        // Makes the pool (and its split) when there is none yet.
-        let _ = checker_index_for_file(*files.first()?);
-        if with_tables(|tables| tables.steal_pass_done.swap(true, Ordering::Relaxed)) {
-            return None;
-        }
-        let file_weight = steal_file_weights();
-        let mut queues = vec![std::collections::VecDeque::new(); count];
-        let mut left = vec![0; count];
-        let mut weights = Vec::with_capacity(files.len());
-        for (i, &file) in files.iter().enumerate() {
-            let checker = checker_index_for_file(file);
-            let weight = if skip_type_checking(file, false) {
-                0
-            } else {
-                file_weight(file)
-            };
-            queues[checker].push_back(i);
-            left[checker] += weight;
-            weights.push(weight);
-        }
-        Some(Arc::new(StealQueues(Mutex::new(StealState {
-            queues,
-            left,
-            weights,
-        }))))
-    }
-
-    /// The position of the next file for checker `me`: the first of its own
-    /// queue, else the last of the queue with the most weight left, which
-    /// then moves to `me`. None when every queue is empty.
-    fn next(&self, me: usize, files: &[Node]) -> Option<usize> {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = &mut *state;
-        if let Some(i) = state.queues[me].pop_front() {
-            state.left[me] -= state.weights[i];
-            return Some(i);
-        }
-        let from = (0..state.queues.len())
-            .filter(|&q| !state.queues[q].is_empty())
-            .max_by_key(|&q| (state.left[q], std::cmp::Reverse(q)))?;
-        let i = state.queues[from].pop_back()?;
-        state.left[from] -= state.weights[i];
-        with_tables(|tables| {
-            tables
-                .file_associations
-                .get()
-                .expect("checker pool not made")[files[i].file_index()]
-            .store(me, Ordering::Relaxed);
-        });
-        Some(i)
-    }
-}
-
-/// fastmode1: the weight of each file for `StealQueues`, Go's base weight of
-/// the split (`ls_program::get_checker_association_base_weight`): its node
-/// count plus a part of its text length. 1 without a frontend program.
-fn steal_file_weights() -> impl Fn(Node) -> u64 {
-    let program = prog();
-    let source_file_order = program.source_file_order();
-    let len = source_file_order.iter().max().map_or(0, |&last| last + 1);
-    let mut weights = vec![1u64; len];
-    if let Some(np) = go_frontend_program() {
-        for (file, &file_index) in np.files.iter().zip(source_file_order.iter()) {
-            weights[file_index] = ls_program::get_checker_association_base_weight(
-                file.node_count as i64,
-                file.text.len() as i64,
-            ) as u64;
-        }
-    }
-    move |file: Node| weights.get(file.file_index()).copied().unwrap_or(1)
-}
-
-/// `start_checker_group_do` with `StealQueues`: each checker takes files
-/// from the queues until all are empty.
-fn start_stealing_group_do(
-    files: Arc<Vec<Node>>,
-    cb: fn(&mut Checker, Node) -> Vec<Diagnostic>,
-    queues: Arc<StealQueues>,
-) -> PendingCheckerGroup {
-    let count = checker_count();
-    let receivers = (0..count)
-        .map(|me| {
-            let files = Arc::clone(&files);
-            let queues = Arc::clone(&queues);
-            send_job(me, move |checker| {
-                let mut results = Vec::new();
-                while let Some(i) = queues.next(me, &files) {
-                    results.push((i, cb(checker, files[i])));
-                }
-                results
             })
         })
         .collect();

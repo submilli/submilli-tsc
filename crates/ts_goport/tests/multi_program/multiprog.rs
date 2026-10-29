@@ -4,7 +4,7 @@
 //! `try_load_version`, makes a new one after each edit with
 //! `update_program_version` and frees old ones with `release_program`.
 //!
-//! `pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>]`
+//! `pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--free-file-versions] [--check-version-tables]`
 //! loads version A, writes the new text over the changed file, makes
 //! version B and checks the file versions of A and B. It writes to
 //! `<out-dir>`:
@@ -14,7 +14,7 @@
 //! - `first.txt` (with `--first`): the report of the other project, which is
 //!   loaded, reported and released first, so A and B get later file ids.
 //!
-//! `cycles <tsconfig> <changed-file> <count>` adds or removes a comment line
+//! `cycles <tsconfig> <changed-file> <count> [--free-file-versions] [--check-version-tables]` adds or removes a comment line
 //! in the changed file `count` times. Each time it makes a new version,
 //! reports it, releases the previous one and prints
 //! `cycle <i> reused=<b> rss_kb=<VmRSS> hwm_kb=<VmHWM>`. The text of a
@@ -22,8 +22,15 @@
 //! version with the same text; a difference fails the run. After the last
 //! release it prints `file_versions made=<n> dead=<m>`: the freeable file
 //! versions (lsshells M3b) that the process made and freed. They are 0
-//! unless `GOPORT_FREE_FILE_VERSIONS=1`, which gives each new parse of the
-//! changed file a freeable version, as the language server does.
+//! unless `--free-file-versions` (`ast::set_editor_process`), which gives
+//! each new parse of the changed file a freeable version, as the language
+//! server did.
+//!
+//! With `--check-version-tables` each version is checked
+//! (`program::try_load_version_checked`, `update_program_version_checked`):
+//! its include processor diagnostics and, for a version that replaces files
+//! of the old one, its tables are made again from its files alone, and a
+//! difference panics.
 //!
 //! Both modes put the original text back into the changed file at the end,
 //! also after a failed check. A failed check or an unported hit panics.
@@ -40,8 +47,16 @@ use ts_goport::prelude::*;
 
 use super::report::{load, report};
 
-const USAGE: &str = "usage: multiprog pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>]
-       multiprog cycles <tsconfig> <changed-file> <count>";
+const USAGE: &str = "usage: multiprog pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--free-file-versions] [--check-version-tables]
+       multiprog cycles <tsconfig> <changed-file> <count> [--free-file-versions] [--check-version-tables]";
+
+/// How a mode loads a version and makes the next one
+/// (`--check-version-tables`).
+#[derive(Clone, Copy)]
+struct Versions {
+    load: fn(&str) -> &'static GoProgram,
+    update: fn(&'static GoProgram, &str) -> (&'static GoProgram, bool),
+}
 
 /// The comment line that `cycles` adds and removes.
 const CYCLE_LINE: &str = "\n// goport_multiprog cycle\n";
@@ -61,11 +76,22 @@ pub fn main(args: &[String], stdout: &mut String) -> i32 {
 /// Reads the command line and runs one mode. `Err` is a usage error.
 fn run(args: &[String], stdout: &mut String) -> Result<(), String> {
     let mut first = None;
+    let mut versions = Versions {
+        load,
+        update: update_program_version,
+    };
     let mut rest = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--first" {
             first = Some(iter.next().ok_or("--first needs a tsconfig")?.as_str());
+        } else if arg == "--free-file-versions" {
+            ts_goport::ast::set_editor_process();
+        } else if arg == "--check-version-tables" {
+            versions = Versions {
+                load: super::report::load_checked,
+                update: ts_goport::program::update_program_version_checked,
+            };
         } else {
             rest.push(arg.as_str());
         }
@@ -78,12 +104,13 @@ fn run(args: &[String], stdout: &mut String) -> Result<(), String> {
                 new_text_file,
                 Path::new(out_dir),
                 first,
+                versions,
                 stdout,
             );
         }
         ["cycles", config, changed, count] if first.is_none() => {
             let count = count.parse().map_err(|_| format!("bad count {count}"))?;
-            cycles(config, changed, count, stdout);
+            cycles(config, changed, count, versions, stdout);
         }
         _ => return Err(format!("wrong arguments {args:?}")),
     }
@@ -97,6 +124,7 @@ fn pair(
     new_text_file: &str,
     out: &Path,
     first: Option<&str>,
+    versions: Versions,
     stdout: &mut String,
 ) {
     std::fs::create_dir_all(out).unwrap_or_else(|e| panic!("create {}: {e}", out.display()));
@@ -105,13 +133,13 @@ fn pair(
 
     // 1. An unrelated version first, so A and B are not in the first publish.
     if let Some(first) = first {
-        let x = load(first);
+        let x = (versions.load)(first);
         write(&out.join("first.txt"), &report(x).0);
         release_program(x);
     }
 
     // 2. Version A.
-    let a = load(config);
+    let a = (versions.load)(config);
     let a_report = report(a);
     write(&out.join("a.txt"), &a_report.0);
     write(&out.join("a.status"), a_report.1.to_string().as_bytes());
@@ -121,7 +149,7 @@ fn pair(
     write(Path::new(changed), new_text.as_bytes());
 
     // 4. Version B.
-    let (b, reused) = update_program_version(a, changed);
+    let (b, reused) = (versions.update)(a, changed);
     write(&out.join("b.reused"), reused.to_string().as_bytes());
 
     // 5. File versions.
@@ -203,7 +231,7 @@ fn check_versions(
     }
     // lsshells M3b: the first version of the changed file is static. Its
     // version in B is a freeable file version exactly when
-    // `GOPORT_FREE_FILE_VERSIONS=1` (see `cycles`).
+    // `--free-file-versions` (see `cycles`).
     assert!(
         file_version_probe(go_file(a_changed).root).is_none(),
         "file {a_changed} (A) is not static"
@@ -211,21 +239,21 @@ fn check_versions(
     assert_eq!(
         file_version_probe(go_file(b_changed).root).is_some(),
         free_file_versions(),
-        "file {b_changed} (B) is a freeable file version only when GOPORT_FREE_FILE_VERSIONS=1"
+        "file {b_changed} (B) is a freeable file version only with --free-file-versions"
     );
 }
 
 /// The `cycles` mode: a leak record over `count` edits.
-fn cycles(config: &str, changed: &str, count: usize, stdout: &mut String) {
+fn cycles(config: &str, changed: &str, count: usize, versions: Versions, stdout: &mut String) {
     let restore = Restore::new(changed);
     let edited = format!("{}{CYCLE_LINE}", restore.text);
-    let mut current = load(config);
+    let mut current = (versions.load)(config);
     // The reports of the original and the edited text, by `i % 2`.
     let mut reports = [Some(report(current)), None];
     for i in 1..=count {
         let text = if i % 2 == 1 { &edited } else { &restore.text };
         write(Path::new(changed), text.as_bytes());
-        let (next, reused) = update_program_version(current, changed);
+        let (next, reused) = (versions.update)(current, changed);
         let next_report = report(next);
         match &reports[i % 2] {
             Some(expected) => assert!(

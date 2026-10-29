@@ -35,6 +35,12 @@ pub fn load(config: &str) -> &'static GoProgram {
     try_load_version(config, goport_options).unwrap_or_else(|e| panic!("load {config}: {e}"))
 }
 
+/// `load` with the checks of `program::try_load_version_checked`.
+pub fn load_checked(config: &str) -> &'static GoProgram {
+    ts_goport::program::try_load_version_checked(config, goport_options)
+        .unwrap_or_else(|e| panic!("load {config}: {e}"))
+}
+
 /// The report of `p`: the stdout text (port form bytes) and the exit code.
 /// Panics when any unported code was hit.
 pub fn report(p: &'static GoProgram) -> (Vec<u8>, i32) {

@@ -25,5 +25,3 @@ copyright notice in every generated declaration file.
    `libs_generated.go`), and check the `LibMap` in `tsoptions/enum_maps.rs`
    (Go `tsoptions/enummaps.go`): a lib file refers to other libs by those
    names. Then run `scripts/gen-lib-names.py`.
-4. Regenerate the lib parse and bind snapshots (`lib_parse.bin`, then
-   `lib_bind.bin`).

@@ -7,7 +7,6 @@ pub mod include_processor;
 pub mod processing_diagnostic;
 pub mod program_lookup;
 pub mod program_new;
-pub mod resolve_ahead;
 pub mod verify;
 pub use file_include::*;
 pub use file_loader::*;

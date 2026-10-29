@@ -3,9 +3,7 @@
 //!
 //! PORT: Go's `opts.Tracing` events went with tracing (DEL-004).
 
-use super::files_parser::{
-    TakenParse, count_prep, free_prep_off_loader, note_commit, note_names_own, note_prep_taken,
-};
+use super::files_parser::{TakenParse, free_prep_off_loader, note_names_own, note_prep_taken};
 use crate::frontend::prelude::*;
 use crate::gostd::{GoError, errors};
 use std::borrow::Cow;
@@ -70,10 +68,6 @@ pub struct FileLoader {
     /// The resolution cache that `resolver` shares with the parse workers
     /// (`SharedResolutionCache`), when the program shares one.
     pub shared_resolution: Option<Arc<SharedResolutionCache>>,
-    /// A language server load that resolves ahead: the module names of each
-    /// parse are kept for the next loads (`import_names`).
-    // PORT: not in Go (perf).
-    pub keeps_import_names: bool,
     /// The lookup logs of the worker answers that the load took from a
     /// prep (`FilePrep`, `WorkerMeta`), by the address of each log: each
     /// is noted once (`note_worker_logs`). The shared cache holds every
@@ -281,7 +275,6 @@ pub fn process_all_program_files(
         path_for_lib_file_cache: RefCell::new(FxHashMap::default()),
         path_for_lib_file_resolutions: RefCell::new(FxHashMap::default()),
         shared_resolution: None,
-        keeps_import_names: false,
         noted_worker_logs: RefCell::new(FxHashSet::default()),
         module_resolution_error: RefCell::new(None),
         custom_module_resolver: factories.create_module_resolver.is_some(),
@@ -290,7 +283,6 @@ pub fn process_all_program_files(
     };
     let resolver_host: Rc<dyn ResolutionHost> =
         Rc::new(CompilerResolutionHost::new(loader.host.clone()));
-    let mut resolve_ahead = None;
     let resolver_options = ResolverOptions {
         host: Some(resolver_host),
         compiler_options: Some(compiler_options.clone()),
@@ -304,7 +296,7 @@ pub fn process_all_program_files(
     } else {
         let mut resolver = new_resolver(resolver_options);
         // PERF: Go resolves in all parse tasks with one shared cache. Here the
-        // parse workers resolve ahead of the loader, and the loader reads their
+        // parse workers resolve before the loader, and the loader reads their
         // answers. Only when every resolver sees the same files: the plain OS
         // file system (for `tsc -b`, the workers read the host's cache,
         // `BuildStatCache`) and no traced resolution (Go then skips the
@@ -327,21 +319,6 @@ pub fn process_all_program_files(
                 publish: false,
             });
             loader.shared_resolution = Some(shared);
-        } else if !single_threaded
-            && super::resolve_ahead::mode() != super::resolve_ahead::Mode::Off
-            && workers_resolve_imports(&compiler_options)
-            && !loader.opts.skip_module_resolution
-            && compiler_options.trace_resolution != Tristate::True
-            && let Some(host) = loader.host.resolve_ahead()
-        {
-            // PERF: a language server load after the first: workers resolve
-            // the keys of the previous load ahead of the loader
-            // (resolve_ahead.rs). Same conditions as above, but the host's
-            // file system is not the plain OS one: the host checks each
-            // answer before the loader takes it.
-            resolve_ahead = Some(super::resolve_ahead::ResolveAhead::start(host, &resolver));
-            loader.keeps_import_names = true;
-            drop_dead_import_names();
         }
         loader.resolver = Some(Rc::new(resolver));
     }
@@ -393,14 +370,6 @@ pub fn process_all_program_files(
 
     let root_tasks = loader.root_tasks.clone();
     loader.files_parser.borrow_mut().parse(&loader, &root_tasks);
-    if let Some(resolve_ahead) = resolve_ahead
-        && let Some(resolver) = loader
-            .resolver
-            .as_ref()
-            .and_then(|resolver| resolver.as_default_resolver())
-    {
-        resolve_ahead.finish(resolver);
-    }
     // The parse workers have ended. The `tsc -b` host's cache keeps the
     // lookups of the worker answers that the loader took, as Go's cache
     // keeps the lookups of its parse tasks, and drops the other worker
@@ -1043,29 +1012,22 @@ impl FileLoader {
                     if usable {
                         return Some(prep);
                     }
-                    count_prep(|c| c.preps_unfit += 1);
                     free_prep_off_loader(prep);
                     None
                 });
-            let (mut names_taken, mut names_own) = (0, 0);
+            let mut names_own = 0;
             let mut resolutions_trace: Vec<DiagAndArgs> = Vec::new();
             // PERF: the names, usages and JSDoc flags of the imports and
-            // module augmentations of a parse that the loads keep
-            // (`import_names`), or that the parse worker read (parload1,
-            // `FilePrep::names`), and the file's emit format, once per file.
-            let kept_shared = self.keeps_import_names.then(|| import_names(&file));
-            // The worker's names go back to the prep, which frees off the
-            // loader (`free_prep_off_loader`).
-            let worker_names = prep
-                .as_mut()
-                .filter(|_| !self.keeps_import_names)
-                .and_then(|prep| prep.names.take());
-            let kept = kept_shared
+            // module augmentations of a parse that the parse worker read
+            // (parload1, `FilePrep::names`), and the file's emit format, once
+            // per file. The worker's names go back to the prep, which frees
+            // off the loader (`free_prep_off_loader`).
+            let worker_names = prep.as_mut().and_then(|prep| prep.names.take());
+            let kept = worker_names
                 .as_deref()
-                .or(worker_names.as_deref())
                 .filter(|kept| kept.len() == module_names.len() - imports_start as usize);
             // The load reads the worker's names (`preps_named`).
-            let named = !self.keeps_import_names && kept.is_some();
+            let named = kept.is_some();
             let mut file_emit_mode = None;
             let name_at = move |index: usize, entry: Node| match (
                 kept,
@@ -1086,9 +1048,6 @@ impl FileLoader {
                 .as_mut()
                 .filter(|_| named && !options_for_file.trace_resolution.is_true())
                 .and_then(|prep| prep.commit.take());
-            if named {
-                note_commit(commit.is_some());
-            }
             #[cfg(test)]
             if commit.is_some() {
                 PREPS_COMMITTED.with(|files| files.borrow_mut().push(file_name.to_string()));
@@ -1167,7 +1126,6 @@ impl FileLoader {
                     }
                     for answer in prep.answers().iter().flatten() {
                         self.note_worker_logs(&answer.package_jsons, &answer.lookups);
-                        names_taken += 1;
                     }
                     for add in commit.adds.drain(..) {
                         let import_index = add.index as i32 - imports_start;
@@ -1316,10 +1274,7 @@ impl FileLoader {
                         answer.value.clone()
                     });
                 let resolved_module = match taken {
-                    Some(resolved_module) => {
-                        names_taken += 1;
-                        resolved_module
-                    }
+                    Some(resolved_module) => resolved_module,
                     None => {
                         names_own += 1;
                         let (resolved_module, trace, err) = resolved_ahead
@@ -1412,12 +1367,6 @@ impl FileLoader {
                 }
                 note_prep_taken();
                 note_names_own(names_own);
-                count_prep(|c| {
-                    c.preps_taken += 1;
-                    c.preps_named += usize::from(named);
-                    c.names_taken += names_taken;
-                    c.names_own += names_own;
-                });
             }
             t.resolutions_in_file = resolutions_in_file;
             t.resolutions_trace = resolutions_trace;
@@ -1608,20 +1557,15 @@ pub fn package_json_type_applies(
 /// its own resolver (`files_parser.rs`).
 // Go: fileloader.go:383 (*fileLoader).loadSourceFileMetaData
 // PORT: the scope is the parts of it that this function reads
-// (`PackageScope`). In a resolve-ahead load, the loader takes the scope that
-// the workers found, or the scope that it found for the directory before
-// (`Caches::package_scope_ahead`).
+// (`PackageScope`).
 pub(crate) fn source_file_meta_data(
     resolver: &dyn Resolver,
     options: &CompilerOptions,
     file_name: &str,
 ) -> SourceFileMetaData {
     let directory = get_directory_path(file_name);
-    let find = || PackageScope::of(resolver.get_package_scope_for_path(&directory).as_deref());
-    let package_json_scope = resolver
-        .as_default_resolver()
-        .and_then(|default| default.caches.package_scope_ahead(&directory, find))
-        .unwrap_or_else(find);
+    let package_json_scope =
+        PackageScope::of(resolver.get_package_scope_for_path(&directory).as_deref());
     meta_of_package_scope(package_json_scope, options, file_name)
 }
 
@@ -1740,7 +1684,7 @@ pub(crate) fn get_default_resolution_mode_for_file(
 // PORT: private, because program.rs has a public `get_mode_for_usage_location`
 // (Go program.go) with another shape. Go `options` can be nil (`None`). The
 // node reads are `import_usage`, and the rest is `mode_for_import_usage`,
-// so the loader can keep the node reads of a parse (`import_names`).
+// so a parse worker can read the node reads of a parse (`ImportNames`).
 pub(crate) fn get_mode_for_usage_location(
     file_name: &str,
     meta: &SourceFileMetaData,
@@ -1864,10 +1808,9 @@ fn import_adds_file(import: Node) -> bool {
 /// The module names of the imports and string module augmentations of a
 /// parse, in the order of `resolveImportsAndModuleAugmentations` after its
 /// synthetic imports, with each name's `ImportUsage`, for an import
-/// `import_adds_file`, and whether it is a source phase import. The
-/// language server keeps them with a parse (`import_names`), and a parse
+/// `import_adds_file`, and whether it is a source phase import. A parse
 /// worker reads them while the nodes are on its thread (`FilePrep`).
-// PORT: not in Go (perf, `import_names`).
+// PORT: not in Go (perf).
 pub(crate) struct ImportNames {
     /// The names, one after another.
     text: String,
@@ -1922,42 +1865,6 @@ impl ImportNames {
             Some(source_phase),
         )
     }
-}
-
-thread_local! {
-    /// The `ImportNames` of the parses that the language server loads on
-    /// this thread read, by the address of the parse. The weak link keeps
-    /// the address from a new parse while the entry is here.
-    static IMPORT_NAMES: RefCell<FxHashMap<usize, (std::rc::Weak<ParsedSourceFile>, Rc<ImportNames>)>> =
-        RefCell::default();
-}
-
-/// The `ImportNames` of `file`, kept with the parse for the next loads. A
-/// language server load reads the parses of the unchanged files of the
-/// last load again, and `Node::text` of their module names is slow there
-/// (lspedit1: 0.72 ms per effect load).
-// PORT: not in Go (perf). Go reads `entry.Text()` and the usage nodes in
-// each load.
-fn import_names(file: &Rc<ParsedSourceFile>) -> Rc<ImportNames> {
-    let key = Rc::as_ptr(file) as usize;
-    IMPORT_NAMES.with(|kept| {
-        if let Some((_, names)) = kept.borrow().get(&key) {
-            return names.clone();
-        }
-        let names = Rc::new(ImportNames::of(file));
-        kept.borrow_mut()
-            .insert(key, (Rc::downgrade(file), names.clone()));
-        names
-    })
-}
-
-/// Drops the `ImportNames` of the parses that no one holds now (at the
-/// start of each language server load).
-fn drop_dead_import_names() {
-    IMPORT_NAMES.with(|kept| {
-        kept.borrow_mut()
-            .retain(|_, (file, _)| file.strong_count() > 0);
-    });
 }
 
 // Go: fileloader.go:1086 importSyntaxAffectsModuleResolution
@@ -2032,8 +1939,8 @@ fn emit_syntax_for_usage(
 /// from` or `export .. from` in `file_name`, the most common form. A parse
 /// worker resolves the synthetic imports with this mode. It resolves the
 /// imports with it too when it has no usages that fit them: a job without
-/// a prep (`GOPORT_LOAD_PREP=0`, a cached file, a bundled lib, or no
-/// metadata), `GOPORT_LOAD_NAMES=0`, or names that are not those of its
+/// a prep (`set_load_prep`, a cached file, a bundled lib, or no
+/// metadata), no names (`set_load_names`), or names that are not those of its
 /// references. A wrong guess only resolves another cache key: the loader
 /// resolves each import with its real mode, and takes a worker answer only
 /// when the answer has that mode (`FilePrep::answer`).
@@ -2516,8 +2423,8 @@ export declare namespace JSX { interface IntrinsicElements { [name: string]: any
         set_load_prep(None);
         assert_eq!(with_prep, without_prep);
         assert!(with_prep.contains(r#"module "lib""#), "{with_prep}");
-        // With no parse workers (one CPU, or `GOPORT_PARSE_THREADS=0`) the
-        // loader resolves every name itself.
+        // With no parse workers (one CPU) the loader resolves every name
+        // itself.
         if super::super::files_parser::parse_workers_enabled() {
             assert!(taken > 0, "no prep taken:\n{with_prep}");
         }
@@ -2658,7 +2565,7 @@ export declare namespace JSX { interface IntrinsicElements { [name: string]: any
         set_load_commit(None);
         assert!(
             PREPS_COMMITTED.with(|files| files.borrow().is_empty()),
-            "a commit with GOPORT_LOAD_COMMIT=0"
+            "a commit with load_commit_enabled off"
         );
         // loadpar3b step A: the loader finds the jobs under the queue lock.
         set_job_map(Some(false));
@@ -2806,7 +2713,7 @@ export declare namespace JSX { interface IntrinsicElements { [name: string]: any
         );
         assert_eq!(other, single);
         assert_eq!(early_pools_taken() - before, 0);
-        // The move-up of queued jobs (`GOPORT_PREFETCH_MOVE_UP`) changes only
+        // The move-up of queued jobs (`set_move_up`) changes only
         // the order of the worker parses: the load with it off, in this
         // process, finds the same.
         set_move_up(Some(false));
@@ -3006,8 +2913,8 @@ export declare namespace JSX { interface IntrinsicElements { [name: string]: any
                 "export declare const x: number;\n",
             ),
         ];
-        // With no parse workers (one CPU, or `GOPORT_PARSE_THREADS=0`) the
-        // loader reads every file itself.
+        // With no parse workers (one CPU) the loader reads every file
+        // itself.
         let workers = super::super::files_parser::parse_workers_enabled();
         for prep in [true, false] {
             set_load_prep(Some(prep));

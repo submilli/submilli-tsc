@@ -1,11 +1,12 @@
-//! Port-only test of the slots of identity matching in inference
-//! (identmatch1, `Checker::normalize_for_matching` in
-//! checker/inference_p2.rs).
+//! Port-only test of identity matching in inference: the cases that the
+//! port's identity matching slots (identmatch1, a memo of each member's
+//! normalized type between the pairs of one call, deleted in DEL-005) got
+//! wrong. They now pin Go's behavior.
 //!
 //! PORT: no Go counterpart. Go's inferFromMatchingTypes
 //! (checker/inference.go:381) normalizes both members of a pair again at
-//! every pair (getNormalizedType, relater.go:2654). The port keeps a member's
-//! normalized type between the pairs of one call. getIntersectionType reads
+//! every pair (getNormalizedType, relater.go:2654), as the port does again
+//! (`infer_from_matching_types`). getIntersectionType reads
 //! IsEmptyAnonymousObjectType (checker.go:27077), which reads MembersResolved
 //! and does not resolve. So with `X = typeof import("./types")` (a module
 //! with only type exports), `getIntersectionType([X, T])` gives `X & T`

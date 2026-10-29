@@ -78,6 +78,11 @@ pub(super) struct GoSharedState {
     /// they were built from its files alone (`full_tables`). Tests read it
     /// (`ls_program::version_tables_reused`).
     pub(super) from_old_tables: bool,
+    /// True for a version that `update_program_version_checked` made: its
+    /// include processor diagnostics are checked against the frontend
+    /// collection when they are built (`fill_include_diagnostics`), as its
+    /// tables were (`check_version_tables`).
+    check_tables: bool,
 }
 
 /// `GoSharedState::resolved_modules`.
@@ -137,19 +142,23 @@ impl ParseConfigHost for System {
 pub(super) fn try_load_version(
     config_path: &str,
     edit_options: impl FnOnce(&mut CompilerOptions),
+    check_tables: bool,
 ) -> Result<&'static GoProgram, String> {
     // A new version parses with no current program, like the first load.
     let _scope = crate::core::enter_program(None);
     let cwd = current_directory()?;
     let opts = load_config(config_path, edit_options)?;
     let np = Rc::new(new_program(opts));
-    Ok(build_program(&np, Entry::Version, cwd, None))
+    Ok(build_program(&np, Entry::Version, cwd, None, check_tables))
 }
 
-/// `update_program_version` (program.rs).
+/// `update_program_version` and `update_program_version_checked`
+/// (program.rs): `check_tables` checks the tables of the new version
+/// (`check_version_tables`).
 pub(super) fn update_program_version(
     old: &'static GoProgram,
     changed_file: &str,
+    check_tables: bool,
 ) -> (&'static GoProgram, bool) {
     let old_np = FRONTENDS
         .with(|frontends| frontends.borrow().get(&old.id).cloned())
@@ -175,7 +184,10 @@ pub(super) fn update_program_version(
     let (np, _, reused) = old_np.update_program(&changed_path, host, None);
     mark_freeable_parses(&np);
     let np = Rc::new(np);
-    (build_program(&np, Entry::Version, cwd, Some(old)), reused)
+    (
+        build_program(&np, Entry::Version, cwd, Some(old), check_tables),
+        reused,
+    )
 }
 
 /// Gives each new parse of `np` (its store is not published) of a path
@@ -183,8 +195,7 @@ pub(super) fn update_program_version(
 /// server parse cache does (`ast::freeable_path`). `tsc --watch` calls it
 /// for each build (`program::mark_freeable_parses`), and
 /// `update_program_version` (the `multiprog` test driver) too, where the rule is off
-/// unless `GOPORT_FREE_FILE_VERSIONS=1`, so a measurement can turn it on
-/// (lsshells M3b). A parse that is not a program file gets none: it is
+/// unless the driver turns it on (`ast::set_editor_process`, lsshells M3b). A parse that is not a program file gets none: it is
 /// published static.
 pub(super) fn mark_freeable_parses(np: &NewProgram) {
     if !crate::ast::free_file_versions() {
@@ -449,8 +460,8 @@ impl SymlinkSeed {
     /// `CachedFs`, which only the loading thread reads. These are
     /// `--singleThreaded` (`FilesParser::parse` starts no workers; its one
     /// checker has a thread of its own), and the loads where
-    /// `parse_workers_enabled` is false: a thread budget of 1 CPU,
-    /// `GOPORT_PARSE_THREADS=0` and a load inside another load's prefetch.
+    /// `parse_workers_enabled` is false: a thread budget of 1 CPU and a load
+    /// inside another load's prefetch.
     /// Its seed has none, so the finish makes the lookups that it needs
     /// (`HostStatCache::empty`). This is nearer to Go, which builds the
     /// cache on first use in every mode (program.go:2330 `GetSymlinkCache`).
@@ -570,6 +581,7 @@ pub(super) fn new_program_version(
         Entry::Version,
         np.host().get_current_directory(),
         previous,
+        false,
     )
 }
 
@@ -862,6 +874,7 @@ pub(super) fn install_new_program(
         Entry::Only { early_bind },
         cwd,
         None,
+        false,
     ))
 }
 
@@ -892,6 +905,7 @@ fn build_program(
     entry: Entry,
     cwd: String,
     previous: Option<&'static GoProgram>,
+    check_tables: bool,
 ) -> &'static GoProgram {
     let use_case_sensitive_file_names = osvfs_fs().use_case_sensitive_file_names();
     let options = crate::program::intern_compiler_options(np.options());
@@ -900,7 +914,7 @@ fn build_program(
     let replaced = previous
         .as_ref()
         .and_then(|old| replaced_files(np, &old.np, &old.tables));
-    let check = check_version_tables() && replaced.is_some();
+    let check = (check_tables || check_version_tables()) && replaced.is_some();
 
     // PERF: the publish keeps the parse of each new file, so each
     // `SourceFileInfo` can borrow its fields instead of copying them
@@ -1020,6 +1034,9 @@ fn build_program(
             (tables, common_source_directory)
         }
     };
+    if let Some(go) = tables.go.as_mut() {
+        go.check_tables = check_tables;
+    }
     // Go: compiler/program.go:360 ReuseProgram keeps `processedFiles`, so
     // the new program keeps the resolver and the package.json lookups of
     // module specifier generation in its cache (program.go:168-185).
@@ -1041,16 +1058,13 @@ fn build_program(
     program
 }
 
-/// True in debug builds, or when `GOPORT_CHECK_VERSION_TABLES=1`:
-/// `build_program` builds the tables of a version that starts from the
-/// tables of an older one (`reused_tables`) again from its files alone
-/// (`full_tables`), and panics when they differ. Read once.
+/// True in debug builds: `build_program` builds the tables of a version
+/// that starts from the tables of an older one (`reused_tables`) again from
+/// its files alone (`full_tables`), and panics when they differ. A release
+/// build checks a version that `update_program_version_checked` makes
+/// (`GoSharedState::check_tables`).
 fn check_version_tables() -> bool {
-    static CHECK: OnceLock<bool> = OnceLock::new();
-    *CHECK.get_or_init(|| {
-        cfg!(debug_assertions)
-            || std::env::var("GOPORT_CHECK_VERSION_TABLES").is_ok_and(|v| v == "1")
-    })
+    cfg!(debug_assertions)
 }
 
 /// The version that a new program version was updated from, while it is
@@ -1688,6 +1702,7 @@ impl GoSharedState {
             symlink_seed: SymlinkSeedSlot::default(),
             source_files_found_searching_node_modules,
             from_old_tables: reused.is_some(),
+            check_tables: false,
         }
     }
 
@@ -1819,7 +1834,7 @@ impl GoSharedState {
             built = true;
             include_diagnostics_of(p, file_by_path)
         });
-        if built && check_version_tables() {
+        if built && (self.check_tables || check_version_tables()) {
             self.assert_include_diagnostics(p);
         }
     }
@@ -2445,7 +2460,7 @@ pub(super) mod tests {
 
     /// Set in the child process of
     /// `a_program_with_a_syntactic_diagnostic_starts_no_early_bind`: its case.
-    const EARLY_BIND_CHILD: &str = "GOPORT_TEST_EARLY_BIND_CASE";
+    const EARLY_BIND_CHILD: &str = "EARLY_BIND_TEST_CASE";
     const EARLY_BIND_TEST: &str =
         "program::go_frontend::tests::a_program_with_a_syntactic_diagnostic_starts_no_early_bind";
 
@@ -2526,7 +2541,6 @@ pub(super) mod tests {
                     "1",
                 ])
                 .env(EARLY_BIND_CHILD, case)
-                .env_remove("GOPORT_EARLY_BIND")
                 .stdin(std::process::Stdio::null())
                 .output()
                 .expect("run the child test");
@@ -2590,7 +2604,7 @@ pub(super) mod tests {
             let config = config_of(name, single_threaded);
             let messages = std::thread::spawn(move || {
                 let built = || with_go(GoSharedState::include_diagnostics_built);
-                let program = try_load_version(&config, |_| {})
+                let program = try_load_version(&config, |_| {}, false)
                     .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
                 let scope = crate::core::enter_program(Some(program));
                 assert!(!built(), "{config}: the load built them");

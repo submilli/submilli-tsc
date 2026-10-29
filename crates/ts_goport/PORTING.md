@@ -11,8 +11,11 @@
 > emit (the emitter, transformers, declaration emit, source maps, the emit
 > pool and d.ts twins, `goport_emit`) in DEL-003; the command line (`execute`,
 > the bins, build mode, incremental, watch, `fswatch`, tracing, pprof) in
-> DEL-004, which keeps one binary, `submilli-tsc`. ARC-001 replaces this file
-> with `docs/architecture.md`.
+> DEL-004, which keeps one binary, `submilli-tsc`; the port-only performance
+> machinery (fast mode, lazy members, the flow walk skip, the hand-proved
+> memos, the THP guard, jemalloc, the `goport` release profile, the lib parse
+> and bind snapshots, resolve ahead and the environment switches) in
+> DEL-005. ARC-001 replaces this file with `docs/architecture.md`.
 
 This crate is a line-by-line port of pinned typescript-go
 `dc37b5249ab60e2bbce936f71b883e6c8136167e`
@@ -332,8 +335,7 @@ methods reach the AST through it.
   on read and is never given to another node. Code whose synthetic nodes
   a cache keeps across program versions (token cache, lazy JSDoc, parses,
   files published outside a program) opens `enter_base_synthetic_owner()`
-  so they belong to the thread. `GOPORT_SYNTHETIC_OWNERS=0` turns owners
-  off.
+  so they belong to the thread.
 - Print scopes (n1free): Go `getNodeBuilder` returns `release`
   (`Factory.ReleaseArenas`), which the to-string entries of
   `checker/printer.go` defer. Here those entries open a `PrintScope`
@@ -343,8 +345,7 @@ methods reach the AST through it.
   place (a later read panics), with their emit records, idToSymbol
   entries, fake scope records and the nil-key serialized types. A store
   in the serialized type cache under an enclosing declaration pins the
-  call: its nodes go to the current owner. `GOPORT_N1=0` turns print
-  scopes off. Go N' also releases the arenas of the emitter's per-file
+  call: its nodes go to the current owner. Go N' also releases the arenas of the emitter's per-file
   emit context and of the hover and signature help display builders; the
   port keeps those nodes with their thread or program version (PORT notes
   at each site).
@@ -420,9 +421,7 @@ methods reach the AST through it.
   `BoundFile::remap` moves the records that got a symbol. A bind that is
   not installed (a panic, or a parallel bind that is dropped) sets the
   records back on drop (`BindRecords::reset`), so a serial bind of the
-  file finds them as the parse left them. A lib bind snapshot load hands
-  the compact form (`NodeBindParts`), which the lib bind blob keeps, and
-  its install writes the records (`bind_store_records`).
+  file finds them as the parse left them.
   The kind is a plain `SyntaxKind` column, not a record word (step 4): a
   pooled block takes another file's records through a shared ref, so a
   record word must be an atomic, and safe Rust has no cheap `u16` to
@@ -537,8 +536,7 @@ The batch that adds it is not accepted until Theo approves.
   keeps it until it ends, so a thread can finish its work after the
   release, as a Go goroutine that holds the program does. A read of a
   released version's tables on a thread with no copy panics ("program
-  version N is released"). `GOPORT_KEEP_VERSION_TABLES=1` keeps them (A/B
-  runs and a field fallback). The `GoProgram` shell and the static file
+  version N is released"). The `GoProgram` shell and the static file
   versions (the first version of each file, but a leased one, below) stay
   leaked for now. A
   one-program process forgets its checkers and the
@@ -589,8 +587,7 @@ The batch that adds it is not accepted until Theo approves.
   workers skip these parses (`cached_source_file_refs`, each for the module
   indicator options that it read, `FileRefs::of_kept_parse`) and parse the
   other files, as Go does on goroutines. The watch file system is not the
-  plain OS file system, so a changed lib is a live parse, not a
-  `lib_parse.bin` load. A diagnostic that a watch build copies from the
+  plain OS file system. A diagnostic that a watch build copies from the
   last build (Go `repopulateDiagnosticsOfFile`) points at the file
   versions of the build that made it, and Go prints it from them: the new
   snapshot holds them (`Snapshot::held_file_versions`). `tsc -b --watch`
@@ -638,8 +635,7 @@ The batch that adds it is not accepted until Theo approves.
   read of the edited file stays inline (a pinned read per node read made
   edits 3 to 4 ms slower); the child link column is dropped, and the
   binder's child walk reads the node data. With owned nodes (M3c; on by
-  default in a language server or API process since M3g,
-  `GOPORT_OWNED_NODES=0` turns them off) its parse was a freeable parse
+  default in a language server or API process since M3g) its parse was a freeable parse
   (`enter_freeable_parse`, opened by the parse cache), so its store owns
   its astdata nodes, list table, JSDoc cache and parse diagnostics
   (`OwnedAst`), and they are freed with its store, when the version dies
@@ -672,8 +668,8 @@ The batch that adds it is not accepted until Theo approves.
   its foreign parents and its text stay leaked for now. The first publish, the
   first version of each file (but a leased one, above) and every CLI
   publish except `tsc --watch` and `tsc -b --watch` never get one.
-  `GOPORT_FREE_FILE_VERSIONS=0` turns this off, `=1` turns it on in any
-  process; there `update_program_version` (`goport_multiprog`) also gives
+  `ast::set_editor_process` turns it on in any process; there
+  `update_program_version` (`goport_multiprog`) also gives
   each new parse of a published path a version, so a leak record can
   measure it.
 - A `tsc -b` build (`goport_build`, `tsgo -b`) is a multi-program process,
@@ -702,7 +698,7 @@ The batch that adds it is not accepted until Theo approves.
   are Go's. The API build flushes on its orchestrator thread only
   (`flush_writes_on_this_thread`). Only that thread reaches its file
   system, so an API build emit with no early emit (noEmitOnError, F1 to
-  F4, `GOPORT_EARLY_EMIT=0`, or no incremental state) also keeps its
+  F4, or no incremental state) also keeps its
   writes, and that thread flushes them when the emit ends, with the same
   replay (`EmitFilesHandler::emit_with_writes_here`). So a TS5033 is in
   its file's result, sorted and in `emitDiagnosticsPerFile`, as in Go.
@@ -763,8 +759,7 @@ The batch that adds it is not accepted until Theo approves.
     without an extension; F2: a program file inside `outDir` or
     `declarationDir`; F3: a `node_modules` segment in either), and the
     other `early_emit_options_allow` cases: `preserveSymlinks` (F4),
-    `outFile`, `--generateTrace`, and every project with
-    `GOPORT_EARLY_EMIT=0`. `--singleThreaded` is not a gap: Go's build
+    `outFile` and `--generateTrace`. `--singleThreaded` is not a gap: Go's build
     then runs one task at a time (execute/build/orchestrator.go:919
     `rangeTasks`).
   - C1 rate shift (int56; state note `int56-decision-2026-10-09`). C1
@@ -875,7 +870,7 @@ The batch that adds it is not accepted until Theo approves.
   t3inc3 matrix of 5 option sets and 9 sequences of `--noEmit` runs and
   emitting builds on 91 files (EMIT7 to EMIT9: body edits next to a file
   that affects the global scope), the emitting builds write the same files
-  as with Go's walk (`GOPORT_DTS_WALK_FALLBACK=0`) in 43 of 45 cells, and
+  as with Go's walk in 43 of 45 cells, and
   never fewer files in any cell. The other 2 have no declarations (with and
   without `sourceMap`) and run a fresh `--noEmit` build, a `--noEmit` change
   of `Shape` that skips the walk, an emitting build, and a `--noEmit` body
@@ -884,8 +879,7 @@ The batch that adds it is not accepted until Theo approves.
 
   Go's tsc, tsbuild and tscWatch baselines never reach the limit: a
   program has at most 23 such files, and at most 6 in a baseline that uses
-  `noEmit`. `GOPORT_DTS_WALK_FALLBACK=0` runs Go's walk and Go's
-  signatures. `scripts/goport/t3-incremental-bench.sh` measures it.
+  `noEmit`. `scripts/goport/t3-incremental-bench.sh` measured it.
 - When a changed file that affects the global scope gets a new d.ts
   signature, every file makes its d.ts emit (Go
   `handleDtsMayChangeOfAffectedFile`), one at a time, where Go runs them on
@@ -1352,8 +1346,7 @@ process (bin/tsgo.rs `unblock_go_signals`, `go_runtime_start`).
   context; `printer::emit_context::ParseEmitNodes`). A file whose two
   parts run on its checker (the twins below) does the same. The pool is off
   with `--singleThreaded`, `--generateTrace`, an emit called on a checker
-  thread and `GOPORT_EMIT_THREADS=0` (the variable sets the thread count,
-  also when no core is spare).
+  thread and a process with no spare core.
   With `noEmit` or `emitDeclarationOnly` no JS part moves. An emit that
   moves no JS part runs as with the pool off and makes no pool. The
   language server does not emit through `program_emit`.
@@ -1373,9 +1366,7 @@ process (bin/tsgo.rs `unblock_go_signals`, `go_runtime_start`).
   Go. A panic in the JS print on the twin comes after the checker ran the
   declaration transforms, which Go does not run then (`emit_on_twin` says
   what differs). A forced emit and a builder signature emit stay on the
-  checker. `GOPORT_DTS_TWIN=0` turns the twins off.
-  `GOPORT_DTS_TWIN_CHECK=1` also prints each part on the checker, and the
-  twin panics when its writes differ.
+  checker.
 - The content mapper host is dispatch-thread state (`contentmapper`
   module docs). Each mapper connection (`contentmapper::muxconn::MuxConn`)
   reads on its own thread, as Go's `AsyncConn.Run` goroutine does, and
@@ -1386,12 +1377,10 @@ process (bin/tsgo.rs `unblock_go_signals`, `go_runtime_start`).
   texts, as Go's parse goroutines do. The loader takes each result in load
   order (`take_prefetched_mapped`), so a file gets one request, and the
   ids, diagnostics and failure budget are those of a serial load. Mapped
-  jobs have their own workers (`GOPORT_MAPPED_THREADS`, default the parse
-  worker count), because such a job mostly waits for the mapper. The
+  jobs have their own workers (as many as the parse workers), because such a job mostly waits for the mapper. The
   compiler host, the `tsc -b` project host and the watch host take part
   (`CompilerHost::prefetch_content_mapped`); the language server
-  transforms on its dispatch thread. `GOPORT_MAPPED_PREFETCH=0` turns the
-  worker transforms off.
+  transforms on its dispatch thread.
 - A thread that runs Go code (the work thread of a binary, the parse,
   bind, checker, emit, search and goroutine threads, the `tsc -b` config
   and build info threads, the file watcher thread and the LSP read thread)
@@ -1418,8 +1407,8 @@ process (bin/tsgo.rs `unblock_go_signals`, `go_runtime_start`).
   no such probe can reach an output (no extensionless relative import in a
   checked file with node16 or nodenext, no program file in `outDir` or
   `declarationDir`, no `node_modules` in them, no `preserveSymlinks`, no
-  `outFile`). `noEmit`, `noEmitOnError`, `--singleThreaded`, a trace and
-  `GOPORT_EARLY_EMIT=0` keep Go's order. `tsc -b`, watch, the plain
+  `outFile`). `noEmit`, `noEmitOnError`, `--singleThreaded` and a trace
+  keep Go's order. `tsc -b`, watch, the plain
   program and the goport bins do not start early. With the early start
   (and in `tsc -b`, which starts the check when it makes the program),
   `--extendedDiagnostics` "Check time" is the time that `start_check`
@@ -1445,80 +1434,15 @@ process (bin/tsgo.rs `unblock_go_signals`, `go_runtime_start`).
 
 ## Release builds
 
-- Correctness evidence (gate, bound runs, sweeps, corpus, oracle checks) uses
-  plain `--release`: `cargo build --release -p ts_goport --bins`.
-  Fat LTO does not change output, and it costs 7 to 20 minutes per build.
-- Timing and shipped binaries use the workspace `goport` profile:
-  `cargo build --profile goport -p ts_goport --bins`.
-  It inherits `release` and adds `lto = "fat"` and `codegen-units = 1`.
-  Other crates keep the default release settings. The binaries land in
-  `<target>/goport/`, not `<target>/release/`.
-- Allocator: glibc malloc is the default. `bin/goport.rs`
-  `set_malloc_tunables` re-execs once with `GLIBC_TUNABLES` set; `tsgo` and
-  `goport_build` have copies. `top_pad=67108864` makes each thread heap
-  read-write in full when glibc makes it, so THP `always` maps it with
-  2 MiB pages. Without it, glibc before 2.44 (cup2, alvin) grows the heaps
-  in 4 KiB steps and every new page faults. On cup2 the settings cut
-  `tsgo` wall time by 26% to 42% (perf9 round 1). `arena_max` and the
-  parse and bind thread caps come from one budget (`program::ThreadBudget`),
-  which each binary installs at start. `goport` and `tsgo`
-  (`ThreadBudget::one_program`) have one arena for each thread that is
-  alive while the checkers run: 6 in `goport`, 7 in `tsgo` (its signal
-  thread). The parse mallocs most, so it runs at most 5 threads (4 workers
-  and the loading thread), which fit these arenas; with 8 parse threads at
-  16 cores the parse threads shared arena locks. A large program (128 or
-  more root tasks, `program::note_program_load`: hono, zod, effect,
-  elysia) adds up to 3 parse workers at 8 or more cores, and the budget
-  has one spare arena for each (9 in `goport`, 10 in `tsgo`). The bind
-  mallocs little: a large program binds on 8 threads, which share arenas.
-  When the process may run on 16 or more physical cores (the CPUs of
-  `Cpus_allowed_list` with SMT siblings counted once), a large program
-  parses on 16 threads (15 workers) and binds on 16 threads; the arenas do
-  not change.
-  A program that is not large (query) binds on 4 threads when there are
-  spare arenas, so its bind threads take the arenas of the ended parse
-  workers and it makes no more arenas than with 6 or 7 (query at 16
-  threads with 8 bind threads: 10 arenas, +4 MB). `goport_build` (about 20
-  threads per program) and bins that install no budget keep
-  `ThreadBudget::WIDE`: 8 parse and 8 bind threads, 16 arenas in
-  `goport_build`. Each arena in use raises peak RSS. Keep query peak RSS
-  under 1.15 times Go tsgo (119 MB, so 137 MB): at 16 cores `tsgo` has 129
-  to 132 MB (7 parse threads with 10 arenas: 143 MB). jemalloc and
-  mimalloc have the same speed as these settings on cup2 but more RSS
-  (jemalloc query 143 to 153 MB), so the `jemalloc` feature stays off.
-- PGO: `scripts/build-pgo.sh [out-dir]` does an instrumented build
-  (`-Cprofile-generate`), trains on query, hono, zod, effect, elysia and
-  about 200 corpus cases (plus `tsgo --noEmit` on the five projects and
-  `goport_emit` on query and hono), merges with `llvm-profdata` and builds
-  with `-Cprofile-use`. Output must stay byte-identical to the plain
-  `goport` build; verify the PGO binary like any other. The gate does not
-  run `tsgo`, so check it separately. The binaries (with `tsgo`) land in
-  `<out-dir>/target-use/goport/`.
-  Round 5 (1.95): 9% faster on query and 12 to 15% on hono, zod, effect and
-  elysia, with the same peak RSS.
-  Retrain when the allocator or hot code changes.
-- PGO toolchain: the script sets `RUSTUP_TOOLCHAIN=1.95.0` unless it is
-  already set. The system `llvm-profdata` is LLVM 22, which matches rustc
-  1.95 (LLVM 22). rustc 1.93 (LLVM 21) cannot read the indexed format 13
-  that LLVM 22 writes, and it only warns and builds without the profile.
-  The script checks that `llvm-profdata` is not newer than rustc's LLVM and
-  stops on a mismatch. For another toolchain, use
-  `rustup component add llvm-tools` or set `LLVM_PROFDATA`.
-- BOLT: `scripts/build-bolt.sh <bin-dir> [out-dir]` makes BOLT copies of
-  `tsgo` and `goport`, normally of the PGO bins. It runs on host Z (perf
-  LBR samples; perf cannot profile on cup2 or alvin): it records the five
-  projects at 4 cores and 16 threads, then runs `perf2bolt`, `merge-fdata`
-  and `llvm-bolt`. BOLT uses relocation mode (it also orders functions)
-  when the bin has `.rela.text`; the PGO use build links with
-  `--emit-relocs` for this. The script writes the BOLT bins only when their
-  stdout, stderr and exit code equal the input bins on every run. BOLT
-  rewrites machine code, so run the gate, the language-server batteries and
-  the `tsgo` stdout check against Go tsgo on the BOLT bins. `build-pgo.sh`
-  `PGO_LINK=nopie` or `static` links a non-PIE bin, like Go tsgo; BOLT
-  refuses static bins. Round 3 on cup2 (PGO with `PGO_LINK=nopie`, then
-  BOLT, against the plain `goport` build of the same source): query 15 to
-  20% faster, hono 13 to 20%, zod 13 to 18%, effect 21 to 24%. BOLT alone
-  (against the PGO bins) gave 0 to 9%.
+- Correctness evidence (the gate, the corpus) uses plain `--release`:
+  `cargo build --release -p ts_goport --bins`. The `goport` profile (fat
+  LTO), PGO, BOLT and jemalloc went with DEL-005 (FND-001 deleted their
+  scripts); the allocator is the system allocator.
+- The bins' glibc settings (`set_malloc_tunables`, a re-exec with
+  `GLIBC_TUNABLES`) went with the bins (DEL-004). `arena_max` and the parse
+  and bind thread caps come from one budget (`program::ThreadBudget`). A
+  process that installs no budget keeps `ThreadBudget::WIDE`: 8 parse and 8
+  bind threads, 16 arenas.
 
 ### Panic frames of a stripped tsc
 
@@ -1527,7 +1451,7 @@ the `unstripped-tsc-<platform>` artifact (90 days). The tsc has no DWARF, so
 its frame names come only from the symbol table.
 
 The API and IPC panic answers (`panic: <value>`, then the stack), the LSP log
-of a recovered panic and `GOPORT_TRACE` output print the stack with
+of a recovered panic print the stack with
 `gostd::backtrace::text`. When every frame has a name, this is std's short
 text, as before. A frame with no name prints its return address, and one line
 before the frames identifies the binary:
@@ -1574,8 +1498,7 @@ Not tested:
 ## Style
 
 - No `unsafe`. No new dependencies beyond these: `bumpalo` (the AST arena
-  in `ast/store.rs`) and the optional `tikv-jemallocator` (feature
-  `jemalloc`). Lints are relaxed crate-wide; still write clean Rust.
+  in `ast/store.rs`). Lints are relaxed crate-wide; still write clean Rust.
 - Keep a `// Go: file.go:LINE funcName` comment above each ported function.
 - Use `#[allow]` sparingly; do not add crate attributes.
 

@@ -345,7 +345,7 @@ impl NodeBindRecords {
         if word & crate::ast::BIND_EXTRA != 0 {
             self.extras[(word & !crate::ast::BIND_EXTRA) as usize - 1].flow_node = flow;
         } else {
-            // `bind_source_file_live` checks the flow node count.
+            // `bind_source_file_detached` checks the flow node count.
             debug_assert_eq!(flow.0 as u32 & crate::ast::BIND_EXTRA, 0);
             self.records.set_bind_word(index, flow.0 as u32);
         }
@@ -370,8 +370,8 @@ impl NodeBindRecords {
         std::mem::take(&mut self.extras)
     }
 
-    /// The compact form of the data, as the lib bind snapshot keeps it: the
-    /// data of each node read back from its record and extras entry. The
+    /// The compact form of the data: the data of each node read back from
+    /// its record and extras entry. The
     /// added flags are the record flags that are not parser flags.
     fn compact(&self) -> NodeBindParts {
         let flow_file = (self.file as u64) << 32;
@@ -407,16 +407,17 @@ impl NodeBindRecords {
 }
 
 /// The binder data of the nodes of one file as the bind hands it over
-/// (`BoundFile`): the records that a live bind wrote, or the compact form
-/// that the lib bind snapshot keeps, which the install writes into the
-/// node records (`ast::bind_store_records`).
+/// (`BoundFile`): the records that a live bind wrote, or the compact form,
+/// which the install writes into the node records
+/// (`ast::bind_store_records`). Only the lib bind snapshot made the compact
+/// form until DEL-005 deleted it (`DEL-005-callerless.md`, ARC-007).
 pub enum BoundNodes {
     Written(NodeBindRecords),
     Parts(NodeBindParts),
 }
 
 impl BoundNodes {
-    /// The compact form, as the lib bind snapshot keeps it.
+    /// The compact form (`NodeBindParts`).
     #[must_use]
     pub fn compact(&self) -> std::borrow::Cow<'_, NodeBindParts> {
         match self {
@@ -438,19 +439,6 @@ pub struct BoundFile {
 /// Parallel binding binds each file into its own arena with this, then
 /// moves the symbols into the program arena (`BoundFile::remap`).
 pub fn bind_source_file_detached(file: Node, symbols: &mut SymbolArena) -> BoundFile {
-    // PERF: r2-lib-bind-snapshot. A large bundled lib file (lib.dom) bound
-    // into a new arena loads its output from the embedded snapshot when the
-    // key matches, instead of binding. The output equals a live bind (see
-    // `lib_snapshot`). Any other file, or any mismatch, binds live.
-    if let Some(bound) = super::lib_snapshot::load(file, symbols) {
-        return bound;
-    }
-    bind_source_file_live(file, symbols)
-}
-
-/// `bind_source_file_detached` without the lib bind snapshot: always binds.
-/// The snapshot generator and its test use it for the live side.
-pub fn bind_source_file_live(file: Node, symbols: &mut SymbolArena) -> BoundFile {
     let file_index = file.file_index();
     let parser_flags =
         crate::ast::file_version::go_file_ref!(file_index, 0, |g, _key| g.parser_flags[..]);
@@ -508,8 +496,8 @@ impl BoundFile {
     /// Stores the output in the file's `GoFile` `OnceLock`s (Go
     /// `file.BindOnce`). A live bind wrote the node records already
     /// (`NodeBindRecords`), so this moves its extras into the
-    /// `FileNodeBind` of the file. A lib snapshot load writes the symbol,
-    /// the flow node and the added flags of each node into its record here
+    /// `FileNodeBind` of the file. A compact bind writes the symbol, the
+    /// flow node and the added flags of each node into its record here
     /// (`ast::bind_store_records`). The ids must be program ids already
     /// (`remap`). A parallel bind installs each file on its bind thread, as
     /// Go's `BindSourceFile` stores the output in the file on the goroutine
@@ -1050,8 +1038,7 @@ impl Binder {
     // unless it is a well known Symbol.
     // Go: binder/binder.go:301 getDeclarationName
     // PORT: returns the interned name, so a declaration interns its text once
-    // and allocates nothing for an identifier name. `&mut self` only to note
-    // a private identifier name in the arena (`note_private_name`).
+    // and allocates nothing for an identifier name.
     pub fn get_declaration_name(&mut self, node: Node) -> Name {
         self.get_declaration_name_in(node, parsed_node_data(node))
     }
@@ -1117,7 +1104,6 @@ impl Binder {
                     containing_class,
                     name.text(),
                 ));
-                self.symbols.note_private_name(&private_name);
                 // PORT: Go gives the class symbol its id here
                 // (`ast.GetSymbolId`); `program::bind_all` gives it after
                 // the bind, in Go's bind order.
@@ -2531,7 +2517,7 @@ mod tests {
             .expect("a.ts is in the program")
             .root;
         let parsed = record_fields(file.file_index());
-        let bind = || bind_source_file_live(file, &mut SymbolArena::new_file());
+        let bind = || bind_source_file_detached(file, &mut SymbolArena::new_file());
 
         let first = bind();
         assert_ne!(

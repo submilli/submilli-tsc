@@ -55,12 +55,6 @@ use ts_goport::prelude::{CompilerOptions, Diagnostic, Tristate};
 use ts_goport::program;
 use ts_goport::scanner_util::go_string_bytes;
 
-// jemalloc is the global allocator of the default build (the `jemalloc`
-// feature, which also sizes the program's thread budget); DEL-005 deletes it.
-#[cfg(all(feature = "jemalloc", not(windows)))]
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
 const USAGE: &str = "usage: submilli-tsc check <paths>... [--json]\n";
 
 const EXIT_ERRORS: u8 = 1;

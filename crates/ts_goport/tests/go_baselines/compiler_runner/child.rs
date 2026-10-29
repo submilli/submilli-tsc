@@ -378,7 +378,7 @@ fn run_case_in_child(case: &ConfigCase, timeout: Duration) -> CaseResult {
         .map(str::to_string)
         .collect();
     // The child tracks into its own file; pass the names on to the file of
-    // this process (`TS_GOPORT_BASELINE_TRACK`), if any.
+    // this process (`TS_BASELINE_TRACK`), if any.
     if let Some(parent_track) =
         std::env::var_os(crate::support::baseline::TRACK_ENV).filter(|value| !value.is_empty())
         && !baselines.is_empty()

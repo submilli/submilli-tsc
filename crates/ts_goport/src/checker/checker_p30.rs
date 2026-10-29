@@ -765,15 +765,6 @@ impl Checker {
     // Go: checker/checker.go:27970 isStringIndexSignatureOnlyTypeWorker
     pub fn is_string_index_signature_only_type_worker(&mut self, t: TypeId) -> bool {
         let flags = self.ty(t).flags;
-        // With the switch on, the Go body of #64475 (lazy_members.rs) for
-        // every object type: Go drops the apparent type here.
-        if self.lazy_members && flags.intersects(TypeFlags::OBJECT) {
-            let lazy = crate::checker::lazy_members::opaque(
-                Self::is_string_index_signature_only_object_type_lazy
-                    as fn(&mut Self, TypeId) -> bool,
-            );
-            return lazy(self, t);
-        }
         (flags.intersects(TypeFlags::OBJECT)
             && !self.is_generic_mapped_type(t)
             && self.get_properties_of_type_count(t) == 0
@@ -907,7 +898,7 @@ impl Checker {
         let ty = self.ty(t);
         if ty.flags.intersects(BASE_CONSTRAINT_FLAGS) {
             let resolved = match &ty.data {
-                TypeData::Intersection(d, _) => {
+                TypeData::Intersection(d) => {
                     d.union_or_intersection
                         .structured
                         .constrained
@@ -1161,14 +1152,27 @@ impl Checker {
     // Return true if type might be of the given kind. A union or intersection type might be of a given
     // kind if at least one constituent type is of the given kind.
     // Go: checker/checker.go:28211 maybeTypeOfKind
-    // PERF: memberflags1. Go's walk over the members of a union or
-    // intersection (and into nested ones) is a test of the member mask that
-    // the constructor stored (`Type::member_mask`): the walk is true exactly
-    // when some member's flags, or a nested member's, intersect `kind`. The
-    // walk is pure, so the order of its reads has no effect.
+    // PERF: unionfn1. It only reads flags and lists, so it takes `&self` and
+    // loops over the list in place. For a constituent that is not a union or
+    // intersection, Go's recursive call is its flags test, so the loop tests
+    // the flags here and only a nested union or intersection recurses.
     pub fn maybe_type_of_kind(&self, t: TypeId, kind: TypeFlags) -> bool {
         let ty = self.ty(t);
-        ty.flags.intersects(kind) || ty.member_mask().is_some_and(|mask| mask.intersects(kind))
+        if ty.flags.intersects(kind) {
+            return true;
+        }
+        if ty.flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+            for &m in ty.types() {
+                let flags = self.ty(m).flags;
+                if flags.intersects(kind)
+                    || (flags.intersects(TypeFlags::UNION_OR_INTERSECTION)
+                        && self.maybe_type_of_kind(m, kind))
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     // Go: checker/checker.go:28225 maybeTypeOfKindConsideringBaseConstraint

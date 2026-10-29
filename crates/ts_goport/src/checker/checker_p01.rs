@@ -870,15 +870,6 @@ pub struct Checker {
     pub type_parameters_origin_count: u32,
     pub class_type_parameters_origins: FxHashMap<TypeId, u32>,
     pub total_instantiation_count: u32,
-    /// PERF (identmatch1, not in Go): the count of member resolves of
-    /// anonymous object types (ObjectFlags `ANONYMOUS`, so also reverse
-    /// mapped types) that ended with an empty resolved type. Go's
-    /// IsEmptyAnonymousObjectType (checker.go:27077) reads
-    /// `MEMBERS_RESOLVED` and does not resolve, so its answer for such a
-    /// type goes from false to true at that resolve and at no other time
-    /// outside it. `normalize_for_matching` keeps a normalized type only
-    /// while this count does not move.
-    pub empty_anonymous_resolves: u32,
     pub instantiation_count: u32,
     pub instantiation_stack: Vec<TypeId>,
     pub conditional_constraint_depth: u32,
@@ -964,8 +955,6 @@ pub struct Checker {
     pub tuple_types: CacheKeyMap<TypeId>,
     pub union_types: FxHashMap<CacheHashKey, TypeId>,
     pub union_of_union_types: FxHashMap<UnionOfUnionKey, TypeId>,
-    /// PERF (unionmemo1, not in Go): see `UnionCalls`.
-    pub(crate) union_calls: crate::checker::checker_p28::UnionCalls,
     pub intersection_types: CacheKeyMap<TypeId>,
     pub properties_types: FxHashMap<PropertiesTypesKey, TypeId>,
     pub diagnostics: DiagnosticsCollection,
@@ -1012,12 +1001,6 @@ pub struct Checker {
         Option<Box<crate::checker::symbol_accessibility::ExternalModuleContainerIndex>>,
     pub source_file_links: SparseLinkStore<Node, Box<SourceFileLinks>>,
     pub pattern_for_type: FxHashMap<TypeId, Node>,
-    /// Go `lazyMemberTables` (microsoft/TypeScript#64475, not in the pin;
-    /// lazy_members.rs). Empty unless `lazy_members` is on.
-    pub(crate) lazy_member_tables: crate::checker::lazy_members::LazyMemberTables,
-    /// lazymem1: `GOPORT_LAZY_MEMBERS=1` or fast mode (lazy_members.rs). Not in Go. Set
-    /// once at creation; off, no lazy member table is made.
-    pub lazy_members: bool,
     pub context_free_types: FxHashMap<Node, TypeId>,
     pub any_type: TypeId,
     pub auto_type: TypeId,
@@ -1252,27 +1235,13 @@ pub struct Checker {
         FxHashMap<(SymbolTable, SymbolId), Option<crate::checker::checker_p24::NamedMembersOrder>>,
     /// PERF: not in Go. See `MatchingReferenceMemo`.
     pub(crate) matching_reference_memo: crate::checker::flow_p2::MatchingReferenceMemo,
-    /// flowskip1: the index and state of the flow walk skip (flow_skip.rs).
-    pub flow_skip: crate::checker::flow_skip::FlowSkip,
     /// PERF: not in Go. Counts the merges (`merge_symbol` and
     /// `record_merged_symbol`), so a memo of a merged symbol or of the flags
     /// a merge adds knows when to read them again (`MatchingReferenceMemo`,
     /// `global_spelling_suggestions`).
     pub(crate) merge_version: u64,
-    /// PERF: not in Go (memberflags1). Set when `merge_symbol` adds
-    /// `OPTIONAL` in place to a transient target. The test looks at any
-    /// transient symbol, not only a property, so it can turn the bits off
-    /// when no property changed. From then on, `is_weak_type` does not read
-    /// or store `ObjectFlags::WEAK_BITS`. It never resets: a long-lived
-    /// checker (an editor session) then runs without the cache. That costs
-    /// only speed.
-    pub(crate) weak_bits_off: bool,
     /// PERF: not in Go. See `is_type_subset_of_union`.
     pub(crate) union_subset_answers: FxHashMap<(TypeId, TypeId), bool>,
-    /// nevfast1: `GOPORT_FAST_NEVER_ORDER=1` (`fast_never_order_from_env`).
-    /// Not in Go. Set once at creation; on, `some_property_reduces_to_never`
-    /// tests the names in the port's faster order.
-    pub(crate) fast_never_order: bool,
     /// Go `freePropertyCounts` (checker.go:694): the empty count maps that
     /// `some_property_reduces_to_never` reuses
     /// (`get_temporary_property_counts`).
@@ -1435,7 +1404,6 @@ impl Checker {
             type_parameters_origin_count: 0,
             class_type_parameters_origins: FxHashMap::default(),
             total_instantiation_count: 0,
-            empty_anonymous_resolves: 0,
             instantiation_count: 0,
             instantiation_stack: Vec::new(),
             conditional_constraint_depth: 0,
@@ -1520,7 +1488,6 @@ impl Checker {
             tuple_types: CacheKeyMap::default(),
             union_types: FxHashMap::default(),
             union_of_union_types: FxHashMap::default(),
-            union_calls: Default::default(),
             intersection_types: CacheKeyMap::default(),
             properties_types: FxHashMap::default(),
             diagnostics: DiagnosticsCollection::default(),
@@ -1558,8 +1525,6 @@ impl Checker {
             external_module_containers: None,
             source_file_links: LinkStore::default(),
             pattern_for_type: FxHashMap::default(),
-            lazy_member_tables: Default::default(),
-            lazy_members: crate::checker::lazy_members::lazy_members_from_env(),
             context_free_types: FxHashMap::default(),
             any_type: TypeId::NIL,
             auto_type: TypeId::NIL,
@@ -1769,11 +1734,8 @@ impl Checker {
             named_members_orders: FxHashMap::default(),
             alternative_module_import_misses: FxHashSet::default(),
             matching_reference_memo: Default::default(),
-            flow_skip: Default::default(),
             merge_version: 0,
-            weak_bits_off: false,
             union_subset_answers: FxHashMap::default(),
-            fast_never_order: crate::checker::checker_p24::fast_never_order_from_env(),
             free_property_counts: Vec::new(),
             symbols,
             types: ChunkedArena::with_nil(Type::default()),

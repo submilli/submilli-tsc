@@ -67,9 +67,7 @@
 //!   parse (`enter_freeable_parse`, lsshells M3c), so its store also owns
 //!   its astdata nodes, its pending lists and its parse lists (`OwnedAst`):
 //!   the shell has no node column, and a node data read of the file is a
-//!   scoped read (`read_store_node_miss`). With `GOPORT_OWNED_NODES=0` the
-//!   parse is a static parse, whose node column is in the shell, as before
-//!   M3c.
+//!   scoped read (`read_store_node_miss`).
 //! - Every read of a published store goes through one inline lookup
 //!   (`file_block`). An id below `LOW_BLOCKS` reads with no call; a higher
 //!   id reads in a cold block that calls the empty `high_block_path`. So
@@ -86,8 +84,9 @@
 //!
 //! AST node records, step 2: the binder writes the symbol, the flow node
 //! and the added flags of each node into its record while it binds
-//! (`BindRecords`, bindonce2; a lib snapshot load writes them at its install,
-//! `bind_store_records`). The other binder fields go to
+//! (`BindRecords`, bindonce2; `bind_store_records` writes them at the install
+//! of a compact bind, which only the lib bind snapshot made until DEL-005).
+//! The other binder fields go to
 //! `GoFile::node_bind`, by the index in the record.
 
 use crate::astdata::{AstData, BoxedData, NodeData};
@@ -147,11 +146,6 @@ impl NodeHeader {
 /// The default value is an empty placeholder with no slots.
 #[derive(Default)]
 struct FileStore {
-    /// parsehash1: set after a full, successful decode of a lib parse section
-    /// (from `lib_parse.bin` in a build; a test can also decode a section it encodes).
-    /// A failed decode leaves it false. The bind snapshot key then skips
-    /// `parse_hash` (`lib_snapshot.rs`, `SnapshotKey::check`).
-    lib_parse_snapshot: bool,
     file_name: &'static str,
     /// The file text. A freeable file version shares it (`FileText::Shared`)
     /// with its parse and program inputs, and it goes with them.
@@ -462,7 +456,7 @@ impl FactsCell {
 // read `name` and `other` with one 8-byte load right after the call. That
 // load cannot take its value from two stores still in the store buffer, so
 // it waited for them: two thirds of the cycles of `alloc_store_slot_node`
-// and of the lib snapshot load.
+// and of the lib snapshot load (deleted in DEL-005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotChildren {
     /// `name` in the low half, `other` in the high half.
@@ -3174,12 +3168,9 @@ pub fn enter_freeable_parse() -> FreeableParseScope {
 
 /// True when a freeable parse owns its nodes (lsshells M3c). Off, it is a
 /// static parse (its nodes stay in the leaked AST arena, and its node shell
-/// has a node column), as before M3c. `GOPORT_OWNED_NODES` is read once:
-/// `0` is off, `1` is on; else it is on in a language server, API or
-/// `tsc --watch` process only (`ast::frees_file_versions_by_default`),
-/// where the freeable versions are. Another CLI process makes freeable
-/// parses only with `GOPORT_FREE_FILE_VERSIONS=1` (`goport_multiprog`), and
-/// they stay static there by default.
+/// has a node column), as before M3c. It is on in a process that frees file
+/// versions (`ast::frees_file_versions_by_default`), where the freeable
+/// versions are.
 // PERF: on by default since lsshells M3g (root decision
 // m3-owned-default-2026-09-29). Only with it on do 1000-edit sessions pass
 // memory (M3f, mini-abf9: effect 0.46 MiB/edit and +480 MiB, off 1.23 and
@@ -3194,13 +3185,7 @@ pub fn enter_freeable_parse() -> FreeableParseScope {
 // planned fix of the read cost is the AST node records plan
 // (`target/continuation-r97-goport/ast-design/study.md`).
 fn owned_nodes_enabled() -> bool {
-    static FLAG: OnceLock<Option<bool>> = OnceLock::new();
-    let flag = *FLAG.get_or_init(|| match std::env::var("GOPORT_OWNED_NODES").as_deref() {
-        Ok("0") => Some(false),
-        Ok("1") => Some(true),
-        _ => None,
-    });
-    flag.unwrap_or_else(crate::ast::frees_file_versions_by_default)
+    crate::ast::frees_file_versions_by_default()
 }
 
 /// `enter_freeable_parse` with owned nodes on, whatever the flag, for the
@@ -3242,7 +3227,7 @@ const OWNED_CHUNK: usize = 256;
 
 /// `OwnedAst::cell_of` of a slot that has no owned node: the nil slot, an
 /// alias slot, or a node slot with a static node (a shared name node,
-/// `alloc_store_shared_name_node`, or a lib snapshot slot).
+/// `alloc_store_shared_name_node`).
 const NO_CELL: u32 = u32::MAX;
 
 /// A sealed chunk of `OwnedAst::chunks` (up to `OWNED_CHUNK` cells), or
@@ -3984,9 +3969,8 @@ pub fn held_store_node(n: Node) -> HeldStoreNode {
 /// with no `'static` node (`scoped_store_list_of`).
 #[derive(Clone, Copy)]
 pub enum ScopedList {
-    /// The node is static after all (a node of an unpublished static store,
-    /// or a lib snapshot node in a store that owns its nodes): a list of the
-    /// static table.
+    /// The node is static after all (a node of an unpublished static
+    /// store): a list of the static table.
     Static(&'static StaticList),
     /// A list that the store owns.
     Store(StoreList),
@@ -4965,13 +4949,6 @@ fn publish_run(stores: &mut [FileStore], first: usize) {
     }
 }
 
-/// True when the parse of store file `file` is over: the file is published
-/// or `freeze_file_store` ran.
-#[must_use]
-pub fn is_file_store_frozen(file: usize) -> bool {
-    is_published(file) || with_store(file, |s| s.frozen)
-}
-
 /// Number of slots (nil, alias and node slots). Per-node vectors that are
 /// indexed by `NodeId::index()` (`GoFile::parser_flags`) need this length.
 #[must_use]
@@ -5681,8 +5658,9 @@ pub fn frozen_store_any_symbol(
     })
 }
 
-/// AST node records, step 2 (`BoundFile::install` of a lib snapshot load;
-/// a live bind writes the records itself, `BindRecords`): writes the binder
+/// AST node records, step 2 (`BoundFile::install` of a compact bind, which
+/// only the lib bind snapshot made until DEL-005; a live bind writes the
+/// records itself, `BindRecords`): writes the binder
 /// output of published store file `file` into its records (its block: a
 /// static file or the node shell of a freeable file version). `nodes` gives, in slot
 /// order, each node slot that has binder data or a flow node: its slot
@@ -5908,8 +5886,8 @@ impl BindRecords {
 
     /// The binder fields of slot `index` that are in its record: the
     /// symbol, Go `node.Flags` and the `bind` word. `None` for the nil slot
-    /// and alias slots. The lib snapshot generator reads a live bind back
-    /// with it (`binder::BoundNodes::compact`).
+    /// and alias slots. `binder::BoundNodes::compact` reads a live bind back
+    /// with it.
     #[must_use]
     pub fn node_fields(self, index: usize) -> Option<(SymbolId, NodeFlags, u32)> {
         let record = &self.0[index];
@@ -7474,351 +7452,6 @@ pub fn replace_store_node_data(n: Node, data: BoxedData) {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// Lib parse snapshot (R3-1, frontend/parser/lib_parse_snapshot.rs)
-// ──────────────────────────────────────────────────────────────────────
-
-/// R3-1, astshrink1: the static list table of the store that a lib parse
-/// snapshot loads into. The snapshot decoder adds the lists of each node
-/// data here before the slot, and the data names them by index.
-pub(crate) struct LibListTable<'a>(&'a mut Vec<&'static StaticList>);
-
-impl LibListTable<'_> {
-    /// Adds a list at `range` over `ids` with missing-list bit `comma` and
-    /// modifier flags `flags`, and returns its astdata list field. The Go
-    /// `nil` marker of a required list field is entry `NIL_LIST_INDEX`.
-    pub(crate) fn push(
-        &mut self,
-        range: crate::astdata::text::TextRange,
-        ids: &[crate::astdata::NodeId],
-        comma: bool,
-        flags: crate::astdata::ModifierFlags,
-    ) -> crate::astdata::NodeList {
-        if is_nil_list_range(&range) && ids.is_empty() && !comma && flags.0 == 0 {
-            return crate::astdata::NodeList::new(NIL_LIST_INDEX);
-        }
-        let arena: &'static LeakArena = AST_ARENA.with(|a| *a);
-        let ids = arena.alloc_slice_fill_iter(ids.len(), ids.iter().copied());
-        let list = push_static_list(self.0, arena, range, ids, StaticList::bits(comma, flags));
-        crate::astdata::NodeList::new(list.index)
-    }
-}
-
-/// R3-1: one node slot of a lib parse snapshot: what the parse left in the
-/// slot when it froze the file, besides what the freeze and the U1 (b) and
-/// U4 kids entries make from it. A snapshot store has no alias slot, and slot
-/// 0 (nil) is not in the snapshot.
-pub(crate) struct LibParseSlot {
-    pub(crate) kind: SyntaxKind,
-    pub(crate) flags: NodeFlags,
-    pub(crate) loc: TextRange,
-    /// The slot of the Go parent, 0 for nil.
-    pub(crate) parent: u32,
-    /// The R2-5 links (`SlotLinks`): a slot, `Self::LINK_END` or
-    /// `Self::LINK_NONE`.
-    pub(crate) first_child: u32,
-    pub(crate) next_sibling: u32,
-    /// The node data. `None`: the slot points at the shared name data of
-    /// `kind` (S1, `alloc_store_shared_name_node`).
-    pub(crate) data: Option<NodeData<'static>>,
-    /// The name word and the keyword bit (`slot_text_name`):
-    /// `Name::default()` and false for a kind other than Identifier and
-    /// PrivateIdentifier.
-    pub(crate) name: Name,
-    pub(crate) text_is_keyword: bool,
-}
-
-impl LibParseSlot {
-    pub(crate) const LINK_END: u32 = LINK_END;
-    pub(crate) const LINK_NONE: u32 = LINK_NONE;
-}
-
-/// Marks unpublished store `file` as loaded from `lib_parse.bin` (parsehash1).
-pub(crate) fn mark_lib_parse_snapshot_store(file: usize) {
-    with_store_mut(file, |s| s.lib_parse_snapshot = true);
-}
-
-/// True when store `file` was loaded from `lib_parse.bin`. False for a live parse and for a file with no store this thread can see.
-pub(crate) fn store_from_lib_parse_snapshot(file: usize) -> bool {
-    try_with_store(file, |s| s.lib_parse_snapshot).unwrap_or(false)
-}
-
-/// R3-1: fills store `file`, which `new_file_store` or
-/// `new_detached_file_store` just made on this thread, with `count` slots
-/// after slot 0 from `next`, in slot order, as the parse made them: the
-/// record, data, name and link entries of each slot, and the U1 (b) and U4
-/// kids entries made from the data as `alloc_store_slot_node` makes them.
-/// The caller freezes the store, which makes the other tables as for a live
-/// parse. False when `next` fails; the store then holds part of the slots
-/// (`reset_file_store` empties it).
-// PERF: R3-1. One store borrow for all slots. The vectors are made at their
-// final size, which `freeze` keeps.
-pub(crate) fn load_lib_parse_slots(
-    file: usize,
-    count: usize,
-    mut next: impl FnMut(&mut LibListTable) -> Option<LibParseSlot>,
-) -> bool {
-    with_store_mut(file, |s| {
-        assert!(
-            !s.frozen && s.records.len() == 1,
-            "a lib parse snapshot loads into a new store"
-        );
-        s.records.reserve_exact(count);
-        s.kinds.reserve_exact(count);
-        s.kids.reserve_exact(count);
-        s.nodes.reserve_exact(count);
-        s.build_links.reserve_exact(count);
-        for _ in 0..count {
-            let Some(slot) = next(&mut LibListTable(&mut s.lists)) else {
-                return false;
-            };
-            s.push_lib_parse_slot(slot);
-        }
-        // PORT: a snapshot node data is leaked in the AST arena, also in a store
-        // that owns its nodes (a lib file is not edited), so no slot has a
-        // cell.
-        if let Some(owned) = s.owned.as_deref_mut() {
-            owned.cell_of.resize(s.records.len(), NO_CELL);
-        }
-        s.debug_assert_build_columns();
-        true
-    })
-}
-
-impl FileStore {
-    /// `load_lib_parse_slots` for one slot.
-    fn push_lib_parse_slot(&mut self, slot: LibParseSlot) {
-        let LibParseSlot {
-            kind,
-            flags,
-            loc,
-            parent,
-            first_child,
-            next_sibling,
-            data,
-            name,
-            text_is_keyword,
-        } = slot;
-        let node = match data {
-            Some(data) => data,
-            None => shared_name_node(kind),
-        };
-        // The `ParentCode` of a parent in this store (nil for `NIL_SLOT`).
-        let parent = if parent == NIL_SLOT {
-            0
-        } else {
-            local_parent_code(handle(LOCAL_STORE, parent))
-        };
-        let bits = if text_is_keyword {
-            NodeRecord::TEXT_IS_KEYWORD
-        } else {
-            0
-        };
-        self.records
-            .push(NodeRecord::new(bits, flags, loc, u64::from(parent)));
-        self.kinds.push(kind);
-        self.build_facts.node(kind);
-        self.build_facts.flags(flags);
-        self.nodes.push(Some(node));
-        let (modifiers, children) = slot_kids_parts(kind, node);
-        let modifier_bits = self.static_modifier_bits(modifiers);
-        self.kids.push(NodeKids::new(
-            children,
-            NodeKids::word_of(kind, &name, modifier_bits),
-        ));
-        self.build_links.push(SlotLinks {
-            first_child,
-            next_sibling,
-        });
-    }
-}
-
-/// R3-1: empties store `file`, an unfinished store of this thread, to what
-/// `new_file_store` made, after a snapshot load failed part way. The file
-/// is then parsed into it, so its id does not change.
-pub(crate) fn reset_file_store(file: usize) {
-    with_store_mut(file, |s| {
-        assert!(!s.frozen, "cannot reset a finished store");
-        let owns_nodes = s.owned.is_some();
-        let idents = std::mem::take(&mut s.idents);
-        *s = FileStore::new(s.file_name, s.text.clone());
-        s.idents = idents;
-        if owns_nodes {
-            s.owned = Some(Box::new(OwnedAst::new(s.records.capacity())));
-        }
-    });
-}
-
-/// R3-1, tests: one slot of a finished store as a snapshot keeps it
-/// (`LibParseSlot`), with the data by reference.
-#[cfg(test)]
-pub(crate) struct LibParseSlotView {
-    pub(crate) kind: SyntaxKind,
-    pub(crate) flags: NodeFlags,
-    pub(crate) loc: TextRange,
-    pub(crate) parent: u32,
-    pub(crate) first_child: u32,
-    pub(crate) next_sibling: u32,
-    pub(crate) data: NodeData<'static>,
-    /// The slot points at the shared name data of its kind (S1).
-    pub(crate) shared_name: bool,
-    pub(crate) name: Name,
-    pub(crate) text_is_keyword: bool,
-}
-
-/// R3-1, tests: the slots after slot 0 of store `file`, a store of this
-/// thread whose parse is finished and that is not published. An error when
-/// a snapshot cannot keep the store: an alias slot, a parent in another
-/// store, or node data that does not fit the slot kind.
-#[cfg(test)]
-pub(crate) fn lib_parse_slot_views(file: usize) -> Result<Vec<LibParseSlotView>, String> {
-    with_store(file, |s| {
-        if !s.frozen || !s.facts_made || s.links.len() != s.records.len() {
-            return Err("the store is not frozen".into());
-        }
-        if !s.aliases.is_empty() {
-            return Err("the store has alias slots".into());
-        }
-        let mut views = Vec::with_capacity(s.records.len());
-        for index in 1..s.records.len() {
-            let record = &s.records[index];
-            let kind = s.kinds[index];
-            let data = s.nodes[index].ok_or_else(|| format!("slot {index} is not a node slot"))?;
-            if !data.matches_syntax_kind(kind) {
-                return Err(format!("slot {index}: the node data does not fit {kind:?}"));
-            }
-            let parent = match (record.local_parent(), record.parent_code()) {
-                (_, 0) => NIL_SLOT,
-                (Some(parent), _) => parent as u32,
-                _ => return Err(format!("slot {index}: a parent in another store")),
-            };
-            let shared_name = is_name_kind(kind) && data.same(shared_name_node(kind));
-            let links = s.links[index];
-            views.push(LibParseSlotView {
-                kind,
-                flags: record.flags(),
-                loc: record.loc(),
-                parent,
-                first_child: links.first_child,
-                next_sibling: links.next_sibling,
-                data,
-                shared_name,
-                name: s.kids[index].text_name(kind),
-                text_is_keyword: record.has_bit(NodeRecord::TEXT_IS_KEYWORD),
-            });
-        }
-        Ok(views)
-    })
-}
-
-/// R3-1, tests: the list table of store `file`, a static store of this
-/// thread (astshrink1).
-#[cfg(test)]
-pub(crate) fn lib_parse_list_table(file: usize) -> Vec<&'static StaticList> {
-    with_store(file, |s| s.lists.clone())
-}
-
-/// R3-1, tests: one line for each part of store `file` (a store of this
-/// thread whose parse is finished) that the snapshot load and the freeze
-/// make, in a form that does not depend on the store id, so the store of a
-/// live parse and of a snapshot load can be compared. The node data is not
-/// in it (the snapshot test compares it field by field).
-#[cfg(test)]
-pub(crate) fn lib_parse_store_dump(file: usize) -> Vec<String> {
-    let local = |n: Node| {
-        if n.is_nil() {
-            "nil".to_string()
-        } else if n.file_index() == file {
-            format!("#{}", slot_index(n))
-        } else {
-            format!("{n:?}")
-        }
-    };
-    with_store(file, |s| {
-        let mut jsdoc: Vec<String> = s
-            .jsdoc_cache
-            .iter()
-            .map(|(&n, jsdocs)| {
-                let list: Vec<String> = jsdocs.iter().map(|&j| local(j)).collect();
-                format!("{} {list:?}", local(n))
-            })
-            .collect();
-        jsdoc.sort();
-        let diagnostics: Vec<String> = s
-            .diagnostics
-            .iter()
-            .map(|d| {
-                format!(
-                    "{} {} {} {} {} {:?}",
-                    local(d.file),
-                    d.pos,
-                    d.end,
-                    d.code,
-                    d.message.key(),
-                    d.message_args
-                )
-            })
-            .collect();
-        let mut lines = vec![
-            format!("file {} text {}", s.file_name, s.text.len()),
-            format!(
-                "frozen {} facts {} root_slot {} root {} aliases {}",
-                s.frozen,
-                s.facts_made,
-                s.root_slot,
-                local(s.root),
-                s.aliases.len(),
-            ),
-            format!("parser_flags {:?}", s.parser_flags),
-            format!("jsdoc {jsdoc:?}"),
-            format!(
-                "lazy {:?} lazy_cache {}",
-                s.lazy_js_doc,
-                s.lazy_jsdoc_cache.len()
-            ),
-            format!(
-                "variant {:?} diagnostics {diagnostics:?}",
-                s.language_variant
-            ),
-            format!("facts {:?} bind {:?}", s.facts, s.bind_estimate),
-            format!(
-                "build {} {}",
-                s.build_links.len(),
-                s.ecma_line_starts.get().is_some()
-            ),
-            format!(
-                "columns {} {} {} {}",
-                s.records.len(),
-                s.kids.len(),
-                s.nodes.len(),
-                s.links.len()
-            ),
-        ];
-        for index in 0..s.records.len() {
-            let kind = s.kinds[index];
-            let shared = is_name_kind(kind)
-                && s.nodes[index].is_some_and(|data| data.same(shared_name_node(kind)));
-            let record = &s.records[index];
-            let kids = &s.kids[index];
-            lines.push(format!(
-                "{index}: record {:?} {} {:?} {:?} {} bind {} node {} shared {shared} kids {:?} {:?} {} links {:?}",
-                kind,
-                record.bits(),
-                record.flags(),
-                record.loc(),
-                local(record.header(kind, file, &s.foreign_parents).parent),
-                record.bind.load(Ordering::Relaxed),
-                s.nodes[index].is_some(),
-                kids.children(),
-                kids.text_name(kind).as_str(),
-                kids.modifier_bits(kind),
-                s.links.get(index),
-            ));
-        }
-        lines
-    })
-}
-
-// ──────────────────────────────────────────────────────────────────────
 // Allocation (used by factory.rs through `NodeFactory::for_file`)
 // ──────────────────────────────────────────────────────────────────────
 
@@ -7962,8 +7595,7 @@ fn alloc_store_boxed_slot<T: AstData>(
 }
 
 /// `alloc_store_slot` for node data that is already leaked (or the shared
-/// name data). In a store that owns its nodes the slot has no cell, like a
-/// lib snapshot slot.
+/// name data). In a store that owns its nodes the slot has no cell.
 #[inline]
 fn alloc_store_slot_node(
     file: usize,
@@ -8158,8 +7790,8 @@ fn ts_range(loc: TextRange) -> crate::astdata::text::TextRange {
     }
 }
 
-/// A list of a static store (every CLI parse, a lib snapshot load, a
-/// freeable parse whose version died before the publish): Go `*NodeList`,
+/// A list of a static store (every CLI parse, a freeable parse whose
+/// version died before the publish): Go `*NodeList`,
 /// with its ids in the AST bump arena (Go `nodeSliceArena`). It lives for
 /// the process. The store's list table (`FileStore::lists`) names it by
 /// `index`, and that index is the astdata list field of the node data that

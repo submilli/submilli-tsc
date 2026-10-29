@@ -29,7 +29,6 @@
 //! parallel. A passing test deletes its directory. A failing test keeps it
 //! and names it in the message.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -114,14 +113,11 @@ fn programs_after_an_unrelated_program() {
     assert_new_c_error(&pair);
 }
 
-/// lsshells M3b. `GOPORT_FREE_FILE_VERSIONS=1` turns freeing on in
-/// `goport_multiprog` (a CLI process, where it is off by default), and
-/// `GOPORT_OWNED_NODES=1` makes the parse of each freed version own its
-/// nodes (M3c, off by default), so the checker reads them in scopes.
-const FREE_FILE_VERSIONS: &[(&str, &str)] = &[
-    ("GOPORT_FREE_FILE_VERSIONS", "1"),
-    ("GOPORT_OWNED_NODES", "1"),
-];
+/// lsshells M3b. `--free-file-versions` turns freeing on in the `multiprog`
+/// driver (a CLI process, where it is off by default,
+/// `ast::set_editor_process`), and makes the parse of each freed version
+/// own its nodes (M3c), so the checker reads them in scopes.
+const FREE_FILE_VERSIONS: &str = "--free-file-versions";
 
 /// lsshells M3b: with freeing on, each new parse of B is a freeable file
 /// version (its store and `GoFile` belong to the version, not to a leaked
@@ -131,22 +127,22 @@ const FREE_FILE_VERSIONS: &[(&str, &str)] = &[
 // PORT: no Go counterpart.
 #[test]
 fn freeable_file_versions_report_like_fresh_runs() {
-    let pair = check_pair_with_env(
+    let pair = check_pair_with_args(
         "free-keeps-imports",
         Some("edits/a.ts"),
         false,
-        FREE_FILE_VERSIONS,
+        &[FREE_FILE_VERSIONS],
     );
     assert!(
         pair.reused,
         "an edit with the same imports must reuse the other files"
     );
     assert_new_c_error(&pair);
-    let pair = check_pair_with_env(
+    let pair = check_pair_with_args(
         "free-changes-imports",
         Some("edits/a-imports.ts"),
         false,
-        FREE_FILE_VERSIONS,
+        &[FREE_FILE_VERSIONS],
     );
     assert!(
         !pair.reused,
@@ -158,15 +154,15 @@ fn freeable_file_versions_report_like_fresh_runs() {
 /// lsshells M3b: `goport_multiprog cycles` with freeing on frees every
 /// freeable file version once no program has it: after the last release,
 /// each version it made is dead. Each report equals the report of the last
-/// version with the same text (`cycles` checks it). A CLI process with the
-/// flag unset makes no file version and frees nothing.
+/// version with the same text (`cycles` checks it). A CLI process without
+/// the flag makes no file version and frees nothing.
 // PORT: no Go counterpart.
 #[test]
 fn cycles_free_file_versions_only_when_the_flag_is_on() {
     const CYCLES: usize = 4;
     let (made, dead) = run_cycles("cycles-default", CYCLES, &[]);
     assert_eq!((made, dead), (0, 0), "a CLI process makes no file version");
-    let (made, dead) = run_cycles("cycles-free", CYCLES, FREE_FILE_VERSIONS);
+    let (made, dead) = run_cycles("cycles-free", CYCLES, &[FREE_FILE_VERSIONS]);
     assert!(
         made >= CYCLES,
         "each cycle parses the changed file again, so it makes a file version (made {made})"
@@ -177,25 +173,25 @@ fn cycles_free_file_versions_only_when_the_flag_is_on() {
     );
 }
 
-/// editfast1: with `GOPORT_CHECK_VERSION_TABLES=1`, `goport_multiprog`
-/// builds the tables of each version that replaces files of the old one in
-/// place (`go_frontend::reused_tables`) again from its files alone, and
-/// panics when they differ. A pair passes with it, and so do cycles, where
-/// each version starts from tables made that way and the file versions are
-/// freeable. The cycles still free every file version.
+/// editfast1: with `--check-version-tables`, the `multiprog` driver builds
+/// the tables of each version that replaces files of the old one in place
+/// (`go_frontend::reused_tables`) again from its files alone, and panics
+/// when they differ (`program::update_program_version_checked`). A pair
+/// passes with it, and so do cycles, where each version starts from tables
+/// made that way and the file versions are freeable. The cycles still free
+/// every file version.
 // PORT: no Go counterpart.
 #[test]
 fn reused_version_tables_equal_a_full_build() {
-    const CHECK: (&str, &str) = ("GOPORT_CHECK_VERSION_TABLES", "1");
+    const CHECK: &str = "--check-version-tables";
     const CYCLES: usize = 4;
-    let pair = check_pair_with_env("tables-check", Some("edits/a.ts"), false, &[CHECK]);
+    let pair = check_pair_with_args("tables-check", Some("edits/a.ts"), false, &[CHECK]);
     assert!(
         pair.reused,
         "an edit with the same imports must reuse the other files"
     );
     assert_new_c_error(&pair);
-    let env = [FREE_FILE_VERSIONS[0], FREE_FILE_VERSIONS[1], CHECK];
-    let (made, dead) = run_cycles("tables-check-cycles", CYCLES, &env);
+    let (made, dead) = run_cycles("tables-check-cycles", CYCLES, &[FREE_FILE_VERSIONS, CHECK]);
     assert!(
         made >= CYCLES,
         "each cycle parses the changed file again, so it makes a file version (made {made})"
@@ -206,29 +202,23 @@ fn reused_version_tables_equal_a_full_build() {
     );
 }
 
-/// Runs `goport_multiprog cycles` `count` times on a new copy of the fixture
-/// with `env` set, and gives the numbers of its last line,
-/// `file_versions made=<n> dead=<m>`. `GOPORT_FREE_FILE_VERSIONS` is unset
-/// unless `env` sets it, so the test environment does not change the
-/// default.
-fn run_cycles(test: &str, count: usize, env: &[(&str, &str)]) -> (usize, usize) {
+/// Runs `multiprog cycles` `count` times on a new copy of the fixture with
+/// the driver flags `flags`, and gives the numbers of its last line,
+/// `file_versions made=<n> dead=<m>`.
+fn run_cycles(test: &str, count: usize, flags: &[&str]) -> (usize, usize) {
     let root = scratch_dir(test);
     let project = root.join("project");
     copy_dir(Path::new(FIXTURE), &project);
     let changed = project.join(CHANGED);
     let original = read(&changed);
-    let run = run_driver(
-        &project,
-        "multiprog",
-        &[
-            "cycles".to_string(),
-            "tsconfig.json".to_string(),
-            norm(&changed),
-            count.to_string(),
-        ],
-        env,
-        &["GOPORT_FREE_FILE_VERSIONS"],
-    );
+    let mut args = vec![
+        "cycles".to_string(),
+        "tsconfig.json".to_string(),
+        norm(&changed),
+        count.to_string(),
+    ];
+    args.extend(flags.iter().map(ToString::to_string));
+    let run = run_driver(&project, "multiprog", &args);
     let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
     assert!(
         run.success(),
@@ -423,134 +413,16 @@ fn release_while_another_program_checks_on_the_pool() {
 // (`build_includes_files_that_an_earlier_project_left_out`, through
 // `goport_build -b`) went with watch and build mode (DEL-004).
 
-/// A script that uses many `lib.es5.d.ts` and `lib.dom.d.ts` symbols and
-/// merges with two lib interfaces. Go N (`tsgo-oracle-673a5f17d713`) gives
-/// the two errors that the test checks.
-const SERIAL_BIND_SCRIPT: &str = r#"interface Array<T> { lastItem(): T | undefined; }
-interface Window { appName: string; }
-const div: HTMLDivElement = document.createElement("div");
-const tag: number = div.tagName;
-const doubled = [1, 2, 3].map((n) => n * 2).filter((n) => n > 2);
-const last = doubled.lastItem();
-const joined = ["a", "b"].join("-").toUpperCase().split("-");
-const parsed: { a: number } = JSON.parse('{"a": 1}');
-const keys = Object.keys(parsed).concat(Object.getOwnPropertyNames(Math));
-const when = new Date(Date.now()).toISOString();
-const found = /x+/g.exec("xxy");
-const failure = new RangeError("bad");
-const rounded = Math.round(Math.PI * Number.MAX_VALUE);
-const bound = Function.prototype.bind.call(parseInt, null, "10");
-window.addEventListener("click", (e) => e.clientX + window.appName.length);
-let wrong: string = rounded;
-"#;
-
-/// followups31 (R177 reviewer item 2): the remap path of apisym1c. A
-/// serial bind (`GOPORT_BIND_THREADS=1`) binds each file into the binder
-/// lineage. Its first file, `lib.es5.d.ts`, loads its lib bind snapshot into
-/// the new lineage arena, so the snapshot joins as a file arena and its ids
-/// move (`lib_snapshot::load`, `BoundFile::remap`). The types, symbols and
-/// diagnostics must equal those of the parallel bind (the default on more
-/// than one core), where each file binds into an arena of its own, and
-/// those of a serial live bind (`GOPORT_LIB_SNAPSHOT=0`).
-#[test]
-fn a_serial_bind_with_a_lib_snapshot_in_the_new_lineage_equals_the_parallel_bind() {
-    let dir = scratch_dir("serial-bind");
-    write(
-        &dir.join("tsconfig.json"),
-        r#"{ "compilerOptions": { "lib": ["dom", "es5"], "types": [], "strict": true, "noEmit": true }, "files": ["a.ts"] }"#,
-    );
-    write(&dir.join("a.ts"), SERIAL_BIND_SCRIPT);
-    // (bind threads, GOPORT_LIB_SNAPSHOT): the serial bind traces its
-    // snapshot loads.
-    let sides = [
-        ("serial", "1", "trace"),
-        ("parallel", "4", "1"),
-        ("live", "1", "0"),
-    ];
-    let runs: Vec<(BTreeMap<String, String>, Report, String)> = sides
-        .iter()
-        .map(|&(side, threads, snapshot)| {
-            let env = [
-                ("GOPORT_BIND_THREADS", threads),
-                ("GOPORT_LIB_SNAPSHOT", snapshot),
-            ];
-            let out = dir.join(side);
-            let typesyms = run_driver(
-                &dir,
-                "typesyms",
-                &[
-                    "-p".to_string(),
-                    "tsconfig.json".to_string(),
-                    "-o".to_string(),
-                    norm(&out),
-                ],
-                &env,
-                &[],
-            );
-            let stderr = typesyms.stderr.clone();
-            assert!(typesyms.success(), "{side} typesyms: {stderr}");
-            let check = run_driver(
-                &dir,
-                "fresh",
-                &["tsconfig.json".to_string(), "--listFiles".to_string()],
-                &env,
-                &[],
-            );
-            let check = Report {
-                stdout: String::from_utf8(check.stdout).expect("fresh stdout is UTF-8"),
-                status: check.status,
-            };
-            (read_tree(&out), check, stderr)
-        })
-        .collect();
-    let (types, check, stderr) = &runs[0];
-    assert!(
-        stderr.contains("goport lib snapshot: lib.es5.d.ts loaded"),
-        "the serial bind loads the snapshot of its first file: {stderr}"
-    );
-    // `--listFiles` lists the files after the errors.
-    assert!(
-        check
-            .stdout
-            .lines()
-            .find(|line| !line.contains("): error TS"))
-            .is_some_and(|line| line.ends_with("/lib.es5.d.ts")),
-        "lib.es5.d.ts is the first file: {}",
-        check.stdout
-    );
-    assert_eq!(
-        error_lines(&check.stdout),
-        [
-            "a.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.",
-            "a.ts(16,5): error TS2322: Type 'number' is not assignable to type 'string'.",
-        ]
-    );
-    assert_eq!(check.status, 2);
-    for (side, (other_types, other_check, _)) in sides.iter().zip(&runs).skip(1) {
-        assert_eq!(other_types, types, "{} types and symbols", side.0);
-        assert_eq!(other_check, check, "{} tsgo", side.0);
-    }
-    let _ = fs::remove_dir_all(&dir);
-}
-
 // PORT: the incremental `tsc -p` tests (`no_emit_large_project_reports_like_fresh_runs`,
 // `no_emit_runs_between_builds_keep_go_emits` and
 // `many_references_report_like_fresh_runs`) went with the incremental
 // program (DEL-004).
 
-/// The diagnostic lines of a tsc report.
-fn error_lines(report: &str) -> Vec<&str> {
-    report
-        .lines()
-        .filter(|line| line.contains("): error TS"))
-        .collect()
-}
-
 /// Runs `goport_live_programs` with `cwd` as the current directory and
 /// fails the test when it fails.
 fn run_live_programs(cwd: &Path, args: &[&str]) {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    let run = run_driver(cwd, "live_programs", &args, &[], &[]);
+    let run = run_driver(cwd, "live_programs", &args);
     assert!(
         run.success(),
         "live_programs {args:?} failed ({}) in {}:\n{}",
@@ -572,47 +444,18 @@ fn read_live_report(dir: &Path) -> Report {
     }
 }
 
-/// The files under `dir` by path relative to `dir`, with their text.
-fn read_tree(dir: &Path) -> BTreeMap<String, String> {
-    let mut files = BTreeMap::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(current) = pending.pop() {
-        for entry in fs::read_dir(&current).unwrap_or_else(|error| {
-            panic!("read {}: {error}", current.display());
-        }) {
-            let path = entry.expect("dir entry").path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                let name = path
-                    .strip_prefix(dir)
-                    .expect("a path under the dir")
-                    .to_string_lossy()
-                    .into_owned();
-                files.insert(name, read(&path));
-            }
-        }
-    }
-    files
-}
-
 /// Runs `pair` on a new copy of the fixture and checks each report against a
 /// fresh `goport`. `edit` is the fixture file whose text replaces `src/a.ts`.
 /// `None` writes the original text again. With `with_first`, `pair` first
 /// loads, reports and releases a second copy, so A and B are not the first
 /// program of the process.
 fn check_pair(test: &str, edit: Option<&str>, with_first: bool) -> Pair {
-    check_pair_with_env(test, edit, with_first, &[])
+    check_pair_with_args(test, edit, with_first, &[])
 }
 
-/// `check_pair` with `env` set for `goport_multiprog` (not for the fresh
-/// `goport` runs).
-fn check_pair_with_env(
-    test: &str,
-    edit: Option<&str>,
-    with_first: bool,
-    env: &[(&str, &str)],
-) -> Pair {
+/// `check_pair` with the driver flags `flags` for `multiprog` (not for the
+/// fresh `goport` runs).
+fn check_pair_with_args(test: &str, edit: Option<&str>, with_first: bool, flags: &[&str]) -> Pair {
     let root = scratch_dir(test);
     let project = root.join("project");
     copy_dir(Path::new(FIXTURE), &project);
@@ -642,7 +485,8 @@ fn check_pair_with_env(
         args.push("--first".into());
         args.push(norm(config));
     }
-    let run = run_driver(&project, "multiprog", &args, env, &[]);
+    args.extend(flags.iter().map(ToString::to_string));
+    let run = run_driver(&project, "multiprog", &args);
     assert!(
         run.success(),
         "multiprog pair failed ({}) in {}:\n{}",
@@ -706,7 +550,7 @@ fn assert_new_c_error(pair: &Pair) {
 /// Runs a fresh `goport -p <config>` (the `fresh` driver, a process of its
 /// own) with `cwd` as the current directory.
 fn goport(cwd: &Path, config: &Path) -> Report {
-    let run = run_driver(cwd, "fresh", &[norm(config)], &[], &[]);
+    let run = run_driver(cwd, "fresh", &[norm(config)]);
     assert_ne!(
         run.status,
         1,

@@ -201,7 +201,6 @@ impl Checker {
         if self.flow_analysis_disabled {
             return self.error_type;
         }
-        let explicit_flow_node = flow_node.is_some();
         let mut flow_node = flow_node;
         if flow_node.is_nil() {
             flow_node = get_flow_node_of_node(reference);
@@ -210,31 +209,13 @@ impl Checker {
             }
         }
         self.flow_invocation_count += 1;
-        // flowskip1: a walk that can only return the declared type and
-        // makes nothing is skipped (flow_skip.rs). P1: no explicit flow node.
-        // P3: declared == initial, not auto (go-model.md 2.4).
-        let evolved_type = if self.flow_skip.mode != FlowSkipMode::Off
-            && !explicit_flow_node
-            && (initial_type.is_nil() || initial_type == declared_type)
-            && declared_type != self.auto_type
-            && declared_type != self.auto_array_type
-            && let Some(nest) =
-                self.flow_skip_test(reference, declared_type, flow_container, flow_node)
-        {
-            if self.flow_skip.mode == FlowSkipMode::Verify {
-                self.flow_skip_verify(reference, declared_type, flow_container, flow_node, nest)
-            } else {
-                declared_type
-            }
-        } else {
-            self.flow_walk(
-                reference,
-                declared_type,
-                initial_type,
-                flow_container,
-                flow_node,
-            )
-        };
+        let evolved_type = self.flow_walk(
+            reference,
+            declared_type,
+            initial_type,
+            flow_container,
+            flow_node,
+        );
         // When the reference is 'x' in an 'x.length', 'x.push(value)', 'x.unshift(value)' or x[n] = value' operation,
         // we give type 'any[]' to 'x' instead of using the type determined by control flow analysis such that operations
         // on empty arrays are possible without implicit any errors and new element types can be inferred without
@@ -315,14 +296,7 @@ impl Checker {
         // flowcost1: a static file's flow nodes come from the walk's cache
         // (`FlowState::flow_data`).
         let mut flow_data_guard = None;
-        // flowskip1 verify mode: record each loop turn (read once per call;
-        // a nested verify restores the recording before it returns).
-        let recording = self.flow_skip.recording.is_some();
         loop {
-            if recording {
-                let depth = f.depth;
-                self.flow_skip_record(flow, depth);
-            }
             let flow_data = f.flow_data(flow, &mut flow_data_guard);
             let flags = flow_data.flags;
             if flags.intersects(FlowFlags::SHARED) {

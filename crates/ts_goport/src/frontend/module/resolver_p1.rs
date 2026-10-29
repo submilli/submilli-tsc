@@ -445,34 +445,6 @@ impl DefaultResolver {
             .get_package_scope_for_path(directory)
     }
 
-    /// A resolve-ahead worker's resolver (compiler/resolve_ahead.rs): finds
-    /// the package scope of `directory` (`get_package_scope_for_path`) and
-    /// publishes it with the package.json lookups and the file system calls
-    /// that found it, for the loader (`Caches::package_scope_ahead`). A
-    /// scope that the loader cannot check is not published.
-    // PORT: not in Go (perf). Go `loadSourceFileMetaData` finds the scope
-    // in each parse task.
-    pub fn publish_package_scope(&self, directory: &str) {
-        let Some(shared) = self.caches.shared.as_ref().filter(|shared| shared.publish) else {
-            return;
-        };
-        self.caches.start_package_json_log();
-        let scope = PackageScope::of(self.get_package_scope_for_path(directory).as_deref());
-        let package_jsons = self.caches.take_package_json_log();
-        let lookups = self.caches.take_worker_lookup_log();
-        if let AheadLogEnd::Logged(calls) = self.caches.take_ahead_log() {
-            shared.cache.set_scope(
-                directory.to_string(),
-                SharedResolution {
-                    value: scope,
-                    package_jsons,
-                    lookups,
-                    ahead: Some(calls),
-                },
-            );
-        }
-    }
-
     // Go: module/resolver.go:412 PackageJsonCacheEntries (tsgo#4301, ts#64519)
     // PORT: the entries include the package.json lookups of the parse
     // worker answers that this resolver took (`Caches::worker_package_jsons`),
@@ -616,8 +588,6 @@ impl DefaultResolver {
                     value: Arc::new((*result).clone()),
                     package_jsons: self.caches.take_package_json_log(),
                     lookups: self.caches.take_worker_lookup_log(),
-                    // Resolve-ahead workers resolve only module names.
-                    ahead: None,
                 },
             );
         }
@@ -689,11 +659,8 @@ impl DefaultResolver {
                 return (cached, Vec::new());
             }
             // PERF: a parse worker may have resolved this key already (see
-            // `resolve_type_reference_directive`). A resolve-ahead worker
-            // resolves each key that no other worker takes
-            // (`AheadQueue::take_next`), so it does not look.
+            // `resolve_type_reference_directive`).
             if let Some(shared) = &self.caches.shared
-                && !(shared.publish && on_ahead_thread())
                 && let Some(found) = shared.cache.get_module(&key_parts)
             {
                 self.caches.note_worker_package_jsons(&found.package_jsons);
@@ -703,16 +670,6 @@ impl DefaultResolver {
                     found.value.clone(),
                 );
                 return (found.value, Vec::new());
-            }
-            // PERF: a resolve-ahead worker may have resolved this key
-            // (compiler/resolve_ahead.rs). The loader takes the answer only
-            // after it checked it on its own file system.
-            if let Some(found) = self.caches.take_resolved_ahead(key_parts) {
-                self.caches.module_resolution_cache.set(
-                    ModuleResolutionCacheKey::from_parts(key_parts),
-                    found.clone(),
-                );
-                return (found, Vec::new());
             }
         }
         let cache_key = ModuleResolutionCacheKey::from_parts(key_parts);
@@ -791,24 +748,14 @@ impl DefaultResolver {
         if let Some(shared) = self.caches.shared.as_ref().filter(|shared| shared.publish) {
             let package_jsons = self.caches.take_package_json_log();
             let lookups = self.caches.take_worker_lookup_log();
-            // A resolve-ahead answer that the loader cannot check is not
-            // published (`AheadLogEnd::Unshareable`).
-            let ahead = match self.caches.take_ahead_log() {
-                AheadLogEnd::NotLogged => Some(None),
-                AheadLogEnd::Unshareable => None,
-                AheadLogEnd::Logged(calls) => Some(Some(calls)),
-            };
-            if let Some(ahead) = ahead {
-                shared.cache.set_module(
-                    cache_key.clone(),
-                    SharedResolution {
-                        value: Arc::clone(&final_result),
-                        package_jsons,
-                        lookups,
-                        ahead,
-                    },
-                );
-            }
+            shared.cache.set_module(
+                cache_key.clone(),
+                SharedResolution {
+                    value: Arc::clone(&final_result),
+                    package_jsons,
+                    lookups,
+                },
+            );
         }
         self.caches
             .module_resolution_cache

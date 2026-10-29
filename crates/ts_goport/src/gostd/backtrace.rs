@@ -1,6 +1,6 @@
 //! The text of a Rust backtrace where Go prints a goroutine stack: the panic
 //! answers of the API and IPC (Go `debug.Stack()`), the LSP log
-//! (`core::go_recovered_stack`) and `GOPORT_TRACE` output.
+//! (`core::go_recovered_stack`).
 //!
 //! PORT: the tsc that upstream shipped had no symbol table (its release
 //! workflow stripped it). There std names no frame, and its short text is

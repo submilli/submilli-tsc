@@ -76,11 +76,10 @@
 //! leased path gets one. So the first publish, the first version of each
 //! file (but a leased one) and every other CLI publish never get a
 //! `FileVersion`.
-//! `GOPORT_FREE_FILE_VERSIONS=0` turns it off (the behavior before M3a);
-//! `=1` turns it on in any process, and then
-//! `program::update_program_version` (the `multiprog` test driver) applies the same
-//! rule to its new parses (the compiler host opens the freeable parse scope
-//! for them, M3c). A parse that a parse worker made (prefetch) keeps its
+//! A process that turns it on (`set_editor_process`, the `multiprog` test
+//! driver with `--free-file-versions`) has
+//! `program::update_program_version` apply the same rule to its new parses
+//! (the compiler host opens the freeable parse scope for them, M3c). A parse that a parse worker made (prefetch) keeps its
 //! nodes in the leaked AST arena; its version still frees its store and
 //! `GoFile`. Watch mode parses ahead in its first build and after a config
 //! change or an overflow; there a worker parse of a published path owns
@@ -234,8 +233,8 @@ static DEAD_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// The number of file versions made in this process.
 static MADE: AtomicUsize = AtomicUsize::new(0);
 
-/// Set by `project::new_session`: this process runs the language server or
-/// the API.
+/// Set by `set_editor_process`: this process frees file versions, as the
+/// language server and the API did until DEL-001.
 static EDITOR_PROCESS: AtomicBool = AtomicBool::new(false);
 
 /// Set by `Watcher::start` and `Orchestrator::start`: this process runs
@@ -254,9 +253,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Marks this process as a language server or API process, where
-/// `free_file_versions` and owned nodes are on by default.
-/// `project::new_session` and `api::new_standalone_session` call it.
+/// Marks this process as one that frees file versions, where
+/// `free_file_versions` and owned nodes are on, as in a language server or
+/// API process (`project::new_session` and `api::new_standalone_session`
+/// called it until DEL-001). The `multiprog` test driver calls it with
+/// `--free-file-versions`.
 pub fn set_editor_process() {
     EDITOR_PROCESS.store(true, Ordering::Relaxed);
 }
@@ -280,20 +281,11 @@ pub(crate) fn frees_file_versions_by_default() -> bool {
     EDITOR_PROCESS.load(Ordering::Relaxed) || WATCH_PROCESS.load(Ordering::Relaxed)
 }
 
-/// True when this process frees the file versions that it publishes again.
-/// `GOPORT_FREE_FILE_VERSIONS` is read once: `0` is off, `1` is on; else it
-/// is on in a language server, API or `tsc --watch` process only
+/// True when this process frees the file versions that it publishes again:
+/// in a process marked by `set_editor_process` or `set_watch_process` only
 /// (`frees_file_versions_by_default`).
 pub fn free_file_versions() -> bool {
-    static FLAG: OnceLock<Option<bool>> = OnceLock::new();
-    let flag = *FLAG.get_or_init(
-        || match std::env::var("GOPORT_FREE_FILE_VERSIONS").as_deref() {
-            Ok("0") => Some(false),
-            Ok("1") => Some(true),
-            _ => None,
-        },
-    );
-    flag.unwrap_or_else(frees_file_versions_by_default)
+    frees_file_versions_by_default()
 }
 
 thread_local! {

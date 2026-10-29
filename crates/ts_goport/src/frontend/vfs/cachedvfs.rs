@@ -66,8 +66,8 @@ impl CachedFs {
 }
 
 // PORT: not in Go. The cached answer for `path`, with no call: `None` when
-// the cache has none or is off. A language server load compares the
-// answers of its resolve-ahead workers with it (project/compilerhost.rs).
+// the cache has none or is off. The language server's resolve ahead read
+// it until DEL-001 and DEL-005.
 impl CachedFs {
     pub fn cached_file_exists(&self, path: &str) -> Option<bool> {
         self.cached(&self.file_exists_cache, path)

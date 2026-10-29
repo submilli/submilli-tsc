@@ -221,7 +221,6 @@ impl Checker {
                 outer_type_parameters: outer_type_parameters.clone(),
                 instantiations: None,
                 alias,
-                distribution_dependent: None,
             }));
             let resolved = self.get_conditional_type(
                 root.clone(),
@@ -1608,8 +1607,7 @@ impl Checker {
         let object_flags = object_flags.without(
             ObjectFlags::COULD_CONTAIN_TYPE_VARIABLES_COMPUTED
                 | ObjectFlags::COULD_CONTAIN_TYPE_VARIABLES
-                | ObjectFlags::MEMBERS_RESOLVED
-                | ObjectFlags::WEAK_BITS,
+                | ObjectFlags::MEMBERS_RESOLVED,
         );
         self.types.push_with(move || Type {
             flags,

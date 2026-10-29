@@ -47,17 +47,6 @@ pub trait CompilerHost {
         None
     }
 
-    /// The host's part in resolve ahead (resolve_ahead.rs): the module
-    /// resolution keys of its previous program load, the workers' view of
-    /// `fs()`, and the check of a worker answer on `fs()`. Only the
-    /// language server's project host has it, on the OS file system with
-    /// open files over it.
-    // PORT: not in Go (perf). Go resolves in every parse task on the host's
-    // file system.
-    fn resolve_ahead(&self) -> Option<super::resolve_ahead::ResolveAheadHost> {
-        None
-    }
-
     /// True when a program load with this host starts parse workers that
     /// parse the queued files ahead of the loader (`FilesParser::parse`).
     /// A host that gives most files from its own cache returns false: the
@@ -274,7 +263,7 @@ impl CompilerHost for CompilerHostImpl {
             }
         };
         // Not in Go: while `ast::free_file_versions` is on (`tsc --watch`,
-        // or `GOPORT_FREE_FILE_VERSIONS=1`), a new parse of a path that this
+        // or `ast::set_editor_process`), a new parse of a path that this
         // thread published keeps its nodes in its store (lsshells M3c), as
         // the language server parse cache does;
         // `program::mark_freeable_parses` gives it a `FileVersion`. A store

@@ -235,23 +235,6 @@ impl Name {
         intern::table_hash(self.0)
     }
 
-    /// The id of this name when every process of this build gives the text
-    /// the same id: "", "default" and the bundled lib names (`lib_names`).
-    /// `None` for other names, whose ids depend on intern order. The lib
-    /// bind snapshot (`binder/lib_snapshot.rs`) stores these names by id.
-    #[inline]
-    #[must_use]
-    pub fn stable_id(&self) -> Option<u32> {
-        intern::is_stable(self.0).then_some(self.0)
-    }
-
-    /// The name of stable id `id` (`stable_id`), ready for table lookups as
-    /// if `Name::from` had made it. `None` when `id` is not a stable id.
-    #[must_use]
-    pub fn from_stable_id(id: u32) -> Option<Name> {
-        intern::stable(id)
-    }
-
     /// The `hash_str` hash of `text`, for `Name::intern_hashed`.
     #[inline]
     #[must_use]
@@ -807,36 +790,6 @@ mod intern {
             .expect("unknown name id")
     }
 
-    /// The lib name index of name id `id`, or `None` when `id` is not a lib
-    /// name id.
-    #[inline]
-    fn lib_index(id: u32) -> Option<usize> {
-        let lib = (id >> 1).wrapping_sub(LIB_FIRST_SEQ) as usize;
-        (id & INTERNAL_BIT == 0 && lib < lib_names::COUNT).then_some(lib)
-    }
-
-    /// True for the ids that do not depend on intern order: 0 (""),
-    /// `DEFAULT_ID` and the lib name ids (see `Name::stable_id`).
-    #[inline]
-    pub(super) fn is_stable(id: u32) -> bool {
-        id == 0 || id == DEFAULT_ID || lib_index(id).is_some()
-    }
-
-    /// The name of stable id `id`, as `intern` of its text gives it: a lib
-    /// name gets its table hash recorded (`lib_name`), and "default" goes
-    /// through the shards, which intern it first.
-    pub(super) fn stable(id: u32) -> Option<Name> {
-        if id == 0 {
-            return Some(Name(0));
-        }
-        if id == DEFAULT_ID {
-            return Some(intern(crate::ast::INTERNAL_SYMBOL_NAME_DEFAULT));
-        }
-        let lib = lib_index(id)?;
-        set_hash(id, hash_str(lib_text(lib)));
-        Some(Name(id))
-    }
-
     /// The table hash of the text of name id `id`.
     #[inline]
     pub(super) fn table_hash(id: u32) -> u32 {
@@ -1064,21 +1017,6 @@ mod intern {
             assert!((other.0 >> 1) >= LIB_FIRST_SEQ + lib_names::COUNT as u32);
             assert_eq!(other.as_str(), "notALibName_u5");
             assert!(Name::from("default").is_default_symbol_name());
-        }
-
-        /// "", "default" and the lib names have stable ids, and a name made
-        /// from a stable id equals the interned name.
-        #[test]
-        fn stable_ids() {
-            for text in ["", "default", "addEventListener"] {
-                let name = Name::from(text);
-                let id = name.stable_id().expect(text);
-                let loaded = Name::from_stable_id(id).expect(text);
-                assert_eq!(loaded, name);
-                assert_eq!(loaded.table_hash(), super::super::table_hash(text));
-            }
-            assert_eq!(Name::from("notALibName_u6").stable_id(), None);
-            assert!(Name::from_stable_id(u32::MAX).is_none());
         }
     }
 }
@@ -1558,8 +1496,8 @@ impl<T: Clone> CowChunks<T> {
     // PERF: bind D. A file arena started with a one-value first chunk,
     // which `push` grew by doubling for every bound file. The tail gets at
     // most one chunk of room: the chunks after it free one by one in
-    // `into_aligned`, so a large file arena (a lib snapshot load) does not
-    // hold its whole buffer while its values move.
+    // `into_aligned`, so a large file arena does not hold its whole buffer
+    // while its values move.
     pub fn reserve(&mut self, additional: usize) {
         if self.chunks.is_empty() {
             let room = COW_CHUNK_LEN.saturating_sub(self.tail.len());
@@ -2676,12 +2614,6 @@ impl Table {
 pub struct SymbolArena {
     symbols: CowChunks<Symbol>,
     tables: CowChunks<Table>,
-    /// The names that the binder gave private identifier symbols
-    /// (`get_symbol_name_for_private_identifier`), as intern ids, for the
-    /// lib bind snapshot (`note_private_name`). Only a file arena keeps
-    /// them: the snapshot is made from file arenas, and a join drops them
-    /// (`prepare_file_arena`).
-    private_names: Vec<u32>,
     /// Where `crate::ast::get_symbol_id` keeps the ids of these symbols.
     ids: SymbolIds,
     /// The state of the binder lineage that this arena copies
@@ -2842,8 +2774,7 @@ impl SymbolArena {
 
     /// A file arena: one file binds into it on its own, and it joins a
     /// lineage arena (`append_file_arena`, `prepare_file_arena`). It is not
-    /// interleaved, so its ids are dense, as the lib bind snapshot keeps
-    /// them.
+    /// interleaved, so its ids are dense.
     #[must_use]
     pub fn new_file() -> Self {
         Self::with_arrays(CowChunks::new(), CowChunks::new())
@@ -2855,7 +2786,6 @@ impl SymbolArena {
         Self {
             symbols,
             tables,
-            private_names: Vec::new(),
             ids: SymbolIds::SHARED,
             seen: LineageSeen::default(),
         }
@@ -2884,7 +2814,6 @@ impl SymbolArena {
         SymbolArena {
             symbols,
             tables: self.tables.for_checker(),
-            private_names: self.private_names.clone(),
             ids: SymbolIds::own(own_base, self.symbols.len(), self.tables.len()),
             seen: self.seen,
         }
@@ -3025,37 +2954,6 @@ impl SymbolArena {
             .map(|index| SymbolId(u32::try_from(index).expect("symbol overflow")))
     }
 
-    // The dump and load API of the lib bind snapshot
-    // (`binder/lib_snapshot.rs`). A dump reads symbols `1..symbol_count()`
-    // (`sym`), tables `1..table_count()` (`iter_names`) and
-    // `private_names`. A load pushes them in the same order into a new
-    // file arena (`new_file`, `is_new`): `push_symbol`,
-    // `push_table_from_entries` and `note_private_name`. Ids are indexes, so
-    // they equal the dumped ones.
-
-    /// True for an arena as `SymbolArena::new` or `new_file` makes it: only
-    /// the nil symbol and table, and no private names.
-    #[must_use]
-    pub fn is_new(&self) -> bool {
-        self.symbols.len() == 1 && self.tables.len() == 1 && self.private_names.is_empty()
-    }
-
-    /// The index after the last lineage table, with the nil table at index
-    /// 0, as `symbol_count`.
-    #[must_use]
-    pub fn table_count(&self) -> usize {
-        if self.ids.key == 0 {
-            self.tables.next_index()
-        } else {
-            self.ids.lineage_tables as usize
-        }
-    }
-
-    /// The names given to `note_private_name`, in order.
-    pub fn private_names(&self) -> impl Iterator<Item = Name> + '_ {
-        self.private_names.iter().map(|&id| Name(id))
-    }
-
     /// Pushes a new table that holds `entries` in this order and returns
     /// it: Go `make(ast.SymbolTable)` plus `table[name] = symbol` for each
     /// entry. The names must all differ, as in any table (`Table::insert`
@@ -3085,20 +2983,6 @@ impl SymbolArena {
             "table entries with the same name"
         );
         self.push_table(table)
-    }
-
-    /// Notes that the binder gave `name` to a private identifier symbol
-    /// (`get_symbol_name_for_private_identifier`), for the lib bind
-    /// snapshot (`private_names`). A lineage arena or a copy of one
-    /// (`is_interleaved`) keeps no names.
-    // PERF (edleak3): the binder lineage binds each edited file version in
-    // place (`program::Lineage::bind`), and every program and checker copy
-    // cloned the names: on a 10,000-edit query-core session, 0.31 MiB per
-    // copy that no reader used.
-    pub fn note_private_name(&mut self, name: &Name) {
-        if !self.is_interleaved() {
-            self.private_names.push(name.0);
-        }
     }
 
     /// The current symbol and table counts, for `share_since`.
@@ -3295,7 +3179,6 @@ impl SymbolArena {
         let SymbolArena {
             symbols,
             tables,
-            private_names: _,
             ids: _,
             seen: _,
         } = self;
@@ -3659,8 +3542,7 @@ pub struct NodeBindExtra {
     /// Go `FlowNodeData().FlowNode` of the node: astmem1 P3, its record
     /// has the extras index in place of the flow node (`ast::BIND_EXTRA`).
     /// The bind sets it (`binder::NodeBindRecords`, or
-    /// `ast::bind_store_records` for a lib snapshot load); `of` leaves it
-    /// nil.
+    /// `ast::bind_store_records` for a compact bind); `of` leaves it nil.
     pub flow_node: FlowNodeId,
 }
 
@@ -3696,7 +3578,7 @@ impl NodeBindExtra {
 /// a record holds the index + 1 of its entry with `ast::BIND_EXTRA`, or a
 /// flow node (`FileNodeBind::extra`).
 /// A live bind makes the entries while it binds (`binder::NodeBindRecords`);
-/// a lib snapshot load makes them at the install (`ast::bind_store_records`).
+/// a compact bind makes them at the install (`ast::bind_store_records`).
 #[derive(Debug, Default)]
 pub struct FileNodeBind {
     extras: Box<[NodeBindExtra]>,
@@ -3821,40 +3703,10 @@ impl NodeBindParts {
     }
 
     /// The stored form: the per-node slots, the block bases and the
-    /// entries. The lib bind snapshot (`binder/lib_snapshot.rs`) dumps it.
+    /// entries.
     #[must_use]
     pub fn parts(&self) -> (&[u8], &[u32], &[NodeBindData]) {
         (&self.slots, &self.bases, &self.entries)
-    }
-
-    /// The value whose `parts` these are. `None` when they do not fit
-    /// together: a base count that does not match the slots, or a base or
-    /// slot that points past the entries of its block.
-    #[must_use]
-    pub fn from_parts(slots: Vec<u8>, bases: Vec<u32>, entries: Vec<NodeBindData>) -> Option<Self> {
-        if bases.len() != slots.len().div_ceil(NODE_BIND_BLOCK) {
-            return None;
-        }
-        for (block, block_slots) in slots.chunks(NODE_BIND_BLOCK).enumerate() {
-            // `new` gives a block the entries from its base to the next base.
-            let start = bases[block] as usize;
-            let end = bases
-                .get(block + 1)
-                .map_or(entries.len(), |&next| next as usize);
-            let count = end.checked_sub(start)?;
-            if end > entries.len()
-                || block_slots
-                    .iter()
-                    .any(|&slot| slot != NO_NODE_BIND && usize::from(slot) >= count)
-            {
-                return None;
-            }
-        }
-        Some(NodeBindParts {
-            slots,
-            bases,
-            entries,
-        })
     }
 }
 
@@ -4915,13 +4767,9 @@ pub fn prog() -> &'static GoProgram {
 // Go: core/version.go:8 version
 // This is a var so it can be overridden by ldflags.
 // PORT: Go release builds set it with `-ldflags -X ...core.version=<v>`
-// (Herebyfile.mjs getReleaseBuildFlags). The port reads the build-time env
-// var GOPORT_BUILD_VERSION instead (upstream's release script set it).
-// Without it the value is Go's default, as in the pinned reference build.
-pub(crate) const VERSION: &str = match option_env!("GOPORT_BUILD_VERSION") {
-    Some(version) => version,
-    None => "7.1.0-beta",
-};
+// (Herebyfile.mjs getReleaseBuildFlags). The port has no release build: the
+// value is Go's default, as in the pinned reference build.
+pub(crate) const VERSION: &str = "7.1.0-beta";
 
 // Go: core/version.go:10 Version
 pub fn version() -> &'static str {
@@ -4929,8 +4777,8 @@ pub fn version() -> &'static str {
 }
 
 // Go: core/version.go:14 versionMajorMinor
-// PORT: a const, so a GOPORT_BUILD_VERSION with no second '.' stops the
-// build where Go panics at start.
+// PORT: a const, so a version with no second '.' stops the build where Go
+// panics at start.
 const VERSION_MAJOR_MINOR: &str = {
     let bytes = VERSION.as_bytes();
     let mut seen_major = false;

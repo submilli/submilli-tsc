@@ -531,8 +531,6 @@ impl FilesParser {
                 PrefetchPool::start(config, workers)
             }
         };
-        pool.shared
-            .count(|c| c.loader_started = Some(std::time::Instant::now()));
         if let Some(cache) = build_host_cache {
             cache.start_load();
             let _ = pool.shared.stats.host.set(cache);
@@ -1621,32 +1619,17 @@ pub(crate) fn new_unknown_reference_processing_diagnostic(
 /// Number of parse workers next to the loading thread at the start of a
 /// load: the parse threads of a program that is not large
 /// (`ThreadBudget::parse_threads`), less the loading thread.
-/// `GOPORT_PARSE_THREADS` sets it (0 turns prefetch off).
 pub(crate) fn prefetch_worker_count() -> usize {
-    if let Some(count) = parse_threads_from_env() {
-        return count;
-    }
     ThreadBudget::current().parse_threads(false) - 1
 }
 
 /// The parse workers that `FilesParser::parse` adds for a large program
 /// (`note_program_load`), up to `ThreadBudget::parse_large` parse threads.
-/// None when `GOPORT_PARSE_THREADS` sets the count.
 fn extra_worker_count(large: bool) -> usize {
-    if parse_threads_from_env().is_some() {
-        return 0;
-    }
     let budget = ThreadBudget::current();
     budget
         .parse_threads(large)
         .saturating_sub(budget.parse_threads(false))
-}
-
-/// The parse thread count that `GOPORT_PARSE_THREADS` sets, if any.
-fn parse_threads_from_env() -> Option<usize> {
-    std::env::var("GOPORT_PARSE_THREADS")
-        .ok()
-        .and_then(|value| value.parse().ok())
 }
 
 /// True when a program load on this thread starts parse workers
@@ -1684,12 +1667,6 @@ struct PrefetchJob {
     /// What the worker that parsed the file resolved for the loader after
     /// the parse (`FilePrep`), once it is there.
     prep: Mutex<Option<Box<FilePrep>>>,
-    /// When the job was queued, for the debug counts of a claim
-    /// (`GOPORT_PREFETCH_STATS`). `None` without them.
-    queued_at: Option<std::time::Instant>,
-    /// True when a loader batch put the job below the others
-    /// (`queue_batch`), for the debug counts.
-    under: AtomicBool,
     /// Tests: set when the worker that parsed the file has stored its prep
     /// or made none (`set_prep_wait`).
     #[cfg(test)]
@@ -1796,11 +1773,11 @@ pub(crate) struct FilePrep {
     /// The names, usages and flags of the file's imports and module
     /// augmentations, read while the nodes were on the worker thread
     /// (parload1). The loader reads them in place of the nodes. `None`
-    /// with `GOPORT_LOAD_NAMES=0` (an A/B switch).
+    /// when a test turns them off (`set_load_names`).
     pub(crate) names: Option<Box<ImportNames>>,
     /// The worker's commit of the answers (loadpar3b), when it read the
     /// names and every answer is one that the loader adds without its own
-    /// state. `None` with `GOPORT_LOAD_COMMIT=0` (an A/B switch).
+    /// state. `None` when a test turns it off (`set_load_commit`).
     pub(crate) commit: Option<Box<PrepCommit>>,
 }
 
@@ -1976,11 +1953,7 @@ impl TakenParse {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
-        let prep = lock(&self.0.prep).take();
-        if prep.is_none() {
-            count_prep(|c| c.preps_missing += 1);
-        }
-        prep
+        lock(&self.0.prep).take()
     }
 }
 
@@ -2029,11 +2002,9 @@ fn take_prefetched_meta(loader: &FileLoader, file_name: &str) -> Option<SourceFi
     let shared = PREFETCH.with(|p| p.borrow().clone())?;
     let job = shared.job(file_name)?;
     let mut state = lock(&job.state);
-    let mut waited: Option<std::time::Instant> = None;
     let meta = loop {
         match &*state {
             PrefetchState::Running => {
-                waited.get_or_insert_with(std::time::Instant::now);
                 state = job.wait_done(state);
             }
             // A test can make the loader wait for a job that no worker has
@@ -2048,15 +2019,6 @@ fn take_prefetched_meta(loader: &FileLoader, file_name: &str) -> Option<SourceFi
         }
     };
     drop(state);
-    shared.count(|c| {
-        if let Some(start) = waited {
-            c.waited += 1;
-            c.wait += start.elapsed();
-        }
-        if meta.is_some() {
-            c.meta_taken += 1;
-        }
-    });
     let meta = meta?;
     loader.note_worker_logs(&meta.package_jsons, &meta.lookups);
     loader.adopt_worker_package_jsons(&meta.package_jsons);
@@ -2078,12 +2040,9 @@ thread_local! {
 }
 
 /// True when the parse workers make the commit of their answers for the
-/// loader (`FilePrep::commit`): unless `GOPORT_LOAD_COMMIT` is `0` (an A/B
-/// switch), or a test chose (`set_load_commit`).
+/// loader (`FilePrep::commit`), unless a test chose (`set_load_commit`).
 fn load_commit_enabled() -> bool {
-    LOAD_COMMIT
-        .with(Cell::get)
-        .unwrap_or_else(|| std::env::var_os("GOPORT_LOAD_COMMIT").is_none_or(|value| value != "0"))
+    LOAD_COMMIT.with(Cell::get).unwrap_or(true)
 }
 
 /// Sets `load_commit_enabled` for the loads on this thread (tests).
@@ -2092,31 +2051,16 @@ pub(crate) fn set_load_commit(on: Option<bool>) {
     LOAD_COMMIT.with(|commit| commit.set(on));
 }
 
-/// Counts whether the loader took the commit of a named prep
-/// (`FilePrep::commit`).
-pub(crate) fn note_commit(taken: bool) {
-    count_prep(|c| {
-        c.commits_taken += usize::from(taken);
-        c.commits_missing += usize::from(!taken);
-    });
-}
-
 /// True when the parse workers of a load on this thread make preps for
-/// the loader (`FilePrep`): unless `GOPORT_LOAD_PREP` is `0` (an A/B
-/// switch), or a test chose (`set_load_prep`).
+/// the loader (`FilePrep`), unless a test chose (`set_load_prep`).
 fn load_prep_enabled() -> bool {
-    LOAD_PREP
-        .with(Cell::get)
-        .unwrap_or_else(|| std::env::var_os("GOPORT_LOAD_PREP").is_none_or(|value| value != "0"))
+    LOAD_PREP.with(Cell::get).unwrap_or(true)
 }
 
 /// True when the parse workers read the import names of their parses for
-/// the loader (`FilePrep::names`): unless `GOPORT_LOAD_NAMES` is `0` (an
-/// A/B switch), or a test chose (`set_load_names`).
+/// the loader (`FilePrep::names`), unless a test chose (`set_load_names`).
 fn load_names_enabled() -> bool {
-    LOAD_NAMES
-        .with(Cell::get)
-        .unwrap_or_else(|| std::env::var_os("GOPORT_LOAD_NAMES").is_none_or(|value| value != "0"))
+    LOAD_NAMES.with(Cell::get).unwrap_or(true)
 }
 
 /// Sets `load_names_enabled` for the loads on this thread (tests).
@@ -2183,14 +2127,6 @@ pub(crate) fn preps_taken() -> usize {
 /// Notes a prep that the loader took.
 pub(crate) fn note_prep_taken() {
     PREPS_TAKEN.with(|count| count.set(count.get() + 1));
-}
-
-/// Updates the debug counts of the prefetch of this load
-/// (`GOPORT_PREFETCH_STATS`), when parse workers run.
-pub(crate) fn count_prep(update: impl FnOnce(&mut PrefetchStats)) {
-    if let Some(shared) = PREFETCH.with(|p| p.borrow().clone()) {
-        shared.count(update);
-    }
 }
 
 /// What the loader can take from the parse workers for one file
@@ -2269,17 +2205,16 @@ impl JobMap {
     }
 }
 
-/// False when `GOPORT_JOB_MAP=0`: the loader finds jobs under the queue
-/// lock (`PrefetchShared::job`) and `queue_batch` locks for every batch, as
-/// at R224. An A/B switch, read once, or a test's choice for the pools that
-/// start on its thread (`set_job_map`).
+/// True unless a test chose for the pools that start on its thread
+/// (`set_job_map`). False: the loader finds jobs under the queue lock
+/// (`PrefetchShared::job`) and `queue_batch` locks for every batch, as at
+/// R224.
 fn job_map_enabled() -> bool {
     #[cfg(test)]
     if let Some(on) = JOB_MAP.with(Cell::get) {
         return on;
     }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("GOPORT_JOB_MAP").is_none_or(|value| value != "0"))
+    true
 }
 
 #[cfg(test)]
@@ -2330,9 +2265,6 @@ struct PrefetchQueue {
     /// The workers that wait on `PrefetchShared::ready` and no wake has
     /// reached yet (`PrefetchShared::wake`).
     sleepers: usize,
-    /// True when the debug counts are kept (`GOPORT_PREFETCH_STATS`): jobs
-    /// note when they are queued.
-    timed: bool,
     /// `move_up_enabled` of the thread that started the pool.
     move_up: bool,
 }
@@ -2368,8 +2300,6 @@ impl PrefetchQueue {
             done: Condvar::new(),
             waited: AtomicBool::new(false),
             prep: Mutex::new(None),
-            queued_at: self.timed.then(std::time::Instant::now),
-            under: AtomicBool::new(false),
             #[cfg(test)]
             prep_settled: AtomicBool::new(false),
         });
@@ -2452,14 +2382,14 @@ struct WorkerResolveConfig {
     shared: Option<Arc<SharedResolutionCache>>,
     /// True when the workers find the metadata of each file and resolve
     /// its names for the loader (`FilePrep`): the loader takes worker
-    /// answers, and `GOPORT_LOAD_PREP` is not `0`.
+    /// answers, and `load_prep_enabled`.
     prep: bool,
     /// True when, with `prep`, the workers read the import names of each
     /// parse for the loader and resolve each name with its own mode
-    /// (`FilePrep::names`): `GOPORT_LOAD_NAMES` is not `0`.
+    /// (`FilePrep::names`): `load_names_enabled`.
     names: bool,
     /// True when, with `names`, the workers make the commit of the
-    /// answers (`FilePrep::commit`): `GOPORT_LOAD_COMMIT` is not `0`.
+    /// answers (`FilePrep::commit`): `load_commit_enabled`.
     commit: bool,
 }
 
@@ -2538,7 +2468,7 @@ impl WorkerResolveConfig {
 struct PrefetchShared {
     queue: Mutex<PrefetchQueue>,
     /// `PrefetchQueue::by_name`, which the loader reads without the queue
-    /// lock (`job`) unless `GOPORT_JOB_MAP=0`.
+    /// lock (`job`) with `job_map`.
     jobs: Arc<JobMap>,
     /// `job_map_enabled` when the pool started.
     job_map: bool,
@@ -2554,178 +2484,6 @@ struct PrefetchShared {
     /// equal config (`early_shared_resolution`, `FilesParser::parse`).
     /// Until it is set, and with `None` inside, the workers do not resolve.
     resolve: OnceLock<Option<WorkerResolveConfig>>,
-    /// Debug counts of `take_prefetched`, kept when `GOPORT_PREFETCH_STATS`
-    /// is set and printed to stderr when the pool stops.
-    counts: Option<Mutex<PrefetchStats>>,
-}
-
-/// What `take_prefetched` gave the loader during one program load.
-#[derive(Default)]
-pub(crate) struct PrefetchStats {
-    /// Worker parses that the loader took.
-    taken: usize,
-    /// The files that the loader parsed itself, and why: no worker had
-    /// started the job (the loader claims it), no job was queued, or the
-    /// worker parse was not usable.
-    claimed: Vec<String>,
-    not_queued: Vec<String>,
-    unusable: Vec<String>,
-    /// Running worker parses that the loader waited for, and the time.
-    waited: usize,
-    wait: std::time::Duration,
-    /// Worker reads and parses that the loader did not take, and their
-    /// text bytes (`PrefetchShared::untaken`).
-    untaken: usize,
-    untaken_bytes: u64,
-    /// Worker metadata that the loader took (`take_prefetched_meta`).
-    meta_taken: usize,
-    /// Preps that the loader took, and that did not fit (`FilePrep::fits`).
-    pub(crate) preps_taken: usize,
-    pub(crate) preps_unfit: usize,
-    /// Taken preps with the worker's import names (`FilePrep::names`).
-    pub(crate) preps_named: usize,
-    /// Named preps whose commit the loader took, and with none
-    /// (`FilePrep::commit`).
-    commits_taken: usize,
-    commits_missing: usize,
-    /// Worker parses with no prep when the loader needed it: the worker
-    /// still resolved, or it made none.
-    preps_missing: usize,
-    /// Module names of taken preps with a worker answer, and with none
-    /// (another mode than the worker's).
-    pub(crate) names_taken: usize,
-    pub(crate) names_own: usize,
-    /// Per claimed job: how long it was queued, the jobs on the worker
-    /// stack then, and whether a loader batch put it below the others.
-    claims: Vec<(std::time::Duration, usize, bool)>,
-    /// When the pool started, the workers, and their time on jobs.
-    started: Option<std::time::Instant>,
-    workers: usize,
-    busy: std::time::Duration,
-    /// parload2: when the loader took the pool (`FilesParser::parse`), the
-    /// root jobs that an early pool queued (`queue_roots`), and the claims
-    /// in the first `EARLY_CLAIMS` of the loader: the time and the file.
-    loader_started: Option<std::time::Instant>,
-    early_roots: usize,
-    early_claims: Vec<(std::time::Duration, String)>,
-}
-
-/// The start of the load whose claims the debug counts list
-/// (`PrefetchStats::early_claims`).
-const EARLY_CLAIMS: std::time::Duration = std::time::Duration::from_millis(50);
-
-impl PrefetchStats {
-    /// Prints the counts to stderr. The sizes are read here, so only a
-    /// debug run pays for them.
-    fn print(&self) {
-        let size = |name: &String| {
-            crate::frontend::bundled::bundled_text(name).map_or_else(
-                || std::fs::metadata(name).map_or(0, |m| m.len()),
-                |text| text.len() as u64,
-            )
-        };
-        let mut own: Vec<(u64, &String)> = self
-            .claimed
-            .iter()
-            .chain(&self.not_queued)
-            .chain(&self.unusable)
-            .map(|name| (size(name), name))
-            .collect();
-        // Largest first.
-        stable_sort_by(&mut own, |a, b| b.0.cmp(&a.0));
-        let bytes: u64 = own.iter().map(|(size, _)| size).sum();
-        eprintln!(
-            "goport prefetch: loader parsed {} files ({} KB): claimed {}, not queued {}, unusable {}; took {} worker parses; untaken {} ({} KB); waited {} times ({:.1} ms); largest: {}",
-            own.len(),
-            bytes / 1024,
-            self.claimed.len(),
-            self.not_queued.len(),
-            self.unusable.len(),
-            self.taken,
-            self.untaken,
-            self.untaken_bytes / 1024,
-            self.waited,
-            self.wait.as_secs_f64() * 1e3,
-            own.iter()
-                .take(5)
-                .map(|(size, name)| format!("{name} {} KB", size / 1024))
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
-        eprintln!(
-            "goport prefetch: took {} worker metadata; preps: took {} (named {}, committed {}, not committed {}; {} names, {} resolved here), unfit {}, missing {}",
-            self.meta_taken,
-            self.preps_taken,
-            self.preps_named,
-            self.commits_taken,
-            self.commits_missing,
-            self.names_taken,
-            self.names_own,
-            self.preps_unfit,
-            self.preps_missing,
-        );
-        // parload1: why jobs were still queued when the loader came.
-        let bucket = |age: std::time::Duration| match age.as_micros() {
-            0..100 => 0,
-            100..1000 => 1,
-            1000..10000 => 2,
-            _ => 3,
-        };
-        let mut ages = [[0usize; 4]; 2];
-        let mut pending = [0usize; 2];
-        for &(age, stack, under) in &self.claims {
-            let side = usize::from(!under);
-            ages[side][bucket(age)] += 1;
-            pending[side] += stack;
-        }
-        for (side, label) in [(0, "under"), (1, "other")] {
-            let count: usize = ages[side].iter().sum();
-            eprintln!(
-                "goport prefetch: claims {label} {count}: age <0.1ms {} <1ms {} <10ms {} >=10ms {}; worker stack mean {:.0}",
-                ages[side][0],
-                ages[side][1],
-                ages[side][2],
-                ages[side][3],
-                pending[side] as f64 / count.max(1) as f64,
-            );
-        }
-        if let (Some(started), Some(loader)) = (self.started, self.loader_started) {
-            let mut early: Vec<(u64, std::time::Duration, &String)> = self
-                .early_claims
-                .iter()
-                .map(|(at, name)| (size(name), *at, name))
-                .collect();
-            stable_sort_by(&mut early, |a, b| b.0.cmp(&a.0));
-            eprintln!(
-                "goport prefetch: pool started {:.1} ms before the loader with {} root jobs; {} claims in the first {} ms ({} KB): {}",
-                loader.duration_since(started).as_secs_f64() * 1e3,
-                self.early_roots,
-                early.len(),
-                EARLY_CLAIMS.as_millis(),
-                early.iter().map(|(size, ..)| size).sum::<u64>() / 1024,
-                early
-                    .iter()
-                    .take(5)
-                    .map(|(size, at, name)| format!(
-                        "{name} {} KB at {:.1} ms",
-                        size / 1024,
-                        at.as_secs_f64() * 1e3
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-        }
-        if let Some(started) = self.started {
-            let wall = started.elapsed();
-            eprintln!(
-                "goport prefetch: {} workers busy {:.1} ms of {:.1} ms ({:.0}%)",
-                self.workers,
-                self.busy.as_secs_f64() * 1e3,
-                wall.as_secs_f64() * 1e3,
-                100.0 * self.busy.as_secs_f64() / (wall.as_secs_f64() * self.workers.max(1) as f64),
-            );
-        }
-    }
 }
 
 /// Program loads of this process that started parse workers, and that
@@ -2793,7 +2551,6 @@ impl PrefetchShared {
         let jobs = Arc::new(JobMap::default());
         Self {
             queue: Mutex::new(PrefetchQueue {
-                timed: std::env::var_os("GOPORT_PREFETCH_STATS").is_some(),
                 move_up: move_up_enabled(),
                 by_name: jobs.clone(),
                 ..PrefetchQueue::default()
@@ -2805,12 +2562,6 @@ impl PrefetchShared {
             config,
             stats: Arc::new(SharedStatCache::default()),
             resolve: OnceLock::new(),
-            counts: std::env::var_os("GOPORT_PREFETCH_STATS").map(|_| {
-                Mutex::new(PrefetchStats {
-                    started: Some(std::time::Instant::now()),
-                    ..PrefetchStats::default()
-                })
-            }),
         }
     }
 
@@ -2825,13 +2576,6 @@ impl PrefetchShared {
 
     fn is_closed(&self) -> bool {
         self.closed.load(AtomicOrdering::Relaxed)
-    }
-
-    /// Updates the debug counts, when they are kept (`GOPORT_PREFETCH_STATS`).
-    fn count(&self, update: impl FnOnce(&mut PrefetchStats)) {
-        if let Some(counts) = &self.counts {
-            update(&mut lock(counts));
-        }
     }
 
     /// The jobs that a worker read (and parsed) and the loader did not
@@ -2915,7 +2659,7 @@ impl PrefetchShared {
     // that a root file or an earlier parse queued, deep in the list, moves
     // up, as the loader's own batches move up the jobs it reaches
     // (`queue_batch`). Else the loader reaches it first and parses it
-    // itself. `GOPORT_PREFETCH_MOVE_UP=0` turns it off.
+    // itself. `PrefetchQueue::move_up` turns it on.
     fn queue_locked(
         queue: &mut PrefetchQueue,
         opts: SourceFileParseOptions,
@@ -2952,7 +2696,7 @@ impl PrefetchShared {
     // first. The jobs of files that an earlier batch or a worker queued
     // move up too, so the loader does not reach them while they are deep
     // in the list. Before, the loader parsed 117 to 182 effect files itself
-    // (`GOPORT_PREFETCH_STATS` "claimed"), among them root files such as
+    // (the "claimed" debug count), among them root files such as
     // `Layer.ts` and `@types/node` files that were queued long before.
     fn queue_batch(&self, mut requests: Vec<PrefetchRequest>) {
         // loadpar3b step A: a request whose job a worker started or the
@@ -2985,9 +2729,6 @@ impl PrefetchShared {
         }
         if let Some(newest) = jobs.pop() {
             woken += jobs.len();
-            if queue.timed {
-                newest.under.store(true, AtomicOrdering::Relaxed);
-            }
             queue.push_pending(newest);
             for job in jobs {
                 queue.push_pending(job);
@@ -3011,8 +2752,8 @@ impl PrefetchShared {
                 .is_some_and(|job| !matches!(*lock(&job.state), PrefetchState::Queued))
     }
 
-    /// The job of `file_name`, if any: without the queue lock unless
-    /// `GOPORT_JOB_MAP=0`.
+    /// The job of `file_name`, if any: without the queue lock with
+    /// `job_map`.
     fn job(&self, file_name: &str) -> Option<Arc<PrefetchJob>> {
         if self.job_map {
             self.jobs.get(file_name)
@@ -3142,8 +2883,6 @@ impl PrefetchShared {
         let count = jobs.len();
         queue.pending.splice(0..0, jobs);
         self.wake(&mut queue, count);
-        drop(queue);
-        self.count(|c| c.early_roots = count);
     }
 
     /// Queues the files that a parsed file references, so their parses do
@@ -3270,9 +3009,8 @@ impl PrefetchPool {
 impl Drop for PrefetchPool {
     fn drop(&mut self) {
         self.shared.close();
-        // A discarded pool has no threads here and prints no counts.
+        // A discarded pool has no threads here.
         let used = !self.threads.is_empty();
-        let workers = self.threads.len();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -3282,12 +3020,6 @@ impl Drop for PrefetchPool {
         let (untaken, untaken_bytes) = self.shared.untaken();
         UNTAKEN_READS.fetch_add(untaken, AtomicOrdering::Relaxed);
         UNTAKEN_BYTES.fetch_add(untaken_bytes, AtomicOrdering::Relaxed);
-        self.shared.count(|c| {
-            c.untaken = untaken;
-            c.untaken_bytes = untaken_bytes;
-            c.workers = workers;
-            c.print();
-        });
     }
 }
 
@@ -3303,8 +3035,7 @@ impl Drop for PrefetchPool {
 /// with its workers (`WorkerResolveConfig::of_config`), the workers also
 /// parse the root files and resolve their imports with that cache, which
 /// the loader takes (`early_shared_resolution`). Pass it only for a host
-/// with no stat cache of its own (not `tsc -b`). `GOPORT_EARLY_ROOTS=0`
-/// turns it off.
+/// with no stat cache of its own (not `tsc -b`).
 // PORT: not in Go. Go starts the lib parses when `NewProgram` queues its
 // root tasks; here the lib.dom parse is the longest path of small
 // programs, so it starts earlier. PERF (parload2): the root parses start
@@ -3365,10 +3096,7 @@ pub fn start_default_lib_prefetch(
     );
     // Set before the root jobs, so the workers resolve and parse them with
     // the program options.
-    if roots
-        && early_roots_enabled()
-        && let Some(resolve) = WorkerResolveConfig::of_config(config)
-    {
+    if roots && let Some(resolve) = WorkerResolveConfig::of_config(config) {
         let _ = pool.shared.resolve.set(Some(resolve));
         let mut queue = lock(&pool.shared.queue);
         queue.roots = Some(config.file_names().to_vec());
@@ -3386,24 +3114,15 @@ pub fn start_default_lib_prefetch(
     }
 }
 
-/// False when `GOPORT_EARLY_ROOTS=0`: an early pool parses no root files
-/// (`start_default_lib_prefetch`). An A/B switch.
-fn early_roots_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("GOPORT_EARLY_ROOTS").is_none_or(|value| value != "0"))
-}
-
-/// False when `GOPORT_PREFETCH_MOVE_UP=0`: a worker does not move up the
-/// queued jobs of the files that a parse references (`PrefetchShared::queue`).
-/// An A/B switch, read once, or a test's choice for the pools that start on
-/// its thread (`set_move_up`).
+/// True unless a test chose for the pools that start on its thread
+/// (`set_move_up`). False: a worker does not move up the queued jobs of the
+/// files that a parse references (`PrefetchShared::queue`).
 fn move_up_enabled() -> bool {
     #[cfg(test)]
     if let Some(on) = MOVE_UP.with(Cell::get) {
         return on;
     }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("GOPORT_PREFETCH_MOVE_UP").is_none_or(|value| value != "0"))
+    true
 }
 
 #[cfg(test)]
@@ -3639,7 +3358,6 @@ fn run_prefetch_worker(shared: &PrefetchShared) {
     });
     let mut resolver: Option<WorkerResolver> = None;
     let mut resolver_failed = false;
-    let timed = shared.counts.is_some();
     loop {
         let job = {
             let mut queue = lock(&shared.queue);
@@ -3680,7 +3398,6 @@ fn run_prefetch_worker(shared: &PrefetchShared) {
             }
             *state = PrefetchState::Running;
         }
-        let started = timed.then(std::time::Instant::now);
         let running = RunningJob(&job);
         #[cfg(test)]
         if lock(&PANIC_IN_JOB).as_deref() == Some(job.opts.file_name.as_str()) {
@@ -3810,11 +3527,6 @@ fn run_prefetch_worker(shared: &PrefetchShared) {
                 resolver_failed = true;
             }
         }
-        // A job with no references (an unread file) is busy time too.
-        if let Some(started) = started {
-            let busy = started.elapsed();
-            shared.count(|c| c.busy += busy);
-        }
     }
 }
 
@@ -3917,7 +3629,6 @@ impl WorkerResolver {
                         value,
                         package_jsons,
                         lookups,
-                        ahead: None,
                     },
                 )
             }
@@ -5089,52 +4800,22 @@ pub fn take_prefetched(
         return Prefetched::Nothing;
     };
     let Some(job) = shared.job(&opts.file_name) else {
-        shared.count(|c| c.not_queued.push(opts.file_name.clone()));
         return Prefetched::Nothing;
     };
-    // The jobs on the worker stack, for the debug counts only.
-    let stack = if shared.counts.is_some() {
-        lock(&shared.queue).pending.len()
-    } else {
-        0
-    };
     let mut state = lock(&job.state);
-    let mut waited: Option<std::time::Instant> = None;
     let result = loop {
         match std::mem::replace(&mut *state, PrefetchState::Claimed) {
             PrefetchState::Queued | PrefetchState::Claimed => {
-                shared.count(|c| {
-                    c.claimed.push(opts.file_name.clone());
-                    if let Some(at) = c.loader_started.map(|started| started.elapsed())
-                        && at < EARLY_CLAIMS
-                    {
-                        c.early_claims.push((at, opts.file_name.clone()));
-                    }
-                    if let Some(queued_at) = job.queued_at {
-                        c.claims.push((
-                            queued_at.elapsed(),
-                            stack,
-                            job.under.load(AtomicOrdering::Relaxed),
-                        ));
-                    }
-                });
                 return Prefetched::Nothing;
             }
             PrefetchState::Running => {
                 *state = PrefetchState::Running;
-                waited.get_or_insert_with(std::time::Instant::now);
                 state = job.wait_done(state);
             }
             PrefetchState::Done(result) => break result,
         }
     };
     drop(state);
-    if let Some(start) = waited {
-        shared.count(|c| {
-            c.waited += 1;
-            c.wait += start.elapsed();
-        });
-    }
     let Some(PrefetchResult {
         text: worker_text,
         parse,
@@ -5143,13 +4824,10 @@ pub fn take_prefetched(
     else {
         return Prefetched::Nothing;
     };
-    let unusable = || shared.count(|c| c.unusable.push(opts.file_name.clone()));
     if text.is_some_and(|text| text != &*worker_text) {
-        unusable();
         return Prefetched::Nothing;
     }
     let Some(parse) = parse else {
-        unusable();
         return Prefetched::Text(worker_text);
     };
     let file_opts = &parse.file.parse_options;
@@ -5160,12 +4838,10 @@ pub fn take_prefetched(
             || file_opts.external_module_indicator_options
                 == opts.external_module_indicator_options);
     if same {
-        shared.count(|c| c.taken += 1);
         let file = adopt_detached_parse(parse, opts);
         TAKEN.with(|taken| *taken.borrow_mut() = Some((job, file.root)));
         Prefetched::Parse(file)
     } else {
-        unusable();
         Prefetched::Text(worker_text)
     }
 }
@@ -5174,8 +4850,8 @@ pub fn take_prefetched(
 mod move_up_tests {
     use super::*;
 
-    // `GOPORT_PREFETCH_MOVE_UP` is read once per process, so a test chooses
-    // the switch per pool (`set_move_up`), and both run here. A job that no
+    // A test chooses the move-up per pool (`set_move_up`), and both run
+    // here. A job that no
     // worker took moves up when a parse references its file again: it is
     // pushed again, on top. With the switch off, it stays where it is.
     #[test]

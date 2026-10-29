@@ -102,3 +102,22 @@ fixes an entry removes it in the same change. IDs are never reused.
   must bound with a limit or a budget, not a hang.
 - Owner: SAF-003 (the parser's nesting limit and budget); if the time is in
   the checker, SAF-002's budget at the expression checker's entry.
+
+## I-006 — The flow walk is quadratic on a long run of declarations
+
+- Repro: a file of n times `declare const zI: number;` and
+  `export const yI = zI;` (I = 0 .. n-1), checked with `submilli-tsc check`
+  (found by the DEL-005 performance review, 2026-10-29). Candidate after
+  DEL-005, user CPU: n = 8,000 0.24 s, 16,000 0.72 s, 32,000 2.7 s, 64,000
+  about 12 s (an 8.5 MB file); the base `e18c88ab` took 0.07 to 0.44 s,
+  because `flow_skip` (deleted by DEL-005, D-042) skipped walks that could
+  only return the declared type.
+- Observed: each reference walks back through every earlier assignment
+  node of the container (`get_type_at_flow_node`,
+  `get_type_at_flow_assignment`); only shared nodes are cached.
+- Pin behavior: the same algorithm (flow.go:117 getTypeAtFlowNode, :220
+  getTypeAtFlowAssignment, called from checkIdentifier for each
+  reference), so quadratic too; read from the source, Go not run.
+- Owner: SAF-011 (long narrowing chains bounded), with SAF-002's work
+  budget charged at the flow walk; the product must end such input within
+  its budget, not take minutes.

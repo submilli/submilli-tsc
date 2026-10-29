@@ -12,10 +12,10 @@
 //! calls, 7 pinned, 10 cache hits, 4 fake scopes). The expected text is
 //! the output of `tsgo-oracle-fed0bf24149f` (Go N') on the same files: `-p
 //! tsconfig.json --pretty false`, run in the fixture dir (the d.ts test
-//! went with declaration emit, DEL-003). `GOPORT_N1=0` turns print scopes
-//! off; that check must give the same text. It ran `tsgo` until DEL-004 (the
+//! went with declaration emit, DEL-003). It ran `tsgo` until DEL-004 (the
 //! `--generateTrace` types dump test went with tracing); each check now runs
-//! through `ProjectCheck::on_disk`.
+//! through `ProjectCheck::on_disk`. The check with print scopes off
+//! went with its environment switch (DEL-005).
 
 use std::fs;
 use std::path::Path;
@@ -24,15 +24,9 @@ use crate::support::project_check::{CheckResult, ProjectCheck};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/print_scope");
 
-/// The check of the fixture with `args`; `n1` false sets `GOPORT_N1=0`.
-fn check(args: &[&str], n1: bool) -> CheckResult {
-    let check = ProjectCheck::on_disk(Path::new(FIXTURE), args).env_remove("GOPORT_N1");
-    if n1 {
-        check
-    } else {
-        check.env("GOPORT_N1", "0")
-    }
-    .run()
+/// The check of the fixture with `args`.
+fn check(args: &[&str]) -> CheckResult {
+    ProjectCheck::on_disk(Path::new(FIXTURE), args).run()
 }
 
 fn expected(name: &str) -> String {
@@ -55,14 +49,9 @@ fn print_scope_diagnostics_are_go_text() {
     for checkers in [&["--singleThreaded"][..], &["--checkers", "4"]] {
         let mut args = vec!["-p", "tsconfig.json", "--pretty", "false"];
         args.extend_from_slice(checkers);
-        let on = check(&args, true);
-        assert_go_diagnostics(&on, &format!("{checkers:?}"));
-        assert_eq!(check(&args, false), on, "{checkers:?}: GOPORT_N1=0");
+        assert_go_diagnostics(&check(&args), &format!("{checkers:?}"));
         // The same text without truncation (the long union fits).
         args.push("--noErrorTruncation");
-        assert_go_diagnostics(
-            &check(&args, true),
-            &format!("{checkers:?} noErrorTruncation"),
-        );
+        assert_go_diagnostics(&check(&args), &format!("{checkers:?} noErrorTruncation"));
     }
 }

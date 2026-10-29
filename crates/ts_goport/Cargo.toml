@@ -12,20 +12,7 @@ goport_util = { path = "parts/goport_util" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 
-# jemalloc does not build for Windows (msvc, or gnu through zig); the
-# `jemalloc` feature does nothing there.
-[target.'cfg(not(windows))'.dependencies]
-# `stats`: jemalloc keeps the statistics that `--diagnostics` printed until
-# DEL-004 deleted the command line; DEL-005 deletes jemalloc.
-tikv-jemallocator = { version = "=0.7.0", optional = true, features = ["stats"] }
-# The jemalloc layout tests (tests/jemalloc_layout.rs) read the arenas.
-tikv-jemalloc-ctl = { version = "=0.7.0", optional = true }
-
 [features]
-default = ["jemalloc"]
-# jemalloc as the global allocator of `submilli-tsc` (default; DEL-005
-# deletes it). `--no-default-features` gives the system allocator.
-jemalloc = ["goport_core/jemalloc", "dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
 # Go build tag `noembed`, as in Go's release builds and npm packages: the
 # lib files are not in the binary. The binary reads them from its own
 # directory and prints their real paths, not `bundled:///libs/...`. Put them
