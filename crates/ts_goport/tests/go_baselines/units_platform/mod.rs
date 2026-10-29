@@ -21,7 +21,6 @@ mod collections;
 mod core;
 mod debug;
 mod diagnostics;
-mod diagnostics_locale;
 mod jsnum;
 mod nativepath;
 mod osvfs;

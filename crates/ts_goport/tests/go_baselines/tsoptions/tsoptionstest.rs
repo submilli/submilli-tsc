@@ -578,7 +578,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
     ("JsxImportSource", "jsxImportSource"),
     ("Lib", "lib"),
     ("LibReplacement", "libReplacement"),
-    ("Locale", "locale"),
     ("MapRoot", "mapRoot"),
     ("Module", "module"),
     ("ModuleResolution", "moduleResolution"),
@@ -755,7 +754,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
         w.string("jsxImportSource", &o.jsx_import_source)?;
         w.strings("lib", o.lib.as_deref())?;
         w.tristate("libReplacement", o.lib_replacement)?;
-        w.string("locale", &o.locale)?;
         w.string("mapRoot", &o.map_root)?;
         w.int("module", i64::from(o.module.0))?;
         w.int("moduleResolution", i64::from(o.module_resolution.0))?;

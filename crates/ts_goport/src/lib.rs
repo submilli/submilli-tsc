@@ -22,9 +22,9 @@
 
 // Each module of the port keeps its path.
 pub use goport_core::{
-    ast, astdata, baseline, binder, checker, core, diag, diagnostics, diagnostics_loc, evaluator,
-    flags, frontend, gostd, jsnum, leak_arena, locale, modulespecifiers, options, options_json,
-    prelude, printer, program, pseudochecker, scanner_util,
+    ast, astdata, baseline, binder, checker, core, diag, diagnostics, evaluator, flags, frontend,
+    gostd, jsnum, leak_arena, modulespecifiers, options, options_json, prelude, printer, program,
+    pseudochecker, scanner_util,
 };
 /// `go_enum!` and `go_flags!` (`#[macro_export]` in goport_util).
 mod flags_macros {

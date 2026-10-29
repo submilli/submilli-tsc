@@ -344,7 +344,6 @@ fn parse_compiler_options_worker(
         "listEmittedFiles" => all_options.list_emitted_files = parse_tristate(value),
         "listFiles" => all_options.list_files = parse_tristate(value),
         "listFilesOnly" => all_options.list_files_only = parse_tristate(value),
-        "locale" => all_options.locale = parse_string(value),
         // ts#64159 (options_generated.go:105): tspath.ToSourceMapLocation,
         // slashes normalized, not rooted.
         "mapRoot" => all_options.map_root = normalize_slashes(&parse_string(value)),
@@ -690,7 +689,6 @@ pub fn merge_compiler_options<'a>(
         jsx_import_source => "jsxImportSource",
         lib => "lib",
         lib_replacement => "libReplacement",
-        locale => "locale",
         map_root => "mapRoot",
         module => "module",
         module_resolution => "moduleResolution",

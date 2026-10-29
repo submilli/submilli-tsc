@@ -2155,3 +2155,71 @@ mod property_assignment_tests {
         }
     }
 }
+
+/// The `locale` option went with localization (DEL-007, D-045): it is an
+/// unknown option now, on the command line (Go: TS6048 for an invalid tag,
+/// nothing for a valid one) and in a tsconfig file (Go: TS6266, the option
+/// is command line only).
+#[cfg(test)]
+mod removed_locale_tests {
+    use super::*;
+    use crate::frontend::vfs::osvfs_fs;
+
+    struct Host(String);
+
+    impl ParseConfigHost for Host {
+        fn fs(&self) -> Rc<dyn Fs> {
+            osvfs_fs()
+        }
+        fn get_current_directory(&self) -> String {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn locale_is_an_unknown_command_line_option() {
+        let args: Vec<String> = ["--locale", "xx-INVALID!", "a.ts"]
+            .iter()
+            .map(|arg| (*arg).to_string())
+            .collect();
+        let parsed = parse_command_line(&args, &Host("/p".to_string()));
+        let errors: Vec<(i32, String)> = parsed
+            .errors
+            .iter()
+            .map(|d| (d.code(), d.formatted_text()))
+            .collect();
+        assert_eq!(
+            errors,
+            [(5023, "Unknown compiler option '--locale'.".to_string())]
+        );
+        assert_eq!(parsed.file_names(), ["/p/xx-INVALID!", "/p/a.ts"]);
+    }
+
+    #[test]
+    fn locale_is_an_unknown_tsconfig_option() {
+        let dir =
+            std::env::temp_dir().join(format!("goport_removed_locale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tsconfig.json"),
+            r#"{ "compilerOptions": { "locale": "en-us" }, "files": ["a.ts"] }"#,
+        )
+        .unwrap();
+        let host = Host(normalize_slashes(dir.to_str().unwrap()));
+        let (parsed, errors) =
+            get_parsed_command_line_of_config_file("tsconfig.json", None, None, &host, None);
+        assert!(errors.is_empty());
+        let errors: Vec<(i32, String, i32)> = parsed
+            .unwrap()
+            .errors
+            .iter()
+            .map(|d| (d.code(), d.formatted_text(), d.pos()))
+            .collect();
+        assert_eq!(
+            errors,
+            [(5023, "Unknown compiler option 'locale'.".to_string(), 23)]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

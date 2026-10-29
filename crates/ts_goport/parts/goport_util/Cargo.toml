@@ -1,5 +1,5 @@
 # The bottom part of ts_goport: Go std pieces, tspath, vfs, json, diag,
-# locale, astdata, diagnostics and jsnum. Its files stay in
+# astdata, diagnostics and jsnum. Its files stay in
 # crates/ts_goport/src; the crate root lists them.
 [package]
 name = "goport_util"

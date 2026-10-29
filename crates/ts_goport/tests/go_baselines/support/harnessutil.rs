@@ -4,7 +4,7 @@
 use rustc_hash::FxHashMap;
 use ts_goport::core::version;
 use ts_goport::diagnostics::Message;
-use ts_goport::diagnostics_loc::message_localize;
+use ts_goport::diagnostics::text::message_text;
 use ts_goport::frontend::diagnosticwriter::{Writer, write_str};
 use ts_goport::frontend::tspath::{ComparePathsOptions, Path, to_path};
 
@@ -43,7 +43,7 @@ impl TracerForBaselining {
     // Go: harnessutil.go:519 Trace
     pub fn trace(&mut self, msg: &'static Message, args: Vec<String>) {
         let builder = self.builder.clone();
-        let text = message_localize(msg, &ts_goport::locale::DEFAULT, &args);
+        let text = message_text(msg, &args);
         self.trace_with_writer(&builder, &text, true);
     }
 

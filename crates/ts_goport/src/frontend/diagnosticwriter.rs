@@ -18,9 +18,8 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use crate::diagnostics::Category;
-use crate::diagnostics_loc::message_localize;
+use crate::diagnostics::text::message_text;
 use crate::frontend::tspath::{ComparePathsOptions, convert_to_relative_path, path_is_absolute};
-use crate::locale::Locale;
 
 /// Go `io.Writer`. A caller that wants the text back (Go `bytes.Buffer`)
 /// keeps its own `Rc<RefCell<Vec<u8>>>` and passes a clone as a `Writer`.
@@ -36,11 +35,12 @@ pub fn write_str(w: &Writer, text: &str) {
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:203 FormattingOptions
+// PORT: Go's `Locale` field went with localization (DEL-007, D-045): the
+// text is always English, Go's `locale.Default`.
 #[derive(Clone, Debug, Default)]
 pub struct FormattingOptions {
     pub new_line: String,
     pub compare_paths_options: ComparePathsOptions,
-    pub locale: Locale,
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:21 FileLike
@@ -301,12 +301,7 @@ pub fn format_diagnostic_with_color_and_context(
             diagnostic.0.code
         ),
     );
-    write_flattened_diagnostic_message(
-        output,
-        diagnostic.0,
-        &format_opts.new_line,
-        &format_opts.locale,
-    );
+    write_flattened_diagnostic_message(output, diagnostic.0, &format_opts.new_line);
 
     let snippet_file = file
         .as_ref()
@@ -342,7 +337,6 @@ pub fn format_diagnostic_with_color_and_context(
                 output,
                 related_information.0,
                 &format_opts.new_line,
-                &format_opts.locale,
             );
             write_code_snippet(
                 output,
@@ -485,17 +479,13 @@ fn write_code_snippet(
 
 // Go: diagnosticwriter/diagnosticwriter.go:366 WriteFlattenedDiagnosticMessage
 // PORT: also Go `WriteFlattenedASTDiagnosticMessage` (:338): the port takes
-// the ast diagnostic and wraps it.
-pub fn write_flattened_diagnostic_message(
-    writer: &Writer,
-    diagnostic: &Diagnostic,
-    newline: &str,
-    locale: &Locale,
-) {
-    write_str(writer, &diagnostic.localize(locale));
+// the ast diagnostic and wraps it. Go takes the locale; the messages are
+// English only (D-045).
+pub fn write_flattened_diagnostic_message(writer: &Writer, diagnostic: &Diagnostic, newline: &str) {
+    write_str(writer, &diagnostic.formatted_text());
 
     for chain in AstDiagnostic(diagnostic).message_chain() {
-        flatten_diagnostic_message_chain(writer, &chain, newline, locale, 1);
+        flatten_diagnostic_message_chain(writer, &chain, newline, 1);
     }
 }
 
@@ -504,7 +494,6 @@ fn flatten_diagnostic_message_chain(
     writer: &Writer,
     chain: &Diagnostic,
     new_line: &str,
-    locale: &Locale,
     level: usize,
 ) {
     write_str(writer, new_line);
@@ -512,9 +501,9 @@ fn flatten_diagnostic_message_chain(
         write_str(writer, "  ");
     }
 
-    write_str(writer, &chain.localize(locale));
+    write_str(writer, &chain.formatted_text());
     for child in AstDiagnostic(chain).message_chain() {
-        flatten_diagnostic_message_chain(writer, &child, new_line, locale, level + 1);
+        flatten_diagnostic_message_chain(writer, &child, new_line, level + 1);
     }
 }
 
@@ -619,28 +608,25 @@ pub fn write_error_summary_text(
     );
     let num_erroring_files = error_summary.errors_by_file.len();
 
-    let locale = &format_opts.locale;
     let message = if total_error_count == 1 {
         // Special-case a single error.
         if !error_summary.global_errors.is_empty() || first_file_name.is_empty() {
-            message_localize(diag::Found_1_error, locale, &[])
+            message_text(diag::Found_1_error, &[])
         } else {
-            message_localize(diag::Found_1_error_in_0, locale, &args![first_file_name])
+            message_text(diag::Found_1_error_in_0, &args![first_file_name])
         }
     } else {
         match num_erroring_files {
             // No file-specific errors.
-            0 => message_localize(diag::Found_0_errors, locale, &args![total_error_count]),
+            0 => message_text(diag::Found_0_errors, &args![total_error_count]),
             // One file with errors.
-            1 => message_localize(
+            1 => message_text(
                 diag::Found_0_errors_in_the_same_file_starting_at_Colon_1,
-                locale,
                 &args![total_error_count, first_file_name],
             ),
             // Multiple files with errors.
-            _ => message_localize(
+            _ => message_text(
                 diag::Found_0_errors_in_1_files,
-                locale,
                 &args![total_error_count, num_erroring_files],
             ),
         }
@@ -721,7 +707,7 @@ fn write_tabular_errors_display(
     // !!!
     // TODO (drosen): This was never localized.
     // Should make this better.
-    let header_row = message_localize(diag::Errors_Files, &format_opts.locale, &[]);
+    let header_row = message_text(diag::Errors_Files, &[]);
     let left_column_heading_length = header_row.split(' ').next().unwrap_or_default().len() as i32;
     let length_of_biggest_error_count = max_errors.to_string().len() as i32;
     let left_padding_goal = left_column_heading_length.max(length_of_biggest_error_count);
@@ -806,12 +792,7 @@ pub fn write_format_diagnostic(
             diagnostic.code
         ),
     );
-    write_flattened_diagnostic_message(
-        output,
-        diagnostic,
-        &format_opts.new_line,
-        &format_opts.locale,
-    );
+    write_flattened_diagnostic_message(output, diagnostic, &format_opts.new_line);
     write_str(output, &format_opts.new_line);
 }
 
@@ -836,7 +817,7 @@ pub fn format_diagnostics_status_with_color_and_time(
     write_str(output, "[");
     write_with_style_and_reset(output, time, FOREGROUND_COLOR_ESCAPE_GREY);
     write_str(output, "] ");
-    write_flattened_diagnostic_message(output, diag, &format_opts.new_line, &format_opts.locale);
+    write_flattened_diagnostic_message(output, diag, &format_opts.new_line);
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:596 FormatDiagnosticsStatusAndTime
@@ -847,7 +828,7 @@ pub fn format_diagnostics_status_and_time(
     format_opts: &FormattingOptions,
 ) {
     write_str(output, &format!("{time} - "));
-    write_flattened_diagnostic_message(output, diag, &format_opts.new_line, &format_opts.locale);
+    write_flattened_diagnostic_message(output, diag, &format_opts.new_line);
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:606 TryClearScreen

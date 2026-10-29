@@ -17,7 +17,7 @@ indexmap = "=2.14.0"
 # lib files are not in the binary. The binary reads them from its own
 # directory and prints their real paths, not `bundled:///libs/...`. Put them
 # there with crates/ts_goport/scripts/copy-libs.sh.
-noembed = ["goport_core/noembed", "goport_util/noembed"]
+noembed = ["goport_util/noembed"]
 
 [lints]
 workspace = true

@@ -645,37 +645,17 @@ fn as_string(value: &CompilerOptionsValue) -> &str {
 }
 
 // Go: tsoptions/tsconfigparsing.go:301 validateJsonOptionValue
+// PORT: Go's one extra validation, of `locale`, went with the option
+// (DEL-007, D-045), so no value has errors now. The parameters and the
+// error result keep Go's call shape until DEL-011 reworks option parsing.
 pub fn validate_json_option_value(
-    opt: &CommandLineOption,
+    _opt: &CommandLineOption,
     val: CompilerOptionsValue,
-    value_expression: Node,
-    source_file: Node,
+    _value_expression: Node,
+    _source_file: Node,
 ) -> (CompilerOptionsValue, Vec<Diagnostic>) {
     if val.is_nil() {
         return (CompilerOptionsValue::Nil, Vec::new());
-    }
-
-    let mut errors: Vec<Diagnostic> = Vec::new();
-
-    match opt.extra_validation {
-        ExtraValidation::LOCALE => {
-            let (_, ok) = crate::locale::parse(as_string(&val));
-            if !ok {
-                errors.push(
-                    create_diagnostic_for_node_in_source_file_or_compiler_diagnostic(
-                        source_file,
-                        value_expression,
-                        diag::Locale_must_be_an_IETF_BCP_47_language_tag_Examples_Colon_0_1,
-                        args!["en", "ja-jp"],
-                    ),
-                );
-            }
-        }
-        _ => {}
-    }
-
-    if !errors.is_empty() {
-        return (CompilerOptionsValue::Nil, errors);
     }
     (val, Vec::new())
 }

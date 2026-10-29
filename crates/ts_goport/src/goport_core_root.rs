@@ -23,7 +23,6 @@ pub mod checker;
 pub mod core;
 pub use goport_util::diag;
 pub use goport_util::diagnostics;
-pub mod diagnostics_loc;
 pub mod evaluator;
 pub mod flags;
 /// The leaked bump arena of a thread (AST and checker arenas).
@@ -34,7 +33,6 @@ mod flags_macros {
 }
 pub mod frontend;
 pub use goport_util::jsnum;
-pub use goport_util::locale;
 pub mod modulespecifiers;
 pub mod options;
 // The JSON form of `core.CompilerOptions` (moved out of `api` in bump B wave 3).

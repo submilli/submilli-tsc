@@ -212,7 +212,6 @@ fn run_check(check: &Check) -> Result<Report, String> {
     let format_options = FormattingOptions {
         new_line: "\n".to_string(),
         compare_paths_options,
-        locale: ts_goport::locale::DEFAULT,
     };
     let output = match check.format {
         Format::Text => {
@@ -262,12 +261,9 @@ fn write_json(diagnostics: &[Diagnostic], format_options: &FormattingOptions) ->
         out.push(',');
         push_location(&mut out, diagnostic, format_options);
         out.push_str(",\"message\":");
-        push_json_string(&mut out, &diagnostic.localize(&format_options.locale));
+        push_json_string(&mut out, &diagnostic.formatted_text());
         out.push_str(",\"chain\":[");
-        for (chain_index, text) in flattened_chain(diagnostic, format_options)
-            .iter()
-            .enumerate()
-        {
+        for (chain_index, text) in flattened_chain(diagnostic).iter().enumerate() {
             if chain_index > 0 {
                 out.push(',');
             }
@@ -281,7 +277,7 @@ fn write_json(diagnostics: &[Diagnostic], format_options: &FormattingOptions) ->
             out.push('{');
             push_location(&mut out, related, format_options);
             out.push_str(",\"message\":");
-            push_json_string(&mut out, &related.localize(&format_options.locale));
+            push_json_string(&mut out, &related.formatted_text());
             out.push('}');
         }
         out.push_str("]}");
@@ -326,12 +322,12 @@ fn push_location(out: &mut String, diagnostic: &Diagnostic, format_options: &For
 
 /// The message chain of `diagnostic`, depth first, as Go's
 /// `flattenDiagnosticMessageChain` visits it, without the indentation.
-fn flattened_chain(diagnostic: &Diagnostic, format_options: &FormattingOptions) -> Vec<String> {
+fn flattened_chain(diagnostic: &Diagnostic) -> Vec<String> {
     let mut texts = Vec::new();
     // An explicit stack: a chain can be as deep as the relation that made it.
     let mut stack: Vec<&Diagnostic> = diagnostic.message_chain().iter().rev().collect();
     while let Some(entry) = stack.pop() {
-        texts.push(entry.localize(&format_options.locale));
+        texts.push(entry.formatted_text());
         stack.extend(entry.message_chain().iter().rev());
     }
     texts

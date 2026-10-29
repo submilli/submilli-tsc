@@ -147,7 +147,7 @@ pub fn get_error_baseline(
 /// Go `diagnosticwriter.FlattenDiagnosticMessage(d, newLine, locale.Default)`.
 fn flatten_diagnostic_message(diagnostic: &Diagnostic, new_line: &str) -> String {
     capture_writer(|w| {
-        write_flattened_diagnostic_message(w, diagnostic, new_line, &ts_goport::locale::DEFAULT);
+        write_flattened_diagnostic_message(w, diagnostic, new_line);
     })
 }
 

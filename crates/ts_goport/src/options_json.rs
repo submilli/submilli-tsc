@@ -280,7 +280,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
         marshal_field_omitzero(enc, first, "jsxImportSource", &o.jsx_import_source)?;
         marshal_opt_field(enc, first, "lib", &o.lib)?;
         marshal_tristate_omitzero(enc, first, "libReplacement", o.lib_replacement)?;
-        marshal_field_omitzero(enc, first, "locale", &o.locale)?;
         marshal_field_omitzero(enc, first, "mapRoot", &o.map_root)?;
         marshal_field_omitzero(enc, first, "module", &o.module.0)?;
         marshal_field_omitzero(enc, first, "moduleResolution", &o.module_resolution.0)?;
@@ -526,7 +525,6 @@ impl UnmarshalerFrom for CompilerOptions {
                 "jsxImportSource" => json_unmarshal_decode(dec, &mut o.jsx_import_source)?,
                 "lib" => json_unmarshal_decode(dec, &mut o.lib)?,
                 "libReplacement" => unmarshal_tristate(dec, &mut o.lib_replacement)?,
-                "locale" => json_unmarshal_decode(dec, &mut o.locale)?,
                 "mapRoot" => json_unmarshal_decode(dec, &mut o.map_root)?,
                 "module" => unmarshal_core_int(dec, &mut o.module.0, "core.ModuleKind")?,
                 "moduleResolution" => unmarshal_core_int(

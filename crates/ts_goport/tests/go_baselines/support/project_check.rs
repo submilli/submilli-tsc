@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ts_goport::diagnostics::Category;
-use ts_goport::diagnostics_loc::message_localize;
+use ts_goport::diagnostics::text::message_text;
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{ProgramOptions, TraceFn, new_cached_fs_compiler_host};
 use ts_goport::frontend::diagnosticwriter::{
@@ -325,7 +325,7 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
     let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
     let trace_buffer = buffer.clone();
     let trace: TraceFn = Rc::new(move |message, args: Vec<String>| {
-        let text = message_localize(message, &ts_goport::locale::DEFAULT, &args);
+        let text = message_text(message, &args);
         trace_buffer
             .borrow_mut()
             .extend_from_slice(format!("{text}\n").as_bytes());
@@ -364,15 +364,10 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
             current_directory: cwd.clone(),
             use_case_sensitive_file_names: fs.use_case_sensitive_file_names(),
         },
-        locale: ts_goport::locale::DEFAULT,
     };
     write_format_diagnostics_to(&writer, &diagnostics, &format_options);
     if options.explain_files.is_true() {
-        tsprogram::explain_files_relative_to(
-            &mut *writer.borrow_mut(),
-            &ts_goport::locale::DEFAULT,
-            &cwd,
-        );
+        tsprogram::explain_files_relative_to(&mut *writer.borrow_mut(), &cwd);
     }
     drop(writer);
     let output = String::from_utf8(buffer.take()).expect("the writer keeps port form text");

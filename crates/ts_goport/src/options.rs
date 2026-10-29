@@ -176,7 +176,7 @@ pub struct CompilerOptions {
     pub jsx_import_source: String,
     pub lib: Option<Vec<String>>,
     pub lib_replacement: Tristate,
-    pub locale: String,
+    // PORT: Go's `Locale` went with localization (DEL-007, D-045).
     pub map_root: String,
     pub module: ModuleKind,
     pub module_resolution: ModuleResolutionKind,

@@ -76,7 +76,6 @@ pub fn report(p: &'static GoProgram) -> (Vec<u8>, i32) {
                 current_directory: cwd,
                 use_case_sensitive_file_names: use_case_sensitive_file_names(),
             },
-            locale: ts_goport::locale::DEFAULT,
         },
     );
     // Go: execute/tsc/emit.go:144 listFiles.

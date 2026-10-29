@@ -64,10 +64,10 @@ impl<T: Any + fmt::Display + fmt::Debug + PartialEq + Send + Sync> ErrorValue fo
     }
 }
 
+// PORT: no value type has an `Unwrap() error` method now: the last one
+// (`net/url.Error`) went with `gostd::url` (DEL-007).
 struct ValueError {
     value: Box<dyn ErrorValue>,
-    /// Go `Unwrap() error` of the value type, when it has one.
-    unwrap: Option<GoError>,
 }
 
 /// The result of Go's type switch on `Unwrap() error` and `Unwrap() []error`.
@@ -109,10 +109,7 @@ impl GoError {
             ErrorRepr::WrapError(e) => Unwrapped::One(Some(e.unwrap())),
             ErrorRepr::WrapErrors(e) => Unwrapped::Many(e.unwrap()),
             ErrorRepr::JoinError(e) => Unwrapped::Many(e.unwrap()),
-            ErrorRepr::Value(e) => match &e.unwrap {
-                Some(inner) => Unwrapped::One(Some(inner.clone())),
-                None => Unwrapped::None,
-            },
+            ErrorRepr::Value(_) => Unwrapped::None,
         }
     }
 
@@ -251,24 +248,7 @@ impl WrapErrors {
 /// `type X string` with an `Error()` method). `Error()` is `Display`; two
 /// values are the same error when they have the same type and `==` holds.
 pub fn from_value<T: Any + fmt::Display + fmt::Debug + PartialEq + Send + Sync>(v: T) -> GoError {
-    GoError::from_repr(ErrorRepr::Value(ValueError {
-        value: Box::new(v),
-        unwrap: None,
-    }))
-}
-
-/// Like `from_value`, for a Go value type that also has an `Unwrap() error`
-/// method that returns `unwrap` (for example lsp `userFacingRequestFailedError`).
-///
-/// PORT: Go declares `Unwrap` on the type; the port passes its result here.
-pub fn from_value_with_unwrap<T: Any + fmt::Display + fmt::Debug + PartialEq + Send + Sync>(
-    v: T,
-    unwrap: GoError,
-) -> GoError {
-    GoError::from_repr(ErrorRepr::Value(ValueError {
-        value: Box::new(v),
-        unwrap: Some(unwrap),
-    }))
+    GoError::from_repr(ErrorRepr::Value(ValueError { value: Box::new(v) }))
 }
 
 // Go: errors/join.go:20 Join

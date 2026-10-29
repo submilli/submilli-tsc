@@ -3,6 +3,7 @@
 //! `tools/ts_diagnostics_codegen`.
 
 mod catalog;
+pub mod text;
 
 use std::{error::Error, fmt};
 
@@ -144,8 +145,8 @@ impl Message {
     /// The localization key. A catalog entry makes it from its text as
     /// Go's generator does (`message_key`), on its first read.
     // PORT: Go stores the key in each message. Most runs read no catalog
-    // key: `--locale`, build info, key lookups and the compare of two
-    // diagnostics at one place with one code read them.
+    // key: key lookups and the compare of two diagnostics at one place with
+    // one code read them.
     #[must_use]
     pub fn key(self) -> &'static str {
         match self.key {

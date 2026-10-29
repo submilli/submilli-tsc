@@ -264,16 +264,7 @@ pub static COMMON_OPTIONS_WITH_BUILD: LazyLock<Vec<&'static CommandLineOption>> 
         default_value_description: DefaultValue::Bool(false),
         ..OptionDecl::DEFAULT
     },
-    OptionDecl {
-        name: "locale",
-        kind: CommandLineOptionKind::STRING,
-        category: Some(&diag::Command_line_Options),
-        is_command_line_only: true,
-        description: Some(&diag::Set_the_language_of_the_messaging_from_TypeScript_This_does_not_affect_emit),
-        default_value_description: DefaultValue::Message(&diag::Platform_specific),
-        extra_validation: ExtraValidation::LOCALE,
-        ..OptionDecl::DEFAULT
-    },
+    // PORT: Go's `locale` went with localization (DEL-007, D-045).
 
     OptionDecl {
         name: "quiet",
@@ -1476,7 +1467,6 @@ pub fn compiler_options_field_values(
         ("JsxImportSource", V::String(o.jsx_import_source.clone())),
         ("Lib", V::StringList(o.lib.clone().unwrap_or_default())),
         ("LibReplacement", V::Tristate(o.lib_replacement)),
-        ("Locale", V::String(o.locale.clone())),
         ("MapRoot", V::String(o.map_root.clone())),
         ("Module", V::ModuleKind(o.module)),
         (

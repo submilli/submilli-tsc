@@ -471,13 +471,7 @@ fn load_config(
         // Go reports these unrecoverable errors and exits.
         let messages: Vec<String> = errors
             .iter()
-            .map(|d| {
-                format!(
-                    "error TS{}: {}",
-                    d.code,
-                    d.localize(&crate::locale::DEFAULT)
-                )
-            })
+            .map(|d| format!("error TS{}: {}", d.code, d.formatted_text()))
             .collect();
         return Err(messages.join("\n"));
     }

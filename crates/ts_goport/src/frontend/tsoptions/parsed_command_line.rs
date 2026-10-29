@@ -407,7 +407,8 @@ fn glob_split(input: &[u8]) -> (&[u8], &[u8]) {
 // tsconfig parser) writes the unexported fields.
 // PORT: Go `ConfigFile *TsConfigSourceFile` is `Option<Rc<...>>`, because
 // `ReloadFileNamesOfParsedCommandLine` shares it with the new value.
-// PORT: Go `locale` and `localeOnce` are one `OnceCell` (`locale`).
+// PORT: Go `locale` and `localeOnce` went with localization (DEL-007,
+// D-045).
 #[derive(Debug, Default)]
 pub struct ParsedCommandLine {
     pub parsed_config: ParsedOptions,
@@ -440,8 +441,6 @@ pub struct ParsedCommandLine {
     pub root_file_names_for_diagnostics: Vec<String>,
     /// maps file names to their paths, used for quick lookups
     pub file_names_by_path: OnceCell<FxHashMap<Path, String>>,
-
-    pub locale: OnceCell<crate::locale::Locale>,
 }
 
 // Go: tsoptions/parsedcommandline.go:83 NewParsedCommandLine
@@ -951,16 +950,7 @@ impl ParsedCommandLine {
     }
 
     // Go: tsoptions/parsedcommandline.go:581 (*ParsedCommandLine).Locale
-    // PORT: Go returns the `Locale` value; this returns a clone of the
-    // cached value.
-    pub fn locale(&self) -> crate::locale::Locale {
-        self.locale
-            .get_or_init(|| {
-                let (locale, _) = crate::locale::parse(&self.compiler_options().locale);
-                locale
-            })
-            .clone()
-    }
+    // PORT: went with localization (DEL-007, D-045).
 }
 
 // Go: `*ParsedCommandLine` implements `outputpaths.OutputPathsHost`.

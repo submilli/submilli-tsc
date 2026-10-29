@@ -13,8 +13,7 @@ Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 
   [microsoft/TypeScript](https://github.com/microsoft/TypeScript) and
   [microsoft/typescript-go](https://github.com/microsoft/typescript-go). We changed it: it is
   rewritten in Rust. [docs/upstream.md](docs/upstream.md) records the upstream revision.
-- The lib files (`crates/ts_goport/libs`) and the localized diagnostic messages
-  (`crates/ts_goport/data/loc`) are copied from TypeScript without change.
+- The lib files (`crates/ts_goport/libs`) are copied from TypeScript without change.
 
 - The AST schema (`tools/ts_ast_codegen/spec`) is copied from TypeScript, with edits for the Rust
   code generator ([PROVENANCE.md](tools/ts_ast_codegen/spec/PROVENANCE.md)).
@@ -26,8 +25,7 @@ of TypeScript: [licenses/TypeScript-NOTICE.txt](licenses/TypeScript-NOTICE.txt).
 
 Copyright (c) 2009 The Go Authors. Licensed under the BSD 3-Clause License.
 
-`crates/ts_goport/src/gostd` ports parts of the Go standard library and `golang.org/x/text` that
-the compiler uses.
+`crates/ts_goport/src/gostd` ports parts of the Go standard library that the compiler uses.
 
 License: [licenses/Go-LICENSE.txt](licenses/Go-LICENSE.txt).
 
@@ -35,8 +33,8 @@ License: [licenses/Go-LICENSE.txt](licenses/Go-LICENSE.txt).
 
 Copyright (c) Unicode, Inc. Licensed under the Unicode License v3.
 
-The collation and normalization tables in `crates/ts_goport/src/gostd/data` and
-`crates/ts_goport/src/gostd/unicode_tables.rs` come from Unicode and CLDR data, through the Go
-packages above.
+The tables in `crates/ts_goport/src/gostd/unicode_tables.rs` and
+`crates/ts_goport/src/gostd/strconv_isprint.rs` come from Unicode data, through the Go packages
+above.
 
 License: [licenses/Unicode-LICENSE.txt](licenses/Unicode-LICENSE.txt).

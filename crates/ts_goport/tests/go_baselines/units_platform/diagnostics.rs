@@ -1,131 +1,50 @@
 //! Go: `internal/diagnostics/diagnostics_test.go`.
 //!
 //! PORT: Go `(*Message).Localize` and `diagnostics.Localize` are
-//! `diagnostics_loc::{message_localize, localize}`; Go `language.English` is
-//! `locale::language::english()`.
+//! `diagnostics::text::{message_text, message_or_key_text}`. The messages
+//! are English only (DEL-007, D-045): the cases of Go's tests that pass
+//! another locale, and Go's TestLocaleFiles and
+//! TestLocaleFilesIgnoreStaleDiagnostics, went with the catalogs. The cases
+//! "undefined locale uses english" and "fallback to english for unknown
+//! locale" are "english default" here.
 
 use ts_goport::diag;
-use ts_goport::diagnostics_loc::{localize, message_localize};
-use ts_goport::locale::{Locale, language};
+use ts_goport::diagnostics::text::{message_or_key_text, message_text};
 
 use super::Failures;
-
-fn tag(s: &str) -> Locale {
-    Locale(language::must_parse(s))
-}
 
 // Go: diagnostics_test.go:11 TestLocalize
 #[test]
 fn test_localize() {
-    let english = Locale(language::english());
-    let und = Locale(language::Tag::UND);
     let tests: Vec<(
         &str,
         &'static ts_goport::diagnostics::Message,
-        Locale,
         Vec<&str>,
         &str,
     )> = vec![
         (
             "english default",
             diag::Identifier_expected,
-            english.clone(),
-            vec![],
-            "Identifier expected.",
-        ),
-        (
-            "undefined locale uses english",
-            diag::Identifier_expected,
-            und,
             vec![],
             "Identifier expected.",
         ),
         (
             "with single argument",
             diag::X_0_expected,
-            english.clone(),
             vec![")"],
             "')' expected.",
         ),
         (
             "with multiple arguments",
             diag::The_parser_expected_to_find_a_1_to_match_the_0_token_here,
-            english,
             vec!["{", "}"],
             "The parser expected to find a '}' to match the '{' token here.",
         ),
-        (
-            "fallback to english for unknown locale",
-            diag::Identifier_expected,
-            tag("af-ZA"),
-            vec![],
-            "Identifier expected.",
-        ),
-        (
-            "german",
-            diag::Identifier_expected,
-            tag("de-DE"),
-            vec![],
-            "Es wurde ein Bezeichner erwartet.",
-        ),
-        (
-            "french",
-            diag::Identifier_expected,
-            tag("fr-FR"),
-            vec![],
-            "Identificateur attendu.",
-        ),
-        (
-            "spanish",
-            diag::Identifier_expected,
-            tag("es-ES"),
-            vec![],
-            "Se esperaba un identificador.",
-        ),
-        (
-            "japanese",
-            diag::Identifier_expected,
-            tag("ja-JP"),
-            vec![],
-            "識別子が必要です。",
-        ),
-        (
-            "chinese simplified",
-            diag::Identifier_expected,
-            tag("zh-CN"),
-            vec![],
-            "应为标识符。",
-        ),
-        (
-            "korean",
-            diag::Identifier_expected,
-            tag("ko-KR"),
-            vec![],
-            "식별자가 필요합니다.",
-        ),
-        (
-            "russian",
-            diag::Identifier_expected,
-            tag("ru-RU"),
-            vec![],
-            "Ожидался идентификатор.",
-        ),
-        (
-            "german with args",
-            diag::X_0_expected,
-            tag("de-DE"),
-            vec![")"],
-            "\")\" wurde erwartet.",
-        ),
     ];
     let mut failures = Failures::new("TestLocalize");
-    for (name, message, locale, args, expected) in tests {
+    for (name, message, args, expected) in tests {
         let args: Vec<String> = args.into_iter().map(String::from).collect();
-        failures.check_eq(
-            name,
-            message_localize(message, &locale, &args),
-            expected.to_string(),
-        );
+        failures.check_eq(name, message_text(message, &args), expected.to_string());
     }
     failures.finish();
 }
@@ -133,7 +52,6 @@ fn test_localize() {
 // Go: diagnostics_test.go:113 TestLocalize_ByKey
 #[test]
 fn test_localize_by_key() {
-    let english = Locale(language::english());
     let tests: Vec<(&str, &str, Vec<&str>, &str)> = vec![
         (
             "by key without args",
@@ -153,7 +71,7 @@ fn test_localize_by_key() {
         let args: Vec<String> = args.into_iter().map(String::from).collect();
         failures.check_eq(
             name,
-            localize(&english, None, key, &args),
+            message_or_key_text(None, key, &args),
             expected.to_string(),
         );
     }

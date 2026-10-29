@@ -1325,22 +1325,18 @@ pub fn go_frontend_program() -> Option<Rc<crate::frontend::compiler::NewProgram>
 // PORT: this passes the program host's current directory, which is the
 // system's in tsc, so the build lane's caller (`execute/tsc/emit.rs`) keeps
 // its call. `explain_files_relative_to` takes the directory.
-pub fn explain_files(w: &mut dyn std::io::Write, locale: &crate::locale::Locale) {
+pub fn explain_files(w: &mut dyn std::io::Write) {
     let program = go_frontend().expect("explain files of a program without a Go frontend");
     let current_directory = program.host().get_current_directory();
-    program.explain_files(w, locale, &current_directory);
+    program.explain_files(w, &current_directory);
 }
 
 // Go: compiler/program.go:2157 ExplainFiles (ts#64159), with the directory
 // that the names are relative to.
-pub fn explain_files_relative_to(
-    w: &mut dyn std::io::Write,
-    locale: &crate::locale::Locale,
-    current_directory: &str,
-) {
+pub fn explain_files_relative_to(w: &mut dyn std::io::Write, current_directory: &str) {
     go_frontend()
         .expect("explain files of a program without a Go frontend")
-        .explain_files(w, locale, current_directory);
+        .explain_files(w, current_directory);
 }
 
 // Go: compiler/program.go:533 SourceFiles
@@ -2737,11 +2733,10 @@ pub fn write_format_diagnostics(output: &mut String, diagnostics: &[Diagnostic])
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:366 WriteFlattenedDiagnosticMessage
-// PORT: this writer has no Go `FormattingOptions`, so the locale is
-// Go `locale.Default` and the text is English (see execute/tsc/diagnostics.rs
-// `write_format_diagnostic`).
+// PORT: this writer has no Go `FormattingOptions`; the text is English, Go's
+// `locale.Default` (the messages are English only, D-045).
 fn write_flattened_diagnostic_message(writer: &mut String, diagnostic: &Diagnostic, newline: &str) {
-    writer.push_str(&diagnostic.localize(&crate::locale::DEFAULT));
+    writer.push_str(&diagnostic.formatted_text());
     for chain in &diagnostic.message_chain {
         flatten_diagnostic_message_chain(writer, chain, newline, 1);
     }
@@ -2762,7 +2757,7 @@ fn flatten_diagnostic_message_chain(
     for _ in 0..level {
         writer.push_str("  ");
     }
-    writer.push_str(&chain.localize(&crate::locale::DEFAULT));
+    writer.push_str(&chain.formatted_text());
     for child in &chain.message_chain {
         flatten_diagnostic_message_chain(writer, child, new_line, level + 1);
     }

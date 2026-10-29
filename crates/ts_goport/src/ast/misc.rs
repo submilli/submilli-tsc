@@ -395,8 +395,11 @@ impl Diagnostic {
     // text only on a diagnostic with a nil message: `NewExternalDiagnostic`
     // and `SetExternalData` on a serialized diagnostic. A serialized port
     // diagnostic has its resolved message, so the text alone decides.
+    // PORT: Go takes the locale; the messages are English only (DEL-007,
+    // D-045), so this is Go's `Localize(locale.Default)`.
+    /// The message of the diagnostic with its arguments.
     #[must_use]
-    pub fn localize(&self, locale: &crate::locale::Locale) -> String {
+    pub fn formatted_text(&self) -> String {
         if !self.message_text.is_empty() {
             return self.message_text.clone();
         }
@@ -408,12 +411,12 @@ impl Diagnostic {
         } else {
             self.message_key()
         };
-        crate::diagnostics_loc::localize(locale, message, key, &self.message_args)
+        crate::diagnostics::text::message_or_key_text(message, key, &self.message_args)
     }
 
     // Go: ast/diagnostic.go:125 String
     // For debugging only.
-    // PORT: as `localize`, the text alone decides. For the Go nil message
+    // PORT: as `formatted_text`, the text alone decides. For the Go nil message
     // with no text, Go panics on the unknown key ""; this returns "".
     #[must_use]
     pub fn string(&self) -> String {
@@ -495,9 +498,9 @@ pub fn format_message(message: &'static crate::diagnostics::Message, args: &[Str
 // (panicking on an unknown key). `core::Diagnostic` needs the message, so a
 // known key is resolved here. The key "" of a serialized external
 // diagnostic (tsgo#4712: Go `SetExternalData` gives it its text next) is the
-// Go nil message, and `localize` panics on it without a text, as Go does.
+// Go nil message, and `formatted_text` panics on it without a text, as Go does.
 // An unknown key (a bad `.tsbuildinfo`) is a nil message that keeps the key
-// (`unknown_key_message`), so `localize` panics when Go does, with Go's
+// (`unknown_key_message`), so `formatted_text` panics when Go does, with Go's
 // text, and the build info keeps the key.
 // SIZE (inlineout1): out of line. PGO put a copy in a hot caller; it runs once per diagnostic.
 #[inline(never)]

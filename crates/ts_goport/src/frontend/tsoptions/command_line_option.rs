@@ -120,8 +120,8 @@ pub struct CommandLineOption {
     // used in output in serializing and generate tsconfig
     pub category: Option<&'static Message>,
 
-    // What kind of extra validation `validateJsonOptionValue` should do
-    pub extra_validation: ExtraValidation,
+    // PORT: Go's `extraValidation` (what `validateJsonOptionValue` checks
+    // besides nil) went with its one kind, `locale` (DEL-007, D-045).
 
     // checks that option with number type has value >= minValue
     pub min_value: i32,
@@ -151,19 +151,6 @@ pub struct CommandLineOption {
     pub list_preserve_falsy_values: bool,
     // used for compilerOptionsDeclaration
     pub element_options: CommandLineOptionNameMap,
-}
-
-// Go: tsoptions/commandlineoption.go:115 extraValidation
-// PORT: Go string type kept as a string newtype. ts#64457 removed
-// extraValidationNone and extraValidationSpec (only the removed watch options
-// used "spec"); `NONE` stays as the Rust name of the zero value.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct ExtraValidation(pub &'static str);
-
-impl ExtraValidation {
-    pub const NONE: Self = Self("");
-    // Go: tsoptions/commandlineoption.go:117 extraValidationLocale
-    pub const LOCALE: Self = Self("locale");
 }
 
 impl CommandLineOption {
@@ -226,7 +213,6 @@ pub(crate) struct OptionDecl {
     pub default_value_description: DefaultValue,
     pub show_in_simplified_help_view: bool,
     pub category: Option<&'static &'static Message>,
-    pub extra_validation: ExtraValidation,
     pub min_value: i32,
     pub allow_config_dir_template_substitution: bool,
     pub affects_declaration_path: bool,
@@ -284,7 +270,6 @@ impl OptionDecl {
         default_value_description: DefaultValue::Nil,
         show_in_simplified_help_view: false,
         category: None,
-        extra_validation: ExtraValidation::NONE,
         min_value: 0,
         allow_config_dir_template_substitution: false,
         affects_declaration_path: false,
@@ -315,7 +300,6 @@ impl OptionDecl {
             default_value_description: self.default_value_description.value(),
             show_in_simplified_help_view: self.show_in_simplified_help_view,
             category: self.category.copied(),
-            extra_validation: self.extra_validation,
             min_value: self.min_value,
             allow_config_dir_template_substitution: self.allow_config_dir_template_substitution,
             affects_declaration_path: self.affects_declaration_path,

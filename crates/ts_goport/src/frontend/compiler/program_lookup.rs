@@ -125,12 +125,8 @@ impl NewProgram {
     // the callers do it, so the loop condition can read the counter.
     // ts#64159: the names are relative to `current_directory` (the system
     // current directory, execute/tsc/emit.go:156), not to the program's.
-    pub fn explain_files(
-        &self,
-        w: &mut dyn std::io::Write,
-        locale: &crate::locale::Locale,
-        current_directory: &str,
-    ) {
+    // PORT: Go takes the locale; the messages are English only (D-045).
+    pub fn explain_files(&self, w: &mut dyn std::io::Write, current_directory: &str) {
         let to_relative_file_name = |file_name: &str| {
             super::file_include::relative_file_name_from_directory(
                 current_directory,
@@ -152,7 +148,7 @@ impl NewProgram {
                         "   {}\n",
                         reason
                             .to_diagnostic(self, true, current_directory)
-                            .localize(locale)
+                            .formatted_text()
                     );
                     let _ = w.write_all(line.as_bytes());
                 }
@@ -162,7 +158,7 @@ impl NewProgram {
                 .include_processor
                 .explain_redirect_and_implied_format(self, &file.path(), to_relative_file_name)
             {
-                let _ = w.write_all(format!("   {}\n", diag.localize(locale)).as_bytes());
+                let _ = w.write_all(format!("   {}\n", diag.formatted_text()).as_bytes());
             }
         };
         let mut files_explained: i32 = 0;
