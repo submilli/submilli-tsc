@@ -1,8 +1,7 @@
 //! Go: compiler/fileloader.go (the file loader that finds, parses and
 //! resolves every program file).
 //!
-//! PORT: Go `opts.Tracing` is the process tracing session
-//! (`crate::tracing::get`).
+//! PORT: Go's `opts.Tracing` events went with tracing (DEL-004).
 
 use super::files_parser::{
     TakenParse, count_prep, free_prep_off_loader, note_commit, note_names_own, note_prep_taken,
@@ -42,7 +41,7 @@ pub struct SourceFileFromReferenceDiagnostic {
 // `RefCell`, and `factoryMu` is not needed. `resolver` is `None` only until
 // `process_all_program_files` sets it, as in Go.
 // Go: fileloader.go:50 fileLoader (ts#64519: `opts ProgramConfig`, `host`,
-// `tracing`). PORT: `tracing` is the process session.
+// `tracing`). PORT: `tracing` went with DEL-004.
 pub struct FileLoader {
     pub opts: ProgramConfig,
     pub host: Rc<dyn CompilerHost>,
@@ -342,14 +341,6 @@ pub fn process_all_program_files(
         }
         loader.resolver = Some(Rc::new(resolver));
     }
-    let _trace = crate::tracing::get().map(|tr| {
-        tr.push(
-            crate::tracing::Phase::Program,
-            "processRootFiles",
-            vec![("count", root_files.len().into())],
-            false,
-        )
-    });
     for (index, root_file) in root_files.iter().enumerate() {
         // ts#64159 (Go N' fileloader.go:210): the diagnostics name a root
         // file as the command line gave it.
@@ -634,21 +625,6 @@ impl FileLoader {
                     resolution_mode,
                     None,
                 );
-                let trace_done = crate::tracing::get().map(|tr| {
-                    tr.push(
-                        crate::tracing::Phase::Program,
-                        "processTypeReferenceDirective",
-                        vec![
-                            ("directive", name.clone().into()),
-                            ("hasResolved", resolved.is_resolved().into()),
-                            (
-                                "refKind",
-                                FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE.0.into(),
-                            ),
-                        ],
-                        false,
-                    )
-                });
                 type_resolutions_in_file.insert(
                     ModeAwareCacheKey {
                         name: name.clone(),
@@ -689,7 +665,6 @@ impl FileLoader {
                         args![name],
                     ));
                 }
-                drop(trace_done);
             }
         }
         (
@@ -773,14 +748,6 @@ impl FileLoader {
 
     // Go: fileloader.go:413 (*fileLoader).parseSourceFile
     pub fn parse_source_file(&self, t: &ParseTask) -> Option<Rc<ParsedSourceFile>> {
-        let _trace = crate::tracing::get().map(|tr| {
-            tr.push(
-                crate::tracing::Phase::Parse,
-                "createSourceFile",
-                vec![("path", t.normalized_file_path.clone().into())],
-                true,
-            )
-        });
         let path = self.to_path(&t.normalized_file_path);
         let options = self
             .project_reference_file_mapper
@@ -976,14 +943,6 @@ impl FileLoader {
         if file.type_reference_directives.is_empty() {
             return;
         }
-        let _trace = crate::tracing::get().map(|tr| {
-            tr.push(
-                crate::tracing::Phase::Program,
-                "resolveTypeReferenceDirectiveNamesWorker",
-                vec![("containingFileName", file.file_name().to_string().into())],
-                false,
-            )
-        });
         let meta = t.metadata.clone();
 
         let mut type_resolutions_in_file: ModeAwareCache<Rc<ResolvedTypeReferenceDirective>> =
@@ -1013,22 +972,6 @@ impl FileLoader {
                 resolution_mode,
                 redirect_ref,
             );
-            let trace_done = crate::tracing::get().map(|tr| {
-                tr.push(
-                    crate::tracing::Phase::Program,
-                    "processTypeReferenceDirective",
-                    vec![
-                        ("directive", ref_.file_name.clone().into()),
-                        ("hasResolved", resolved.is_resolved().into()),
-                        (
-                            "refKind",
-                            FileIncludeKind::TYPE_REFERENCE_DIRECTIVE.0.into(),
-                        ),
-                        ("refPath", t.path.0.clone().into()),
-                    ],
-                    false,
-                )
-            });
             type_resolutions_in_file.insert(
                 ModeAwareCacheKey {
                     name: ref_.file_name.clone(),
@@ -1062,7 +1005,6 @@ impl FileLoader {
                 t.processing_diagnostics
                     .push(new_unknown_reference_processing_diagnostic(include_reason));
             }
-            drop(trace_done);
         }
 
         t.type_resolutions_in_file = type_resolutions_in_file;
@@ -1079,20 +1021,6 @@ impl FileLoader {
         t: &mut ParseTask,
         prep: Option<TakenParse>,
     ) {
-        let _trace = crate::tracing::get().map(|tr| {
-            let containing_file_name = t
-                .file
-                .as_ref()
-                .expect("resolveImportsAndModuleAugmentations runs on a parsed file")
-                .file_name()
-                .to_string();
-            tr.push(
-                crate::tracing::Phase::Program,
-                "resolveModuleNamesWorker",
-                vec![("containingFileName", containing_file_name.into())],
-                false,
-            )
-        });
         let file = t
             .file
             .clone()
@@ -1146,7 +1074,7 @@ impl FileLoader {
             // file resolved, when it resolved for this loader. Else every
             // name resolves here, as in Go.
             let mut prep = prep
-                .filter(|_| self.shared_resolution.is_some() && crate::tracing::get().is_none())
+                .filter(|_| self.shared_resolution.is_some())
                 .and_then(TakenParse::take_prep)
                 .and_then(|prep| {
                     let usable = prep.fits(
@@ -1351,7 +1279,6 @@ impl FileLoader {
             > = Vec::new();
             if prep.is_none()
                 && self.shared_resolution.is_some()
-                && crate::tracing::get().is_none()
                 && !options_for_file.trace_resolution.is_true()
             {
                 resolved_ahead.resize_with(module_names.len(), || None);
@@ -1689,14 +1616,6 @@ impl FileLoader {
         library_name: &str,
         resolve_from: &str,
     ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>) {
-        let _trace = crate::tracing::get().map(|tr| {
-            tr.push(
-                crate::tracing::Phase::Program,
-                "resolveLibrary",
-                vec![("resolveFrom", resolve_from.to_string().into())],
-                false,
-            )
-        });
         let (resolved, trace, err) = self.resolver().resolve_module_name(
             library_name,
             resolve_from,

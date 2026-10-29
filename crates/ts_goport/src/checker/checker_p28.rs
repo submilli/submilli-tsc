@@ -1787,13 +1787,6 @@ impl Checker {
                             // caps union types at 1000 unique object types.
                             let estimated_count = (count / (length - i)) * length;
                             if estimated_count > 1000000 {
-                                if let Some(tr) = self.tracer {
-                                    tr.instant(
-                                        crate::tracing::Phase::CheckTypes,
-                                        "removeSubtypes_DepthLimit",
-                                        vec![("estimatedCount", estimated_count.into())],
-                                    );
-                                }
                                 let node = self.current_node;
                                 self.error(node, diag::Expression_produces_a_union_type_that_is_too_complex_to_represent, args![]);
                                 return false;

@@ -100,7 +100,7 @@ pub fn os_current_dir() -> io::Result<String> {
         {
             // Go returns the `*PathError` of this stat as it is.
             let dot = std::fs::metadata(".").map_err(|err| {
-                let text = format!("stat .: {}", crate::fswatch::syscall::io_error_text(&err));
+                let text = format!("stat .: {}", crate::frontend::syscall::io_error_text(&err));
                 io::Error::new(err.kind(), text)
             })?;
             if let Ok(d) = std::fs::metadata(&dir)
@@ -119,7 +119,7 @@ pub fn os_current_dir() -> io::Result<String> {
 /// (`*os.PathError`) when the stat of "." failed.
 pub fn getwd_error_text(err: &io::Error) -> String {
     match err.raw_os_error() {
-        Some(_) => format!("getwd: {}", crate::fswatch::syscall::io_error_text(err)),
+        Some(_) => format!("getwd: {}", crate::frontend::syscall::io_error_text(err)),
         None => err.to_string(),
     }
 }

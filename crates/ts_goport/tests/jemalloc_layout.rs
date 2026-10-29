@@ -12,16 +12,12 @@
 //! claims of a checker pool (`ArenaClaims`) with `narenas:4` and without
 //! it.
 //!
-//! `tsgo_exits_with_the_holder`: tsgo still exits, with its exit code, in
-//! each mode that keeps the holder thread to the end (plain, worker,
-//! `--singleThreaded`, `-b` and `-w`). Each tsgo has SIGKILL as
-//! its parent-death signal (`exec_tsgo`), so no tsgo stays when the test
-//! process is killed.
+//! `tsgo_exits_with_the_holder` (tsgo exits with the holder thread in each
+//! mode) went with the bins (DEL-004).
 #![cfg(all(target_os = "linux", feature = "jemalloc"))]
 
-use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 
@@ -34,12 +30,6 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// Set in the process that `inner` starts.
 const INNER: &str = "JEMALLOC_LAYOUT_TEST_INNER";
 
-/// Set in the process that `tsgo` starts: the process id of the test, and
-/// the tsgo arguments, one per line. That process becomes tsgo
-/// (`exec_tsgo`).
-const EXEC_PARENT: &str = "JEMALLOC_LAYOUT_TEST_EXEC_PARENT";
-const EXEC_ARGS: &str = "JEMALLOC_LAYOUT_TEST_EXEC_ARGS";
-
 const MIB: usize = 1 << 20;
 
 /// The size and number of the blocks that `layout_from_inside` makes in
@@ -47,8 +37,14 @@ const MIB: usize = 1 << 20;
 const BLOCK: usize = 5 * MIB / 2;
 const BLOCKS: usize = 8;
 
-/// The longest time a tsgo run of the small project may take.
+/// The longest time the holder thread may take to start.
 const RUN_LIMIT: Duration = Duration::from_mins(1);
+
+/// The `JEMALLOC_CONF` that the bins set (`bin/tsgo.rs` until DEL-004 kept
+/// one binary). No retained binary sets it: `submilli-tsc` applies no
+/// tunables (D-040), so the layout tests pin the configuration the layout
+/// was made for; DEL-005 deletes the layout.
+const BINS_JEMALLOC_CONF: &str = "narenas:4,thp:always,metadata_thp:disabled,cache_oblivious:false";
 
 #[test]
 fn layout_from_inside() {
@@ -178,51 +174,6 @@ fn claims_keep_own_arenas() {
     }
 }
 
-#[test]
-fn tsgo_exits_with_the_holder() {
-    if let Some(parent) = std::env::var_os(EXEC_PARENT) {
-        exec_tsgo(&parent);
-    }
-    let dir =
-        TempDir::new(std::env::temp_dir().join(format!("jemalloc_layout-{}", std::process::id())));
-    let project = small_project(&dir.0);
-    let p = project.to_str().unwrap();
-    // Plain, in a worker (`GOPORT_LAUNCH=1`), the one checker of
-    // `--singleThreaded` and build mode. Each run ends with exit 0.
-    let runs: [(&[&str], &str); 4] = [
-        (&["-p", p], "0"),
-        (&["-p", p], "1"),
-        (&["-p", p, "--singleThreaded"], "0"),
-        (&["-b", p], "0"),
-    ];
-    for (args, launch) in runs {
-        let child = tsgo(args).env("GOPORT_LAUNCH", launch).spawn().unwrap();
-        let status = wait_limited(child, args);
-        assert_eq!(status.code(), Some(0), "{args:?} GOPORT_LAUNCH={launch}");
-    }
-    // Watch mode ends with exit 0 on SIGINT after its first build (its own
-    // outDir shows the end of that build). It has the holder until then,
-    // except under a memory limit (`run-cargo-capped.sh` sets one), where
-    // the layout does nothing.
-    let holder = ts_goport::gostd::stack::memory_limit().is_none();
-    let out = dir.0.join("watch-out");
-    let mut watch = tsgo(&["-w", "-p", p, "--outDir", out.to_str().unwrap()])
-        .spawn()
-        .unwrap();
-    let watch_dir = proc_dir(&watch);
-    wait_for(&mut watch, || {
-        (!holder || has_thread(&watch_dir, HOLDER_NAME))
-            && has_thread(&watch_dir, "signal.Notify")
-            && out.join("b.js").exists()
-    });
-    rustix::process::kill_process(
-        rustix::process::Pid::from_child(&watch),
-        rustix::process::Signal::INT,
-    )
-    .unwrap();
-    assert_eq!(wait_limited(watch, &["-w"]).code(), Some(0), "-w");
-}
-
 /// True in the process that `name` (this test) starts again, with
 /// `_RJEM_MALLOC_CONF` `conf` and jemalloc as its allocator. In the test
 /// process it starts that process, checks that it passes and returns false.
@@ -281,8 +232,8 @@ fn claim_on_threads(starts: &[Option<u32>]) -> Vec<(u32, u32)> {
     threads.into_iter().map(|t| t.join().unwrap()).collect()
 }
 
-/// `JEMALLOC_CONF` of bin/tsgo.rs without `narenas:4`: jemalloc then has 4
-/// arenas per CPU.
+/// `BINS_JEMALLOC_CONF` without `narenas:4`: jemalloc then has 4 arenas per
+/// CPU.
 fn conf_without_narenas() -> String {
     let conf: Vec<&str> = bins_jemalloc_conf()
         .split(',')
@@ -291,14 +242,9 @@ fn conf_without_narenas() -> String {
     conf.join(",")
 }
 
-/// `JEMALLOC_CONF` of bin/tsgo.rs, so this test follows a change there.
+/// The `JEMALLOC_CONF` of the bins.
 fn bins_jemalloc_conf() -> &'static str {
-    let source = include_str!("../src/bin/tsgo.rs");
-    let line = source
-        .lines()
-        .find_map(|line| line.strip_prefix("const JEMALLOC_CONF: &str = \""))
-        .unwrap();
-    line.strip_suffix("\";").unwrap()
+    BINS_JEMALLOC_CONF
 }
 
 /// True when `ptr` is at a 2 MiB boundary.
@@ -315,122 +261,4 @@ fn has_thread(proc_dir: &Path, name: &str) -> bool {
     tasks
         .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
         .any(|comm| comm.starts_with(name))
-}
-
-/// A tsgo command that does the work in its own process
-/// (`GOPORT_LAUNCH=0`), with no output and its stdin a pipe. It starts
-/// this test binary, which becomes tsgo (`exec_tsgo`), so tsgo ends with
-/// the test thread that started it, also when the test is killed.
-fn tsgo(args: &[&str]) -> Command {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--exact", "tsgo_exits_with_the_holder", "--nocapture"])
-        .args(["--test-threads", "1"])
-        .env(EXEC_PARENT, std::process::id().to_string())
-        .env(EXEC_ARGS, args.join("\n"))
-        .env("GOPORT_LAUNCH", "0")
-        .env_remove("GOPORT_JEMALLOC_LAYOUT")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
-}
-
-/// In the process that `tsgo` started: takes SIGKILL as its parent-death
-/// signal, which `exec` keeps, and becomes tsgo with the arguments of
-/// `EXEC_ARGS`. Exits 1 when the test process has already ended.
-// Safe Rust cannot set the signal between fork and exec (`pre_exec` is
-// unsafe), so this process sets it on itself and then execs.
-fn exec_tsgo(parent: &OsStr) -> ! {
-    use rustix::process::{Pid, Signal, getppid, set_parent_process_death_signal};
-    use std::os::unix::process::CommandExt;
-    set_parent_process_death_signal(Some(Signal::KILL)).unwrap();
-    let parent = parent
-        .to_str()
-        .and_then(|pid| pid.parse().ok())
-        .and_then(Pid::from_raw);
-    // The test can have ended before the signal was set.
-    if getppid() != parent {
-        std::process::exit(1);
-    }
-    let args = std::env::var(EXEC_ARGS).unwrap();
-    let err = Command::new(env!("CARGO_BIN_EXE_tsgo"))
-        .args(args.lines())
-        .env_remove(EXEC_PARENT)
-        .env_remove(EXEC_ARGS)
-        .exec();
-    panic!("exec tsgo: {err}");
-}
-
-/// The /proc dir of `child`.
-fn proc_dir(child: &Child) -> PathBuf {
-    PathBuf::from(format!("/proc/{}", child.id()))
-}
-
-/// Waits until `ready` is true, at most `RUN_LIMIT`, while `child` runs.
-/// A `child` that ends first fails at once. On a timeout it kills `child`
-/// before the panic, so that no `-w` tsgo stays after the test.
-fn wait_for(child: &mut Child, ready: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !ready() {
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("tsgo {} ended before it was ready: {status}", child.id());
-        }
-        if start.elapsed() >= RUN_LIMIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("tsgo {} not ready in {RUN_LIMIT:?}", child.id());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// The exit status of `child`, which must end within `RUN_LIMIT`.
-fn wait_limited(mut child: Child, args: &[&str]) -> ExitStatus {
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        if start.elapsed() > RUN_LIMIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("tsgo {args:?} did not end in {RUN_LIMIT:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// A project of two files with no errors, in `dir`. Returns its tsconfig.
-fn small_project(dir: &Path) -> PathBuf {
-    std::fs::create_dir(dir.join("src")).unwrap();
-    std::fs::write(dir.join("src/a.ts"), "export const a: number = 1;\n").unwrap();
-    std::fs::write(
-        dir.join("src/b.ts"),
-        "import { a } from \"./a\";\nexport const b = a + 1;\n",
-    )
-    .unwrap();
-    let tsconfig = dir.join("tsconfig.json");
-    std::fs::write(
-        &tsconfig,
-        r#"{"compilerOptions":{"strict":true,"outDir":"out","rootDir":"src","module":"nodenext"},"include":["src"]}"#,
-    )
-    .unwrap();
-    tsconfig
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(path: PathBuf) -> Self {
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir(&path).unwrap();
-        TempDir(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }

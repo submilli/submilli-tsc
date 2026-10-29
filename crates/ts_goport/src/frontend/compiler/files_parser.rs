@@ -87,14 +87,6 @@ impl ParseTask {
             // exists only to carry its processing diagnostic, so nothing is parsed.
             return;
         }
-        let _trace = crate::tracing::get().map(|tr| {
-            tr.push(
-                crate::tracing::Phase::Program,
-                "findSourceFile",
-                vec![("fileName", self.normalized_file_path.clone().into())],
-                false,
-            )
-        });
         let redirect = loader
             .project_reference_file_mapper
             .borrow()
@@ -243,14 +235,6 @@ impl ParseTask {
 
     // Go: filesparser.go:198 (*parseTask).loadAutomaticTypeDirectives
     pub fn load_automatic_type_directives(&mut self, loader: &FileLoader) {
-        let _trace = crate::tracing::get().map(|tr| {
-            tr.push(
-                crate::tracing::Phase::Program,
-                "processTypeReferences",
-                Vec::new(),
-                false,
-            )
-        });
         let (to_parse_type_refs, type_resolutions_in_file, type_resolutions_trace, p_diagnostics) =
             loader.resolve_automatic_type_directives(&self.normalized_file_path);
         self.type_resolutions_in_file = type_resolutions_in_file;
@@ -624,7 +608,7 @@ impl FilesParser {
         // also in the LSP and API servers, and it then waits on its queue
         // for the frees of later loads and builds. The last batch of the
         // loader's `WorkerGarbage` goes with it.
-        crate::execute::build::build_task::drop_in_background((shared, take_worker_garbage()));
+        crate::program::drop_in_background((shared, take_worker_garbage()));
     }
 
     /// Go `parse` without the workers: queue the root tasks and run the
@@ -2116,7 +2100,7 @@ pub(crate) fn free_prep_off_loader(prep: Box<FilePrep>) {
         garbage.push(prep);
         if garbage.len() >= WORKER_GARBAGE_BATCH {
             let full = std::mem::replace(&mut *garbage, Vec::with_capacity(WORKER_GARBAGE_BATCH));
-            crate::execute::build::build_task::drop_in_background(full);
+            crate::program::drop_in_background(full);
         }
     });
 }
@@ -5116,7 +5100,7 @@ impl HostStatCache {
     /// not free them; the `tsc -b` host keeps its own.
     pub(crate) fn free(self) {
         if let HostStatCache::Load(stats) = self {
-            crate::execute::build::build_task::drop_in_background(stats);
+            crate::program::drop_in_background(stats);
         }
     }
 }

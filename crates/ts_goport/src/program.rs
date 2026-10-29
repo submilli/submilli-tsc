@@ -6,9 +6,10 @@
 //! as free functions, the Go checker pool and the tsc diagnostics pipeline
 //! and non-pretty formatter.
 //!
-//! Use: `let program = load(config_path); bind_all();` then the diagnostics
-//! functions below. `load` installs the program for the process; the
-//! loading thread also keeps the frontend program and the checker pool.
+//! Use: `install_new_program(options)?; bind_all();` then the diagnostics
+//! functions below. `install_new_program` installs the program for the
+//! process; the loading thread also keeps the frontend program and the
+//! checker pool.
 //!
 //! A multi-program process (watch, language server, tests) loads program
 //! versions with `try_load_version` and `update_program_version`, reads one
@@ -16,7 +17,6 @@
 //! `release_program`. The loading thread keeps the frontend program and the
 //! checker pool of each version, by program id.
 
-use crate::execute::tsc::compile::CompileTimes;
 use crate::frontend::parser::ExternalModuleIndicatorOptions;
 use crate::frontend::tspath;
 use crate::gostd::{Context, context};
@@ -313,7 +313,7 @@ static BACKGROUND_STOPS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Ve
 /// Waits until the checker workers of each program released in the
 /// background (`release_program_in_background`) have ended, so the tables
 /// and file versions that only they held are freed. A test reads the file
-/// version counts after it (`goport_watch`).
+/// version counts after it (the watch tests until DEL-004).
 pub fn wait_for_background_releases() {
     let reapers = std::mem::take(
         &mut *BACKGROUND_STOPS
@@ -1031,40 +1031,6 @@ fn with_go<R>(f: impl FnOnce(&go_frontend::GoSharedState) -> R) -> R {
 // Loading
 // ---------------------------------------------------------------------------
 
-/// Loads the config graph at `config_path`, builds the Go files and
-/// installs the program for the process. Panics on a load error.
-pub fn load(config_path: &str) -> &'static GoProgram {
-    match try_load(config_path) {
-        Ok(program) => program,
-        Err(message) => panic!("cannot load program {config_path}: {message}"),
-    }
-}
-
-/// `load` with the error returned. The program is leaked: it lives for the
-/// rest of the process, like the Go program in `tsc`.
-pub fn try_load(config_path: &str) -> Result<&'static GoProgram, String> {
-    try_load_with(config_path, |_| {})
-}
-
-/// `try_load` with a hook that edits the compiler options before the files
-/// are built. Use it for command line overrides, for example `--noEmit`.
-pub fn try_load_with(
-    config_path: &str,
-    edit_options: impl FnOnce(&mut CompilerOptions),
-) -> Result<&'static GoProgram, String> {
-    try_load_timed(config_path, edit_options, &mut CompileTimes::default())
-}
-
-/// `try_load_with` that also records the Go `CompileTimes.ConfigTime` and
-/// `ParseTime` (execute/tsc.go:214 and :306) in `times`.
-pub fn try_load_timed(
-    config_path: &str,
-    edit_options: impl FnOnce(&mut CompilerOptions),
-    times: &mut CompileTimes,
-) -> Result<&'static GoProgram, String> {
-    go_frontend::try_load_with(config_path, edit_options, times)
-}
-
 /// The binder lineage: the symbol arena of every file version bound so
 /// far, in any program version. Ids only grow and are never used again, so
 /// the symbol ids of a file version stay valid in every program that shares
@@ -1247,14 +1213,10 @@ pub fn bind_all() {
                 bind_files_parallel(lineage);
             }
             for file in program.source_files() {
-                // Go: program.go:606 `Tracing.Push` traces the files that are not bound yet.
-                let _trace = if file.file_bind.get().is_none() {
-                    #[cfg(test)]
+                #[cfg(test)]
+                if file.file_bind.get().is_none() {
                     TEST_SERIAL_BINDS.with(|files| files.borrow_mut().push(file.root));
-                    trace_bind_source_file(file.root)
-                } else {
-                    None
-                };
+                }
                 lineage.bind(file.root);
             }
             // Checkers clone the arena. Each file published what it added
@@ -1329,7 +1291,6 @@ fn bind_files_last_queued_first(lineage: &mut Lineage) {
         .into_iter()
         .rev()
         .map(|(file, freeable)| {
-            let _trace = trace_bind_source_file(file);
             let mut file_symbols = SymbolArena::new_file();
             let bound = bind_source_file_detached(file, &mut file_symbols);
             (bound, file_symbols, freeable)
@@ -1343,20 +1304,6 @@ fn bind_files_last_queued_first(lineage: &mut Lineage) {
         file.remap(offsets);
         file.install();
     }
-}
-
-/// Go program.go:450: the "bindSourceFile" event of one file, when tracing.
-/// PORT: a file whose parallel bind is dropped (see `bind_files_parallel`)
-/// is bound again serially and gets a second event.
-fn trace_bind_source_file(file: Node) -> Option<crate::tracing::Pop> {
-    crate::tracing::get().map(|tr| {
-        tr.push(
-            crate::tracing::Phase::Bind,
-            "bindSourceFile",
-            vec![("path", source_file_info(file).path.clone().into())],
-            true,
-        )
-    })
 }
 
 /// The state of this thread that binding must not change: synthetic nodes,
@@ -1605,7 +1552,7 @@ static THREAD_BUDGET: OnceLock<ThreadBudget> = OnceLock::new();
 const DEFAULT_CHECKERS: usize = 4;
 
 impl ThreadBudget {
-    /// A process that loads several programs at once (`goport_build`: about
+    /// A process that loads several programs at once (`tsc -b` until DEL-004: about
     /// 20 threads per program), and the counts of a process that installs
     /// no budget.
     pub const WIDE: ThreadBudget = ThreadBudget {
@@ -1726,8 +1673,8 @@ impl ThreadBudget {
         THREAD_BUDGET.get().copied().unwrap_or(Self::WIDE)
     }
 
-    /// The `GLIBC_TUNABLES` value of this budget (see `bin/goport.rs`
-    /// `set_malloc_tunables`), or `None` to set none.
+    /// The `GLIBC_TUNABLES` value of this budget (the bins'
+    /// `set_malloc_tunables` until DEL-004), or `None` to set none.
     /// - glibc malloc (a build without the `jemalloc` feature): the huge
     ///   page settings, `arena_max` and the top pad.
     /// - jemalloc: glibc malloc serves only glibc itself (the thread-local
@@ -2030,7 +1977,6 @@ impl ParallelBinds {
                 let (bound, file_symbols) = std::panic::catch_unwind(|| {
                     let before = bind_thread_fingerprint();
                     let bound = {
-                        let _trace = trace_bind_source_file(file);
                         let mut file_symbols = SymbolArena::new_file();
                         let bound = bind_source_file_detached(file, &mut file_symbols);
                         (bound, file_symbols)
@@ -2152,7 +2098,7 @@ fn take_early_bind() -> Option<EarlyBind> {
 /// program files in file order, all published by this program. Each bind
 /// thread holds the files that it bound; `bind_all` gives the offsets of the
 /// first file and joins them (`EarlyBind::join`). Off with
-/// `--singleThreaded`, with tracing, with fewer than 2 bind threads, with
+/// `--singleThreaded`, with fewer than 2 bind threads, with
 /// `GOPORT_EARLY_BIND=0` and when a file has a syntactic diagnostic.
 // PORT: not in Go (bindgap1, go-note 5.2 B1). Go binds when the program is
 // made (program.go:600 BindSourceFiles), and the bind reads only its file
@@ -2182,9 +2128,7 @@ fn take_early_bind() -> Option<EarlyBind> {
 // thread builds the program tables and the syntactic diagnostics
 // (loadstamp1: 5.8 ms on Sentry, 2.7 ms on VS Code, host D).
 pub(crate) fn start_early_bind(parsed: &[Rc<crate::frontend::parser::ParsedSourceFile>]) {
-    if single_threaded()
-        || crate::tracing::get().is_some()
-        || std::env::var_os("GOPORT_EARLY_BIND").is_some_and(|value| value == "0")
+    if single_threaded() || std::env::var_os("GOPORT_EARLY_BIND").is_some_and(|value| value == "0")
     {
         return;
     }
@@ -2683,8 +2627,9 @@ pub fn install_new_program(
 /// server, tests), with the Go frontend. It loads a new program version and
 /// does not make it current: read it inside `core::enter_program`. Call it
 /// on the loading thread, which keeps the frontend and the checker pool of
-/// the version. `edit_options` is as in `try_load_with`. The version is
-/// leaked; `release_program` frees its checker pool.
+/// the version. `edit_options` edits the command line options of the
+/// config (for example `--noEmit`) before the files are built. The version
+/// is leaked; `release_program` frees its checker pool.
 pub fn try_load_version(
     config_path: &str,
     edit_options: impl FnOnce(&mut CompilerOptions),
@@ -2793,6 +2738,40 @@ impl Drop for ReleasedProgram {
     fn drop(&mut self) {
         crate::ast::release_file_version_pins();
     }
+}
+
+/// PORT: not in Go (perf). Frees `value` on a thread that frees the values
+/// sent to it in order, as Go's GC frees memory beside the build. Frees it
+/// here when that thread cannot start. A value still queued at exit is not
+/// freed.
+// PORT: moved from `execute/build/build_task.rs` (DEL-004).
+pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
+    type Garbage = Box<dyn Send>;
+    static QUEUE: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Garbage>>>> =
+        std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<Garbage>();
+        std::thread::Builder::new()
+            .name("goport-free".to_string())
+            .spawn(move || {
+                for garbage in receive {
+                    drop(garbage);
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(send))
+    });
+    let value: Garbage = Box::new(value);
+    let unsent = match queue {
+        Some(send) => send
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(value)
+            .err()
+            .map(|err| err.0),
+        None => Some(value),
+    };
+    drop(unsent);
 }
 
 /// `release_program` that does not wait for the checker workers: they free
@@ -3777,25 +3756,6 @@ fn wait_jobs<R>(receivers: Vec<JobReceiver<R>>) -> Vec<R> {
         .into_iter()
         .map(|result| result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
         .collect()
-}
-
-/// True once the checker pool of the current program exists.
-/// `crate::tracing` dumps the checkers' types only then, so that stopping a
-/// trace does not make the pool.
-pub fn checker_pool_created() -> bool {
-    let created = |tables: &VersionTables| tables.file_associations.get().is_some();
-    let Some(program_state) = crate::core::try_prog().and_then(|program| program.state.get())
-    else {
-        return false;
-    };
-    match &program_state.tables {
-        TablesSlot::Leaked(tables) => created(tables),
-        TablesSlot::Version(slot) => slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_deref()
-            .is_some_and(created),
-    }
 }
 
 /// The jemalloc arena of this thread (`thread.arena`), or None in a build

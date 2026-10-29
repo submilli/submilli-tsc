@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use ts_goport::baseline::type_symbol::{TestFile, generate_baseline, new_type_writer_walker};
 use ts_goport::baseline::util::{is_default_library_file, remove_test_path_prefixes};
-use ts_goport::execute::tsc::compile::{Writer, write_str};
-use ts_goport::execute::tsc::diagnostics::{
+use ts_goport::frontend::diagnosticwriter::{
     FormattingOptions, write_error_summary_text, write_flattened_diagnostic_message, write_location,
 };
+use ts_goport::frontend::diagnosticwriter::{Writer, write_str};
 use ts_goport::frontend::prelude::*;
 
 use super::go_regex;

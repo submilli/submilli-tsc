@@ -845,7 +845,7 @@ impl FlatKey for TypeId {
 //   `type_predicates`, `mappers`, `inference_contexts`), see `PORTING.md`.
 // - `regExpScanner` (Go scanner) and `mu` are out of scope (scanner object,
 //   concurrency) and are not fields. The nil-able Go `ctx` is
-//   `Option<Context>`. `tracer` is the last field (see `crate::tracing`).
+//   `Option<Context>`. `tracer` went with tracing (DEL-004).
 //   `emitResolverLinks` (ts#64649) is `emit_resolver_links`.
 // - `sync.Once` fields become `bool` "done" flags.
 // - `*T` pools and shared structs (`*Relation`, `*Relater`,
@@ -1295,10 +1295,8 @@ pub struct Checker {
     // (typebox: buffers of 512 and 256 MiB).
     pub inference_contexts: ChunkedArena<InferenceContext>,
 
-    /// Go `tracer *Tracer` (checker.go:897): optional tracer for trace
-    /// events and type recording (for --generateTrace). None is Go nil.
-    pub tracer: Option<crate::tracing::Tracer>,
-
+    // PORT: Go `tracer *Tracer` (checker.go:897), the `--generateTrace`
+    // events and type recording, went with tracing (DEL-004).
     /// Rust-only: the work stack of `check_binary_like_expression` (issue
     /// #99). Go checks each operand that is a BinaryExpression by
     /// recursion; here it gets a frame. Empty between checks, and it keeps
@@ -1393,8 +1391,7 @@ impl Checker {
 // Go: checker/checker.go:936 NewChecker
 // PORT: Go `NewChecker(program) (*Checker, *sync.Mutex)` becomes
 // `Checker::new(checker_index)`. The program is the installed `prog()`; the
-// mutex is dropped, and the tracer comes from the process tracing session
-// (`crate::tracing::new_checker_tracer`). Go `c.id = nextCheckerID.Add(1)` numbers
+// mutex is dropped, and there is no tracer (DEL-004 deleted tracing). Go `c.id = nextCheckerID.Add(1)` numbers
 // checkers from 1 in creation order; the pool creates them in index order,
 // so `id = checker_index + 1`.
 // PORT: Go binds every file (`program.BindSourceFiles`) before it creates
@@ -1786,9 +1783,6 @@ impl Checker {
             type_predicates: vec![TypePredicate::default()],
             mappers: ChunkedArena::with_nil(TypeMapper::default()),
             inference_contexts: ChunkedArena::with_nil(InferenceContext::default()),
-            // Go: compiler/checkerpool.go:375 makes the tracer when the pool
-            // has a tracing session; NewChecker stores it (checker.go:941).
-            tracer: crate::tracing::new_checker_tracer(checker_index),
             binary_frames: Vec::new(),
         };
         // Closure optimization

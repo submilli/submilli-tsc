@@ -668,9 +668,8 @@ impl Checker {
     //   of an empty `X`, `T` after it).
     // - a kept type is used only while `empty_anonymous_resolves` has the count it was kept with, and under the
     //   count limit. The stack depth is the same at each pair of one call.
-    // With `--generateTrace` on, nothing is kept: a repeat can emit a tracer event and change no count
-    // (checker.go:27256 checkCrossProductUnion: the checkCrossProductUnion_DepthLimit event, after the intern miss
-    // in getIntersectionTypeEx, which does not store the error type), and Go emits it at each repeat.
+    // Go's `--generateTrace` kept nothing here (a repeat can emit a tracer event and change no count); tracing
+    // went with DEL-004, so the trace condition is gone.
     fn normalize_for_matching(
         &mut self,
         t: TypeId,
@@ -694,8 +693,7 @@ impl Checker {
                 c.empty_anonymous_resolves,
             )
         };
-        let can_keep =
-            under_count_limit && self.instantiation_stack.len() < 100 && self.tracer.is_none();
+        let can_keep = under_count_limit && self.instantiation_stack.len() < 100;
         let before = counts(self);
         let normalized = self.get_normalized_type(t, writing);
         if can_keep && counts(self) == before {
@@ -731,7 +729,6 @@ impl Checker {
             rb.error_node = Node::NIL;
             rb.relation_count = (16_000_000 - relation_size) / 8;
         }
-        self.trace_unions_or_intersections_too_large(&r, normalized_source, normalized_target);
         let result = self.recursive_type_related_to(
             &r,
             normalized_source,
@@ -757,22 +754,6 @@ impl Checker {
                 id,
                 RelationComparisonResult::FAILED | RelationComparisonResult::COMPLEXITY_OVERFLOW,
             );
-            if let Some(tr) = self.tracer {
-                let (depth, target_depth) = {
-                    let rb = r.borrow();
-                    (rb.source_stack.len(), rb.target_stack.len())
-                };
-                tr.instant(
-                    crate::tracing::Phase::CheckTypes,
-                    "checkTypeRelatedTo_DepthLimit",
-                    vec![
-                        ("sourceId", source.into()),
-                        ("targetId", target.into()),
-                        ("depth", depth.into()),
-                        ("targetDepth", target_depth.into()),
-                    ],
-                );
-            }
             let source_string = self.type_to_string(source);
             let target_string = self.type_to_string(target);
             let diagnostic = new_diagnostic_for_node(

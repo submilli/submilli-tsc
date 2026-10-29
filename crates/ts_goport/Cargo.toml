@@ -11,37 +11,24 @@ goport_core = { path = "parts/goport_core", default-features = false }
 goport_util = { path = "parts/goport_util" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
-xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
-flate2 = "=1.1.10"
-rustix = { version = "=1.1.5", features = ["event", "fs", "pipe", "process", "stdio", "termios"] }
-# Go `os/signal` Notify for `signal.NotifyContext` in bin/tsgo.rs (--watch, -b).
-signal-hook = "=0.4.4"
 
 # jemalloc does not build for Windows (msvc, or gnu through zig); the
 # `jemalloc` feature does nothing there.
 [target.'cfg(not(windows))'.dependencies]
-# `stats`: jemalloc keeps the statistics that `--diagnostics` prints
-# (execute/tsc/statistics.rs `read_mem_stats`).
+# `stats`: jemalloc keeps the statistics that `--diagnostics` printed until
+# DEL-004 deleted the command line; DEL-005 deletes jemalloc.
 tikv-jemallocator = { version = "=0.7.0", optional = true, features = ["stats"] }
-# `thread.arena` through its safe `Access` API (program.rs
-# `jemalloc_thread_arena`): the one checker of `--singleThreaded` allocates
-# in the arena of the loading thread.
+# The jemalloc layout tests (tests/jemalloc_layout.rs) read the arenas.
 tikv-jemalloc-ctl = { version = "=0.7.0", optional = true }
-
-# `process`: prctl(PR_SET_THP_DISABLE) in thp_guard.rs. `signal`: the
-# signal mask at start in bin/tsgo.rs (`unblock_go_signals`).
-[target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "=0.31.3", default-features = false, features = ["process", "signal"] }
 
 [features]
 default = ["jemalloc"]
-# jemalloc as the global allocator of the goport binaries (default; the
-# shipped build). `--no-default-features` gives glibc malloc with its
-# tunables. See bin/goport.rs `set_malloc_tunables`.
+# jemalloc as the global allocator of `submilli-tsc` (default; DEL-005
+# deletes it). `--no-default-features` gives the system allocator.
 jemalloc = ["goport_core/jemalloc", "dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
 # Go build tag `noembed`, as in Go's release builds and npm packages: the
-# lib files are not in the binary. The binaries read them from their own
-# directory and print their real paths, not `bundled:///libs/...`. Put them
+# lib files are not in the binary. The binary reads them from its own
+# directory and prints their real paths, not `bundled:///libs/...`. Put them
 # there with crates/ts_goport/scripts/copy-libs.sh.
 noembed = ["goport_core/noembed", "goport_util/noembed"]
 

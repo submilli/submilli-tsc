@@ -759,17 +759,6 @@ impl Checker {
         type_parameters: &[TypeId],
     ) -> SharedList<VarianceFlags> {
         if !self.variance_links.has(symbol) {
-            // Go defers the end of the event to the function return and adds
-            // the final variances to its args first (see the end of this block).
-            let mut trace = self.tracer.map(|tr| {
-                let id = self.get_declared_type_of_symbol(symbol);
-                tr.push(
-                    crate::tracing::Phase::CheckTypes,
-                    "getVariancesWorker",
-                    vec![("arity", type_parameters.len().into()), ("id", id.into())],
-                    true,
-                )
-            });
             if let Some(stack_index) = self.get_variance_stack_index(symbol) {
                 // We've detected a circularity. Since we may compute different variances depending on where
                 // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
@@ -891,17 +880,6 @@ impl Checker {
                     self.resolution_start = save_resolution_start;
                 }
             }
-            if let Some(args) = trace.as_mut().and_then(crate::tracing::Pop::args_mut) {
-                let formatted: Vec<String> = self
-                    .variance_links
-                    .get(symbol)
-                    .variances
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect();
-                args.push(("variances", formatted.into()));
-            }
-            drop(trace);
         }
         self.variance_links.get(symbol).variances.clone()
     }

@@ -15,7 +15,7 @@ use std::cell::OnceCell;
 // the program keeps only the config and the hosts.
 // PORT: `CreateCheckerPool` is the `create_checker_pool` argument of
 // `ls_program::new_program` (the checker pool stays in program.rs).
-// `Tracing` is the process session (`crate::tracing::get`).
+// `Tracing` went with tracing (DEL-004).
 #[derive(Clone)]
 pub struct ProgramOptions {
     pub host: Rc<dyn CompilerHost>,
@@ -72,7 +72,7 @@ pub struct ProgramConfig {
 
 /// Go `compiler.ProgramHosts` (ts#64519).
 // Go: program.go:55 ProgramHosts
-// PORT: `Tracing` is the process session (`crate::tracing::get`).
+// PORT: `Tracing` went with tracing (DEL-004).
 #[derive(Clone)]
 pub struct ProgramHosts {
     pub host: Rc<dyn CompilerHost>,
@@ -490,22 +490,6 @@ fn new_program_of_parts(
     hosts: ProgramHosts,
     factories: ProgramFactories,
 ) -> NewProgram {
-    let _trace = crate::tracing::get().map(|tr| {
-        tr.push(
-            crate::tracing::Phase::Program,
-            "createProgram",
-            vec![(
-                "configFilePath",
-                config
-                    .config
-                    .compiler_options()
-                    .config_file_path
-                    .clone()
-                    .into(),
-            )],
-            true,
-        )
-    });
     // PORT: Go builds `p` with a zero `processedFiles` and then calls
     // `p.SingleThreaded()`. `ProcessedFiles` has no zero value, so the files
     // are processed first. `SingleThreaded` reads only `opts`.
@@ -893,9 +877,6 @@ impl NewProgram {
             resolver.release_caches();
         }
     }
-
-    // Go: program.go:557 (*Program).Tracing
-    // PORT: the session is the process global `crate::tracing::get`.
 
     // Go: program.go:558 (*Program).GetConfigFileParsingDiagnostics
     pub fn get_config_file_parsing_diagnostics(&self) -> Vec<Diagnostic> {

@@ -2153,20 +2153,6 @@ impl Checker {
         // that perpetually generate new type identities, so we stop the recursion here by yielding the error type.
         // constvar1: `ConstTypeVariableMemo` (a guard that Go's model does not need).
         self.const_type_variable_memo.mark += 1;
-        if let Some(tr) = self.tracer {
-            tr.instant(
-                crate::tracing::Phase::CheckTypes,
-                "instantiateType_DepthLimit",
-                vec![
-                    ("typeId", t.into()),
-                    (
-                        "instantiationDepth",
-                        (self.instantiation_stack.len() as u32).into(),
-                    ),
-                    ("instantiationCount", self.instantiation_count.into()),
-                ],
-            );
-        }
         let circular_type_names = self.get_circular_type_names();
         let current_node = self.current_node;
         if circular_type_names.len() == 1 {

@@ -11,10 +11,9 @@
 //! list is `target/continuation-r97-goport/tests2/bugs/S2.md`. A Go test that
 //! needs a private Rust item is listed there as blocked.
 //!
-//! The darwin FSEvents tests (`fswatch/fsevents_darwin_{nfd,shared}_test.go`)
-//! run on macOS; `fswatch_fsevents_darwin.rs` lists those that are not
-//! ported. `fswatch/fsevents_darwin_ffi_arm64_test.go` (Go's assembly) and
-//! `nativepath/symlink_windows_test.go` (4 tests, `windows`) are not ported.
+//! `nativepath/symlink_windows_test.go` (4 tests, `windows`) is not ported.
+//! The fswatch, tracing and watchmanager tests went with the file watchers,
+//! tracing and watch mode (DEL-004).
 
 mod bundled;
 mod cachedvfs;
@@ -23,15 +22,6 @@ mod core;
 mod debug;
 mod diagnostics;
 mod diagnostics_locale;
-mod fswatch_eventlist;
-mod fswatch_fallback;
-// These two files test `walkdir_unix`, which Windows does not have (Go
-// `walkdir_windows.go` is not ported).
-#[cfg(unix)]
-mod fswatch_n;
-#[cfg(unix)]
-mod fswatch_walkdir;
-mod fswatch_watcher;
 mod jsnum;
 mod nativepath;
 mod osvfs;
@@ -39,12 +29,10 @@ mod packagejson;
 mod semver;
 mod stringutil;
 mod symlinks;
-mod tracing;
 mod tspath;
 mod vfs_walkdir;
 mod vfsmatch;
 mod vfsmock;
-mod watchmanager;
 
 use std::fmt::Debug;
 

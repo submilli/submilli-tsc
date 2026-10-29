@@ -23,9 +23,8 @@
 // Each module of the port keeps its path.
 pub use goport_core::{
     ast, astdata, baseline, binder, checker, core, diag, diagnostics, diagnostics_loc, evaluator,
-    execute, fast_mode, flags, frontend, fswatch, gostd, jsnum, leak_arena, locale,
-    modulespecifiers, options, options_json, pprof, prelude, printer, program, pseudochecker,
-    scanner_util, thp_guard, tracing,
+    fast_mode, flags, frontend, gostd, jsnum, leak_arena, locale, modulespecifiers, options,
+    options_json, prelude, printer, program, pseudochecker, scanner_util, thp_guard,
 };
 // The jemalloc arena layout at start: Linux only (THP).
 #[cfg(all(feature = "jemalloc", target_os = "linux"))]

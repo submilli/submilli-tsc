@@ -25,21 +25,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 // types.
 use ts_goport::baseline::type_symbol::TestFile;
 use ts_goport::core::{ProgramScope, enter_program};
-use ts_goport::execute::incremental::build_info::BuildInfo;
-use ts_goport::execute::incremental::incremental::{
-    BuildInfoReader, create_host, new_build_info_reader,
-};
-use ts_goport::execute::incremental::program::{
-    Program as IncrementalProgram, new_program as new_incremental_program, read_build_info_program,
-};
-use ts_goport::execute::tsc::compile::Writer;
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{CompilerHost, ProgramOptions, new_compiler_host};
+use ts_goport::frontend::diagnosticwriter::Writer;
 use ts_goport::frontend::prelude::*;
 use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::frontend::vfs::{OsOverride, install_os_override};
 use ts_goport::program as tsprogram;
-use ts_goport::program::emit_result::{EmitOptions, EmitResult, WriteFile, WriteFileData};
+use ts_goport::program::emit_result::{EmitOptions, EmitResult, WriteFile, WriteFileData, emit};
 
 use crate::support::baseline::{is_merged_layout, test_data_path};
 use crate::support::harnessutil::TracerForBaselining;
@@ -610,22 +603,6 @@ fn create_compiler_host(
     )
 }
 
-/// A Go `compiler.ProgramLike`: the program, or the incremental program
-/// when `incremental` is set (Go `createProgram`).
-enum ProgramLike {
-    Program(&'static GoProgram),
-    Incremental(Box<IncrementalProgram>),
-}
-
-impl ProgramLike {
-    fn program(&self) -> &'static GoProgram {
-        match self {
-            ProgramLike::Program(program) => program,
-            ProgramLike::Incremental(program) => program.get_program(),
-        }
-    }
-}
-
 // Go: harnessutil.go:602 compileFilesWithHost
 fn compile_files_with_host(
     host: Rc<dyn CompilerHost>,
@@ -653,32 +630,20 @@ fn compile_files_with_host(
     let pre_config = Rc::new(pre_config);
     let pre_program = create_program(host.clone(), pre_config);
     let pre_errors = {
-        let _scope = enter_program(Some(pre_program.program()));
-        tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(
-            &pre_program,
-            harness_options,
-        ))
+        let _scope = enter_program(Some(pre_program));
+        tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(harness_options))
     };
 
     let post_program = create_program(host, config.clone());
-    let _scope = enter_program(Some(post_program.program()));
+    let _scope = enter_program(Some(post_program));
     let emit_options = EmitOptions {
         write_file: Some(recorder.write_file()),
     };
     // PORT: DEL-003 deleted emit: after Go's `HandleNoEmitOptions` gate
-    // the plain program emits nothing (`CompilerProgram::emit`), and the
-    // incremental program writes only its build info (`Program::emit`).
-    let emit_result = match &post_program {
-        ProgramLike::Program(_) => ts_goport::execute::tsc::emit::ProgramLike::emit(
-            &ts_goport::execute::tsc::emit::CompilerProgram,
-            emit_options,
-        ),
-        ProgramLike::Incremental(program) => program.emit(emit_options),
-    };
-    let post_errors = tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(
-        &post_program,
-        harness_options,
-    ));
+    // the program emits nothing (`emit_result::emit`).
+    let emit_result = emit(emit_options);
+    let post_errors =
+        tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(harness_options));
 
     let errors = if post_errors.len() != pre_errors.len() {
         let (longer_errors, shorter_errors) = if pre_errors.len() > post_errors.len() {
@@ -714,7 +679,7 @@ fn compile_files_with_host(
     new_compilation_result(
         harness_options.current_directory.clone(),
         use_case_sensitive_file_names,
-        post_program.program(),
+        post_program,
         config,
         emit_result,
         errors,
@@ -730,33 +695,16 @@ fn compile_files_with_host(
 /// declarations) went with declaration emit (DEL-003), so both read the
 /// same list in the same order.
 // PORT: Go writes these lines out twice, for `preProgram` and `postProgram`.
-fn get_program_like_diagnostics(
-    program: &ProgramLike,
-    harness_options: &HarnessOptions,
-) -> Vec<Diagnostic> {
+fn get_program_like_diagnostics(harness_options: &HarnessOptions) -> Vec<Diagnostic> {
     let capture_suggestions = harness_options.capture_suggestions;
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    match program {
-        ProgramLike::Program(_) => {
-            diagnostics.extend(tsprogram::get_config_file_parsing_diagnostics());
-            diagnostics.extend(tsprogram::get_program_diagnostics());
-            diagnostics.extend(tsprogram::get_syntactic_diagnostics(Node::NIL));
-            diagnostics.extend(tsprogram::get_semantic_diagnostics(Node::NIL));
-            diagnostics.extend(tsprogram::get_global_diagnostics());
-            if capture_suggestions {
-                diagnostics.extend(tsprogram::get_suggestion_diagnostics(Node::NIL));
-            }
-        }
-        ProgramLike::Incremental(program) => {
-            diagnostics.extend(program.get_config_file_parsing_diagnostics());
-            diagnostics.extend(program.get_program_diagnostics());
-            diagnostics.extend(program.get_syntactic_diagnostics(Node::NIL));
-            diagnostics.extend(program.get_semantic_diagnostics(Node::NIL));
-            diagnostics.extend(program.get_global_diagnostics());
-            if capture_suggestions {
-                diagnostics.extend(program.get_suggestion_diagnostics(Node::NIL));
-            }
-        }
+    diagnostics.extend(tsprogram::get_config_file_parsing_diagnostics());
+    diagnostics.extend(tsprogram::get_program_diagnostics());
+    diagnostics.extend(tsprogram::get_syntactic_diagnostics(Node::NIL));
+    diagnostics.extend(tsprogram::get_semantic_diagnostics(Node::NIL));
+    diagnostics.extend(tsprogram::get_global_diagnostics());
+    if capture_suggestions {
+        diagnostics.extend(tsprogram::get_suggestion_diagnostics(Node::NIL));
     }
     diagnostics
 }
@@ -900,22 +848,17 @@ impl CompilationResult {
     }
 }
 
-// Go: harnessutil.go:950 testBuildInfoReader
-struct TestBuildInfoReader {
-    inner: Rc<dyn BuildInfoReader>,
-}
-
-impl BuildInfoReader for TestBuildInfoReader {
-    // Go: harnessutil.go:954 ReadBuildInfo
-    fn read_build_info(&self, config: &ParsedCommandLine) -> Option<BuildInfo> {
-        let mut r = self.inner.read_build_info(config)?;
-        r.version = version().to_string();
-        Some(r)
-    }
-}
+// PORT: Go `testBuildInfoReader` (harnessutil.go:950) went with the
+// incremental program (DEL-004).
 
 // Go: harnessutil.go:967 createProgram
-fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> ProgramLike {
+// PORT: Go makes an incremental program (`incremental.NewProgram` over the
+// build info read back) when the options set `incremental`; the incremental
+// program went with the command line (DEL-004), so the harness reads such a
+// configuration through the plain program. No result changes: every corpus
+// entry, the `incremental` configurations included, equals the base's
+// (D-038 C).
+fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> &'static GoProgram {
     // Go: testutil.TestProgramIsSingleThreaded() is true unless
     // TS_TEST_PROGRAM_SINGLE_THREADED says otherwise or the race detector runs.
     let single_threaded = if test_program_is_single_threaded() {
@@ -925,8 +868,8 @@ fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> 
     };
 
     let program_options = ProgramOptions {
-        config: config.clone(),
-        host: host.clone(),
+        config,
+        host,
         single_threaded,
         use_source_of_project_reference: false,
         typings_location: String::new(),
@@ -940,18 +883,7 @@ fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> 
         let _scope = enter_program(None);
         Rc::new(new_program(program_options))
     };
-    let program = tsprogram::new_program_version(&np, None);
-    if config.compiler_options().incremental.is_true() {
-        let _scope = enter_program(Some(program));
-        let reader = TestBuildInfoReader {
-            inner: new_build_info_reader(host.clone()),
-        };
-        let old_program = read_build_info_program(&config, &reader, &*host);
-        let incremental_program =
-            new_incremental_program(old_program.as_ref(), create_host(host), None, false);
-        return ProgramLike::Incremental(Box::new(incremental_program));
-    }
-    ProgramLike::Program(program)
+    tsprogram::new_program_version(&np, None)
 }
 
 // Go: testutil.go:40 testProgramIsSingleThreaded

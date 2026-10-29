@@ -2,8 +2,11 @@
 //! the kernel has little free memory in 2 MiB blocks, or reports its free
 //! 2 MiB blocks to a hypervisor. Not a Go port.
 //!
-//! jemalloc runs with `thp:always` (see `bin/goport.rs`
-//! `set_malloc_tunables`), so on a kernel in THP `madvise` mode it marks
+//! The bins that ran the guard (`bin/tsgo.rs`, `bin/goport.rs`) went with
+//! DEL-004, which keeps one binary that does not call it; DEL-005 deletes
+//! this module. The text below describes those bins.
+//!
+//! jemalloc ran with `thp:always` (the bins' `set_malloc_tunables`), so on a kernel in THP `madvise` mode it marks
 //! its data `MADV_HUGEPAGE`. In `always` mode it does not (jemalloc 5.3.1
 //! `pages_set_thp_state`): the kernel gives huge pages without it. On clean
 //! memory huge pages are 7% to 22% faster than 4 KiB pages (perf12 THP

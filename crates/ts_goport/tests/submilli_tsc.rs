@@ -1,0 +1,194 @@
+//! `submilli-tsc check` (DEL-004, D-040) on the probe of
+//! `docs/diagnostics.md` and on small projects. The expected text is the
+//! pinned checker's `--strict --noEmit --pretty false` output on the same
+//! files (the `tsgo` bin of the fork point printed the same bytes); the
+//! JSON is the same diagnostics in the fields `check` documents.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The probe of `docs/diagnostics.md` ("Today's output, and the target").
+const PROBE: &str = r#"interface User { id: number; name: string; email?: string }
+const users: User[] = [{ id: 1, name: "a" }];
+users.pussh({ id: 2, name: "b" });
+const n = users.lenght;
+const u: User = { id: 3, nme: "c" };
+function greet(user: User, loud: boolean): string { return user.name; }
+greet(users[0]);
+let total: number;
+const s = "abc".toUppercase();
+const m = new Map<string, number>();
+m.add("x", 1);
+const r: string = users.find(x => x.id === 1).name;
+const x = [1, , 3];
+async function f() { await 1; }
+"#;
+
+const PROBE_TEXT: &str = "\
+probe.ts(3,7): error TS2551: Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?
+probe.ts(4,17): error TS2551: Property 'lenght' does not exist on type 'User[]'. Did you mean 'length'?
+probe.ts(5,26): error TS2561: Object literal may only specify known properties, but 'nme' does not exist in type 'User'. Did you mean to write 'name'?
+probe.ts(7,1): error TS2554: Expected 2 arguments, but got 1.
+probe.ts(9,17): error TS2551: Property 'toUppercase' does not exist on type '\"abc\"'. Did you mean 'toUpperCase'?
+probe.ts(11,3): error TS2339: Property 'add' does not exist on type 'Map<string, number>'.
+probe.ts(12,19): error TS2532: Object is possibly 'undefined'.
+";
+
+/// A new directory with `files` (relative path, text).
+fn project(files: &[(&str, &str)]) -> PathBuf {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "submilli-tsc-{}-{}",
+        std::process::id(),
+        MADE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the dir");
+    for (name, text) in files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("create the dir");
+        std::fs::write(path, text).expect("write a file");
+    }
+    dir
+}
+
+/// Runs `submilli-tsc` with `args` in `dir`.
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run submilli-tsc")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).expect("UTF-8 output")
+}
+
+#[test]
+fn check_prints_the_probe_diagnostics_as_the_pin_does() {
+    let dir = project(&[("probe.ts", PROBE)]);
+    let output = run(&dir, &["check", "probe.ts"]);
+    assert_eq!(text(&output.stdout), PROBE_TEXT);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_prints_json_with_the_spans_chain_and_related_locations() {
+    let dir = project(&[
+        ("probe.ts", PROBE),
+        (
+            "chain.ts",
+            "const v: { a: { b: number } } = { a: { b: \"x\" } };\n",
+        ),
+    ]);
+    let output = run(&dir, &["check", "--json", "probe.ts", "chain.ts"]);
+    assert_eq!(output.status.code(), Some(1));
+    let json = text(&output.stdout);
+    assert!(
+        json.starts_with("{\"diagnostics\":[{\"code\":\"TS2322\""),
+        "{json}"
+    );
+    assert!(json.ends_with("]}\n"), "{json}");
+    // The first probe diagnostic: TS2551 at line 3, column 7, bytes 112 to
+    // 117, with the related location of `push` in the bundled lib.
+    assert!(
+        json.contains(
+            "{\"code\":\"TS2551\",\"severity\":\"error\",\"span\":{\"file\":\"probe.ts\",\"start\":112,\"end\":117},\"line\":3,\"column\":7,\"message\":\"Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"bundled:///libs/lib.es5.d.ts\""
+        ),
+        "{json}"
+    );
+    // A message with quotes, escaped.
+    assert!(
+        json.contains("\"message\":\"Property 'toUppercase' does not exist on type '\\\"abc\\\"'. Did you mean 'toUpperCase'?\""),
+        "{json}"
+    );
+    // This TS2322 elaborates through its related location.
+    assert!(
+        json.contains("\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"chain.ts\",\"start\":39,\"end\":40},\"line\":1,\"column\":40,\"message\":\"Type 'string' is not assignable to type 'number'.\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"chain.ts\""),
+        "{json}"
+    );
+    assert_eq!(json.matches("\"code\":").count(), 8, "{json}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A relation error whose message chain has two levels: the text indents
+/// each level, and the JSON flattens it depth first.
+#[test]
+fn check_flattens_a_message_chain_in_json() {
+    let dir = project(&[(
+        "c.ts",
+        "declare let a: { x: { y: number } };\nlet b: { x: { y: string } } = a;\n",
+    )]);
+    let output = run(&dir, &["check", "c.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "c.ts(2,5): error TS2322: Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\n  The types of 'x.y' are incompatible between these types.\n    Type 'number' is not assignable to type 'string'.\n"
+    );
+    let output = run(&dir, &["check", "--json", "c.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "{\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":41,\"end\":42},\"line\":2,\"column\":5,\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[\"The types of 'x.y' are incompatible between these types.\",\"Type 'number' is not assignable to type 'string'.\"],\"related\":[]}]}\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_of_a_clean_file_prints_nothing_and_exits_0() {
+    let dir = project(&[
+        ("a.ts", "export const a: number = 1;\n"),
+        (
+            "b.ts",
+            "import { a } from \"./a\";\nexport const b = a + 1;\n",
+        ),
+    ]);
+    let output = run(&dir, &["check", "b.ts"]);
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(output.status.code(), Some(0));
+    let output = run(&dir, &["check", "--json", "b.ts"]);
+    assert_eq!(text(&output.stdout), "{\"diagnostics\":[]}\n");
+    assert_eq!(output.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_reports_a_missing_file_as_the_pin_does() {
+    let dir = project(&[]);
+    let output = run(&dir, &["check", "missing.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "error TS6053: File 'missing.ts' not found.\n  The file is in the program because:\n    Root file specified for compilation\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let output = run(&dir, &["check", "--json", "missing.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "{\"diagnostics\":[{\"code\":\"TS6053\",\"severity\":\"error\",\"span\":null,\"line\":null,\"column\":null,\"message\":\"File 'missing.ts' not found.\",\"chain\":[\"The file is in the program because:\",\"Root file specified for compilation\"],\"related\":[]}]}\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_command_line_it_cannot_read_exits_2_with_the_usage() {
+    let dir = project(&[]);
+    for args in [
+        &[][..],
+        &["build", "a.ts"],
+        &["check"],
+        &["check", "--pretty", "a.ts"],
+    ] {
+        let output = run(&dir, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(text(&output.stdout), "", "{args:?}");
+        assert!(
+            text(&output.stderr).ends_with("usage: submilli-tsc check <paths>... [--json]\n"),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1617,7 +1617,6 @@ impl Checker {
             if self.ty(source).flags.intersects(TypeFlags::SINGLETON) {
                 return Ternary::TRUE;
             }
-            self.trace_unions_or_intersections_too_large(r, source, target);
             return self.recursive_type_related_to(
                 r,
                 source,
@@ -1781,7 +1780,6 @@ impl Checker {
                 }
                 return Ternary::FALSE;
             }
-            self.trace_unions_or_intersections_too_large(r, source, target);
             let skip_caching = self.ty(source).flags.intersects(TypeFlags::UNION)
                 && self.ty(source).types().len() < 4
                 && !self.ty(target).flags.intersects(TypeFlags::UNION)

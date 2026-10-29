@@ -1,12 +1,14 @@
 //! Rust port of `internal/tsoptions/commandlineparser_test.go`.
 //!
-//! Baselines: `tsoptions/commandLineParsing/{parseCommandLine,parseBuildOptions}`.
+//! Baselines: `tsoptions/commandLineParsing/parseCommandLine` and the tsc
+//! half of `tsoptions/removedWatchOptions` (the `parseBuildOptions` ones
+//! and the build half went with build mode, DEL-004).
 //! The TypeScript baselines under
 //! `testdata/fixtures/typescript/tests/baselines/reference/config/commandLineParsing`
 //! are test input (the submodule copy before microsoft/TypeScript 5f647a841a).
 //!
-//! PORT: Go `json.Unmarshal` of the options JSON into `core.CompilerOptions`
-//! and `core.BuildOptions`, and the `assert.DeepEqual` with the TypeScript
+//! PORT: Go `json.Unmarshal` of the options JSON into `core.CompilerOptions`,
+//! and the `assert.DeepEqual` with the TypeScript
 //! baseline options, are not ported: the Rust option structs have no JSON
 //! decoder. Each site has a `// PORT:` note. ts#64457 removed the watch
 //! options and their rows. The generated baseline, the file names and the
@@ -14,14 +16,12 @@
 
 use std::path::PathBuf;
 
-use ts_goport::execute::build::command_line;
-use ts_goport::execute::tsc::diagnostics::FormattingOptions;
+use ts_goport::frontend::diagnosticwriter::FormattingOptions;
 use ts_goport::frontend::prelude::*;
 
 use super::tsoptionstest::{
-    BuildOptionsJson, CompilerOptionsJson, OptionsMapJson, Subtests, TempDir, VfsParseConfigHost,
-    file_map, marshal_or_empty, new_vfs_parse_config_host, parse_command_line_test_worker, strs,
-    write_format_diagnostics,
+    OptionsMapJson, Subtests, TempDir, file_map, marshal_or_empty, new_vfs_parse_config_host,
+    parse_command_line_test_worker, strs, write_format_diagnostics,
 };
 use crate::support::baseline;
 
@@ -155,6 +155,10 @@ fn command_line_parse_result() {
 }
 
 // Go: commandlineparser_test.go:78 TestRemovedWatchOptions (ts#64457)
+// PORT: Go baselines the errors of the tsc command line and then of the
+// build command line in one file. The build command line went with build
+// mode (DEL-004), so this checks the tsc half: its errors must be the
+// baseline's text before the build line.
 #[test]
 fn removed_watch_options() {
     let host = new_vfs_parse_config_host(&file_map(&[]), "/project", true);
@@ -173,24 +177,28 @@ fn removed_watch_options() {
             let parsed = parse_command_line(&args, &host);
             assert!(parsed.compiler_options().watch.is_true());
             assert_eq!(parsed.errors.len(), 1);
-            let build = command_line::parse_build_command_line(&args, &host);
-            assert!(build.compiler_options.watch.is_true());
-            assert_eq!(build.errors.len(), 1);
             let mut errors = String::new();
             let formatting = FormattingOptions {
                 new_line: "\n".to_string(),
                 ..Default::default()
             };
             write_format_diagnostics(&mut errors, &parsed.errors, &formatting);
-            write_format_diagnostics(&mut errors, &build.errors, &formatting);
-            baseline::run(
-                &format!("{option}.js"),
-                &errors,
-                &baseline::Options {
-                    subfolder: "tsoptions/removedWatchOptions".into(),
-                    ..Default::default()
-                },
-            )
+            let reference = baseline::reference_root()
+                .join("tsoptions/removedWatchOptions")
+                .join(format!("{option}.js"));
+            let expected = std::fs::read_to_string(&reference)
+                .map_err(|err| format!("{}: {err}", reference.display()))?;
+            let build_line = format!("error TS5072: Unknown build option '--{option}'.");
+            let Some((tsc_half, _)) = expected.split_once(&build_line) else {
+                return Err(format!("{}: no build line", reference.display()));
+            };
+            if errors == tsc_half {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{option}: {errors:?}, the baseline has {tsc_half:?}"
+                ))
+            }
         });
     }
     t.finish();
@@ -614,141 +622,6 @@ fn format_new_baseline(
     formatted
 }
 
-/// Go `func() *TestCommandLineParserBuild`, which reads the TypeScript
-/// baseline.
-type GetTsBaseline<'a> = &'a dyn Fn() -> Result<TestCommandLineParserBuild, String>;
-
-impl CommandLineSubScenario {
-    // Go: commandlineparser_test.go:373 (commandLineSubScenario).assertBuildParseResult
-    fn assert_build_parse_result(&self, t: &mut Subtests) {
-        let get_ts_baseline = || -> Result<TestCommandLineParserBuild, String> {
-            let original_baseline = self.baseline.read_file()?;
-            Ok(parse_existing_compiler_baseline_build(&original_baseline))
-        };
-        self.assert_build_parse_result_with_ts_baseline(t, Some(&get_ts_baseline));
-    }
-
-    // Go: commandlineparser_test.go:381 (commandLineSubScenario).assertBuildParseResultWithTsBaseline
-    fn assert_build_parse_result_with_ts_baseline(
-        &self,
-        t: &mut Subtests,
-        get_ts_baseline: Option<GetTsBaseline<'_>>,
-    ) {
-        t.run(&self.test_name, || {
-            let ts_baseline = match get_ts_baseline {
-                Some(get_ts_baseline) => Some(get_ts_baseline()?),
-                None => None,
-            };
-
-            // f.workerDiagnostic is either defined or set to default pointer in `createSubScenario`
-            let parsed = command_line::parse_build_command_line(
-                &self.command_line,
-                &VfsParseConfigHost {
-                    vfs: osvfs_fs(),
-                    current_directory: normalize_slashes(
-                        &baseline::test_data_path().to_string_lossy(),
-                    ),
-                },
-            );
-
-            let new_baseline_projects = parsed.projects.join(",");
-            if let Some(ts_baseline) = &ts_baseline {
-                assert_eq!(ts_baseline.projects, new_baseline_projects);
-            }
-
-            let o = marshal_or_empty(&BuildOptionsJson(&parsed.build_options));
-            // PORT: Go unmarshals `o` into a `core.BuildOptions` and, with a
-            // TypeScript baseline, compares it with `tsBaseline.options`
-            // (assert.DeepEqual). The Rust `BuildOptions` has no JSON
-            // decoder, so that step is not ported.
-
-            let compiler_opts = marshal_or_empty(&CompilerOptionsJson(&parsed.compiler_options));
-            // PORT: Go unmarshals `compilerOpts` into a `core.CompilerOptions`
-            // and, with a TypeScript baseline, compares it with
-            // `tsBaseline.compilerOptions` (assert.DeepEqual). Not ported,
-            // as above.
-
-            let mut new_baseline_errors = String::new();
-            write_format_diagnostics(
-                &mut new_baseline_errors,
-                &parsed.errors,
-                &FormattingOptions {
-                    new_line: "\n".to_string(),
-                    ..Default::default()
-                },
-            );
-
-            // !!!
-            // useful for debugging--compares the new errors with the old errors. currently will NOT pass because of unimplemented options, not completely identical enum options, etc
-            // assert.Equal(t, tsBaseline.errors, newBaselineErrors)
-
-            baseline::run(
-                &format!("{}.js", self.test_name),
-                &format_new_baseline_build(
-                    &self.command_line,
-                    &o,
-                    &compiler_opts,
-                    &new_baseline_projects,
-                    &new_baseline_errors,
-                ),
-                &baseline::Options {
-                    subfolder: "tsoptions/commandLineParsing".into(),
-                    ..Default::default()
-                },
-            )
-        });
-    }
-}
-
-// Go: commandlineparser_test.go:427 parseExistingCompilerBaselineBuild
-fn parse_existing_compiler_baseline_build(baseline: &str) -> TestCommandLineParserBuild {
-    let (_, rest, _) = cut(baseline, "buildOptions::\n");
-    let (build_options, rest, _) = cut(rest, "\nWatchOptions::\n");
-    let (_, rest, _) = cut(rest, "\nProjects::\n");
-    let (projects, errors, _) = cut(rest, "\nErrors::\n");
-
-    // PORT: Go unmarshals `buildOptions` into both `core.BuildOptions` and
-    // `core.CompilerOptions` and asserts no error. The Rust option types have
-    // no JSON decoder; the JSON text is kept instead.
-    TestCommandLineParserBuild {
-        options: build_options.to_string(),
-        compiler_options: build_options.to_string(),
-        projects: projects.to_string(),
-        errors: errors.to_string(),
-    }
-}
-
-// Go: commandlineparser_test.go:449 formatNewBaselineBuild
-fn format_new_baseline_build(
-    command_line: &[String],
-    opts: &str,
-    compiler_opts: &str,
-    projects: &str,
-    errors: &str,
-) -> String {
-    let mut formatted = String::new();
-    formatted.push_str("Args::\n");
-    formatted.push('[');
-    for (i, arg) in command_line.iter().enumerate() {
-        if i > 0 {
-            formatted.push_str(", ");
-        }
-        formatted.push('"');
-        formatted.push_str(arg);
-        formatted.push('"');
-    }
-    formatted.push(']');
-    formatted.push_str("\n\nbuildOptions::\n");
-    formatted.push_str(opts);
-    formatted.push_str("\n\ncompilerOptions::\n");
-    formatted.push_str(compiler_opts);
-    formatted.push_str("\n\nProjects::\n");
-    formatted.push_str(projects);
-    formatted.push_str("\n\nErrors::\n");
-    formatted.push_str(errors);
-    formatted
-}
-
 // Go: commandlineparser_test.go:500 createSubScenario
 // PORT: the Go variadic `opts ...[]*CommandLineOption` is an `Option`; nil
 // and an empty list are the empty slice.
@@ -855,102 +728,10 @@ struct TestCommandLineParser {
     errors: String,
 }
 
-// Go: commandlineparser_test.go:523 TestCommandLineParserBuild
-// PORT: as `TestCommandLineParser`, the option fields hold the JSON text.
-struct TestCommandLineParserBuild {
-    options: String,
-    compiler_options: String,
-    projects: String,
-    errors: String,
-}
-
-// Go: commandlineparser_test.go:529 TestParseBuildCommandLine
-#[test]
-fn parse_build_command_line() {
-    let parse_command_line_sub_scenarios: Vec<SubScenarioInput> = vec![
-        SubScenarioInput::new("parse build without any options ", &[]),
-        SubScenarioInput::new("Parse multiple options", &["--verbose", "--force", "tests"]),
-        SubScenarioInput::new(
-            "Parse option with invalid option",
-            &["--verbose", "--invalidOption"],
-        ),
-        SubScenarioInput::new(
-            "Parse multiple flags with input projects at the end",
-            &["--force", "--verbose", "src", "tests"],
-        ),
-        SubScenarioInput::new(
-            "Parse multiple flags with input projects in the middle",
-            &["--force", "src", "tests", "--verbose"],
-        ),
-        SubScenarioInput::new(
-            "Parse multiple flags with input projects in the beginning",
-            &["src", "tests", "--force", "--verbose"],
-        ),
-        SubScenarioInput::new(
-            "parse build with --incremental",
-            &["--incremental", "tests"],
-        ),
-        SubScenarioInput::new(
-            "parse build with --locale en-us",
-            &["--locale", "en-us", "src"],
-        ),
-        SubScenarioInput::new(
-            "parse build with --tsBuildInfoFile",
-            &["--tsBuildInfoFile", "build.tsbuildinfo", "tests"],
-        ),
-        SubScenarioInput::new(
-            "reports other common may not be used with --build flags",
-            &["--strict"],
-        ),
-        SubScenarioInput::new(
-            "--clean and --force together is invalid",
-            &["--clean", "--force"],
-        ),
-        SubScenarioInput::new(
-            "--clean and --verbose together is invalid",
-            &["--clean", "--verbose"],
-        ),
-        SubScenarioInput::new(
-            "--clean and --watch together is invalid",
-            &["--clean", "--watch"],
-        ),
-        SubScenarioInput::new(
-            "--watch and --dry together is invalid",
-            &["--watch", "--dry"],
-        ),
-    ];
-
-    let mut t = Subtests::new("TestParseBuildCommandLine");
-    for test_case in &parse_command_line_sub_scenarios {
-        test_case
-            .create_sub_scenario("parseBuildOptions")
-            .assert_build_parse_result(&mut t);
-    }
-
-    let extra_scenarios: Vec<SubScenarioInput> = vec![
-        SubScenarioInput::new("parse --builders", &["--builders", "2"]),
-        SubScenarioInput::new(
-            "--singleThreaded and --builders together",
-            &["--singleThreaded", "--builders", "2"],
-        ),
-        SubScenarioInput::new("reports error when --builders is 0", &["--builders", "0"]),
-        SubScenarioInput::new(
-            "reports error when --builders is negative",
-            &["--builders", "-1"],
-        ),
-        SubScenarioInput::new(
-            "reports error when --builders is invalid type",
-            &["--builders", "invalid"],
-        ),
-    ];
-
-    for test_case in &extra_scenarios {
-        test_case
-            .create_sub_scenario("parseBuildOptions")
-            .assert_build_parse_result_with_ts_baseline(&mut t, None);
-    }
-    t.finish();
-}
+// PORT: Go `TestParseBuildCommandLine` (commandlineparser_test.go:529) and
+// its helpers (`assertBuildParseResult`, `parseExistingCompilerBaselineBuild`,
+// `formatNewBaselineBuild`, `TestCommandLineParserBuild`) went with build
+// mode (DEL-004).
 
 // Go: commandlineparser_test.go:585 TestAffectsBuildInfo (at 673a5f17d713; removed by
 // ts#64457, whose option generator keeps this rule)

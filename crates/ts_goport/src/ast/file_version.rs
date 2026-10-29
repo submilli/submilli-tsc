@@ -78,7 +78,7 @@
 //! `FileVersion`.
 //! `GOPORT_FREE_FILE_VERSIONS=0` turns it off (the behavior before M3a);
 //! `=1` turns it on in any process, and then
-//! `program::update_program_version` (`goport_multiprog`) applies the same
+//! `program::update_program_version` (the `multiprog` test driver) applies the same
 //! rule to its new parses (the compiler host opens the freeable parse scope
 //! for them, M3c). A parse that a parse worker made (prefetch) keeps its
 //! nodes in the leaked AST arena; its version still frees its store and
@@ -795,9 +795,9 @@ pub fn free_released_versions_in_background() {
 /// Not in Go (perf, apiperf1): drops `garbage` on a thread that drops the
 /// values sent to it in order, or here when that thread cannot start. A
 /// value still queued at exit is not dropped.
-/// `execute::build::build_task::drop_in_background` is the same
+/// `program::drop_in_background` is the same
 /// kind of thread (`goport-free`, a thread of its own) for the data of a
-/// build.
+/// load.
 fn free_in_background(garbage: Box<dyn Send>) {
     static QUEUE: OnceLock<Option<std::sync::mpsc::Sender<Box<dyn Send>>>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
@@ -1426,11 +1426,11 @@ mod tests {
         .expect("the test thread ends");
     }
 
-    /// Starts the build's free thread (`build_task::drop_in_background`)
+    /// Starts the load's free thread (`program::drop_in_background`)
     /// when it has not started and blocks it, as `block_free_thread`.
     fn block_build_free_thread() -> std::sync::mpsc::Sender<()> {
         let (go, wait) = std::sync::mpsc::channel();
-        crate::execute::build::build_task::drop_in_background(Blocker(wait));
+        crate::program::drop_in_background(Blocker(wait));
         go
     }
 
@@ -1469,7 +1469,7 @@ mod tests {
             let dead = dead_file_versions();
             let data = take_data_of_dying_versions(vec![version, shared.clone()]);
             assert_eq!(data.len(), 1, "only a version with no other holder dies");
-            crate::execute::build::build_task::drop_in_background(data);
+            crate::program::drop_in_background(data);
             assert!(probes[0].is_freed(), "the version dies before the send");
             assert!(
                 !lock(&VERSIONS).contains_key(&file),

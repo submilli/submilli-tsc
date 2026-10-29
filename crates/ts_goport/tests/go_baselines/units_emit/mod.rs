@@ -1,9 +1,9 @@
 //! Rust ports of the Go compiler and emit unit tests (sub-track S3): ast,
 //! scanner, parser, module, modulespecifiers, outputpaths, compiler,
-//! checker, execute/build, execute/incremental, execute/tsc and printer,
-//! with the Go test helpers testutil/parsetestutil and
+//! checker and printer, with the Go test helpers testutil/parsetestutil and
 //! testutil/emittestutil. The sourcemap and transformers/tstransforms tests
-//! went with emit (DEL-003).
+//! went with emit (DEL-003), the execute/build, execute/incremental,
+//! execute/tsc and tracer tests with the command line (DEL-004).
 //!
 //! Expected values are the Go test literals. A test that shows a port bug
 //! has `#[ignore = "bug: S3-NNN ..."]`; the bug is in
@@ -15,19 +15,16 @@
 //! `t.Parallel()` is dropped). Each Go `Test` function is one `#[test]`.
 //! Go benchmarks and fuzz targets are not ported.
 //!
-//! Tests that build a program (compiler, checker, execute/build, name
+//! Tests that build a program (compiler, checker, name
 //! generation with a bound file, import elision) run in a child process of
 //! their own (`support::child::run_test_in_child`): a program and the OS
 //! override are process-wide in the port.
 
 mod ast_tests;
-mod buildinfo_identity_tests;
 mod checker_tests;
 mod checkerpool_tests;
 mod childprog;
-mod clean_tests;
 mod emittestutil;
-mod execute_tests;
 mod module_tests;
 mod outputpaths_tests;
 mod parsetestutil;

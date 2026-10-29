@@ -1,11 +1,11 @@
 //! Ports of internal/compiler/program_test.go (TestProgram,
 //! TestIncludeProcessorDiagnosticsWithMissingFileCasing),
-//! internal/checker/checker_test.go (TestGetSymbolAtLocation) and
-//! internal/checker/tracer_test.go (TestTracerPushPreservesEndArgMutations).
-//! The Go benchmarks are not ported.
+//! and internal/checker/checker_test.go (TestGetSymbolAtLocation). The Go
+//! benchmarks are not ported; internal/checker/tracer_test.go went with
+//! tracing (DEL-004).
 //!
-//! Each test builds a program or starts the process tracing session, so it
-//! runs in a child process of its own (see `childprog`).
+//! Each test builds a program, so it runs in a child process of its own
+//! (see `childprog`).
 
 use super::Subtests;
 use super::childprog::{
@@ -15,14 +15,11 @@ use crate::support::vfstest::{MapFile, MapFs};
 use std::cell::{Cell, RefCell};
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{CompilerHost, new_compiler_host};
-use ts_goport::frontend::json::json_unmarshal;
-use ts_goport::frontend::json_ext::LspAny;
 use ts_goport::frontend::tsoptions::{ParseConfigHost, get_parsed_command_line_of_config_file};
-use ts_goport::frontend::vfs::{FileMode, Fs, Replacements, wrapvfs_wrap};
+use ts_goport::frontend::vfs::{Fs, Replacements, wrapvfs_wrap};
 use ts_goport::gostd::context;
 use ts_goport::prelude::*;
 use ts_goport::program::ls_program;
-use ts_goport::tracing::{Arg, Phase, new_tracer, start_tracing};
 
 // Go: compiler/program_test.go:247 esnextLibs
 #[rustfmt::skip]
@@ -602,7 +599,7 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
 // above runs in a multi-program process (the test harness registers its
 // programs as versions), where a list of more than 3 base types is an owned
 // list that `SharedList::detach` does not read in place. This one installs
-// its program as `tsc` does (`program::load`, one program in the process),
+// its program as `tsc` does (`install_like_tsc`, one program in the process),
 // so such a list is in the checker arena, and the `has_base_type` walk reads
 // it in place. The answers must be Go `hasBaseType`'s (checker.go:19987).
 #[test]
@@ -625,7 +622,7 @@ fn test_has_base_type_reads_arena_base_types_in_place() {
                 false, /*useCaseSensitiveFileNames*/
             );
             install_map_fs(&map_fs, "/");
-            ts_goport::program::load("/tsconfig.json");
+            install_like_tsc("/tsconfig.json");
             assert!(!ts_goport::core::is_multi_program());
             ts_goport::program::bind_all();
             let file = ts_goport::program::get_source_file("/a.ts");
@@ -781,6 +778,40 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
     );
 }
 
+/// Installs the program of `config` for the process as `tsc -p` did:
+/// the config parsed on the host's file system, then
+/// `program::install_new_program` (Go `compiler.NewProgram`). It was
+/// `program::load` until DEL-004 deleted the command line's loader.
+fn install_like_tsc(config: &str) {
+    let fs = bundled::wrap_fs(ts_goport::frontend::vfs::osvfs_fs());
+    let host = ts_goport::frontend::compiler::new_cached_fs_compiler_host(
+        "/",
+        fs,
+        &bundled::lib_path(),
+        None,
+        None,
+    );
+    let (parsed, errors) = get_parsed_command_line_of_config_file(
+        config,
+        None,
+        None,
+        &HostAsParseConfigHost(host.clone()),
+        None,
+    );
+    assert!(errors.is_empty(), "config errors: {errors:?}");
+    ts_goport::program::install_new_program(ts_goport::frontend::compiler::ProgramOptions {
+        host,
+        config: Rc::new(parsed.expect("a parsed config")),
+        use_source_of_project_reference: false,
+        single_threaded: Tristate::Unknown,
+        typings_location: String::new(),
+        project_name: String::new(),
+        create_module_resolver: None,
+        skip_module_resolution: false,
+    })
+    .expect("install the program");
+}
+
 /// A compiler host used as a `tsoptions.ParseConfigHost`.
 struct HostAsParseConfigHost(Rc<dyn CompilerHost>);
 
@@ -793,96 +824,8 @@ impl ParseConfigHost for HostAsParseConfigHost {
     }
 }
 
-/// Go `testTraceEvent`: (ph, name, args).
-type TestTraceEvent = (String, String, IndexMap<String, LspAny>);
-
-// Go: checker/tracer_test.go:61 findTestTraceEvent
-fn find_test_trace_event(events: &[TestTraceEvent], phase: &str, name: &str) -> TestTraceEvent {
-    for event in events {
-        if event.0 == phase && event.1 == name {
-            return event.clone();
-        }
-    }
-    panic!("failed to find {phase} event {name:?}");
-}
-
-// Go: checker/tracer_test.go:15 TestTracerPushPreservesEndArgMutations
-// PORT: Go passes the args map to `Push` and mutates it before `pop()`;
-// the end event shows the change and the caller's map never gets
-// "checkerId". The Rust `Push` takes the args by value, so the caller has no
-// map to check, and the change goes through `Pop::args_mut` (what
-// `getVariancesWorker` uses). The trace session is the process global and
-// writes through the OS override, so the test runs in a child process.
-#[test]
-fn test_tracer_push_preserves_end_arg_mutations() {
-    in_child(
-        module_path!(),
-        "test_tracer_push_preserves_end_arg_mutations",
-        || {
-            let map_fs = MapFs::from_map(
-                [(
-                    "/trace",
-                    MapFile {
-                        mode: FileMode::DIR,
-                        ..MapFile::default()
-                    },
-                )],
-                true,
-            );
-            install_map_fs(&map_fs, "/");
-
-            let tr = start_tracing("/trace", "", true /*deterministic*/).expect("StartTracing");
-
-            let args = vec![("id", Arg::Int(1))];
-            let tracer = new_tracer(tr, 7);
-            let mut pop = tracer.push(Phase::CheckTypes, "getVariancesWorker", args, true);
-
-            pop.args_mut()
-                .expect("recorded event")
-                .push(("variances", Arg::Strs(vec!["out".to_string()])));
-            drop(pop);
-
-            tr.stop_tracing().expect("StopTracing");
-
-            let (trace_text, ok) = map_fs.fs().read_file("/trace/trace.json");
-            assert!(ok, "trace.json exists");
-
-            let mut raw_events = LspAny::Null;
-            json_unmarshal(trace_text.as_bytes(), &mut raw_events, &[]).expect("json.Unmarshal");
-            let LspAny::Array(raw_events) = raw_events else {
-                panic!("trace.json is not an array");
-            };
-            let events: Vec<TestTraceEvent> = raw_events
-                .into_iter()
-                .map(|event| {
-                    let LspAny::Object(fields) = event else {
-                        panic!("trace event is not an object");
-                    };
-                    let text = |key: &str| match fields.get(key) {
-                        Some(LspAny::String(s)) => s.clone(),
-                        _ => String::new(),
-                    };
-                    let args = match fields.get("args") {
-                        Some(LspAny::Object(args)) => args.clone(),
-                        _ => IndexMap::new(),
-                    };
-                    (text("ph"), text("name"), args)
-                })
-                .collect();
-
-            let begin_event = find_test_trace_event(&events, "B", "getVariancesWorker");
-            assert_eq!(begin_event.2.get("checkerId"), Some(&LspAny::Number(7.0)));
-            assert_eq!(begin_event.2.get("variances"), None);
-
-            let end_event = find_test_trace_event(&events, "E", "getVariancesWorker");
-            assert_eq!(end_event.2.get("checkerId"), Some(&LspAny::Number(7.0)));
-            let Some(LspAny::Array(variances)) = end_event.2.get("variances") else {
-                panic!("end event has no variances array: {:?}", end_event.2);
-            };
-            assert_eq!(variances, &vec![LspAny::String("out".to_string())]);
-        },
-    );
-}
+// PORT: Go checker/tracer_test.go (`TestTracerPushPreservesEndArgMutations`)
+// went with tracing (DEL-004).
 
 /// TS6059 for a dynamic file outside `rootDir` explains why the file is in
 /// the program. Go (program.go:1861) keys the include reason with

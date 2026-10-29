@@ -3,7 +3,7 @@
 //! and symlink_windows.go. Off Windows also the Go standard library
 //! `filepath.EvalSymlinks` that two of them call.
 //!
-//! OS path helpers that osvfs and fswatch share. Paths are OS paths in the
+//! OS path helpers of osvfs. Paths are OS paths in the
 //! port form (see `vfs::osvfs::os_path`).
 
 use crate::frontend::vfs::FsError;

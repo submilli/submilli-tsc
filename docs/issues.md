@@ -34,7 +34,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tsctests` (6), `compiler_runner` (3) and `support/iovfs.rs` (1). After
   DEL-003 (2026-10-29), which deleted the emit tests and most `tsctests`
   inputs: 61, in `units_platform` (57), `compiler_runner` (3) and
-  `support/iovfs.rs` (1). The `clippy` stage of
+  `support/iovfs.rs` (1). After DEL-004 (2026-10-29), which deleted the
+  fswatch, watch manager and tracing tests and the tsc runner: 58, in
+  `units_platform` (54), `compiler_runner` (3) and `support/iovfs.rs` (1);
+  the files DEL-004 adds or edits add none. The `clippy` stage of
   `scripts/check.sh` runs `--workspace --all-targets`, which skips the
   target because it is `test = false` (as the old CI did), so no gate sees
   them. Found by FND-002, whose harness edits add none.
@@ -59,6 +62,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   It is a Go-emulation panic on input, which the product must not have.
 - Owner: DEL-004 deletes incremental build info; if it is still read by then,
   SAF-006 makes the position conversion fallible.
+- Resolved by DEL-004 (2026-10-29): the incremental program and its build
+  info reader are deleted, so no diagnostic is read from a build info. The
+  position conversion itself is SAF-006's.
 
 ## I-004 — A build info diagnostic with an unknown message key panics
 
@@ -79,3 +85,20 @@ fixes an entry removes it in the same change. IDs are never reused.
   have.
 - Owner: DEL-004 deletes incremental build info; if it is still read by then,
   SAF-006 makes the lookup fallible.
+- Resolved by DEL-004 (2026-10-29): the incremental program and its build
+  info reader are deleted, so no message key is read from a build info.
+  The lookup itself is SAF-006's.
+
+## I-005 — Nested array literals take superlinear time
+
+- Repro: a file `let x = ` followed by n `[` and n `]` and `;`, checked with
+  `submilli-tsc check a.ts` or the fork point's `tsgo --strict --noEmit
+  --pretty false a.ts` (found by the DEL-004 review, 2026-10-29; the base
+  `785fea00` and the candidate take the same time).
+- Observed: n = 2,000 about 0.7 to 1 s, n = 4,000 about 8 s, n = 200,000 did
+  not end in 7 minutes. Whether the time is in the parser or the checker is
+  not known yet.
+- Pin behavior: not measured; the input nests 2n levels, which the product
+  must bound with a limit or a budget, not a hang.
+- Owner: SAF-003 (the parser's nesting limit and budget); if the time is in
+  the checker, SAF-002's budget at the expression checker's entry.

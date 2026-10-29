@@ -10,11 +10,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ts_goport::execute::build::command_line::BuildOptions;
-use ts_goport::execute::incremental::build_info::marshal_any;
-use ts_goport::execute::tsc::compile::{Writer, write_str};
-use ts_goport::execute::tsc::diagnostics::{
-    FormattingOptions, format_diagnostic_with_color_and_context, write_format_diagnostics_to,
+use ts_goport::frontend::diagnosticwriter::{
+    FormattingOptions, Writer, format_diagnostic_with_color_and_context,
+    write_format_diagnostics_to, write_str,
 };
 use ts_goport::frontend::json::{JsonError, MarshalerTo, json_marshal, json_marshal_indent};
 use ts_goport::frontend::prelude::*;
@@ -896,19 +894,112 @@ impl MarshalerTo for TypeAcquisitionJson<'_> {
     }
 }
 
-/// Go JSON v2 marshaling of `core.BuildOptions`.
-pub struct BuildOptionsJson<'a>(pub &'a BuildOptions);
+// ---------------------------------------------------------------------------
+// JSON of option values
+// ---------------------------------------------------------------------------
 
-impl MarshalerTo for BuildOptionsJson<'_> {
-    fn marshal_json_to(&self, enc: &mut String) -> Result<(), JsonError> {
-        let o = self.0;
-        let mut w = OmitZeroWriter::new(enc);
-        w.tristate("dry", o.dry)?;
-        w.tristate("force", o.force)?;
-        w.tristate("verbose", o.verbose)?;
-        w.int_ptr("builders", o.builders)?;
-        w.tristate("stopBuildOnErrors", o.stop_build_on_errors)?;
-        w.tristate("clean", o.clean)?;
-        w.end()
+// Go v2 marshaler for `any` option values (`CompilerOptionsValue`).
+// PORT: moved from `execute/incremental/build_info.rs` (the build info's
+// `Options` marshaler) when DEL-004 deleted the incremental build info;
+// only these tests still marshal option values.
+pub fn marshal_any(enc: &mut String, v: &CompilerOptionsValue) -> Result<(), JsonError> {
+    match v {
+        CompilerOptionsValue::Nil | CompilerOptionsValue::IntPtr(None) => enc.push_str("null"),
+        CompilerOptionsValue::Bool(b) => b.marshal_json_to(enc)?,
+        CompilerOptionsValue::Int(i) | CompilerOptionsValue::IntPtr(Some(i)) => {
+            marshal_int(enc, *i);
+        }
+        CompilerOptionsValue::Number(f) => marshal_float(enc, *f)?,
+        CompilerOptionsValue::String(s) => s.marshal_json_to(enc)?,
+        // Go v2 struct arshaler: `diagnostics.Message` has only unexported
+        // fields and no `json` tags, so marshaling it fails with
+        // `errNoExportedFields` (go-json-experiment fields.go:77).
+        // PORT: v2 also names the JSON pointer and picks "cannot" or
+        // "unable to" at random; this text has neither (see json.rs).
+        CompilerOptionsValue::Message(_) => {
+            return Err(json_error(
+                "json: cannot marshal from Go diagnostics.Message: Go struct has no exported fields",
+            ));
+        }
+        // Go: core/tristate.go:54 MarshalJSON
+        CompilerOptionsValue::Tristate(t) => {
+            enc.push_str(std::str::from_utf8(t.marshal_json()).expect("ascii"));
+        }
+        CompilerOptionsValue::ScriptTarget(k) => marshal_int(enc, i64::from(k.0)),
+        CompilerOptionsValue::ModuleKind(k) => marshal_int(enc, i64::from(k.0)),
+        CompilerOptionsValue::ModuleResolutionKind(k) => marshal_int(enc, i64::from(k.0)),
+        CompilerOptionsValue::ModuleDetectionKind(k) => marshal_int(enc, i64::from(k.0)),
+        CompilerOptionsValue::JsxEmit(k) => marshal_int(enc, i64::from(k.0)),
+        CompilerOptionsValue::NewLineKind(k) => marshal_int(enc, i64::from(k.0)),
+        CompilerOptionsValue::List(list) => {
+            enc.push('[');
+            for (i, item) in list.iter().enumerate() {
+                if i > 0 {
+                    enc.push(',');
+                }
+                marshal_any(enc, item)?;
+            }
+            enc.push(']');
+        }
+        // PORT: Go writes a `map[string]any` (`GoMap`) in map order, which is
+        // random without `Deterministic` (go1.27.1 encoding/json/v2
+        // arshal_any.go:142 marshalObjectAny); the port writes the input
+        // order.
+        CompilerOptionsValue::Map(map) | CompilerOptionsValue::GoMap(map) => {
+            enc.push('{');
+            for (i, (k, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    enc.push(',');
+                }
+                k.marshal_json_to(enc)?;
+                enc.push(':');
+                marshal_any(enc, item)?;
+            }
+            enc.push('}');
+        }
+        CompilerOptionsValue::StringList(list) => list.marshal_json_to(enc)?,
+        // Go v2 writes a nil slice as `[]`.
+        CompilerOptionsValue::NilList => enc.push_str("[]"),
+        // Go `*collections.OrderedMap[string, []string]`: nil is null, and a
+        // nil `[]string` value is `[]`.
+        CompilerOptionsValue::Paths(None) => enc.push_str("null"),
+        CompilerOptionsValue::Paths(Some(map)) => {
+            enc.push('{');
+            for (i, (k, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    enc.push(',');
+                }
+                k.marshal_json_to(enc)?;
+                enc.push(':');
+                item.as_deref().unwrap_or_default().marshal_json_to(enc)?;
+            }
+            enc.push('}');
+        }
+        CompilerOptionsValue::EmptyStruct => enc.push_str("{}"),
     }
+    Ok(())
+}
+
+fn json_error(message: impl Into<String>) -> JsonError {
+    JsonError {
+        message: message.into(),
+    }
+}
+
+fn marshal_int(enc: &mut String, v: i64) {
+    enc.push_str(&v.to_string());
+}
+
+// Go v2 float64 marshaler (`jsonwire.AppendFloat`): ECMA-262 number
+// formatting, except that -0 is "-0".
+fn marshal_float(enc: &mut String, v: f64) -> Result<(), JsonError> {
+    if !v.is_finite() {
+        return Err(json_error(format!("unsupported value: {v}")));
+    }
+    if v == 0.0 && v.is_sign_negative() {
+        enc.push_str("-0");
+    } else {
+        enc.push_str(&ts_goport::jsnum::Number::from(v).to_string());
+    }
+    Ok(())
 }

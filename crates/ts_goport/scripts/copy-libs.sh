@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copies the bundled lib files into <dir>. A noembed build (cargo feature
-# `noembed`) reads them there: next to its binaries, as Go's `hereby lib`
+# `noembed`) reads them there: next to its binary, as Go's `hereby lib`
 # puts them next to a noembed tsgo, and as the npm packages ship them.
 #
 # The set is the one that the default build embeds

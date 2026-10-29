@@ -9,7 +9,9 @@
 > language service, LSP, project service, API server, IPC, content mappers
 > and the wasm build it describes, with their tests, in DEL-001; JavaScript
 > emit (the emitter, transformers, declaration emit, source maps, the emit
-> pool and d.ts twins, `goport_emit`) in DEL-003. ARC-001 replaces this file
+> pool and d.ts twins, `goport_emit`) in DEL-003; the command line (`execute`,
+> the bins, build mode, incremental, watch, `fswatch`, tracing, pprof) in
+> DEL-004, which keeps one binary, `submilli-tsc`. ARC-001 replaces this file
 > with `docs/architecture.md`.
 
 This crate is a line-by-line port of pinned typescript-go

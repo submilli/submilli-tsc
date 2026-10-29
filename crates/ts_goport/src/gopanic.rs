@@ -107,9 +107,9 @@ impl GoPanic {
 /// Go `panic(message)` at a site where the pinned Go panics on the same
 /// input. It is not a port gap, so the run ends as the Go runtime ends it:
 /// guards that keep a run going after a port gap pass it on
-/// (`resume_go_panic`), and the bins write the output so far, print it with
-/// `print_go_panic` and exit `EXIT_GO_PANIC`. Other panics stay port gaps
-/// (`execute::tsc::EXIT_UNPORTED`).
+/// (`resume_go_panic`). The bins of the command line (DEL-004 deleted them)
+/// wrote the output so far, printed it with `print_go_panic` and exited
+/// `EXIT_GO_PANIC`. Other panics stay port gaps.
 #[track_caller]
 pub fn go_panic(message: String) -> ! {
     std::panic::panic_any(GoPanic {

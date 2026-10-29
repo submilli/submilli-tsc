@@ -10,10 +10,9 @@ fn info_has_inference_candidates(info: &InferenceInfo) -> bool {
     !info.candidates().is_empty() || !info.contra_candidates().is_empty()
 }
 
-/// What `enter_check_expression` saved for `exit_check_expression`: the
-/// trace event (it ends when this drops) and Go `saveCurrentNode`.
+/// What `enter_check_expression` saved for `exit_check_expression`: Go
+/// `saveCurrentNode`.
 pub struct EnteredExpression {
-    _trace: Option<crate::tracing::Pop>,
     save_current_node: Node,
 }
 
@@ -33,30 +32,19 @@ impl Checker {
         self.exit_check_expression(node, uninstantiated_type, check_mode, saved)
     }
 
-    /// The start of `check_expression_ex` (Go checker.go:7756-7761): the
-    /// trace event, `currentNode`, and `instantiationCount = 0`.
+    /// The start of `check_expression_ex` (Go checker.go:7756-7761):
+    /// `currentNode` and `instantiationCount = 0`. Go's trace event went with
+    /// tracing (DEL-004).
     #[inline(always)]
     pub fn enter_check_expression(&mut self, node: Node) -> EnteredExpression {
-        let trace = self.tracer.map(|tr| {
-            tr.push(
-                crate::tracing::Phase::Check,
-                "checkExpression",
-                crate::tracing::node_args(node),
-                false,
-            )
-        });
         let save_current_node = self.current_node;
         self.current_node = node;
         self.instantiation_count = 0;
-        EnteredExpression {
-            _trace: trace,
-            save_current_node,
-        }
+        EnteredExpression { save_current_node }
     }
 
     /// The end of `check_expression_ex` (Go checker.go:7763-7768) for the
-    /// type that `check_expression_worker` gave. The trace event ends last
-    /// (Go `defer`).
+    /// type that `check_expression_worker` gave.
     #[inline(always)]
     pub fn exit_check_expression(
         &mut self,
@@ -74,7 +62,6 @@ impl Checker {
             self.check_const_enum_access(node, t);
         }
         self.current_node = saved.save_current_node;
-        drop(saved);
         t
     }
 

@@ -244,17 +244,6 @@ impl Checker {
             let t = self.get_non_missing_type_of_symbol(source_property);
             num_combinations *= self.count_types(t);
             if num_combinations > 25 {
-                if let Some(tr) = self.tracer {
-                    tr.instant(
-                        crate::tracing::Phase::CheckTypes,
-                        "typeRelatedToDiscriminatedType_DepthLimit",
-                        vec![
-                            ("sourceId", source.into()),
-                            ("targetId", target.into()),
-                            ("numCombinations", num_combinations.into()),
-                        ],
-                    );
-                }
                 return Ternary::FALSE;
             }
             if num_combinations == 0 {
@@ -2182,48 +2171,6 @@ impl Checker {
             || self.is_type_parameter_possibly_referenced(check_type, node.false_type());
         root.borrow_mut().distribution_dependent = Some(result);
         result
-    }
-
-    // Go: checker/relater.go:5031 traceUnionsOrIntersectionsTooLarge
-    pub fn trace_unions_or_intersections_too_large(
-        &mut self,
-        _r: &Rc<RefCell<Relater>>,
-        source: TypeId,
-        target: TypeId,
-    ) {
-        let Some(tr) = self.tracer else {
-            return;
-        };
-        if self
-            .ty(source)
-            .flags
-            .intersects(TypeFlags::UNION_OR_INTERSECTION)
-            && self
-                .ty(target)
-                .flags
-                .intersects(TypeFlags::UNION_OR_INTERSECTION)
-        {
-            if (self.ty(source).object_flags & self.ty(target).object_flags)
-                .intersects(ObjectFlags::PRIMITIVE_UNION)
-            {
-                // There's a fast path for comparing primitive unions
-                return;
-            }
-            let source_size = self.ty(source).types().len();
-            let target_size = self.ty(target).types().len();
-            if source_size * target_size > 1_000_000 {
-                tr.instant(
-                    crate::tracing::Phase::CheckTypes,
-                    "traceUnionsOrIntersectionsTooLarge_DepthLimit",
-                    vec![
-                        ("sourceId", source.into()),
-                        ("sourceSize", source_size.into()),
-                        ("targetId", target.into()),
-                        ("targetSize", target_size.into()),
-                    ],
-                );
-            }
-        }
     }
 }
 

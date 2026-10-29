@@ -1592,7 +1592,8 @@ impl Checker {
     /// on the stack and copied with `memcpy`. Callers allocate boxed or
     /// arena data first and only move it in the closure.
     // PORT: Go sets `t.checker = c` and records the type with the tracer; the
-    // checker back pointer and tracer are out of scope. Go `t.id = TypeId(c.TypeCount)`
+    // checker back pointer is out of scope and the tracer went with tracing
+    // (DEL-004). Go `t.id = TypeId(c.TypeCount)`
     // equals the arena index, so the new entry is pushed at that index.
     #[inline(always)]
     pub fn new_type_with(
@@ -1618,9 +1619,6 @@ impl Checker {
             alias: None,
             data: make_data(),
         });
-        if let Some(tracer) = self.tracer {
-            tracer.record_type(id);
-        }
         id
     }
 

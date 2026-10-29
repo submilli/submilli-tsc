@@ -131,8 +131,9 @@ fn locale_file_path(file: &str) -> String {
 #[cold]
 fn locale_file_exit(file: &str, err: &str) -> ! {
     let locale = file.trim_end_matches(".json.gz");
-    // The output so far comes first, as for a panic (bin/tsgo.rs).
-    crate::execute::tsc::stdio::flush_cli_stdout_at_exit();
+    // The output so far comes first. PORT: it was the command line's
+    // stdout until DEL-004 deleted the command line.
+    let _ = std::io::Write::flush(&mut std::io::stdout());
     let text = format!(
         "error: cannot read the {locale} messages: {err}\n\
          This tsc reads them from the loc directory next to it. Install it again.\n"

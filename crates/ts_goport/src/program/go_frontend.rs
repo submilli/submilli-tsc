@@ -193,34 +193,6 @@ impl ParseConfigHost for System {
     }
 }
 
-/// `try_load_with` for the Go frontend.
-pub(super) fn try_load_with(
-    config_path: &str,
-    edit_options: impl FnOnce(&mut CompilerOptions),
-    times: &mut CompileTimes,
-) -> Result<&'static GoProgram, String> {
-    let opts = load_config(config_path, edit_options, times)?;
-    // Go: tsc.go:318 startTracingIfNeeded. PORT: the warning goes to stdout
-    // (Go `sys.Writer()`) as Go bytes, like `trace_from_sys`. A program
-    // version (`try_load_version`) does not trace, as Go tsc starts tracing
-    // only here.
-    if let Some(warning) = crate::tracing::start_tracing_if_needed(&opts.config, false) {
-        let _ = crate::execute::tsc::write_go_output(
-            &mut crate::execute::tsc::stdio::CliStdout,
-            warning.as_bytes(),
-        );
-    }
-    // Go: tsc.go:321 NewProgram, timed by :320 `parseStart`. PORT: the
-    // port's `NewProgram` is `install_new_program`, which also builds the
-    // Go files, as the build task times `new_program` and `new_program_version`.
-    let parse_start = std::time::Instant::now();
-    // No early bind: a caller such as `astdump` reads node flags with no
-    // bind.
-    let program = install_new_program(opts, false);
-    times.parse_time = parse_start.elapsed();
-    program
-}
-
 /// `try_load_version` (program.rs).
 pub(super) fn try_load_version(
     config_path: &str,
@@ -229,7 +201,7 @@ pub(super) fn try_load_version(
     // A new version parses with no current program, like the first load.
     let _scope = crate::core::enter_program(None);
     let cwd = current_directory()?;
-    let opts = load_config(config_path, edit_options, &mut CompileTimes::default())?;
+    let opts = load_config(config_path, edit_options)?;
     let np = Rc::new(new_program(opts));
     Ok(build_program(&np, Entry::Version, cwd, None))
 }
@@ -271,7 +243,7 @@ pub(super) fn update_program_version(
 /// that this thread published before a `FileVersion`, as the language
 /// server parse cache does (`ast::freeable_path`). `tsc --watch` calls it
 /// for each build (`program::mark_freeable_parses`), and
-/// `update_program_version` (`goport_multiprog`) too, where the rule is off
+/// `update_program_version` (the `multiprog` test driver) too, where the rule is off
 /// unless `GOPORT_FREE_FILE_VERSIONS=1`, so a measurement can turn it on
 /// (lsshells M3b). A parse that is not a program file gets none: it is
 /// published static.
@@ -591,7 +563,7 @@ impl SymlinkSeed {
     /// last checker thread that holds them ends.
     fn free(self) {
         if self.stats.is_some() {
-            crate::execute::build::build_task::drop_in_background(self);
+            crate::program::drop_in_background(self);
         }
     }
 
@@ -859,16 +831,15 @@ fn go_files_of_unpublished_stores(
 /// `os.Getwd` text (`*os.SyscallError` "getwd: <errno text>").
 fn current_directory() -> Result<String, String> {
     let cwd = crate::frontend::vfs::os_current_dir()
-        .map_err(|e| format!("getwd: {}", crate::fswatch::syscall::io_error_text(&e)))?;
+        .map_err(|e| format!("getwd: {}", crate::frontend::syscall::io_error_text(&e)))?;
     Ok(tspath::normalize_path(&cwd))
 }
 
 /// Go tsc config parsing and compiler host (tsc.go:213 and :293): the
-/// program options of a load. It records the config time in `times`.
+/// program options of a load.
 fn load_config(
     config_path: &str,
     edit_options: impl FnOnce(&mut CompilerOptions),
-    times: &mut CompileTimes,
 ) -> Result<ProgramOptions, String> {
     let cwd = current_directory()?;
     // Go: sys.FS() is bundled.WrapFS(osvfs.FS()).
@@ -888,7 +859,6 @@ fn load_config(
         fs: fs.clone(),
         current_directory: cwd.clone(),
     };
-    let config_start = std::time::Instant::now();
     let (config, errors) = get_parsed_command_line_of_config_file(
         &config_abs,
         Some(&command_line_options),
@@ -896,7 +866,6 @@ fn load_config(
         &sys,
         None,
     );
-    times.config_time = config_start.elapsed();
     if !errors.is_empty() {
         // Go reports these unrecoverable errors and exits.
         let messages: Vec<String> = errors
@@ -1514,14 +1483,17 @@ fn common_source_directory_of(p: &NewProgram) -> String {
 /// Go `getTraceFromSys` (tsc.go:280) with no testing hooks:
 /// `tsc.GetTraceWithWriterFromSys` (tsc/emit.go:20) writes each localized
 /// trace message and a newline to `sys.Writer()`, which is stdout.
+// PORT: the write error is dropped, as Go's `fmt.Fprintln` result is. The
+// writer was the command line's stdout (`execute::tsc::stdio::CliStdout`)
+// until DEL-004 deleted the command line; it is std's stdout now.
 fn trace_from_sys() -> TraceFn {
     Rc::new(|msg: &'static Message, args: Vec<String>| {
         let text = format_message(msg, &args);
         // PORT: `text` is in the port form (see
         // `scanner_util::GO_STRING_MARKER`); stdout gets its Go bytes.
-        let _ = crate::execute::tsc::write_go_output(
-            &mut crate::execute::tsc::stdio::CliStdout,
-            format!("{text}\n").as_bytes(),
+        let _ = std::io::Write::write_all(
+            &mut std::io::stdout().lock(),
+            &go_string_bytes(&format!("{text}\n")),
         );
     })
 }
@@ -2261,7 +2233,7 @@ pub(super) mod tests {
             std::fs::write(path, text).unwrap();
         }
         let config = format!("{}/tsconfig.json", dir.to_string_lossy().replace('\\', "/"));
-        let opts = load_config(&config, |_| {}, &mut CompileTimes::default()).unwrap();
+        let opts = load_config(&config, |_| {}).unwrap();
         let np = new_program(opts);
         let _ = std::fs::remove_dir_all(&dir);
         np
@@ -2825,12 +2797,7 @@ pub(super) mod tests {
                     (file, text),
                 ],
             );
-            let opts = load_config(
-                &format!("{dir}/tsconfig.json"),
-                |_| {},
-                &mut CompileTimes::default(),
-            )
-            .unwrap();
+            let opts = load_config(&format!("{dir}/tsconfig.json"), |_| {}).unwrap();
             crate::program::TEST_BIND_THREADS.set(Some(2));
             install_new_program(opts, true).unwrap();
             let _ = std::fs::remove_dir_all(&dir);
@@ -2955,7 +2922,7 @@ pub(super) mod tests {
         // LSP: `bind_source_files` builds them after its bind.
         let config = config_of("lsp", false);
         std::thread::spawn(move || {
-            let opts = load_config(&config, |_| {}, &mut CompileTimes::default()).unwrap();
+            let opts = load_config(&config, |_| {}).unwrap();
             let p = super::super::ls_program::new_program(opts, None);
             let version = super::super::ls_program::program_version(&p);
             let built = || {

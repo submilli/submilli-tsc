@@ -1,0 +1,416 @@
+//! Port-only test of the symbol ids that late-bound property names hold
+//! (trunc1, from the infmemo1 skeptic fuzz case g106-36).
+//!
+//! The property name of a unique symbol holds its id (`<prefix>@k4@<id>`,
+//! checker/checker.go:23519 getESSymbolLikeTypeForNode), and the node
+//! builder counts the length of that name toward truncation
+//! (checker/nodebuilderimpl.go:2630 addPropertyToElementList). So the
+//! digits of the id move where `... N more ...` starts.
+//!
+//! At the Go pin (ts#64711) a `valueSymbolLinks` read gives a symbol that
+//! has no id a block id (2^48 + n, 15 digits); only explicit
+//! `ast.GetSymbolId` calls give global ids (`ValueSymbolLinkStore`,
+//! `ast::SymbolIdGenerator`). The first id of `k4` (and of `u` and `C.s`
+//! below) comes from a link read, so its name always has 15 digits, and
+//! every case here shows the members up to `w12`. Before ts#64711 the key
+//! had a global id of 1 to 3 digits, and its digits (which the order of
+//! other id sites set) showed 1 or 2 more members. The expected texts are
+//! the output of `tsgo-oracle-3e9236361fa9 --pretty false` on the same
+//! files (linkids1, `bunsteal3/linkids1/lane/symtrunc`). A key that got a
+//! global id first (an explicit site before its first link read, or a link
+//! read that gives a global id) would show more members.
+//!
+//! followups38 added the ids that `NewChecker` gives to binder symbols
+//! (merge errors) and the programs of one process with `--singleThreaded`
+//! (`tsc -b`, watch), whose counters run on from one program to the next
+//! (`program::CheckerPool::carry_symbol_ids`). idcarry1 added the same for
+//! the default checkers and `--checkers N`.
+
+use crate::support::project_check::ProjectCheck;
+
+const PROJECT: &str = "/home/src/workspaces/project";
+
+const GLOBALS: &str = "interface Array<T> { length: number; [n: number]: T }
+interface Boolean {}
+interface CallableFunction {}
+interface Function {}
+interface IArguments {}
+interface NewableFunction {}
+interface Number {}
+interface Object {}
+interface RegExp {}
+interface String {}
+";
+
+/// The members `w0` to `w{count - 1}`, each with a space after it.
+fn members(count: usize) -> String {
+    (0..count).map(|i| format!("w{i}: number; ")).collect()
+}
+
+/// The `a.ts` of every test: `k4` follows 4 other symbols with ids, and a
+/// name of `pad` letters `a` pads the type text.
+fn a_ts(pad: usize) -> String {
+    format!(
+        "declare const a0: number;
+declare const a1: number;
+declare const a2: number;
+declare const a3: number;
+declare const k4: unique symbol;
+declare const x: {{ [k4]: void; {}: number; {}q: string }};
+const n: number = x;
+",
+        "a".repeat(pad),
+        members(20)
+    )
+}
+
+/// The diagnostics of `tsc -p tsconfig.json --pretty false` plus `extra`
+/// on `files` (name and text) and `a_ts(pad)`, in that order.
+fn check_files(files: &[(&str, String)], pad: usize, extra: &[&str]) -> String {
+    let names: Vec<String> = files
+        .iter()
+        .map(|(name, _)| format!("\"{name}\""))
+        .chain(["\"a.ts\"".to_string()])
+        .collect();
+    let tsconfig = format!(
+        r#"{{"compilerOptions":{{"noLib":true,"skipLibCheck":true,"strict":true,"noEmit":true}},"files":[{}]}}"#,
+        names.join(",")
+    );
+    let mut all = files.to_vec();
+    all.push(("a.ts", a_ts(pad)));
+    all.push(("tsconfig.json", tsconfig));
+    tsc_p(&all, extra)
+}
+
+/// The diagnostics of `tsc -p tsconfig.json --pretty false` plus `extra`
+/// on `files` (name and text; `tsconfig.json` is one of them).
+fn tsc_p(files: &[(&str, String)], extra: &[&str]) -> String {
+    let paths: Vec<(String, &str)> = files
+        .iter()
+        .map(|(name, text)| (format!("{PROJECT}/{name}"), text.as_str()))
+        .collect();
+    let files: Vec<(&str, &str)> = paths
+        .iter()
+        .map(|(path, text)| (path.as_str(), *text))
+        .collect();
+    let mut args = vec!["-p", "tsconfig.json", "--pretty", "false"];
+    args.extend_from_slice(extra);
+    let result = ProjectCheck::new(PROJECT, &files, &args).run();
+    assert_eq!(result.status, 2, "{}", result.output);
+    result.output
+}
+
+/// The diagnostics of `tsc -p tsconfig.json --pretty false` plus `extra`.
+fn check(extra: &[&str]) -> String {
+    check_files(&[("globals.d.ts", GLOBALS.into())], 9, extra)
+}
+
+/// Go's error with the members up to `w{shown - 1}` and `more` hidden.
+/// At the Go pin the key always has a block id: `expected(13, 7)`.
+fn expected(shown: usize, more: usize) -> String {
+    expected_with_pad(9, shown, more)
+}
+
+/// `expected` for `a_ts(pad)`.
+fn expected_with_pad(pad: usize, shown: usize, more: usize) -> String {
+    format!(
+        "a.ts(7,7): error TS2322: Type '{{ [k4]: void; {}: number; {}... {more} more ...; q: string; }}' is not assignable to type 'number'.\n",
+        "a".repeat(pad),
+        members(shown)
+    )
+}
+
+#[test]
+fn unique_symbol_ids_count_as_go_in_the_default_pool() {
+    // The type of `k4` reads its links first: a block id. Go 673a5f17d713
+    // gave it the global id 13 and showed w13.
+    assert_eq!(check(&[]), expected(13, 7));
+}
+
+#[test]
+fn unique_symbol_ids_count_as_go_with_one_checker() {
+    // Go 673a5f17d713: global id 9, w14 showed.
+    assert_eq!(check(&["--checkers", "1"]), expected(13, 7));
+}
+
+/// `declare let d0: number;` to `d{count - 1}`, one per line.
+fn lets(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("declare let d{i}: number;\n"))
+        .collect()
+}
+
+#[test]
+fn pool_checkers_skip_only_the_ids_of_their_own_symbols() {
+    // Each `NewChecker` merges the globals, and its merge errors (TS2451,
+    // hidden by skipLibCheck) give `d0` to `d25` global ids. They are
+    // binder symbols, so Go gives each id once in the pool of 4 checkers.
+    // `k4` gets a block id. Go 673a5f17d713 gave it the global id 47 (4 * 4
+    // + 26 + 5), not 125, and w14 showed with a pad of 8.
+    let files = [
+        ("globals.d.ts", format!("{GLOBALS}{}", lets(26))),
+        ("dup1.d.ts", lets(26)),
+        ("dup2.d.ts", "declare const z: number;\n".into()),
+    ];
+    assert_eq!(check_files(&files, 8, &[]), expected_with_pad(8, 13, 7));
+}
+
+#[test]
+fn merge_error_texts_give_ids_with_one_checker() {
+    // The node builder gives `d0` to `d25` global ids as it writes their
+    // names in the merge errors (nodebuilderimpl.go:975
+    // getNameOfSymbolAsWritten). `k4` gets a block id. Go 673a5f17d713 gave
+    // it the global id 35 and showed w13.
+    let files = [
+        ("globals.d.ts", format!("{GLOBALS}{}", lets(26))),
+        ("dup1.d.ts", lets(26)),
+        ("dup2.d.ts", "declare const z: number;\n".into()),
+    ];
+    assert_eq!(
+        check_files(&files, 9, &["--checkers", "1"]),
+        expected(13, 7)
+    );
+}
+
+// PORT: `private_name_ids_count_on_across_the_projects_of_tsc_b_single_threaded` counted the symbol ids that the declaration emit of p1 gave and went with emit (DEL-003).
+
+// PORT: `ids_count_on_across_the_projects_of_tsc_b_single_threaded`,
+// `ids_count_on_across_watch_cycles_single_threaded` and
+// `ids_count_on_across_watch_cycles` counted the ids that the programs of
+// one `tsc -b` or `tsc -w` process carry from one build to the next
+// (`program::CheckerPool::carry_symbol_ids`); they went with build and
+// watch mode (DEL-004).
+
+// followups38 items 2 and 4 (R186 reviewer item 1). In
+// `c.valueSymbolLinks.Get(s).f = <call>` Go reads the links of the new
+// symbol `s` (and gives its id) before the call on the right side, and a
+// `links := c.valueSymbolLinks.Get(s)` comes right after `s` is made.
+// `binder.GetSymbolNameForPrivateIdentifier` gives an id to the symbol that
+// it gets: the class, or the symbol of the type that the site looks in. Each
+// test below puts the first id of `u` on the right side of one such site
+// (or after the private name site). At Go 673a5f17d713 the global id of `u`
+// was at a digit boundary (10 or 100, `--checkers 1`), so the old order
+// showed one more member. At the Go pin `u` gets a block id at its first
+// link read, so both orders give the same text: the tests now check that
+// no site gives `u` a global id first. The expected texts are the output of
+// `tsgo-oracle-3e9236361fa9 -p tsconfig.json --pretty false --checkers 1`
+// on the same files.
+//
+// The other sites have no case that changes the output:
+// - padObjectLiteralType: the implied type of the binding pattern
+//   (getTypeFromObjectBindingPattern) reads the type of each element first.
+// - the `args` symbol of combineUnionOrIntersectionParameters: the loop
+//   before it reads the type at each position of the shorter signature, so
+//   the right side can only give ids to tuple element symbols.
+// - createSymbolWithType: each caller reads the links of the source first,
+//   except getUndefinedProperty and createCombinedSymbolForOverloadFailure.
+//   Their sources (object literal properties, parameters) are never the
+//   symbol of a unique symbol.
+// - the JSX children symbol: the right side can give ids, but only to the
+//   element and `length` symbols of a new tuple target (createTupleType).
+//   No name holds their ids.
+// - reportUnmatchedProperty: the error then prints the source class, which
+//   gives it its id in the old order too, and nothing between gives an id.
+
+/// The diagnostics of `--checkers 1` for one site. `decl.d.ts` holds `u`
+/// and `decl` (not checked: skipLibCheck). `a.ts` holds `fill` declarations
+/// that take one id each, `site`, and `xq`: a type that holds `[key]` and a
+/// pad of `pad` letters `p`. `z.ts` holds `after`, checked after `a.ts`.
+fn check_site(
+    decl: &str,
+    site: &str,
+    after: Option<&str>,
+    key: &str,
+    fill: usize,
+    pad: usize,
+) -> String {
+    let fillers: String = (0..fill)
+        .map(|i| format!("declare const zf{i}: number;\n"))
+        .collect();
+    let mut files = vec![
+        ("globals.d.ts", GLOBALS.to_string()),
+        (
+            "decl.d.ts",
+            format!("declare const u: unique symbol;\n{decl}"),
+        ),
+        (
+            "a.ts",
+            format!(
+                "{fillers}{site}declare const xq: {{ [{key}]: void; {}: number; {}q: string }};\nconst nq: number = xq;\n",
+                "p".repeat(pad),
+                members(20)
+            ),
+        ),
+    ];
+    if let Some(after) = after {
+        files.push(("z.ts", after.to_string()));
+    }
+    let names: Vec<String> = files
+        .iter()
+        .map(|(name, _)| format!("\"{name}\""))
+        .collect();
+    let tsconfig = format!(
+        r#"{{"compilerOptions":{{"noLib":true,"skipLibCheck":true,"strict":true,"noEmit":true,"target":"es2020"}},"files":[{}]}}"#,
+        names.join(",")
+    );
+    files.push(("tsconfig.json", tsconfig));
+    tsc_p(&files, &["--checkers", "1"])
+}
+
+/// Go's error on `xq` at `line` of `a.ts` (`check_site`): with a block id
+/// for the key, the members up to `w12` show.
+fn site_error(line: usize, key: &str, pad: usize) -> String {
+    format!(
+        "a.ts({line},7): error TS2322: Type '{{ [{key}]: void; {}: number; {}... 7 more ...; q: string; }}' is not assignable to type 'number'.\n",
+        "p".repeat(pad),
+        members(13)
+    )
+}
+
+#[test]
+fn binding_pattern_symbols_get_ids_before_their_types() {
+    // getTypeFromObjectBindingPattern: `b` gets its id, then its default
+    // `u` (Go 673a5f17d713: 9 and 10).
+    let site = "function f({ a, b = u }) { return [a, b]; }\n";
+    assert_eq!(
+        check_site("", site, None, "u", 2, 11),
+        "a.ts(3,14): error TS7031: Binding element 'a' implicitly has an 'any' type.\n".to_string()
+            + &site_error(5, "u", 11)
+    );
+}
+
+#[test]
+fn spread_symbols_get_ids_before_their_union_type() {
+    // getSpreadType: the merged `a` gets its id before the union of
+    // `typeof u` and `string`.
+    let decl = "declare const l: { a: typeof u };\ndeclare const r: { a?: string };\n";
+    assert_eq!(
+        check_site(decl, "const s = { ...l, ...r };\n", None, "u", 89, 10),
+        site_error(92, "u", 10)
+    );
+}
+
+#[test]
+fn partial_spread_symbols_get_ids_before_their_types() {
+    // tryMergeUnionOfObjectTypeAndEmptyObject: the optional `a` gets its id
+    // before the type of `o.a`.
+    let decl = "declare const o: { a: typeof u } | undefined;\n";
+    assert_eq!(
+        check_site(decl, "const s = { ...o };\n", None, "u", 1, 11),
+        site_error(4, "u", 11)
+    );
+}
+
+#[test]
+fn spread_symbol_copies_get_ids_before_their_types() {
+    // getSpreadSymbol: the copy of the readonly `a` gets its id before the
+    // type of `o.a`.
+    let decl = "declare const o: { readonly a: typeof u };\n";
+    assert_eq!(
+        check_site(decl, "const s = { ...o };\n", None, "u", 1, 11),
+        site_error(4, "u", 11)
+    );
+}
+
+#[test]
+fn object_literal_properties_get_ids_before_the_pattern_error() {
+    // checkObjectLiteral: `zz` gets its id before the error text prints the
+    // implied type of the pattern, which gives `u` its id.
+    let decl = "declare const v: { k: typeof u };\n";
+    assert_eq!(
+        check_site(decl, "const { a = v } = { a: 1, zz: 2 };\n", None, "u", 87, 10),
+        "a.ts(88,27): error TS2353: Object literal may only specify known properties, and 'zz' does not exist in type '{ a?: { k: unique symbol; } | undefined; }'.\n".to_string()
+            + &site_error(90, "u", 10)
+    );
+}
+
+#[test]
+fn reverse_mapped_properties_get_ids_before_their_source() {
+    // resolveReverseMappedTypeMembers: the inferred `s` gets its id before
+    // `C.s`, the unique symbol whose id the key `[C.s]` holds.
+    let decl = "declare class C { static readonly s: unique symbol; }
+type Box<T> = { v: T };
+declare function un<T>(x: { [K in keyof T]: Box<T[K]> }): T;
+";
+    assert_eq!(
+        check_site(decl, "const r = un(C);\n", None, "C.s", 89, 8),
+        "a.ts(90,14): error TS2345: Argument of type 'typeof C' is not assignable to parameter of type '{ readonly s: Box<unknown>; prototype: Box<unknown>; }'.
+  Types of property 's' are incompatible.
+    Type 'typeof C.s' is not assignable to type 'Box<unknown>'.
+"
+        .to_string()
+            + &site_error(92, "C.s", 8)
+    );
+}
+
+#[test]
+fn import_attribute_symbols_get_ids_before_their_values() {
+    // checkImportAttributesExpression: `type` gets its id before its value
+    // `u` (an error, but Go checks it).
+    let decl = "interface ImportAttributes { type?: unknown }\n";
+    let site = "import { k } from \"./z\" with { type: u };\n";
+    assert_eq!(
+        check_site(decl, site, Some("export const k = 1;\n"), "u", 3, 11),
+        "a.ts(4,25): error TS2823: Import attributes are only supported when the '--module' option is set to 'esnext', 'node18', 'node20', 'nodenext', or 'preserve'.
+a.ts(4,38): error TS2858: Import attribute values must be string literal expressions.
+"
+        .to_string()
+            + &site_error(6, "u", 11)
+    );
+}
+
+#[test]
+fn private_name_lookups_give_the_class_its_id() {
+    // The return type of `m` checks `this.#x`
+    // (lookupSymbolForPrivateIdentifierDeclaration), which gives `C` its id
+    // before `u`. Go gives `C` its id when it binds `z.ts`. `C` is checked
+    // after `u`.
+    let after = "class C {\n  #x = 1;\n  m() { return this.#x; }\n}\n";
+    assert_eq!(
+        check_site(
+            "declare const i: C;\n",
+            "const r = i.m();\n",
+            Some(after),
+            "u",
+            88,
+            10
+        ),
+        site_error(91, "u", 10)
+    );
+}
+
+#[test]
+fn private_name_assertion_calls_give_the_class_its_id() {
+    // The return type of `m` narrows `v` through the assertion call
+    // `this.#a(v)` (getTypeOfDottedName), which gives `C` its id before `u`.
+    let after = "class C {
+  #a(x: unknown): asserts x is number {}
+  m(v: unknown) { this.#a(v); return v; }
+}
+";
+    assert_eq!(
+        check_site(
+            "declare const i: C;\n",
+            "const r = i.m(0);\n",
+            Some(after),
+            "u",
+            87,
+            10
+        ),
+        site_error(90, "u", 10)
+    );
+}
+
+#[test]
+fn this_private_name_contextual_types_give_the_this_type_its_id() {
+    // getContextualTypeForAssignmentExpression: the contextual type of the
+    // right side of `this.#x = ...` looks up `#x` in the `this` type
+    // `Other`, which gives `Other` its id before `u`. The left side
+    // `this.#x` and its error do not give `Other` an id.
+    let site = "class K { #x = () => 0; m() { function g(this: Other) { this.#x = () => 1; } return g; } }\n";
+    assert_eq!(
+        check_site("interface Other { a: number }\n", site, None, "u", 85, 10),
+        "a.ts(86,62): error TS2339: Property '#x' does not exist on type 'Other'.\n".to_string()
+            + &site_error(88, "u", 10)
+    );
+}

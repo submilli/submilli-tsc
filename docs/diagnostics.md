@@ -144,7 +144,8 @@ introduces them, with the `docs/divergences.md` row.
 ## Today's output, and the target
 
 The pinned checker on a typical model-written mistake list (probe of
-2026-10-28, `--pretty false`):
+2026-10-28, `--pretty false`; since DEL-004 `submilli-tsc check probe.ts`
+prints the same lines, `tests/submilli_tsc.rs`):
 
 ```ts
 interface User { id: number; name: string; email?: string }

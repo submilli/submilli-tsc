@@ -18,7 +18,9 @@
 //!   length is a multiple of 2 MiB. So the 2.5 to 7 MiB steps land at
 //!   unaligned addresses, and the blocks at their ends take 4 KiB pages.
 //!
-//! `jemalloc_layout` runs once in `main` (bin/tsgo.rs, bin/goport.rs):
+//! `jemalloc_layout` ran once in `main` of the bins (bin/tsgo.rs,
+//! bin/goport.rs) until DEL-004 kept one binary, which does not call it;
+//! DEL-005 deletes this module. It does:
 //! - For B: in each arena, one allocation of 4 MiB with 4 MiB alignment,
 //!   freed at once. It needs 8 MiB - 4 KiB in one piece, so the arena skips
 //!   to its 8 MiB step. Its later steps (10, 12, 14 MiB and on) are all
