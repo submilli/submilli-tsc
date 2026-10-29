@@ -22,7 +22,9 @@ pub struct ParseTask {
     pub path: Path,
     pub file: Option<Rc<ParsedSourceFile>>,
     pub lib_file: Option<Rc<LibFile>>,
-    pub redirected_parse_task: Option<ParseTaskRef>,
+    // PORT: Go `redirectedParseTask`, the task of a project reference's
+    // output or source in place of this file, went with project references
+    // (DEL-012).
     pub sub_tasks: Vec<ParseTaskRef>,
     pub loaded: bool,
     pub started_sub_tasks: bool,
@@ -87,14 +89,8 @@ impl ParseTask {
             // exists only to carry its processing diagnostic, so nothing is parsed.
             return;
         }
-        let redirect = loader
-            .project_reference_file_mapper
-            .borrow()
-            .get_parse_file_redirect(&new_has_file_name(&self.normalized_file_path, &self.path));
-        if !redirect.is_empty() {
-            self.redirect(loader, &redirect);
-            return;
-        }
+        // PORT: Go loads the project reference redirect of the file here
+        // (`getParseFileRedirect`); DEL-012 deleted project references.
 
         // PORT: Go skips this check for a content mapper supplemental task
         // (tsgo#4712); DEL-001 deleted the content mappers.
@@ -218,19 +214,6 @@ impl ParseTask {
         loader.resolve_imports_and_module_augmentations(self, taken);
         // PORT: Go adds a sub task for each content mapper supplemental file
         // here (tsgo#4712); DEL-001 deleted the content mappers.
-    }
-
-    // Go: filesparser.go:187 (*parseTask).redirect
-    pub fn redirect(&mut self, _loader: &FileLoader, file_name: &str) {
-        let redirected = Rc::new(RefCell::new(ParseTask {
-            normalized_file_path: normalize_path(file_name),
-            lib_file: self.lib_file.clone(),
-            include_reason: self.include_reason.clone(),
-            ..Default::default()
-        }));
-        self.redirected_parse_task = Some(redirected.clone());
-        // increaseDepth and elideOnDepth are not copied to redirects, otherwise their depth would be double counted.
-        self.sub_tasks = vec![redirected];
     }
 
     // Go: filesparser.go:198 (*parseTask).loadAutomaticTypeDirectives
@@ -394,7 +377,6 @@ impl Drop for ParseTaskLinks {
                 let mut task = task.borrow_mut();
                 task.sub_tasks = Vec::new();
                 task.loaded_task = None;
-                task.redirected_parse_task = None;
             }
         }
     }
@@ -561,27 +543,6 @@ impl FilesParser {
             let mut queue = lock(&pool.shared.queue);
             queue.cached = cached;
             queue.freeable = freeable;
-        }
-        // A program that does not use the sources of its references loads
-        // their output `.d.ts` files in place of the sources (Go
-        // `getParseFileRedirect`), so the workers parse those.
-        if !loader.opts.can_use_project_reference_source() {
-            let redirects: FxHashMap<String, (String, Path)> = loader
-                .project_reference_file_mapper
-                .borrow()
-                .source_to_project_reference
-                .values()
-                .filter(|reference| !reference.output_dts.is_empty())
-                .map(|reference| {
-                    let output = reference.output_dts.clone();
-                    let path = loader.to_path(&output);
-                    (reference.source.clone(), (output, path))
-                })
-                .collect();
-            pool.shared
-                .has_redirects
-                .store(!redirects.is_empty(), AtomicOrdering::Relaxed);
-            lock(&pool.shared.queue).redirects = redirects;
         }
         let prefetch = PrefetchGuard::install(pool.shared.clone());
         self.start(loader, tasks, 0);
@@ -835,11 +796,8 @@ impl FilesParser {
             let mut load_sub_tasks = start_subtasks;
             if !task_by_file_name.borrow().loaded {
                 task_by_file_name.borrow_mut().load(loader);
-                if task_by_file_name.borrow().redirected_parse_task.is_some() {
-                    // Always load redirected task
-                    load_sub_tasks = true;
-                    data.borrow_mut().started_sub_tasks = true;
-                }
+                // PORT: Go always loads the subtask of a redirected task
+                // here; DEL-012 deleted project references.
             }
             // ts#64632: a later arrival that lowers the depth starts the
             // subtasks again at the new depth, so each file ends at its
@@ -892,12 +850,6 @@ impl FilesParser {
             file_include_reasons: Rc::new(FileIncludeReasons::with_capacity(total_file_count)),
             ..IncludeProcessor::default()
         };
-        let mut output_file_to_project_reference_source: Option<FxHashMap<Path, String>> =
-            if !loader.opts.can_use_project_reference_source() {
-                Some(FxHashMap::default())
-            } else {
-                None
-            };
         let mut type_resolutions_in_file: FxHashMap<
             Path,
             ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>,
@@ -959,7 +911,6 @@ impl FilesParser {
             files_by_path: &'a mut FxHashMap<Path, Rc<ParsedSourceFile>>,
             tasks_seen_by_name_ignore_case: &'a mut Option<FxHashMap<String, ParseTaskRef>>,
             include_processor: &'a mut IncludeProcessor,
-            output_file_to_project_reference_source: &'a mut Option<FxHashMap<Path, String>>,
             file_maps: &'a mut FileMapSink,
             type_resolutions_in_file:
                 &'a mut FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
@@ -1012,6 +963,13 @@ impl FilesParser {
 
             /// Adds `reason` to the reasons of slot `index`, whose data is
             /// the data of `task`.
+            // Go: filesparser.go:594 (*filesParser).addIncludeReason, for a
+            // loaded task (a task with a redirect went with project
+            // references, DEL-012).
+            // PORT: Go can append a nil reason. Only the automatic type
+            // directive root task has no reason, and `collectFiles` never
+            // passes it here, so a nil reason is skipped. The reason goes to
+            // the slot of the task's data (`WalkSlot::reasons`).
             fn push_reason(
                 &mut self,
                 index: usize,
@@ -1021,27 +979,6 @@ impl FilesParser {
                 let slot = &mut self.slots[index];
                 slot.owner.get_or_insert_with(|| task.clone());
                 slot.reasons.push(reason.clone());
-            }
-
-            // Go: filesparser.go:594 (*filesParser).addIncludeReason
-            // PORT: Go can append a nil reason. Only the automatic type
-            // directive root task has no reason, and `collectFiles` never
-            // passes it here, so a nil reason is skipped. The reason goes to
-            // the slot of the task's data (`WalkSlot::reasons`).
-            fn add_include_reason(
-                &mut self,
-                task: &ParseTaskRef,
-                reason: Option<&Rc<FileIncludeReason>>,
-            ) {
-                let t = task.borrow();
-                if let Some(redirected) = &t.redirected_parse_task {
-                    self.add_include_reason(redirected, reason);
-                } else if t.loaded
-                    && let Some(reason) = reason
-                {
-                    let index = self.slot_of(Self::data_key(&t));
-                    self.push_reason(index, task, reason);
-                }
             }
 
             /// Puts the reasons of the slot of task data `key` into
@@ -1083,33 +1020,22 @@ impl FilesParser {
                     // to the reasons for including files.
                     let (loaded_task, add_reason) = {
                         let l = listed.borrow();
-                        if l.redirected_parse_task.is_none() && !l.is_for_automatic_type_directive {
-                            (l.loaded_task.clone(), true)
-                        } else {
+                        if l.is_for_automatic_type_directive {
                             (None, false)
+                        } else {
+                            (l.loaded_task.clone(), true)
                         }
                     };
                     let task = loaded_task.as_ref().unwrap_or(listed);
-                    let (loaded, redirected) = {
-                        let t = task.borrow();
-                        (t.loaded, t.redirected_parse_task.is_some())
-                    };
-                    // Go: `addIncludeReason` before the `loaded` check. A
-                    // redirect gives the reason to its target here. Else
-                    // only a loaded task gets it, below, through the slot
+                    // Go: `addIncludeReason` before the `loaded` check. Only
+                    // a loaded task gets the reason, below, through the slot
                     // that the visit looks up anyway.
-                    if add_reason && redirected {
-                        self.add_include_reason(task, listed.borrow().include_reason.as_ref());
-                    }
-                    if !loaded {
+                    if !task.borrow().loaded {
                         continue;
                     }
                     let data_key = Self::data_key(&task.borrow());
                     let index = self.slot_of(data_key);
-                    if add_reason
-                        && !redirected
-                        && let Some(reason) = &listed.borrow().include_reason
-                    {
+                    if add_reason && let Some(reason) = &listed.borrow().include_reason {
                         self.push_reason(index, task, reason);
                     }
 
@@ -1300,18 +1226,9 @@ impl FilesParser {
                     // Each task data is walked once (`seen`), so no outer
                     // walk borrows this task now.
                     let mut t = task.borrow_mut();
-                    // Exclude automatic type directive tasks from include reason processing,
-                    // as these are internal implementation details and should not contribute
-                    // to the reasons for including files.
-                    if let Some(redirected) = &t.redirected_parse_task {
-                        if !loader.opts.can_use_project_reference_source() {
-                            self.output_file_to_project_reference_source
-                                .as_mut()
-                                .expect("outputFileToProjectReferenceSource is set when project reference source is not used")
-                                .insert(redirected.borrow().path.clone(), t.file_name());
-                        }
-                        continue;
-                    }
+                    // PORT: Go records the source of a redirected task's
+                    // output here (`outputFileToProjectReferenceSource`);
+                    // DEL-012 deleted project references.
 
                     if t.is_for_automatic_type_directive {
                         let type_resolutions = std::mem::take(&mut t.type_resolutions_in_file);
@@ -1393,8 +1310,6 @@ impl FilesParser {
                 files_by_path: &mut files_by_path,
                 tasks_seen_by_name_ignore_case: &mut tasks_seen_by_name_ignore_case,
                 include_processor: &mut include_processor,
-                output_file_to_project_reference_source:
-                    &mut output_file_to_project_reference_source,
                 file_maps,
                 type_resolutions_in_file: &mut type_resolutions_in_file,
                 jsx_runtime_import_specifiers: &mut jsx_runtime_import_specifiers,
@@ -1457,7 +1372,6 @@ impl FilesParser {
             files: all_files,
             duplicate_source_files,
             files_by_path,
-            project_reference_file_mapper: Some(loader.project_reference_file_mapper.clone()),
             resolved_modules: Arc::new(resolved_modules),
             type_resolutions_in_file: Rc::new(type_resolutions_in_file),
             source_file_meta_datas: Rc::new(source_file_meta_datas),
@@ -1469,8 +1383,6 @@ impl FilesParser {
             lib_files: Rc::new(lib_files_map),
             missing_files,
             include_processor,
-            output_file_to_project_reference_source: output_file_to_project_reference_source
-                .map(Rc::new),
             redirect_targets_map: redirect_targets_map.map(Rc::new),
             redirect_files_by_path: redirect_files_by_path.map(Rc::new),
         }
@@ -1869,9 +1781,7 @@ struct WorkerMeta {
 // thread, so the resolutions run ahead on the workers.
 pub(crate) struct FilePrep {
     meta: SourceFileMetaData,
-    /// The config name of the project reference redirect, or empty.
-    redirect: String,
-    /// The containing file of the resolutions (Go `getRedirectForResolution`).
+    /// The containing file of the resolutions: the parsed file's name.
     containing_file: String,
     synthetic: SyntheticImports,
     /// The number of `file.imports`.
@@ -2005,18 +1915,16 @@ impl FilePrep {
     }
 
     /// True when the worker resolved with the loader's inputs: the
-    /// metadata, the redirect and the containing file, the same synthetic
-    /// imports and import count.
+    /// metadata and the containing file, the same synthetic imports and
+    /// import count.
     pub(crate) fn fits(
         &self,
         meta: &SourceFileMetaData,
-        redirect: &str,
         containing_file: &str,
         synthetic: &SyntheticImports,
         imports: usize,
     ) -> bool {
         self.meta == *meta
-            && self.redirect == redirect
             && self.containing_file == containing_file
             && self.synthetic == *synthetic
             && self.imports == imports
@@ -2417,12 +2325,6 @@ struct PrefetchQueue {
     /// the host asks for it (`CompilerHost::freeable_worker_parses`). Empty
     /// otherwise: every worker parse is static.
     freeable: Arc<FxHashSet<String>>,
-    /// The source files of the project references whose output `.d.ts`
-    /// file the loader loads in their place, by source file name, and the
-    /// output file name and path (`get_parse_file_redirect`, a program
-    /// that does not use the sources of its references). A request for
-    /// such a source queues its output.
-    redirects: FxHashMap<String, (String, Path)>,
     next_job: usize,
     closed: bool,
     /// The workers that wait on `PrefetchShared::ready` and no wake has
@@ -2447,7 +2349,6 @@ impl PrefetchQueue {
         if self.closed || self.next_job >= DETACHED_STORE_LIMIT {
             return None;
         }
-        let (opts, script_kind) = self.redirected(opts, script_kind);
         if let Some(job) = self.by_name.get(&opts.file_name) {
             return Some(job);
         }
@@ -2490,38 +2391,11 @@ impl PrefetchQueue {
     fn job_of(&mut self, request: PrefetchRequest) -> Option<Arc<PrefetchJob>> {
         let (opts, script_kind) = match request {
             PrefetchRequest::New(opts, script_kind) => (opts, script_kind),
-            PrefetchRequest::Known(file_name) => {
-                let file_name = match self.redirects.get(&file_name) {
-                    Some((output, _)) => output,
-                    None => &file_name,
-                };
-                return self.by_name.get(file_name);
-            }
+            PrefetchRequest::Known(file_name) => return self.by_name.get(&file_name),
         };
         match self.by_name.get(&opts.file_name) {
             Some(job) => Some(job),
             None => self.add(opts, script_kind),
-        }
-    }
-
-    /// The parse that the loader makes for a request of `opts`: of the
-    /// output `.d.ts` file of a redirected source (`redirects`), with the
-    /// guessed options of `queue_names`, else of `opts`.
-    fn redirected(
-        &self,
-        opts: SourceFileParseOptions,
-        script_kind: ScriptKind,
-    ) -> (SourceFileParseOptions, ScriptKind) {
-        match self.redirects.get(&opts.file_name) {
-            Some((file_name, path)) => (
-                SourceFileParseOptions {
-                    file_name: file_name.clone(),
-                    path: path.clone(),
-                    external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
-                },
-                get_script_kind_from_file_name(file_name),
-            ),
-            None => (opts, script_kind),
         }
     }
 
@@ -2576,19 +2450,6 @@ struct WorkerResolveConfig {
     /// The cache that the loader's resolver reads (`FileLoader::shared_resolution`).
     /// `None`: the worker answers are only hints for the parse queue.
     shared: Option<Arc<SharedResolutionCache>>,
-    /// The project references of the files in `redirects`: config name
-    /// and options.
-    references: Vec<(String, CompilerOptions)>,
-    /// The source and output `.d.ts` files of the project references, by
-    /// path: the source file name and the index in `references`. Go
-    /// resolves the references of such a file with the reference's
-    /// options, from its source file (`getRedirectForResolution`).
-    // PORT: Go's third rule, the real path of a `.d.ts` file under
-    // node_modules with `preserveSymlinks`, is not here: the worker
-    // resolves such a file without a redirect, and the loader, which
-    // resolves it with one, takes none of those answers (`FilePrep::fits`
-    // and the cache key).
-    redirects: FxHashMap<Path, (String, usize)>,
     /// True when the workers find the metadata of each file and resolve
     /// its names for the loader (`FilePrep`): the loader takes worker
     /// answers, and `GOPORT_LOAD_PREP` is not `0`.
@@ -2623,53 +2484,25 @@ impl WorkerResolveConfig {
         {
             return None;
         }
-        // Only a loader that takes worker answers needs the redirects: the
-        // answer of a redirected file is another cache key.
-        let mut references = Vec::new();
-        let mut redirects = FxHashMap::default();
-        if shared.is_some() {
-            let mapper = loader.project_reference_file_mapper.borrow();
-            let mut index_of: FxHashMap<*const ParsedCommandLine, usize> = FxHashMap::default();
-            // Go `getRedirectForResolution` tries the sources first, so a
-            // source entry replaces an output entry of the same path.
-            let outputs = mapper.output_dts_to_project_reference.iter();
-            let sources = mapper.source_to_project_reference.iter();
-            for (path, reference) in outputs.chain(sources) {
-                let Some(resolved) = reference.resolved.upgrade() else {
-                    continue;
-                };
-                let index = *index_of.entry(Rc::as_ptr(&resolved)).or_insert_with(|| {
-                    references.push((
-                        resolved.config_name().to_string(),
-                        (**resolved.compiler_options()).clone(),
-                    ));
-                    references.len() - 1
-                });
-                redirects.insert(path.clone(), (reference.source.clone(), index));
-            }
-        }
         Some(WorkerResolveConfig {
             options: (**options).clone(),
             typings_location: loader.opts.typings_location.clone(),
             project_name: loader.opts.project_name.clone(),
             prep: shared.is_some() && load_prep_enabled(),
             shared,
-            references,
-            redirects,
             names: load_names_enabled(),
             commit: load_commit_enabled(),
         })
     }
 
     /// The config of the early pool of `config` (`start_default_lib_prefetch`):
-    /// `of_loader` of a tsc loader with no project references and a new
-    /// shared resolution cache. `None` when such a loader
-    /// shares no resolution cache (`process_all_program_files`).
+    /// `of_loader` of a tsc loader with a new shared resolution cache.
+    /// `None` when such a loader shares no resolution cache
+    /// (`process_all_program_files`).
     fn of_config(config: &ParsedCommandLine) -> Option<Self> {
         let options = config.compiler_options();
         if !super::file_loader::workers_resolve_imports(options)
             || options.trace_resolution == Tristate::True
-            || config.has_project_references()
         {
             return None;
         }
@@ -2678,8 +2511,6 @@ impl WorkerResolveConfig {
             typings_location: String::new(),
             project_name: String::new(),
             shared: Some(Arc::default()),
-            references: Vec::new(),
-            redirects: FxHashMap::default(),
             prep: load_prep_enabled(),
             names: load_names_enabled(),
             commit: load_commit_enabled(),
@@ -2697,8 +2528,6 @@ impl WorkerResolveConfig {
             && self.options == other.options
             && self.typings_location == other.typings_location
             && self.project_name == other.project_name
-            && self.references == other.references
-            && self.redirects == other.redirects
             && self.prep == other.prep
             && self.names == other.names
             && self.commit == other.commit
@@ -2713,8 +2542,6 @@ struct PrefetchShared {
     jobs: Arc<JobMap>,
     /// `job_map_enabled` when the pool started.
     job_map: bool,
-    /// True when `PrefetchQueue::redirects` has an entry.
-    has_redirects: AtomicBool,
     ready: Condvar,
     /// `queue.closed`, which a worker reads between resolutions.
     closed: AtomicBool,
@@ -2973,7 +2800,6 @@ impl PrefetchShared {
             }),
             jobs,
             job_map: job_map_enabled(),
-            has_redirects: AtomicBool::new(false),
             ready: Condvar::new(),
             closed: AtomicBool::new(false),
             config,
@@ -3176,13 +3002,7 @@ impl PrefetchShared {
     fn settled(&self, request: &PrefetchRequest) -> bool {
         let file_name = match request {
             PrefetchRequest::New(opts, _) => &opts.file_name,
-            // Without the queue lock the redirects are not known.
-            PrefetchRequest::Known(file_name)
-                if !self.has_redirects.load(AtomicOrdering::Relaxed) =>
-            {
-                file_name
-            }
-            _ => return false,
+            PrefetchRequest::Known(file_name) => file_name,
         };
         !file_name.ends_with("/lib.dom.d.ts")
             && self
@@ -3945,25 +3765,23 @@ fn run_prefetch_worker(shared: &PrefetchShared) {
                     WORKER_READS.fetch_add(1, AtomicOrdering::Relaxed);
                     result.meta = meta.clone();
                 }
-                let (refs, synthetic) = match result
-                    .as_mut()
-                    .and_then(|result| result.parse.as_mut())
-                {
-                    Some(parse) => {
-                        // The synthetic imports read the parse, which
-                        // the loader takes.
-                        let synthetic = meta.as_ref().and(resolver.as_ref()).zip(prep_config).map(
-                            |(resolver, config)| {
-                                resolver.synthetic_imports(config, &job.opts.path, &parse.file)
-                            },
-                        );
-                        (
-                            Some(Arc::new(FileRefs::take_from(parse))),
-                            synthetic.map(|synthetic| (synthetic, names)),
-                        )
-                    }
-                    None => (None, None),
-                };
+                let (refs, synthetic) =
+                    match result.as_mut().and_then(|result| result.parse.as_mut()) {
+                        Some(parse) => {
+                            // The synthetic imports read the parse, which
+                            // the loader takes.
+                            let synthetic = meta
+                                .as_ref()
+                                .and(resolver.as_ref())
+                                .zip(prep_config)
+                                .map(|(resolver, _)| resolver.synthetic_imports(&parse.file));
+                            (
+                                Some(Arc::new(FileRefs::take_from(parse))),
+                                synthetic.map(|synthetic| (synthetic, names)),
+                            )
+                        }
+                        None => (None, None),
+                    };
                 (result, refs, synthetic)
             }
         };
@@ -4005,26 +3823,6 @@ fn run_prefetch_worker(shared: &PrefetchShared) {
 struct WorkerResolver {
     resolver: DefaultResolver,
     options: Rc<CompilerOptions>,
-    /// The project reference redirects of `WorkerResolveConfig::references`,
-    /// made on first use.
-    redirects: RefCell<Vec<Option<Rc<WorkerRedirect>>>>,
-}
-
-/// Go `module.ResolvedProjectReference` of a project reference, for a
-/// parse worker: the reference's config name and options.
-struct WorkerRedirect {
-    config_name: String,
-    options: Rc<CompilerOptions>,
-}
-
-impl ModuleResolvedProjectReference for WorkerRedirect {
-    fn config_name(&self) -> &str {
-        &self.config_name
-    }
-
-    fn compiler_options(&self) -> Option<Rc<CompilerOptions>> {
-        Some(self.options.clone())
-    }
 }
 
 /// Go `module.ResolutionHost` of a worker resolver.
@@ -4086,40 +3884,7 @@ impl WorkerResolver {
         // (`SharedResolutionCache::end_package_json_reads`).
         resolver.caches.worker_package_json_reads = Some(WorkerPackageJsonReads::default());
         set_worker_lookup_log(log_lookups);
-        WorkerResolver {
-            resolver,
-            options,
-            redirects: RefCell::new(vec![None; config.references.len()]),
-        }
-    }
-
-    /// The redirect of reference `index` of `config`.
-    fn redirect(&self, config: &WorkerResolveConfig, index: usize) -> Rc<WorkerRedirect> {
-        self.redirects.borrow_mut()[index]
-            .get_or_insert_with(|| {
-                let (config_name, options) = &config.references[index];
-                Rc::new(WorkerRedirect {
-                    config_name: config_name.clone(),
-                    options: worker_options(options),
-                })
-            })
-            .clone()
-    }
-
-    /// The project reference redirect of the file of `path`: the source
-    /// file and the redirect. Go resolves the references of a source file
-    /// or an output `.d.ts` file of a project reference with the
-    /// reference's options, from its source file
-    /// (`getRedirectForResolution`).
-    fn redirect_of<'c>(
-        &self,
-        config: &'c WorkerResolveConfig,
-        path: &Path,
-    ) -> Option<(&'c str, Rc<WorkerRedirect>)> {
-        config
-            .redirects
-            .get(path)
-            .map(|(source, index)| (source.as_str(), self.redirect(config, *index)))
+        WorkerResolver { resolver, options }
     }
 
     /// Go `loadSourceFileMetaData` of `file_name` with the program's
@@ -4164,27 +3929,15 @@ impl WorkerResolver {
         })
     }
 
-    /// The synthetic imports of the parse `file` of `path`, with the
-    /// options of its redirect.
-    fn synthetic_imports(
-        &self,
-        config: &WorkerResolveConfig,
-        path: &Path,
-        file: &ParsedSourceFile,
-    ) -> SyntheticImports {
-        match self.redirect_of(config, path) {
-            Some((_, redirect)) => SyntheticImports::of(file, &redirect.options),
-            None => SyntheticImports::of(file, &self.options),
-        }
+    /// The synthetic imports of the parse `file`.
+    fn synthetic_imports(&self, file: &ParsedSourceFile) -> SyntheticImports {
+        SyntheticImports::of(file, &self.options)
     }
 
     /// Resolves the type reference directives and imports of `refs` as
     /// `ParseTask::load` does (`resolve_type_reference_directives`,
     /// `resolve_imports_and_module_augmentations`), and adds to `names`
-    /// the files that the loader would add. A source file or an output
-    /// `.d.ts` file of a project reference resolves with the reference's
-    /// options, from its source file (`redirect_of`). Stops when the queue
-    /// closes.
+    /// the files that the loader would add. Stops when the queue closes.
     ///
     /// With `prep` (the file's metadata and synthetic imports), the
     /// synthetic imports resolve too, and the answers go to the loader
@@ -4209,27 +3962,12 @@ impl WorkerResolver {
             return None;
         };
         let file_name = refs.file_name.as_str();
-        let redirect = if config.redirects.is_empty() {
-            None
-        } else {
-            let path = to_path(
-                file_name,
-                &shared.config.current_directory,
-                shared.config.use_case_sensitive_file_names,
-            );
-            self.redirect_of(config, &path)
-        };
-        let (containing_file, options) = match &redirect {
-            Some((source, redirect)) => (*source, redirect.options.clone()),
-            None => (file_name, self.options.clone()),
-        };
+        let containing_file = file_name;
+        let options = self.options.clone();
         // Another module resolution kind panics in the resolver.
         if !super::file_loader::workers_resolve_imports(&options) {
             return None;
         }
-        let redirect = redirect
-            .as_ref()
-            .map(|(_, redirect)| &**redirect as &dyn ModuleResolvedProjectReference);
         let (meta, synthetic, import_names) = match prep {
             Some(PrepInput {
                 meta,
@@ -4268,7 +4006,6 @@ impl WorkerResolver {
                 &reference.file_name,
                 containing_file,
                 mode,
-                redirect,
             );
             if resolved.is_resolved() {
                 names.push(normalize_path(&resolved.resolved_file_name));
@@ -4280,13 +4017,7 @@ impl WorkerResolver {
         let answers_from = synthetic
             .as_ref()
             .and(config.shared.as_deref())
-            .map(|cache| {
-                (
-                    cache,
-                    get_directory_path(containing_file),
-                    get_redirect_config_name(redirect),
-                )
-            });
+            .map(|cache| (cache, get_directory_path(containing_file)));
         let synthetic_names = synthetic
             .as_ref()
             .map_or(0, |synthetic| synthetic.names().count());
@@ -4364,15 +4095,10 @@ impl WorkerResolver {
             // `moduleResolutionError`, fileloader.go:901).
             let (resolved, _, err) =
                 self.resolver
-                    .resolve_module_name(specifier, containing_file, mode, redirect);
+                    .resolve_module_name(specifier, containing_file, mode);
             debug_assert!(err.is_none(), "the default resolver failed on {specifier}");
-            if let Some((cache, directory, redirect_name)) = &answers_from {
-                let answer = cache.get_module(&(
-                    directory.as_str(),
-                    specifier,
-                    mode,
-                    redirect_name.as_str(),
-                ));
+            if let Some((cache, directory)) = &answers_from {
+                let answer = cache.get_module(&(directory.as_str(), specifier, mode));
                 // The commit reads the stored answer, which the loader
                 // takes, not `resolved`.
                 if let Some(committed) = &mut commit {
@@ -4396,10 +4122,9 @@ impl WorkerResolver {
             }
             names.push(normalize_path(resolved_file_name));
         }
-        let (_, _, redirect) = answers_from?;
+        answers_from?;
         Some(FilePrep {
             meta,
-            redirect,
             containing_file: containing_file.to_string(),
             synthetic: synthetic?,
             imports: refs.import_specifiers.len(),

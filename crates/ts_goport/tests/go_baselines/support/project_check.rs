@@ -350,11 +350,10 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
             .borrow_mut()
             .extend_from_slice(format!("{text}\n").as_bytes());
     });
-    let compiler_host = new_cached_fs_compiler_host(&cwd, fs.clone(), lib_path, None, Some(trace));
+    let compiler_host = new_cached_fs_compiler_host(&cwd, fs.clone(), lib_path, Some(trace));
     tsprogram::install_new_program(ProgramOptions {
         host: compiler_host,
         config,
-        use_source_of_project_reference: false,
         single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),

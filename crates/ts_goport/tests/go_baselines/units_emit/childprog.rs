@@ -63,12 +63,11 @@ pub(crate) fn new_program_with_config(
     cwd: &str,
     config: Rc<ParsedCommandLine>,
 ) -> Rc<NewProgram> {
-    let host = new_compiler_host(cwd, bundled::wrap_fs(fs), &bundled::lib_path(), None, None);
+    let host = new_compiler_host(cwd, bundled::wrap_fs(fs), &bundled::lib_path(), None);
     ls_program::new_program(
         ProgramOptions {
             host,
             config,
-            use_source_of_project_reference: false,
             single_threaded: Tristate::Unknown,
             typings_location: String::new(),
             project_name: String::new(),

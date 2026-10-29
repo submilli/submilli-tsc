@@ -325,14 +325,12 @@ pub fn new_resolution_state<'a>(
     is_type_reference_directive: bool,
     resolution_mode: ResolutionMode,
     compiler_options: &Rc<CompilerOptions>,
-    redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     resolver: &'a DefaultResolver,
     trace_builder: Option<Rc<RefCell<Tracer>>>,
 ) -> ResolutionState<'a> {
-    let mut state = ResolutionState::zero(
-        resolver,
-        get_compiler_options_with_redirect(compiler_options, redirected_reference),
-    );
+    // PORT: Go takes a `redirectedReference` and uses its options
+    // (`GetCompilerOptionsWithRedirect`); DEL-012 deleted project references.
+    let mut state = ResolutionState::zero(resolver, compiler_options.clone());
     state.name = name.to_string();
     state.containing_directory = containing_directory.to_string();
     state.tracer = trace_builder;
@@ -364,21 +362,6 @@ pub fn new_resolution_state<'a>(
         state.conditions = get_conditions(compiler_options, resolution_mode);
     }
     state
-}
-
-// Go: module/resolver.go:325 GetCompilerOptionsWithRedirect
-#[must_use]
-pub fn get_compiler_options_with_redirect(
-    compiler_options: &Rc<CompilerOptions>,
-    redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
-) -> Rc<CompilerOptions> {
-    let Some(redirected_reference) = redirected_reference else {
-        return compiler_options.clone();
-    };
-    if let Some(options_from_redirect) = redirected_reference.compiler_options() {
-        return options_from_redirect;
-    }
-    compiler_options.clone()
 }
 
 // Go: module/resolver.go:335 DefaultResolver (ts#64519)
@@ -543,23 +526,6 @@ impl DefaultResolver {
     }
 }
 
-impl Tracer {
-    // Go: module/resolver.go:416 tracer.traceResolutionUsingProjectReference
-    pub fn trace_resolution_using_project_reference(
-        &mut self,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
-    ) {
-        if let Some(redirected_reference) = redirected_reference {
-            if redirected_reference.compiler_options().is_some() {
-                self.write(
-                    diag::Using_compiler_options_of_project_reference_redirect_0,
-                    args![redirected_reference.config_name()],
-                );
-            }
-        }
-    }
-}
-
 impl DefaultResolver {
     // Go: module/resolver.go:422 ResolveTypeReferenceDirective
     pub fn resolve_type_reference_directive(
@@ -567,7 +533,6 @@ impl DefaultResolver {
         type_reference_directive_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (Rc<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>) {
         let containing_directory = get_directory_path(containing_file);
         let trace_builder = self.new_trace_builder();
@@ -579,7 +544,6 @@ impl DefaultResolver {
             containing_directory: containing_directory.clone(),
             type_reference_name: type_reference_directive_name.to_string(),
             resolution_mode,
-            redirect_config_name: get_redirect_config_name(redirected_reference),
             from_inferred_types_containing_file,
         };
 
@@ -608,8 +572,7 @@ impl DefaultResolver {
         }
 
         self.caches.start_package_json_log();
-        let compiler_options =
-            get_compiler_options_with_redirect(&self.compiler_options, redirected_reference);
+        let compiler_options = &self.compiler_options;
 
         let (type_roots, from_config) =
             compiler_options.get_effective_type_roots(self.host.get_current_directory());
@@ -623,7 +586,6 @@ impl DefaultResolver {
                     type_roots.join(",")
                 ],
             );
-            trace_builder.trace_resolution_using_project_reference(redirected_reference);
         }
 
         let mut state = new_resolution_state(
@@ -631,8 +593,7 @@ impl DefaultResolver {
             &containing_directory,
             true, /*isTypeReferenceDirective*/
             resolution_mode,
-            &compiler_options,
-            redirected_reference,
+            compiler_options,
             self,
             trace_builder.clone(),
         );
@@ -676,14 +637,12 @@ impl DefaultResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>, Option<GoError>) {
         let (result, trace) = self.resolve_module_name_worker(
             module_name,
             containing_file,
             &get_directory_path(containing_file),
             resolution_mode,
-            redirected_reference,
         );
         (result, trace, None)
     }
@@ -701,7 +660,6 @@ impl DefaultResolver {
             containing_directory,
             containing_directory,
             resolution_mode,
-            None,
         );
         (result, trace, None)
     }
@@ -717,19 +675,14 @@ impl DefaultResolver {
         containing_file: &str,
         containing_directory: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>) {
         let trace_builder = self.new_trace_builder();
 
-        let redirect_config_name = get_redirect_config_name(redirected_reference);
         // PORT: the cache lookups use the key's parts; the key itself is
-        // made only for a new entry (`ModuleKey`).
-        let key_parts = (
-            containing_directory,
-            module_name,
-            resolution_mode,
-            redirect_config_name.as_str(),
-        );
+        // made only for a new entry (`ModuleKey`). Go's key also has the
+        // config name of the project reference redirect, which DEL-012
+        // deleted.
+        let key_parts = (containing_directory, module_name, resolution_mode);
 
         if trace_builder.is_none() {
             if let Some(cached) = self.caches.module_resolution_cache.get(&key_parts) {
@@ -765,15 +718,12 @@ impl DefaultResolver {
         let cache_key = ModuleResolutionCacheKey::from_parts(key_parts);
 
         self.caches.start_package_json_log();
-        let compiler_options =
-            get_compiler_options_with_redirect(&self.compiler_options, redirected_reference);
+        let compiler_options = &self.compiler_options;
         if let Some(trace_builder) = &trace_builder {
-            let mut trace_builder = trace_builder.borrow_mut();
-            trace_builder.write(
+            trace_builder.borrow_mut().write(
                 diag::Resolving_module_0_from_1,
                 args![module_name, containing_file],
             );
-            trace_builder.trace_resolution_using_project_reference(redirected_reference);
         }
 
         let module_resolution = compiler_options.get_module_resolution_kind();
@@ -800,8 +750,7 @@ impl DefaultResolver {
                 containing_directory,
                 false, /*isTypeReferenceDirective*/
                 resolution_mode,
-                &compiler_options,
-                redirected_reference,
+                compiler_options,
                 self,
                 trace_builder.clone(),
             );
@@ -875,18 +824,14 @@ impl DefaultResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> Option<ResolvedModule> {
-        let compiler_options =
-            get_compiler_options_with_redirect(&self.compiler_options, redirected_reference);
         let containing_directory = get_directory_path(containing_file);
         let mut state = new_resolution_state(
             module_name,
             &containing_directory,
             false, /*isTypeReferenceDirective*/
             resolution_mode,
-            &compiler_options,
-            redirected_reference,
+            &self.compiler_options,
             self,
             None,
         );
@@ -925,7 +870,6 @@ impl DefaultResolver {
             false,            /*isTypeReferenceDirective*/
             ModuleKind::NONE, // resolutionMode,
             &self.compiler_options,
-            None, // redirectedReference,
             self,
             trace_builder.clone(),
         );
@@ -959,7 +903,6 @@ impl DefaultResolver {
             false, /*isTypeReferenceDirective*/
             ModuleKind::COMMON_JS,
             &self.compiler_options,
-            None,
             self,
             None,
         );

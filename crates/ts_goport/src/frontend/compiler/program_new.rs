@@ -15,12 +15,12 @@ use std::cell::OnceCell;
 // the program keeps only the config and the hosts.
 // PORT: `CreateCheckerPool` is the `create_checker_pool` argument of
 // `ls_program::new_program` (the checker pool stays in program.rs).
-// `Tracing` went with tracing (DEL-004).
+// `Tracing` went with tracing (DEL-004). `UseSourceOfProjectReference` went
+// with project references (DEL-012).
 #[derive(Clone)]
 pub struct ProgramOptions {
     pub host: Rc<dyn CompilerHost>,
     pub config: Rc<ParsedCommandLine>,
-    pub use_source_of_project_reference: bool,
     pub single_threaded: Tristate,
     pub typings_location: String,
     pub project_name: String,
@@ -41,7 +41,6 @@ impl ProgramOptions {
         (
             ProgramConfig {
                 config: self.config,
-                use_source_of_project_reference: self.use_source_of_project_reference,
                 single_threaded: self.single_threaded,
                 typings_location: self.typings_location,
                 project_name: self.project_name,
@@ -58,10 +57,10 @@ impl ProgramOptions {
 /// Go `compiler.ProgramConfig`: the options that a program keeps and that
 /// an updated program shares (ts#64519).
 // Go: program.go:44 ProgramConfig
+// PORT: no `UseSourceOfProjectReference` (see `ProgramOptions`).
 #[derive(Clone)]
 pub struct ProgramConfig {
     pub config: Rc<ParsedCommandLine>,
-    pub use_source_of_project_reference: bool,
     pub single_threaded: Tristate,
     pub typings_location: String,
     pub project_name: String,
@@ -86,18 +85,6 @@ pub struct ProgramHosts {
 #[derive(Clone, Default)]
 pub struct ProgramFactories {
     pub create_module_resolver: Option<CreateModuleResolver>,
-}
-
-impl ProgramConfig {
-    // Go: program.go:65 (*ProgramConfig).canUseProjectReferenceSource
-    pub fn can_use_project_reference_source(&self) -> bool {
-        self.use_source_of_project_reference
-            && !self
-                .config
-                .compiler_options()
-                .disable_source_of_project_reference_redirect
-                .is_true()
-    }
 }
 
 /// Go `lazyValue[T]`.
@@ -209,13 +196,6 @@ impl NewProgram {
         self.resolver.as_ref().expect("program resolver is not set")
     }
 
-    pub(crate) fn mapper(&self) -> std::cell::Ref<'_, ProjectReferenceFileMapper> {
-        self.project_reference_file_mapper
-            .as_ref()
-            .expect("program project reference file mapper is not set")
-            .borrow()
-    }
-
     // Go: program.go:146 (*Program).FileExists
     pub fn file_exists(&self, path: &str) -> bool {
         self.host().fs().file_exists(path)
@@ -295,100 +275,12 @@ impl NewProgram {
             .unwrap_or_default()
     }
 
-    // Go: program.go:207 (*Program).GetSourceOfProjectReferenceIfOutputIncluded
-    // gets the original file that was included in program
-    // this returns original source file name when including output of project reference
-    // otherwise same name
-    pub fn get_source_of_project_reference_if_output_included(
-        &self,
-        file: &dyn HasFileName,
-    ) -> String {
-        if let Some(source) = self
-            .output_file_to_project_reference_source
-            .as_ref()
-            .and_then(|sources| sources.get(&file.path()))
-        {
-            return source.clone();
-        }
-        file.file_name()
-    }
-
-    // Go: program.go:215 (*Program).GetProjectReferenceFromSource
-    pub fn get_project_reference_from_source(
-        &self,
-        path: &Path,
-    ) -> Option<Rc<SourceOutputAndProjectReference>> {
-        self.mapper().get_project_reference_from_source(path)
-    }
-
-    // Go: program.go:220 (*Program).IsSourceFromProjectReference
-    pub fn is_source_from_project_reference(&self, path: &Path) -> bool {
-        self.mapper().is_source_from_project_reference(path)
-    }
-
-    // Go: program.go:224 (*Program).GetProjectReferenceFromOutputDts
-    pub fn get_project_reference_from_output_dts(
-        &self,
-        path: &Path,
-    ) -> Option<Rc<SourceOutputAndProjectReference>> {
-        self.mapper().get_project_reference_from_output_dts(path)
-    }
-
-    // Go: program.go:228 (*Program).GetResolvedProjectReferenceFor
-    pub fn get_resolved_project_reference_for(
-        &self,
-        path: &Path,
-    ) -> (Option<Rc<ParsedCommandLine>>, bool) {
-        self.mapper().get_resolved_reference_for(path)
-    }
-
-    // Go: program.go:232 (*Program).GetRedirectForResolution
-    pub fn get_redirect_for_resolution(
-        &self,
-        file: &dyn HasFileName,
-    ) -> Option<Rc<ParsedCommandLine>> {
-        let (redirect, _) = self.mapper().get_redirect_for_resolution(file);
-        redirect
-    }
-
-    // Go: program.go:237 (*Program).GetParseFileRedirect
-    pub fn get_parse_file_redirect(&self, file_name: &str) -> String {
-        self.mapper()
-            .get_parse_file_redirect(&new_has_file_name(file_name, &self.to_path(file_name)))
-    }
-
-    // Go: program.go:246 (*Program).GetResolvedProjectReferences
-    pub fn get_resolved_project_references(&self) -> Vec<Option<Rc<ParsedCommandLine>>> {
-        self.mapper().get_resolved_project_references()
-    }
-
-    // Go: program.go:250 (*Program).RangeResolvedProjectReference
-    pub fn range_resolved_project_reference(
-        &self,
-        f: impl FnMut(
-            &Path,
-            Option<&Rc<ParsedCommandLine>>,
-            Option<&Rc<ParsedCommandLine>>,
-            usize,
-        ) -> bool,
-    ) -> bool {
-        self.mapper().range_resolved_project_reference(f)
-    }
-
-    // Go: program.go:254 (*Program).RangeResolvedProjectReferenceInChildConfig
-    pub fn range_resolved_project_reference_in_child_config(
-        &self,
-        child_config: &Rc<ParsedCommandLine>,
-        f: impl FnMut(
-            &Path,
-            Option<&Rc<ParsedCommandLine>>,
-            Option<&Rc<ParsedCommandLine>>,
-            usize,
-        ) -> bool,
-    ) -> bool {
-        self.mapper()
-            .range_resolved_project_reference_in_child_config(child_config, f)
-    }
+    // PORT: Go `GetSourceOfProjectReferenceIfOutputIncluded`,
+    // `GetProjectReferenceFromSource`, `IsSourceFromProjectReference`,
+    // `GetProjectReferenceFromOutputDts`, `GetResolvedProjectReferenceFor`,
+    // `GetRedirectForResolution`, `GetParseFileRedirect`,
+    // `GetResolvedProjectReferences` and the `RangeResolvedProjectReference`
+    // pair (program.go:207 to 258) went with project references (DEL-012).
 
     // Go: program.go:261 (*Program).CaseSensitivity (ts#64159)
     // PORT: the Rust tspath helpers take `ComparePathsOptions` for Go
@@ -412,6 +304,9 @@ impl NewProgram {
     }
 
     // Go: program.go:276 (*Program).GetSourceFileFromReference
+    // PORT: Go looks each name up with `getSourceFileWithRedirect`, which
+    // also tries a project reference's parse file redirect; DEL-012 deleted
+    // project references, so the lookup by path is the whole of it.
     /** This should have similar behavior to 'processSourceFile' without diagnostics or mutation. */
     pub fn get_source_file_from_reference(
         &self,
@@ -452,11 +347,10 @@ impl NewProgram {
                 }
             }
 
-            return self.get_source_file_with_redirect(&file_name, &self.to_path(&file_name));
+            return self.get_source_file(&file_name);
         }
         if allow_non_ts_extensions {
-            let extensionless =
-                self.get_source_file_with_redirect(&file_name, &self.to_path(&file_name));
+            let extensionless = self.get_source_file(&file_name);
             if extensionless.is_some() {
                 return extensionless;
             }
@@ -465,10 +359,7 @@ impl NewProgram {
         // Only try adding extensions from the first supported group (which should be .ts/.tsx/.d.ts)
         for ext in &supported_extensions[0] {
             let file_name_with_extension = format!("{file_name}{ext}");
-            let result = self.get_source_file_with_redirect(
-                &file_name_with_extension,
-                &self.to_path(&file_name_with_extension),
-            );
+            let result = self.get_source_file(&file_name_with_extension);
             if result.is_some() {
                 return result;
             }
@@ -751,13 +642,7 @@ fn slices_equal_func<T>(s1: &[T], s2: &[T], eq: impl Fn(&T, &T) -> bool) -> bool
 impl NewProgram {
     // Go: program.go:494 (*Program).needsImportHelpersImportSpecifier
     pub fn needs_import_helpers_import_specifier(&self, file: &ParsedSourceFile) -> bool {
-        let (redirect, _) = self.mapper().get_redirect_for_resolution(file);
-        let options_for_file = get_compiler_options_with_redirect(
-            self.opts.config.compiler_options(),
-            redirect
-                .as_deref()
-                .map(|r| r as &dyn ModuleResolvedProjectReference),
-        );
+        let options_for_file = self.opts.config.compiler_options();
         if !options_for_file.import_helpers.is_true() {
             return false;
         }
@@ -797,16 +682,10 @@ impl NewProgram {
         if !file.is_js() && file.script_kind != ScriptKind::TSX {
             return String::new();
         }
-        let (redirect, _) = self.mapper().get_redirect_for_resolution(file);
-        let options_for_file = get_compiler_options_with_redirect(
-            self.opts.config.compiler_options(),
-            redirect
-                .as_deref()
-                .map(|r| r as &dyn ModuleResolvedProjectReference),
-        );
+        let options_for_file = self.opts.config.compiler_options();
         get_jsx_runtime_import(
-            &super::file_loader::get_jsx_implicit_import_base_of_file(&options_for_file, file),
-            &options_for_file,
+            &super::file_loader::get_jsx_implicit_import_base_of_file(options_for_file, file),
+            options_for_file,
         )
     }
 }

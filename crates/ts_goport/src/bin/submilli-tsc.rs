@@ -191,12 +191,10 @@ fn run_check(check: &Check) -> Result<Report, String> {
     );
     // Go: execute/tsc.go:293 NewCachedFSCompilerHost and :321 NewProgram,
     // as `tsc` makes the program of a command line with file names.
-    let host =
-        new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None, None);
+    let host = new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None);
     program::install_new_program(ProgramOptions {
         host,
         config: Rc::new(config),
-        use_source_of_project_reference: false,
         single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),

@@ -39,28 +39,15 @@ impl NewProgram {
 
     // Go: program.go:2111 (*Program).GetSourceFileForResolvedModule
     // ts#64159: a lookup by the resolution's path. An empty path misses, as
-    // in Go; then only the parse redirect of the name can give a file.
+    // in Go.
+    // PORT: Go `getSourceFileWithRedirect` (program.go:2115) also tries the
+    // parse file redirect of the name, a project reference's file; DEL-012
+    // deleted project references, so the lookup by path is the whole of it.
     pub fn get_source_file_for_resolved_module(
         &self,
         resolved: &ResolvedModule,
     ) -> Option<Rc<ParsedSourceFile>> {
-        self.get_source_file_with_redirect(&resolved.resolved_file_name, &resolved.resolved_path)
-    }
-
-    // Go: program.go:2115 (*Program).getSourceFileWithRedirect
-    pub fn get_source_file_with_redirect(
-        &self,
-        file_name: &str,
-        path: &Path,
-    ) -> Option<Rc<ParsedSourceFile>> {
-        let file = self.get_source_file_by_path(path);
-        if file.is_none() {
-            let filename = self.get_parse_file_redirect(file_name);
-            if !filename.is_empty() {
-                return self.get_source_file(&filename);
-            }
-        }
-        file
+        self.get_source_file_by_path(&resolved.resolved_path)
     }
 
     // Go: program.go:2126 (*Program).FilesByPath
@@ -482,12 +469,7 @@ impl NewProgram {
             .as_ref()
             .expect("program has a resolver");
         self.symlink_cache_seed().finish(|dep, package_json_name| {
-            resolver.resolve_package_directory(
-                dep,
-                package_json_name,
-                RESOLUTION_MODE_COMMON_JS,
-                None,
-            )
+            resolver.resolve_package_directory(dep, package_json_name, RESOLUTION_MODE_COMMON_JS)
         })
     }
 
@@ -804,10 +786,13 @@ impl NewProgram {
     }
 
     // Go: program.go:1780 (*Program).GetEmitModuleFormatOfFile
+    // PORT: this and the per-file queries below read the program's options
+    // where Go reads those of the file's project reference
+    // (`getCompilerOptionsForFile`); DEL-012 deleted project references.
     pub fn get_emit_module_format_of_file(&self, source_file: &dyn HasFileName) -> ModuleKind {
         get_emit_module_format_of_file_worker(
             &source_file.file_name(),
-            &self.mapper().get_compiler_options_for_file(source_file),
+            self.opts.config.compiler_options(),
             &self.get_source_file_meta_data(&source_file.path()),
         )
     }
@@ -822,7 +807,7 @@ impl NewProgram {
             &source_file.file_name(),
             &self.get_source_file_meta_data(&source_file.path()),
             location,
-            &self.mapper().get_compiler_options_for_file(source_file),
+            self.opts.config.compiler_options(),
         )
     }
 
@@ -833,9 +818,7 @@ impl NewProgram {
     ) -> ResolutionMode {
         get_implied_node_format_for_emit_worker(
             &source_file.file_name(),
-            self.mapper()
-                .get_compiler_options_for_file(source_file)
-                .get_emit_module_kind(),
+            self.opts.config.compiler_options().get_emit_module_kind(),
             &self.get_source_file_meta_data(&source_file.path()),
         )
     }
@@ -850,7 +833,7 @@ impl NewProgram {
             &source_file.file_name(),
             &self.get_source_file_meta_data(&source_file.path()),
             location,
-            Some(&self.mapper().get_compiler_options_for_file(source_file)),
+            Some(self.opts.config.compiler_options()),
         )
     }
 
@@ -889,7 +872,7 @@ impl NewProgram {
         super::file_loader::get_default_resolution_mode_for_file(
             &source_file.file_name(),
             &self.get_source_file_meta_data(&source_file.path()),
-            &self.mapper().get_compiler_options_for_file(source_file),
+            self.opts.config.compiler_options(),
         )
     }
 
@@ -989,13 +972,8 @@ pub fn source_file_may_be_emitted(
     }
 
     // Check other conditions for file emit
-    // Source files from referenced projects are not emitted
-    if host
-        .get_project_reference_from_source(source_file.path())
-        .is_some()
-    {
-        return false;
-    }
+    // PORT: Go does not emit the source files of referenced projects here;
+    // DEL-012 deleted project references.
 
     // Any non json file should be emitted
     if source_file.script_kind != ScriptKind::JSON {

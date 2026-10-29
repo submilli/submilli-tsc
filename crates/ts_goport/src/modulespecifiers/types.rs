@@ -72,6 +72,9 @@ pub enum ResultKind {
     None,
     NodeModules,
     Paths,
+    // PORT: no constructor since DEL-012: Go's `ResultKindRedirect` is the
+    // result of a project reference redirect. The variant mirrors Go's enum
+    // until ARC-007 (D-041).
     Redirect,
     Relative,
     Ambient,
@@ -86,11 +89,12 @@ pub struct ModuleSpecifiersResult {
 }
 
 // Go: modulespecifiers/types.go:42 ModulePath
+// PORT: Go's `IsRedirect` marks the output of a project reference, which
+// DEL-012 deleted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModulePath {
     pub file_name: String,
     pub is_in_node_modules: bool,
-    pub is_redirect: bool,
 }
 
 // Go: modulespecifiers/types.go:48 ModuleSpecifierGenerationHost
@@ -116,12 +120,10 @@ pub trait ModuleSpecifierGenerationHost {
         self.get_current_directory()
     }
 
-    fn get_project_reference_from_source(
-        &self,
-        path: &tspath::Path,
-    ) -> Option<Arc<SourceOutputAndProjectReference>>;
+    // PORT: Go's `GetProjectReferenceFromSource` and
+    // `GetSourceOfProjectReferenceIfOutputIncluded` went with project
+    // references (DEL-012).
     fn get_redirect_targets(&self, path: &tspath::Path) -> Vec<String>;
-    fn get_source_of_project_reference_if_output_included(&self, file: Node) -> String;
 
     fn file_exists(&self, path: &str) -> bool;
 

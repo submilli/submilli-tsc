@@ -336,22 +336,9 @@ impl ModuleSpecifierGenerationHost for ProgramHost {
         crate::program::get_current_directory().to_string()
     }
 
-    // Go: compiler/program.go:215 GetProjectReferenceFromSource
-    fn get_project_reference_from_source(
-        &self,
-        path: &tspath::Path,
-    ) -> Option<Arc<SourceOutputAndProjectReference>> {
-        crate::program::get_project_reference_from_source(path)
-    }
-
     // Go: compiler/program.go:199 GetRedirectTargets
     fn get_redirect_targets(&self, path: &tspath::Path) -> Vec<String> {
         crate::program::get_redirect_targets(path)
-    }
-
-    // Go: compiler/program.go:207 GetSourceOfProjectReferenceIfOutputIncluded
-    fn get_source_of_project_reference_if_output_included(&self, file: Node) -> String {
-        crate::program::get_source_of_project_reference_if_output_included(file)
     }
 
     fn file_exists(&self, path: &str) -> bool {

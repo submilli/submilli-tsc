@@ -19,7 +19,6 @@ pub use crate::prelude::*;
 
 // Names that exist in both the crate prelude and the frontend.
 pub use crate::frontend::outputpaths::*;
-pub use crate::frontend::tsoptions::SourceOutputAndProjectReference;
 // Go `internal/symlinks` is ported in modulespecifiers.
 pub use crate::frontend::compiler::{get_source_files_to_emit, source_file_may_be_emitted};
 pub use crate::frontend::module::types;

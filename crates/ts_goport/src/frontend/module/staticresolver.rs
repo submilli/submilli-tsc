@@ -155,7 +155,6 @@ impl StaticResolver {
         containing_file: &str,
         containing_directory: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (
         Option<Arc<ResolvedModule>>,
         Vec<DiagAndArgs>,
@@ -170,12 +169,8 @@ impl StaticResolver {
         if !self.resolutions.fallback_to_resolver {
             return (None, Vec::new(), None);
         }
-        self.fallback.resolve_module_name(
-            module_name,
-            containing_file,
-            resolution_mode,
-            redirected_reference,
-        )
+        self.fallback
+            .resolve_module_name(module_name, containing_file, resolution_mode)
     }
 }
 
@@ -186,7 +181,6 @@ impl Resolver for StaticResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (
         Option<Arc<ResolvedModule>>,
         Vec<DiagAndArgs>,
@@ -197,7 +191,6 @@ impl Resolver for StaticResolver {
             containing_file,
             &get_directory_path(containing_file),
             resolution_mode,
-            redirected_reference,
         )
     }
 
@@ -234,13 +227,11 @@ impl Resolver for StaticResolver {
         type_reference_directive_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (Rc<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>) {
         self.fallback.resolve_type_reference_directive(
             type_reference_directive_name,
             containing_file,
             resolution_mode,
-            redirected_reference,
         )
     }
 
@@ -271,14 +262,9 @@ impl Resolver for StaticResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> Option<ResolvedModule> {
-        self.fallback.resolve_package_directory(
-            module_name,
-            containing_file,
-            resolution_mode,
-            redirected_reference,
-        )
+        self.fallback
+            .resolve_package_directory(module_name, containing_file, resolution_mode)
     }
 
     // PORT: not in Go (see `Resolver::release_caches`).

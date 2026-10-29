@@ -187,11 +187,10 @@ fn fresh(args: &[String], stdout: &mut String) -> i32 {
         None,
     );
     assert!(errors.is_empty(), "config errors: {errors:?}");
-    let compiler_host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None, None);
+    let compiler_host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
     let program = install_new_program(ProgramOptions {
         host: compiler_host,
         config: std::rc::Rc::new(parsed.expect("a parsed config")),
-        use_source_of_project_reference: false,
         single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),

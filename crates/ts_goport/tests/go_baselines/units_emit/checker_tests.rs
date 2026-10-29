@@ -69,7 +69,7 @@ export type E = D;"#,
             let fs = bundled::wrap_fs(map_fs.fs());
 
             let cd = "/";
-            let host = new_compiler_host(cd, fs, &bundled::lib_path(), None, None);
+            let host = new_compiler_host(cd, fs, &bundled::lib_path(), None);
 
             let (parsed, errors) = get_parsed_command_line_of_config_file(
                 "/tsconfig.json",

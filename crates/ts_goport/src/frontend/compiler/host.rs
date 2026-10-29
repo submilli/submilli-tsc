@@ -1,5 +1,5 @@
 //! Go `internal/compiler/host.go`: the compiler host that reads and parses
-//! source files and resolves project references.
+//! source files.
 
 use crate::frontend::prelude::*;
 use crate::gostd::GoError;
@@ -15,12 +15,8 @@ pub trait CompilerHost {
     fn trace(&self, msg: &'static Message, args: Vec<String>);
     fn get_source_file(&self, opts: &SourceFileParseOptions) -> Option<Rc<ParsedSourceFile>>;
     // PORT: Go's `GetContentMappedSourceFiles` and `ContentMapperProject`
-    // (tsgo#4712) went with the content mappers (DEL-001).
-    fn get_resolved_project_reference(
-        &self,
-        file_name: &str,
-        path: &Path,
-    ) -> Option<Rc<ParsedCommandLine>>;
+    // (tsgo#4712) went with the content mappers (DEL-001), and
+    // `GetResolvedProjectReference` with project references (DEL-012).
 
     /// Runs `f` with no tracking of the file system calls of `fs()`. Only
     /// the language server's project host tracks them (Go `sourceFS`
@@ -120,8 +116,9 @@ pub struct CompilerHostImpl {
     current_directory: String,
     fs: Rc<dyn Fs>,
     default_library_path: String,
-    // PORT: Go nil interface is `None`.
-    extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
+    // PORT: Go's `extendedConfigCache` only served
+    // `GetResolvedProjectReference`, which went with project references
+    // (DEL-012).
     trace: TraceFn,
     /// `fs` is `bundled::is_wrapped_os_fs` (maybe behind the cache).
     plain_os_fs: bool,
@@ -131,15 +128,14 @@ pub struct CompilerHostImpl {
 // PORT: Go has no `current_directory` parameter since ts#64159, which took
 // GetCurrentDirectory out of Go's CompilerHost (program.go:155
 // GetCurrentDirectory returns BaseDirectory, the config's). The port's
-// `CompilerHost` keeps `get_current_directory`, and the file loader, project
-// references, program lookup and go_frontend read it (about 30 calls), so the
+// `CompilerHost` keeps `get_current_directory`, and the file loader,
+// program lookup and go_frontend read it (about 30 calls), so the
 // host keeps the directory. Taking it out means moving each call to the
 // program's base directory, as Go did.
 pub fn new_cached_fs_compiler_host(
     current_directory: &str,
     fs: Rc<dyn Fs>,
     default_library_path: &str,
-    extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
     trace: Option<TraceFn>,
 ) -> Rc<dyn CompilerHost> {
     let plain_os_fs = is_wrapped_os_fs(&fs);
@@ -154,7 +150,6 @@ pub fn new_cached_fs_compiler_host(
         current_directory,
         cachedvfs_from(fs),
         default_library_path,
-        extended_config_cache,
         trace,
         plain_os_fs,
     )
@@ -176,7 +171,6 @@ pub fn new_compiler_host_over(
         fs,
         default_library_path,
         None,
-        None,
         is_wrapped_os_fs(base),
     )
 }
@@ -186,7 +180,6 @@ pub fn new_compiler_host(
     current_directory: &str,
     fs: Rc<dyn Fs>,
     default_library_path: &str,
-    extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
     trace: Option<TraceFn>,
 ) -> Rc<dyn CompilerHost> {
     let plain_os_fs = is_wrapped_os_fs(&fs);
@@ -194,7 +187,6 @@ pub fn new_compiler_host(
         current_directory,
         fs,
         default_library_path,
-        extended_config_cache,
         trace,
         plain_os_fs,
     )
@@ -206,7 +198,6 @@ fn new_compiler_host_with(
     current_directory: &str,
     fs: Rc<dyn Fs>,
     default_library_path: &str,
-    extended_config_cache: Option<Rc<dyn ExtendedConfigCache>>,
     trace: Option<TraceFn>,
     plain_os_fs: bool,
 ) -> Rc<dyn CompilerHost> {
@@ -216,7 +207,6 @@ fn new_compiler_host_with(
         current_directory: current_directory.to_string(),
         fs,
         default_library_path: default_library_path.to_string(),
-        extended_config_cache,
         trace,
         plain_os_fs,
     })
@@ -293,36 +283,7 @@ impl CompilerHost for CompilerHostImpl {
         Some(Rc::new(parse_source_file(opts, text, script_kind)))
     }
 
-    // Go: host.go:110 (*compilerHost).GetResolvedProjectReference
-    fn get_resolved_project_reference(
-        &self,
-        file_name: &str,
-        path: &Path,
-    ) -> Option<Rc<ParsedCommandLine>> {
-        let (command_line, _) = get_parsed_command_line_of_config_file_path(
-            file_name,
-            path.clone(),
-            None,
-            None, /*optionsRaw*/
-            self,
-            self.extended_config_cache.as_deref(),
-        );
-        command_line.map(Into::into)
-    }
-
     fn is_plain_os_fs(&self) -> bool {
         self.plain_os_fs
-    }
-}
-
-// PORT: Go passes the `*compilerHost` as a `tsoptions.ParseConfigHost`
-// (it has `FS()` and `GetCurrentDirectory()`). Rust needs the explicit impl.
-impl ParseConfigHost for CompilerHostImpl {
-    fn fs(&self) -> Rc<dyn Fs> {
-        self.fs.clone()
-    }
-
-    fn get_current_directory(&self) -> String {
-        self.current_directory.clone()
     }
 }

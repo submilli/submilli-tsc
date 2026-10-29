@@ -8,17 +8,18 @@ use std::sync::Arc;
 pub type ModeAwareCache<T> = FxHashMap<ModeAwareCacheKey, T>;
 
 // Go: module/cache.go:12 moduleResolutionCacheKey
+// PORT: Go's `redirectConfigName`, the config of a project reference
+// redirect, went with project references (DEL-012).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleResolutionCacheKey {
     pub containing_directory: String,
     pub module_name: String,
     pub resolution_mode: ResolutionMode,
-    pub redirect_config_name: String,
 }
 
 /// The fields of a `ModuleResolutionCacheKey`: containing directory,
-/// module name, resolution mode and redirect config name.
-pub type ModuleKeyParts<'a> = (&'a str, &'a str, ResolutionMode, &'a str);
+/// module name and resolution mode.
+pub type ModuleKeyParts<'a> = (&'a str, &'a str, ResolutionMode);
 
 /// A module resolution cache key as its parts, so a lookup needs no new
 /// key (`ModuleResolutionCache::get`).
@@ -34,7 +35,6 @@ impl ModuleKey for ModuleResolutionCacheKey {
             &self.containing_directory,
             &self.module_name,
             self.resolution_mode,
-            &self.redirect_config_name,
         )
     }
 }
@@ -77,12 +77,11 @@ impl ModuleResolutionCacheKey {
     /// The key of `parts`.
     #[must_use]
     pub fn from_parts(parts: ModuleKeyParts<'_>) -> Self {
-        let (containing_directory, module_name, resolution_mode, redirect_config_name) = parts;
+        let (containing_directory, module_name, resolution_mode) = parts;
         ModuleResolutionCacheKey {
             containing_directory: containing_directory.to_string(),
             module_name: module_name.to_string(),
             resolution_mode,
-            redirect_config_name: redirect_config_name.to_string(),
         }
     }
 }
@@ -112,12 +111,12 @@ impl ModuleResolutionCache {
 }
 
 // Go: module/cache.go:31 typeRefDirectiveResolutionCacheKey
+// PORT: no `redirectConfigName` (see `ModuleResolutionCacheKey`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TypeRefDirectiveResolutionCacheKey {
     pub containing_directory: String,
     pub type_reference_name: String,
     pub resolution_mode: ResolutionMode,
-    pub redirect_config_name: String,
     pub from_inferred_types_containing_file: bool,
 }
 
@@ -557,8 +556,8 @@ impl PackageScope {
     }
 }
 
-/// The module resolution keys of one program load that have no redirect,
-/// and the directories whose package scope it found, in the load's order
+/// The module resolution keys of one program load, and the directories
+/// whose package scope it found, in the load's order
 /// (`AheadLink::keys`). A package scope key has an empty module name (a
 /// module key never has one) and no mode (`push_scope`). The keys share
 /// one text, so the loader records a key with no allocation of its own,
@@ -681,11 +680,10 @@ impl Caches {
 // of a program. The Rust loader resolves on one thread with `Rc` values
 // (`Caches`), and each parse worker has its own resolver. This is the part
 // they share: the loader's resolver reads what the workers resolved ahead
-// of it. A resolution is a function of its key (the key has the redirect
-// config) and of the file system, so any resolver stores the same answer
-// that the loader would find; first answer wins, as in Go. Only a program
-// that resolves on the plain OS file system, with no project references
-// and no traced resolution, shares one (`process_all_program_files`).
+// of it. A resolution is a function of its key and of the file system, so
+// any resolver stores the same answer that the loader would find; first
+// answer wins, as in Go. Only a program that resolves on the plain OS file
+// system, with no traced resolution, shares one (`process_all_program_files`).
 //
 // Go also shares one package.json cache, which the build info lists
 // (`Program::package_json_cache_entries`). So each answer carries the
@@ -1585,21 +1583,17 @@ impl Caches {
     pub fn take_resolved_ahead(&self, key: ModuleKeyParts<'_>) -> Option<Arc<ResolvedModule>> {
         let ahead = self.ahead.borrow();
         let ahead = ahead.as_ref()?;
-        let (containing_directory, module_name, mode, redirect_config_name) = key;
+        let (containing_directory, module_name, mode) = key;
         // An empty name is a package scope key (`KeyList`). The loader
         // resolves no empty name (`resolveImportsAndModuleAugmentations`
         // skips it).
         if module_name.is_empty() {
             return None;
         }
-        // A key with a redirect needs its project reference; only the
-        // loader resolves it.
-        if redirect_config_name.is_empty() {
-            ahead
-                .keys
-                .borrow_mut()
-                .push(containing_directory, module_name, mode);
-        }
+        ahead
+            .keys
+            .borrow_mut()
+            .push(containing_directory, module_name, mode);
         let answers = ahead.answers.as_ref()?;
         let mut stats = ahead.stats.get();
         if ahead.queue.as_ref().is_some_and(|queue| queue.failed()) {
@@ -1608,10 +1602,8 @@ impl Caches {
             return None;
         }
         let mut found = answers.get_module(&key);
-        if redirect_config_name.is_empty()
-            && let Some(queue) = &ahead.queue
-            && let Some(index) =
-                queue.find(&ahead.cursor, (containing_directory, module_name, mode))
+        if let Some(queue) = &ahead.queue
+            && let Some(index) = queue.find(&ahead.cursor, key)
             && found.is_none()
             && queue.wait_or_take(index, &mut stats)
         {
@@ -1778,15 +1770,6 @@ impl DefaultResolver {
 // Go: module/cache.go:74 newCaches (at 673a5f17d713; removed by ts#64519,
 // which makes it newResolutionData, module/cache.go:72 `new_resolution_data`)
 
-// Go: module/cache.go:101 getRedirectConfigName
-#[must_use]
-pub fn get_redirect_config_name(redirect: Option<&dyn ModuleResolvedProjectReference>) -> String {
-    match redirect {
-        None => String::new(),
-        Some(redirect) => redirect.config_name().to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1848,11 +1831,9 @@ mod tests {
                     type_reference,
                     &containing_file,
                     ModuleKind::ES_NEXT,
-                    None,
                 );
             } else {
-                let _ =
-                    resolver.resolve_module_name(name, &containing_file, ModuleKind::ES_NEXT, None);
+                let _ = resolver.resolve_module_name(name, &containing_file, ModuleKind::ES_NEXT);
             }
         }
     }

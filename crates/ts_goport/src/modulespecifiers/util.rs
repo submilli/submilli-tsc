@@ -12,16 +12,14 @@ use super::tspath;
 use super::types::*;
 
 // Go: modulespecifiers/util.go:30 comparePathsByRedirect
+// PORT: Go sorts the project reference redirects first
+// (`compareBooleans(b.isRedirect, a.isRedirect)`); DEL-012 deleted project
+// references, so no path is a redirect.
 pub(crate) fn compare_paths_by_redirect(
     a: &ModulePath,
     b: &ModulePath,
     use_case_sensitive_file_names: bool,
 ) -> i32 {
-    // Redirects sort first, matching Strada's compareBooleans(b.isRedirect, a.isRedirect).
-    let c = deps::compare_booleans(b.is_redirect, a.is_redirect);
-    if c != 0 {
-        return c;
-    }
     let c = tspath::compare_number_of_directory_separators(&a.file_name, &b.file_name);
     if c != 0 {
         return c;

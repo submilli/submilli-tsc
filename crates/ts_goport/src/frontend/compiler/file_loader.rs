@@ -64,9 +64,6 @@ pub struct FileLoader {
     pub factory: NodeFactory,
     pub synthetic_owner: Rc<crate::ast::LoadSyntheticOwner>,
 
-    pub project_reference_file_mapper: Rc<RefCell<ProjectReferenceFileMapper>>,
-    pub dts_directories: FxHashSet<Path>,
-
     pub path_for_lib_file_cache: RefCell<FxHashMap<String, Rc<LibFile>>>,
     pub path_for_lib_file_resolutions: RefCell<FxHashMap<Path, Rc<LibResolution>>>,
 
@@ -153,7 +150,6 @@ pub struct ProcessedFiles {
     // the program is disposed.
     pub duplicate_source_files: Vec<DuplicateSourceFile>,
     pub files_by_path: FxHashMap<Path, Rc<ParsedSourceFile>>,
-    pub project_reference_file_mapper: Option<Rc<RefCell<ProjectReferenceFileMapper>>>,
     pub missing_files: Vec<String>,
     pub resolved_modules: Arc<FxHashMap<Path, ModeAwareCache<Arc<ResolvedModule>>>>,
     pub type_resolutions_in_file:
@@ -168,9 +164,6 @@ pub struct ProcessedFiles {
     // List of present unsupported extensions
     pub source_files_found_searching_node_modules: Rc<FxHashSet<Path>>,
     pub include_processor: IncludeProcessor,
-    // if file was included using source file and its output is actually part of program
-    // this contains mapping from output to source file
-    pub output_file_to_project_reference_source: Option<Rc<FxHashMap<Path, String>>>,
     // Key is a file path. Value is the list of files that redirect to it (same package, different install location)
     pub redirect_targets_map: Option<Rc<FxHashMap<Path, Vec<String>>>>,
     // filesByPath for redirect files
@@ -182,6 +175,41 @@ pub struct ProcessedFiles {
     /// that finishes the symlink cache (`LoadStatCache`).
     // PORT: not in Go (see `HostStatCache`).
     pub load_stats: super::files_parser::LoadStatCache,
+}
+
+// Go: fileloader.go:149 compilerResolutionHost
+// PORT: Go passes the `CompilerHost` interface value where a
+// `module.ResolutionHost` is expected. `ResolutionHost` returns borrowed
+// values, so this keeps the host's `FS()` and current directory.
+pub struct CompilerResolutionHost {
+    pub host: Rc<dyn CompilerHost>,
+    pub fs: Rc<dyn Fs>,
+    pub current_directory: String,
+}
+
+impl CompilerResolutionHost {
+    #[must_use]
+    pub fn new(host: Rc<dyn CompilerHost>) -> Self {
+        let fs = host.fs();
+        let current_directory = host.get_current_directory();
+        CompilerResolutionHost {
+            host,
+            fs,
+            current_directory,
+        }
+    }
+}
+
+impl ResolutionHost for CompilerResolutionHost {
+    // Go: fileloader.go:154 (*compilerResolutionHost).FS
+    fn fs(&self) -> &dyn Fs {
+        &*self.fs
+    }
+
+    // Go: fileloader.go:158 (*compilerResolutionHost).GetCurrentDirectory
+    fn get_current_directory(&self) -> &str {
+        &self.current_directory
+    }
 }
 
 // Go: fileloader.go:162 jsxRuntimeImportSpecifier
@@ -250,11 +278,6 @@ pub fn process_all_program_files(
         // PORT: Go uses the zero `ast.NodeFactory`, which makes synthetic nodes.
         factory: NodeFactory::new(),
         synthetic_owner: Rc::new(crate::ast::LoadSyntheticOwner::new()),
-        project_reference_file_mapper: Rc::new(RefCell::new(ProjectReferenceFileMapper::new(
-            &opts,
-            host.clone(),
-        ))),
-        dts_directories: FxHashSet::default(),
         path_for_lib_file_cache: RefCell::new(FxHashMap::default()),
         path_for_lib_file_resolutions: RefCell::new(FxHashMap::default()),
         shared_resolution: None,
@@ -265,13 +288,8 @@ pub fn process_all_program_files(
         opts,
         host,
     };
-    loader.add_project_reference_tasks(single_threaded);
-    let resolver_host: Rc<dyn ResolutionHost> = loader
-        .project_reference_file_mapper
-        .borrow()
-        .host
-        .clone()
-        .expect("projectReferenceFileMapper.host is set until processing ends");
+    let resolver_host: Rc<dyn ResolutionHost> =
+        Rc::new(CompilerResolutionHost::new(loader.host.clone()));
     let mut resolve_ahead = None;
     let resolver_options = ResolverOptions {
         host: Some(resolver_host),
@@ -289,15 +307,8 @@ pub fn process_all_program_files(
         // parse workers resolve ahead of the loader, and the loader reads their
         // answers. Only when every resolver sees the same files: the plain OS
         // file system (for `tsc -b`, the workers read the host's cache,
-        // `BuildStatCache`), no project reference faking host (only a
-        // program that uses the sources of its references has one) and no
-        // traced resolution (Go then skips the cache too). A worker resolves
-        // the files of a project reference with its redirect, from the
-        // source file, as the loader does (Go `getRedirectForResolution`,
-        // `WorkerResolveConfig::redirects`); the redirect is part of the
-        // cache key, and the loader takes a file's answers only when the
-        // worker used its redirect and containing file (`FilePrep::fits`).
-        // Only for the default resolver: a parse worker cannot run a
+        // `BuildStatCache`) and no traced resolution (Go then skips the
+        // cache too). Only for the default resolver: a parse worker cannot run a
         // `create_module_resolver` one.
         // PORT: with `skip_module_resolution` the loader resolves nothing
         // (ts#64024), so the workers do not either.
@@ -307,7 +318,6 @@ pub fn process_all_program_files(
             && !loader.opts.skip_module_resolution
             && loader.host.is_plain_os_fs()
             && compiler_options.trace_resolution != Tristate::True
-            && !loader.opts.can_use_project_reference_source()
         {
             // PERF (parload2): the cache of the early workers, which
             // resolved the root files with this config already.
@@ -322,19 +332,13 @@ pub fn process_all_program_files(
             && workers_resolve_imports(&compiler_options)
             && !loader.opts.skip_module_resolution
             && compiler_options.trace_resolution != Tristate::True
-            && loader
-                .opts
-                .config
-                .resolved_project_reference_paths()
-                .is_empty()
             && let Some(host) = loader.host.resolve_ahead()
         {
             // PERF: a language server load after the first: workers resolve
             // the keys of the previous load ahead of the loader
             // (resolve_ahead.rs). Same conditions as above, but the host's
             // file system is not the plain OS one: the host checks each
-            // answer before the loader takes it. No project references, so
-            // no key has a redirect and the resolver host fakes no file.
+            // answer before the loader takes it.
             resolve_ahead = Some(super::resolve_ahead::ResolveAhead::start(host, &resolver));
             loader.keeps_import_names = true;
             drop_dead_import_names();
@@ -422,15 +426,6 @@ pub fn process_all_program_files(
             .and_then(|resolver| resolver.as_default_resolver())
     {
         shared.end_package_json_reads(&resolver.package_json_info_cache);
-    }
-
-    // PORT: Go ts#64519 keeps the loader and the host in a
-    // `projectReferenceFileMapperBuilder`, and the program gets only its
-    // mapper. Here the mapper holds them while loading, and loses them now.
-    {
-        let mut mapper = loader.project_reference_file_mapper.borrow_mut();
-        mapper.loader = None;
-        mapper.host = None;
     }
 
     let files_parser = loader.files_parser.borrow();
@@ -623,7 +618,6 @@ impl FileLoader {
                     name,
                     containing_file_name,
                     resolution_mode,
-                    None,
                 );
                 type_resolutions_in_file.insert(
                     ModeAwareCacheKey {
@@ -673,22 +667,6 @@ impl FileLoader {
             type_resolutions_trace,
             p_diagnostics,
         )
-    }
-
-    // Go: fileloader.go:341 (*fileLoader).addProjectReferenceTasks
-    // PORT: Go makes the project reference file mapper here. The port makes
-    // it in `process_all_program_files`, because the loader struct needs a
-    // value for the field. It is made from the same `opts` and host, so the
-    // result is the same.
-    pub fn add_project_reference_tasks(&mut self, single_threaded: bool) {
-        let project_references = self.opts.config.resolved_project_reference_paths().to_vec();
-        if project_references.is_empty() {
-            return;
-        }
-
-        let mut parser = ProjectReferenceParser::new(self, single_threaded);
-        let root_tasks = create_project_reference_parse_tasks(&project_references);
-        parser.parse(root_tasks);
     }
 
     // Go: fileloader.go:362 (*fileLoader).sortLibs
@@ -749,16 +727,13 @@ impl FileLoader {
     // Go: fileloader.go:413 (*fileLoader).parseSourceFile
     pub fn parse_source_file(&self, t: &ParseTask) -> Option<Rc<ParsedSourceFile>> {
         let path = self.to_path(&t.normalized_file_path);
-        let options = self
-            .project_reference_file_mapper
-            .borrow()
-            .get_compiler_options_for_file(&new_has_file_name(&t.normalized_file_path, &t.path));
+        let options = self.opts.config.compiler_options();
         let parse_options = SourceFileParseOptions {
             file_name: t.normalized_file_path.clone(),
             path,
             external_module_indicator_options: get_external_module_indicator_options(
                 &t.normalized_file_path,
-                &options,
+                options,
                 &t.metadata,
             ),
         };
@@ -950,27 +925,16 @@ impl FileLoader {
         type_resolutions_in_file.reserve(file.type_reference_directives.len());
         let mut type_resolutions_trace: Vec<DiagAndArgs> = Vec::new();
         for (index, ref_) in file.type_reference_directives.iter().enumerate() {
-            let (redirect, file_name) = self
-                .project_reference_file_mapper
-                .borrow()
-                .get_redirect_for_resolution(&new_has_file_name(file.file_name(), file.path()));
-            let redirect_ref = redirect
-                .as_deref()
-                .map(|r| r as &dyn ModuleResolvedProjectReference);
             let resolution_mode = get_mode_for_type_reference_directive_in_file(
                 ref_,
                 &file,
                 &meta,
-                &get_compiler_options_with_redirect(
-                    self.opts.config.compiler_options(),
-                    redirect_ref,
-                ),
+                self.opts.config.compiler_options(),
             );
             let (resolved, trace) = self.resolver().resolve_type_reference_directive(
                 &ref_.file_name,
-                &file_name,
+                file.file_name(),
                 resolution_mode,
-                redirect_ref,
             );
             type_resolutions_in_file.insert(
                 ModeAwareCacheKey {
@@ -1030,15 +994,8 @@ impl FileLoader {
         let mut module_names: Vec<Node> =
             Vec::with_capacity(file.imports.len() + file.module_augmentations.len() + 2);
 
-        let (redirect, file_name) = self
-            .project_reference_file_mapper
-            .borrow()
-            .get_redirect_for_resolution(&new_has_file_name(file.file_name(), file.path()));
-        let redirect_ref = redirect
-            .as_deref()
-            .map(|r| r as &dyn ModuleResolvedProjectReference);
-        let options_for_file =
-            get_compiler_options_with_redirect(self.opts.config.compiler_options(), redirect_ref);
+        let file_name = file.file_name();
+        let options_for_file = self.opts.config.compiler_options().clone();
         let synthetic = SyntheticImports::of(&file, &options_for_file);
         if synthetic.helpers {
             let specifier = self.create_synthetic_import(EXTERNAL_HELPERS_MODULE_NAME_TEXT, &file);
@@ -1077,13 +1034,7 @@ impl FileLoader {
                 .filter(|_| self.shared_resolution.is_some())
                 .and_then(TakenParse::take_prep)
                 .and_then(|prep| {
-                    let usable = prep.fits(
-                        &meta,
-                        redirect_ref.map_or("", |r| r.config_name()),
-                        &file_name,
-                        &synthetic,
-                        file.imports.len(),
-                    );
+                    let usable = prep.fits(&meta, file_name, &synthetic, file.imports.len());
                     #[cfg(test)]
                     PREP_FITS.with(|fits| {
                         fits.borrow_mut()
@@ -1305,9 +1256,8 @@ impl FileLoader {
                     }
                     resolved_ahead[index] = Some(self.resolver().resolve_module_name(
                         module_name,
-                        &file_name,
+                        file_name,
                         mode,
-                        redirect_ref,
                     ));
                 }
             }
@@ -1376,12 +1326,8 @@ impl FileLoader {
                             .get_mut(index)
                             .and_then(Option::take)
                             .unwrap_or_else(|| {
-                                self.resolver().resolve_module_name(
-                                    module_name,
-                                    &file_name,
-                                    mode,
-                                    redirect_ref,
-                                )
+                                self.resolver()
+                                    .resolve_module_name(module_name, file_name, mode)
                             });
                         if let Some(err) = err {
                             self.note_module_resolution_error(err);
@@ -1403,24 +1349,17 @@ impl FileLoader {
                 }
 
                 let resolved_file_name = &resolved_module.resolved_file_name;
-                // The JS file test and the subtask both read it.
                 let resolved_path = self.resolved_path(&resolved_module);
                 let is_from_node_modules_search = resolved_module.is_external_library_import;
-                // Don't treat redirected files as JS files.
-                // tsgo#4712: nor files resolved through a content mapper extension.
+                // tsgo#4712: Don't treat files resolved through a content
+                // mapper extension as JS files.
+                // PORT: nor, in Go, the redirected files of a project
+                // reference; DEL-012 deleted project references.
                 let is_js_file = !resolved_module.resolved_using_extra_extensions
                     && !file_extension_is_one_of(
                         resolved_file_name,
                         SUPPORTED_TS_EXTENSIONS_WITH_JSON_FLAT,
-                    )
-                    && self
-                        .project_reference_file_mapper
-                        .borrow()
-                        .get_redirect_parsed_command_line_for_resolution(&new_has_file_name(
-                            resolved_file_name,
-                            resolved_path,
-                        ))
-                        .is_none();
+                    );
                 let is_js_file_from_node_modules = is_from_node_modules_search
                     && is_js_file
                     && resolved_file_name.contains("/node_modules/");
@@ -1616,12 +1555,9 @@ impl FileLoader {
         library_name: &str,
         resolve_from: &str,
     ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>) {
-        let (resolved, trace, err) = self.resolver().resolve_module_name(
-            library_name,
-            resolve_from,
-            ModuleKind::COMMON_JS,
-            None,
-        );
+        let (resolved, trace, err) =
+            self.resolver()
+                .resolve_module_name(library_name, resolve_from, ModuleKind::COMMON_JS);
         if let Some(err) = err {
             self.note_module_resolution_error(err);
         }
@@ -2256,12 +2192,11 @@ mod tests {
             None,
         );
         assert!(errors.is_empty());
-        let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None, None);
+        let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
         let processed = process_all_program_files_of(
             ProgramOptions {
                 host,
                 config: Rc::new(config.unwrap()),
-                use_source_of_project_reference: false,
                 single_threaded: Tristate::True,
                 typings_location: String::new(),
                 project_name: String::new(),
@@ -2350,12 +2285,11 @@ mod tests {
                 traces.borrow_mut().push((message.code(), args));
             })
         };
-        let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None, Some(trace));
+        let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), Some(trace));
         let processed = process_all_program_files_of(
             ProgramOptions {
                 host,
                 config: Rc::new(config),
-                use_source_of_project_reference: false,
                 single_threaded: if single_threaded {
                     Tristate::True
                 } else {
@@ -2887,175 +2821,6 @@ export declare namespace JSX { interface IntrinsicElements { [name: string]: any
         assert_eq!(no_move_up, single);
     }
 
-    /// A program with a project reference (`lib`) that it loads by the
-    /// output `.d.ts` files (Go `getParseFileRedirect`, a program that does
-    /// not use the sources of its references). The names in `lib/out` and
-    /// in `lib/src/types.d.ts` (a source with no output) resolve with the
-    /// options of `lib/tsconfig.json`, from their source files (Go
-    /// `getRedirectForResolution`): its `paths` find `@lib/helper`, and its
-    /// custom condition finds `dep/lib.d.ts`. `src/a.ts` resolves `dep`
-    /// with the root options, to `dep/index.d.ts`.
-    const REFERENCE_TSCONFIG: &str = r#"{ "compilerOptions": { "module": "esnext",
-         "moduleResolution": "bundler", "types": [], "noEmit": true },
-         "include": ["src"], "references": [{ "path": "./lib" }] }"#;
-    const REFERENCE_FILES: [(&str, &str); 10] = [
-        (
-            "lib/tsconfig.json",
-            r#"{ "compilerOptions": { "composite": true, "module": "esnext",
-                 "moduleResolution": "bundler", "types": [], "rootDir": "src",
-                 "outDir": "out", "paths": { "@lib/*": ["./src/*"] },
-                 "customConditions": ["lib"] }, "include": ["src"] }"#,
-        ),
-        (
-            "lib/src/index.ts",
-            "export { h } from \"@lib/helper\";\nexport const x = 1;\n",
-        ),
-        ("lib/src/helper.ts", "export const h = 2;\n"),
-        (
-            "lib/src/types.d.ts",
-            "import type { Dep } from \"dep\";\nimport type { h } from \"@lib/helper\";\nexport type T = Dep | typeof h;\n",
-        ),
-        (
-            "lib/out/index.d.ts",
-            "export { h } from \"@lib/helper\";\nexport declare const x = 1;\n",
-        ),
-        (
-            "lib/out/helper.d.ts",
-            "import type { Dep } from \"dep\";\nexport declare const h: Dep;\n",
-        ),
-        (
-            "node_modules/dep/package.json",
-            r#"{ "name": "dep", "version": "1.0.0",
-               "exports": { ".": { "lib": "./lib.d.ts", "types": "./index.d.ts" } } }"#,
-        ),
-        ("node_modules/dep/lib.d.ts", "export type Dep = \"lib\";\n"),
-        (
-            "node_modules/dep/index.d.ts",
-            "export type Dep = \"root\";\n",
-        ),
-        (
-            "src/a.ts",
-            r#"import { x, h } from "../lib/src/index";
-import type { T } from "../lib/src/types";
-import type { Dep } from "dep";
-export const a: T | Dep | number = x + (h as never);
-"#,
-        ),
-    ];
-
-    // loadcrit2: with project references, the parse workers resolve each
-    // file of a reference with the reference's options, from its source
-    // file, as the loader does (Go `getRedirectForResolution`,
-    // fileloader.go:833): the output `.d.ts` files and a `.d.ts` source.
-    // The loader takes their preps (`FilePrep::fits`), and the load finds
-    // what a load that resolves every name itself finds, and what a single
-    // threaded load finds.
-    #[test]
-    fn workers_resolve_with_the_reference_redirect_of_the_loader() {
-        let load = |label: &str, prep: bool, single_threaded: bool| {
-            set_load_prep(Some(prep));
-            set_meta_wait(prep && !single_threaded);
-            let text = load_text(
-                label,
-                REFERENCE_TSCONFIG,
-                &REFERENCE_FILES,
-                single_threaded,
-                None,
-            );
-            set_load_prep(None);
-            set_meta_wait(false);
-            text
-        };
-        let single = load("refs_st", false, true);
-        assert_eq!(load("refs_prep_off", false, false), single);
-        for name in [
-            "lib/out/index.d.ts",
-            "lib/out/helper.d.ts",
-            "lib/src/types.d.ts",
-        ] {
-            assert!(single.contains(&format!("file <dir>/{name}")), "{single}");
-        }
-        for target in ["dep/lib.d.ts", "dep/index.d.ts"] {
-            assert!(
-                single.contains(&format!("-> <dir>/node_modules/{target} ")),
-                "{single}"
-            );
-        }
-        // A worker publishes its prep after the parse that the loader
-        // waits for, so the loader may resolve a file itself before it.
-        // Each redirected file's prep fits in some load, and no prep is
-        // unfit.
-        let redirected = [
-            "/lib/out/index.d.ts",
-            "/lib/out/helper.d.ts",
-            "/lib/src/types.d.ts",
-        ];
-        let mut fitted = [false; 3];
-        for run in 0..20 {
-            PREP_FITS.with(|fits| fits.borrow_mut().clear());
-            assert_eq!(load(&format!("refs_prep_on_{run}"), true, false), single);
-            let fits = PREP_FITS.with(|fits| std::mem::take(&mut *fits.borrow_mut()));
-            assert!(fits.iter().all(|(_, fit)| *fit), "unfit preps: {fits:?}");
-            for (index, name) in redirected.iter().enumerate() {
-                fitted[index] |= fits.iter().any(|(file, _)| file.ends_with(name));
-            }
-            if !super::super::files_parser::parse_workers_enabled() || fitted.iter().all(|f| *f) {
-                break;
-            }
-        }
-        if super::super::files_parser::parse_workers_enabled() {
-            assert_eq!(fitted, [true; 3], "{redirected:?}");
-        }
-    }
-
-    // loadpar3b (go-note-check R1): a project reference's own
-    // `traceResolution` traces the ambient module names of its files: Go
-    // reads the options of the file's redirect (fileloader.go:888). The
-    // root options do not trace, so the workers resolve for the loader; the
-    // loader takes no commit for such a file and writes the trace.
-    #[test]
-    fn reference_trace_keeps_the_ambient_module_trace() {
-        const AMBIENT: &str = r#"declare module "amb" { export const x: number; }
-declare module "user" { import { x } from "amb"; export const y: typeof x; }
-"#;
-        let lib_tsconfig = REFERENCE_FILES[0].1.replace(
-            r#""composite": true,"#,
-            r#""composite": true, "traceResolution": true,"#,
-        );
-        let mut files = REFERENCE_FILES.to_vec();
-        files[0].1 = &lib_tsconfig;
-        files.extend([
-            ("lib/src/amb.ts", AMBIENT),
-            ("lib/out/amb.d.ts", AMBIENT),
-            ("src/z.ts", "import \"../lib/src/amb\";\nexport {};\n"),
-        ]);
-        let load = |label: &str, prep: bool, single_threaded: bool| {
-            set_load_prep(Some(prep));
-            set_meta_wait(prep && !single_threaded);
-            set_prep_wait(prep && !single_threaded);
-            let text = load_text(label, REFERENCE_TSCONFIG, &files, single_threaded, None);
-            set_load_prep(None);
-            set_meta_wait(false);
-            set_prep_wait(false);
-            text
-        };
-        let single = load("ambient_trace_st", false, true);
-        let trace = format!(
-            "trace TS{} [\"amb\", \"<dir>/lib/out/amb.d.ts\"]",
-            diag::Module_0_was_resolved_as_locally_declared_ambient_module_in_file_1.code()
-        );
-        assert!(single.contains(&trace), "{single}");
-        PREPS_COMMITTED.with(|files| files.borrow_mut().clear());
-        assert_eq!(load("ambient_trace_prep_on", true, false), single);
-        let committed = PREPS_COMMITTED.with(|files| std::mem::take(&mut *files.borrow_mut()));
-        assert!(
-            !committed
-                .iter()
-                .any(|name| name.ends_with("/lib/out/amb.d.ts")),
-            "{committed:?}"
-        );
-    }
-
     /// Loads a one-file project with `compilerOptions` and returns the base
     /// names of the lib files in the program.
     fn lib_file_names(label: &str, compiler_options: &str) -> Vec<String> {
@@ -3198,7 +2963,6 @@ declare module "user" { import { x } from "amb"; export const y: typeof x; }
             ProgramOptions {
                 host,
                 config: Rc::new(config.unwrap()),
-                use_source_of_project_reference: false,
                 single_threaded: Tristate::False,
                 typings_location: String::new(),
                 project_name: String::new(),
@@ -3408,60 +3172,6 @@ declare module "user" { import { x } from "amb"; export const y: typeof x; }
         assert_eq!(loaded, Some(ModuleKind::ES_NEXT), "{a}");
     }
 
-    // loadcrit2: the job of an output `.d.ts` file of a project reference,
-    // which a worker parses in place of its source (`PrefetchQueue::redirects`)
-    // and resolves with the reference's redirect. When its worker panics
-    // after it starts the job, the loader that waits for it still loads the
-    // file and resolves its names with the redirect. Without the wake the
-    // test fails after 60 s. The panic ends its worker, and the loader also
-    // waits for the jobs that no worker has started (`set_meta_wait`), so
-    // the test needs a second worker to run them: with one
-    // (`GOPORT_PARSE_THREADS=1`, two CPUs) it does not run.
-    #[test]
-    fn a_worker_panic_in_a_redirected_job_leaves_no_loader_waiting() {
-        use super::super::files_parser::{
-            PANIC_IN_JOB, parse_workers_enabled, prefetch_worker_count,
-        };
-        if !parse_workers_enabled() || prefetch_worker_count() < 2 {
-            return;
-        }
-        let label = "worker_panic_redirect";
-        let dir = std::env::temp_dir().join(format!(
-            "ts_goport_file_loader_{label}_{}",
-            std::process::id()
-        ));
-        let output = format!(
-            "{}/lib/out/helper.d.ts",
-            dir.to_string_lossy().replace('\\', "/")
-        );
-        *PANIC_IN_JOB.lock().unwrap() = Some(output.clone());
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            set_load_prep(Some(true));
-            set_meta_wait(true);
-            let (processed, dir, _) =
-                load_with_workers(label, REFERENCE_TSCONFIG, &REFERENCE_FILES);
-            let _ = std::fs::remove_dir_all(&dir);
-            let dep = processed
-                .files
-                .iter()
-                .find(|file| file.file_name().ends_with("/lib/out/helper.d.ts"))
-                .and_then(|file| processed.resolved_modules.get(file.path()))
-                .and_then(|resolutions| {
-                    resolutions
-                        .iter()
-                        .find(|(key, _)| key.name == "dep")
-                        .map(|(_, resolved)| get_base_file_name(&resolved.resolved_file_name))
-                });
-            let _ = sender.send(dep);
-        });
-        let loaded = receiver.recv_timeout(std::time::Duration::from_mins(1));
-        *PANIC_IN_JOB.lock().unwrap() = None;
-        let loaded =
-            loaded.expect("the loader still waits for the job of the worker that panicked");
-        assert_eq!(loaded, Some("lib.d.ts".to_string()), "{output}");
-    }
-
     // lazypj1: the parse workers also read package.json files for the
     // module answers that the loader takes. At the end of the load those
     // reads go into the program resolver's cache, which parses one only
@@ -3575,7 +3285,6 @@ declare module "user" { import { x } from "amb"; export const y: typeof x; }
             bundled::wrap_fs(osvfs_fs()),
             &bundled::lib_path(),
             None,
-            None,
         )
     }
 
@@ -3587,7 +3296,6 @@ declare module "user" { import { x } from "amb"; export const y: typeof x; }
         ProgramOptions {
             host,
             config: config.clone(),
-            use_source_of_project_reference: false,
             single_threaded: Tristate::True,
             typings_location: String::new(),
             project_name: String::new(),
@@ -3606,7 +3314,6 @@ declare module "user" { import { x } from "amb"; export const y: typeof x; }
             _module_name: &str,
             _containing_file: &str,
             _resolution_mode: ResolutionMode,
-            _redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
         ) -> (
             Option<Arc<ResolvedModule>>,
             Vec<DiagAndArgs>,
@@ -3636,14 +3343,9 @@ declare module "user" { import { x } from "amb"; export const y: typeof x; }
             name: &str,
             containing_file: &str,
             resolution_mode: ResolutionMode,
-            redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
         ) -> (Rc<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>) {
-            self.0.resolve_type_reference_directive(
-                name,
-                containing_file,
-                resolution_mode,
-                redirected_reference,
-            )
+            self.0
+                .resolve_type_reference_directive(name, containing_file, resolution_mode)
         }
         fn get_resolution_data(&self) -> Rc<ResolutionData> {
             self.0.get_resolution_data()
@@ -3662,14 +3364,9 @@ declare module "user" { import { x } from "amb"; export const y: typeof x; }
             module_name: &str,
             containing_file: &str,
             resolution_mode: ResolutionMode,
-            redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
         ) -> Option<ResolvedModule> {
-            self.0.resolve_package_directory(
-                module_name,
-                containing_file,
-                resolution_mode,
-                redirected_reference,
-            )
+            self.0
+                .resolve_package_directory(module_name, containing_file, resolution_mode)
         }
     }
 

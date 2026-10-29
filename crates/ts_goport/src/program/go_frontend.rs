@@ -53,27 +53,11 @@ pub(super) struct GoSharedState {
     /// The frontend `IncludeProcessor::program_bound`: set when the bind of
     /// this program ran (`mark_program_bound`).
     program_bound: Arc<std::sync::atomic::AtomicBool>,
-    /// Go `projectReferenceFileMapper.realpathDtsToSource` after the load,
-    /// by path: the entries with a source (`get_parse_file_redirect`).
-    realpath_dts_to_source: FxHashMap<String, Arc<SourceOutputAndProjectReference>>,
     /// Go `processedFiles.redirectTargetsMap`, by path.
     redirect_targets: FxHashMap<String, Vec<String>>,
     /// Go `GetSourceFileFromReference` of each preserved `/// <reference
     /// path>` of a program file, by file index and reference file name.
     references: FxHashMap<(usize, String), Node>,
-    /// Go `processedFiles.outputFileToProjectReferenceSource`, by path.
-    output_file_to_project_reference_source: FxHashMap<String, String>,
-    /// Go `projectReferenceFileMapper.sourceToProjectReference`, by path.
-    source_to_project_reference: FxHashMap<String, Arc<SourceOutputAndProjectReference>>,
-    /// Go `projectReferenceFileMapper.outputDtsToProjectReference`, by path.
-    output_dts_to_project_reference: FxHashMap<String, Arc<SourceOutputAndProjectReference>>,
-    /// Go `projectReferenceFileMapper.opts.canUseProjectReferenceSource()`.
-    can_use_project_reference_source: bool,
-    /// Go `GetRedirectForResolution` of each program file, by file index.
-    /// A file with no redirect has no entry.
-    redirects_for_resolution: FxHashMap<usize, Arc<ResolvedProjectReference>>,
-    /// Go `GetResolvedProjectReferences`.
-    resolved_project_references: Vec<Option<Arc<ResolvedProjectReference>>>,
     /// Go `Program.knownSymlinks`: set on first use (`known_symlinks`).
     /// Shared with the version this one was updated from when the frontend
     /// shares the cache (Go `tryReuse`).
@@ -96,53 +80,9 @@ pub(super) struct GoSharedState {
     pub(super) from_old_tables: bool,
 }
 
-type FrontendSourceOutput = crate::frontend::tsoptions::SourceOutputAndProjectReference;
-
 /// `GoSharedState::resolved_modules`.
 type FrontendResolutions =
     FxHashMap<GoPath, crate::frontend::module::ModeAwareCache<Arc<ResolvedModule>>>;
-
-/// Thread-safe copies of the frontend project references. Go shares one
-/// `*ParsedCommandLine` per referenced project, so each is copied once.
-/// PORT: Go reads `CommonSourceDirectory` of a reference only when it needs
-/// it (output names with outDir or declarationDir, the checker for
-/// `rewriteRelativeImportExtensions`), and that call records TS6059 errors
-/// on the reference. The copy needs the value now, so it reads it without
-/// the check (`common_source_directory_unchecked`). The checker's call on
-/// the copy marks the reference (`common_source_directory_read`), and the
-/// next reader of the reference's errors records them, as Go does from the
-/// checker thread.
-#[derive(Default)]
-struct ProjectReferenceCopies {
-    resolved: FxHashMap<*const ParsedCommandLine, Arc<ResolvedProjectReference>>,
-}
-
-impl ProjectReferenceCopies {
-    fn resolved(&mut self, parsed: &Rc<ParsedCommandLine>) -> Arc<ResolvedProjectReference> {
-        self.resolved
-            .entry(Rc::as_ptr(parsed))
-            .or_insert_with(|| {
-                Arc::new(ResolvedProjectReference::new(
-                    (**parsed.compiler_options()).clone(),
-                    parsed.common_source_directory_unchecked(),
-                    parsed.common_source_directory_read.clone(),
-                ))
-            })
-            .clone()
-    }
-
-    fn entry(&mut self, entry: &FrontendSourceOutput) -> Arc<SourceOutputAndProjectReference> {
-        let parsed = entry
-            .resolved
-            .upgrade()
-            .expect("the referenced project command line is alive");
-        Arc::new(SourceOutputAndProjectReference {
-            source: entry.source.clone(),
-            output_dts: entry.output_dts.clone(),
-            resolved: self.resolved(&parsed),
-        })
-    }
-}
 
 thread_local! {
     /// Go `SourceFile.jsdocCache` entries added by lazy JSDoc parses on this
@@ -225,7 +165,6 @@ pub(super) fn update_program_version(
         &host_cwd,
         bundled::wrap_fs(osvfs_fs()),
         &bundled::lib_path(),
-        None,
         Some(trace_from_sys()),
     );
     let changed_path = crate::frontend::tspath::to_path(
@@ -502,9 +441,8 @@ pub(super) struct SymlinkSeed {
 impl SymlinkSeed {
     /// The seed of `frontend`. `None` where the loading thread builds the
     /// cache itself: a host that does not show the plain OS file system (a
-    /// new resolver of another thread would not see its files), project
-    /// references and content mappers (the program resolver's host maps
-    /// files that the OS file system does not show), and a program that
+    /// new resolver of another thread would not see its files), and a
+    /// program that
     /// emits declarations, which uses the cache.
     ///
     /// A load with no parse workers leaves its lookups only in the host's
@@ -527,7 +465,6 @@ impl SymlinkSeed {
             .or_else(|| frontend.load_stats.take());
         let options = frontend.options();
         if !frontend.host().is_plain_os_fs()
-            || !frontend.get_resolved_project_references().is_empty()
             || (options.get_emit_declarations() && !options.no_emit.is_true())
         {
             if let Some(stats) = stats {
@@ -607,7 +544,6 @@ impl SymlinkSeed {
                 dep,
                 package_json_name,
                 crate::options::RESOLUTION_MODE_COMMON_JS,
-                None,
             )
         });
         drop(resolver);
@@ -894,12 +830,10 @@ fn load_config(
     // Go: tsc.go:307 NewCachedFSCompilerHost, tsc.go:321 NewProgram.
     // PORT: Go's last argument, the content mapper project (tsgo#4712), went
     // with the content mappers (DEL-001).
-    let host =
-        new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None, Some(trace_from_sys()));
+    let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), Some(trace_from_sys()));
     Ok(ProgramOptions {
         host,
         config: Rc::new(config),
-        use_source_of_project_reference: false,
         single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),
@@ -1649,21 +1583,6 @@ impl GoSharedState {
         let reused = previous.filter(|_| replaced.is_some());
         let replaced = replaced.unwrap_or_default();
         let files = &p.processed_files;
-        // Go `UpdateProgram` shares the resolutions and the project
-        // references with the old program and keeps every file path, so
-        // equal pointers mean equal copies.
-        let same_resolutions = previous.filter(|(old, _)| {
-            Arc::ptr_eq(
-                &files.resolved_modules,
-                &old.processed_files.resolved_modules,
-            ) && match (
-                &files.project_reference_file_mapper,
-                &old.processed_files.project_reference_file_mapper,
-            ) {
-                (Some(mapper), Some(old_mapper)) => Rc::ptr_eq(mapper, old_mapper),
-                (mapper, old_mapper) => mapper.is_none() && old_mapper.is_none(),
-            }
-        });
         let resolved_modules = Arc::clone(&files.resolved_modules);
         let jsx_runtime_import_specifiers = files
             .jsx_runtime_import_specifiers
@@ -1710,67 +1629,6 @@ impl GoSharedState {
                 })
                 .collect(),
         };
-        let output_file_to_project_reference_source = files
-            .output_file_to_project_reference_source
-            .iter()
-            .flat_map(|map| map.iter())
-            .map(|(path, source)| (path.0.clone(), source.clone()))
-            .collect();
-        let mut project_references = ProjectReferenceCopies::default();
-        let mapper = p.mapper();
-        let mut copy_map = |map: &FxHashMap<GoPath, Rc<FrontendSourceOutput>>| {
-            map.iter()
-                .map(|(path, entry)| (path.0.clone(), project_references.entry(entry)))
-                .collect::<FxHashMap<_, _>>()
-        };
-        let source_to_project_reference = copy_map(&mapper.source_to_project_reference);
-        let output_dts_to_project_reference = copy_map(&mapper.output_dts_to_project_reference);
-        // The load released the mapper's loader, so no entry is added after
-        // it (Go ts#64519: only the load's builder adds entries,
-        // projectreferencefilemapper.go:197 resolveSymlink), and an entry
-        // with no source finds nothing.
-        let realpath_dts_to_source: FxHashMap<_, _> = mapper
-            .realpath_dts_to_source
-            .borrow()
-            .iter()
-            .filter_map(|(path, entry)| {
-                Some((path.0.clone(), project_references.entry(entry.as_ref()?)))
-            })
-            .collect();
-        let can_use_project_reference_source = mapper.use_source_of_project_reference;
-        drop(mapper);
-        // Go asks for the redirect of checker files only, which are program
-        // files. A redirect comes from the path and the project references,
-        // so with the same references a file that `p` shares keeps its
-        // redirect. The map is built again unless no file has one. With no
-        // project reference entries, Go finds no redirect for any file
-        // (projectreferencefilemapper.go:90 getRedirectForResolution).
-        let no_redirects = source_to_project_reference.is_empty()
-            && output_dts_to_project_reference.is_empty()
-            && realpath_dts_to_source.is_empty();
-        let redirects_for_resolution = match (reused, same_resolutions) {
-            _ if no_redirects => FxHashMap::default(),
-            (Some((_, old)), Some(_))
-                if old.redirects_for_resolution.is_empty()
-                    && replaced
-                        .iter()
-                        .all(|r| p.get_redirect_for_resolution(&**r.file).is_none()) =>
-            {
-                FxHashMap::default()
-            }
-            _ => program_files
-                .iter()
-                .filter_map(|file| {
-                    let redirect = p.get_redirect_for_resolution(&**file)?;
-                    Some((file.store, project_references.resolved(&redirect)))
-                })
-                .collect(),
-        };
-        let resolved_project_references = p
-            .get_resolved_project_references()
-            .iter()
-            .map(|r| r.as_ref().map(|r| project_references.resolved(r)))
-            .collect();
         // Go builds the symlink cache on first use (`known_symlinks`), and
         // `ReuseProgram` takes the old program's cache when it is built
         // (`tryReuse`, program.go:415). The copy stands for that cache: it
@@ -1824,67 +1682,13 @@ impl GoSharedState {
             include_diagnostics: OnceLock::new(),
             include_diagnostics_read: Arc::clone(&p.include_processor.diagnostics_read),
             program_bound: Arc::clone(&p.include_processor.program_bound),
-            realpath_dts_to_source,
             redirect_targets,
             references,
-            output_file_to_project_reference_source,
-            source_to_project_reference,
-            output_dts_to_project_reference,
-            can_use_project_reference_source,
-            redirects_for_resolution,
-            resolved_project_references,
             known_symlinks,
             symlink_seed: SymlinkSeedSlot::default(),
             source_files_found_searching_node_modules,
             from_old_tables: reused.is_some(),
         }
-    }
-
-    // Go: compiler/program.go:207 GetSourceOfProjectReferenceIfOutputIncluded
-    // (the map lookup; the caller falls back to the file name)
-    pub(super) fn get_source_of_project_reference_if_output_included(
-        &self,
-        path: &str,
-    ) -> Option<&str> {
-        self.output_file_to_project_reference_source
-            .get(path)
-            .map(String::as_str)
-    }
-
-    // Go: compiler/projectreferencefilemapper.go:78 getProjectReferenceFromSource
-    pub(super) fn get_project_reference_from_source(
-        &self,
-        path: &str,
-    ) -> Option<Arc<SourceOutputAndProjectReference>> {
-        self.source_to_project_reference.get(path).cloned()
-    }
-
-    // Go: compiler/projectreferencefilemapper.go:82 getProjectReferenceFromOutputDts
-    pub(super) fn get_project_reference_from_output_dts(
-        &self,
-        path: &str,
-    ) -> Option<Arc<SourceOutputAndProjectReference>> {
-        self.output_dts_to_project_reference.get(path).cloned()
-    }
-
-    // Go: compiler/projectreferencefilemapper.go:86 isSourceFromProjectReference
-    pub(super) fn is_source_from_project_reference(&self, path: &str) -> bool {
-        self.can_use_project_reference_source && self.source_to_project_reference.contains_key(path)
-    }
-
-    // Go: compiler/program.go:232 GetRedirectForResolution (for program files)
-    pub(super) fn get_redirect_for_resolution(
-        &self,
-        file: Node,
-    ) -> Option<&Arc<ResolvedProjectReference>> {
-        self.redirects_for_resolution.get(&file.file_index())
-    }
-
-    // Go: compiler/program.go:246 GetResolvedProjectReferences
-    pub(super) fn get_resolved_project_references(
-        &self,
-    ) -> Vec<Option<Arc<ResolvedProjectReference>>> {
-        self.resolved_project_references.clone()
     }
 
     /// The copy of Go `Program.GetSymlinkCache` when it is built
@@ -1893,46 +1697,6 @@ impl GoSharedState {
         &self,
     ) -> Option<Arc<crate::modulespecifiers::symlinks::KnownSymlinks>> {
         self.known_symlinks.get().cloned()
-    }
-
-    // Go: compiler/program.go:237 GetParseFileRedirect
-    // Go: compiler/projectreferencefilemapper.go:45 getParseFileRedirect
-    // PORT: after the load, so `getSourceToDtsIfSymlink` only reads
-    // `realpathDtsToSource`. None is the Go "".
-    // PERF: with no project reference entries there is no redirect, and
-    // the path is not made.
-    pub(super) fn get_parse_file_redirect(&self, file_name: &str) -> Option<&str> {
-        let to_path = || {
-            crate::frontend::tspath::to_path(
-                file_name,
-                &self.current_directory,
-                self.use_case_sensitive_file_names,
-            )
-        };
-        let redirect = if self.can_use_project_reference_source {
-            // Map to source file from project reference
-            if self.output_dts_to_project_reference.is_empty()
-                && self.realpath_dts_to_source.is_empty()
-            {
-                return None;
-            }
-            let path = to_path();
-            let source = self
-                .output_dts_to_project_reference
-                .get(&path.0)
-                .or_else(|| self.realpath_dts_to_source.get(&path.0))?;
-            source.source.as_str()
-        } else {
-            // Map to dts file from project reference
-            if self.source_to_project_reference.is_empty() {
-                return None;
-            }
-            self.source_to_project_reference
-                .get(&to_path().0)?
-                .output_dts
-                .as_str()
-        };
-        (!redirect.is_empty()).then_some(redirect)
     }
 
     // Go: compiler/program.go:199 GetRedirectTargets
@@ -2068,19 +1832,6 @@ impl GoSharedState {
     /// collection.
     fn assert_same(&self, full: &GoSharedState) {
         assert_eq!(self.references, full.references, "preserved references");
-        let mut redirects: Vec<_> = self.redirects_for_resolution.keys().collect();
-        let mut full_redirects: Vec<_> = full.redirects_for_resolution.keys().collect();
-        redirects.sort_unstable();
-        full_redirects.sort_unstable();
-        assert_eq!(redirects, full_redirects, "files with a redirect");
-        for (store, redirect) in &self.redirects_for_resolution {
-            let full = &full.redirects_for_resolution[store];
-            assert!(
-                redirect.compiler_options.deep_equal(&full.compiler_options)
-                    && redirect.common_source_directory == full.common_source_directory,
-                "redirect of file {store}"
-            );
-        }
     }
 
     /// Panics when the include processor diagnostics differ from those that
@@ -2593,65 +2344,6 @@ pub(super) mod tests {
         for version in [v1, v2, v3] {
             crate::program::release_program(version);
         }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    // progtables1: Go reads a parse file redirect per call (program.go:211
-    // GetParseFileRedirect). The copy answers per call from the project
-    // reference maps, as the frontend program does. Here b references a,
-    // so a's source file redirects to its output d.ts (tsc does not use
-    // the source of a project reference).
-    #[test]
-    fn parse_file_redirects_match_the_frontend() {
-        let dir =
-            std::env::temp_dir().join(format!("goport-parse-redirects-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let files = [
-            (
-                "a/tsconfig.json",
-                r#"{"compilerOptions":{"composite":true,"outDir":"out","types":[]}}"#,
-            ),
-            ("a/index.ts", "export const a = 1;\n"),
-            ("a/out/index.d.ts", "export declare const a = 1;\n"),
-            (
-                "b/tsconfig.json",
-                r#"{"compilerOptions":{"types":[]},"references":[{"path":"../a"}],"files":["index.ts"]}"#,
-            ),
-            (
-                "b/index.ts",
-                "import { a } from \"../a/index\";\nexport const b = a;\n",
-            ),
-        ];
-        for (path, text) in files {
-            let path = dir.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        let dir = dir.to_string_lossy().replace('\\', "/");
-        let program = crate::program::try_load_version(&format!("{dir}/b/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
-        let frontend = frontend_of(program);
-        let mut names: Vec<String> = frontend
-            .resolved_modules
-            .values()
-            .flat_map(|cache| cache.values())
-            .map(|resolved| resolved.resolved_file_name.clone())
-            .filter(|name| !name.is_empty())
-            .collect();
-        names.extend([format!("{dir}/a/index.ts"), format!("{dir}/b/index.ts")]);
-        let mut redirected = 0;
-        {
-            let _scope = crate::core::enter_program(Some(program));
-            for name in &names {
-                let want = frontend.get_parse_file_redirect(name);
-                let got = with_go(|go| go.get_parse_file_redirect(name).map(str::to_string));
-                assert_eq!(got.unwrap_or_default(), want, "redirect of {name}");
-                redirected += usize::from(!want.is_empty());
-            }
-        }
-        assert!(redirected > 0, "no name has a redirect");
-        drop(frontend);
-        crate::program::release_program(program);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

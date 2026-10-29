@@ -374,13 +374,9 @@ impl IncludeProcessor {
             }
         };
         let mut result: Vec<Diagnostic> = Vec::new();
-        let source = program.get_source_of_project_reference_if_output_included(file);
-        if source != file.file_name() {
-            result.push(new_compiler_diagnostic(
-                diag::File_is_output_of_project_reference_source_0,
-                args![to_file_name(&source)],
-            ));
-        }
+        // PORT: Go first explains a file that is the output of a project
+        // reference's source (`File_is_output_of_project_reference_source_0`);
+        // DEL-012 deleted project references.
 
         if let Some(redirects_file) = redirects_file {
             // PORT: Go dereferences a nil target file and panics; so does this.

@@ -76,7 +76,7 @@ fn new_repo_resolver(fs: Rc<dyn Fs>) -> DefaultResolver {
 /// Go `r, _, _ := resolver.ResolveModuleName(name, containingFile,
 /// core.ModuleKindESNext, nil); r.IsResolved()`.
 fn resolves(resolver: &DefaultResolver, name: &str, containing_file: &str) -> bool {
-    let (r, _, _) = resolver.resolve_module_name(name, containing_file, ModuleKind::ES_NEXT, None);
+    let (r, _, _) = resolver.resolve_module_name(name, containing_file, ModuleKind::ES_NEXT);
     r.is_resolved()
 }
 
@@ -125,8 +125,7 @@ fn test_types_versions_need_the_package_file_in_the_package_like_go() {
             })),
             ..Default::default()
         });
-        let (r, _, _) =
-            resolver.resolve_module_name(name, "/p/main.ts", ModuleKind::COMMON_JS, None);
+        let (r, _, _) = resolver.resolve_module_name(name, "/p/main.ts", ModuleKind::COMMON_JS);
         assert_eq!(r.resolved_file_name, want, "{name}");
     }
 }
@@ -159,7 +158,7 @@ fn test_resolve_module_name_trailing_slash() {
     let mut errors = Vec::new();
     for name in ["pkg", "pkg/"] {
         let (r, _, _) =
-            resolver.resolve_module_name(name, "/repo/src/file.ts", ModuleKind::ES_NEXT, None);
+            resolver.resolve_module_name(name, "/repo/src/file.ts", ModuleKind::ES_NEXT);
         if !r.is_resolved() {
             errors.push(format!("{name:?} failed to resolve"));
         }
@@ -212,11 +211,11 @@ fn test_resolution_data_caches() {
         ..Default::default()
     });
     let (resolved, _, err) =
-        resolver.resolve_module_name("pkg", "/src/index.ts", ModuleKind::COMMON_JS, None);
+        resolver.resolve_module_name("pkg", "/src/index.ts", ModuleKind::COMMON_JS);
     assert!(err.is_none());
     assert!(resolved.is_resolved());
     let (cached, _, err) =
-        resolver.resolve_module_name("pkg", "/src/index.ts", ModuleKind::COMMON_JS, None);
+        resolver.resolve_module_name("pkg", "/src/index.ts", ModuleKind::COMMON_JS);
     assert!(err.is_none());
     assert!(Arc::ptr_eq(&cached, &resolved));
 
@@ -224,7 +223,6 @@ fn test_resolution_data_caches() {
         "missing",
         "/src/index.ts",
         ModuleKind::COMMON_JS,
-        None,
     );
     let mut paths = IndexMap::new();
     paths.insert("alias/*".to_string(), Some(vec!["./*".to_string()]));
@@ -313,7 +311,7 @@ fn resolved_file(
     source_file: &str,
     mode: ModuleKind,
 ) -> Option<String> {
-    let (resolved, _, _) = resolver.resolve_module_name(name, source_file, mode, None);
+    let (resolved, _, _) = resolver.resolve_module_name(name, source_file, mode);
     resolved
         .is_resolved()
         .then(|| resolved.resolved_file_name.clone())
@@ -482,7 +480,7 @@ fn test_resolved_module_carries_case_insensitive_path() {
         (*bundler_options()).clone(),
     );
     let (resolved, _, _) =
-        resolver.resolve_module_name("Pkg", "/Repo/src/file.ts", ModuleKind::ES_NEXT, None);
+        resolver.resolve_module_name("Pkg", "/Repo/src/file.ts", ModuleKind::ES_NEXT);
     assert!(resolved.is_resolved(), "expected module to resolve");
     let expected = tspath::to_path(&resolved.resolved_file_name, "", false);
     assert_eq!(resolved.resolved_path, expected);
@@ -507,12 +505,8 @@ fn test_resolved_type_reference_directive_carries_path() {
         "/repo",
         (*bundler_options()).clone(),
     );
-    let (resolved, _) = resolver.resolve_type_reference_directive(
-        "pkg",
-        "/repo/src/file.ts",
-        ResolutionMode::NONE,
-        None,
-    );
+    let (resolved, _) =
+        resolver.resolve_type_reference_directive("pkg", "/repo/src/file.ts", ResolutionMode::NONE);
     assert!(
         resolved.is_resolved(),
         "expected type reference directive to resolve"
@@ -541,7 +535,7 @@ fn test_resolved_entrypoint_carries_path() {
         (*bundler_options()).clone(),
     );
     let (resolved, _, _) =
-        resolver.resolve_module_name("Pkg", "/Repo/src/file.ts", ModuleKind::ES_NEXT, None);
+        resolver.resolve_module_name("Pkg", "/Repo/src/file.ts", ModuleKind::ES_NEXT);
     assert!(resolved.is_resolved(), "expected module to resolve");
     let package_json = package_json_entry(&resolver, "/Repo/node_modules/Pkg");
     assert!(package_json.is_some(), "expected package JSON cache entry");
@@ -614,7 +608,7 @@ fn test_generated_dynamic_entrypoint_specifier_resolves_encoded_file() {
         (*bundler_options()).clone(),
     );
 
-    let _ = resolver.resolve_module_name("Pkg", SOURCE_FILE, ModuleKind::ES_NEXT, None);
+    let _ = resolver.resolve_module_name("Pkg", SOURCE_FILE, ModuleKind::ES_NEXT);
     // PORT: Go takes the one package.json entry that exists from
     // `PackageJsonCacheEntries`. The Rust cache range gives no
     // `InfoCacheEntry`; the package scope of the package directory is that
@@ -698,7 +692,7 @@ fn test_resolve_module_name_export_target_with_trailing_slash_does_not_resolve_a
     );
     let resolver = new_repo_resolver(fs);
     let (resolved, _, _) =
-        resolver.resolve_module_name("pkg", "/repo/src/file.ts", ModuleKind::ES_NEXT, None);
+        resolver.resolve_module_name("pkg", "/repo/src/file.ts", ModuleKind::ES_NEXT);
     assert!(
         !resolved.is_resolved(),
         "expected directory-only export target to remain unresolved, got {:?}",
@@ -968,8 +962,7 @@ fn test_dynamic_entrypoints_encode_physical_package_name_and_root_like_path() {
         ],
         (*bundler_options()).clone(),
     );
-    let _ =
-        resolver.resolve_module_name(SOURCE_PACKAGE_NAME, SOURCE_FILE, ModuleKind::ES_NEXT, None);
+    let _ = resolver.resolve_module_name(SOURCE_PACKAGE_NAME, SOURCE_FILE, ModuleKind::ES_NEXT);
     let entrypoints =
         entrypoint_specifiers(&resolver, &package_directory, PHYSICAL_PACKAGE_NAME, true).unwrap();
     assert!(
@@ -1098,7 +1091,7 @@ fn test_dynamic_entrypoints_preserve_case_distinct_files() {
         },
     );
     let resolver = new_resolver_over(fs, DYNAMIC_ROOT, (*bundler_options()).clone());
-    let _ = resolver.resolve_module_name("Pkg", SOURCE_FILE, ModuleKind::ES_NEXT, None);
+    let _ = resolver.resolve_module_name("Pkg", SOURCE_FILE, ModuleKind::ES_NEXT);
     let entrypoints = entrypoint_specifiers(&resolver, PACKAGE_DIRECTORY, "Pkg", true).unwrap();
     assert_eq!(entrypoints.len(), 2, "entrypoints = {entrypoints:?}");
 }
@@ -1191,7 +1184,7 @@ fn test_unaddressable_empty_export_pattern_is_not_an_entrypoint() {
         ],
         (*bundler_options()).clone(),
     );
-    let _ = resolver.resolve_module_name("Pkg", SOURCE_FILE, ModuleKind::ES_NEXT, None);
+    let _ = resolver.resolve_module_name("Pkg", SOURCE_FILE, ModuleKind::ES_NEXT);
     let entrypoints = entrypoint_specifiers(&resolver, PACKAGE_DIRECTORY, "Pkg", false).unwrap();
     assert!(
         entrypoints.is_empty(),
@@ -1215,7 +1208,7 @@ fn test_resolve_module_name_blocked_by_null_export() {
         (*bundler_options()).clone(),
     );
     let (resolved, _, _) =
-        resolver.resolve_module_name("pkg", "/repo/src/file.ts", ModuleKind::ES_NEXT, None);
+        resolver.resolve_module_name("pkg", "/repo/src/file.ts", ModuleKind::ES_NEXT);
     assert!(
         !resolved.is_resolved(),
         "expected null export to remain unresolved, got {:?}",
@@ -1785,7 +1778,7 @@ fn test_static_resolver() {
     ];
     for test in &tests {
         let (result, _, err) =
-            resolver.resolve_module_name(test.name, test.containing_file, test.mode, None);
+            resolver.resolve_module_name(test.name, test.containing_file, test.mode);
         if let Some(err) = err {
             panic!("unexpected error: {}", err.error());
         }
@@ -1856,17 +1849,8 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
     fn get_current_directory(&self) -> String {
         self.current_dir.clone()
     }
-    fn get_project_reference_from_source(
-        &self,
-        _path: &Path,
-    ) -> Option<Arc<SourceOutputAndProjectReference>> {
-        None
-    }
     fn get_redirect_targets(&self, _path: &Path) -> Vec<String> {
         self.redirect_targets.clone()
-    }
-    fn get_source_of_project_reference_if_output_included(&self, file: Node) -> String {
-        ts_goport::ast::source_file_file_name(file).to_string()
     }
     // Go: modulespecifiers/specifiers_test.go:151 FileExists
     fn file_exists(&self, path: &str) -> bool {
@@ -2406,7 +2390,7 @@ fn test_pattern_export_entrypoints() {
             "/repo",
             (*bundler_options()).clone(),
         );
-        resolver.resolve_module_name("pkg/b", "/repo/src/main.ts", ModuleKind::ES_NEXT, None);
+        resolver.resolve_module_name("pkg/b", "/repo/src/main.ts", ModuleKind::ES_NEXT);
         let package_json = package_json_entry(&resolver, "/repo/node_modules/pkg");
         assert!(package_json.is_some(), "expected package JSON cache entry");
         let entrypoints =

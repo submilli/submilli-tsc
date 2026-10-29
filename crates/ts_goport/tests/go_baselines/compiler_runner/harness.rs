@@ -596,7 +596,6 @@ fn create_compiler_host(
         current_directory,
         fs,
         &bundled::lib_path(),
-        None,
         Some(Rc::new(move |msg: &'static Message, args: Vec<String>| {
             tracer.borrow_mut().trace(msg, args);
         })),
@@ -871,7 +870,6 @@ fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> 
         config,
         host,
         single_threaded,
-        use_source_of_project_reference: false,
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,

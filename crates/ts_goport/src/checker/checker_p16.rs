@@ -1568,30 +1568,10 @@ impl Checker {
                 // are ESM, there cannot be a synthetic default.
                 return false;
             }
-            // For other files (not node16/nodenext with impliedNodeFormat), check if we can determine
-            // the module format from project references
-            if target_mode == ModuleKind::NONE
-                && with_source_file_info(file, |info| info.is_declaration_file)
-            {
-                // Try to get the project reference - try both source file mapping and output file mapping
-                // since declaration files can be mapped either way depending on how they're resolved
-                // PORT: Go `c.program.GetRedirectForResolution(file)` and
-                // `c.program.GetProjectReferenceFromOutputDts(file.Path())` are
-                // Program methods, ported as free functions returning `Option`.
-                if get_redirect_for_resolution(file).is_some()
-                    || get_project_reference_from_output_dts(&source_file_info(file).path).is_some()
-                {
-                    // This is a declaration file from a project reference, so we can determine
-                    // its module format from the referenced project's options
-                    let target_module_kind = get_emit_module_format_of_file(file);
-                    if usage_mode == ModuleKind::ES_NEXT
-                        && ModuleKind::ES2015 <= target_module_kind
-                        && target_module_kind <= ModuleKind::ES_NEXT
-                    {
-                        return false;
-                    }
-                }
-            }
+            // PORT: Go then reads the module format of a declaration file
+            // of a project reference from the referenced project's options
+            // (`GetRedirectForResolution`, `GetProjectReferenceFromOutputDts`);
+            // DEL-012 deleted project references.
         }
         // Declaration files (and ambient modules)
         if file.is_nil() || with_source_file_info(file, |info| info.is_declaration_file) {

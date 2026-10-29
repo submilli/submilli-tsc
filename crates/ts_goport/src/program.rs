@@ -123,65 +123,6 @@ impl ResolvedModule {
     }
 }
 
-/// Go `*tsoptions.ParsedCommandLine` for a resolved project reference.
-#[derive(Clone)]
-pub struct ResolvedProjectReference {
-    compiler_options: CompilerOptions,
-    common_source_directory: String,
-    /// `ParsedCommandLine::common_source_directory_read` of the command
-    /// line this copies.
-    common_source_directory_read: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl ResolvedProjectReference {
-    /// A copy of the parts of a referenced project's command line that the
-    /// checker reads. `common_source_directory_read` is the command line's
-    /// flag of the same name.
-    pub(crate) fn new(
-        compiler_options: CompilerOptions,
-        common_source_directory: String,
-        common_source_directory_read: Arc<std::sync::atomic::AtomicBool>,
-    ) -> Self {
-        ResolvedProjectReference {
-            compiler_options,
-            common_source_directory,
-            common_source_directory_read,
-        }
-    }
-
-    // Go: tsoptions/parsedcommandline.go CompilerOptions
-    #[must_use]
-    pub fn compiler_options(&self) -> &CompilerOptions {
-        &self.compiler_options
-    }
-
-    // Go: tsoptions/parsedcommandline.go:188 (*ParsedCommandLine).CommonSourceDirectory
-    // PORT: Go's first call appends the TS6059 errors to the command line's
-    // `Errors` (`checkSourceFilesBelongToPath`), here on a checker thread.
-    // The copy holds the value; it marks the command line, and its next
-    // reader of the errors records them
-    // (`ParsedCommandLine::errors_with_common_source_directory_errors`).
-    #[must_use]
-    pub fn common_source_directory(&self) -> &str {
-        use std::sync::atomic::Ordering;
-        if !self.common_source_directory_read.load(Ordering::Relaxed) {
-            self.common_source_directory_read
-                .store(true, Ordering::Release);
-        }
-        &self.common_source_directory
-    }
-}
-
-/// Go `tsoptions.SourceOutputAndProjectReference`.
-#[derive(Clone)]
-pub struct SourceOutputAndProjectReference {
-    pub source: String,
-    pub output_dts: String,
-    /// PORT: Go shares one `*ParsedCommandLine` between the entries of a
-    /// referenced project, so this is an `Arc`.
-    pub resolved: Arc<ResolvedProjectReference>,
-}
-
 /// Go `ast.SourceFile` fields set by the parser and the program.
 ///
 /// The fields that walk the tree (external module indicator, imports, ...)
@@ -2485,8 +2426,8 @@ fn get_emit_syntax_for_usage_location_worker(
 // Program methods (Go compiler/program.go). The program is the current
 // `prog()`; these are free functions.
 // PORT: Go `projectReferenceFileMapper.getCompilerOptionsForFile` returns the
-// program options when there are no project references, which is always the
-// case here.
+// program options when there are no project references, which DEL-012
+// deleted.
 // ---------------------------------------------------------------------------
 
 /// Lazy JSDoc of `node` in `file`, whose info is `info` (Go
@@ -2529,39 +2470,12 @@ pub fn uses_uri_style_node_core_modules() -> Tristate {
     Tristate::Unknown
 }
 
-// Go: compiler/program.go:215 GetProjectReferenceFromSource
-// PORT: the Go frontend program has the port.
-pub fn get_project_reference_from_source(
-    path: &str,
-) -> Option<Arc<SourceOutputAndProjectReference>> {
-    with_go(|go| go.get_project_reference_from_source(path))
-}
-
-// Go: compiler/program.go:220 IsSourceFromProjectReference
-pub fn is_source_from_project_reference(path: &str) -> bool {
-    with_go(|go| go.is_source_from_project_reference(path))
-}
-
-// Go: compiler/program.go:224 GetProjectReferenceFromOutputDts
-// PORT: see `get_project_reference_from_source`.
-pub fn get_project_reference_from_output_dts(
-    path: &str,
-) -> Option<Arc<SourceOutputAndProjectReference>> {
-    with_go(|go| go.get_project_reference_from_output_dts(path))
-}
-
-// Go: compiler/program.go:232 GetRedirectForResolution
-// PORT: see `get_project_reference_from_source`.
-pub fn get_redirect_for_resolution(file: Node) -> Option<Arc<ResolvedProjectReference>> {
-    with_go(|go| go.get_redirect_for_resolution(file).cloned())
-}
-
 // Go: compiler/projectreferencefilemapper.go:90 getCompilerOptionsForFile
-// Go: module/resolver.go:325 GetCompilerOptionsWithRedirect
 // Go: compiler/program.go:1776 GetSourceFileMetaData
-// Runs `f` with the options of the project reference that owns the file
-// (else the root options) and the metadata of the file (the default
-// metadata when it is not a program file). The per-file mode queries below
+// Runs `f` with the program's options (Go's options of the project
+// reference that owns the file went with project references, DEL-012) and
+// the metadata of the file (the default metadata when it is not a program
+// file). The per-file mode queries below
 // use it for each import, so neither value is copied.
 fn with_file_options_and_meta<R>(
     file: Node,
@@ -2571,28 +2485,11 @@ fn with_file_options_and_meta<R>(
         std::sync::LazyLock::new(SourceFileMetaData::default);
     let path = &source_file_info(file).path;
     with_tables(|tables| {
-        let options = tables
-            .go
-            .as_ref()
-            .and_then(|go| go.get_redirect_for_resolution(file))
-            .map_or(prog().options, |redirect| redirect.compiler_options());
+        let options = prog().options;
         let meta = tables
             .file_meta_by_path(path)
             .map_or(&*MISSING, |meta| &meta.meta_data);
         f(options, meta)
-    })
-}
-
-// Go: compiler/program.go:246 GetResolvedProjectReferences
-// PORT: see `get_project_reference_from_source`. A reference that did not
-// load is None (Go nil).
-pub fn get_resolved_project_references() -> Vec<Option<Arc<ResolvedProjectReference>>> {
-    with_tables(|tables| {
-        tables
-            .go
-            .as_ref()
-            .map(go_frontend::GoSharedState::get_resolved_project_references)
-            .unwrap_or_default()
     })
 }
 
@@ -2601,15 +2498,6 @@ pub fn get_resolved_project_references() -> Vec<Option<Arc<ResolvedProjectRefere
 // value, built on first use (`go_frontend::known_symlinks`).
 pub fn get_go_symlink_cache() -> Option<Arc<crate::modulespecifiers::symlinks::KnownSymlinks>> {
     Some(go_frontend::known_symlinks())
-}
-
-// Go: compiler/program.go:207 GetSourceOfProjectReferenceIfOutputIncluded
-pub fn get_source_of_project_reference_if_output_included(file: Node) -> String {
-    let info = source_file_info(file);
-    with_go(|go| {
-        go.get_source_of_project_reference_if_output_included(&info.path)
-            .map_or_else(|| info.file_name.clone(), str::to_string)
-    })
 }
 
 /// Go `compiler.NewProgram` for a config that is already parsed, in a
@@ -3057,10 +2945,8 @@ fn source_file_may_be_emitted_worker(
     if force_dts_emit || force_js_emit {
         return true;
     }
-    // Source files from referenced projects are not emitted
-    if get_project_reference_from_source(&info.path).is_some() {
-        return false;
-    }
+    // PORT: Go does not emit the source files of referenced projects here;
+    // DEL-012 deleted project references.
     // Any non json file should be emitted
     if !is_json_source_file(source_file) {
         return true;
@@ -3169,7 +3055,7 @@ thread_local! {
 // Go: compiler/program.go:2111 GetSourceFileForResolvedModule
 // ts#64159: a lookup by the resolution's path (`resolved_path`).
 // PORT: the answer is memoized per thread and program by file name. The
-// files, their paths and the redirects of a program do not change after
+// files, their paths and the package redirects of a program do not change after
 // load, and one program's resolvers give one path for a name, so a name
 // always gives the same file. The checker asks again on each alias and
 // default-import check. Another program version can give another file (an
@@ -3189,13 +3075,10 @@ pub fn get_source_file_for_resolved_module(resolved: &ResolvedModule) -> Node {
     if let Some(file) = hit {
         return file;
     }
-    let mut file = get_source_file_by_path(resolved.resolved_path.as_str());
-    if file.is_nil()
-        && let Some(redirect) =
-            with_go(|go| go.get_parse_file_redirect(file_name).map(str::to_string))
-    {
-        file = get_source_file(&redirect);
-    }
+    // PORT: Go `getSourceFileWithRedirect` (program.go:2115) also tries
+    // the parse file redirect of the name, a project reference's file;
+    // DEL-012 deleted project references.
+    let file = get_source_file_by_path(resolved.resolved_path.as_str());
     RESOLVED_MODULE_FILES.with_borrow_mut(|memo| memo.files.insert(file_name.to_string(), file));
     file
 }
@@ -4333,13 +4216,14 @@ pub fn get_include_processor_diagnostics(source_file: Node) -> Vec<Diagnostic> {
 }
 
 // Go: compiler/program.go:877 SkipTypeChecking
+// PORT: Go also skips a source file of a project reference
+// (`IsSourceFromProjectReference`); DEL-012 deleted project references.
 pub fn skip_type_checking(source_file: Node, ignore_no_check: bool) -> bool {
     let options = &prog().options;
     let info = source_file_info(source_file);
     (!ignore_no_check && options.no_check.is_true())
         || options.skip_lib_check.is_true() && info.is_declaration_file
         || options.skip_default_lib_check.is_true() && is_source_file_default_library(&info.path)
-        || is_source_from_project_reference(&info.path)
         || !can_include_bind_and_check_diagnostics(source_file)
 }
 

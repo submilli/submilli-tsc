@@ -1342,7 +1342,7 @@ fn debug_check_answer(
 ) {
     let resolver = config.new_resolver(scratch.fs.clone(), None);
     match answer {
-        AheadAnswer::Module((containing_directory, module_name, mode, _), value) => {
+        AheadAnswer::Module((containing_directory, module_name, mode), value) => {
             let (own, _, _) = resolver.resolve_module_name_from_directory(
                 module_name,
                 containing_directory,

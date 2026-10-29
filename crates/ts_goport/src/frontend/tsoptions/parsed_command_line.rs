@@ -1,9 +1,6 @@
 use crate::frontend::prelude::*;
 use crate::frontend::stringutil_ls::equate_string_case_insensitive;
 use std::cell::OnceCell;
-use std::rc::Weak;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 // This file ports tsoptions/parsedcommandline.go. `ParsedOptions` is in
 // `parsed_options.rs` (tsgo#4712 moves it from core to tsoptions).
@@ -405,13 +402,6 @@ fn glob_split(input: &[u8]) -> (&[u8], &[u8]) {
     (first, &[])
 }
 
-// PORT: the two Go maps that `ParseInputOutputNames` fills in one `Once`.
-#[derive(Debug, Default)]
-pub struct SourceAndOutputMaps {
-    pub source_to_project_reference: FxHashMap<Path, Rc<SourceOutputAndProjectReference>>,
-    pub output_dts_to_project_reference: FxHashMap<Path, Rc<SourceOutputAndProjectReference>>,
-}
-
 // Go: tsoptions/parsedcommandline.go:45 ParsedCommandLine
 // PORT: all fields are `pub`, because Go code in the same package (the
 // tsconfig parser) writes the unexported fields.
@@ -431,21 +421,14 @@ pub struct ParsedCommandLine {
     pub compare_paths_options: ComparePathsOptions,
     pub wildcard_directories: OnceCell<FxHashMap<String, bool>>,
     pub include_globs: OnceCell<Vec<Glob>>,
-
-    pub source_and_output_maps: OnceCell<SourceAndOutputMaps>,
-
+    // PORT: Go's `sourceToProjectReference` and `outputDtsToProjectReference`
+    // maps (`ParseInputOutputNames`) went with project references in the
+    // program (DEL-012).
     pub common_source_directory: OnceCell<String>,
     /// Go appends these to `Errors` from `CommonSourceDirectory`. Readers of
     /// Go `Errors` read `errors` and then these
     /// (`errors_with_common_source_directory_errors`).
     pub common_source_directory_errors: RefCell<Vec<Diagnostic>>,
-    /// Set when a checker thread read `CommonSourceDirectory` of this
-    /// command line through its thread-safe copy
-    /// (`program::ResolvedProjectReference`). Go records the TS6059 errors
-    /// on that thread; the copy cannot reach this command line there, so
-    /// the next reader of the errors records them
-    /// (`errors_with_common_source_directory_errors`).
-    pub common_source_directory_read: Arc<AtomicBool>,
 
     pub resolved_project_reference_paths: OnceCell<Vec<String>>,
 
@@ -509,20 +492,13 @@ impl ParsedCommandLine {
     }
 }
 
-// Go: tsoptions/parsedcommandline.go:130 SourceOutputAndProjectReference
-// PORT: Go `Resolved *ParsedCommandLine` points back at the command line
-// that owns the map. An `Rc` would make a reference cycle, so this is a
-// `Weak`. `ParsedCommandLine::parse_input_output_names` takes `&Rc<Self>`.
-#[derive(Debug)]
-pub struct SourceOutputAndProjectReference {
-    pub source: String,
-    pub output_dts: String,
-    pub resolved: Weak<ParsedCommandLine>,
-}
+// PORT: Go's `SourceOutputAndProjectReference` (parsedcommandline.go:130)
+// went with project references in the program (DEL-012).
 
 // Go: tsoptions/parsedcommandline.go:138 interface assertions
-// PORT: `module.ResolvedProjectReference` and `outputpaths.OutputPathsHost`
-// are satisfied by the methods below; there is no Rust trait to assert.
+// PORT: `outputpaths.OutputPathsHost` is satisfied by the methods below;
+// there is no Rust trait to assert. `module.ResolvedProjectReference` went
+// with project references in the program (DEL-012).
 
 impl ParsedCommandLine {
     // Go: tsoptions/parsedcommandline.go:143 (*ParsedCommandLine).ConfigName
@@ -533,63 +509,9 @@ impl ParsedCommandLine {
         source_file_file_name(config_file.source_file)
     }
 
-    // Go: tsoptions/parsedcommandline.go:157 (*ParsedCommandLine).SourceToProjectReference
-    // PORT: Go returns a nil map before `ParseInputOutputNames`; that is `None`.
-    pub fn source_to_project_reference(
-        &self,
-    ) -> Option<&FxHashMap<Path, Rc<SourceOutputAndProjectReference>>> {
-        self.source_and_output_maps
-            .get()
-            .map(|m| &m.source_to_project_reference)
-    }
-
-    // Go: tsoptions/parsedcommandline.go:161 (*ParsedCommandLine).OutputDtsToProjectReference
-    // PORT: Go returns a nil map before `ParseInputOutputNames`; that is `None`.
-    pub fn output_dts_to_project_reference(
-        &self,
-    ) -> Option<&FxHashMap<Path, Rc<SourceOutputAndProjectReference>>> {
-        self.source_and_output_maps
-            .get()
-            .map(|m| &m.output_dts_to_project_reference)
-    }
-
-    // Go: tsoptions/parsedcommandline.go:165 (*ParsedCommandLine).ParseInputOutputNames
-    pub fn parse_input_output_names(self: &Rc<Self>) {
-        self.source_and_output_maps.get_or_init(|| {
-            let mut source_to_output: FxHashMap<Path, Rc<SourceOutputAndProjectReference>> =
-                FxHashMap::default();
-            let mut output_dts_to_source: FxHashMap<Path, Rc<SourceOutputAndProjectReference>> =
-                FxHashMap::default();
-
-            for (output_dts, source) in self.get_output_declaration_and_source_file_names() {
-                let path = to_path(
-                    &source,
-                    self.get_current_directory(),
-                    self.use_case_sensitive_file_names(),
-                );
-                let project_reference = Rc::new(SourceOutputAndProjectReference {
-                    source,
-                    output_dts: output_dts.clone(),
-                    resolved: Rc::downgrade(self),
-                });
-                if !output_dts.is_empty() {
-                    output_dts_to_source.insert(
-                        to_path(
-                            &output_dts,
-                            self.get_current_directory(),
-                            self.use_case_sensitive_file_names(),
-                        ),
-                        project_reference.clone(),
-                    );
-                }
-                source_to_output.insert(path, project_reference);
-            }
-            SourceAndOutputMaps {
-                output_dts_to_project_reference: output_dts_to_source,
-                source_to_project_reference: source_to_output,
-            }
-        });
-    }
+    // PORT: Go's `SourceToProjectReference`, `OutputDtsToProjectReference`
+    // and `ParseInputOutputNames` (parsedcommandline.go:157 to 186) went
+    // with project references in the program (DEL-012).
 
     // Go: tsoptions/parsedcommandline.go:188 (*ParsedCommandLine).CommonSourceDirectory
     // PORT: Go passes `checkSourceFilesBelongToPath`, which appends to
@@ -597,8 +519,7 @@ impl ParsedCommandLine {
     // `common_source_directory_errors` instead, and the readers of Go
     // `Errors` read both (`errors_with_common_source_directory_errors`).
     // Call it only where Go calls `CommonSourceDirectory`: an extra call
-    // adds TS6059 errors that Go does not report
-    // (`common_source_directory_unchecked` reads the value without them).
+    // adds TS6059 errors that Go does not report.
     pub fn common_source_directory(&self) -> &str {
         self.common_source_directory.get_or_init(|| {
             let mut check = |source_files: &[String], root_directory: &str| -> bool {
@@ -612,25 +533,6 @@ impl ParsedCommandLine {
                 Some(&mut check),
             )
         })
-    }
-
-    /// The value of `common_source_directory` without its TS6059 check, so
-    /// no error is recorded. Not in Go: the port reads it where it copies a
-    /// referenced project for the checker threads
-    /// (`ProjectReferenceCopies::resolved`), which Go does not do. The check
-    /// does not change the value. A checker's read of the copy records the
-    /// errors later (`common_source_directory_read`).
-    pub fn common_source_directory_unchecked(&self) -> String {
-        if let Some(common_source_directory) = self.common_source_directory.get() {
-            return common_source_directory.clone();
-        }
-        get_common_source_directory(
-            &self.parsed_config.compiler_options,
-            || self.common_source_directory_files(),
-            self.get_current_directory(),
-            self.use_case_sensitive_file_names(),
-            None,
-        )
     }
 
     // The `files` closure of Go CommonSourceDirectory
@@ -695,24 +597,9 @@ impl ParsedCommandLine {
         self.compare_paths_options.use_case_sensitive_file_names
     }
 
-    // Go: tsoptions/parsedcommandline.go:227 (*ParsedCommandLine).getOutputDeclarationAndSourceFileNames
-    // PORT: Go `iter.Seq2[dtsName, inputName]` is an eager `Vec` of pairs.
-    pub fn get_output_declaration_and_source_file_names(&self) -> Vec<(String, String)> {
-        let mut result = Vec::new();
-        for file_name in &self.parsed_config.file_names {
-            let mut output_dts = String::new();
-            if !is_declaration_file_name(file_name) && !file_extension_is(file_name, EXTENSION_JSON)
-            {
-                output_dts = get_output_declaration_file_name_worker(
-                    file_name,
-                    &self.parsed_config.compiler_options,
-                    self,
-                );
-            }
-            result.push((output_dts, file_name.clone()));
-        }
-        result
-    }
+    // PORT: Go's `getOutputDeclarationAndSourceFileNames`
+    // (parsedcommandline.go:227) went with project references in the
+    // program (DEL-012).
 
     // Go: tsoptions/parsedcommandline.go:241 (*ParsedCommandLine).GetOutputFileNames
     // PORT: Go `iter.Seq[string]` is a lazy iterator, and so is this: each
@@ -933,12 +820,7 @@ impl ParsedCommandLine {
     /// `CommonSourceDirectory` appended (Go appends them to `Errors`, so they
     /// come last). Go reads `p.Errors` when it is called, so a reader after
     /// `CommonSourceDirectory` sees them and a reader before it does not.
-    /// A checker's call through a copy (`common_source_directory_read`)
-    /// counts as a call: its errors are recorded here first.
     pub fn errors_with_common_source_directory_errors(&self) -> Vec<Diagnostic> {
-        if self.common_source_directory_read.load(Ordering::Acquire) {
-            self.common_source_directory();
-        }
         let mut errors = self.errors.clone();
         errors.extend(self.common_source_directory_errors.borrow().iter().cloned());
         errors
@@ -1078,16 +960,6 @@ impl ParsedCommandLine {
                 locale
             })
             .clone()
-    }
-}
-
-// Go: `*ParsedCommandLine` implements `module.ResolvedProjectReference`.
-impl ModuleResolvedProjectReference for ParsedCommandLine {
-    fn config_name(&self) -> &str {
-        ParsedCommandLine::config_name(self)
-    }
-    fn compiler_options(&self) -> Option<Rc<CompilerOptions>> {
-        Some(ParsedCommandLine::compiler_options(self).clone())
     }
 }
 

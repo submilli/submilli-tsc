@@ -520,8 +520,7 @@ The batch that adds it is not accepted until Theo approves.
   version's `Arc` in a thread-local, so a hit costs no atomic operation.
   A closure must not enter another program. An accessor that returned a
   `&'static` borrow of the tables returns an `Arc` clone
-  (`get_redirect_for_resolution`, `get_project_reference_from_source`,
-  `get_go_symlink_cache`, ...). The program of a one-program process
+  (`get_go_symlink_cache`, ...). The program of a one-program process
   leaks its tables and reads them with no lock or thread-local.
 - `program::release_program` frees the checker pool, the emit pool, the
   frontend and the tables of a version. The frontend `NewProgram` goes

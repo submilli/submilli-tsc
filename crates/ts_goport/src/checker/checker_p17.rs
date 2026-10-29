@@ -668,48 +668,11 @@ impl Checker {
                             diag::This_import_uses_a_0_extension_to_resolve_to_an_input_TypeScript_file_but_will_not_be_rewritten_during_emit_because_it_is_not_a_relative_path,
                             args![extension],
                         );
-                    } else if resolved_using_rewritable_extension && should_rewrite {
-                        if let Some(redirect) = get_redirect_for_resolution(source_file) {
-                            let own_root_dir = common_source_directory().to_string();
-                            let other_root_dir = redirect.common_source_directory().to_string();
-
-                            let case_sensitive = use_case_sensitive_file_names();
-
-                            // ts#64159 (checker.go:15631): `None` is Go `rootsCompatible == false`.
-                            let root_dir_path = tspath_p17::relative_path_from_directory(
-                                &own_root_dir,
-                                &other_root_dir,
-                                case_sensitive,
-                            );
-
-                            // Get outDir paths, defaulting to root directories if not specified
-                            let mut own_out_dir = self.compiler_options.out_dir.clone();
-                            if own_out_dir.is_empty() {
-                                own_out_dir = own_root_dir;
-                            }
-                            let mut other_out_dir = redirect.compiler_options().out_dir.clone();
-                            if other_out_dir.is_empty() {
-                                other_out_dir = other_root_dir;
-                            }
-                            let out_dir_path = tspath_p17::relative_path_from_directory(
-                                &own_out_dir,
-                                &other_out_dir,
-                                case_sensitive,
-                            );
-
-                            // ts#64159 (checker.go:15650): other roots (R4) are a mismatch.
-                            if root_dir_path.is_none()
-                                || out_dir_path.is_none()
-                                || root_dir_path != out_dir_path
-                            {
-                                self.error(
-                                    error_node,
-                                    diag::This_import_path_is_unsafe_to_rewrite_because_it_resolves_to_another_project_and_the_relative_path_between_the_projects_output_files_is_not_the_same_as_the_relative_path_between_its_input_files,
-                                    args![],
-                                );
-                            }
-                        }
                     }
+                    // PORT: Go then checks that a rewritten import into a
+                    // project reference keeps the relative path between the
+                    // projects' outputs (`GetRedirectForResolution`); DEL-012
+                    // deleted project references.
                 }
             }
 
@@ -862,20 +825,10 @@ impl Checker {
         }
 
         if let Some(module_not_found_error) = module_not_found_error {
-            // See if this was possibly a projectReference redirect
-            if is_resolved_p17(resolved_module) {
-                let rm = resolved_module.unwrap();
-                // ts#64159 (checker.go:15713): Go reads `ResolvedModule.ResolvedPath`.
-                let redirect = get_project_reference_from_source(rm.resolved_path.as_str());
-                if let Some(redirect) = redirect.filter(|r| !r.output_dts.is_empty()) {
-                    self.error(
-                        error_node,
-                        diag::Output_file_0_has_not_been_built_from_source_file_1,
-                        args![redirect.output_dts, rm.resolved_file_name],
-                    );
-                    return SymbolId::NIL;
-                }
-            }
+            // PORT: Go first reports a project reference whose output was not
+            // built (`Output_file_0_has_not_been_built_from_source_file_1`,
+            // `GetProjectReferenceFromSource`); DEL-012 deleted project
+            // references.
 
             if let Some(resolution_diagnostic) = resolution_diagnostic {
                 // PORT: a non-nil `resolutionDiagnostic` implies `resolvedModule` is resolved.

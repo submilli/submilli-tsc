@@ -73,9 +73,11 @@ pub fn get_module_specifiers_with_info(
         return ModuleSpecifiersResult::default();
     }
 
-    // Use original source file name when file is from project reference output
-    let module_file_name =
-        host.get_source_of_project_reference_if_output_included(module_source_file);
+    // PORT: Go uses the original source file name when the file is the
+    // output of a project reference
+    // (`GetSourceOfProjectReferenceIfOutputIncluded`); DEL-012 deleted
+    // project references.
+    let module_file_name = source_file_info(module_source_file).file_name.clone();
 
     let (specifiers, kind) = get_module_specifiers_for_file_with_info(
         importing_source_file,
@@ -103,9 +105,10 @@ pub fn get_module_specifiers_for_file_with_info(
     options: ModuleSpecifierOptions,
     for_auto_imports: bool,
 ) -> (Vec<String>, ResultKind) {
+    // PORT: see `GetSourceOfProjectReferenceIfOutputIncluded` above.
     let module_paths = get_all_module_paths_worker(
         &get_info(
-            &host.get_source_of_project_reference_if_output_included(importing_source_file.node()),
+            &source_file_info(importing_source_file.node()).file_name,
             host,
         ),
         module_file_name,
@@ -342,19 +345,11 @@ pub fn get_each_file_name_of_module(
         &cwd,
         host.use_case_sensitive_file_names(),
     );
-    let mut reference_redirect = String::new();
-    let output_and_reference = host.get_project_reference_from_source(&imported_path);
-    if let Some(output_and_reference) = output_and_reference {
-        if !output_and_reference.output_dts.is_empty() {
-            reference_redirect = output_and_reference.output_dts.clone();
-        }
-    }
-
+    // PORT: Go first adds the output `.d.ts` file of a project reference's
+    // source (`GetProjectReferenceFromSource`), the only path that is a
+    // redirect (`ModulePath.IsRedirect`); DEL-012 deleted project references.
     let redirects = host.get_redirect_targets(&imported_path);
     let mut imported_file_names: Vec<String> = Vec::with_capacity(2 + redirects.len());
-    if !reference_redirect.is_empty() {
-        imported_file_names.push(reference_redirect.clone());
-    }
     imported_file_names.push(imported_file_name.to_string());
     imported_file_names.extend(redirects);
     let targets: Vec<String> = imported_file_names
@@ -370,7 +365,6 @@ pub fn get_each_file_name_of_module(
                 results.push(ModulePath {
                     file_name: p.clone(),
                     is_in_node_modules: contains_node_modules(p),
-                    is_redirect: reference_redirect == *p,
                 });
             }
         }
@@ -421,7 +415,6 @@ pub fn get_each_file_name_of_module(
                         let option = tspath::resolve_path(symlink_directory, &[&relative]);
                         results.push(ModulePath {
                             is_in_node_modules: contains_node_modules(&option),
-                            is_redirect: *target == reference_redirect,
                             file_name: option,
                         });
                         should_filter_ignored_paths = true; // We found a non-ignored path in symlinks, so we can reject ignored-path realpaths
@@ -439,7 +432,6 @@ pub fn get_each_file_name_of_module(
                 results.push(ModulePath {
                     file_name: p.clone(),
                     is_in_node_modules: contains_node_modules(p),
-                    is_redirect: reference_redirect == *p,
                 });
             }
         }
@@ -526,8 +518,10 @@ fn compute_module_specifiers(
     //   2. Specifiers generated using "paths" from tsconfig
     //   3. Non-relative specfiers resulting from a path through node_modules (e.g. "@foo/bar/path/to/file")
     //   4. Relative paths
+    // PORT: Go's redirect paths (`redirectPathsSpecifiers`, the outputs of
+    // project references, `ResultKindRedirect`) went with project
+    // references (DEL-012).
     let mut paths_specifiers: Vec<String> = Vec::new();
-    let mut redirect_paths_specifiers: Vec<String> = Vec::new();
     let mut node_modules_specifiers: Vec<String> = Vec::new();
     let mut relative_specifiers: Vec<String> = Vec::new();
 
@@ -549,11 +543,6 @@ fn compute_module_specifiers(
             && !(for_auto_import && is_excluded_by_regex(&specifier, &preferences.exclude_regexes))
         {
             node_modules_specifiers.push(specifier.clone());
-            if module_path.is_redirect {
-                // If we got a specifier for a redirect, it was a bare package specifier (e.g. "@foo/bar",
-                // not "@foo/bar/path/to/file"). No other specifier will be this good, so stop looking.
-                return (node_modules_specifiers, ResultKind::NodeModules);
-            }
         }
 
         let mut import_mode = options.override_import_mode;
@@ -567,16 +556,14 @@ fn compute_module_specifiers(
             host,
             import_mode,
             &preferences,
-            /*pathsOnly*/ module_path.is_redirect || !specifier.is_empty(),
+            /*pathsOnly*/ !specifier.is_empty(),
         );
         if local.is_empty()
             || for_auto_import && is_excluded_by_regex(&local, &preferences.exclude_regexes)
         {
             continue;
         }
-        if module_path.is_redirect {
-            redirect_paths_specifiers.push(local);
-        } else if path_is_bare_specifier(&local) {
+        if path_is_bare_specifier(&local) {
             if contains_node_modules(&local) {
                 // We could be in this branch due to inappropriate use of `baseUrl`, not intentional `paths`
                 // usage. It's impossible to reason about where to prioritize baseUrl-generated module
@@ -605,9 +592,6 @@ fn compute_module_specifiers(
 
     if !paths_specifiers.is_empty() {
         return (paths_specifiers, ResultKind::Paths);
-    }
-    if !redirect_paths_specifiers.is_empty() {
-        return (redirect_paths_specifiers, ResultKind::Redirect);
     }
     if !node_modules_specifiers.is_empty() {
         return (node_modules_specifiers, ResultKind::NodeModules);
@@ -1040,7 +1024,6 @@ pub(crate) fn try_get_module_name_as_node_module(
         (preferences.get_allowed_endings_in_preferred_order)(RESOLUTION_MODE_NONE);
 
     let mut module_specifier = path_obj.file_name.clone();
-    let mut is_package_root_path = false;
     // ts#64159 (specifiers.go:778): a file directly in node_modules
     // (`parts.IsDirectNodeModulesFile`, no package root) only gets its
     // ending processed (N tried package.json files at every "/" of the path).
@@ -1083,7 +1066,6 @@ pub(crate) fn try_get_module_name_as_node_module(
             }
             if !package_root_path.is_empty() {
                 module_specifier = package_root_path;
-                is_package_root_path = true;
                 break;
             }
             if module_file_name.is_empty() {
@@ -1105,9 +1087,8 @@ pub(crate) fn try_get_module_name_as_node_module(
         }
     }
 
-    if path_obj.is_redirect && !is_package_root_path {
-        return String::new();
-    }
+    // PORT: Go gives no name for a project reference redirect that is not
+    // the package root (`IsRedirect`); DEL-012 deleted project references.
 
     // If the module was found in @types, get the actual Node package name
     // ts#64159 (specifiers.go:833): a specifier outside the top-level
@@ -2091,16 +2072,7 @@ mod tests {
         fn get_current_directory(&self) -> String {
             "/project".to_string()
         }
-        fn get_project_reference_from_source(
-            &self,
-            _path: &tspath::Path,
-        ) -> Option<Arc<SourceOutputAndProjectReference>> {
-            unreachable!()
-        }
         fn get_redirect_targets(&self, _path: &tspath::Path) -> Vec<String> {
-            unreachable!()
-        }
-        fn get_source_of_project_reference_if_output_included(&self, _file: Node) -> String {
             unreachable!()
         }
         fn file_exists(&self, _path: &str) -> bool {

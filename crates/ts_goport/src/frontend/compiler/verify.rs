@@ -463,7 +463,9 @@ impl NewProgram {
             );
         }
 
-        self.verify_project_references();
+        // PORT: Go verifies the project references here
+        // (`verifyProjectReferences`, program.go:1431); DEL-012 deleted
+        // project references.
 
         if options.composite.is_true() {
             let mut root_paths: FxHashSet<Path> = FxHashSet::default();
@@ -1054,91 +1056,6 @@ impl NewProgram {
     pub fn is_emit_blocked(&self, emit_file_name: &str) -> bool {
         self.has_emit_blocking_diagnostics
             .contains(&self.to_path(emit_file_name))
-    }
-
-    // Go: program.go:1431 (*Program).verifyProjectReferences
-    pub fn verify_project_references(&mut self) {
-        let build_info_file_name = if !self.options().suppress_output_path_check.is_true() {
-            self.opts.config.get_build_info_file_name()
-        } else {
-            String::new()
-        };
-        // PORT: the range callback runs while the mapper is borrowed, so the
-        // diagnostics and blocked paths are collected in order and applied
-        // after the range ends.
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let mut blocked_paths: Vec<Path> = Vec::new();
-        // Go: program.go:1433 createDiagnosticForReference (closure)
-        let create_diagnostic_for_reference =
-            |diagnostics: &mut Vec<Diagnostic>,
-             config: &ParsedCommandLine,
-             index: usize,
-             message: &'static Message,
-             args: Vec<String>| {
-                let diag =
-                    create_diagnostic_at_reference_syntax(config, index, message, args.clone())
-                        .unwrap_or_else(|| new_compiler_diagnostic(message, args));
-                diagnostics.push(diag);
-            };
-
-        self.range_resolved_project_reference(
-            |_path: &Path,
-             config: Option<&Rc<ParsedCommandLine>>,
-             parent: Option<&Rc<ParsedCommandLine>>,
-             index: usize| {
-                // PORT: Go dereferences a nil parent and panics; so does this.
-                let parent = parent.expect("project reference has no parent config");
-                let ref_ = &parent.project_references()[index];
-                // !!! Deprecated in 5.0 and removed since 5.5
-                // verifyRemovedProjectReference(ref, parent, index);
-                let Some(config) = config else {
-                    create_diagnostic_for_reference(
-                        &mut diagnostics,
-                        parent,
-                        index,
-                        diag::File_0_not_found,
-                        args![ref_.path],
-                    );
-                    return true;
-                };
-                let ref_options = config.compiler_options();
-                if (!ref_options.composite.is_true() || ref_options.no_emit.is_true())
-                    && !parent.file_names().is_empty()
-                {
-                    if !ref_options.composite.is_true() {
-                        create_diagnostic_for_reference(
-                            &mut diagnostics,
-                            parent,
-                            index,
-                            diag::Referenced_project_0_must_have_setting_composite_Colon_true,
-                            args![ref_.path],
-                        );
-                    }
-                    if ref_options.no_emit.is_true() {
-                        create_diagnostic_for_reference(
-                            &mut diagnostics,
-                            parent,
-                            index,
-                            diag::Referenced_project_0_may_not_disable_emit,
-                            args![ref_.path],
-                        );
-                    }
-                }
-                if !build_info_file_name.is_empty() && build_info_file_name == config.get_build_info_file_name() {
-                    create_diagnostic_for_reference(
-                        &mut diagnostics,
-                        parent,
-                        index,
-                        diag::Cannot_write_file_0_because_it_will_overwrite_tsbuildinfo_file_generated_by_referenced_project_1,
-                        args![build_info_file_name, ref_.path],
-                    );
-                    blocked_paths.push(self.to_path(&build_info_file_name));
-                }
-                true
-            },
-        );
-        self.program_diagnostics.extend(diagnostics);
-        self.has_emit_blocking_diagnostics.extend(blocked_paths);
     }
 }
 

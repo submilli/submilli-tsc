@@ -1187,31 +1187,9 @@ pub fn for_each_tsconfig_prop_array<T>(
     None
 }
 
-// Go: tsoptions/tsconfigparsing.go:1593 CreateDiagnosticAtReferenceSyntax
-// PORT: Go returns a nilable `*ast.Diagnostic`; that is `Option`.
-// ts#64637: a command line with no config file has no reference syntax.
-pub fn create_diagnostic_at_reference_syntax(
-    config: &ParsedCommandLine,
-    index: usize,
-    message: &'static Message,
-    args: Vec<String>,
-) -> Option<Diagnostic> {
-    let source_file = config.config_file.as_ref()?.source_file;
-    for_each_tsconfig_prop_array(source_file, "references", |property| {
-        if is_array_literal_expression(property.initializer()) {
-            let value = property.initializer().elements();
-            if value.len() > index {
-                return Some(create_diagnostic_for_node_in_source_file(
-                    source_file,
-                    value.get(index),
-                    message,
-                    args.clone(),
-                ));
-            }
-        }
-        None
-    })
-}
+// PORT: Go's `CreateDiagnosticAtReferenceSyntax` (tsconfigparsing.go:1593),
+// which only the program's project reference verification called, went with
+// project references in the program (DEL-012).
 
 // Go: tsoptions/tsconfigparsing.go:1608 createDiagnosticAtProjectReferenceProperty
 // PORT: Go `*TsConfigSourceFile` is `Option<&TsConfigSourceFile>`; the Go

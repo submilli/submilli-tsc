@@ -105,23 +105,14 @@ impl Checker {
             let t_symbol = self.ty(t).symbol;
             debug_assert!(self.sym(t_symbol).flags.intersects(SymbolFlags::CONST_ENUM));
             let const_enum_declaration = self.sym(t_symbol).value_declaration;
-            // PORT: Go `c.program.GetProjectReferenceFromOutputDts(file.Path())` is a
-            // Program method, ported as a free function; `Path()` reads the
-            // `SourceFileInfo.path` field.
-            let redirect = get_project_reference_from_output_dts(
-                &source_file_info(get_source_file_of_node(const_enum_declaration)).path,
-            );
+            // PORT: Go does not report a const enum of the output of a project
+            // reference that preserves const enums
+            // (`GetProjectReferenceFromOutputDts`); DEL-012 deleted project
+            // references.
             if const_enum_declaration
                 .flags()
                 .intersects(NodeFlags::AMBIENT)
                 && !is_valid_type_only_alias_use_site(node)
-                && (redirect.is_none()
-                    || !redirect
-                        .as_ref()
-                        .unwrap()
-                        .resolved
-                        .compiler_options()
-                        .should_preserve_const_enums())
             {
                 let flag_name = self.get_isolated_modules_like_flag_name();
                 self.error(

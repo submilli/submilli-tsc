@@ -504,7 +504,7 @@ foo.bar;";
         let fs = bundled::wrap_fs(map_fs.fs());
 
         let cd = "/";
-        let host = new_compiler_host(cd, fs, &bundled::lib_path(), None, None);
+        let host = new_compiler_host(cd, fs, &bundled::lib_path(), None);
 
         // PORT: Go passes the compiler host, which is also a
         // `tsoptions.ParseConfigHost`; `HostAsParseConfigHost` forwards the
@@ -572,7 +572,7 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
             );
             install_map_fs(&map_fs, "/");
             let fs = bundled::wrap_fs(map_fs.fs());
-            let host = new_compiler_host("/", fs, &bundled::lib_path(), None, None);
+            let host = new_compiler_host("/", fs, &bundled::lib_path(), None);
             let (parsed, errors) = get_parsed_command_line_of_config_file(
                 "/tsconfig.json",
                 Some(&CompilerOptions::default()),
@@ -689,7 +689,7 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
             );
             install_map_fs(&map_fs, "/");
             let fs = bundled::wrap_fs(map_fs.fs());
-            let host = new_compiler_host("/", fs, &bundled::lib_path(), None, None);
+            let host = new_compiler_host("/", fs, &bundled::lib_path(), None);
             let (parsed, errors) = get_parsed_command_line_of_config_file(
                 "/tsconfig.json",
                 Some(&CompilerOptions::default()),
@@ -789,7 +789,6 @@ fn install_like_tsc(config: &str) {
         fs,
         &bundled::lib_path(),
         None,
-        None,
     );
     let (parsed, errors) = get_parsed_command_line_of_config_file(
         config,
@@ -802,7 +801,6 @@ fn install_like_tsc(config: &str) {
     ts_goport::program::install_new_program(ts_goport::frontend::compiler::ProgramOptions {
         host,
         config: Rc::new(parsed.expect("a parsed config")),
-        use_source_of_project_reference: false,
         single_threaded: Tristate::Unknown,
         typings_location: String::new(),
         project_name: String::new(),

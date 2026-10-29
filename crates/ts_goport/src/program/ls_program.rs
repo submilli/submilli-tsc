@@ -965,8 +965,7 @@ struct SplitInputs {
 
 impl SplitInputs {
     /// Copies what the split of `program` with `checker_count` checkers
-    /// reads. The program has no project reference redirects
-    /// (`start_checker_associations`).
+    /// reads.
     fn of(program: &NewProgram, checker_count: usize) -> SplitInputs {
         let files = &program.files;
         let by_path = program.files_by_path();
@@ -1023,8 +1022,7 @@ impl SplitInputs {
                     continue;
                 }
                 // A path that is not in `files_by_path` finds no file
-                // (`get_source_file_for_resolved_module`): the program has no
-                // project reference redirects (`start_checker_associations`).
+                // (`get_source_file_for_resolved_module`).
                 let Some(&imported_index) = index_by_path.get(resolved.resolved_path.as_str())
                 else {
                     continue;
@@ -1066,10 +1064,7 @@ thread_local! {
 /// known when the load ends.
 // PERF (serialgap1): `build_program` starts it for the program of a
 // one-program process, so the split runs beside the build and the bind:
-// VS Code 27 ms, Sentry 23 ms of the loading thread after the bind. Not
-// when the program has project reference redirects: a resolution that is
-// not a program file path can then name a program file, and only the
-// program finds it.
+// VS Code 27 ms, Sentry 23 ms of the loading thread after the bind.
 pub(super) fn start_checker_associations(program: &NewProgram) {
     let files = &program.files;
     // The count of `program::checker_count`. Fast mode picks its own.
@@ -1088,15 +1083,6 @@ pub(super) fn start_checker_associations(program: &NewProgram) {
         .max(1) as usize;
     if checker_count <= 1 {
         return;
-    }
-    {
-        let mapper = program.mapper();
-        if !mapper.source_to_project_reference.is_empty()
-            || !mapper.output_dts_to_project_reference.is_empty()
-            || !mapper.realpath_dts_to_source.borrow().is_empty()
-        {
-            return;
-        }
     }
     let inputs = SplitInputs::of(program, checker_count);
     let pending = PendingSplit {
@@ -1683,6 +1669,8 @@ pub fn get_include_processor_diagnostics(p: &NewProgram, source_file: Node) -> V
 }
 
 // Go: compiler/program.go:877 SkipTypeChecking
+// PORT: Go also skips a source file of a project reference
+// (`IsSourceFromProjectReference`); DEL-012 deleted project references.
 pub fn skip_type_checking(p: &NewProgram, source_file: Node, ignore_no_check: bool) -> bool {
     let _program = enter(p);
     let options = p.options();
@@ -1691,7 +1679,6 @@ pub fn skip_type_checking(p: &NewProgram, source_file: Node, ignore_no_check: bo
     (!ignore_no_check && options.no_check.is_true())
         || options.skip_lib_check.is_true() && info.is_declaration_file
         || options.skip_default_lib_check.is_true() && p.is_source_file_default_library(&path)
-        || p.is_source_from_project_reference(&path)
         || !can_include_bind_and_check_diagnostics(p, source_file)
 }
 

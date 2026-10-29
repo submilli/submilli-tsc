@@ -12,7 +12,9 @@ pub trait ResolutionHost {
 }
 
 // Go: module/types.go:19 Resolver (ts#64299)
-// PORT: Go interface. A nil `*ResolvedModule` is `None`; a nil `error` is
+// PORT: Go's `redirectedReference` parameters (a project reference
+// redirect, `module.ResolvedProjectReference`, types.go:46) went with
+// project references (DEL-012). Go interface. A nil `*ResolvedModule` is `None`; a nil `error` is
 // `None`. `PackageJsonCacheEntries` takes a `dyn FnMut`, because a trait
 // object has no generic methods.
 pub trait Resolver {
@@ -21,7 +23,6 @@ pub trait Resolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (
         Option<Arc<ResolvedModule>>,
         Vec<DiagAndArgs>,
@@ -42,7 +43,6 @@ pub trait Resolver {
         type_reference_directive_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (Rc<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>);
     // Go: module/types.go:38 Resolver.GetResolutionData (ts#64519)
     fn get_resolution_data(&self) -> Rc<ResolutionData>;
@@ -62,7 +62,6 @@ pub trait Resolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> Option<ResolvedModule>;
 
     /// Empties the resolution caches when no program uses this resolver any
@@ -90,7 +89,6 @@ impl Resolver for DefaultResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (
         Option<Arc<ResolvedModule>>,
         Vec<DiagAndArgs>,
@@ -101,7 +99,6 @@ impl Resolver for DefaultResolver {
             module_name,
             containing_file,
             resolution_mode,
-            redirected_reference,
         );
         (Some(result), trace, err)
     }
@@ -130,14 +127,12 @@ impl Resolver for DefaultResolver {
         type_reference_directive_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> (Rc<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>) {
         DefaultResolver::resolve_type_reference_directive(
             self,
             type_reference_directive_name,
             containing_file,
             resolution_mode,
-            redirected_reference,
         )
     }
 
@@ -161,14 +156,12 @@ impl Resolver for DefaultResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-        redirected_reference: Option<&dyn ModuleResolvedProjectReference>,
     ) -> Option<ResolvedModule> {
         DefaultResolver::resolve_package_directory(
             self,
             module_name,
             containing_file,
             resolution_mode,
-            redirected_reference,
         )
     }
 
@@ -237,17 +230,6 @@ impl PartialEq for dyn ModeAwareKey + '_ {
 }
 
 impl Eq for dyn ModeAwareKey + '_ {}
-
-// Go: module/types.go:46 ResolvedProjectReference
-// PORT: Go `module.ResolvedProjectReference` is an interface. The name
-// `ResolvedProjectReference` is already the program.rs struct, so the
-// interface is `ModuleResolvedProjectReference`. Go returns a nil
-// `*core.CompilerOptions` as `None`. The options are shared (`Rc`), because
-// the resolution state compares them by pointer with the resolver options.
-pub trait ModuleResolvedProjectReference {
-    fn config_name(&self) -> &str;
-    fn compiler_options(&self) -> Option<Rc<CompilerOptions>>;
-}
 
 // Go: module/types.go:29 NodeResolutionFeatures
 crate::flags_macros::go_flags!(NodeResolutionFeatures, i32 {
