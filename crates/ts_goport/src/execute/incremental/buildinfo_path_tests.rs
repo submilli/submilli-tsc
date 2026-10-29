@@ -11,7 +11,6 @@
 
 use super::*;
 use crate::core::enter_program;
-use crate::emitter::program_emit::{EmitOptions, WriteFile, WriteFileData};
 use crate::execute::incremental::incremental::{create_host, parse_build_info};
 use crate::execute::incremental::program::new_program;
 use crate::execute::incremental::snapshot_to_build_info::snapshot_to_build_info;
@@ -19,6 +18,7 @@ use crate::frontend::compiler::{ProgramOptions, new_compiler_host};
 use crate::frontend::tsoptions::{get_default_lib_file_name, new_parsed_command_line};
 use crate::frontend::tspath::{ComparePathsOptions, to_path};
 use crate::frontend::vfs::osvfs_fs;
+use crate::program::emit_result::{EmitOptions, WriteFile, WriteFileData};
 use crate::program::{go_frontend_program, new_program_version, release_program};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -414,7 +414,6 @@ fn test_empty_program_deletion_emits_build_info() {
             current.with(|program| {
                 let _ = program.emit(EmitOptions {
                     write_file: Some(write_file),
-                    ..EmitOptions::default()
                 });
             });
             let build_infos = build_infos

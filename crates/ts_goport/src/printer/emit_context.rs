@@ -44,10 +44,6 @@ pub struct EmitContext {
     /// Go `collections.OrderedSet[*EmitHelper]`.
     // PORT: an insertion-ordered `Vec` with pointer-identity checks.
     pub(crate) emit_helpers: RefCell<Vec<EmitHelperRef>>,
-    /// PORT: not in Go. True when an emit node may hold a node
-    /// (`set_type_node`, `set_external_helpers_module_name`), for
-    /// `PrintTables::for_each_emit_node_value`.
-    emit_node_refs: std::cell::Cell<bool>,
 }
 
 /// Go `environmentFlags`.
@@ -88,173 +84,6 @@ pub fn new_emit_context() -> Rc<EmitContext> {
         unreachable!("EmitContext factory set twice");
     }
     c
-}
-
-/// The side tables of an `EmitContext` that the printer reads, out of the
-/// context, so they can move to another thread. A d.ts twin prints there
-/// (`program::send_dts_twin_job`). The transform environment (the
-/// variable and lexical scopes) is not in it: it is empty after the
-/// transforms.
-// PORT: not in Go (perf).
-pub struct PrintTables {
-    auto_generate: FxHashMap<Node, AutoGenerateInfo>,
-    text_source: FxHashMap<Node, Node>,
-    original: Originals,
-    emit_nodes: EmitNodes,
-    assigned_name: FxHashMap<Node, Node>,
-    class_this: FxHashMap<Node, Node>,
-    emit_helpers: Vec<EmitHelperRef>,
-    emit_node_refs: bool,
-}
-
-impl PrintTables {
-    /// Calls `f` with every node that a table holds as a value: the nodes
-    /// that a print can reach from the nodes it prints.
-    pub fn for_each_value_node(&self, mut f: impl FnMut(Node)) {
-        for info in self.auto_generate.values() {
-            f(info.node);
-        }
-        for map in [&self.text_source, &self.assigned_name, &self.class_this] {
-            map.values().copied().for_each(&mut f);
-        }
-        self.original.values().for_each(&mut f);
-    }
-
-    /// Calls `f` with the nodes that the emit node of `node` holds.
-    // PERF: most contexts have none (they are JS transform data), and a
-    // lookup per printed node cost about a tenth of the d.ts export walk.
-    pub fn for_each_emit_node_value(&self, node: Node, mut f: impl FnMut(Node)) {
-        if !self.emit_node_refs {
-            return;
-        }
-        if let Some(emit_node) = self.emit_nodes.try_get(node) {
-            f(emit_node.type_node);
-            f(emit_node.external_helpers_module_name);
-        }
-    }
-}
-
-impl EmitContext {
-    /// Moves the side tables out of this context (`PrintTables`). The
-    /// context then has empty side tables.
-    #[must_use]
-    pub fn take_print_tables(&self) -> PrintTables {
-        PrintTables {
-            auto_generate: std::mem::take(&mut *self.auto_generate.borrow_mut()),
-            text_source: std::mem::take(&mut *self.text_source.borrow_mut()),
-            original: std::mem::take(&mut *self.original.borrow_mut()),
-            emit_nodes: std::mem::take(&mut *self.emit_nodes.borrow_mut()),
-            assigned_name: std::mem::take(&mut *self.assigned_name.borrow_mut()),
-            class_this: std::mem::take(&mut *self.class_this.borrow_mut()),
-            emit_helpers: std::mem::take(&mut *self.emit_helpers.borrow_mut()),
-            emit_node_refs: self.emit_node_refs.replace(false),
-        }
-    }
-
-    /// A copy of the side tables of this context (`PrintTables`).
-    #[must_use]
-    pub fn clone_print_tables(&self) -> PrintTables {
-        PrintTables {
-            auto_generate: self.auto_generate.borrow().clone(),
-            text_source: self.text_source.borrow().clone(),
-            original: self.original.borrow().clone(),
-            emit_nodes: self.emit_nodes.borrow().clone(),
-            assigned_name: self.assigned_name.borrow().clone(),
-            class_this: self.class_this.borrow().clone(),
-            emit_helpers: self.emit_helpers.borrow().clone(),
-            emit_node_refs: self.emit_node_refs.get(),
-        }
-    }
-
-    /// A new context with the side tables `tables`.
-    #[must_use]
-    pub fn from_print_tables(tables: PrintTables) -> Rc<EmitContext> {
-        let c = new_emit_context();
-        *c.auto_generate.borrow_mut() = tables.auto_generate;
-        *c.text_source.borrow_mut() = tables.text_source;
-        *c.original.borrow_mut() = tables.original;
-        *c.emit_nodes.borrow_mut() = tables.emit_nodes;
-        *c.assigned_name.borrow_mut() = tables.assigned_name;
-        *c.class_this.borrow_mut() = tables.class_this;
-        *c.emit_helpers.borrow_mut() = tables.emit_helpers;
-        c.emit_node_refs.set(tables.emit_node_refs);
-        c
-    }
-}
-
-/// PORT: not in Go. ts#64649: the emit nodes of parse-tree nodes in the
-/// emit context of a file's JS part after its script transforms
-/// (`EmitContext::export_parse_emit_nodes`). Go runs the JS and d.ts parts
-/// of a file in one context (compiler/emitter.go:50-53), so the d.ts
-/// transforms and printer read what the JS transforms wrote on parse-tree
-/// nodes: `EFNoTrailingSourceMap` on the names of changed parameters
-/// (legacydecorators.go:145, esdecorator.go:1821), `EFNoLeadingComments` on
-/// member names (esdecorator.go:1439), the type nodes of typed variable
-/// names (typeeraser.go:192). Where the port runs the two parts in two
-/// emitters (`program_emit`: the emit pool and the d.ts twins), the d.ts
-/// part imports all of these entries into its new context before its
-/// transforms (`EmitContext::import_parse_emit_nodes`). It is `Send`, so it
-/// can go from the emit pool to the checker thread.
-///
-/// What the d.ts part does not get, none of which a d.ts part reads:
-/// - entries whose key the JS part made: a d.ts tree holds parse-tree nodes
-///   and nodes that the d.ts part made, never a node that the JS part made;
-/// - the other tables (`original`, `auto_generate`, ...): the JS transforms
-///   key them only with nodes that they made;
-/// - the external helpers module name (an identifier that the JS part made,
-///   see `export_parse_emit_nodes`);
-/// - what the JS print writes after the export (Go printer.go:1601,
-///   `EFNoSourceMap` on a function body): a d.ts never prints a body.
-pub struct ParseEmitNodes(Vec<(Node, EmitNode)>);
-
-impl EmitContext {
-    /// The emit node of every parse-tree key of this context, each a full
-    /// copy (`ParseEmitNodes`). The one field that is not copied is the
-    /// external helpers module name: the JS part makes that identifier on
-    /// its own thread, and the d.ts printer has `NoEmitHelpers` and no
-    /// helper name identifier (Go printer.go:1157, :4638), so it never reads
-    /// it.
-    ///
-    /// # Panics
-    ///
-    /// When a type node (Go typeeraser.go:192 `SetTypeNode(name, n.Type)`)
-    /// is not a parse-tree node: another thread could not read it. Go sets
-    /// only the parsed or reparsed (JSDoc `@type`) type of a parse-tree
-    /// variable declaration, so this is a port error, and it stops the emit
-    /// instead of a d.ts that differs from Go.
-    #[must_use]
-    pub fn export_parse_emit_nodes(&self) -> ParseEmitNodes {
-        let emit_nodes = self.emit_nodes.borrow();
-        let entries = emit_nodes
-            .parsed_keys
-            .iter()
-            .filter(|&&node| is_parse_tree_node(node))
-            .filter_map(|&node| {
-                let mut emit_node = (**emit_nodes.other.try_get(node)?).clone();
-                emit_node.external_helpers_module_name = Node::NIL;
-                assert!(
-                    emit_node.type_node.is_nil() || is_parse_tree_node(emit_node.type_node),
-                    "the JS transforms set a type node that is not a parse-tree node"
-                );
-                Some((node, emit_node))
-            })
-            .collect();
-        ParseEmitNodes(entries)
-    }
-
-    /// Adds the emit nodes `nodes` (`export_parse_emit_nodes` of a JS part)
-    /// to this new context of the file's d.ts part, before its declaration
-    /// transforms: an update or clone in those transforms copies them
-    /// (Go `SetOriginalEx`, emitcontext.go:433), so they must be here first.
-    pub fn import_parse_emit_nodes(&self, nodes: ParseEmitNodes) {
-        let mut emit_nodes = self.emit_nodes.borrow_mut();
-        for (node, emit_node) in nodes.0 {
-            if emit_node.type_node.is_some() {
-                self.emit_node_refs.set(true);
-            }
-            **emit_nodes.get(node) = emit_node;
-        }
-    }
 }
 
 impl EmitContext {
@@ -1289,7 +1118,6 @@ impl EmitContext {
             .borrow_mut()
             .get(parse_node)
             .external_helpers_module_name = name;
-        self.emit_node_refs.set(true);
     }
 
     // Go: printer/emitcontext.go:754 HasRecordedExternalHelpers
@@ -1684,7 +1512,6 @@ impl EmitContext {
     // so the emitter can use the type's position for comment preservation.
     pub fn set_type_node(&self, node: Node, type_node: Node) {
         self.emit_nodes.borrow_mut().get(node).type_node = type_node;
-        self.emit_node_refs.set(true);
     }
 
     // Go: printer/emitcontext.go:1033 GetTypeNode
@@ -1928,10 +1755,6 @@ pub(crate) struct EmitNodes {
     synthetic: SyntheticPages<Box<EmitNode>>,
     /// Parsed keys, and synthetic keys outside the window.
     other: LinkStore<Node, Box<EmitNode>>,
-    /// PORT: not in Go. The keys of `other` that are not synthetic handles
-    /// (parse-tree nodes), in the order of their first record, for
-    /// `EmitContext::export_parse_emit_nodes`.
-    parsed_keys: Vec<Node>,
 }
 
 impl EmitNodes {
@@ -1949,14 +1772,7 @@ impl EmitNodes {
     fn get(&mut self, node: Node) -> &mut Box<EmitNode> {
         match self.synthetic.cell_mut(node) {
             Some(cell) => cell.get_or_insert_with(Box::default),
-            None => {
-                if node.file_index() != crate::ast::synthetic::SYNTHETIC_NODE_FILE
-                    && !self.other.has(node)
-                {
-                    self.parsed_keys.push(node);
-                }
-                self.other.get(node)
-            }
+            None => self.other.get(node),
         }
     }
 }

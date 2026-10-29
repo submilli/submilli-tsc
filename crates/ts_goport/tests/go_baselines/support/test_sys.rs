@@ -31,7 +31,6 @@ use ts_goport::core::version;
 use ts_goport::diag;
 use ts_goport::diagnostics::Message;
 use ts_goport::diagnostics_loc::message_localize;
-use ts_goport::emitter::program_emit::EmitResult;
 use ts_goport::execute::incremental::build_info::BuildInfo;
 use ts_goport::execute::incremental::incremental::marshal_build_info;
 use ts_goport::execute::incremental::program::{Program, SignatureUpdateKind};
@@ -50,6 +49,7 @@ use ts_goport::frontend::tspath::{
 };
 use ts_goport::frontend::vfs::{Entries, FileInfo, Fs, FsError};
 use ts_goport::locale::{self, Locale};
+use ts_goport::program::emit_result::EmitResult;
 use ts_goport::scanner_util::{go_string_bytes, go_string_from_bytes};
 
 use crate::support::child;
@@ -138,8 +138,7 @@ impl std::io::Write for CurrentWrite {
 }
 
 /// Go `err.Error()` of a vfs error.
-// PORT: copied from `ts_goport::execute::incremental::emit_files`
-// `fs_error_text`, which is private to the crate.
+// PORT: a copy of `ts_goport::execute::incremental::program::fs_error_text`.
 pub fn fs_error_text(err: &FsError) -> String {
     match err {
         FsError::Path { op, path, err } => format!("{op} {path}: {err}"),

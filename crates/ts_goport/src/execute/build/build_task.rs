@@ -1,14 +1,11 @@
-use crate::emitter::program_emit::{EmitOptions, WriteFile, WriteFileData};
 use crate::execute::build::command_line::ParsedBuildCommandLine;
 use crate::execute::build::host::{BuildCompilerHost, BuildHost, WrittenPaths};
 use crate::execute::build::up_to_date_status::*;
 use crate::execute::incremental::build_info::{
     BuildInfoRootInfoReader, is_build_info_file_name_default_library, resolve_build_info_file_name,
 };
-use crate::execute::incremental::emit_files::{
-    buffer_early_emit_writes, flush_writes_on_this_thread, fs_error_text,
-};
 use crate::execute::incremental::incremental::Host as IncrementalHost;
+use crate::execute::incremental::program::fs_error_text;
 use crate::execute::incremental::program::{
     NestedEmitNow, Program as IncrementalProgram, build_info_program,
     new_program as new_incremental_program,
@@ -24,6 +21,7 @@ use crate::execute::tsc::emit::{
 use crate::execute::tsc::{ExitStatus, Statistics};
 use crate::frontend::prelude::*;
 use crate::gostd::GoError;
+use crate::program::emit_result::{EmitOptions, WriteFile, WriteFileData};
 // PORT: testing
 use crate::execute::tsc::CommandLineTesting;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -576,41 +574,31 @@ struct PendingCompile {
     written_build_info: WrittenBuildInfo,
     // The writes that wait for the orchestrator thread (`DeferredWrites`).
     deferred_writes: Option<DeferredWrites>,
-    // `incremental_program.start_emit` ran (see `compile_and_emit_start`).
-    emit_started: bool,
-    // When the started check and emit ended (outside tests).
+    // When the started check ended (outside tests).
     started_times: Option<StartedTimes>,
 }
 
-/// PORT: not in Go (`--extendedDiagnostics`). When the check and the emit
-/// that `compile_and_emit_start` started on the checker threads ended.
-/// Outside tests the orchestrator finishes the task after both
-/// (`build_all_tasks`), so the calls of `EmitFilesAndReportErrors` find
-/// them done and time no wait. `compile_and_emit_finish` adds the spans
-/// instead: the check time runs to the end of the check, and the emit time
-/// from there to the end of the emit, as the waits of `tsc -p` do.
+/// PORT: not in Go (`--extendedDiagnostics`). When the check that
+/// `compile_and_emit_start` started on the checker threads ended. Outside
+/// tests the orchestrator finishes the task after it (`build_all_tasks`),
+/// so the calls of `EmitFilesAndReportErrors` find it done and time no
+/// wait. `compile_and_emit_finish` adds the span instead: the check time
+/// runs to the end of the check, as the wait of `tsc -p` does.
 struct StartedTimes {
     /// `start_check` returned: it sent the check.
     sent: Instant,
     /// The last checker ended the check: a checker barrier sent behind it.
     check_end: Arc<Mutex<Option<Instant>>>,
-    /// The emit behind the check ended too: the barrier of
-    /// `notify_when_compiled`.
-    emit_end: Arc<Mutex<Option<Instant>>>,
 }
 
 impl StartedTimes {
-    /// Right after `start_check`, before the emit starts: sends the barrier
-    /// that marks the end of the check.
+    /// Right after `start_check`: sends the barrier that marks the end of
+    /// the check.
     fn check_sent() -> Self {
         let sent = Instant::now();
         let check_end = Arc::default();
         crate::program::send_checker_barrier(|| EndMark(Arc::clone(&check_end)));
-        StartedTimes {
-            sent,
-            check_end,
-            emit_end: Arc::default(),
-        }
+        StartedTimes { sent, check_end }
     }
 }
 
@@ -807,22 +795,15 @@ impl BuildTask {
     }
 
     /// PORT: not in Go (perf). After `build_project_start` returned true:
-    /// sends values that `signal` makes behind the check and emit jobs that
-    /// the task's program started (`program::send_checker_barrier`), and
+    /// sends values that `signal` makes behind the check jobs that the
+    /// task's program started (`program::send_checker_barrier`), and
     /// returns how many there are. When all have dropped, those jobs are
     /// done. 0 when the program has no checker pool, so no job runs (no
-    /// check and no early emit started). Each value also marks the end of
-    /// the emit (`StartedTimes`): the mark drops first, so it is set when
-    /// the last value of `signal` drops.
+    /// check started).
     pub fn notify_when_compiled<T: Send + 'static>(&self, signal: impl Fn() -> T) -> usize {
         let compile = self.compile.as_ref().expect("compile_and_emit_start ran");
         let _scope = crate::core::enter_program(Some(compile.program));
-        match &compile.started_times {
-            Some(times) => crate::program::send_checker_barrier(|| {
-                (EndMark(Arc::clone(&times.emit_end)), signal())
-            }),
-            None => crate::program::send_checker_barrier(signal),
-        }
+        crate::program::send_checker_barrier(signal)
     }
 
     // Go: build/buildtask.go:147 (*BuildTask).buildProject, from the emit
@@ -1061,39 +1042,19 @@ impl BuildTask {
             );
             compile_times.borrow_mut().changes_compute_time = elapsed(&*sys, changes_compute_start);
             // PORT: Go checks and emits this project on its goroutine
-            // while other tasks make their programs and emit. Here the
-            // check starts on this program's checker threads now, and so
-            // does the emit, behind the check, as in `tsc -p` (when the
-            // rules of `Program::start_emit` allow it; else the emit runs
-            // in `compile_and_emit_finish`). A task that checks nothing
-            // (cached semantic diagnostics, `noCheck`, or syntactic, program
-            // or global diagnostics) starts its emit there too, so it ends
-            // when its emit ends, as its Go goroutine does. The emit keeps
-            // its writes
-            // until `compile_and_emit_finish`, which writes them first
-            // (`buffer_early_emit_writes`). So the task writes when the
-            // orchestrator finishes it (in the order the checks and emits
-            // end, or in build order when tasks share outputs, see
-            // `build_all_tasks`), and a task that runs beside others reads
-            // the file system before they write. The statistics' check time
-            // is the time that `start_check` spent on the affected files
+            // while other tasks make their programs. Here the check starts
+            // on this program's checker threads now. The orchestrator
+            // finishes the task when its check ends (`build_all_tasks`), so
+            // a task that runs beside others reads the file system before
+            // they write. The statistics' check time is the time that
+            // `start_check` spent on the affected files
             // (`Program::take_started_check_time`) plus the time to the end
-            // of the check, and the emit time adds the time from there to
-            // the end of the emit (`StartedTimes`).
-            // PORT: testing. A test finishes the task at once, and its emit
-            // starts there, as without the early start. Its waits time the
-            // check and the emit.
+            // of the check (`StartedTimes`). The early emit behind the check
+            // (perf, not in Go) went with emit (DEL-003).
+            // PORT: testing. A test finishes the task at once. Its wait
+            // times the check.
             incremental_program.start_check();
-            let started_times = emit_started.then(|| {
-                let times = StartedTimes::check_sent();
-                buffer_early_emit_writes(|| {
-                    incremental_program.start_emit(EmitOptions {
-                        write_file: Some(write_file.clone()),
-                        ..EmitOptions::default()
-                    });
-                });
-                times
-            });
+            let started_times = testing.is_none().then(StartedTimes::check_sent);
             (incremental_program, started_times)
         };
         self.compile = Some(PendingCompile {
@@ -1107,7 +1068,6 @@ impl BuildTask {
             write_file,
             written_build_info,
             deferred_writes,
-            emit_started,
             started_times,
         });
     }
@@ -1126,7 +1086,6 @@ impl BuildTask {
             write_file,
             written_build_info,
             deferred_writes,
-            emit_started,
             started_times,
         } = self.compile.take().expect("compile_and_emit_start ran");
         let sys = orchestrator.sys();
@@ -1135,19 +1094,7 @@ impl BuildTask {
         let (mut result, statistics) = {
             let _scope = crate::core::enter_program(Some(program));
             WRITE_FILE_SYS.with(|write_file_sys| *write_file_sys.borrow_mut() = Some(sys.clone()));
-            // PORT: perf. Each checker emits when its own check ends, as in
-            // `tsc -p` (`Program::start_check_and_emit`), with the options of
-            // the emit call in `EmitFilesAndReportErrors` (the same
-            // `WriteFile`). `EmitAndReportStatistics` makes the same calls
-            // as in Go and waits for that work. Outside tests the emit
-            // started with the program (`compile_and_emit_start`).
-            if !emit_started {
-                incremental_program.start_emit(EmitOptions {
-                    write_file: Some(write_file.clone()),
-                    ..EmitOptions::default()
-                });
-            }
-            // Both times are final: the orchestrator finishes the task after
+            // The time is final: the orchestrator finishes the task after
             // the values of `notify_when_compiled` dropped, and those of the
             // check's barrier dropped before them. No barrier value (no
             // checker pool) adds nothing.
@@ -1156,10 +1103,6 @@ impl BuildTask {
             {
                 incremental_program
                     .add_started_check_time(check_end.saturating_duration_since(times.sent));
-                if let Some(emit_end) = end_time(&times.emit_end) {
-                    compile_times.borrow_mut().emit_time +=
-                        emit_end.saturating_duration_since(check_end);
-                }
             }
             let emit = || {
                 emit_and_report_statistics(&EmitInput {
@@ -1175,15 +1118,7 @@ impl BuildTask {
                     testing_m_times_cache: Some(&*host.m_times),
                 })
             };
-            // PORT: when only this thread reaches the file system
-            // (`DeferredWrites`), the emit keeps its writes, early or not,
-            // and this thread makes them (`flush_writes_on_this_thread`), so
-            // a failed write is in its file's result, as in Go.
-            let emitted = if deferred_writes.is_some() {
-                flush_writes_on_this_thread(sys.client_writes(), emit)
-            } else {
-                emit()
-            };
+            let emitted = emit();
             if let Some(deferred_writes) = &deferred_writes {
                 write_deferred(deferred_writes, &*sys.fs());
             }

@@ -1,5 +1,5 @@
 //! Port of printer/printer.go lines 4692 to 6280: lists, general entry
-//! points (Emit, Write), comments, source map stubs, name generation,
+//! points (Emit, Write), comments, name generation,
 //! scoped operations, token emit flags and list formats.
 //!
 //! PORT: this part assumes these `Printer` field types from printer_p1.rs:
@@ -8,15 +8,13 @@
 //! - `print_handlers: PrintHandlers` (Go embedding), with handler fields
 //!   `Option<Rc<dyn Fn(..)>>`.
 //! - `current_source_file`, `external_helpers_module_name`: `Node`.
-//! - `source_map_source`, `most_recent_source_map_source`: `SourceMapSource`.
 //! - `unique_helper_names`: `Option<FxHashMap<String, Node>>` (Go nil map).
 //! - `detached_comments_info`: `Vec<DetachedCommentsInfo>` (Go core.Stack).
-//! - `source_map_generator`: `Option<Rc<RefCell<SourceMapGenerator>>>`.
-//! - `source_map_source_index`, `most_recent_source_map_source_index`: `i32`.
-//! - `source_map_line_char_cache`: an `Option<..>` (Go pointer).
-//! - Go `*commentState` / `*sourceMapState` from the arenas are
-//!   `Option<CommentState>` / `Option<SourceMapState>` values. The arenas
-//!   only avoid Go heap allocation, so they are not used here.
+//! - Go `*commentState` from the arena is an `Option<CommentState>` value.
+//!   The arena only avoids Go heap allocation, so it is not used here.
+//! - Go's source map writer (`sourceMapGenerator`, `emitPos`,
+//!   `emitSourceMapsBeforeNode` and the rest) went with emit (DEL-003):
+//!   every caller printed without a generator, which disables it.
 
 use crate::flags_macros::{go_enum, go_flags};
 use crate::gostd::debug::kind_string;
@@ -519,12 +517,7 @@ impl Printer {
         }
 
         let own_writer = self.own_writer.clone().expect("own writer");
-        self.write_exported(
-            node,
-            source_file,
-            own_writer.clone(),
-            None, /*sourceMapGenerator*/
-        );
+        self.write_exported(node, source_file, own_writer.clone());
         let text = own_writer.borrow().string();
 
         own_writer.borrow_mut().clear();
@@ -558,7 +551,6 @@ impl Printer {
             self.external_helpers_module_name = self
                 .emit_context
                 .get_external_helpers_module_name(source_file);
-            self.set_source_map_source(SourceMapSource::Node(source_file));
         }
 
         // !!!
@@ -572,24 +564,10 @@ impl Printer {
         node: Node,
         source_file: Node,
         writer: Rc<RefCell<dyn EmitTextWriter>>,
-        source_map_generator: Option<Rc<RefCell<SourceMapGenerator>>>,
     ) {
         let saved_current_source_file = self.current_source_file;
         let saved_writer = self.writer.clone();
         let saved_unique_helper_names = self.unique_helper_names.take();
-        let saved_source_maps_disabled = self.source_maps_disabled;
-        let saved_source_map_generator = self.source_map_generator.take();
-        // PORT: `replace` stands for Go's save and the `= nil` below.
-        let saved_source_map_source =
-            std::mem::replace(&mut self.source_map_source, SourceMapSource::NIL);
-        let saved_source_map_source_index = self.source_map_source_index;
-        // PORT: `take` stands for Go's save and the `= nil` below.
-        let saved_source_map_line_char_cache = self.source_map_line_char_cache.take();
-
-        self.source_maps_disabled = source_map_generator.is_none();
-        self.source_map_generator = source_map_generator;
-        self.source_map_source_index = -1;
-
         self.set_source_file(source_file);
         let mut writer = writer;
         if self.options.omit_trailing_semicolon {
@@ -720,11 +698,6 @@ impl Printer {
         self.current_source_file = saved_current_source_file;
         self.writer = saved_writer;
         self.unique_helper_names = saved_unique_helper_names;
-        self.source_maps_disabled = saved_source_maps_disabled;
-        self.source_map_generator = saved_source_map_generator;
-        self.source_map_source = saved_source_map_source;
-        self.source_map_source_index = saved_source_map_source_index;
-        self.source_map_line_char_cache = saved_source_map_line_char_cache;
     }
 
     //
@@ -1416,280 +1389,13 @@ impl Printer {
 
     // Go: printer/printer.go:5797 emitComment
     pub(crate) fn emit_comment(&mut self, comment: CommentRange) {
-        self.emit_pos(comment.pos());
         self.write_comment_range(comment);
-        self.emit_pos(comment.end());
     }
 
     // Go: printer/printer.go:5803 isTripleSlashComment
     pub(crate) fn is_triple_slash_comment(&self, comment: CommentRange) -> bool {
         self.current_source_file.is_some()
             && is_recognized_triple_slash_comment(&self.current_source_file_text(), comment)
-    }
-
-    //
-    // Source Maps
-    //
-
-    // Go: printer/printer.go:5812 setSourceMapSource
-    pub(crate) fn set_source_map_source(&mut self, source: SourceMapSource) {
-        if self.source_maps_disabled {
-            return;
-        }
-
-        // PORT: a transformed source file is a synthetic node. Go copies the
-        // text and line map of the original file into it. `get_ecma_line_starts`
-        // caches line maps by file index, and all synthetic nodes share one
-        // file index, so the line map comes from the original file here.
-        let line_source = match &source {
-            SourceMapSource::Node(node) if is_synthetic_node(*node) => {
-                SourceMapSource::Node(self.emit_context.most_original(*node))
-            }
-            _ => source.clone(),
-        };
-        self.source_map_source = source.clone();
-        self.source_map_line_char_cache = Some(new_line_character_cache(&line_source));
-        if self.most_recent_source_map_source == source {
-            self.source_map_source_index = self.most_recent_source_map_source_index;
-            return;
-        }
-
-        let file_name = source.file_name();
-        self.source_map_source_is_json =
-            crate::frontend::tspath::file_extension_is(file_name, ".json");
-        if self.source_map_source_is_json {
-            return;
-        }
-
-        let generator = self
-            .source_map_generator
-            .clone()
-            .expect("source map generator");
-        self.source_map_source_index = generator.borrow_mut().add_source(file_name);
-        if self.options.inline_sources {
-            if let Err(err) = generator
-                .borrow_mut()
-                .set_source_content(self.source_map_source_index, &source.text())
-            {
-                panic!("{err}");
-            }
-        }
-
-        self.most_recent_source_map_source = source;
-        self.most_recent_source_map_source_index = self.source_map_source_index;
-    }
-
-    // Go: printer/printer.go:5840 emitPos
-    pub(crate) fn emit_pos(&mut self, mut pos: i32) {
-        if self.source_maps_disabled
-            || self.source_map_source.is_nil()
-            || self.source_map_generator.is_none()
-            || self.source_map_source_is_json
-            || position_is_synthesized(pos)
-        {
-            return;
-        }
-
-        let mut source_index = self.source_map_source_index;
-        // PORT: Go copies the `*lineCharacterCache` pointer. The printer's own
-        // cache is used in place; a mapped source gets its own cache here.
-        let mut mapped_line_char_cache = None;
-        if let Some(map_source_position) = self.print_handlers.map_source_position.clone() {
-            let source = match &self.source_map_source {
-                SourceMapSource::Node(node) => *node,
-                // PORT: only the branch below sets a source that is not a
-                // node, and it restores the node before it returns.
-                SourceMapSource::Other(_) => {
-                    panic!("emitPos: the source map source is not a source file")
-                }
-            };
-            let Some((mapped_source, mapped_pos)) = map_source_position(source, pos) else {
-                let (line, column) = {
-                    let writer = self.writer_p5();
-                    (writer.get_line(), writer.get_column())
-                };
-                let generator = self
-                    .source_map_generator
-                    .as_ref()
-                    .expect("source map generator");
-                if let Err(err) = generator.borrow_mut().add_generated_mapping(line, column) {
-                    panic!("{err}");
-                }
-                return;
-            };
-            pos = mapped_pos;
-            // PORT: Go `mappedSource != source`. `None` is the same source.
-            if let Some(mapped_source) = mapped_source {
-                let saved_source = self.source_map_source.clone();
-                let saved_source_index = self.source_map_source_index;
-                let saved_source_is_json = self.source_map_source_is_json;
-                let saved_line_char_cache = self.source_map_line_char_cache.take();
-                self.set_source_map_source(SourceMapSource::Other(mapped_source));
-                source_index = self.source_map_source_index;
-                mapped_line_char_cache = self.source_map_line_char_cache.take();
-                self.source_map_source = saved_source;
-                self.source_map_source_index = saved_source_index;
-                self.source_map_source_is_json = saved_source_is_json;
-                self.source_map_line_char_cache = saved_line_char_cache;
-            }
-        }
-
-        let (source_line, source_character) = mapped_line_char_cache
-            .as_mut()
-            .or(self.source_map_line_char_cache.as_mut())
-            .expect("source map line character cache")
-            .get_line_and_character(pos);
-        let (line, column) = {
-            let writer = self.writer_p5();
-            (writer.get_line(), writer.get_column())
-        };
-        // PERF: borrow the generator; no `Rc` clone for each position.
-        let generator = self
-            .source_map_generator
-            .as_ref()
-            .expect("source map generator");
-        if let Err(err) = generator.borrow_mut().add_source_mapping(
-            line,
-            column,
-            source_index,
-            source_line,
-            source_character,
-        ) {
-            panic!("{err}");
-        }
-    }
-
-    // Go: printer/printer.go:5904 emitSourcePos
-    pub(crate) fn emit_source_pos(&mut self, source: SourceMapSource, pos: i32) {
-        if source != self.source_map_source {
-            let saved_source_map_source = self.source_map_source.clone();
-            let saved_source_map_source_index = self.source_map_source_index;
-            // PORT: `take` saves the Go pointer; it is restored below and
-            // nothing reads it in between while source maps are disabled.
-            let saved_source_map_line_char_cache = self.source_map_line_char_cache.take();
-            self.set_source_map_source(source);
-            self.emit_pos(pos);
-            self.source_map_source = saved_source_map_source;
-            self.source_map_source_index = saved_source_map_source_index;
-            self.source_map_line_char_cache = saved_source_map_line_char_cache;
-        } else {
-            self.emit_pos(pos);
-        }
-    }
-
-    // Go: printer/printer.go:5933 emitSourceMapsBeforeNode
-    pub(crate) fn emit_source_maps_before_node(&mut self, node: Node) -> Option<SourceMapState> {
-        if !self.should_emit_source_maps(node) {
-            return None;
-        }
-
-        let emit_flags = self.emit_context.emit_flags(node);
-        let loc = self.emit_context.source_map_range(node);
-
-        if !is_not_emitted_statement(node)
-            && !emit_flags.intersects(EmitFlags::NO_LEADING_SOURCE_MAP)
-            && self.current_source_file.is_some()
-            && !position_is_synthesized(loc.pos())
-        {
-            // PERF: nested nodes often start at the same pos (see `SkipTriviaMemo`).
-            let pos = self
-                .skip_trivia_memo
-                .skip_trivia(self.current_source_file, loc.pos());
-            self.emit_source_pos(self.source_map_source.clone(), pos);
-        }
-
-        if emit_flags.intersects(EmitFlags::NO_NESTED_SOURCE_MAPS) {
-            self.source_maps_disabled = true;
-        }
-
-        Some(SourceMapState {
-            emit_flags,
-            source_map_range: loc,
-            has_token_source_map_range: false,
-        })
-    }
-
-    // Go: printer/printer.go:5957 emitSourceMapsAfterNode
-    pub(crate) fn emit_source_maps_after_node(
-        &mut self,
-        node: Node,
-        previous_state: Option<SourceMapState>,
-    ) {
-        let Some(previous_state) = previous_state else {
-            return;
-        };
-
-        let emit_flags = previous_state.emit_flags;
-        let loc = previous_state.source_map_range;
-
-        if emit_flags.intersects(EmitFlags::NO_NESTED_SOURCE_MAPS) {
-            self.source_maps_disabled = false;
-        }
-
-        if !is_not_emitted_statement(node)
-            && !emit_flags.intersects(EmitFlags::NO_TRAILING_SOURCE_MAP)
-            && !position_is_synthesized(loc.end())
-        {
-            self.emit_source_pos(self.source_map_source.clone(), loc.end());
-        }
-    }
-
-    // Go: printer/printer.go:5976 emitSourceMapsBeforeToken
-    pub(crate) fn emit_source_maps_before_token(
-        &mut self,
-        token: SyntaxKind,
-        mut pos: i32,
-        context_node: Node,
-        flags: TokenEmitFlags,
-    ) -> Option<SourceMapState> {
-        if !self.should_emit_token_source_maps(token, pos, context_node, flags) {
-            return None;
-        }
-
-        let emit_flags = self.emit_context.emit_flags(context_node);
-        let (loc, has_loc) = self
-            .emit_context
-            .token_source_map_range(context_node, token);
-        if has_loc {
-            pos = loc.pos();
-        }
-        if pos >= 0 && self.current_source_file.is_some() {
-            pos = skip_trivia(&self.current_source_file_text(), pos);
-        }
-        if !emit_flags.intersects(EmitFlags::NO_TOKEN_LEADING_SOURCE_MAPS) && pos >= 0 {
-            self.emit_source_pos(self.source_map_source.clone(), pos);
-        }
-
-        Some(SourceMapState {
-            emit_flags,
-            source_map_range: loc,
-            has_token_source_map_range: has_loc,
-        })
-    }
-
-    // Go: printer/printer.go:5998 emitSourceMapsAfterToken
-    pub(crate) fn emit_source_maps_after_token(
-        &mut self,
-        token: SyntaxKind,
-        mut pos: i32,
-        context_node: Node,
-        previous_state: Option<SourceMapState>,
-    ) {
-        let Some(previous_state) = previous_state else {
-            return;
-        };
-
-        let emit_flags = previous_state.emit_flags;
-        let loc = previous_state.source_map_range;
-        let has_loc = previous_state.has_token_source_map_range;
-        if !emit_flags.intersects(EmitFlags::NO_TOKEN_TRAILING_SOURCE_MAPS) {
-            if has_loc {
-                pos = loc.end();
-            }
-            if pos >= 0 {
-                self.emit_source_pos(self.source_map_source.clone(), pos);
-            }
-        }
     }
 
     //
@@ -1905,13 +1611,11 @@ impl Printer {
         }
 
         state.comment_state = self.emit_comments_before_node(node);
-        state.source_map_state = self.emit_source_maps_before_node(node);
         state
     }
 
     // Go: printer/printer.go:6167 exitNode
     pub(crate) fn exit_node(&mut self, node: Node, previous_state: PrinterState) {
-        self.emit_source_maps_after_node(node, previous_state.source_map_state);
         self.emit_comments_after_node(node, previous_state.comment_state);
 
         if let Some(f) = &self.print_handlers.on_after_emit_node {
@@ -1930,15 +1634,11 @@ impl Printer {
         if !flags.intersects(TokenEmitFlags::NO_COMMENTS) {
             state.comment_state = self.emit_comments_before_node(node);
         }
-        if !flags.intersects(TokenEmitFlags::NO_SOURCE_MAPS) {
-            state.source_map_state = self.emit_source_maps_before_node(node);
-        }
         state
     }
 
     // Go: printer/printer.go:6192 exitTokenNode
     pub(crate) fn exit_token_node(&mut self, node: Node, previous_state: PrinterState) {
-        self.emit_source_maps_after_node(node, previous_state.source_map_state);
         self.emit_comments_after_node(node, previous_state.comment_state);
 
         if let Some(f) = &self.print_handlers.on_after_emit_token {
@@ -1957,8 +1657,6 @@ impl Printer {
         let mut state = PrinterState::default();
         let (comment_state, pos) = self.emit_comments_before_token(token, pos, context_node, flags);
         state.comment_state = comment_state;
-        state.source_map_state =
-            self.emit_source_maps_before_token(token, pos, context_node, flags);
         (state, pos)
     }
 
@@ -1970,12 +1668,6 @@ impl Printer {
         context_node: Node,
         previous_state: PrinterState,
     ) {
-        self.emit_source_maps_after_token(
-            token,
-            pos,
-            context_node,
-            previous_state.source_map_state,
-        );
         self.emit_comments_after_token(token, pos, context_node, previous_state.comment_state);
     }
 }

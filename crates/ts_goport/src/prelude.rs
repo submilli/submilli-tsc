@@ -27,4 +27,3 @@ pub use std::rc::Rc;
 // globs are not ambiguous.
 pub use crate::ast::{factory, utilities_p1, utilities_p2};
 pub use crate::checker::{TypeMapperKind, types};
-pub use crate::printer::EmitHost;

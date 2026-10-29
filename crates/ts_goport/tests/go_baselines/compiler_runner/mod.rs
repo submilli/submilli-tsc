@@ -1,9 +1,9 @@
 //! Rust port of the pinned typescript-go compiler runner
 //! (`internal/testrunner`): `TestLocal` and `TestSubmodule` compare the
-//! `.errors.txt`, `.js`, `.js.map`,
-//! `.sourcemap.txt`, `.types`, `.symbols` and `.trace.json` baselines of
-//! every compiler and conformance case with `testdata/baselines/reference`
-//! of the Go checkout, byte for byte.
+//! `.errors.txt`, `.types`, `.symbols` and `.trace.json` baselines of every
+//! compiler and conformance case with `testdata/baselines/reference` of the
+//! Go checkout, byte for byte. The `.js`, `.js.map` and `.sourcemap.txt`
+//! baselines and `TestTranspile` went with emit (DEL-003).
 //!
 //! Two layouts (`support::baseline::is_merged_layout`):
 //! - typescript-go (pin B and older): `TestLocal` runs the cases of
@@ -21,21 +21,16 @@
 //! - `test_case_parser.rs`: test_case_parser.go and its test.
 //! - `harness.rs`: the harnessutil parts that `support::harnessutil` does
 //!   not have (`CompileFiles`, options, configurations) and recorderfs.go.
-//! - `sourcemap_recorder.rs`: sourcemap_recorder.go and
-//!   `GetSourceMapRecord`.
-//! - `tsbaseline.rs`: testutil/tsbaseline (error, js emit, source map,
-//!   source map record, module resolution, the type and symbol wrappers).
+//! - `tsbaseline.rs`: testutil/tsbaseline (error, module resolution, the
+//!   type and symbol wrappers).
 //!   Go's `.contentmapper` baselines (tsgo#4712) went with the content
 //!   mappers (DEL-001).
 //! - `go_regex.rs`: the Go regular expressions as plain matchers.
 //! - `child.rs`: each test configuration runs in a child process; the
 //!   environment variables and `known_failures.txt` are described there.
-//! - `transpile_runner.rs`: transpile_runner.go (`TestTranspile`, #4849):
-//!   the `submodule/transpile` (merged layout: `transpile`) baselines of
-//!   `ts_goport::transpile`.
 //!
 //! Run: `cargo test --release -p ts_goport --test go_baselines --
-//! compiler_runner` (TestLocal and TestTranspile); `scripts/conformance.sh`
+//! compiler_runner` (TestLocal); `scripts/conformance.sh`
 //! (the conformance stage of `scripts/check.sh --conformance`) runs TestLocal
 //! over the whole corpus and compares its results with the floor.
 //! TestSubmodule is ignored (long): run it with `--include-ignored
@@ -47,9 +42,7 @@ mod child;
 mod go_regex;
 mod harness;
 mod runner;
-mod sourcemap_recorder;
 mod test_case_parser;
-mod transpile_runner;
 mod tsbaseline;
 
 // Go: compiler_runner_test.go:14 TestLocal
@@ -67,12 +60,6 @@ fn test_local() {
 #[ignore = "long: about 15,000 child processes; run in shards (COMPILER_RUNNER_SHARD)"]
 fn test_submodule() {
     child::run_compiler_tests(true);
-}
-
-// Go: transpile_runner_test.go:5 TestTranspile
-#[test]
-fn test_transpile() {
-    transpile_runner::run_transpile_tests();
 }
 
 /// Child process entry of the compiler runner. Returns at once unless the

@@ -238,73 +238,7 @@ fn ids_count_on_across_the_projects_of_tsc_b_single_threaded() {
     );
 }
 
-/// `class <name> { static readonly #<member>: unique symbol; ... }` with an
-/// error that prints the private name, one line.
-fn private_class(name: &str, member: &str) -> String {
-    format!(
-        "class {name} {{ static readonly #{member}: unique symbol; static t() {{ const n: number = {name}.#{member}; }} }}\n"
-    )
-}
-
-#[test]
-fn private_name_ids_count_on_across_the_projects_of_tsc_b_single_threaded() {
-    // linkids1 (privname1 open case L/c/build). A private name holds the
-    // symbol id of its class, which Go's bind gives (binder.go:375). p1's
-    // binds give A and B ids 1 and 2. Its check gives no global id: link
-    // reads give block ids (ts#64711), and the check of `t` reads no links
-    // (ts#64739). Its d.ts emit gives the two `t` methods ids 3 and 4
-    // (serializeReturnTypeForSignature). So p2's binds give C and D ids 5
-    // and 6. The texts are the output of `tsgo-oracle-3e9236361fa9 -b
-    // --pretty false --singleThreaded` on the same files.
-    let file = |name: &str, text: String| (format!("{PROJECT}/{name}"), text.into());
-    let config = r#"{"compilerOptions":{"composite":true,"noLib":true,"skipLibCheck":true,"strict":true,"outDir":"out"},"files":["globals.d.ts","a.ts"]}"#;
-    let input = TscInput {
-        files: [
-            file(
-                "tsconfig.json",
-                r#"{"files":[],"references":[{"path":"p1"},{"path":"p2"}]}"#.into(),
-            ),
-            file("p1/globals.d.ts", GLOBALS.into()),
-            file(
-                "p1/a.ts",
-                private_class("A", "a") + &private_class("B", "b"),
-            ),
-            file("p1/tsconfig.json", config.into()),
-            file("p2/globals.d.ts", GLOBALS.into()),
-            file(
-                "p2/a.ts",
-                private_class("C", "c") + &private_class("D", "d"),
-            ),
-            file("p2/tsconfig.json", config.into()),
-        ]
-        .into_iter()
-        .collect(),
-        ..Default::default()
-    };
-    let sys = new_test_sys(&input, false);
-    let args = ["-b", "--pretty", "false", "--singleThreaded"].map(String::from);
-    let result = run_command_in_child(&sys, &args).unwrap_or_else(|err| panic!("tsgo: {err}"));
-    assert!(result.unported.is_none(), "unported {:?}", result.unported);
-    let diagnostics: String = sys
-        .output_text()
-        .lines()
-        .filter(|line| !line.starts_with("!!! List files"))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    // The output writes the internal prefix as U+FFFD, as Go's does.
-    let error = |file: &str, line: usize, class: &str, id: usize, member: &str| {
-        format!(
-            "{file}({line},65): error TS2322: Type 'typeof {class}.\u{FFFD}#{id}@#{member}' is not assignable to type 'number'.\n"
-        )
-    };
-    assert_eq!(
-        diagnostics,
-        error("p1/a.ts", 1, "A", 1, "a")
-            + &error("p1/a.ts", 2, "B", 2, "b")
-            + &error("p2/a.ts", 1, "C", 5, "c")
-            + &error("p2/a.ts", 2, "D", 6, "d")
-    );
-}
+// PORT: `private_name_ids_count_on_across_the_projects_of_tsc_b_single_threaded` counted the symbol ids that the declaration emit of p1 gave and went with emit (DEL-003).
 
 #[test]
 fn ids_count_on_across_watch_cycles_single_threaded() {
@@ -400,72 +334,9 @@ fn with_real_libs(files: Vec<(&str, String)>) -> TscInput {
     }
 }
 
-/// The diagnostics of `tsc -b --pretty false` plus `extra` on idcarry1's
-/// `build-def`: p2 references p1, each has one file with two classes with a
-/// private name, and the projects check the es2022 lib.
-fn build_def(extra: &[&str]) -> String {
-    let config = |files: &str, references: &str| {
-        format!(
-            r#"{{"compilerOptions":{{"strict":true,"composite":true,"emitDeclarationOnly":true,"outDir":"out","types":[],"lib":["es2022"],"target":"es2022"}},"files":[{files}]{references}}}"#
-        )
-    };
-    let input = with_real_libs(vec![
-        (
-            "tsconfig.json",
-            r#"{"files":[],"references":[{"path":"p1"},{"path":"p2"}]}"#.into(),
-        ),
-        ("p1/a.ts", symbol_class("A", "a") + &symbol_class("B", "b")),
-        ("p1/tsconfig.json", config(r#""a.ts""#, "")),
-        ("p2/b.ts", symbol_class("C", "c") + &symbol_class("D", "d")),
-        (
-            "p2/tsconfig.json",
-            config(r#""b.ts""#, r#","references":[{"path":"../p1"}]"#),
-        ),
-    ]);
-    let sys = new_test_sys(&input, false);
-    let mut args: Vec<String> = ["-b", "--pretty", "false"].map(String::from).to_vec();
-    args.extend(extra.iter().map(|arg| arg.to_string()));
-    let result = run_command_in_child(&sys, &args).unwrap_or_else(|err| panic!("tsgo: {err}"));
-    assert!(result.unported.is_none(), "unported {:?}", result.unported);
-    // The test system adds the list of files of each project.
-    sys.output_text()
-        .lines()
-        .filter(|line| !line.starts_with("!!! List files"))
-        .map(|line| format!("{line}\n"))
-        .collect()
-}
+// PORT: `ids_count_on_across_the_projects_of_tsc_b` counted the symbol ids that the declaration emit of p1 gave and went with emit (DEL-003).
 
-/// The errors of `build_def` when p1's checkers gave `p1_ids` global ids:
-/// p1's binds give A and B ids 1 and 2, so p2's give C and D the next two.
-fn build_def_expected(p1_ids: usize) -> String {
-    symbol_class_error("p1/a.ts", 1, "A", 1, "a")
-        + &symbol_class_error("p1/a.ts", 2, "B", 2, "b")
-        + &symbol_class_error("p2/b.ts", 1, "C", p1_ids + 3, "c")
-        + &symbol_class_error("p2/b.ts", 2, "D", p1_ids + 4, "d")
-}
-
-// idcarry1 (R228 reviewer item 1). Go's symbol id counters are per process,
-// so p2 counts on from the global ids that p1's checkers gave, in check and
-// d.ts emit. Each checker of the port counts on its own; the pool hands its
-// ids back to the loading thread when p1 is built
-// (`program::CheckerPool::carry_symbol_ids`). With 4 checkers Go gives
-// `SharedArrayBuffer` a block id on one checker before another names it
-// (`getNameOfSymbolAsWritten`), so p1 gives 34 global ids; with 1 or 2
-// checkers the name comes first and p1 gives 35. The expected texts are
-// the output of `tsgo-oracle-3e9236361fa9 -b --pretty false` (with the same
-// options) on the same files (idcarry1 `build-def`; the default printed
-// `#37 #38` in 51 of 52 runs and `#38 #39` once, `--checkers 1` and `2`
-// printed `#38 #39` in every run).
-#[test]
-fn ids_count_on_across_the_projects_of_tsc_b() {
-    assert_eq!(build_def(&[]), build_def_expected(34));
-}
-
-#[test]
-fn ids_count_on_across_the_projects_of_tsc_b_with_one_or_two_checkers() {
-    assert_eq!(build_def(&["--checkers", "1"]), build_def_expected(35));
-    assert_eq!(build_def(&["--checkers", "2"]), build_def_expected(35));
-}
+// PORT: `ids_count_on_across_the_projects_of_tsc_b_with_one_or_two_checkers` counted the symbol ids that the declaration emit of p1 gave and went with emit (DEL-003).
 
 #[test]
 fn ids_count_on_across_watch_cycles() {

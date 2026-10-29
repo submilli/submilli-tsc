@@ -1,10 +1,10 @@
 //! Go: `internal/stringutil/{js_case,util}_test.go`.
 //!
 //! PORT: Go `stringutil.ToLowerJS`, `ToUpperJS` and `EncodeJSStringRune` are
-//! in `scanner_util`; `EncodeURI` is `emitter::emitter::encode_uri`. A lone
+//! in `scanner_util`. Go `EncodeURI` (util_test.go `TestEncodeURI`) was the
+//! emitter's source map helper and went with emit (DEL-003). A lone
 //! surrogate is the port form of `encode_js_string_rune`, not WTF-8.
 
-use ts_goport::emitter::emitter::encode_uri;
 use ts_goport::scanner_util::{encode_js_string_rune, to_lower_js, to_upper_js};
 
 use super::Failures;
@@ -127,29 +127,6 @@ fn test_js_casing() {
     let mut failures = Failures::new("TestJSCasing");
     for (name, got, want) in tests {
         failures.check_eq(name, got, want);
-    }
-    failures.finish();
-}
-
-// Go: util_test.go:5 TestEncodeURI
-#[test]
-fn test_encode_uri() {
-    let tests = [
-        ("encodes spaces as percent20", "a b", "a%20b"),
-        (
-            "preserves reserved uri characters",
-            ";/?:@&=+$,#",
-            ";/?:@&=+$,#",
-        ),
-        (
-            "encodes brackets and unicode using utf8 bytes",
-            "①Ⅻㄨㄩ U1[abc]",
-            "%E2%91%A0%E2%85%AB%E3%84%A8%E3%84%A9%20U1%5Babc%5D",
-        ),
-    ];
-    let mut failures = Failures::new("TestEncodeURI");
-    for (name, input, expected) in tests {
-        failures.check_eq(name, encode_uri(input), expected.to_string());
     }
     failures.finish();
 }

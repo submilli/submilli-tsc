@@ -12,11 +12,11 @@ use crate::prelude::*;
 
 use std::time::{Duration, SystemTime};
 
-use crate::emitter::program_emit::EmitResult;
 use crate::execute::tsc::stdio;
 use crate::frontend::tsoptions::ParseConfigHost;
 use crate::frontend::vfs::Fs;
 use crate::gostd::{Context, GoError};
+use crate::program::emit_result::EmitResult;
 // PORT: testing (`CommandLineTesting`)
 use crate::frontend::compiler::TraceFn;
 use crate::frontend::tspath::Path;
@@ -115,14 +115,6 @@ pub trait System {
     /// as the osvfs. False when only this thread can reach `fs()`.
     fn emit_writes_through_osvfs(&self) -> bool {
         true
-    }
-
-    /// PORT: not in Go. How each emit write reaches the client when it is
-    /// a client call (the API build with `--callbacks writeFile`), else
-    /// None. `tsc -b` writes after a failed write by it
-    /// (`execute::incremental::emit_files::flush_client_writes`).
-    fn client_writes(&self) -> Option<crate::execute::incremental::emit_files::ClientWrites> {
-        None
     }
 }
 

@@ -8,7 +8,7 @@
 //! search and `--showConfig`, then `performCompilation`, which reports
 //! through execute/tsc/emit.go `EmitAndReportStatistics`. All output goes
 //! to stdout, as in Go. The report is the shared `execute::tsc` one, as for
-//! `goport_emit` and `goport_build`.
+//! `goport_build`.
 //!
 //! goport never writes an output file: its compile step sets noEmit (see
 //! `CheckBin`). `--init` writes a `tsconfig.json`, `--pprofDir` writes two
@@ -36,7 +36,6 @@ use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
-use ts_goport::emitter::program_emit::{EmitOptions, EmitResult, WriteFile, emit_with};
 use ts_goport::execute::execute_tsc::{TscCompilationHooks, command_line};
 use ts_goport::execute::tsc::{
     EXIT_UNPORTED, ExitStatus, ProgramLike, System, Writer, new_os_system, write_go_output,
@@ -44,6 +43,7 @@ use ts_goport::execute::tsc::{
 use ts_goport::frontend::tsoptions::ParsedCommandLine;
 use ts_goport::gostd::context;
 use ts_goport::prelude::*;
+use ts_goport::program::emit_result::{EmitOptions, EmitResult, WriteFile};
 
 const UNPORTED_PREFIX: &str = "unported Go code";
 
@@ -370,25 +370,22 @@ impl ProgramLike for GuardedProgram {
     fn get_semantic_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
         collect_checker_diagnostics_with(file, check_file_guarded)
     }
-    fn get_declaration_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
-        guard(|| get_declaration_diagnostics(file))
-    }
-    /// Each file is guarded on its own.
-    fn emit(&self, emit_options: EmitOptions) -> EmitResult {
-        // Go: execute/tsc.go:317 an incremental program is an
-        // `incremental.Program`. Its Emit under noEmit
-        // (execute/incremental/program.go:243, #4407 `HandleNoEmitOptions`)
-        // emits no file and returns the result of the build info write, or
-        // an empty one: the emit is not skipped.
-        // PORT: the build info is not written, so this adds no diagnostics
-        // (see `perform_incremental_compilation` in
-        // `execute::execute_tsc`).
+    // Go: execute/tsc.go:317 an incremental program is an
+    // `incremental.Program`. Its Emit under noEmit
+    // (execute/incremental/program.go:243, #4407 `HandleNoEmitOptions`)
+    // emits no file and returns the result of the build info write, or an
+    // empty one; the plain program's Emit (compiler/program.go:1903) pushes
+    // its `emit` trace event and under noEmit returns an empty one. The emit
+    // is not skipped.
+    // PORT: the build info is not written, so this adds no diagnostics (see
+    // `perform_incremental_compilation` in `execute::execute_tsc`).
+    fn emit(&self, _emit_options: EmitOptions) -> EmitResult {
         if options().is_incremental() {
             return EmitResult::default();
         }
-        // PORT: tsc passes no `WriteFile` (`CheckBin::write_file`). Under
-        // noEmit nothing is written.
-        guard(|| emit_with(emit_options, |emit_file| guard(emit_file)))
+        let _trace = ts_goport::tracing::get()
+            .map(|tr| tr.push(ts_goport::tracing::Phase::Emit, "emit", Vec::new(), true));
+        EmitResult::default()
     }
 }
 

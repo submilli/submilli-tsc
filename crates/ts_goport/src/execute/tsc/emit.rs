@@ -10,9 +10,9 @@
 use crate::prelude::*;
 
 use crate::diagnostics_loc::message_localize;
-use crate::emitter::program_emit::{EmitOptions, EmitResult, WriteFile, emit};
 use crate::frontend::tsoptions::ParsedCommandLine;
 use crate::locale::Locale;
+use crate::program::emit_result::{EmitOptions, EmitResult, WriteFile};
 
 use super::compile::{CompileAndEmitResult, CompileTimes, ExitStatus, System, Writer, write_str};
 use super::diagnostics::{DiagnosticReporter, DiagnosticsReporter};
@@ -37,7 +37,6 @@ pub trait ProgramLike {
     fn get_bind_diagnostics(&self, file: Node) -> Vec<Diagnostic>;
     fn get_global_diagnostics(&self) -> Vec<Diagnostic>;
     fn get_semantic_diagnostics(&self, file: Node) -> Vec<Diagnostic>;
-    fn get_declaration_diagnostics(&self, file: Node) -> Vec<Diagnostic>;
     fn emit(&self, options: EmitOptions) -> EmitResult;
 
     /// PORT: Go `programLike.(*incremental.Program)` (execute/tsc/emit.go).
@@ -68,14 +67,55 @@ impl ProgramLike for CompilerProgram {
     fn get_semantic_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
         get_semantic_diagnostics(file)
     }
-    // Go: compiler/program.go GetDeclarationDiagnostics
-    fn get_declaration_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
-        get_declaration_diagnostics(file)
+    // Go: compiler/program.go:1903 Emit
+    // PORT: DEL-003 deleted emit: after Go's `HandleNoEmitOptions` gate
+    // (nil `emitBuildInfo`), no file is emitted and the result is empty.
+    fn emit(&self, _options: EmitOptions) -> EmitResult {
+        let _trace = crate::tracing::get()
+            .map(|tr| tr.push(crate::tracing::Phase::Emit, "emit", Vec::new(), true));
+        handle_no_emit_options(self, None).unwrap_or_default()
     }
-    // Go: compiler/program.go Emit
-    fn emit(&self, options: EmitOptions) -> EmitResult {
-        emit(options)
+}
+
+// Go: compiler/program.go:2012 HandleNoEmitOptions
+// HandleNoEmitOptions mirrors tsc's handleNoEmitOptions.
+// PORT: #4407 replaced Go `HandleNoEmitOnError`. Go's `files` only named
+// target files of the emit, which went with emit (DEL-003), so they are nil.
+// Go's declaration diagnostics step of `GetDiagnosticsOfAnyProgram` went with
+// declaration emit.
+#[must_use]
+pub fn handle_no_emit_options(
+    program: &dyn ProgramLike,
+    emit_build_info: Option<&dyn Fn() -> Option<EmitResult>>,
+) -> Option<EmitResult> {
+    if !program.options().no_emit.is_true() {
+        if !program.options().no_emit_on_error.is_true() {
+            return None; // NoEmit is false and NoEmitOnError is also false, so we can proceed with normal emit
+        }
+
+        let diagnostics = get_diagnostics_of_any_program(
+            None,
+            &mut |file| program.get_bind_diagnostics(file),
+            &mut |file| program.get_semantic_diagnostics(file),
+            &mut || program.get_global_diagnostics(),
+            // ts#64452: Go `program.(*Program)`.
+            program.as_incremental_program().is_none(),
+        );
+        if diagnostics.is_empty() {
+            return None; // NoEmitOnError is enabled, but no diagnostics were found, so we can proceed with emitting
+        }
+        return Some(EmitResult {
+            diagnostics,
+            emit_skipped: true,
+            ..EmitResult::default()
+        });
     }
+    if let Some(emit_build_info) = emit_build_info
+        && let Some(result) = emit_build_info()
+    {
+        return Some(result);
+    }
+    Some(EmitResult::default())
 }
 
 // Go: execute/tsc/emit.go:21 GetTraceWithWriterFromSys
@@ -185,7 +225,6 @@ pub fn emit_files_and_report_errors(input: &EmitInput) -> CompileAndEmitResult {
 
     let mut all_diagnostics = get_diagnostics_of_any_program(
         None, // #4699: Go nil files
-        false,
         &mut |file| {
             // Options diagnostics include global diagnostics (even though we collect them separately),
             // and global diagnostics create checkers, which then bind all of the files. Do this binding
@@ -229,7 +268,6 @@ pub fn emit_files_and_report_errors(input: &EmitInput) -> CompileAndEmitResult {
             diags
         },
         &mut || program_like.get_global_diagnostics(),
-        &mut |file| program_like.get_declaration_diagnostics(file),
         // ts#64452: Go `program.(*compiler.Program)`.
         program_like.as_incremental_program().is_none(),
     );
@@ -243,7 +281,6 @@ pub fn emit_files_and_report_errors(input: &EmitInput) -> CompileAndEmitResult {
         let emit_start = input.sys.now();
         emit_result = program_like.emit(EmitOptions {
             write_file: input.write_file.clone(),
-            ..EmitOptions::default()
         });
         result.times.borrow_mut().emit_time += since(input.sys, emit_start);
     }

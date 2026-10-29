@@ -8,9 +8,9 @@
 //! checker). The only mutable resolver field, `ArgumentsSymbol`, is a `Cell`.
 //!
 //! PORT: Go reads symbols through their pointers. Here `resolve` reads them
-//! through a `NameResolverHost`: the checker, or the program's binder
-//! symbols for the binder reference resolver of JS emit, which runs on
-//! threads with no checker (`transformers::reference_resolver`).
+//! through a `NameResolverHost`, the checker. (The program's binder symbols
+//! were the other host, for the binder reference resolver of JS emit, which
+//! went with emit in DEL-003.)
 
 use crate::diagnostics::Message;
 use crate::prelude::*;
@@ -68,9 +68,8 @@ impl NameNotFound {
 }
 
 /// The symbols that `NameResolver::resolve` reads, and the checker that its
-/// callbacks take. The checker is its own host. A host with no checker
-/// (`transformers::reference_resolver::BinderSymbols`) serves a resolver
-/// with no callbacks, which never asks for it.
+/// callbacks take. The checker is its own host, and since DEL-003 the only
+/// one.
 // PORT: not in Go. The method names differ from `CheckerShape::symbols` so
 // that both traits can be in scope for a `Checker`.
 pub trait NameResolverHost {

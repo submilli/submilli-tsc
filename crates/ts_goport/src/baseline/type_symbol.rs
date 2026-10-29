@@ -438,7 +438,7 @@ fn write_type_or_symbol_with_checker(
                 PrintHandlers::default(),
                 Some(Rc::clone(ctx)),
             );
-            printer.write_exported(type_node, current_source_file, writer.clone(), None);
+            printer.write_exported(type_node, current_source_file, writer.clone());
             type_string = writer.borrow().string();
         }
         return Some(TypeWriterResult {

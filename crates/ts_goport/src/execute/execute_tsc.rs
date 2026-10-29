@@ -5,7 +5,7 @@
 //! warnings of the process session in `crate::tracing`.
 //!
 //! Every bin runs this code. `tsgo` runs it as Go does (`GoTsc`).
-//! `goport` and `goport_emit` pass their own `TscCompilationHooks`.
+//! `goport` passes its own `TscCompilationHooks`.
 //! `goport_build` runs `tsc_build_compilation`.
 //!
 //! PORT: Go `ctx` reaches watch mode (execute/watcher.rs) and the build
@@ -24,12 +24,11 @@ use crate::frontend::prelude::*;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::emitter::program_emit::{EmitOptions, WriteFile, WriteFileData};
 use crate::execute::build::command_line::parse_build_command_line;
 use crate::execute::build::host::TscExtendedConfigCache;
 use crate::execute::build::orchestrator::{Options as OrchestratorOptions, new_orchestrator};
-use crate::execute::incremental::emit_files::fs_error_text;
 use crate::execute::incremental::incremental::{create_host, new_build_info_reader};
+use crate::execute::incremental::program::fs_error_text;
 use crate::execute::incremental::program::{
     NestedEmitNow, Program as IncrementalProgram, new_program as new_incremental_program,
     read_build_info_program,
@@ -44,14 +43,14 @@ use crate::execute::watcher::create_watcher;
 use crate::frontend::json::json_marshal_indent_write;
 use crate::frontend::tsoptions::convert_to_ts_config;
 use crate::gostd::Context;
+use crate::program::emit_result::{EmitOptions, WriteFile, WriteFileData};
 // PORT: testing
 use crate::execute::tsc::CommandLineTesting;
 
 /// The bin part of the compile step of `tscCompilation`.
 // PORT: no Go equivalent. Go has one `tsc`. `tsgo` uses the defaults
-// (`GoTsc`). `goport` and `goport_emit` run on read-only project inputs,
-// so they change the config, guard each program step and write only where
-// they allow.
+// (`GoTsc`). `goport` runs on read-only project inputs, so it changes the
+// config, guards each program step and writes nothing.
 pub trait TscCompilationHooks {
     /// Whether a `-b` command line runs Go `tscBuildCompilation`. When
     /// false, it is `unported!`: the build writes outputs.
@@ -586,19 +585,13 @@ fn program_options(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) ->
 // PORT: the incremental program reads back the installed program. A bin
 // that replaces the program (`TscCompilationHooks::program_like`) skips
 // `incremental.ReadBuildInfoProgram` and `incremental.NewProgram`: `goport`
-// and `goport_emit` run on read-only Query inputs, which are composite and
+// runs on read-only Query inputs, which are composite and
 // incremental, and the Go incremental program would write build info next
 // to them. Their steps are still timed (empty), so the statistics table
 // has the same rows as Go. Without the incremental program there is no
 // `testing.OnProgram` (only a bin replaces it, and bins pass no testing).
-// PORT: perf. The incremental program sends its check, and when it can,
-// the emit, before
-// `EmitAndReportStatistics` (`Program::start_check_and_emit`). Each checker
-// then emits when its own check ends. `EmitAndReportStatistics` makes the
-// same calls as in Go and waits for that work. Its check time is the time
-// that `start_check` spent on the affected files plus the wait for the
-// check (`Program::take_started_check_time`), and its emit time the wait
-// for the rest of the emit.
+// PORT: the early check and emit of `tsc -p` (perf, not in Go) went with
+// emit (DEL-003): the check runs in Go's order.
 // PORT: `sys_rc` is the `Rc` so that the incremental program can keep
 // `sys.Now` (Go passes the method value). The body uses `sys: &dyn System`.
 fn perform_incremental_compilation(
@@ -657,13 +650,6 @@ fn perform_incremental_compilation(
         return result(status);
     }
     let write_file = hooks.write_file();
-    if let Some(incremental_program) = &incremental_program {
-        // The options of the emit call in `EmitFilesAndReportErrors`.
-        incremental_program.start_check_and_emit(EmitOptions {
-            write_file: write_file.clone(),
-            ..EmitOptions::default()
-        });
-    }
     let program_like: &dyn ProgramLike = match &incremental_program {
         Some(incremental_program) => incremental_program,
         None => replacement.expect("a bin without an incremental program replaces it"),

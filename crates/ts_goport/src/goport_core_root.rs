@@ -1,5 +1,5 @@
 //! Crate root of `goport_core`: the port above `goport_util` (binder,
-//! checker, parser, emitter, `execute`, ...). `ts_goport`
+//! checker, parser, printer, `execute`, ...). `ts_goport`
 //! re-exports it and holds the binaries and the tests.
 //! Its files stay in `crates/ts_goport/src` and keep their module paths.
 //! `ts_goport` re-exports each module at its old path, so `crate::` paths in
@@ -21,11 +21,9 @@ pub mod baseline;
 pub mod binder;
 pub mod checker;
 pub mod core;
-pub mod declarations;
 pub use goport_util::diag;
 pub use goport_util::diagnostics;
 pub mod diagnostics_loc;
-pub mod emitter;
 pub mod evaluator;
 pub mod execute;
 /// The opt-in fast mode (`--fast`, `GOPORT_FAST=1`). Not in Go.
@@ -53,14 +51,11 @@ pub mod printer;
 pub mod program;
 pub mod pseudochecker;
 pub mod scanner_util;
-pub mod sourcemap;
 /// Test builds only: one test thread at a time builds node stores.
 #[cfg(test)]
 mod test_lock;
 pub mod thp_guard;
 pub mod tracing;
-pub mod transformers;
-pub mod transpile;
 
 // Macros that goport_util exports. `crate::go_assert` and `crate::unported`
 // keep working.

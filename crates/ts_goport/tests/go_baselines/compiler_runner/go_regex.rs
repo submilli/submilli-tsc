@@ -197,20 +197,6 @@ pub fn has_ts_or_tsx_suffix(s: &str) -> bool {
     s.ends_with(".ts") || s.ends_with(".tsx")
 }
 
-// Go: transpile_runner.go:23 transpileBaselineRegex
-/// Go `regexp.MustCompile(`\.[cm]?[tj]sx?$`).MatchString(s)`.
-pub fn has_transpile_test_suffix(s: &str) -> bool {
-    let s = s.strip_suffix('x').unwrap_or(s);
-    let Some(s) = s.strip_suffix("ts").or_else(|| s.strip_suffix("js")) else {
-        return false;
-    };
-    let s = s
-        .strip_suffix('c')
-        .or_else(|| s.strip_suffix('m'))
-        .unwrap_or(s);
-    s.ends_with('.')
-}
-
 // Go: tsbaseline/contentmapper_baseline.go:17 ansiEscape (tsgo#4712)
 /// Go `ansiEscape.ReplaceAllString(s, "")` with `\x1b\[[0-9;]*m`: removes
 /// each ANSI color sequence.
@@ -451,16 +437,6 @@ mod tests {
             Some(("/a/b ", "/c/d"))
         );
         assert_eq!(match_link_line("// @link: /a/b"), None);
-    }
-
-    #[test]
-    fn transpile_test_suffix() {
-        for name in ["a.ts", "a.tsx", "a.js", "a.jsx", "a.cts", "a.mjs", "a.c.ts"] {
-            assert!(has_transpile_test_suffix(name), "{name}");
-        }
-        for name in ["a.d", "a.xts", "a.mcts", "a.tsxx", "a.ts.map", "ats", "a.x"] {
-            assert!(!has_transpile_test_suffix(name), "{name}");
-        }
     }
 
     #[test]

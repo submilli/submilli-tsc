@@ -4,18 +4,13 @@
 //!
 //! `live <out-dir> <mode>:<tsconfig>...` loads each project as a program
 //! version, in order, and keeps them all live. `<mode>` is `check` (the
-//! `goport -p` report: `--noEmit --pretty false`) or `emit` (the `goport_emit`
-//! report and outputs: `--outDir <out-dir>/<i>/out --pretty false`). Then:
-//! 1. It reports each program in load order and writes `<out-dir>/<i>/report.txt`,
-//!    `<out-dir>/<i>/status` and, for `emit`, the outputs under
-//!    `<out-dir>/<i>/out`.
+//! `goport -p` report: `--noEmit --pretty false`; DEL-003 deleted the `emit`
+//! mode with emit). Then:
+//! 1. It reports each program in load order and writes `<out-dir>/<i>/report.txt`
+//!    and `<out-dir>/<i>/status`.
 //! 2. It reports each program again in load order, then once more in
 //!    reverse order. The reverse-order reports must equal the load-order
-//!    ones. A `check` report must also equal step 1. An `emit` report must
-//!    have the outputs of step 1, but it can have more diagnostics: the emit
-//!    resolves names with error reports (Go `MarkLinkedReferencesRecursively`),
-//!    and the checker returns those errors in later reports, as tsgo does
-//!    (Hono: two TS2448 errors after the first emit).
+//!    ones, and step 1.
 //! 3. It makes two checkers of each program on this thread and checks every
 //!    file with each, the programs taking turns file by file. For each file
 //!    it writes the semantic diagnostics and the type of each top-level
@@ -39,17 +34,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 
-use ts_goport::emitter::program_emit::{WriteFile, WriteFileData};
 use ts_goport::execute::tsc::{
     CompileTimes, CompilerProgram, EmitInput, ProgramLike, Writer, create_diagnostic_reporter,
     create_report_error_summary, emit_and_report_statistics, new_os_system,
 };
-use ts_goport::frontend::tspath::{normalize_path, resolve_path};
 use ts_goport::prelude::*;
+use ts_goport::program::emit_result::WriteFile;
 
-const USAGE: &str = "usage: goport_live_programs live <out-dir> <check|emit>:<tsconfig>...
+const USAGE: &str = "usage: goport_live_programs live <out-dir> check:<tsconfig>...
        goport_live_programs release <out-dir> <tsconfig-p> <tsconfig-q>";
 
 fn main() {
@@ -80,8 +74,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let projects = projects
                 .iter()
                 .map(|project| match project.split_once(':') {
-                    Some(("check", config)) => Ok((Mode::Check, config.to_string())),
-                    Some(("emit", config)) => Ok((Mode::Emit, config.to_string())),
+                    Some(("check", config)) => Ok(config.to_string()),
                     _ => Err(format!("bad project {project}")),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -93,35 +86,25 @@ fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Mode {
-    /// `goport -p`.
-    Check,
-    /// `goport_emit -p --outDir`.
-    Emit,
-}
-
-/// One report: stdout bytes, exit code and, for `emit`, the outputs by path.
+/// One report: stdout bytes and exit code.
 #[derive(PartialEq)]
 struct Report {
     stdout: Vec<u8>,
     status: i32,
-    outputs: BTreeMap<String, String>,
 }
 
-/// A live program and how it reports.
+/// A live program; it reports like `goport -p`.
 struct Live {
     program: &'static GoProgram,
-    mode: Mode,
     dir: PathBuf,
 }
 
 /// The `live` mode. Each step number matches the file comment.
-fn live(out: &Path, projects: &[(Mode, String)]) {
+fn live(out: &Path, projects: &[String]) {
     let lives: Vec<Live> = projects
         .iter()
         .enumerate()
-        .map(|(i, (mode, config))| load_live(&out.join(i.to_string()), *mode, config))
+        .map(|(i, config)| load_live(&out.join(i.to_string()), config))
         .collect();
 
     // 1.
@@ -132,25 +115,12 @@ fn live(out: &Path, projects: &[(Mode, String)]) {
             &live.dir.join("status"),
             report.status.to_string().as_bytes(),
         );
-        let root = format!("{}/", go_path(&live.dir.join("out")));
-        for (path, text) in &report.outputs {
-            assert!(
-                path.starts_with(&root),
-                "program {} wrote {path} outside {root}",
-                live.program.id
-            );
-            write(Path::new(path), text.as_bytes());
-        }
     }
 
     // 2.
     let settled: Vec<Report> = lives.iter().map(report).collect();
     for ((live, first), settled) in lives.iter().zip(&first).zip(&settled) {
-        let same = match live.mode {
-            Mode::Check => settled == first,
-            Mode::Emit => settled.outputs == first.outputs,
-        };
-        if !same {
+        if settled != first {
             write_second_report(live, settled);
             panic!(
                 "program {}: a second report differs from the first (see {}/second)",
@@ -196,36 +166,24 @@ fn live(out: &Path, projects: &[(Mode, String)]) {
 }
 
 /// Writes a step 2 report that differs from the one it must equal under
-/// `<dir>/second`: `report.txt`, `status` and the outputs at their paths
-/// under `out`.
+/// `<dir>/second`: `report.txt` and `status`.
 fn write_second_report(live: &Live, report: &Report) {
     let second = live.dir.join("second");
     create_dir(&second);
     write(&second.join("report.txt"), &report.stdout);
     write(&second.join("status"), report.status.to_string().as_bytes());
-    let root = format!("{}/", go_path(&live.dir.join("out")));
-    for (path, text) in &report.outputs {
-        let relative = path.strip_prefix(&root).unwrap_or(path);
-        write(&second.join("out").join(relative), text.as_bytes());
-    }
 }
 
-/// Loads `config` as a new program version that reports in `mode`, with
-/// its outputs under `<dir>/out`.
-fn load_live(dir: &Path, mode: Mode, config: &str) -> Live {
+/// Loads `config` as a new program version with the `goport` options.
+fn load_live(dir: &Path, config: &str) -> Live {
     create_dir(dir);
-    let out_dir = go_path(&dir.join("out"));
     let program = try_load_version(config, |options| {
         options.pretty = Tristate::False;
-        match mode {
-            Mode::Check => options.no_emit = Tristate::True,
-            Mode::Emit => options.out_dir.clone_from(&out_dir),
-        }
+        options.no_emit = Tristate::True;
     })
     .unwrap_or_else(|e| panic!("load {config}: {e}"));
     Live {
         program,
-        mode,
         dir: dir.to_path_buf(),
     }
 }
@@ -432,14 +390,12 @@ fn load_check(config: &str) -> &'static GoProgram {
 fn report_check(p: &'static GoProgram) -> (Vec<u8>, i32) {
     let report = report(&Live {
         program: p,
-        mode: Mode::Check,
         dir: PathBuf::new(),
     });
     (report.stdout, report.status)
 }
 
-/// The report of `live.program`: `goport` for `check`, `goport_emit` for
-/// `emit`, with the outputs kept in memory.
+/// The report of `live.program`: `goport` for `check`.
 fn report(live: &Live) -> Report {
     let _scope = enter_program(Some(live.program));
     let sys = new_os_system().unwrap_or_else(|status| panic!("no system: {status:?}"));
@@ -447,26 +403,10 @@ fn report(live: &Live) -> Report {
     let writer: Writer = buffer.clone();
     let sys = sys.with_writer(writer.clone());
     let options = options();
-    let outputs: Arc<Mutex<BTreeMap<String, String>>> = Arc::default();
-    let write_file: Option<WriteFile> = match live.mode {
-        Mode::Check => None,
-        Mode::Emit => {
-            let outputs = Arc::clone(&outputs);
-            Some(Arc::new(
-                move |file_name: &str, text: &str, _data: &mut WriteFileData| {
-                    outputs
-                        .lock()
-                        .expect("outputs")
-                        .insert(normalize_path(file_name), text.to_string());
-                    Ok(())
-                },
-            ))
-        }
-    };
+    let write_file: Option<WriteFile> = None;
     // #4407: under `noEmit`, Go's incremental `Program.Emit` gives the
     // result of the plain one (goport writes no build info), so `check`
-    // uses the plain program as `emit` does, and its report equals a fresh
-    // `goport` run.
+    // uses the plain program, and its report equals a fresh `goport` run.
     let program_like: &dyn ProgramLike = &CompilerProgram;
     let (result, _statistics) = emit_and_report_statistics(&EmitInput {
         sys: &sys,
@@ -490,11 +430,9 @@ fn report(live: &Live) -> Report {
         testing_m_times_cache: None,
     });
     assert_no_unported();
-    let outputs = std::mem::take(&mut *outputs.lock().expect("outputs"));
     Report {
         stdout: buffer.take(),
         status: result.status.code(),
-        outputs,
     }
 }
 
@@ -502,15 +440,6 @@ fn report(live: &Live) -> Report {
 fn assert_no_unported() {
     let hits = unported_report();
     assert!(hits.is_empty(), "unported code was hit: {hits:?}");
-}
-
-/// `path` as a Go path: absolute and normalized.
-fn go_path(path: &Path) -> String {
-    let cwd = std::env::current_dir().expect("no current directory");
-    resolve_path(
-        &normalize_path(&cwd.to_string_lossy()),
-        &[&path.to_string_lossy()],
-    )
 }
 
 fn create_dir(path: &Path) {

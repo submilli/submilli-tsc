@@ -13,7 +13,6 @@ use super::parsetestutil::{mark_synthetic_recursive, parse_type_script_published
 use super::{Subtests, assert_equal, must, nil};
 use ts_goport::prelude::*;
 use ts_goport::printer::CommentRange;
-use ts_goport::transformers::tstransforms::type_eraser::new_type_eraser_transformer;
 
 /// Go TestEscapeString rows: (s, quoteChar, expected).
 #[rustfmt::skip]
@@ -222,43 +221,8 @@ fn test_trailing_comma_after_transform() {
     );
 }
 
-// Go: printer/printer_test.go:2508 TestPartiallyEmittedExpression
-#[test]
-fn test_partially_emitted_expression() {
-    in_child(
-        module_path!(),
-        "test_partially_emitted_expression",
-        partially_emitted_expression,
-    );
-}
-
-fn partially_emitted_expression() {
-    let compiler_options: &'static CompilerOptions = Box::leak(Box::default());
-
-    let file = parse_type_script_published(
-        "return ((container.parent
-    .left as PropertyAccessExpression)
-    .expression as PropertyAccessExpression)
-    .expression;",
-        false, /*jsx*/
-    );
-
-    let emit_context = new_emit_context();
-    let file = new_type_eraser_transformer(&super::tstransforms::transform_options(
-        compiler_options,
-        &emit_context,
-    ))
-    .expect("type eraser")
-    .transform_source_file(file);
-    must(check_emit(
-        Some(emit_context),
-        file,
-        "return container.parent
-    .left
-    .expression
-    .expression;",
-    ));
-}
+// PORT: Go `TestPartiallyEmittedExpression` (printer_test.go:2508) runs the
+// type eraser transform, which went with emit (DEL-003).
 
 // Go: printer/printer_test.go:2595 TestOmitTrailingSemicolon
 // PORT: runs in a child process, because the printer needs the parsed

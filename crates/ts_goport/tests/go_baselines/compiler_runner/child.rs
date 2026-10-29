@@ -15,20 +15,17 @@
 //!
 //! and `done` last. For the compiler runner, `kind` is `compile` (the Go
 //! test around `newCompilerTest`), `config` (a skipped configuration),
-//! `error`, `output`,
-//! `sourcemap`, `sourcemaprecord`, `types`, `symbols`,
-//! `moduleresolution`, `unionordering` or `parentpointers`. For the
-//! transpile runner (transpile_runner.rs), it is `options`, `js` or `dts`.
-//! For both, `test` is a panic between the subtests. A child that ends
+//! `error`, `types`, `symbols`, `moduleresolution`, `unionordering` or
+//! `parentpointers` (DEL-003 deleted the emit kinds `output`, `sourcemap`
+//! and `sourcemaprecord`, and the transpile runner). `test` is a panic
+//! between the subtests. A child that ends
 //! without `done` is a `crash`. The parent also reports each enumeration
 //! failure as a `test` failure: a test file whose configurations cannot be
 //! read, keyed by the file, and a duplicate base name, keyed by the file
 //! plus `#duplicate` (its cases still run).
 //!
-//! Environment of the parent. `<P>` is `COMPILER_RUNNER` for `TestLocal`
-//! and `TestSubmodule`, and `TRANSPILE_RUNNER` for `TestTranspile`, so a
-//! run of the default set writes the results of each runner to its own
-//! file:
+//! Environment of the parent. `<P>` is `COMPILER_RUNNER` (`TestLocal` and
+//! `TestSubmodule`):
 //! - `<P>_FILTER=<substring>`: runs the cases whose key
 //!   (`<local|submodule>/<suite>/<configured name>`; only `local` at the
 //!   merged layout, see `baseline::is_merged_layout`) contains it.
@@ -40,7 +37,7 @@
 //! - `<P>_RESULTS=<file>`: writes every result as
 //!   `<status>\t<kind>\t<key>\t<escaped message>` and the compared baselines
 //!   as `baseline\t<relative path>`.
-//! - `COMPILER_RUNNER_TMP` (default `tests2/S1/tmp`, both runners): request,
+//! - `COMPILER_RUNNER_TMP` (default `tests2/S1/tmp`): request,
 //!   response and stderr files, deleted after use unless
 //!   `COMPILER_RUNNER_KEEP=1`.
 //! - `TS_TEST_PROGRAM_SINGLE_THREADED=false` (the Go variable, read by
@@ -64,7 +61,6 @@ use super::runner::{
     CompilerTestType, ConfigCase, EnumerationFailure, Outcome, case_key, enumerate_config_cases,
     new_compiler_baseline_runner, payload_text, run_single_config_test,
 };
-use super::transpile_runner;
 
 /// The libtest name of the child test (see mod.rs).
 const CHILD_TEST: &str = "compiler_runner::__compiler_runner_child";
@@ -166,7 +162,6 @@ pub fn child_entry() {
         suite: match suite.as_str() {
             "compiler" => CompilerTestType::Regression.string(),
             "conformance" => CompilerTestType::Conformance.string(),
-            transpile_runner::TRANSPILE_SUITE => transpile_runner::TRANSPILE_SUITE,
             other => panic!("request has an unknown suite {other}"),
         },
         filename: field("file"),
@@ -215,11 +210,7 @@ pub fn child_entry() {
                 ));
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if case.suite == transpile_runner::TRANSPILE_SUITE {
-                    transpile_runner::run_single_config_test(&case, &mut report);
-                } else {
-                    run_single_config_test(&case, &mut report);
-                }
+                run_single_config_test(&case, &mut report);
             }));
             if let Err(payload) = result {
                 report(

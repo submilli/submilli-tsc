@@ -1421,9 +1421,9 @@ pub fn try_rooted_path_from_absolute(path: &str) -> Option<String> {
 
 // Go: tspath/rooted_path.go:106 hasRootedURLSuffix (ts#64159)
 /// A URL root with a query or a fragment after its scheme.
-// PORT: private in Go tspath. `to_rooted_path` and the Rust ports of the
-// rooted path constructors outside tspath (`transpile.rs`,
-// `contentmapper/hostimpl.rs`, `api/session_p2.rs`) use it.
+// PORT: private in Go tspath. `to_rooted_path` uses it; the Rust ports of
+// the rooted path constructors outside tspath that also did went with
+// emit (`transpile.rs`, DEL-003) and DEL-001.
 pub fn has_rooted_url_suffix(path: &str) -> bool {
     if !has_url_root(path) {
         return false;

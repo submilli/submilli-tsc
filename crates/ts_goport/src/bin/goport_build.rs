@@ -16,7 +16,7 @@
 //! Unported Go code that a run reaches is listed on stderr as
 //! `unported: <name> <count>`. Such a run and a panic exit with
 //! `EXIT_UNPORTED` (70), a code tsgo never returns (Go uses 0 to 5), like
-//! `goport` and `goport_emit`. A Go panic that the port keeps
+//! `goport`. A Go panic that the port keeps
 //! (`core::go_panic`) ends the build as in Go: the output so far,
 //! `panic: <message>` on stderr and exit 2.
 

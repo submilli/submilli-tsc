@@ -31,7 +31,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   `compiler_runner/harness.rs` and `compiler_runner/child.rs` (two). After
   DEL-001 (2026-10-28), which deleted `project_lsp`, `ls_tests.rs` and the
   content mapper tests of `tsoptions`: 67, in `units_platform` (57),
-  `tsctests` (6), `compiler_runner` (3) and `support/iovfs.rs` (1). The `clippy` stage of
+  `tsctests` (6), `compiler_runner` (3) and `support/iovfs.rs` (1). After
+  DEL-003 (2026-10-29), which deleted the emit tests and most `tsctests`
+  inputs: 61, in `units_platform` (57), `compiler_runner` (3) and
+  `support/iovfs.rs` (1). The `clippy` stage of
   `scripts/check.sh` runs `--workspace --all-targets`, which skips the
   target because it is `test = false` (as the old CI did), so no gate sees
   them. Found by FND-002, whose harness edits add none.

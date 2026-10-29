@@ -1,8 +1,9 @@
 //! Rust ports of the Go compiler and emit unit tests (sub-track S3): ast,
-//! scanner, parser, sourcemap, module, modulespecifiers, outputpaths,
-//! compiler, checker, execute/build, execute/incremental, execute/tsc,
-//! printer and transformers/tstransforms, with the Go test helpers testutil/parsetestutil
-//! and testutil/emittestutil.
+//! scanner, parser, module, modulespecifiers, outputpaths, compiler,
+//! checker, execute/build, execute/incremental, execute/tsc and printer,
+//! with the Go test helpers testutil/parsetestutil and
+//! testutil/emittestutil. The sourcemap and transformers/tstransforms tests
+//! went with emit (DEL-003).
 //!
 //! Expected values are the Go test literals. A test that shows a port bug
 //! has `#[ignore = "bug: S3-NNN ..."]`; the bug is in
@@ -36,8 +37,6 @@ mod printer_namegenerator;
 mod printer_parenthesize;
 mod program_tests;
 mod scanner_parser;
-mod sourcemap_generator;
-mod tstransforms;
 
 pub(crate) use crate::support::subtests::Subtests;
 use ts_goport::prelude::*;

@@ -8,7 +8,6 @@ pub mod mock_watch_backend;
 pub mod patience;
 pub mod readable_build_info;
 pub mod runner;
-mod smoke;
 pub mod stringtestutil;
 pub mod subtests;
 pub mod test_sys;

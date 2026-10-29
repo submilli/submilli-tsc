@@ -71,13 +71,12 @@
 //! Code whose nodes a cache keeps across program versions (the token cache,
 //! parses) opens a base scope.
 //!
-//! d.ts twins: a checker thread and the thread that prints its d.ts files
-//! (`program::send_dts_twin_job`) take new chunk numbers from one counter
-//! per table (`share_synthetic_chunks`), so a chunk number names a chunk of
-//! one of the two threads only. The twin starts with no entries
-//! (`install_twin_synthetic_arena`) and gets a copy of the checker entries
-//! that each tree it prints reaches, at their indexes (`print_pack`). A
-//! read of an entry that no pack copied panics (`Slot::Absent`).
+//! d.ts twins (DEL-003 deleted them with emit): a checker thread and the
+//! thread that printed its d.ts files took new chunk numbers from one
+//! counter per table, and the twin got the checker entries in print packs.
+//! The arena's support for them stays, inert (`SyntheticArena::shared` is
+//! always `None` and no slot is `Slot::Absent`), until ARC-003 makes the
+//! synthetic arenas per-program.
 //!
 //! PORT: the Go GC frees request garbage at once and checker nodes with
 //! their checker. Here they stay until their program version is released.
@@ -92,9 +91,6 @@ use crate::prelude::*;
 use std::cell::{Cell, OnceCell};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-
-mod print_pack;
-pub use print_pack::{PrintPack, export_print_pack, install_print_pack, release_print_packs};
 
 /// File index of synthetic nodes. `SYNTHETIC_FLOW_FILE` is `0xffff_ffff`.
 pub const SYNTHETIC_NODE_FILE: usize = 0xffff_fffe;
@@ -112,7 +108,8 @@ enum Slot {
     /// A node the factory created.
     Node(SyntheticNode),
     /// A slot of a checker thread that no print pack copied to its d.ts
-    /// twin (`print_pack`). A read panics.
+    /// twin. No slot is absent since DEL-003 deleted the twins (ARC-003
+    /// removes the variant). A read panics.
     Absent,
     /// A node of a to-string call that ended (`exit_print_scope`). A read
     /// panics.
@@ -214,7 +211,8 @@ enum OwnList {
     /// A list of a to-string call that ended. A read panics.
     Freed,
     /// A list that no print pack brought to this d.ts twin. A read panics
-    /// (`ABSENT`).
+    /// (`ABSENT`). No list is absent since DEL-003 deleted the twins
+    /// (ARC-003 removes the variant).
     Absent,
 }
 
@@ -296,8 +294,8 @@ struct ChunkTable<T> {
     /// The empty entries of `near` when `compact` last found no cut, else
     /// 0. `compact` scans again only when more entries are empty. That is
     /// exact because a table that compacts never fills a hole of `near`
-    /// (`set`): only a d.ts twin sets a taken number again, and a twin never
-    /// compacts.
+    /// (`set`): only a d.ts twin set a taken number again, and a twin never
+    /// compacted (DEL-003 deleted the twins).
     no_cut_empty: usize,
 }
 
@@ -555,8 +553,8 @@ const DATA_TABLE: usize = 1;
 const LIST_TABLE: usize = 2;
 
 /// The next chunk number of each table (`SLOT_TABLE`, `DATA_TABLE`,
-/// `LIST_TABLE`), shared by a checker thread and its d.ts twin
-/// (`share_synthetic_chunks`).
+/// `LIST_TABLE`), shared by a checker thread and its d.ts twin. No arena
+/// has one since DEL-003 deleted the twins (ARC-003 removes it).
 pub struct SharedChunks {
     next: [AtomicU32; 3],
 }
@@ -642,9 +640,9 @@ struct SyntheticArena {
     last: Option<(&'static GoProgram, OwnerKey)>,
     /// The number of slots made on this thread, freed or not.
     slots_made: usize,
-    /// Set on a checker thread that has a d.ts twin, and on the twin: new
-    /// chunks take their numbers from it, and a table has no chunk (`None`)
-    /// at the numbers of the other thread.
+    /// Set on a checker thread that had a d.ts twin, and on the twin: new
+    /// chunks took their numbers from it. Always `None` since DEL-003
+    /// deleted the twins (ARC-003 removes it).
     shared: Option<Arc<SharedChunks>>,
     /// The chunks of `OwnerKey::Print` and the open print scopes.
     print: PrintState,
@@ -820,8 +818,8 @@ impl SyntheticArena {
 
     /// `ChunkTable::compact` of each table, after a free.
     fn compact(&mut self) {
-        // A d.ts twin shares chunk numbers with its checker, and a print
-        // pack puts chunks at the checker's numbers: it never compacts.
+        // A d.ts twin shared chunk numbers with its checker and never
+        // compacted; `shared` is always `None` since DEL-003.
         if self.shared.is_none() {
             self.slots.compact();
             self.datas.compact();
@@ -1707,62 +1705,6 @@ pub fn install_synthetic_seed(seed: SyntheticSeed) {
         print: PrintState::EMPTY,
     };
     ARENA.with(|a| *a.borrow_mut() = arena);
-}
-
-/// Makes the chunk counters of this thread's arena shared, for a d.ts twin
-/// (`install_twin_synthetic_arena`), and returns them. Each counter starts
-/// at the number of chunks that the table has. A second call returns the
-/// same counters.
-pub fn share_synthetic_chunks() -> Arc<SharedChunks> {
-    ARENA.with(|a| {
-        let mut a = a.borrow_mut();
-        // The nil chunk is this thread's: the twin's own chunks come after.
-        a.ensure_nil_slot();
-        let lens = [a.slots.len(), a.datas.len(), a.lists.len()];
-        Arc::clone(a.shared.get_or_insert_with(|| {
-            Arc::new(SharedChunks {
-                next: lens.map(|len| AtomicU32::new(len as u32)),
-            })
-        }))
-    })
-}
-
-/// Makes the arena of this thread the empty arena of a d.ts twin whose
-/// checker thread returned `shared` (`share_synthetic_chunks`). Its own
-/// entries take chunk numbers from `shared`, and the entries of its checker
-/// come in print packs (`install_print_pack`). Slot 0 (Go nil) is the
-/// checker's, so the twin gets it with no other slot of its chunk.
-pub fn install_twin_synthetic_arena(shared: Arc<SharedChunks>) {
-    let mut slots = ChunkTable::new();
-    slots.set(NIL_SLOT as usize, twin_nil_chunk());
-    let arena = SyntheticArena {
-        slots,
-        aliases: FxHashMap::default(),
-        datas: ChunkTable::new(),
-        lists: ChunkTable::new(),
-        slices: Vec::new(),
-        base: OwnerChunks::default(),
-        owners: FxHashMap::default(),
-        loads: FxHashMap::default(),
-        alias_files: FxHashMap::default(),
-        dead_seen: 0,
-        last: None,
-        slots_made: 0,
-        shared: Some(shared),
-        print: PrintState::EMPTY,
-    };
-    ARENA.with(|a| *a.borrow_mut() = arena);
-}
-
-/// The chunk of the nil slot on a d.ts twin: every other slot is the
-/// checker's (`Slot::Absent`) until a print pack brings it.
-fn twin_nil_chunk() -> SlotChunk {
-    let mut slots = vec![Slot::Absent; SLOT_CHUNK];
-    slots[NIL_SLOT as usize] = Slot::Nil;
-    SlotChunk {
-        owner: OwnerKey::Base,
-        slots,
-    }
 }
 
 /// Leaks the synthetic nodes of this thread instead of freeing them when the
@@ -3932,58 +3874,6 @@ mod tests {
             let next = printer.new_identifier("next");
             assert_eq!(next.text(), "next");
             exit_print_scope();
-            free_synthetic_nodes();
-        })
-        .join()
-        .expect("test thread panicked");
-    }
-
-    // followups61 (R211 reviewer item d): a compact before a d.ts twin
-    // starts. The shared counters start at `len`, past every number below
-    // the base, so no chunk of the twin takes a number of the checker. A
-    // node of the checker in a chunk in `far` comes to the twin in a print
-    // pack, and the checker keeps filling that chunk.
-    #[test]
-    fn a_twin_after_a_compact_reads_the_checker_nodes_in_far() {
-        std::thread::spawn(|| {
-            let f = NodeFactory::new();
-            let kept = f.new_identifier("kept");
-            free_program_versions(&f, FREED_PROGRAMS);
-            let kept_chunk = slot_index(kept) / SLOT_CHUNK;
-            let len = ARENA.with(|a| {
-                let a = a.borrow();
-                assert!(kept_chunk < a.slots.base);
-                assert!(a.slots.far.contains_key(&kept_chunk));
-                a.slots.len()
-            });
-            let shared = share_synthetic_chunks();
-            let block = f.new_block(f.new_node_list(&[kept]), false);
-            assert_eq!(slot_index(block) / SLOT_CHUNK, kept_chunk);
-            let pack = export_print_pack(&[block], |_, _| {});
-
-            std::thread::spawn(move || {
-                install_twin_synthetic_arena(shared);
-                install_print_pack(pack);
-                assert_eq!(block.statement_list().nodes().to_vec(), vec![kept]);
-                assert_eq!(kept.text(), "kept");
-                let own = NodeFactory::new().new_identifier("own");
-                assert!(slot_index(own) / SLOT_CHUNK >= len, "a new number");
-                assert_eq!(own.text(), "own");
-                release_print_packs();
-                assert!(read_panic(|| kept.text().to_string()).is_some());
-                assert_eq!(own.text(), "own");
-            })
-            .join()
-            .expect("twin thread panicked");
-
-            // The checker's next chunk skips the number the twin took.
-            let nodes: Vec<Node> = (0..SLOT_CHUNK)
-                .map(|i| f.new_identifier(format!("n{i}")))
-                .collect();
-            let last = nodes[nodes.len() - 1];
-            assert!(slot_index(last) / SLOT_CHUNK > len);
-            assert_eq!(last.text(), format!("n{}", SLOT_CHUNK - 1));
-            assert_eq!(block.statement_list().nodes().to_vec(), vec![kept]);
             free_synthetic_nodes();
         })
         .join()

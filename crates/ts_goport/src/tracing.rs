@@ -23,7 +23,7 @@
 //! is shared by the checker threads, so each thread writes through its own
 //! `osvfs_fs()` (see `write_file`).
 
-use crate::execute::incremental::emit_files::fs_error_text;
+use crate::execute::incremental::program::fs_error_text;
 use crate::prelude::*;
 
 use std::borrow::Cow;

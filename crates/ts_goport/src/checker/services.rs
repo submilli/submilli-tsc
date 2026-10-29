@@ -2,8 +2,7 @@ use crate::prelude::*;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-// Port of checker/services.go (all except GetConstantValue at services.go:859,
-// which is in emit_resolver_p2.rs).
+// Port of checker/services.go.
 //
 // PORT: names follow `checker-api-tools/names_exports_services.tsv` column 5.
 // An exported Go method whose unexported twin has the same snake name ends
@@ -1061,6 +1060,37 @@ impl Checker {
     // Go: checker/services.go:865 GetContextualTypeForJsxAttribute
     pub fn get_contextual_type_for_jsx_attribute_exported(&mut self, attribute: Node) -> TypeId {
         self.get_contextual_type_for_jsx_attribute(attribute, ContextFlags::NONE)
+    }
+
+    // Go: checker/services.go:869 GetConstantValue
+    // PORT: Go `any` result is `Option<LiteralValue>` (`None` is Go nil).
+    pub fn get_constant_value(&mut self, node: Node) -> Option<LiteralValue> {
+        if node.kind() == SyntaxKind::EnumMember {
+            return self.get_enum_member_value(node).value;
+        }
+
+        if self.symbol_node_links.get(node).resolved_symbol.is_nil() {
+            self.check_expression_cached(node); // ensure cached resolved symbol is set
+        }
+        let mut symbol = self.symbol_node_links.get(node).resolved_symbol;
+        if symbol.is_nil() && is_entity_name_expression(node) {
+            symbol = self.resolve_entity_name(
+                node,
+                SymbolFlags::VALUE,
+                true,      /*ignoreErrors*/
+                false,     /*dontResolveAlias*/
+                Node::NIL, /*location*/
+            );
+        }
+        if symbol.is_some() && self.sym(symbol).flags.intersects(SymbolFlags::ENUM_MEMBER) {
+            // inline property\index accesses only for const enums
+            let member = self.sym(symbol).value_declaration;
+            if is_enum_const(member.parent()) {
+                return self.get_enum_member_value(member).value;
+            }
+        }
+
+        None
     }
 
     // Go: checker/services.go:898 getResolvedSignatureWorker

@@ -15,7 +15,6 @@
 use super::hash::FileInfo;
 use super::hash::*;
 use super::reference_map::ReferenceMap;
-use crate::emitter::program_emit::WriteFileData;
 use crate::frontend::prelude::*;
 use std::cell::OnceCell;
 
@@ -456,17 +455,6 @@ impl Snapshot {
             })
     }
 
-    // Go: incremental/snapshot.go:396 computeSignatureWithDiagnostics
-    #[must_use]
-    pub fn compute_signature_with_diagnostics(
-        &self,
-        file: Node,
-        text: &str,
-        data: &WriteFileData,
-    ) -> String {
-        compute_signature_with_diagnostics(file, text, data, self.hash_with_text)
-    }
-
     // Go: incremental/snapshot.go:437 computeHash
     #[must_use]
     pub fn compute_hash(&self, text: &str) -> String {
@@ -484,89 +472,7 @@ impl Snapshot {
     }
 }
 
-// Go: incremental/snapshot.go:389 getTextHandlingSourceMapForSignature
-#[must_use]
-pub fn get_text_handling_source_map_for_signature<'a>(
-    text: &'a str,
-    data: &WriteFileData,
-) -> &'a str {
-    if data.source_map_url_pos != -1 {
-        return &text[..data.source_map_url_pos as usize];
-    }
-    text
-}
-
-// Go: incremental/snapshot.go:396 computeSignatureWithDiagnostics
-// PORT: the body of the Go method, as a free function over `hashWithText`,
-// so emit `WriteFile` callbacks on the checker threads can call it without
-// the snapshot.
-#[must_use]
-pub fn compute_signature_with_diagnostics(
-    file: Node,
-    text: &str,
-    data: &WriteFileData,
-    hash_with_text: bool,
-) -> String {
-    let mut builder = String::new();
-    builder.push_str(get_text_handling_source_map_for_signature(text, data));
-    for diag in &data.diagnostics {
-        diagnostic_to_string_builder(Some(diag), file, &mut builder);
-    }
-    compute_hash(&builder, hash_with_text)
-}
-
-// Go: incremental/snapshot.go:405 diagnosticToStringBuilder
-pub fn diagnostic_to_string_builder(
-    diagnostic: Option<&Diagnostic>,
-    file: Node,
-    builder: &mut String,
-) {
-    let Some(diagnostic) = diagnostic else {
-        return;
-    };
-    builder.push('\n');
-    if diagnostic.file() != file {
-        // Go `diagnostic.File().FileName()` dereferences nil for a
-        // diagnostic with no file, such as a TS5033 of a failed write in the
-        // d.ts `data.Diagnostics` (emitfileshandler.go:212). The inlined
-        // `FileName` first loads the length of `parseOptions.FileName`
-        // (offset 0x50): Go faults at addr=0x58 (ast.go:2629, pc 0xc1d449 in
-        // tsgo-oracle-3e9236361fa9; nilsig1).
-        if diagnostic.file().is_nil() {
-            crate::core::go_nil_dereference_at(0x58);
-        }
-        // ts#64159: the file names (not the path keys), compared without
-        // case; a file on another root keeps its absolute name
-        // (snapshot.go:411).
-        let diagnostic_file_name = source_file_file_name(diagnostic.file());
-        match relative_path_from_directory(
-            &get_directory_path(source_file_file_name(file)),
-            diagnostic_file_name,
-            false,
-        ) {
-            Some(relative_path) => {
-                builder.push_str(&ensure_path_is_non_module_name(&relative_path));
-            }
-            None => builder.push_str(diagnostic_file_name),
-        }
-    }
-    if diagnostic.file().is_some() {
-        // PORT: Go writes byte offsets (see `go_text_range`).
-        let (pos, end) = go_text_range(diagnostic.file(), diagnostic.loc());
-        builder.push_str(&format!("({},{}): ", pos, end - pos));
-    }
-    builder.push_str(diagnostic.category().name());
-    builder.push_str(&format!("{}: ", diagnostic.code()));
-    builder.push_str(diagnostic.message_key());
-    builder.push('\n');
-    for arg in diagnostic.message_args() {
-        builder.push_str(arg);
-        builder.push('\n');
-    }
-    for chain in diagnostic.message_chain() {
-        diagnostic_to_string_builder(Some(chain), file, builder);
-    }
-    for info in diagnostic.related_information() {
-        diagnostic_to_string_builder(Some(info), file, builder);
-    }
-}
+// PORT: Go `getTextHandlingSourceMapForSignature`,
+// `computeSignatureWithDiagnostics` and `diagnosticToStringBuilder`
+// (snapshot.go:389-430) hashed the d.ts text of a signature emit, which
+// went with emit (DEL-003).

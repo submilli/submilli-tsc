@@ -38,12 +38,12 @@ use std::time::SystemTime;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use ts_goport::core::unported_report;
-use ts_goport::emitter::program_emit::{WriteFile, WriteFileData};
 use ts_goport::execute::execute_tsc::{TscCompilationHooks, command_line};
 use ts_goport::execute::tsc::compile::{CommandLineResult, CommandLineTesting, ExitStatus, System};
 use ts_goport::execute::watcher::set_test_watch_backend;
 use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override, osvfs_fs};
 use ts_goport::gostd::{Context, context};
+use ts_goport::program::emit_result::{WriteFile, WriteFileData};
 
 use crate::support::fsbaselineutil::FileChange;
 use crate::support::runner::{FileMap, TscInput};

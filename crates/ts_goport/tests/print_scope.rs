@@ -9,11 +9,10 @@
 //! type predicate, class, enum, late-bound key and long-union types. Its
 //! to-string calls pin (a serialized type stored under an enclosing
 //! declaration), hit that cache, and make fake scopes (n1note probe: 159
-//! calls, 7 pinned, 10 cache hits, 4 fake scopes). The expected text and
-//! d.ts files are the output of `tsgo-oracle-fed0bf24149f` (Go N') on the
-//! same files: `-p tsconfig.json --pretty false`, and
-//! `-p tsconfig.decl.json --pretty false --outDir <dir>`, run in the
-//! fixture dir. `GOPORT_N1=0` turns print scopes off; that run and a
+//! calls, 7 pinned, 10 cache hits, 4 fake scopes). The expected text is
+//! the output of `tsgo-oracle-fed0bf24149f` (Go N') on the same files: `-p
+//! tsconfig.json --pretty false`, run in the fixture dir (the d.ts test
+//! went with declaration emit, DEL-003). `GOPORT_N1=0` turns print scopes off; that run and a
 //! `--generateTrace` types dump (`types_0.json`) must be the same with them
 //! on.
 
@@ -92,32 +91,6 @@ fn print_scope_diagnostics_are_go_text() {
             &tsgo(&args, true),
             &format!("{checkers:?} noErrorTruncation"),
         );
-    }
-}
-
-#[test]
-fn print_scope_declaration_emit_is_go_text() {
-    for checkers in [&["--singleThreaded"][..], &["--checkers", "4"]] {
-        let out = scratch_dir();
-        let out_dir = out.to_str().expect("utf-8 temp dir");
-        let mut args = vec![
-            "-p",
-            "tsconfig.decl.json",
-            "--pretty",
-            "false",
-            "--outDir",
-            out_dir,
-        ];
-        args.extend_from_slice(checkers);
-        assert_go_diagnostics(&tsgo(&args, true), &format!("d.ts {checkers:?}"));
-        for name in ["a.d.ts", "b.d.ts"] {
-            let path = out.join(name);
-            let text = fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-            assert_eq!(text, expected(name), "{checkers:?}: {name}");
-        }
-        fs::remove_dir_all(&out)
-            .unwrap_or_else(|error| panic!("remove {}: {error}", out.display()));
     }
 }
 

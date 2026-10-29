@@ -13,21 +13,15 @@
 use super::build_info::*;
 use super::build_info_to_snapshot::build_info_to_snapshot;
 use super::checker_access::*;
-use super::emit_files::{
-    StartedEmit, emit_files, finish_emit_files, fs_error_text, start_emit_files,
-};
 use super::hash::FileInfo;
 use super::incremental::{BuildInfoReader, Host, marshal_build_info};
 use super::program_to_snapshot::program_to_snapshot;
 use super::snapshot::*;
 use super::snapshot_to_build_info::snapshot_to_build_info;
-use crate::emitter::emitter::EmitOnly;
-use crate::emitter::program_emit::{
-    EmitOptions, EmitResult, WriteFileData, check_cannot_see_outputs, early_emit_options_allow,
-};
-use crate::execute::tsc::emit::ProgramLike;
+use crate::execute::tsc::emit::{ProgramLike, handle_no_emit_options};
 use crate::frontend::prelude::*;
 use crate::gostd::slices::stable_sort_by;
+use crate::program::emit_result::{EmitOptions, EmitResult, WriteFileData};
 use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -72,7 +66,7 @@ pub struct Program {
 }
 
 /// The work of `tsc.EmitFilesAndReportErrors` that `Program::start_check`
-/// and `Program::start_emit` did before the caller asks for it.
+/// did before the caller asks for it.
 #[derive(Default)]
 struct StartedCheck {
     /// The first `GetGlobalDiagnostics` result. The next
@@ -80,9 +74,6 @@ struct StartedCheck {
     global_diagnostics: Option<Vec<Diagnostic>>,
     /// The check of the affected files. `get_semantic_diagnostics` takes it.
     check: Option<PendingSemanticDiagnostics>,
-    /// The emit of the affected files, sent behind the check. `emit` takes
-    /// it.
-    emit: Option<StartedEmit>,
 }
 
 // Go: incremental/program.go:47 NewProgram
@@ -400,7 +391,7 @@ impl Program {
     /// for it. `tsc -b` calls it when the program is made: Go builds up to 4
     /// projects on goroutines at the same time, and here each project's
     /// checkers check while the loading thread makes the next program or
-    /// emits an earlier one. `start_check_and_emit` (`tsc -p`) calls it too.
+    /// builds an earlier one.
     ///
     /// It does what `EmitFilesAndReportErrors` (through
     /// `GetDiagnosticsOfAnyProgram`) does before the check, with the same
@@ -439,92 +430,14 @@ impl Program {
         }
     }
 
-    /// PORT: not in Go (perf). When the options allow an early emit
-    /// (`early_emit_options_allow`): `start_check`, then `start_emit`.
-    /// `tsc -p` calls it when the program is made
-    /// (`perform_incremental_compilation`). When the options do not allow
-    /// it, it does nothing, and the calls run in Go's order.
-    ///
-    /// Go waits for the whole check, then emits. Here each checker thread
-    /// gets the same jobs in the same order (check, emit), and runs its emit
-    /// when its own check ends. The emit pool runs the JS parts during the
-    /// check. `emit` waits for the emit. `options` must be the
-    /// options of that `emit` call: no target file, `EmitOnly::All` and the
-    /// same `WriteFile`.
-    pub fn start_check_and_emit(&self, options: EmitOptions) {
-        if !early_emit_options_allow() {
-            return;
-        }
-        self.start_check();
-        self.start_emit(options);
-    }
-
-    /// PORT: not in Go (perf). After `start_check`: when the options allow
-    /// an early emit (`early_emit_options_allow`; Go emits, so no `noEmit`
-    /// or `--listFilesOnly`) and the check cannot see the outputs
-    /// (`check_cannot_see_outputs`), sends the rest of the checker work of
-    /// `tsc.EmitFilesAndReportErrors` without a wait: the emit of the
-    /// affected files with `options` (`start_emit_files`; since ts#64452 Go
-    /// reads no global diagnostics after the check of an incremental
-    /// program). Else it does nothing. `start_check_and_emit` (`tsc -p`)
-    /// calls it. `tsc -b` calls it right after `start_check` in
-    /// `BuildTask::compile_and_emit_start`, inside
-    /// `buffer_early_emit_writes`, so the writes wait for the task's
-    /// `compile_and_emit_finish`. In tests `tsc -b` calls it in
-    /// `BuildTask::compile_and_emit_finish`, right before
-    /// `EmitAndReportStatistics`.
-    ///
-    /// The emit starts also when `start_check` sent no check. Then Go's
-    /// task only emits (tscbemit1, tscbemit2): every program file has
-    /// cached semantic diagnostics, so
-    /// `collectSemanticDiagnosticsOfAffectedFiles` returns before a check;
-    /// or `GetDiagnosticsOfAnyProgram` skips the semantic diagnostics
-    /// (syntactic, program or global diagnostics); or they are empty
-    /// (`noCheck`). The emit is then the program's only
-    /// checker work, and `tsc -b` finishes the task when that emit ends
-    /// (`BuildTask::notify_when_compiled`), as Go's task goroutine writes
-    /// when its own emit ends. Without it, the emit ran in
-    /// `compile_and_emit_finish` and such tasks finished in build order.
-    ///
-    /// Go reads the global diagnostics before the emit whenever the
-    /// syntactic diagnostics are empty, also with `noCheck` or program
-    /// diagnostics, where `start_check` returns before it reads them. The
-    /// affected-file walk and the emit can add global diagnostics (Go's
-    /// "incidental signature-generation globals"), so this reads them
-    /// first, after the program diagnostics, as `start_check` does. The
-    /// next `get_global_diagnostics` call takes them.
-    pub fn start_emit(&self, options: EmitOptions) {
-        debug_assert!(
-            self.started.borrow().emit.is_none(),
-            "start_emit: the emit already started"
-        );
-        // The file rules read every program file: the checkers check
-        // meanwhile (when a check started).
-        if !early_emit_options_allow()
-            || !self.snapshot.borrow().can_use_incremental_state()
-            || !check_cannot_see_outputs()
-        {
-            return;
-        }
-        if self.started.borrow().global_diagnostics.is_none()
-            && get_syntactic_diagnostics(Node::NIL).is_empty()
-        {
-            get_program_diagnostics();
-            let global_diagnostics = get_global_diagnostics();
-            self.started.borrow_mut().global_diagnostics = Some(global_diagnostics);
-        }
-        let emit = start_emit_files(self, options);
-        self.started.borrow_mut().emit = Some(emit);
-    }
-
     /// PORT: not in Go. True when the caller used everything that
-    /// `start_check` and `start_emit` read and started. `tsc -b`
-    /// and `tsc -p` assert it after the emit: a result left over means the
-    /// calls did not follow `EmitFilesAndReportErrors`.
+    /// `start_check` read and started. `tsc -b` asserts it after the emit:
+    /// a result left over means the calls did not follow
+    /// `EmitFilesAndReportErrors`.
     #[must_use]
     pub fn start_check_used(&self) -> bool {
         let started = self.started.borrow();
-        started.global_diagnostics.is_none() && started.check.is_none() && started.emit.is_none()
+        started.global_diagnostics.is_none() && started.check.is_none()
     }
 
     // Go: incremental/program.go:188 GetSemanticDiagnostics
@@ -566,22 +479,8 @@ impl Program {
         result
     }
 
-    // Go: incremental/program.go:224 GetDeclarationDiagnostics
-    // GetDeclarationDiagnostics implements compiler.AnyProgram interface.
-    #[must_use]
-    pub fn get_declaration_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
-        self.panic_if_no_program("GetDeclarationDiagnostics");
-        let result = emit_files(
-            self,
-            EmitOptions {
-                // #4699: Go `core.SingleElementSlice(file)`: nil for a nil file.
-                target_source_files: file.is_some().then(|| vec![file]),
-                ..EmitOptions::default()
-            },
-            true,
-        );
-        result.diagnostics
-    }
+    // PORT: Go `GetDeclarationDiagnostics` (incremental/program.go:224)
+    // ran the declaration emit, which went with emit (DEL-003).
 
     // Go: incremental/program.go:236 GetSuggestionDiagnostics
     // GetSuggestionDiagnostics implements compiler.AnyProgram interface.
@@ -592,31 +491,24 @@ impl Program {
     }
 
     // Go: incremental/program.go:242 Emit
-    // GetModeForUsageLocation implements compiler.AnyProgram interface.
-    // PORT: with an emit that `start_emit` sent, this waits for it
-    // and finishes it. That emit started only without `noEmit` and
-    // `noEmitOnError`, so Go goes to `emitFiles` here too.
+    // PORT: DEL-003 deleted emit. Go's `TargetSourceFiles`, `ForceEmit` and
+    // `EmitOnly` only chose what the emitter emits, so they are nil and
+    // false. Where Go goes on to `emitFiles` (the affected-file walk, the
+    // emit of each file pending emit, the pending-emit update, then the
+    // build info), this writes the build info as Go's `noEmit` path does
+    // (D-036): no file is emitted, so every pending emit stays recorded, and
+    // the affected files are handled by the next check, as under `noEmit`.
     pub fn emit(&self, options: EmitOptions) -> EmitResult {
         self.panic_if_no_program("Emit");
 
-        let started = self.started.borrow_mut().emit.take();
-        if let Some(started) = started {
-            return finish_emit_files(self, started, &options);
-        }
-
-        let mut result = None;
         // #4407: Go `HandleNoEmitOptions` with `emitBuildInfo` under noEmit.
-        if !options.force_emit && options.emit_only != EmitOnly::BuilderSignature {
-            let emit_build_info: &dyn Fn() -> Option<EmitResult> =
-                &|| self.emit_build_info(&options);
-            result = handle_no_emit_options(
-                self,
-                options.target_source_files.as_deref(),
-                self.options().no_emit.is_true().then_some(emit_build_info),
-            );
-        }
+        let emit_build_info: &dyn Fn() -> Option<EmitResult> = &|| self.emit_build_info(&options);
+        let result = handle_no_emit_options(
+            self,
+            self.options().no_emit.is_true().then_some(emit_build_info),
+        );
         if let Some(mut result) = result {
-            if options.target_source_files.is_some() || self.options().no_emit.is_true() {
+            if self.options().no_emit.is_true() {
                 return result;
             }
 
@@ -627,7 +519,7 @@ impl Program {
             }
             return result;
         }
-        emit_files(self, options, false)
+        self.emit_build_info(&options).unwrap_or_default()
     }
 
     // Go: incremental/program.go:275 collectSemanticDiagnosticsOfAffectedFiles (ts#64452)
@@ -969,56 +861,23 @@ fn normalize_package_jsons(mut package_jsons: Vec<String>) -> Vec<String> {
     package_jsons
 }
 
-// Go: compiler/program.go:2012 HandleNoEmitOptions
-// HandleNoEmitOptions mirrors tsc's handleNoEmitOptions.
-// PORT: #4407 replaced Go `HandleNoEmitOnError`.
-// `emitter::program_emit::handle_no_emit_options` is the plain program form
-// (nil `emitBuildInfo`). Go passes the `ProgramLike`, whose bind and
-// semantic diagnostics are the incremental ones here, so this is the same
-// body over `ProgramLike`. Go `files` nil is `None`.
-#[must_use]
-pub fn handle_no_emit_options(
-    program: &dyn ProgramLike,
-    files: Option<&[Node]>,
-    emit_build_info: Option<&dyn Fn() -> Option<EmitResult>>,
-) -> Option<EmitResult> {
-    if !program.options().no_emit.is_true() {
-        if !program.options().no_emit_on_error.is_true() {
-            return None; // NoEmit is false and NoEmitOnError is also false, so we can proceed with normal emit
-        }
-
-        let diagnostics = get_diagnostics_of_any_program(
-            files,
-            true,
-            &mut |file| program.get_bind_diagnostics(file),
-            &mut |file| program.get_semantic_diagnostics(file),
-            &mut || program.get_global_diagnostics(),
-            &mut |file| program.get_declaration_diagnostics(file),
-            // ts#64452: the only caller passes the incremental program (Go
-            // `program.(*Program)` fails).
-            false,
-        );
-        if diagnostics.is_empty() {
-            return None; // NoEmitOnError is enabled, but no diagnostics were found, so we can proceed with emitting
-        }
-        return Some(EmitResult {
-            diagnostics,
-            emit_skipped: true,
-            ..EmitResult::default()
-        });
+/// Go `err.Error()` of a file system error.
+// PORT: Go prints the `*os.PathError` as "op path: err", where `err` is the
+// Go `syscall.Errno` text (`pprof::path_error`, which uses
+// `fswatch::syscall::io_error_text` on every target). The other errors are
+// the Go `io/fs` errors.
+pub fn fs_error_text(err: &FsError) -> String {
+    match err {
+        FsError::Path { op, path, err } => crate::pprof::path_error(op, path, err).error(),
+        FsError::Invalid => "invalid argument".to_string(),
+        FsError::Permission => "permission denied".to_string(),
+        FsError::Exist => "file already exists".to_string(),
+        FsError::NotExist => "file does not exist".to_string(),
+        FsError::Closed => "file already closed".to_string(),
+        FsError::SkipAll => "skip everything and stop the walk".to_string(),
+        FsError::SkipDir => "skip this directory".to_string(),
+        FsError::Other(message) => message.clone(),
     }
-    if files.is_some() {
-        return Some(EmitResult {
-            emit_skipped: true,
-            ..EmitResult::default()
-        });
-    }
-    if let Some(emit_build_info) = emit_build_info
-        && let Some(result) = emit_build_info()
-    {
-        return Some(result);
-    }
-    Some(EmitResult::default())
 }
 
 // Go: compiler/program.go:1993 ProgramLike (var _ compiler.ProgramLike = (*Program)(nil))
@@ -1037,9 +896,6 @@ impl ProgramLike for Program {
     }
     fn get_semantic_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
         Program::get_semantic_diagnostics(self, file)
-    }
-    fn get_declaration_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
-        Program::get_declaration_diagnostics(self, file)
     }
     fn emit(&self, options: EmitOptions) -> EmitResult {
         Program::emit(self, options)

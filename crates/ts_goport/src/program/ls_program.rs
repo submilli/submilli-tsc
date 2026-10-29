@@ -40,11 +40,8 @@
 //! pool) is separate and does not change.
 
 use super::*;
-use crate::emitter::emitter::{EmitOnly, Emitter};
-use crate::emitter::program_emit::{EmitOptions, EmitResult, combine_emit_results};
 use crate::frontend::compiler::{CompilerHost, NewProgram, ProgramOptions};
 use crate::frontend::module;
-use crate::frontend::outputpaths::ForceEmitPaths;
 use crate::frontend::parser::ParsedSourceFile;
 use crate::frontend::tspath;
 use crate::gostd::Context;
@@ -117,8 +114,6 @@ struct ProgramCheckers {
     checker_pool: Rc<dyn CheckerPool>,
     /// Go `Program.compilerCheckerPool`.
     compiler_checker_pool: Option<Rc<CompilerCheckerPool>>,
-    /// Go `Program.declarationDiagnosticCache`.
-    declaration_diagnostic_cache: RefCell<FxHashMap<Node, Vec<Diagnostic>>>,
     /// The host of the load that made the files of `program`: its own host
     /// after `new_program` or an update that loads again, and the old
     /// program's load host after an update that clones. The processed
@@ -535,7 +530,6 @@ fn init_checker_pool(
         version,
         checker_pool,
         compiler_checker_pool,
-        declaration_diagnostic_cache: RefCell::new(FxHashMap::default()),
         load_host,
     });
     hold_hosts(&checkers);
@@ -1739,194 +1733,9 @@ pub fn get_global_diagnostics(p: &NewProgram, ctx: &Context) -> Vec<Diagnostic> 
     Vec::new()
 }
 
-// Go: compiler/program.go:1504 GetDeclarationDiagnostics
-pub fn get_declaration_diagnostics(
-    p: &NewProgram,
-    ctx: &Context,
-    source_file: Node,
-) -> Vec<Diagnostic> {
-    let _program = enter(p);
-    collect_diagnostics(
-        p,
-        ctx,
-        source_file,
-        true, /*concurrent*/
-        &mut |ctx, file| get_declaration_diagnostics_for_file(p, ctx, file),
-    )
-}
-
-// Go: compiler/program.go:1655 getDeclarationDiagnosticsForFile
-fn get_declaration_diagnostics_for_file(
-    p: &NewProgram,
-    ctx: &Context,
-    source_file: Node,
-) -> Vec<Diagnostic> {
-    if source_file_info(source_file).is_declaration_file {
-        return Vec::new();
-    }
-
-    let checkers = program_checkers(p);
-    if let Some(cached) = checkers
-        .declaration_diagnostic_cache
-        .borrow()
-        .get(&source_file)
-    {
-        return cached.clone();
-    }
-
-    let (host, done) = new_emit_host(p, ctx, source_file);
-    let diagnostics = get_declaration_diagnostics_worker(host, source_file);
-    // Go `LoadOrStore`: keep the first stored value.
-    let diagnostics = checkers
-        .declaration_diagnostic_cache
-        .borrow_mut()
-        .entry(source_file)
-        .or_insert(diagnostics)
-        .clone();
-    // Go `defer done()`.
-    done.call();
-    diagnostics
-}
-
-// Go: compiler/emitHost.go:39 newEmitHost
-// PORT: the language-service form of `program::new_emit_host`. The checker
-// comes from `GetTypeCheckerForFile` of `p`, which a dispatch-thread pool
-// shares as `Rc<RefCell<Checker>>`, so each resolver links to that `Rc`
-// (`new_emit_resolver_of_shared_checker`, ts#64649) instead of a compile
-// worker checker. The host keeps a weak link, as the resolvers do. The host
-// methods read the current program, which is `p`.
-fn new_emit_host(p: &NewProgram, ctx: &Context, file: Node) -> (Rc<EmitHost>, Release) {
-    let (checker, done) = get_type_checker_for_file(p, ctx, file);
-    let checker = Rc::downgrade(&checker);
-    let host = crate::program::new_emit_host_with(Rc::new(move |emit_context| {
-        let checker = checker
-            .upgrade()
-            .expect("the checker of an emit host was dropped");
-        let resolver: Rc<dyn crate::printer::EmitResolver> =
-            crate::checker::emit_resolver_p1::new_emit_resolver_of_shared_checker(
-                &checker,
-                emit_context,
-            );
-        resolver
-    }));
-    (host, done)
-}
-
-// Go: compiler/program.go:1903 Program.Emit
-// PORT: the language service form of `program_emit::emit` (#4710: the
-// language server flake check; the API emit methods call Go `Program.Emit`
-// too). Each file's emit host gets its checker from the checker pool of `p`
-// (`new_emit_host`), as in Go, so the emit uses the checkers that the
-// diagnostics use, not a compile worker pool. Go runs the files on a
-// WorkGroup. On the dispatch thread they run one after another, in file
-// order. A language service program has no Go `opts.Tracing`, so there is
-// no trace event. Go returns nil when `ctx` is done after
-// `HandleNoEmitOptions` gave nil; here that is `EmitResult::default()`.
-pub fn emit(p: &NewProgram, ctx: &Context, options: EmitOptions) -> EmitResult {
-    let _program = enter(p);
-    if !options.force_emit && options.emit_only != EmitOnly::BuilderSignature {
-        let result = handle_no_emit_options(p, ctx, options.target_source_files.as_deref());
-        if result.is_some() || ctx.err().is_some() {
-            return result.unwrap_or_default();
-        }
-    }
-
-    let new_line = p.options().new_line.get_new_line_character();
-    let force_dts_emit = options.emit_only == EmitOnly::BuilderSignature
-        || options.force_emit && options.emit_only == EmitOnly::Dts;
-    let force_js_emit = options.force_emit && options.emit_only == EmitOnly::Js;
-    let source_files = get_source_files_to_emit(
-        options.target_source_files.as_deref(),
-        force_dts_emit,
-        force_js_emit,
-    );
-
-    let results: Vec<EmitResult> = source_files
-        .into_iter()
-        .map(|source_file| {
-            let (host, done) = new_emit_host(p, ctx, source_file);
-
-            let writer: Rc<RefCell<dyn EmitTextWriter>> =
-                Rc::new(RefCell::new(new_text_writer(new_line, 0)));
-            writer.borrow_mut().clear();
-
-            // attach writer and perform emit
-            let paths = get_output_paths_for_source_file(
-                source_file,
-                host.as_ref(),
-                ForceEmitPaths {
-                    dts: force_dts_emit,
-                    js: force_js_emit,
-                    declaration_map: options.force_emit && options.emit_only == EmitOnly::Dts,
-                },
-            );
-            let mut emitter = Emitter {
-                host,
-                emit_only: options.emit_only,
-                emitter_diagnostics: DiagnosticsCollection::default(),
-                writer: Some(writer),
-                paths,
-                source_file,
-                emit_result: EmitResult::default(),
-                force_emit: options.force_emit,
-                write_file: options.write_file.clone(),
-                js_part: None,
-            };
-            emitter.emit();
-            emitter.writer = None;
-            // Go `defer done()`.
-            done.call();
-            emitter.emit_result
-        })
-        .collect();
-
-    // collect results from emit, preserving input order
-    combine_emit_results(results)
-}
-
-// Go: compiler/program.go:2012 HandleNoEmitOptions
-// PORT: the language service form of `program_emit::handle_no_emit_options`
-// (`Program.Emit` passes a nil `emitBuildInfo`). The bind, semantic, global
-// and declaration diagnostics come from `p` and its checker pool. The
-// config, syntactic and program diagnostics of `get_diagnostics_of_any_program`
-// read the current program, which is `p`.
-fn handle_no_emit_options(
-    p: &NewProgram,
-    ctx: &Context,
-    files: Option<&[Node]>,
-) -> Option<EmitResult> {
-    let options = p.options();
-    if !options.no_emit.is_true() {
-        if !options.no_emit_on_error.is_true() {
-            return None; // NoEmit is false and NoEmitOnError is also false, so we can proceed with normal emit
-        }
-
-        let diagnostics = get_diagnostics_of_any_program(
-            files,
-            true,
-            &mut |file: Node| get_bind_diagnostics(p, ctx, file),
-            &mut |file: Node| get_semantic_diagnostics(p, ctx, file),
-            &mut || get_global_diagnostics(p, ctx),
-            &mut |file: Node| get_declaration_diagnostics(p, ctx, file),
-            true, // a `*compiler.Program`
-        );
-        if diagnostics.is_empty() {
-            return None; // NoEmitOnError is enabled, but no diagnostics were found, so we can proceed with emitting
-        }
-        return Some(EmitResult {
-            diagnostics,
-            emit_skipped: true,
-            ..EmitResult::default()
-        });
-    }
-    if files.is_some() {
-        return Some(EmitResult {
-            emit_skipped: true,
-            ..EmitResult::default()
-        });
-    }
-    Some(EmitResult::default())
-}
+// PORT: Go `GetDeclarationDiagnostics`, `getDeclarationDiagnosticsForFile`,
+// `Program.Emit` and `HandleNoEmitOptions` (program.go:1504, :1655, :1903,
+// :2012) and `newEmitHost` (emitHost.go:39) went with emit (DEL-003).
 
 // Go: compiler/program.go:1822 IsGlobalTypingsFile
 pub fn is_global_typings_file(p: &NewProgram, file_name: &str) -> bool {

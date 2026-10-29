@@ -44,7 +44,7 @@ use flate2::write::GzEncoder;
 use rustc_hash::FxHashMap;
 
 use crate::core::go_panic;
-use crate::execute::incremental::emit_files::fs_error_text;
+use crate::execute::incremental::program::fs_error_text;
 use crate::execute::tsc::compile::{Writer, write_str};
 // PORT: the paths are port forms of Go strings (see
 // `scanner_util::GO_STRING_MARKER`); the OS gets their Go bytes (`os_path`).

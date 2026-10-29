@@ -290,7 +290,6 @@ pub struct CompilerTest {
     pub ts_config_files: Vec<TestFile>,
     pub to_be_compiled: Vec<TestFile>, // equivalent to the files that will be passed on the command line
     pub other_files: Vec<TestFile>, // equivalent to other files on the file system not directly passed to the compiler (ie things that are referenced by other files)
-    pub has_non_dts_files: bool,
 }
 
 /// The configured name of a test: `name(config).ext` (Go
@@ -316,7 +315,6 @@ pub struct CompilerTestInputs {
     pub ts_config_files: Vec<TestFile>,
     pub to_be_compiled: Vec<TestFile>,
     pub other_files: Vec<TestFile>,
-    pub has_non_dts_files: bool,
     pub symlinks: BTreeMap<String, String>,
 }
 
@@ -340,9 +338,6 @@ pub fn new_compiler_test_inputs(
     let units = &test_content.test_unit_data;
     let mut to_be_compiled = Vec::new();
     let mut other_files = Vec::new();
-    let has_non_dts_files = units
-        .iter()
-        .any(|unit| !file_extension_is(&unit.name, EXTENSION_DTS));
     let mut ts_config_files = Vec::new();
     if let Some(ts_config) = &test_content.ts_config {
         ts_config_files.push(create_harness_test_file(
@@ -405,7 +400,6 @@ pub fn new_compiler_test_inputs(
         ts_config_files,
         to_be_compiled,
         other_files,
-        has_non_dts_files,
         symlinks: test_content.symlinks,
     }
 }
@@ -485,7 +479,6 @@ pub fn new_compiler_test(
         ts_config_files: inputs.ts_config_files,
         to_be_compiled,
         other_files,
-        has_non_dts_files: inputs.has_non_dts_files,
     }
 }
 
@@ -604,137 +597,10 @@ impl CompilerTest {
     // (compiler_runner.go:382-405, tsgo#4712) went with the content mappers
     // (DEL-001), and with them the `contentmapper` baseline kind.
 
-    // Go: compiler_runner.go:406 skippedEmitTests
-    fn skipped_emit_test(&self) -> Option<&'static str> {
-        match self.basename.as_str() {
-            "filesEmittingIntoSameOutput.ts" => Some(
-                "Output order nondeterministic due to collision on filename during parallel emit.",
-            ),
-            "jsFileCompilationWithJsEmitPathSameAsInput.ts" => Some(
-                "Output order nondeterministic due to collision on filename during parallel emit.",
-            ),
-            "grammarErrors.ts" => Some(
-                "Output order nondeterministic due to collision on filename during parallel emit.",
-            ),
-            "jsFileCompilationEmitBlockedCorrectly.ts" => Some(
-                "Output order nondeterministic due to collision on filename during parallel emit.",
-            ),
-            "jsDeclarationsReexportAliasesEsModuleInterop.ts" => {
-                Some("cls.d.ts is missing statements when run concurrently.")
-            }
-            "jsFileCompilationWithoutJsExtensions.ts" => Some("No files are emitted."),
-            "typeOnlyMerge2.ts" => Some("Nondeterministic contents when run concurrently."),
-            "typeOnlyMerge3.ts" => Some("Nondeterministic contents when run concurrently."),
-            _ => None,
-        }
-    }
-
-    // Go: compiler_runner.go:417 verifyJavaScriptOutput
-    pub fn verify_java_script_output(
-        &self,
-        report: Report<'_>,
-        suite_name: &str,
-        is_submodule: bool,
-    ) {
-        if !self.has_non_dts_files {
-            return;
-        }
-
-        if let Some(message) = self.skipped_emit_test() {
-            report("output", Outcome::Skip(message.to_string()));
-            return;
-        }
-        run_subtest(
-            report,
-            "output",
-            &format!("Panic on creating js output for test {}", self.filename),
-            || {
-                let _scope = self.result.enter();
-                let header = self.header(is_submodule);
-                tsbaseline::do_js_emit_baseline(
-                    &self.configured_name,
-                    &header,
-                    &self.options,
-                    &self.result,
-                    &self.ts_config_files,
-                    &self.to_be_compiled,
-                    &self.other_files,
-                    &self.harness_options,
-                    &Options {
-                        subfolder: suite_name.to_string(),
-                        is_submodule,
-                        ..Options::default()
-                    },
-                )
-            },
-        );
-    }
-
-    // Go: compiler_runner.go:445 verifySourceMapOutput
-    pub fn verify_source_map_output(
-        &self,
-        report: Report<'_>,
-        suite_name: &str,
-        is_submodule: bool,
-    ) {
-        run_subtest(
-            report,
-            "sourcemap",
-            &format!(
-                "Panic on creating source map output for test {}",
-                self.filename
-            ),
-            || {
-                let _scope = self.result.enter();
-                let header = self.header(is_submodule);
-                tsbaseline::do_sourcemap_baseline(
-                    &self.configured_name,
-                    &header,
-                    &self.options,
-                    &self.result,
-                    &self.harness_options,
-                    &Options {
-                        subfolder: suite_name.to_string(),
-                        is_submodule,
-                        ..Options::default()
-                    },
-                )
-            },
-        );
-    }
-
-    // Go: compiler_runner.go:462 verifySourceMapRecord
-    pub fn verify_source_map_record(
-        &self,
-        report: Report<'_>,
-        suite_name: &str,
-        is_submodule: bool,
-    ) {
-        run_subtest(
-            report,
-            "sourcemaprecord",
-            &format!(
-                "Panic on creating source map record for test {}",
-                self.filename
-            ),
-            || {
-                let _scope = self.result.enter();
-                let header = self.header(is_submodule);
-                tsbaseline::do_sourcemap_record_baseline(
-                    &self.configured_name,
-                    &header,
-                    &self.options,
-                    &self.result,
-                    &self.harness_options,
-                    &Options {
-                        subfolder: suite_name.to_string(),
-                        is_submodule,
-                        ..Options::default()
-                    },
-                )
-            },
-        );
-    }
+    // PORT: Go `skippedEmitTests`, `verifyJavaScriptOutput`,
+    // `verifySourceMapOutput` and `verifySourceMapRecord`
+    // (compiler_runner.go:406-478) went with emit (DEL-003), and with them
+    // the `output`, `sourcemap` and `sourcemaprecord` baseline kinds.
 
     // Go: compiler_runner.go:479 verifyTypesAndSymbols
     pub fn verify_types_and_symbols(
@@ -1182,9 +1048,6 @@ pub fn run_single_config_test(case: &ConfigCase, report: Report<'_>) {
     let suite = case.suite;
     let is_submodule = case.is_submodule;
     compiler_test.verify_diagnostics(report, suite, is_submodule);
-    compiler_test.verify_java_script_output(report, suite, is_submodule);
-    compiler_test.verify_source_map_output(report, suite, is_submodule);
-    compiler_test.verify_source_map_record(report, suite, is_submodule);
     compiler_test.verify_types_and_symbols(report, suite, is_submodule);
     compiler_test.verify_module_resolution(report, suite, is_submodule);
     compiler_test.verify_union_ordering(report);

@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 // types.
 use ts_goport::baseline::type_symbol::TestFile;
 use ts_goport::core::{ProgramScope, enter_program};
-use ts_goport::emitter::program_emit::{EmitOptions, EmitResult, WriteFile, WriteFileData};
 use ts_goport::execute::incremental::build_info::BuildInfo;
 use ts_goport::execute::incremental::incremental::{
     BuildInfoReader, create_host, new_build_info_reader,
@@ -36,11 +35,11 @@ use ts_goport::execute::incremental::program::{
 use ts_goport::execute::tsc::compile::Writer;
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{CompilerHost, ProgramOptions, new_compiler_host};
-use ts_goport::frontend::outputpaths::get_output_extension;
 use ts_goport::frontend::prelude::*;
 use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::frontend::vfs::{OsOverride, install_os_override};
 use ts_goport::program as tsprogram;
+use ts_goport::program::emit_result::{EmitOptions, EmitResult, WriteFile, WriteFileData};
 
 use crate::support::baseline::{is_merged_layout, test_data_path};
 use crate::support::harnessutil::TracerForBaselining;
@@ -187,18 +186,6 @@ pub fn compile_files(
     )
 }
 
-/// The inputs of a `CompileFilesEx` call, for `CompilationResult::repeat`.
-#[derive(Clone)]
-struct CompileInputs {
-    input_files: Vec<TestFile>,
-    other_files: Vec<TestFile>,
-    harness_options: HarnessOptions,
-    compiler_options: CompilerOptions,
-    current_directory: String,
-    symlinks: BTreeMap<String, String>,
-    tsconfig: Option<TsConfigPart>,
-}
-
 // Go: harnessutil.go:115 CompileFilesEx
 pub fn compile_files_ex(
     input_files: &[TestFile],
@@ -325,15 +312,6 @@ pub fn compile_files_ex(
     let mut result = compile_files_with_host(host, config, harness_options, &recorder);
     result.symlinks = symlinks.clone();
     result.trace = tracer.borrow().string();
-    result.repeat_inputs = Some(Box::new(CompileInputs {
-        input_files: input_files.to_vec(),
-        other_files: other_files.to_vec(),
-        harness_options: harness_options.clone(),
-        compiler_options: compiler_options.clone(),
-        current_directory: current_directory.to_string(),
-        symlinks: symlinks.clone(),
-        tsconfig: tsconfig.cloned(),
-    }));
     result
 }
 
@@ -673,14 +651,12 @@ fn compile_files_with_host(
     pre_config.config_file = config.config_file.clone();
     pre_config.errors = config.errors.clone();
     let pre_config = Rc::new(pre_config);
-    let pre_program = create_program(host.clone(), pre_config.clone());
+    let pre_program = create_program(host.clone(), pre_config);
     let pre_errors = {
         let _scope = enter_program(Some(pre_program.program()));
         tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(
             &pre_program,
-            &pre_config,
             harness_options,
-            true, /*suggestionsFirst*/
         ))
     };
 
@@ -688,17 +664,20 @@ fn compile_files_with_host(
     let _scope = enter_program(Some(post_program.program()));
     let emit_options = EmitOptions {
         write_file: Some(recorder.write_file()),
-        ..EmitOptions::default()
     };
+    // PORT: DEL-003 deleted emit: after Go's `HandleNoEmitOptions` gate
+    // the plain program emits nothing (`CompilerProgram::emit`), and the
+    // incremental program writes only its build info (`Program::emit`).
     let emit_result = match &post_program {
-        ProgramLike::Program(_) => ts_goport::emitter::program_emit::emit(emit_options),
+        ProgramLike::Program(_) => ts_goport::execute::tsc::emit::ProgramLike::emit(
+            &ts_goport::execute::tsc::emit::CompilerProgram,
+            emit_options,
+        ),
         ProgramLike::Incremental(program) => program.emit(emit_options),
     };
     let post_errors = tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(
         &post_program,
-        &config,
         harness_options,
-        false, /*suggestionsFirst*/
     ));
 
     let errors = if post_errors.len() != pre_errors.len() {
@@ -740,25 +719,21 @@ fn compile_files_with_host(
         emit_result,
         errors,
         harness_options,
-        recorder.outputs(),
     )
 }
 
 /// The diagnostics that Go `compileFilesWithHost` collects from one program,
-/// in its order. The program is current. `suggestions_first` is the
-/// `preProgram` order (ts#64479, harnessutil.go:643): the suggestions are
-/// read before declaration emit can add any, so a suggestion that the emit
-/// resolver adds shows as a pre/post count mismatch. `postProgram` reads the
-/// declaration diagnostics first (:659).
+/// in its order. The program is current. Go's `preProgram` reads the
+/// suggestions before the declaration diagnostics (ts#64479,
+/// harnessutil.go:643) and `postProgram` after them (:659); the declaration
+/// diagnostics (Go `GetDeclarationDiagnostics` when the options emit
+/// declarations) went with declaration emit (DEL-003), so both read the
+/// same list in the same order.
 // PORT: Go writes these lines out twice, for `preProgram` and `postProgram`.
-// Go reads `program.Options()`; `config` holds the same options.
 fn get_program_like_diagnostics(
     program: &ProgramLike,
-    config: &ParsedCommandLine,
     harness_options: &HarnessOptions,
-    suggestions_first: bool,
 ) -> Vec<Diagnostic> {
-    let emit_declarations = config.compiler_options().get_emit_declarations();
     let capture_suggestions = harness_options.capture_suggestions;
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     match program {
@@ -768,12 +743,9 @@ fn get_program_like_diagnostics(
             diagnostics.extend(tsprogram::get_syntactic_diagnostics(Node::NIL));
             diagnostics.extend(tsprogram::get_semantic_diagnostics(Node::NIL));
             diagnostics.extend(tsprogram::get_global_diagnostics());
-            extend_declaration_and_suggestion_diagnostics(
-                &mut diagnostics,
-                suggestions_first,
-                emit_declarations.then_some(|| tsprogram::get_declaration_diagnostics(Node::NIL)),
-                capture_suggestions.then_some(|| tsprogram::get_suggestion_diagnostics(Node::NIL)),
-            );
+            if capture_suggestions {
+                diagnostics.extend(tsprogram::get_suggestion_diagnostics(Node::NIL));
+            }
         }
         ProgramLike::Incremental(program) => {
             diagnostics.extend(program.get_config_file_parsing_diagnostics());
@@ -781,33 +753,12 @@ fn get_program_like_diagnostics(
             diagnostics.extend(program.get_syntactic_diagnostics(Node::NIL));
             diagnostics.extend(program.get_semantic_diagnostics(Node::NIL));
             diagnostics.extend(program.get_global_diagnostics());
-            extend_declaration_and_suggestion_diagnostics(
-                &mut diagnostics,
-                suggestions_first,
-                emit_declarations.then_some(|| program.get_declaration_diagnostics(Node::NIL)),
-                capture_suggestions.then_some(|| program.get_suggestion_diagnostics(Node::NIL)),
-            );
+            if capture_suggestions {
+                diagnostics.extend(program.get_suggestion_diagnostics(Node::NIL));
+            }
         }
     }
     diagnostics
-}
-
-/// Reads the declaration and the suggestion diagnostics of
-/// `get_program_like_diagnostics` in the order that `suggestions_first`
-/// gives. The read order matters: declaration emit can add diagnostics.
-fn extend_declaration_and_suggestion_diagnostics(
-    diagnostics: &mut Vec<Diagnostic>,
-    suggestions_first: bool,
-    declarations: Option<impl FnOnce() -> Vec<Diagnostic>>,
-    suggestions: Option<impl FnOnce() -> Vec<Diagnostic>>,
-) {
-    if suggestions_first {
-        diagnostics.extend(suggestions.into_iter().flat_map(|read| read()));
-        diagnostics.extend(declarations.into_iter().flat_map(|read| read()));
-    } else {
-        diagnostics.extend(declarations.into_iter().flat_map(|read| read()));
-        diagnostics.extend(suggestions.into_iter().flat_map(|read| read()));
-    }
 }
 
 // Go: diagnostics/diagnostics.go:164 NewAdHocMessage, used as
@@ -840,20 +791,17 @@ fn new_ad_hoc_compiler_diagnostic(message: String) -> Diagnostic {
 
 // Go: harnessutil.go:698 CompilationResult
 // PORT: `Program` is the program version, read inside `enter`. `Host` is
-// kept as its case sensitivity. `Repeat` is
-// `repeat`. `inputsAndOutputs` is not kept: the compiler runner does not
-// read it.
+// kept as its case sensitivity. `inputsAndOutputs` is not kept: the
+// compiler runner does not read it. Go's `JS`, `DTS`, `Maps`, `outputs` and
+// `Repeat` held and remade the emitted files, which went with emit
+// (DEL-003).
 pub struct CompilationResult {
     pub diagnostics: Vec<Diagnostic>,
     pub result: EmitResult,
     pub program: &'static GoProgram,
     pub options: CompilerOptions,
     pub harness_options: HarnessOptions,
-    pub js: IndexMap<String, TestFile>,
-    pub dts: IndexMap<String, TestFile>,
-    pub maps: IndexMap<String, TestFile>,
     pub symlinks: BTreeMap<String, String>,
-    outputs: Vec<TestFile>,
     inputs: Vec<TestFile>,
     pub trace: String,
     /// Go `currentDirectory` (`CurrentDirectory()`): the harness option
@@ -865,7 +813,6 @@ pub struct CompilationResult {
     pub command_line: Rc<ParsedCommandLine>,
     /// The files of the compilation's file system after emit.
     fs_state: crate::support::vfstest::MapFsState,
-    repeat_inputs: Option<Box<CompileInputs>>,
 }
 
 // Go: harnessutil.go:724 newCompilationResult
@@ -878,7 +825,6 @@ fn new_compilation_result(
     result: EmitResult,
     diagnostics: Vec<Diagnostic>,
     harness_options: &HarnessOptions,
-    recorded_outputs: Vec<TestFile>,
 ) -> CompilationResult {
     let options = program.options.clone();
 
@@ -888,38 +834,16 @@ fn new_compilation_result(
         program,
         options,
         harness_options: harness_options.clone(),
-        js: IndexMap::new(),
-        dts: IndexMap::new(),
-        maps: IndexMap::new(),
         symlinks: BTreeMap::new(),
-        outputs: Vec::new(),
         inputs: Vec::new(),
         trace: String::new(),
         current_directory,
         use_case_sensitive_file_names,
         command_line,
         fs_state: global_fs().export_state(),
-        repeat_inputs: None,
     };
 
-    // Corsa, unlike Strada, can use multiple threads for emit. As a result, the order of outputs is non-deterministic.
-    // To make the order deterministic, we sort the outputs by the order of the inputs.
-    let mut js: IndexMap<String, TestFile> = IndexMap::new();
-    let mut dts: IndexMap<String, TestFile> = IndexMap::new();
-    let mut maps: IndexMap<String, TestFile> = IndexMap::new();
-    for document in recorded_outputs {
-        if has_js_file_extension(&document.unit_name)
-            || has_json_file_extension(&document.unit_name)
-        {
-            js.insert(document.unit_name.clone(), document);
-        } else if is_declaration_file_name(&document.unit_name) {
-            dts.insert(document.unit_name.clone(), document);
-        } else if file_extension_is(&document.unit_name, ".map") {
-            maps.insert(document.unit_name.clone(), document);
-        }
-    }
-
-    // using the order from the inputs, populate the outputs
+    // The inputs in program order.
     for source_file in tsprogram::source_files() {
         let file_name = source_file_file_name(source_file).to_string();
         let input = TestFile {
@@ -927,104 +851,12 @@ fn new_compilation_result(
             content: source_file_text(source_file).to_string(),
         };
         c.inputs.push(input);
-        if !is_declaration_file_name(&file_name) {
-            let extname = get_output_extension(&file_name, c.options.jsx);
-            let js_output = js.get(&c.get_output_path(&file_name, extname)).cloned();
-            let dts_output = dts
-                .get(&c.get_output_path(
-                    &file_name,
-                    &get_declaration_emit_extension_for_path(&file_name),
-                ))
-                .cloned();
-            let map_output = maps
-                .get(&c.get_output_path(&file_name, &format!("{extname}.map")))
-                .cloned();
-            if let Some(output) = js_output {
-                c.js.insert(output.unit_name.clone(), output.clone());
-                js.shift_remove(&output.unit_name);
-                c.outputs.push(output);
-            }
-            if let Some(output) = dts_output {
-                c.dts.insert(output.unit_name.clone(), output.clone());
-                dts.shift_remove(&output.unit_name);
-                c.outputs.push(output);
-            }
-            if let Some(output) = map_output {
-                c.maps.insert(output.unit_name.clone(), output.clone());
-                maps.shift_remove(&output.unit_name);
-                c.outputs.push(output);
-            }
-        }
-    }
-
-    // add any unhandled outputs, ordered by unit name
-    for (target, rest) in [(&mut c.js, js), (&mut c.dts, dts), (&mut c.maps, maps)] {
-        let mut rest: Vec<TestFile> = rest.into_values().collect();
-        rest.sort_by(|a, b| compare_go_bytes(&a.unit_name, &b.unit_name));
-        for document in rest {
-            target.insert(document.unit_name.clone(), document);
-        }
     }
 
     c
 }
 
 impl CompilationResult {
-    // Go: harnessutil.go:824 getOutputPath
-    // ts#64159: `file_path` is rooted (N resolved it against the host's
-    // current directory). The path relative to the common source directory
-    // goes under `OutDir`, or under the declaration directory when there is
-    // no `OutDir` (N used the current directory then). Across roots there is
-    // no relative path (R4), and the file keeps its own directory.
-    fn get_output_path(&self, file_path: &str, ext: &str) -> String {
-        let mut output_path = file_path.to_string();
-        let out_dir = if ext == ".d.ts"
-            || ext == ".d.mts"
-            || ext == ".d.cts"
-            || (ext.ends_with(".ts") && ext.contains(".d."))
-        {
-            if self.options.declaration_dir.is_empty() {
-                &self.options.out_dir
-            } else {
-                &self.options.declaration_dir
-            }
-        } else {
-            &self.options.out_dir
-        };
-        if !out_dir.is_empty() {
-            let common = self.common_source_directory();
-            if !common.is_empty()
-                && let Some(relative_path) = relative_path_from_directory(
-                    &common,
-                    file_path,
-                    self.use_case_sensitive_file_names,
-                )
-            {
-                let output_directory = if self.options.out_dir.is_empty() {
-                    out_dir
-                } else {
-                    &self.options.out_dir
-                };
-                // Go `outputDirectory.ResolveRelativeFile(relativePath)`.
-                output_path = if relative_path.is_empty() {
-                    output_directory.clone()
-                } else {
-                    to_rooted_path(&relative_path, output_directory)
-                };
-            }
-        }
-        if ext == get_declaration_emit_extension_for_path(&output_path) {
-            return self.change_to_declaration_extension(&output_path);
-        }
-        change_extension(&output_path, ext)
-    }
-
-    /// Go `outputpaths.ChangeToDeclarationExtension(path, c.Program.Program())`
-    /// (tsgo#4712).
-    pub fn change_to_declaration_extension(&self, path: &str) -> String {
-        ts_goport::frontend::outputpaths::change_to_declaration_extension(path)
-    }
-
     // PORT: Go's `GetSourceFile(..).ContentMapper()`, the content-mapped
     // files and `Program.GetContentMapper` (tsgo#4712) went with the content
     // mappers (DEL-001).
@@ -1047,12 +879,6 @@ impl CompilationResult {
         tsprogram::common_source_directory().to_string()
     }
 
-    /// Go `Program.GetSourceFile(fileName)` is not nil.
-    pub fn has_source_file(&self, file_name: &str) -> bool {
-        let _scope = self.enter_program_only();
-        tsprogram::get_source_file(file_name).is_some()
-    }
-
     /// Go `Program.GetSourceFile(fileName).FileName()`, or `None`.
     pub fn source_file_name(&self, file_name: &str) -> Option<String> {
         let _scope = self.enter_program_only();
@@ -1068,57 +894,9 @@ impl CompilationResult {
         file.is_some().then(|| source_file_text(file).to_string())
     }
 
-    /// Go `Program.GetSourceFile(fileName).OriginalText()`, or `None`
-    /// (ts#63936): the file's text, as DEL-001 deleted the content mappers.
-    pub fn source_file_original_text(&self, file_name: &str) -> Option<String> {
-        self.source_file_text(file_name)
-    }
-
-    /// Go `result.Repeat(testConfig)`.
-    pub fn repeat(&self, test_config: &TestConfiguration) -> CompilationResult {
-        let inputs = self
-            .repeat_inputs
-            .as_ref()
-            .expect("a CompileFilesEx result can repeat");
-        let mut new_harness_options = inputs.harness_options.clone();
-        let mut new_compiler_options = inputs.compiler_options.clone();
-        set_options_from_test_config(
-            test_config,
-            &mut new_compiler_options,
-            &mut new_harness_options,
-            &inputs.current_directory,
-            false, /*allowUnknownOptions*/
-        );
-        compile_files_ex(
-            &inputs.input_files,
-            &inputs.other_files,
-            &new_harness_options,
-            &new_compiler_options,
-            &inputs.current_directory,
-            &inputs.symlinks,
-            inputs.tsconfig.as_ref(),
-        )
-    }
-
-    // Go: harnessutil.go:857 GetNumberOfJSFiles
-    pub fn get_number_of_js_files(&self, include_json: bool) -> usize {
-        if include_json {
-            return self.js.len();
-        }
-        self.js
-            .values()
-            .filter(|file| !file_extension_is(&file.unit_name, EXTENSION_JSON))
-            .count()
-    }
-
     // Go: harnessutil.go:870 Inputs
     pub fn inputs(&self) -> &[TestFile] {
         &self.inputs
-    }
-
-    // Go: harnessutil.go:874 Outputs
-    pub fn outputs(&self) -> &[TestFile] {
-        &self.outputs
     }
 }
 

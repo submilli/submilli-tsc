@@ -1,6 +1,5 @@
-//! Go `internal/execute/tsc`. `tsgo`, `goport`, `goport_emit` and
-//! `goport_build` all compile and report through this module, as Go `tsc`
-//! does.
+//! Go `internal/execute/tsc`. `tsgo`, `goport` and `goport_build` all
+//! compile and report through this module, as Go `tsc` does.
 
 pub mod compile;
 pub mod diagnostics;

@@ -20,10 +20,9 @@ pub struct PrinterOptions {
     // Module                        core.ModuleKind
     // ModuleResolution              core.ModuleResolutionKind
     pub target: ScriptTarget,
-    pub source_map: bool,
-    pub inline_source_map: bool,
-    pub inline_sources: bool,
-    pub omit_brace_source_map_positions: bool,
+    // PORT: Go's source map options (`SourceMap`, `InlineSourceMap`,
+    // `InlineSources`, `OmitBraceSourceMapPositions`) went with the source
+    // map writer (DEL-003).
     // ExtendedDiagnostics           bool
     pub only_print_js_doc_style: bool,
     pub never_ascii_escape: bool,
@@ -40,17 +39,8 @@ pub struct PrintHandlers {
     /// A hook used by the Printer when generating unique names to avoid collisions with
     /// globally defined names that exist outside of the current source file.
     pub has_global_name: Option<Rc<dyn Fn(&str) -> bool>>,
-    /// MapSourcePosition composes source-map positions before they reach the generator.
-    /// Returning ok=false emits a generated-only mapping.
-    // PORT: Go takes and returns a `sourcemap.Source`. The printer's source is
-    // a source file node when `emit_pos` calls the hook, so the hook gets that
-    // node. It returns `None` for Go `ok == false`, `Some((None, pos))` when Go
-    // returns the same source, and `Some((Some(source), pos))` when Go returns
-    // another source.
-    pub map_source_position: Option<
-        Rc<dyn Fn(Node, i32) -> Option<(Option<Rc<dyn crate::sourcemap::source::Source>>, i32)>>,
-    >,
-
+    // PORT: Go `MapSourcePosition` (source maps) went with the source map
+    // writer (DEL-003).
     pub on_before_emit_node: Option<Rc<dyn Fn(Node)>>,
     pub on_after_emit_node: Option<Rc<dyn Fn(Node)>>,
     pub on_before_emit_node_list: Option<Rc<dyn Fn(NodeList)>>,
@@ -58,72 +48,6 @@ pub struct PrintHandlers {
     pub on_before_emit_token: Option<Rc<dyn Fn(Node)>>,
     pub on_after_emit_token: Option<Rc<dyn Fn(Node)>>,
 }
-
-// Go: sourcemap/source.go:5 Source
-/// Go `sourcemap.Source` as the printer holds it. Go `*ast.SourceFile`
-/// implements the interface, and the port keeps that source file as its
-/// `Node` (nil is `SourceMapSource::NIL`). ts#63936:
-/// `PrintHandlers.map_source_position` can return a source that is not a
-/// node (Go `compiler.declarationMapSource` in `emitter.rs`).
-#[derive(Clone)]
-pub enum SourceMapSource {
-    Node(Node),
-    Other(Rc<dyn crate::sourcemap::source::Source>),
-}
-
-impl SourceMapSource {
-    pub const NIL: SourceMapSource = SourceMapSource::Node(Node::NIL);
-
-    /// Go `source == nil`.
-    pub fn is_nil(&self) -> bool {
-        matches!(self, SourceMapSource::Node(node) if node.is_nil())
-    }
-
-    /// Go `source != nil`.
-    pub fn is_some(&self) -> bool {
-        !self.is_nil()
-    }
-
-    /// Go `source.FileName()`.
-    pub fn file_name(&self) -> &str {
-        match self {
-            SourceMapSource::Node(node) => source_file_file_name(*node),
-            SourceMapSource::Other(source) => source.file_name(),
-        }
-    }
-
-    /// Go `source.Text()`.
-    // PORT: the text of a freeable file version is not `'static`
-    // (`FileText`, textleak1), so it is copied. Only `inlineSources` reads
-    // it.
-    pub fn text(&self) -> Cow<'_, str> {
-        match self {
-            SourceMapSource::Node(node) => match source_file_text(*node) {
-                FileText::Static(text) => Cow::Borrowed(text),
-                text @ FileText::Shared(_) => Cow::Owned(text.to_string()),
-            },
-            SourceMapSource::Other(source) => Cow::Borrowed(source.text()),
-        }
-    }
-}
-
-/// Go interface equality: the same source file node, or the same pointer.
-impl PartialEq for SourceMapSource {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (SourceMapSource::Node(a), SourceMapSource::Node(b)) => a == b,
-            (SourceMapSource::Other(a), SourceMapSource::Other(b)) => {
-                std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b))
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Go `*sourcemap.Generator`.
-pub use crate::sourcemap::generator::Generator as SourceMapGenerator;
-/// Go `sourcemap.SourceIndex`.
-pub use crate::sourcemap::generator::SourceIndex;
 
 /// Go `file.ScriptKind` of a parsed or factory SourceFile.
 // PORT: the printer prints transformed SourceFiles. Those are factory
@@ -161,16 +85,9 @@ pub struct Printer {
     pub(crate) writer: Option<Rc<RefCell<dyn EmitTextWriter>>>,
     pub(crate) own_writer: Option<Rc<RefCell<dyn EmitTextWriter>>>,
     pub(crate) write_kind: WriteKind,
-    pub(crate) source_maps_disabled: bool,
-    pub(crate) source_map_generator: Option<Rc<RefCell<SourceMapGenerator>>>,
-    // PORT: Go `sourcemap.Source` is an interface; see `SourceMapSource`.
-    pub(crate) source_map_source: SourceMapSource,
-    pub(crate) source_map_source_index: SourceIndex,
-    pub(crate) source_map_source_is_json: bool,
-    // PORT: Go `*lineCharacterCache`; nil is `None`.
-    pub(crate) source_map_line_char_cache: Option<LineCharacterCache>,
-    pub(crate) most_recent_source_map_source: SourceMapSource,
-    pub(crate) most_recent_source_map_source_index: SourceIndex,
+    // PORT: Go's source map writer state (`sourceMapsDisabled`,
+    // `sourceMapGenerator`, `sourceMapSource` and the rest) went with the
+    // source map writer (DEL-003): the printer only prints without one.
     pub(crate) container_pos: i32,
     pub(crate) container_end: i32,
     pub(crate) declaration_list_container_end: i32,
@@ -235,21 +152,13 @@ pub(crate) struct CommentState {
     pub(crate) declaration_list_container_end: i32, // captures the value of declarationListContainerEnd prior to entering an node
 }
 
-// Go: printer/printer.go:162 sourceMapState
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SourceMapState {
-    pub(crate) emit_flags: EmitFlags, // holds the emit flags for the current node
-    pub(crate) source_map_range: TextRange, // holds the source map range calculated for the current node
-    pub(crate) has_token_source_map_range: bool, // captures whether the source map range was set for the current node
-}
-
 // Go: printer/printer.go:168 printerState
 // PORT: Go holds arena pointers that may be nil. Rust holds the states by
 // value; a nil pointer is `None`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PrinterState {
     pub(crate) comment_state: Option<CommentState>,
-    pub(crate) source_map_state: Option<SourceMapState>,
+    // PORT: Go `sourceMapState` went with the source map writer (DEL-003).
 }
 
 // PORT: Go `ast.CommentRange` (ast/ast.go). No port of it exists yet, so it
@@ -300,14 +209,6 @@ pub fn new_printer(
         writer: None,
         own_writer: None,
         write_kind: WriteKind::NONE,
-        source_maps_disabled: false,
-        source_map_generator: None,
-        source_map_source: SourceMapSource::NIL,
-        source_map_source_index: 0,
-        source_map_source_is_json: false,
-        source_map_line_char_cache: None,
-        most_recent_source_map_source: SourceMapSource::NIL,
-        most_recent_source_map_source_index: 0,
         container_pos: 0,
         container_end: 0,
         declaration_list_container_end: 0,
@@ -1548,32 +1449,6 @@ impl Printer {
             return true;
         }
         format.intersects(ListFormat::PREFER_NEW_LINE)
-    }
-
-    // Go: printer/printer.go:815 shouldEmitSourceMaps
-    pub(crate) fn should_emit_source_maps(&self, node: Node) -> bool {
-        !self.source_maps_disabled
-            && self.source_map_source.is_some()
-            && !is_source_file(node)
-            && !is_in_json_file(node)
-    }
-
-    // Go: printer/printer.go:822 shouldEmitTokenSourceMaps
-    pub(crate) fn should_emit_token_source_maps(
-        &self,
-        token: SyntaxKind,
-        pos: i32,
-        context_node: Node,
-        flags: TokenEmitFlags,
-    ) -> bool {
-        // We don't emit source positions for most tokens as it tends to be quite noisy, however
-        // we need to emit source positions for open and close braces so that tools like istanbul
-        // can map branches for code coverage. However, we still omit brace source positions when
-        // the output is a declaration file.
-        !flags.intersects(TokenEmitFlags::NO_SOURCE_MAPS)
-            && self.should_emit_source_maps(context_node)
-            && !self.options.omit_brace_source_map_positions
-            && (token == SyntaxKind::OpenBraceToken || token == SyntaxKind::CloseBraceToken)
     }
 
     // Go: printer/printer.go:832 shouldEmitLeadingComments

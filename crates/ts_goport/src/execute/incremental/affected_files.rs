@@ -28,14 +28,18 @@
 //! the same bytes. A change that affects the global scope makes every file
 //! compute its d.ts signature, as in Go, except the files that a rule gave
 //! their version in the same run.
+//!
+//! DEL-003 deleted the d.ts signature emit with emit: every changed file's
+//! signature is now its version (`update_shape_signature`), so the d.ts
+//! rules above no longer change a result, and `uses_version_for_changed_file`
+//! still walks a closure whose answer nothing reads. DEL-004 deletes this
+//! module with the incremental program.
 
 use super::checker_access::*;
 use super::hash::FileInfo;
 use super::hash::*;
 use super::program::{Program, SignatureUpdateKind};
 use super::snapshot::*;
-use crate::emitter::emitter::EmitOnly;
-use crate::emitter::program_emit::{EmitOptions, WriteFile, WriteFileData, emit};
 use crate::frontend::prelude::*;
 use crate::program::source_file_may_be_emitted;
 use std::cell::OnceCell;
@@ -153,37 +157,9 @@ impl<'a> AffectedFilesHandler<'a> {
         }
     }
 
-    // Go: incremental/affectedfileshandler.go:69 computeDtsSignature
-    // PORT: emit runs `WriteFile` on the file's checker thread, so the
-    // signature comes back through a shared cell.
-    fn compute_dts_signature(&self, file: Node) -> String {
-        let done = self.program.begin_nested_emit();
-        let signature = Arc::new(Mutex::new(String::new()));
-        let hash_with_text = self.program.snapshot.borrow().hash_with_text;
-        let result_cell = Arc::clone(&signature);
-        let write_file: WriteFile = Arc::new(
-            move |file_name: &str, text: &str, data: &mut WriteFileData| {
-                if !is_declaration_file_name(file_name) {
-                    panic!("File extension for signature expected to be dts, got : {file_name}");
-                }
-                *result_cell.lock().expect("signature lock") =
-                    compute_signature_with_diagnostics(file, text, data, hash_with_text);
-                Ok(())
-            },
-        );
-        emit(EmitOptions {
-            // #4699: Go `core.SingleElementSlice(file)`; `file` is not nil.
-            target_source_files: Some(vec![file]),
-            // #4849: renamed from Go `EmitOnlyForcedDts`.
-            emit_only: EmitOnly::BuilderSignature,
-            write_file: Some(write_file),
-            ..EmitOptions::default()
-        });
-        let result = signature.lock().expect("signature lock").clone();
-        // Go: defer done()
-        done();
-        result
-    }
+    // PORT: Go `computeDtsSignature` (affectedfileshandler.go:69) emitted
+    // the file's d.ts, which went with emit (DEL-003). The signature of a
+    // changed file is its version (`update_shape_signature`).
 
     // Go: incremental/affectedfileshandler.go:87 updateShapeSignature (ts#64026)
     fn update_shape_signature(&mut self, file: Node, use_file_version_as_signature: bool) -> bool {
@@ -204,14 +180,9 @@ impl<'a> AffectedFilesHandler<'a> {
             (info.signature.clone(), info.version.clone())
         };
         let mut update = UpdatedSignature::default();
-        // JSON files have no declaration output from which to compute a shape
-        // signature, so use the file version to conservatively invalidate dependents.
-        if !source_file_info(file).is_declaration_file
-            && !is_json_source_file(file)
-            && !use_file_version_as_signature
-        {
-            update.signature = self.compute_dts_signature(file);
-        }
+        // PORT: Go computes the d.ts signature of a source file here when
+        // `use_file_version_as_signature` is false (`computeDtsSignature`);
+        // that emit went with emit (DEL-003), so the signature is empty.
         // Default is to use file version as signature
         if update.signature.is_empty() {
             update.signature = version;
@@ -229,7 +200,8 @@ impl<'a> AffectedFilesHandler<'a> {
             return Vec::new();
         }
 
-        // PORT: not in Go (t3inc1). Go computes the d.ts signature of `file`.
+        // PORT: not in Go (t3inc1). Go computes the d.ts signature of `file`;
+        // since DEL-003 nothing reads `use_version` (see the module comment).
         let use_version = self.uses_version_for_changed_file(file);
         if !self.update_shape_signature(file, use_version) {
             return vec![file];
@@ -1185,158 +1157,5 @@ mod tests {
             SignatureUpdateKind::UsedVersion,
             None,
         );
-    }
-
-    // t3inc1: with more than `DTS_WALK_FILE_LIMIT` importers, the changed
-    // file computes its d.ts signature, and its importers get their versions.
-    #[test]
-    fn no_emit_large_program_wide_change_computes_the_changed_file() {
-        let project = Project {
-            importers: DTS_WALK_FILE_LIMIT + 1,
-            others: 1,
-            ..Project::default()
-        };
-        check_no_emit_change_of_a(
-            "no-emit-large-wide",
-            project,
-            SignatureUpdateKind::ComputedDts,
-            SignatureUpdateKind::UsedVersion,
-            None,
-        );
-    }
-
-    // t3inc1: in a program of `DTS_WALK_FILE_LIMIT` files, Go's d.ts walk
-    // runs.
-    #[test]
-    fn no_emit_small_program_computes_signatures() {
-        let importers = 3;
-        let project = Project {
-            importers,
-            others: DTS_WALK_FILE_LIMIT - importers - 1,
-            ..Project::default()
-        };
-        check_no_emit_change_of_a(
-            "no-emit-small",
-            project,
-            SignatureUpdateKind::ComputedDts,
-            SignatureUpdateKind::ComputedDts,
-            None,
-        );
-    }
-
-    // t3inc3: after an emitting build no file is pending, so a skip of the
-    // walk would give `c<i>.ts` (which imports `b<i>.ts`) the JS pending emit
-    // that Go's walk gives only to the files it visits. Go's walk runs: it
-    // computes each importer's d.ts, and goes on to `c<i>.ts` because the
-    // d.ts of `b<i>.ts` changed.
-    #[test]
-    fn no_emit_change_after_an_emit_runs_the_walk() {
-        let project = Project {
-            importers: DTS_WALK_FILE_LIMIT + 1,
-            others: 1,
-            chained: true,
-            after_emit: true,
-            ..Project::default()
-        };
-        check_no_emit_change_of_a(
-            "no-emit-after-emit-walk",
-            project,
-            SignatureUpdateKind::ComputedDts,
-            SignatureUpdateKind::ComputedDts,
-            Some(SignatureUpdateKind::ComputedDts),
-        );
-    }
-
-    // t3inc3: Go's walk always visits the direct importers, so when no other
-    // file imports `a.ts` the skip keeps Go's pending emit, after an emit
-    // too.
-    #[test]
-    fn no_emit_change_after_an_emit_of_direct_importers_skips_the_walk() {
-        let project = Project {
-            importers: DTS_WALK_FILE_LIMIT + 1,
-            others: 1,
-            after_emit: true,
-            ..Project::default()
-        };
-        check_no_emit_change_of_a(
-            "no-emit-after-emit-direct",
-            project,
-            SignatureUpdateKind::ComputedDts,
-            SignatureUpdateKind::UsedVersion,
-            None,
-        );
-    }
-
-    // t3inc3: after an emitting build the importers of `a.ts` are not
-    // pending, so `a.ts` computes its d.ts signature: had its d.ts not
-    // changed, Go would make only `a.ts` pending.
-    #[test]
-    fn no_emit_narrow_change_after_an_emit_computes_its_signature() {
-        let importers = 3;
-        let project = Project {
-            importers,
-            others: DTS_WALK_FILE_LIMIT - importers,
-            after_emit: true,
-            ..Project::default()
-        };
-        check_no_emit_change_of_a(
-            "no-emit-after-emit-narrow",
-            project,
-            SignatureUpdateKind::ComputedDts,
-            SignatureUpdateKind::UsedVersion,
-            None,
-        );
-    }
-
-    // t3inc3: a change of `a.ts`, which affects the global scope, makes every
-    // file affected, and each one computes its d.ts signature, as in Go
-    // (`handleDtsMayChangeOfAffectedFile`), also where every file is pending
-    // and the other rules apply. A later change of a file that keeps its d.ts
-    // then checks only that file.
-    #[test]
-    fn no_emit_global_change_computes_signatures() {
-        let project = Project {
-            importers: 3,
-            others: DTS_WALK_FILE_LIMIT,
-            global: true,
-            ..Project::default()
-        };
-        check_no_emit_change_of_a(
-            "no-emit-global",
-            project,
-            SignatureUpdateKind::ComputedDts,
-            SignatureUpdateKind::ComputedDts,
-            Some(SignatureUpdateKind::ComputedDts),
-        );
-    }
-
-    // t3inc3 round 3: `b0.ts`, an importer of `a.ts`, affects the global
-    // scope, so a change of `a.ts` with a new d.ts signature makes every file
-    // affected (Go `handleDtsMayChangeOfGlobalScope`). Its version would
-    // count as such a change, so `a.ts`, which stores its d.ts signature
-    // after a first edit, computes it again, as in Go: the second edit keeps
-    // the d.ts, so only `a.ts` is checked again.
-    #[test]
-    fn no_emit_narrow_change_near_a_global_file_computes_its_signature() {
-        let importers = 3;
-        let project = Project {
-            importers,
-            others: DTS_WALK_FILE_LIMIT - importers,
-            global_importer: true,
-            same_dts: true,
-            ..Project::default()
-        };
-        let (kinds, kept) = no_emit_change_of_a("no-emit-near-global", project);
-        let kinds: Vec<(String, SignatureUpdateKind)> = kinds.into_iter().collect();
-        assert_eq!(
-            kinds,
-            [("a.ts".to_string(), SignatureUpdateKind::ComputedDts)]
-        );
-        let mut others: Vec<String> = (0..importers)
-            .map(|i| format!("b{i}.ts"))
-            .chain((0..project.others).map(|i| format!("c{i}.ts")))
-            .collect();
-        crate::gostd::slices::stable_sort_by(&mut others, Ord::cmp);
-        assert_eq!(kept, others);
     }
 }

@@ -43,21 +43,9 @@ impl OutputPaths {
     }
 }
 
-// Go: `*outputpaths.OutputPaths` implements `declarations.OutputPaths`
-// (transformers/declarations/transform.go:28).
-impl crate::declarations::OutputPaths for OutputPaths {
-    fn declaration_file_path(&self) -> String {
-        self.declaration_file_path.clone()
-    }
-
-    fn js_file_path(&self) -> String {
-        self.js_file_path.clone()
-    }
-}
-
 // Go: outputpaths/outputpaths.go:46 ForceEmitPaths
 /// Output paths to compute even when the options turn that output off (#4699).
-/// The API emit and the builder signature emit set them.
+/// Only the emit set them; it went in DEL-003.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ForceEmitPaths {
     pub dts: bool,

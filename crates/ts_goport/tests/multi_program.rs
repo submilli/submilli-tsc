@@ -9,8 +9,7 @@
 //!
 //! The live tests hold several projects (`basic`, `emit`, `linked` and `cut`
 //! under `fixtures/multiprog`) at once, as the language server does. Each
-//! report must equal a fresh `goport` or `goport_emit` run of that project
-//! alone.
+//! report must equal a fresh `goport` run of that project alone.
 //!
 //! The watch tests run `tsc --watch` through `goport_watch` and edit
 //! `src/a.ts` (and `src/c.ts` or `tsconfig.json`) between builds.
@@ -21,9 +20,9 @@
 //! The serial bind test runs `goport_typesyms` and `tsgo` with one bind
 //! thread and with four, and compares their outputs.
 //!
-//! The no-emit test runs `tsgo -p` with `incremental` and `noEmit` through
-//! a sequence of edits, and compares each run with a fresh run and with a
-//! run of Go's d.ts walk.
+//! The no-emit tests run `tsgo -p` with `incremental` and `noEmit` through
+//! a sequence of edits, and compare each run with a fresh run (and the
+//! large one with a run of Go's d.ts walk).
 //!
 //! `pair` writes these files to its out dir: `a.txt`, `a.status`, `b.txt`,
 //! `b.status`, `b.reused` and, with `--first`, `first.txt`. A status file
@@ -48,24 +47,9 @@ const FIXTURE: &str = concat!(
 
 const EMIT_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/multiprog/emit");
 
-const WATCH_HELD_FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/multiprog/watch-held"
-);
-
 const WATCH_BUILD_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/multiprog/watch-build"
-);
-
-const WATCH_CONFIG_FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/multiprog/watch-config"
-);
-
-const WATCH_STALE_DTS_FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/multiprog/watch-stale-dts"
 );
 
 const BUILD_DEDUP_FIXTURE: &str = concat!(
@@ -259,22 +243,21 @@ fn run_cycles(test: &str, count: usize, env: &[(&str, &str)]) -> (usize, usize) 
     counts
 }
 
-/// The projects of the live tests: the fixture dir, the
-/// `goport_live_programs` mode and a line that its `checker.txt` must hold.
+/// The projects of the live tests: the fixture dir and a line that its
+/// `checker.txt` must hold.
 /// The `emit` and `linked` lines are `import(...)` types, so the checkers
 /// on the shared thread make module specifiers. The `linked` one needs the
 /// symlink cache of its own program (see `link_shelf`).
 // Only the Unix-only test `three_live_projects_report_like_fresh_runs` uses this.
 #[cfg(unix)]
-const LIVE_PROJECTS: [(&str, &str, &str); 3] = [
-    ("basic", "check", "side: \"left\" | \"right\""),
-    ("emit", "emit", "b: import(\"./shapes\").Box"),
-    ("linked", "emit", "second: import(\"shelf\").Book"),
+const LIVE_PROJECTS: [(&str, &str); 3] = [
+    ("basic", "side: \"left\" | \"right\""),
+    ("emit", "b: import(\"./shapes\").Box"),
+    ("linked", "second: import(\"shelf\").Book"),
 ];
 
-/// Three live projects, loaded in both orders: `basic` checked like
-/// `goport`, `emit` and `linked` compiled like `goport_emit`. Each report
-/// and output equals a fresh run of that project alone. The checkers of all
+/// Three live projects, loaded in both orders, each checked like `goport`
+/// (DEL-003 deleted the `emit` mode). Each report equals a fresh run of that project alone. The checkers of all
 /// programs share the loading thread (`checker.txt`, see
 /// `goport_live_programs`), and what they write does not depend on the load
 /// order or the other programs.
@@ -283,13 +266,13 @@ const LIVE_PROJECTS: [(&str, &str, &str); 3] = [
 fn three_live_projects_report_like_fresh_runs() {
     let root = scratch_dir("live");
     let fixtures = Path::new(FIXTURE).parent().expect("fixture root");
-    for (dir, _, _) in LIVE_PROJECTS {
+    for (dir, _) in LIVE_PROJECTS {
         copy_dir(&fixtures.join(dir), &root.join(dir));
     }
     link_shelf(&root.join("linked"));
     let projects: Vec<String> = LIVE_PROJECTS
         .iter()
-        .map(|(dir, mode, _)| format!("{mode}:{dir}/tsconfig.json"))
+        .map(|(dir, _)| format!("check:{dir}/tsconfig.json"))
         .collect();
     let mut args = vec!["live", "out-1"];
     args.extend(projects.iter().map(String::as_str));
@@ -299,15 +282,9 @@ fn three_live_projects_report_like_fresh_runs() {
     run_live_programs(&root, &args);
 
     let last = LIVE_PROJECTS.len() - 1;
-    for (i, (dir, mode, line)) in LIVE_PROJECTS.into_iter().enumerate() {
+    for (i, (dir, line)) in LIVE_PROJECTS.into_iter().enumerate() {
         let config = format!("{dir}/tsconfig.json");
-        let fresh_dir = format!("fresh-{dir}");
-        let (fresh, fresh_outputs) = if mode == "check" {
-            (goport(&root, Path::new(&config)), None)
-        } else {
-            let fresh = goport_emit(&root, &config, &fresh_dir);
-            (fresh, Some(read_tree(&root.join(&fresh_dir))))
-        };
+        let fresh = goport(&root, Path::new(&config));
         let mut texts = Vec::new();
         for (out, index) in [("out-1", i), ("out-2", last - i)] {
             let program = root.join(out).join(index.to_string());
@@ -317,14 +294,6 @@ fn three_live_projects_report_like_fresh_runs() {
                 "{out} {dir}: report against a fresh run ({})",
                 root.display()
             );
-            if let Some(fresh_outputs) = &fresh_outputs {
-                assert_eq!(
-                    read_tree(&program.join("out")),
-                    *fresh_outputs,
-                    "{out} {dir}: outputs against goport_emit ({})",
-                    root.display()
-                );
-            }
             texts.push(read(&program.join("checker.txt")));
         }
         assert_eq!(
@@ -625,110 +594,6 @@ fn watch_frees_file_versions() {
     fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
 
-/// watchfree1: a diagnostic that a watch build copies from the last build
-/// (Go `repopulateDiagnosticsOfFile`, an unchanged file) points at the file
-/// versions of the build that made it, and Go prints it from them. `c.ts`
-/// has TS2741, whose related information points into `a.ts`. An edit that
-/// changes the signature of `a.ts` checks `c.ts` again; two edits that move
-/// its lines and keep its signature copy the error, which still points at
-/// the first edited version. A comment in `c.ts` checks it again, and a
-/// touch of `c.ts` copies the error, which points at the version before the
-/// touch. `--pretty` prints the lines of each version. The output (times
-/// and clear-screen codes removed) equals `expected.txt`, the output of
-/// `tsgo-oracle-673a5f17d713 -w -p tsconfig.json --pretty` for the same
-/// edits. The emitted files equal a fresh `goport_emit` of the last texts.
-/// At exit the four versions that no copied error holds are dead.
-// PORT: no Go counterpart for the file versions; the output is Go's.
-#[test]
-fn watch_copied_errors_read_their_file_versions() {
-    let root = scratch_dir("watch-held");
-    let project = root.join("project");
-    copy_dir(Path::new(WATCH_HELD_FIXTURE), &project);
-    let out = root.join("watch.txt");
-    let run = Command::new(env!("CARGO_BIN_EXE_goport_watch"))
-        .arg(norm(&out))
-        .arg(CHANGED)
-        .args([
-            "edits/a-y.ts",
-            "edits/a-y-2.ts",
-            "edits/a-y-3.ts",
-            "src/c.ts=edits/c-note.ts",
-            "src/c.ts=edits/c-note.ts",
-            "edits/a-y-4.ts",
-        ])
-        .args(["--", "--watch", "-p", "tsconfig.json", "--pretty"])
-        .env_remove("GOPORT_FREE_FILE_VERSIONS")
-        .current_dir(&project)
-        .output()
-        .expect("run goport_watch");
-    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
-    assert!(
-        run.status.success(),
-        "goport_watch failed ({}) in {}:\n{stdout}\n{}",
-        run.status,
-        root.display(),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(
-        normalize_watch_output(&read(&out)),
-        read(&project.join("expected.txt")),
-        "watch output against tsgo ({})",
-        root.display()
-    );
-
-    let watched = read_tree(&project.join("out"));
-    // The last texts, as the edits left them.
-    write(
-        &project.join(CHANGED),
-        &read(&project.join("edits/a-y-4.ts")),
-    );
-    write(
-        &project.join("src/c.ts"),
-        &read(&project.join("edits/c-note.ts")),
-    );
-    fs::remove_dir_all(project.join("out")).expect("remove the watch out dir");
-    // `--writeRoot`: the config's `outDir` is inside the project.
-    let emit = Command::new(env!("CARGO_BIN_EXE_goport_emit"))
-        .args([
-            "-p",
-            "tsconfig.json",
-            "--outDir",
-            "out",
-            "--writeRoot",
-            "out",
-        ])
-        .current_dir(&project)
-        .output()
-        .expect("run goport_emit");
-    assert_eq!(
-        emit.status.code(),
-        Some(2),
-        "goport_emit reports the c.ts error and writes the outputs ({}):\n{}",
-        root.display(),
-        String::from_utf8_lossy(&emit.stdout)
-    );
-    let fresh = read_tree(&project.join("out"));
-    let outputs = |tree: BTreeMap<String, String>| -> BTreeMap<String, String> {
-        tree.into_iter()
-            .filter(|(name, _)| !name.ends_with(".tsbuildinfo"))
-            .collect()
-    };
-    assert_eq!(
-        outputs(watched),
-        outputs(fresh),
-        "watch outputs against goport_emit ({})",
-        root.display()
-    );
-
-    let (made, dead) = file_version_counts(&stdout);
-    assert_eq!(
-        (made, dead),
-        (6, 4),
-        "a.ts v2 to v5 and c.ts v2 and v3 are versions; the last a.ts and c.ts live"
-    );
-    fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
-}
-
 /// watchfree1: Go `tsc -b --watch` parses every file of a project that it
 /// builds again in each cycle (`resetCaches`). Here a file keeps its parse
 /// while it does not change (`BuildHost::watch_source_file`), and from the
@@ -736,8 +601,8 @@ fn watch_copied_errors_read_their_file_versions() {
 /// `core/src/a.ts` build `core` again each time, and parse only `a.ts`
 /// again. The output (times removed) equals `expected.txt`, the output of
 /// `tsgo-oracle-673a5f17d713 -b -w tsconfig.json --pretty false` for the
-/// same edits, and the outputs of `core` equal its outputs
-/// (`expected-out`). Each version of `a.ts` dies but the last: its parse is
+/// same edits (DEL-003 deleted the check of `core`'s outputs with emit).
+/// Each version of `a.ts` dies but the last: its parse is
 /// kept, and the `c.ts` error of the last build points at it
 /// (`BuildTask::held_file_versions`).
 // PORT: no Go counterpart for the file versions; the output is Go's.
@@ -775,180 +640,11 @@ fn watch_build_frees_file_versions() {
         "watch output against tsgo ({})",
         root.display()
     );
-    assert_eq!(
-        read_tree(&project.join("core/out")),
-        read_tree(&project.join("expected-out")),
-        "core outputs against tsgo ({})",
-        root.display()
-    );
     let (made, dead) = file_version_counts(&stdout);
     assert_eq!(
         (made, dead),
         (4, 3),
         "each build after the first parses a.ts again; the last a.ts version lives"
-    );
-    fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
-}
-
-/// watchcfg1: config edits that change only emit options, with
-/// `--pretty`. `src/b.ts` (TS2741, with related information into
-/// `src/a.ts`) and `src/c.ts` have errors; `src/a.ts` and `src/d.ts` have
-/// none. The edits: `removeComments` on, a comment line added to `a.ts`
-/// (the related information moves), `newLine: crlf` and `sourceMap` on, a
-/// fix of `b.ts`, and the first config again. Go parses every file again
-/// after a config edit (execute/watcher.go doBuild,
-/// build/orchestrator.go resetCaches); the port keeps the parses of the
-/// files with no errors (`WatchCompilerHost::reuse_parse`,
-/// `BuildHost::keep_watch_sources_for_config_change`). The output (times
-/// and clear-screen codes removed) equals `expected-w.txt`, the output of
-/// `tsgo-oracle-673a5f17d713 -w -p tsconfig.json --pretty` for the same
-/// edits. The outputs equal Go's (`expected-out`): the last edit emits
-/// each file again, with its comments and LF line ends, and the source
-/// maps of the crlf build stay. The `expected-out` source maps are from
-/// `tsgo-oracle-fed0bf24149f` (pin N'), which omits an empty `sourceRoot`
-/// (ts#64544); its watch output and other outputs are the same as pin N's.
-// PORT: no Go counterpart; the output is Go's.
-#[test]
-fn watch_config_edits_of_emit_options_print_like_go() {
-    watch_config_edits(
-        "watch-config",
-        &["--watch", "-p", "tsconfig.json", "--pretty"],
-        "expected-w.txt",
-    );
-}
-
-/// `watch_config_edits_of_emit_options_print_like_go` in `tsc -b --watch`:
-/// the output equals `expected-bw.txt`, the output of
-/// `tsgo-oracle-673a5f17d713 -b -w tsconfig.json --pretty` (a build prints
-/// no error summary), and the outputs equal Go's.
-// PORT: no Go counterpart; the output is Go's.
-#[test]
-fn build_watch_config_edits_of_emit_options_print_like_go() {
-    watch_config_edits(
-        "build-watch-config",
-        &["-b", "--watch", "tsconfig.json", "--pretty"],
-        "expected-bw.txt",
-    );
-}
-
-/// bwsig1: Go `tsc -b --watch` keeps the `.d.ts` and `.json` parses of a
-/// cycle until the cycle ends (build/host.go `GetSourceFile`,
-/// build/orchestrator.go `resetCaches`). `side` has no reference to `lib`
-/// but imports its output `lib/dist/a.d.ts`, so it builds beside `lib` and
-/// reads that file before `lib` writes it. The edit turns on
-/// `removeComments` in the base config: every project builds again, and
-/// `lib` writes `a.d.ts` without its comment. `app` references `lib`,
-/// builds after it and gets the parse that `side` made: its build info
-/// keeps the old version of `a.d.ts` and no signature for `index.ts`.
-/// `expected.txt` (the output up to the end of the second build) and
-/// `expected-app.tsbuildinfo.json` are from `tsgo-oracle-673a5f17d713` for
-/// the same steps (10 of 10 runs). At the bump D pin the build info is from
-/// `tsgo-oracle-fed0bf24149f` (3 of 3 runs): only the versions of the changed
-/// libs `lib.dom.d.ts` and `lib.es2022.array.d.ts` differ. At the bump E pin
-/// it is from `tsgo-oracle-3e9236361fa9` (3 of 3 runs): only the version
-/// (`7.1.0-beta`) and the versions of the changed libs `lib.decorators.d.ts`
-/// and `lib.es2023.intl.d.ts` differ.
-// PORT: no Go counterpart; the output is Go's.
-#[test]
-fn build_watch_keeps_the_first_dts_parse_of_a_cycle() {
-    let root = scratch_dir("watch-stale-dts");
-    // Go `CanWatchDirectory` does not watch `/tmp/<dir>/project`
-    // (`watch_frees_file_versions`).
-    let project = root.join("work").join("project");
-    copy_dir(Path::new(WATCH_STALE_DTS_FIXTURE), &project);
-    // The first build builds `side` before `lib` writes `a.d.ts` (TS2307,
-    // as in Go); the second builds `side` again with it.
-    for expect_success in [false, true] {
-        let build = Command::new(env!("CARGO_BIN_EXE_tsgo"))
-            .args(["-b", "tsconfig.json", "--pretty", "false"])
-            .current_dir(&project)
-            .output()
-            .expect("run tsgo -b");
-        assert_eq!(
-            build.status.success(),
-            expect_success,
-            "tsgo -b in {}:\n{}",
-            root.display(),
-            String::from_utf8_lossy(&build.stdout)
-        );
-    }
-    let out = root.join("watch.txt");
-    let run = Command::new(env!("CARGO_BIN_EXE_goport_watch"))
-        .arg(norm(&out))
-        .arg("tsconfig.base.json")
-        .arg("edits/tsconfig.base.json")
-        .args(["--", "-b", "--watch", "tsconfig.json", "--pretty", "false"])
-        .current_dir(&project)
-        .output()
-        .expect("run goport_watch");
-    assert!(
-        run.status.success(),
-        "goport_watch failed ({}) in {}:\n{}\n{}",
-        run.status,
-        root.display(),
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(
-        normalize_watch_output(&read(&out)),
-        read(&project.join("expected.txt")),
-        "watch output against tsgo ({})",
-        root.display()
-    );
-    assert_eq!(
-        read(&project.join("app/dist/tsconfig.tsbuildinfo")),
-        read(&project.join("expected-app.tsbuildinfo.json")),
-        "app build info against tsgo ({})",
-        root.display()
-    );
-    fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
-}
-
-/// Runs `goport_watch` with `tsc_args` on a copy of the `watch-config`
-/// fixture through its edits, and checks the output against `expected` and
-/// the outputs against `expected-out`.
-fn watch_config_edits(test: &str, tsc_args: &[&str], expected: &str) {
-    let root = scratch_dir(test);
-    // Go `CanWatchDirectory` does not watch `/tmp/<dir>/project`, so a
-    // config edit would start no build there (`watch_frees_file_versions`).
-    let project = root.join("work").join("project");
-    copy_dir(Path::new(WATCH_CONFIG_FIXTURE), &project);
-    let out = root.join("watch.txt");
-    let run = Command::new(env!("CARGO_BIN_EXE_goport_watch"))
-        .arg(norm(&out))
-        .arg("src/a.ts")
-        .args([
-            "tsconfig.json=edits/tsconfig-comments.json",
-            "src/a.ts=edits/a-2.ts",
-            "tsconfig.json=edits/tsconfig-crlf.json",
-            "src/b.ts=edits/b-2.ts",
-            "tsconfig.json=edits/tsconfig.json",
-        ])
-        .arg("--")
-        .args(tsc_args)
-        .env_remove("GOPORT_FREE_FILE_VERSIONS")
-        .current_dir(&project)
-        .output()
-        .expect("run goport_watch");
-    assert!(
-        run.status.success(),
-        "goport_watch failed ({}) in {}:\n{}\n{}",
-        run.status,
-        root.display(),
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(
-        normalize_watch_output(&read(&out)),
-        read(&project.join(expected)),
-        "watch output against tsgo ({})",
-        root.display()
-    );
-    assert_eq!(
-        read_tree(&project.join("out")),
-        read_tree(&project.join("expected-out")),
-        "outputs against tsgo ({})",
-        root.display()
     );
     fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
@@ -1155,9 +851,9 @@ const NO_EMIT_LARGE_OPTIONS: &str =
 /// steps are in `no_emit_large_steps`. After each step the incremental
 /// output must equal a fresh run of the same files, and a second project
 /// that runs Go's walk (`GOPORT_DTS_WALK_FALLBACK=0`) must report the same.
-/// The two build infos may differ only in `fileInfos`, where the closures
-/// store their versions, until a global change makes every file compute its
-/// d.ts signature.
+/// The two build infos must be the same: since DEL-003 deleted emit, every
+/// changed file's signature is its version on both paths. (The base
+/// allowed them to differ in `fileInfos` and counted the d.ts signatures.)
 // PORT: no Go counterpart; Go always runs the walk.
 #[test]
 fn no_emit_large_project_reports_like_fresh_runs() {
@@ -1167,7 +863,7 @@ fn no_emit_large_project_reports_like_fresh_runs() {
     for project in [&fallback, &walk] {
         write_large_project(project, NO_EMIT_LARGE_OPTIONS);
     }
-    for (step, file, text, errors, fallback_signatures) in no_emit_large_steps() {
+    for (step, file, text, errors) in no_emit_large_steps() {
         for project in [&fallback, &walk] {
             write(&project.join(file), &text);
         }
@@ -1196,88 +892,59 @@ fn no_emit_large_project_reports_like_fresh_runs() {
         );
         let fallback_info = read(&fallback.join("tsconfig.tsbuildinfo"));
         let walk_info = read(&walk.join("tsconfig.tsbuildinfo"));
-        assert_eq!(
-            without_file_infos(&fallback_info),
-            without_file_infos(&walk_info),
-            "{step}: build info outside fileInfos in {at}"
-        );
-        // The build info writes a signature only where it is not the
-        // version. Until the global change, only `a.ts` gets one in the
-        // fallback (`b0.ts` has one importer, so it uses its version); Go's
-        // walk gives one to at least each importer of `a.ts`.
-        let signatures = |info: &str| info.matches("\"signature\":").count();
-        let Some(fallback_signatures) = fallback_signatures else {
-            assert_eq!(fallback_info, walk_info, "{step}: build info in {at}");
-            continue;
-        };
-        assert_eq!(
-            signatures(&fallback_info),
-            fallback_signatures,
-            "{step}: {fallback_info}"
-        );
-        if fallback_signatures > 0 {
-            assert!(
-                signatures(&walk_info) > NO_EMIT_LARGE_IMPORTERS,
-                "{step}: {walk_info}"
-            );
-        }
+        assert_eq!(fallback_info, walk_info, "{step}: build info in {at}");
     }
     let _ = fs::remove_dir_all(&root);
 }
 
 /// The steps of `no_emit_large_project_reports_like_fresh_runs`: (step, file,
-/// its text, error lines, signatures in the fallback's build info). `None`:
-/// the whole build info is Go's, the signatures too.
+/// its text, error lines).
 ///
 /// A change of `Shape` that gives the 40 indirect importers an error, its
 /// revert, an error in `a.ts` that keeps its d.ts, its fix, a second change
 /// of `Shape`, a change of `b0.ts` (only `c0.ts` imports it) that gives
 /// `c0.ts` an error, its revert and a run with no change. Then (t3inc3) a
 /// change of `g.ts`, which affects the global scope, so every file is checked
-/// again and computes its d.ts signature, as in Go; its revert; and an edit
+/// again; its revert; and an edit
 /// of `a.ts` that keeps its d.ts, which then checks only `a.ts`, as in Go (a
 /// walk skip would store the versions of its closure).
-fn no_emit_large_steps() -> Vec<(&'static str, &'static str, String, usize, Option<usize>)> {
+fn no_emit_large_steps() -> Vec<(&'static str, &'static str, String, usize)> {
     let a = no_emit_large_a;
     let (a_ts, b0_ts, g_ts) = ("src/a.ts", "src/b0.ts", "src/g.ts");
     let wide = 1 + NO_EMIT_LARGE_IMPORTERS;
     vec![
-        ("cold", a_ts, a("x: number", "1"), 1, Some(0)),
-        ("wide change", a_ts, a("x: string", "\"1\""), wide, Some(1)),
-        ("revert", a_ts, a("x: number", "1"), 1, Some(1)),
-        ("error in a.ts", a_ts, a("x: number", "\"1\""), 2, Some(1)),
-        ("fix", a_ts, a("x: number", "1"), 1, Some(1)),
+        ("cold", a_ts, a("x: number", "1"), 1),
+        ("wide change", a_ts, a("x: string", "\"1\""), wide),
+        ("revert", a_ts, a("x: number", "1"), 1),
+        ("error in a.ts", a_ts, a("x: number", "\"1\""), 2),
+        ("fix", a_ts, a("x: number", "1"), 1),
         (
             "second wide change",
             a_ts,
             a("x: number; y?: number", "1"),
             1,
-            Some(1),
         ),
         (
             "narrow change",
             b0_ts,
             "export const v0 = { x: \"0\" };\n".into(),
             2,
-            Some(1),
         ),
-        ("narrow revert", b0_ts, no_emit_large_b(0), 1, Some(1)),
-        ("no change", b0_ts, no_emit_large_b(0), 1, Some(1)),
-        ("global change", g_ts, no_emit_large_g("string"), 2, None),
-        ("global revert", g_ts, no_emit_large_g("number"), 1, None),
-        ("same d.ts", a_ts, a("x: number; y?: number", "2"), 1, None),
+        ("narrow revert", b0_ts, no_emit_large_b(0), 1),
+        ("no change", b0_ts, no_emit_large_b(0), 1),
+        ("global change", g_ts, no_emit_large_g("string"), 2),
+        ("global revert", g_ts, no_emit_large_g("number"), 1),
+        ("same d.ts", a_ts, a("x: number; y?: number", "2"), 1),
     ]
 }
 
-/// t3inc3: an emitting build, `--noEmit` runs, then emitting builds again, on
-/// the project of `no_emit_large_project_reports_like_fresh_runs` with
-/// `declaration` and `outDir` in place of `noEmit`. An emitting build leaves
-/// no file pending, so the `--noEmit` runs must take Go's walk and Go's own
-/// signature of `b0.ts`: else the next build writes more files than Go's
-/// (`c<i>.js` after the change of `Shape`, `c0.js` after the edit of
-/// `b0.ts`). Each run must print what a project that runs Go's walk
-/// (`GOPORT_DTS_WALK_FALLBACK=0`) prints, `--listEmittedFiles` too, and
-/// write the same build info.
+/// t3inc3: a build, `--noEmit` runs, then builds again, on the project of
+/// `no_emit_large_project_reports_like_fresh_runs` with `declaration` and
+/// `outDir` in place of `noEmit`. Each run must print what a project that
+/// runs Go's walk (`GOPORT_DTS_WALK_FALLBACK=0`) prints,
+/// `--listEmittedFiles` too, and write the same build info. (Since DEL-003
+/// deleted emit, no build writes a source output, and a changed file's
+/// signature is its version on both paths, so they must agree.)
 // PORT: no Go counterpart; Go always runs the walk.
 #[test]
 fn no_emit_runs_between_builds_keep_go_emits() {
@@ -1400,32 +1067,6 @@ fn tsgo_no_emit(project: &Path, args: &[&str], walk: bool) -> Report {
     }
 }
 
-/// `build_info` without the value of its `fileInfos` key, a JSON array.
-fn without_file_infos(build_info: &str) -> String {
-    let key = "\"fileInfos\":";
-    let start = build_info.find(key).expect("build info has fileInfos") + key.len();
-    let bytes = build_info.as_bytes();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut i = start;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if in_string => i += 1,
-            b'"' => in_string = !in_string,
-            b'[' | b'{' if !in_string => depth += 1,
-            b']' | b'}' if !in_string => {
-                depth -= 1;
-                if depth == 0 {
-                    return format!("{}{}", &build_info[..start], &build_info[i + 1..]);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    panic!("the fileInfos array of the build info does not end");
-}
-
 /// The diagnostic lines of a tsc report.
 fn error_lines(report: &str) -> Vec<&str> {
     report
@@ -1449,29 +1090,6 @@ fn run_live_programs(cwd: &Path, args: &[&str]) {
         cwd.display(),
         String::from_utf8_lossy(&run.stderr)
     );
-}
-
-/// Runs a fresh `goport_emit -p <config> --outDir <out_dir>` in `cwd`.
-// Only the Unix-only test `three_live_projects_report_like_fresh_runs` uses this.
-#[cfg(unix)]
-fn goport_emit(cwd: &Path, config: &str, out_dir: &str) -> Report {
-    let run = Command::new(env!("CARGO_BIN_EXE_goport_emit"))
-        .args(["-p", config, "--outDir", out_dir])
-        .current_dir(cwd)
-        .output()
-        .expect("run goport_emit");
-    let status = run.status.code().expect("goport_emit exited with a code");
-    assert_ne!(
-        status,
-        EXIT_UNPORTED,
-        "goport_emit hit unported code in {}:\n{}",
-        cwd.display(),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    Report {
-        stdout: String::from_utf8(run.stdout).expect("goport_emit stdout is UTF-8"),
-        status,
-    }
 }
 
 /// Reads `report.txt` and `status` of one `live` program dir.

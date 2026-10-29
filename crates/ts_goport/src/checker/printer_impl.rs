@@ -231,7 +231,7 @@ impl Checker {
             create_printer_with_remove_comments(emit_context)
         };
         let source_file = source_file_of_enclosing(enclosing_declaration);
-        p.write_exported(type_node, source_file, writer.clone(), None);
+        p.write_exported(type_node, source_file, writer.clone());
         // PERF: printfast1. Go `writer.String()` hands out the builder's
         // bytes with no copy (strings.Builder); the writer is not used again.
         let result = writer.borrow_mut().take_string();
@@ -343,7 +343,7 @@ impl Checker {
             )
         }; // TODO: GH#18217
         let inner: Rc<RefCell<dyn EmitTextWriter>> = writer.clone();
-        printer_.write_exported(entity, source_file, inner, None); // TODO: GH#18217
+        printer_.write_exported(entity, source_file, inner); // TODO: GH#18217
         let text = writer.borrow().string();
         text
     }
@@ -403,13 +403,13 @@ impl Checker {
         if flags.intersects(TypeFormatFlags::MULTILINE_OBJECT_LITERALS) {
             let writer = Rc::new(RefCell::new(new_text_writer("\n", 0)));
             let inner: Rc<RefCell<dyn EmitTextWriter>> = writer.clone();
-            p.write_exported(sig, source_file, inner, None);
+            p.write_exported(sig, source_file, inner);
             let text = writer.borrow().string();
             return text;
         }
         let writer = Rc::new(RefCell::new(get_single_line_string_writer()));
         let inner: Rc<RefCell<dyn EmitTextWriter>> = writer.clone();
-        p.write_exported(sig, source_file, inner, None);
+        p.write_exported(sig, source_file, inner);
         let text = writer.borrow().string();
         text
     }
@@ -450,7 +450,7 @@ impl Checker {
         let mut printer_ = create_printer_with_remove_comments(emit_context);
         let source_file = source_file_of_enclosing(enclosing_declaration);
         let inner: Rc<RefCell<dyn EmitTextWriter>> = writer.clone();
-        printer_.write_exported(predicate, source_file, inner, None);
+        printer_.write_exported(predicate, source_file, inner);
         let text = writer.borrow().string();
         text
     }

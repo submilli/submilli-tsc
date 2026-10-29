@@ -48,23 +48,6 @@ let c = 1; c();
 export const r = { id: "a", n: 1 };
 "#;
 
-/// Go's `out/a.js` for `TWO_DIRECTIVES_JS`.
-const TWO_DIRECTIVES_GO_EMIT: &str = r#"// @ts-ignore
-let a = 1;
-a();
-// @ts-ignore
-let c = 1;
-c();
-/**
- * @typedef {{
- *   id: string, // @ts-ignore legacy field
- *   n: number
- * }} Row
- */
-/** @type {Row} */
-export const r = { id: "a", n: 1 };
-"#;
-
 /// The issue's repro 1: the parse panicked.
 #[test]
 fn js_directive_in_jsdoc_type_after_two_directives() {
@@ -79,8 +62,7 @@ fn js_directive_in_jsdoc_type_after_two_directives() {
         ],
     );
     assert_eq!((code, output.as_str()), (Some(0), ""));
-    let emitted = fs::read_to_string(dir.join("out/a.js")).unwrap();
-    assert_eq!(emitted, TWO_DIRECTIVES_GO_EMIT);
+    // PORT: the check of the emitted `out/a.js` went with emit (DEL-003).
     fs::remove_dir_all(&dir).unwrap();
 }
 

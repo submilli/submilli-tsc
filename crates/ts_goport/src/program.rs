@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod go_frontend;
 pub(crate) use go_frontend::cached_lazy_js_doc;
+pub mod emit_result;
 pub mod ls_program;
 
 // ---------------------------------------------------------------------------
@@ -331,9 +332,6 @@ pub fn wait_for_background_releases() {
 struct CheckerPool {
     workers: Vec<std::sync::mpsc::Sender<Job>>,
     threads: Vec<std::thread::JoinHandle<()>>,
-    /// The program's emit pool, made on its first job
-    /// (`send_emit_pool_jobs`). It stops with the checkers.
-    emit: Option<EmitPool>,
     /// How the checkers hand their symbol ids back to the loading thread
     /// (`carry_symbol_ids`). None for a pool that does not, or did.
     carry: Option<IdCarry>,
@@ -408,13 +406,12 @@ impl CheckerPool {
 
     /// Sends each worker the job that drops its checker and frees its
     /// synthetic nodes and synthetic flow nodes, closes the job queues and
-    /// returns the worker threads, with the threads of the emit pool.
+    /// returns the worker threads.
     fn stop(mut self) -> Vec<std::thread::JoinHandle<()>> {
         self.carry_symbol_ids(self.carry.is_some_and(|carry| carry.single));
         let CheckerPool {
             workers,
-            mut threads,
-            emit,
+            threads,
             carry: _,
             pending: _,
         } = self;
@@ -423,7 +420,6 @@ impl CheckerPool {
         // a released program frees them here.
         for worker in &workers {
             let _ = worker.send(Box::new(|| {
-                stop_dts_twin();
                 drop(WORKER_CHECKER.with(|slot| slot.borrow_mut().take()));
                 free_synthetic_nodes();
                 crate::checker::free_synthetic_flows();
@@ -431,9 +427,6 @@ impl CheckerPool {
             }));
         }
         drop(workers);
-        if let Some(emit) = emit {
-            threads.extend(emit.stop());
-        }
         threads
     }
 
@@ -498,310 +491,6 @@ impl CheckerPool {
     }
 }
 
-/// PORT: not in Go. The emit pool of a program: threads with no checker
-/// that run the JS part of each file whose JS transforms make no checker
-/// call (`emitter::emitter::js_emit_needs_checker`). Go runs every file's
-/// emit on its own goroutine (`Program.Emit` queues one task per file on a
-/// `core.WorkGroup`) and locks the checker only for each resolver call. A
-/// Rust checker stays on its thread, so the rest of the emit stays there.
-///
-/// The threads take jobs from one shared queue, in the order they are
-/// sent. Each thread starts from a `WorkerSeed`, like a checker worker.
-struct EmitPool {
-    queue: std::sync::mpsc::Sender<Job>,
-    threads: Vec<std::thread::JoinHandle<()>>,
-    /// Set by `stop`: when the queue closes, the threads free their
-    /// synthetic nodes. Else they end with the process and leak them, as
-    /// the checker workers do.
-    released: Arc<std::sync::atomic::AtomicBool>,
-    /// The jobs sent so far (`emit_pool_job_count`).
-    jobs: usize,
-    /// Each job holds a clone of this token until it ends.
-    /// `send_checker_barrier` puts a value in it and takes a new token, so
-    /// the value drops when the jobs sent before have ended.
-    token: Arc<PoolToken>,
-}
-
-/// The values that `send_checker_barrier` keeps until the emit pool jobs
-/// that hold this token have ended (`EmitPool::token`).
-#[derive(Default)]
-struct PoolToken(Mutex<Vec<Box<dyn Send>>>);
-
-impl EmitPool {
-    /// Closes the queue and returns the threads. Each thread ends after the
-    /// jobs already sent and frees its synthetic nodes.
-    fn stop(self) -> Vec<std::thread::JoinHandle<()>> {
-        self.released
-            .store(true, std::sync::atomic::Ordering::Release);
-        drop(self.queue);
-        self.threads
-    }
-}
-
-/// The most threads of an emit pool.
-const MAX_EMIT_THREADS: usize = 32;
-
-/// The threads of a new emit pool of the current program: one per core (Go
-/// runs the emit on GOMAXPROCS goroutines), at most `MAX_EMIT_THREADS`, but
-/// 0 (no pool) when the cores are not more than the checkers. With no spare
-/// core the pool only competes with the checker threads, and each d.ts part
-/// loses the caches that its JS part warmed (effect at 4 cores and 4
-/// checkers: +1.6% wall, +30 MiB). When the process may run on
-/// `WIDE_CORES` CPUs or more and they hold SMT siblings (fewer physical
-/// cores than CPUs), the pool gets the physical cores that the checkers do
-/// not use. `GOPORT_EMIT_THREADS` sets the count at any core count (same
-/// maximum); 0 turns the pool off, so every emit runs on the checker
-/// threads as before the pool.
-// PERF (perf11 effecttail E9, host D, effect emit, perf10 release tsgo, 30
-// paired rounds): at 32 threads (16 cores) a pool of 12 took 0.95% and
-// 1.25% less wall time than 32 (-7 to -9 ms, peak RSS -29 MiB); the 32
-// pool threads shared cores and L3 with the checkers. At 16 threads on 16
-// cores 12 was neutral, so the rule leaves CPUs without siblings alone.
-// perf10 found a pool of 4 17 ms faster on mini-743d (16 threads, 8 cores).
-fn emit_thread_count() -> usize {
-    static SET: OnceLock<Option<usize>> = OnceLock::new();
-    let set = *SET.get_or_init(|| {
-        std::env::var("GOPORT_EMIT_THREADS")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-    });
-    set.unwrap_or_else(|| {
-        let cores = available_cores();
-        let checkers = checker_count();
-        if cores <= checkers {
-            return 0;
-        }
-        if cores >= WIDE_CORES
-            && let Some(physical) = physical_core_count()
-            && physical < cores
-        {
-            return physical.saturating_sub(checkers);
-        }
-        cores
-    })
-    .min(MAX_EMIT_THREADS)
-}
-
-/// Makes the emit pool of the current program with `count` threads.
-fn create_emit_pool(count: usize) -> EmitPool {
-    let (queue, receiver) = std::sync::mpsc::channel::<Job>();
-    let receiver = Arc::new(Mutex::new(receiver));
-    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let threads = (0..count)
-        .map(|index| {
-            let seed = WorkerSeed::take();
-            let receiver = Arc::clone(&receiver);
-            let released = Arc::clone(&released);
-            crate::core::GoThread::new()
-                .name(format!("emit-{index}"))
-                .stack_size(crate::gostd::stack::max_stack_size())
-                .spawn(move || {
-                    seed.install();
-                    loop {
-                        // Hold the lock only to take a job.
-                        let job = receiver
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .recv();
-                        let Ok(job) = job else { break };
-                        job();
-                    }
-                    // Like a checker worker (see `create_checkers`): a
-                    // released program frees the synthetic nodes, the end of
-                    // the process leaks them.
-                    if released.load(std::sync::atomic::Ordering::Acquire) {
-                        free_synthetic_nodes();
-                    } else {
-                        forget_synthetic_nodes();
-                    }
-                })
-        })
-        .collect();
-    EmitPool {
-        queue,
-        threads,
-        released,
-        jobs: 0,
-        token: Arc::default(),
-    }
-}
-
-/// True when this emit can send JS parts to the emit pool: the pool is on
-/// (`emit_thread_count`), the program is not `--singleThreaded` (Go's
-/// single-threaded work group runs the emits last-queued-first on one
-/// goroutine), no trace is written (a trace keeps each file's emit events
-/// on one thread, as today), and the caller is not a checker thread.
-/// Only the compile path emits through `program_emit`; the language server
-/// does not.
-pub fn emit_pool_enabled() -> bool {
-    emit_thread_count() > 0
-        && !single_threaded()
-        && crate::tracing::get().is_none()
-        && worker_index().is_none()
-}
-
-/// The result of a job on the emit pool (`send_emit_pool_jobs`) or on a
-/// d.ts twin (`send_dts_twin_job`).
-pub struct EmitPoolJob<R>(JobReceiver<R>);
-
-impl<R> EmitPoolJob<R> {
-    /// Waits for the job. `Err` holds the payload of its panic.
-    pub fn join(self) -> std::thread::Result<R> {
-        self.0.recv().expect("emit thread stopped")
-    }
-}
-
-/// PORT: not in Go (perf). The twin of a checker worker: a thread that
-/// prints the JS and d.ts parts whose transforms ran on the checker
-/// (`program_emit`), so the checker can go on with its next file. The
-/// transforms call the emit resolver, so they stay on the checker, and each
-/// checker's d.ts text depends on its own check. The prints need no checker:
-/// Go `emitJSFile` gives its printer no handlers, and the only print handler
-/// of Go `emitDeclarationFile` maps declaration map positions through the
-/// span map of a content-mapped source file. Go runs each file's emit on its
-/// own goroutine and locks the checker only for each resolver call.
-///
-/// The twin shares the checker's synthetic chunk numbers
-/// (`share_synthetic_chunks`), so a handle names the same node on both
-/// threads, and each job brings the nodes that its print reads
-/// (`PrintPack`). The pool threads cannot print these trees: their chunk
-/// numbers and their thread-local maps keyed by node are their own. The
-/// twin runs its jobs in the order they are sent. It is made on the first
-/// job of its checker, and it stops with the checker pool
-/// (`CheckerPool::stop`).
-struct DtsTwin {
-    queue: std::sync::mpsc::Sender<Job>,
-    thread: std::thread::JoinHandle<()>,
-    /// Set by `stop_dts_twin`: the twin frees its synthetic nodes when its
-    /// queue closes. Else it ends with the process and leaks them, like its
-    /// checker.
-    released: Arc<std::sync::atomic::AtomicBool>,
-}
-
-/// The jobs sent to d.ts twins in this process (`dts_twin_job_count`).
-static DTS_TWIN_JOBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Makes the d.ts twin of this checker worker. It starts from the current
-/// program and its tables, and from an empty synthetic arena that shares
-/// the chunk counters of this thread.
-fn create_dts_twin() -> DtsTwin {
-    let index = worker_index().expect("a d.ts twin belongs to a checker thread");
-    let chunks = share_synthetic_chunks();
-    let program = prog();
-    let tables = current_tables();
-    let (queue, receiver) = std::sync::mpsc::channel::<Job>();
-    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let thread_released = Arc::clone(&released);
-    let thread = crate::core::GoThread::new()
-        .name(format!("dts-twin-{index}"))
-        .stack_size(crate::gostd::stack::max_stack_size())
-        .spawn(move || {
-            crate::core::set_thread_program(Some(program));
-            if let Some(tables) = tables {
-                TABLES.with(|cache| *cache.borrow_mut() = Some(tables));
-            }
-            install_twin_synthetic_arena(chunks);
-            for job in receiver {
-                job();
-            }
-            if thread_released.load(std::sync::atomic::Ordering::Acquire) {
-                free_synthetic_nodes();
-            } else {
-                forget_synthetic_nodes();
-            }
-        });
-    DtsTwin {
-        queue,
-        thread,
-        released,
-    }
-}
-
-/// Sends `f` to the d.ts twin of this checker worker, which is made on the
-/// first call, and returns where its result arrives. Checker threads only.
-pub fn send_dts_twin_job<R: Send + 'static>(
-    f: impl FnOnce() -> R + Send + 'static,
-) -> EmitPoolJob<R> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let job: Job = Box::new(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        let _ = sender.send(result);
-    });
-    DTS_TWIN.with(|twin| {
-        twin.borrow_mut()
-            .get_or_insert_with(create_dts_twin)
-            .queue
-            .send(job)
-            .expect("d.ts twin stopped");
-    });
-    DTS_TWIN_JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    EmitPoolJob(receiver)
-}
-
-/// Stops the d.ts twin of this checker worker, if it has one: the twin ends
-/// after the jobs already sent and frees its synthetic nodes, and this
-/// waits for it.
-fn stop_dts_twin() {
-    let Some(twin) = DTS_TWIN.with(|twin| twin.borrow_mut().take()) else {
-        return;
-    };
-    twin.released
-        .store(true, std::sync::atomic::Ordering::Release);
-    drop(twin.queue);
-    let _ = twin.thread.join();
-}
-
-/// The number of jobs sent to d.ts twins in this process so far. Tests use
-/// it to see that the twins ran.
-pub fn dts_twin_job_count() -> usize {
-    DTS_TWIN_JOBS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Sends `jobs` to the emit pool of the current program, in order, and
-/// returns where each result arrives. The first call makes the pool (and
-/// the checker pool, which binds the program) with one thread per job, up
-/// to `emit_thread_count`. A job must not use a checker. Loading thread
-/// only.
-pub fn send_emit_pool_jobs<R: Send + 'static>(
-    jobs: Vec<impl FnOnce() -> R + Send + 'static>,
-) -> Vec<EmitPoolJob<R>> {
-    if jobs.is_empty() {
-        return Vec::new();
-    }
-    with_pool(|pool| {
-        let emit = pool
-            .emit
-            .get_or_insert_with(|| create_emit_pool(emit_thread_count().clamp(1, jobs.len())));
-        emit.jobs += jobs.len();
-        jobs.into_iter()
-            .map(|f| {
-                let (sender, receiver) = std::sync::mpsc::channel();
-                let token = Arc::clone(&emit.token);
-                let job: Job = Box::new(move || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-                    let _ = sender.send(result);
-                    drop(token);
-                });
-                emit.queue.send(job).expect("emit thread stopped");
-                EmitPoolJob(receiver)
-            })
-            .collect()
-    })
-}
-
-/// The number of jobs sent to the emit pool of the current program so far.
-/// Tests use it to see that the pool ran.
-pub fn emit_pool_job_count() -> usize {
-    let id = prog().id;
-    POOLS.with(|pools| {
-        pools
-            .borrow()
-            .get(&id)
-            .and_then(|pool| pool.emit.as_ref())
-            .map_or(0, |emit| emit.jobs)
-    })
-}
-
 /// Work for one checker worker. It runs on the worker thread, where
 /// `with_checker_at` reaches that worker's checker.
 type Job = Box<dyn FnOnce() + Send>;
@@ -863,8 +552,6 @@ pub(crate) struct VersionTables {
     /// fastmode1: set by the first check pass of the pool, which is the
     /// only one that steals (`start_stealing_group_do`). Not in Go.
     steal_pass_done: AtomicBool,
-    /// Go `Program.declarationDiagnosticCache`.
-    declaration_diagnostic_cache: Mutex<FxHashMap<Node, Vec<Diagnostic>>>,
     /// The file system answers of Go `p.Host().FS()`, a `cachedvfs.FS`
     /// (compiler/host.go:52), that worker threads read
     /// (`go_frontend::file_exists`). Only its `file_exists` part is used.
@@ -937,7 +624,6 @@ impl VersionTables {
             file_meta,
             file_associations: OnceLock::new(),
             steal_pass_done: AtomicBool::new(false),
-            declaration_diagnostic_cache: Mutex::new(FxHashMap::default()),
             host_fs_cache: Default::default(),
             package_json_cache: Arc::default(),
             go: None,
@@ -1234,25 +920,14 @@ pub fn bound_symbols_of(program: &'static GoProgram) -> Option<BoundSymbols> {
 
 /// Frees the tables of program `id` when no other thread holds them: takes
 /// them from the slot and from this thread's copy. With
-/// `keep_version_tables` they stay, and only the declaration diagnostic
-/// cache is emptied, as before.
+/// `keep_version_tables` they stay.
 /// Takes the tables of program `id` out of its slot and out of this
 /// thread's cache. The caller frees them when it drops the result (other
 /// threads can still hold them).
 fn release_tables(id: u32, state: &ProgramState) -> Option<Arc<VersionTables>> {
     let slot = match &state.tables {
         TablesSlot::Version(slot) if !keep_version_tables() => slot,
-        TablesSlot::Version(slot) => {
-            let tables = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            if let Some(tables) = tables {
-                clear_declaration_diagnostic_cache(&tables);
-            }
-            return None;
-        }
-        TablesSlot::Leaked(tables) => {
-            clear_declaration_diagnostic_cache(tables);
-            return None;
-        }
+        TablesSlot::Version(_) | TablesSlot::Leaked(_) => return None,
     };
     let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
     let cached = TABLES.with(|cache| {
@@ -1263,15 +938,6 @@ fn release_tables(id: u32, state: &ProgramState) -> Option<Arc<VersionTables>> {
     // Dropped after the lock and the borrow end.
     drop(cached);
     taken
-}
-
-fn clear_declaration_diagnostic_cache(tables: &VersionTables) {
-    drop(std::mem::take(
-        &mut *tables
-            .declaration_diagnostic_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    ));
 }
 
 /// A weak handle to the tables of a program version. Tests use it to see
@@ -1695,9 +1361,7 @@ fn trace_bind_source_file(file: Node) -> Option<crate::tracing::Pop> {
 
 /// The state of this thread that binding must not change: synthetic nodes,
 /// ids and lazy JSDoc. A bind thread starts from a copy of the loading
-/// thread's state, so anything it adds would be lost. The early emit
-/// (`execute::incremental::Program::start_emit`) also reads it:
-/// an emit pool starts from a copy of the same state.
+/// thread's state, so anything it adds would be lost.
 pub(crate) fn bind_thread_fingerprint() -> (usize, (u64, u64), u64, usize) {
     (
         synthetic_slot_count(),
@@ -1846,8 +1510,8 @@ fn wide_cores() -> bool {
 }
 
 /// `physical_cores`, read once: it reads a sysfs file per core. Only a
-/// large load (`ThreadBudget::widen`), a bind of `WIDE_BIND_FILES` files or
-/// the emit pool reads it, and only on `WIDE_CORES` CPUs or more.
+/// large load (`ThreadBudget::widen`) or a bind of `WIDE_BIND_FILES` files
+/// reads it, and only on `WIDE_CORES` CPUs or more.
 fn physical_core_count() -> Option<usize> {
     static PHYSICAL: OnceLock<Option<usize>> = OnceLock::new();
     *PHYSICAL.get_or_init(physical_cores)
@@ -2509,8 +2173,8 @@ fn take_early_bind() -> Option<EarlyBind> {
 // files. It reads the lists and marks of the parse, and walks the nodes of
 // an unchecked JS file only when its parse made a decorated parameter. That
 // walk computes the subtree facts of the whole file, on this thread, before
-// the binds start. A program that does not reach `bind_all` (the
-// `program_created` hook of `goport_emit` can stop it) keeps the binds
+// the binds start. A program that does not reach `bind_all` (a bin's
+// `program_created` hook can stop it) keeps the binds
 // until the process ends. A hit on a bind
 // thread fails its bind, so these threads count no unported hit
 // (`core::skip_unported_hits`): the serial bind of `bind_all` counts it,
@@ -3570,28 +3234,6 @@ pub fn get_source_file_from_reference(origin: Node, r: &FileReference) -> Node {
     with_go(|go| go.get_source_file_from_reference(origin, r))
 }
 
-// Go: outputpaths/outputpaths.go:52 GetOutputPathsFor, called by
-// compiler/emitHost.go:91 emitHost.GetOutputPathsFor and Program.Emit with
-// the program options.
-// PORT: Go reads three fields of the source file; the third, the content
-// mapper (#4712), went with the content mappers (DEL-001). It is named for
-// the emit host method so it does not clash with the frontend
-// `get_output_paths_for` in the frontend prelude.
-pub fn get_output_paths_for_source_file(
-    file: Node,
-    host: &dyn crate::frontend::outputpaths::OutputPathsHost,
-    force: crate::frontend::outputpaths::ForceEmitPaths,
-) -> crate::frontend::outputpaths::OutputPaths {
-    let info = source_file_info(file);
-    crate::frontend::outputpaths::get_output_paths_for_file(
-        &info.file_name,
-        info.script_kind,
-        options(),
-        host,
-        force,
-    )
-}
-
 // Go: compiler/program.go:2241 GetJSXRuntimeImportSpecifier
 // Go: compiler/fileloader.go:853 jsxRuntimeImportSpecifier (the value the loader records)
 // PORT: the Go frontend loader records the value and its synthetic import
@@ -3668,8 +3310,6 @@ thread_local! {
     /// Set on a worker thread when `CheckerPool::stop` freed its checker and
     /// synthetic nodes.
     static WORKER_RELEASED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The d.ts twin of a worker thread (`send_dts_twin_job`).
-    static DTS_TWIN: RefCell<Option<DtsTwin>> = const { RefCell::new(None) };
 }
 
 /// The thread-local state that a checker worker starts from: the current
@@ -4045,7 +3685,6 @@ fn start_checkers(count: usize) -> CheckerPool {
     CheckerPool {
         workers,
         threads,
-        emit: None,
         carry,
         pending: Arc::default(),
     }
@@ -4053,16 +3692,11 @@ fn start_checkers(count: usize) -> CheckerPool {
 
 /// PORT: not in Go (perf). Sends each checker thread of the current
 /// program a job that borrows no checker and drops a value that `signal`
-/// makes. It runs after the jobs sent to that thread before. When the
-/// thread has a d.ts twin, the job sends the value on to the twin, which
-/// drops it after its own jobs (the prints of the emit parts, which wait for
-/// their JS parts on the emit pool). When the program has an emit pool, one
-/// more value drops when the pool jobs sent before have ended
-/// (`EmitPool::token`). So when every value has dropped, the check and emit
-/// jobs sent before are done; a value also drops when its job can no longer
-/// run (the thread ended). Returns how many values it made: 0 when the
-/// program has no checker pool on this thread. `tsc -b` learns this way
-/// that the check and emit that a task started are done
+/// makes. It runs after the jobs sent to that thread before, so when every
+/// value has dropped, the check jobs sent before are done; a value also
+/// drops when its job can no longer run (the thread ended). Returns how many
+/// values it made: 0 when the program has no checker pool on this thread.
+/// `tsc -b` learns this way that the check that a task started is done
 /// (build/orchestrator.rs `build_all_tasks`).
 pub fn send_checker_barrier<T: Send + 'static>(signal: impl Fn() -> T) -> usize {
     let id = prog().id;
@@ -4074,31 +3708,11 @@ pub fn send_checker_barrier<T: Send + 'static>(signal: impl Fn() -> T) -> usize 
         for worker in &pool.workers {
             let value = signal();
             worker
-                .send(Box::new(move || drop_after_dts_twin(value)))
+                .send(Box::new(move || drop(value)))
                 .expect("checker thread stopped");
         }
-        let Some(emit) = &mut pool.emit else {
-            return pool.workers.len();
-        };
-        let token = std::mem::take(&mut emit.token);
-        token
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Box::new(signal()));
-        pool.workers.len() + 1
+        pool.workers.len()
     })
-}
-
-/// Drops `value` on the d.ts twin of this checker worker after the jobs
-/// sent to the twin before, or at once when the worker has no twin or its
-/// twin stopped.
-fn drop_after_dts_twin<T: Send + 'static>(value: T) {
-    DTS_TWIN.with(|twin| match twin.borrow().as_ref() {
-        // A failed send drops the job, and the value with it.
-        Some(twin) => drop(twin.queue.send(Box::new(move || drop(value)))),
-        None => drop(value),
-    });
 }
 
 /// Runs `f` with the checker pool of the current program, made first when
@@ -4271,7 +3885,7 @@ pub fn send_type_checker_job_for_file<R: Send + 'static>(
     CheckerJob::Sent(send_job(index, f))
 }
 
-// PORT: replaces EmitResolver.checkerMu. Lends checker `index` to `f`. Only
+// PORT: replaces Go's checker mutex. Lends checker `index` to `f`. Only
 // the worker thread of that checker can do this; the checker is borrowed
 // for the call, so `f` must not ask for it again.
 pub fn with_checker_at<R>(index: usize, f: impl FnOnce(&mut Checker) -> R) -> R {
@@ -4377,10 +3991,7 @@ fn start_checker_group_do(
 /// True when the first check pass of the current program steals
 /// (`StealQueues`): fast mode with `GOPORT_FAST_STEAL=1`
 /// (`crate::fast_mode::steal`), more than one checker, and not `--noCheck`
-/// (that pass checks nothing). The early emit waits for the check then
-/// (`emitter::program_emit::early_emit_options_allow`): an emit job goes to
-/// the checker of its file when it is sent, and a stolen file moves to
-/// another checker. Loading thread only.
+/// (that pass checks nothing). Loading thread only.
 pub(crate) fn stealing_check() -> bool {
     crate::fast_mode::steal() && !options().no_check.is_true() && checker_count() > 1
 }
@@ -4804,95 +4415,9 @@ pub fn get_global_diagnostics() -> Vec<Diagnostic> {
     pool_get_global_diagnostics()
 }
 
-// Go: compiler/program.go:1504 GetDeclarationDiagnostics
-// PORT: each file's work runs on the thread of the file's checker, where its
-// emit resolver can reach that checker. Files of different checkers run in
-// parallel; the results merge in file order.
-pub fn get_declaration_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    let files = if source_file.is_some() {
-        vec![source_file]
-    } else {
-        source_files()
-    };
-    // Go `collectDiagnosticsFromFiles` (program.go:702 at N') queues one job
-    // per file. With --singleThreaded its `core.singleThreadedWorkGroup` runs
-    // them last-queued-first (core/workgroup.go:67, pop :78), so the files
-    // are checked for declaration diagnostics in reverse file order. The
-    // order decides which file's declaration emit first resolves a shared
-    // type, and so the checker's Symbols count. The results stay in file
-    // order.
-    let last_queued_first = single_threaded();
-    let mut queued = files;
-    if last_queued_first {
-        queued.reverse();
-    }
-    let mut results: Vec<Vec<Diagnostic>> = if worker_index().is_some() {
-        queued
-            .into_iter()
-            .map(get_declaration_diagnostics_for_file)
-            .collect()
-    } else {
-        let receivers = queued
-            .into_iter()
-            .map(|file| {
-                send_thread_job(checker_index_for_file(file), move || {
-                    get_declaration_diagnostics_for_file(file)
-                })
-            })
-            .collect();
-        wait_jobs(receivers)
-    };
-    if last_queued_first {
-        results.reverse();
-    }
-    sort_and_deduplicate_diagnostics(results.into_iter().flatten().collect())
-}
-
-/// `get_declaration_diagnostics` for one file without the wait: the job runs
-/// on the file's checker thread while the caller sends more (see
-/// `CheckerJob`). `CheckerJob::wait` gives the diagnostics before
-/// `sort_and_deduplicate_diagnostics`.
-pub fn send_declaration_diagnostics_job(source_file: Node) -> CheckerJob<Vec<Diagnostic>> {
-    if worker_index().is_some() {
-        return CheckerJob::Inline(get_declaration_diagnostics_for_file(source_file));
-    }
-    CheckerJob::Sent(send_thread_job(
-        checker_index_for_file(source_file),
-        move || get_declaration_diagnostics_for_file(source_file),
-    ))
-}
-
-// Go: compiler/program.go:1655 getDeclarationDiagnosticsForFile
-fn get_declaration_diagnostics_for_file(source_file: Node) -> Vec<Diagnostic> {
-    if source_file_info(source_file).is_declaration_file {
-        return Vec::new();
-    }
-
-    if let Some(cached) =
-        with_declaration_diagnostic_cache(|cache| cache.get(&source_file).cloned())
-    {
-        return cached;
-    }
-
-    let host = new_emit_host(source_file);
-    let diagnostics = get_declaration_diagnostics_worker(host, source_file);
-    // Go `LoadOrStore`: keep the first stored value.
-    with_declaration_diagnostic_cache(|cache| {
-        cache.entry(source_file).or_insert(diagnostics).clone()
-    })
-}
-
-/// Runs `f` with Go `Program.declarationDiagnosticCache`, locked.
-fn with_declaration_diagnostic_cache<R>(
-    f: impl FnOnce(&mut FxHashMap<Node, Vec<Diagnostic>>) -> R,
-) -> R {
-    with_tables(|tables| {
-        f(&mut tables
-            .declaration_diagnostic_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))
-    })
-}
+// PORT: Go `GetDeclarationDiagnostics` and `getDeclarationDiagnosticsForFile`
+// (program.go:1504, :1655) run the declaration emit transform, which went
+// with emit (DEL-003).
 
 // Go: compiler/emitter.go:540 getSourceFilesToEmit
 // PORT: Go takes a `SourceFileMayBeEmittedHost`; the program functions are that host.
@@ -4920,209 +4445,8 @@ fn is_source_file_not_json(file: Node) -> bool {
     !is_json_source_file(file)
 }
 
-// Go: compiler/emitter.go:553 getDeclarationDiagnostics
-// PORT: renamed from Go `getDeclarationDiagnostics`, because the exported
-// `GetDeclarationDiagnostics` above already has the snake name.
-fn get_declaration_diagnostics_worker(host: Rc<EmitHost>, file: Node) -> Vec<Diagnostic> {
-    // TODO: use p.getSourceFilesToEmit cache
-    // Go `core.SingleElementSlice(file)`: nil for a nil file.
-    let target = [file];
-    let target_source_files = file.is_some().then_some(&target[..]);
-    let full_files: Vec<Node> = get_source_files_to_emit(target_source_files, false, false)
-        .into_iter()
-        .filter(|&f| is_source_file_not_json(f))
-        .collect();
-    if !full_files.iter().any(|&f| f == file) {
-        return Vec::new();
-    }
-    // PORT: Go calls host.Options(), which returns host.program.Options()
-    // (emitHost.go:104). The trait method borrows `host`, but the transformer
-    // needs `&'static`, so read the program options directly.
-    let options = options();
-    // ts#64649 (emitter.go:558): a new emit resolver for a new emit context.
-    let emit_resolver = host.new_emit_resolver(crate::printer::emit_context::new_emit_context());
-    let mut transform =
-        crate::declarations::new_declaration_transformer(host, emit_resolver, options, "", "");
-    transform.transform_source_file_root(file);
-    transform.get_diagnostics()
-}
-
-// Go: compiler/emitHost.go:34 emitHost
-// NOTE: emitHost operations must be thread-safe
-// ts#64649: the host keeps the file checker's `NewEmitResolver`, not one
-// resolver, and each emit makes its own resolver for its emit context
-// (`new_emit_resolver`), so its node builder is cached for that emit.
-pub struct EmitHost {
-    /// Go `newEmitResolver`: a new emit resolver of the file's checker for
-    /// an emit context.
-    new_emit_resolver: Rc<dyn Fn(Rc<EmitContext>) -> Rc<dyn crate::printer::EmitResolver>>,
-}
-
-// Go: compiler/emitHost.go:39 newEmitHost
-// PORT: Go gets the file's checker and a `done` func that releases it. The
-// resolvers that `new_emit_resolver` makes reach their checker themselves
-// (`with_checker_at`), so call it on the thread of the file's checker.
-pub fn new_emit_host(file: Node) -> Rc<EmitHost> {
-    let checker_index = checker_index_for_file(file);
-    new_emit_host_with(Rc::new(move |emit_context| {
-        let resolver: Rc<dyn crate::printer::EmitResolver> =
-            with_checker_at(checker_index, |c| c.new_emit_resolver(emit_context));
-        resolver
-    }))
-}
-
-/// PORT: not in Go. The emit host of a JS part on the emit pool
-/// (`send_emit_pool_jobs`), which has no checker. Its emit resolvers panic
-/// on every call except `emit_context` (`emitter::no_checker`).
-pub fn new_emit_host_without_checker() -> Rc<EmitHost> {
-    new_emit_host_with(Rc::new(|emit_context| {
-        let resolver: Rc<dyn crate::printer::EmitResolver> =
-            Rc::new(crate::emitter::no_checker::NoCheckerEmitResolver { emit_context });
-        resolver
-    }))
-}
-
-/// An emit host whose `new_emit_resolver` is `new_emit_resolver` (Go
-/// `checker.NewEmitResolver` of the file's checker, emitHost.go:43).
-pub fn new_emit_host_with(
-    new_emit_resolver: Rc<dyn Fn(Rc<EmitContext>) -> Rc<dyn crate::printer::EmitResolver>>,
-) -> Rc<EmitHost> {
-    Rc::new(EmitHost { new_emit_resolver })
-}
-
-impl EmitHost {
-    // Go: compiler/emitHost.go:134 emitHost.NewEmitResolver (ts#64649)
-    #[must_use]
-    pub fn new_emit_resolver(
-        &self,
-        emit_context: Rc<EmitContext>,
-    ) -> Rc<dyn crate::printer::EmitResolver> {
-        (self.new_emit_resolver)(emit_context)
-    }
-}
-
-impl crate::frontend::outputpaths::OutputPathsHost for EmitHost {
-    // Go: compiler/emitHost.go:110 emitHost.CommonSourceDirectory
-    fn common_source_directory(&self) -> String {
-        common_source_directory().to_string()
-    }
-
-    // Go: compiler/emitHost.go:109 emitHost.GetCurrentDirectory (at 673a5f17d713; ts#64159 makes it BaseDirectory, compiler/emitHost.go:106)
-    fn get_current_directory(&self) -> String {
-        get_current_directory().to_string()
-    }
-
-    // Go: compiler/emitHost.go:116 emitHost.UseCaseSensitiveFileNames (at 673a5f17d713; ts#64159 makes it CaseSensitivity, compiler/emitHost.go:122)
-    fn use_case_sensitive_file_names(&self) -> bool {
-        use_case_sensitive_file_names()
-    }
-}
-
-// PORT: Go `emitHost` also implements `modulespecifiers.ModuleSpecifierGenerationHost`
-// (GetModeForUsageLocation, GetResolvedModuleFromModuleSpecifier,
-// GetDefaultResolutionModeForFile, FileExists, GetGlobalTypingsCacheLocation,
-// GetNearestAncestorDirectoryWithPackageJson, GetPackageJsonInfo,
-// GetSourceOfProjectReferenceIfOutputIncluded, GetProjectReferenceFromSource,
-// GetRedirectTargets, GetSymlinkCache, ResolveModuleName). That interface is
-// not ported, so those methods are left out until it is.
-impl crate::declarations::DeclarationEmitHost for EmitHost {
-    // Go: compiler/emitHost.go:109 emitHost.GetCurrentDirectory (at 673a5f17d713; ts#64159 makes it BaseDirectory, compiler/emitHost.go:106)
-    fn get_current_directory(&self) -> String {
-        get_current_directory().to_string()
-    }
-
-    // Go: compiler/emitHost.go:116 emitHost.UseCaseSensitiveFileNames (at 673a5f17d713; ts#64159 makes it CaseSensitivity, compiler/emitHost.go:122)
-    fn use_case_sensitive_file_names(&self) -> bool {
-        use_case_sensitive_file_names()
-    }
-
-    // Go: compiler/emitHost.go:100 emitHost.GetSourceFileFromReference
-    fn get_source_file_from_reference(&self, origin: Node, r#ref: &FileReference) -> Node {
-        get_source_file_from_reference(origin, r#ref)
-    }
-
-    // Go: compiler/emitHost.go:91 emitHost.GetOutputPathsFor
-    fn get_output_paths_for(
-        &self,
-        file: Node,
-        force_dts_paths: bool,
-    ) -> Box<dyn crate::declarations::OutputPaths> {
-        // TODO: cache
-        Box::new(get_output_paths_for_source_file(
-            file,
-            self,
-            // #4699: Go `outputpaths.ForceEmitPaths{Dts: forceDtsPaths}`.
-            crate::frontend::outputpaths::ForceEmitPaths {
-                dts: force_dts_paths,
-                js: false,
-                declaration_map: false,
-            },
-        ))
-    }
-
-    // Go: compiler/emitHost.go:96 emitHost.SourceFileMayBeEmitted (#4712)
-    fn source_file_may_be_emitted(&self, file: Node, force_dts_emit: bool) -> bool {
-        source_file_may_be_emitted_worker(file, force_dts_emit, false)
-    }
-}
-
-impl crate::printer::EmitHost for EmitHost {
-    // Go: compiler/emitHost.go:104 emitHost.Options
-    fn options(&self) -> &CompilerOptions {
-        options()
-    }
-
-    // Go: compiler/emitHost.go:105 emitHost.SourceFiles
-    fn source_files(&self) -> Vec<Node> {
-        source_files()
-    }
-
-    // Go: compiler/emitHost.go:116 emitHost.UseCaseSensitiveFileNames (at 673a5f17d713; ts#64159 makes it CaseSensitivity, compiler/emitHost.go:122)
-    fn use_case_sensitive_file_names(&self) -> bool {
-        use_case_sensitive_file_names()
-    }
-
-    // Go: compiler/emitHost.go:109 emitHost.GetCurrentDirectory (at 673a5f17d713; ts#64159 makes it BaseDirectory, compiler/emitHost.go:106)
-    fn get_current_directory(&self) -> String {
-        get_current_directory().to_string()
-    }
-
-    // Go: compiler/emitHost.go:110 emitHost.CommonSourceDirectory
-    fn common_source_directory(&self) -> String {
-        common_source_directory().to_string()
-    }
-
-    // Go: compiler/emitHost.go:126 emitHost.IsEmitBlocked
-    fn is_emit_blocked(&self, file: &str) -> bool {
-        is_emit_blocked(file)
-    }
-
-    // Go: compiler/emitHost.go:130 emitHost.WriteFile
-    // PORT: Go writes through the program host file system. Here the emit
-    // caller always passes `EmitOptions.write_file`; without one the
-    // write fails instead of touching the disk.
-    fn write_file(&self, file_name: &str, _text: &str) -> Result<(), String> {
-        Err(format!("no WriteFile callback for {file_name}"))
-    }
-
-    // Go: compiler/emitHost.go:59 emitHost.GetEmitModuleFormatOfFile
-    fn get_emit_module_format_of_file(&self, file: Node) -> ModuleKind {
-        get_emit_module_format_of_file(crate::emitter::emitter::parsed_source_file(file))
-    }
-
-    // Go: compiler/emitHost.go:134 emitHost.NewEmitResolver (ts#64649)
-    fn new_emit_resolver(
-        &self,
-        emit_context: Rc<EmitContext>,
-    ) -> Rc<dyn crate::printer::EmitResolver> {
-        EmitHost::new_emit_resolver(self, emit_context)
-    }
-
-    // Go: compiler/emitHost.go:138 emitHost.IsSourceFileFromExternalLibrary
-    fn is_source_file_from_external_library(&self, file: Node) -> bool {
-        is_source_file_from_external_library(file)
-    }
-}
+// PORT: Go `getDeclarationDiagnostics` (emitter.go:553) and `emitHost`
+// (emitHost.go) went with emit (DEL-003).
 
 // Go: compiler/program.go:1508 FilterNoEmitSemanticDiagnostics
 pub fn filter_no_emit_semantic_diagnostics(
@@ -5510,19 +4834,19 @@ pub fn instantiation_count() -> i32 {
 }
 
 // Go: compiler/program.go:2046 GetDiagnosticsOfAnyProgram
-// PORT: Go calls `program.GetGlobalDiagnostics` and
-// `program.GetDeclarationDiagnostics` directly. They are callbacks here so a
-// caller can guard them the same way as the bind and semantic callbacks.
+// PORT: Go calls `program.GetGlobalDiagnostics` directly. It is a callback
+// here so a caller can guard it the same way as the bind and semantic
+// callbacks. Go's last step, the declaration diagnostics of a `noEmit` (or
+// `skipNoEmitCheckForDtsDiagnostics`) program with declarations on, went
+// with declaration emit (DEL-003), and with it that parameter.
 // Go nil `files` is `None` (#4699). `is_compiler_program` is the Go type
 // assertion `program.(*Program)`: true for a plain program, false for an
 // incremental one.
 pub fn get_diagnostics_of_any_program(
     files: Option<&[Node]>,
-    skip_no_emit_check_for_dts_diagnostics: bool,
     get_bind_diagnostics: &mut dyn FnMut(Node) -> Vec<Diagnostic>,
     get_semantic_diagnostics: &mut dyn FnMut(Node) -> Vec<Diagnostic>,
     get_global_diagnostics: &mut dyn FnMut() -> Vec<Diagnostic>,
-    get_declaration_diagnostics: &mut dyn FnMut(Node) -> Vec<Diagnostic>,
     is_compiler_program: bool,
 ) -> Vec<Diagnostic> {
     // Go `appendDiagnosticsForAllFiles` (a closure over `files`).
@@ -5578,17 +4902,6 @@ pub fn get_diagnostics_of_any_program(
                     // a late sweep would also collect incidental signature-generation globals.
                     all_diagnostics.extend(get_global_diagnostics());
                 }
-            }
-
-            if (skip_no_emit_check_for_dts_diagnostics || options.no_emit.is_true())
-                && options.get_emit_declarations()
-                && all_diagnostics.len() == config_file_parsing_diagnostics_length
-            {
-                append_diagnostics_for_all_files(
-                    files,
-                    &mut all_diagnostics,
-                    get_declaration_diagnostics,
-                );
             }
         }
     }
@@ -6611,73 +5924,6 @@ mod tests {
                 && messages[1].contains(&format!("'\u{FFFD}#{l}@#y' is specified more than once"))
                 && messages[2].contains("'a' is specified more than once"),
             "TS2783 prints Go's private name ids: {messages:?}"
-        );
-    }
-
-    // TS4094 prints `propertySymbol.Name()` for a private or protected
-    // member, and `ast.SymbolName` for a private name, which is
-    // `symbol.Name()` for an object literal `#z` (nodebuilderimpl.go:2777,
-    // 2780). Go holds the class's symbol id in such a name: at pin
-    // 3e9236361fa9 Go prints the lines below with ids 2 (the class
-    // expression) and 1 (`K`), in `--singleThreaded` and in default mode.
-    // The port's name holds a class key, so the message must print Go's id.
-    #[test]
-    fn private_in_base_of_class_expression_prints_go_private_name_ids() {
-        let dir = std::env::temp_dir().join(format!("goport-ts4094-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let globals = "interface Array<T> {}\ninterface Boolean {}\ninterface CallableFunction {}\n\
-                       interface Function {}\ninterface IArguments {}\ninterface NewableFunction {}\n\
-                       interface Number {}\ninterface Object {}\ninterface RegExp {}\n\
-                       interface String {}\n";
-        let a = "export const C = class { private #x = 1; protected #y = 2; };\n\
-                 export function f() { class K { m() { return { #z: 1 }; } } return new K().m(); }\n";
-        std::fs::write(dir.join("globals.d.ts"), globals).unwrap();
-        std::fs::write(dir.join("a.ts"), a).unwrap();
-        let config = dir.join("tsconfig.json");
-        std::fs::write(
-            &config,
-            r#"{ "compilerOptions": { "noLib": true, "types": [], "target": "es2022",
-                 "declaration": true, "emitDeclarationOnly": true },
-                 "files": ["globals.d.ts", "a.ts"] }"#,
-        )
-        .unwrap();
-        let (messages, start) = std::thread::spawn(move || {
-            let program = try_load_version(&config.to_string_lossy(), |_| {})
-                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
-            let scope = crate::core::enter_program(Some(program));
-            let start = next_ids().1;
-            bind_all();
-            let messages: Vec<String> = program
-                .source_files()
-                .flat_map(|file| get_declaration_diagnostics(file.root))
-                .filter(|d| d.code() == 4094)
-                .map(|d| format_diagnostic(&d))
-                .collect();
-            drop(scope);
-            release_program(program);
-            (messages, start)
-        })
-        .join()
-        .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        let (k, c) = (start + 1, start + 2);
-        let property = |name: &str| {
-            format!("Property '{name}' of exported anonymous class type may not be private")
-        };
-        let want = [
-            property("#x"),
-            property("#y"),
-            property(&format!("\u{FFFD}#{c}@#x")),
-            property(&format!("\u{FFFD}#{c}@#y")),
-            property(&format!("\u{FFFD}#{k}@#z")),
-        ];
-        assert!(
-            messages.len() == want.len()
-                && messages
-                    .iter()
-                    .zip(&want)
-                    .all(|(m, w)| m.contains(w.as_str())),
-            "TS4094 prints Go's private name ids: {messages:?}"
         );
     }
 

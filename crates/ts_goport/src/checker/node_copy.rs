@@ -14,7 +14,7 @@
 use crate::prelude::*;
 use crate::printer::{EmitContext, EmitFlags, SymbolAccessibility};
 
-use super::emit_resolver_p1::get_meaning_of_entity_name_reference;
+use super::emit_support::get_meaning_of_entity_name_reference;
 
 // PORT: private accessors for NodeBuilderImpl fields (owned by U11). Clone
 // the handle out, then drop the borrow before any Checker call.
