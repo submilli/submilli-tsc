@@ -378,40 +378,9 @@ impl Checker {
         } else {
             diag::Duplicate_identifier_0
         };
-        // PORT: Go `ast.GetSourceFileOfNode(nil)` returns nil.
-        let source_first = self.get_first_declaration(source);
-        let target_first = self.get_first_declaration(target);
-        let source_symbol_file = if source_first.is_some() {
-            get_source_file_of_node(source_first)
-        } else {
-            Node::NIL
-        };
-        let target_symbol_file = if target_first.is_some() {
-            get_source_file_of_node(target_first)
-        } else {
-            Node::NIL
-        };
-        let is_source_plain_js =
-            is_plain_js_file(source_symbol_file, self.compiler_options.check_js);
-        let is_target_plain_js =
-            is_plain_js_file(target_symbol_file, self.compiler_options.check_js);
         let symbol_name = self.symbol_to_string(source);
-        if !is_source_plain_js {
-            self.add_duplicate_declaration_errors_for_symbols(
-                source,
-                message,
-                &symbol_name,
-                target,
-            );
-        }
-        if !is_target_plain_js {
-            self.add_duplicate_declaration_errors_for_symbols(
-                target,
-                message,
-                &symbol_name,
-                source,
-            );
-        }
+        self.add_duplicate_declaration_errors_for_symbols(source, message, &symbol_name, target);
+        self.add_duplicate_declaration_errors_for_symbols(target, message, &symbol_name, source);
     }
 
     // Go: checker/checker.go:14502 addDuplicateDeclarationErrorsForSymbols
@@ -585,9 +554,6 @@ pub fn get_excluded_symbol_flags(flags: SymbolFlags) -> SymbolFlags {
     }
     if flags.intersects(SymbolFlags::ALIAS) {
         result |= SymbolFlags::ALIAS_EXCLUDES;
-    }
-    if flags.intersects(SymbolFlags::REPLACEABLE_BY_METHOD) {
-        result = result.without(SymbolFlags::METHOD);
     }
     result
 }
@@ -768,14 +734,9 @@ impl Checker {
 
     // Go: checker/checker.go:14713 getTargetOfImportEqualsDeclaration
     pub fn get_target_of_import_equals_declaration(&mut self, node: Node) -> SymbolId {
-        // Node is ImportEqualsDeclaration | VariableDeclaration
-        if is_variable_declaration(node)
-            || node.module_reference().kind() == SyntaxKind::ExternalModuleReference
-        {
-            let mut module_reference = get_external_module_require_argument(node);
-            if module_reference.is_nil() {
-                module_reference = get_external_module_import_equals_declaration_expression(node);
-            }
+        // Node is ImportEqualsDeclaration
+        if node.module_reference().kind() == SyntaxKind::ExternalModuleReference {
+            let module_reference = get_external_module_import_equals_declaration_expression(node);
             let immediate = self.resolve_external_module_name(
                 node,
                 module_reference,
@@ -805,24 +766,6 @@ impl Checker {
             self.get_symbol_of_part_of_right_hand_side_of_import_equals(node.module_reference());
         self.check_and_report_error_for_resolving_import_alias_to_type_only_symbol(node, resolved);
         resolved
-    }
-
-    // Go: checker/checker.go:14736 resolveExternalModuleTypeByLiteral
-    pub fn resolve_external_module_type_by_literal(&mut self, name: Node) -> TypeId {
-        let module_sym = self.resolve_external_module_name(
-            name,
-            name,
-            false,       /*ignoreErrors*/
-            TypeId::NIL, /*importAttributesType*/
-        );
-        if module_sym.is_some() {
-            let resolved_module_symbol =
-                self.resolve_external_module_symbol(module_sym, false /*dontResolveAlias*/);
-            if resolved_module_symbol.is_some() {
-                return self.get_type_of_symbol(resolved_module_symbol);
-            }
-        }
-        self.any_type
     }
 
     // Go: checker/checker.go:14748 getSymbolOfPartOfRightHandSideOfImportEquals
@@ -1229,12 +1172,9 @@ impl Checker {
         specifier: Node,
         dont_resolve_alias: bool,
     ) -> SymbolId {
-        // node is ImportDeclaration | ExportDeclaration | VariableDeclaration
-        // specifier is ImportSpecifier | ExportSpecifier | BindingElement | PropertyAccessExpression
-        let mut module_specifier = get_external_module_require_argument(node);
-        if module_specifier.is_nil() {
-            module_specifier = get_external_module_name(node);
-        }
+        // node is ImportDeclaration | ExportDeclaration
+        // specifier is ImportSpecifier | ExportSpecifier
+        let module_specifier = get_external_module_name(node);
         let mut attributes = Node::NIL;
         if has_import_attributes(node) {
             attributes = get_import_attributes(node);
@@ -1582,11 +1522,11 @@ impl Checker {
             return true;
         }
         // TypeScript files never have a synthetic default (as they are always emitted with an __esModule marker) _unless_ they contain an export= statement
-        if !is_in_js_file(file) {
+        if !is_json_source_file(file) {
             return self.has_export_assignment_symbol(module_symbol);
         }
 
-        // JS files have a synthetic default if they do not contain ES2015+ module syntax (export = is not valid in js) _and_ do not have an __esModule marker
+        // JSON files have a synthetic default if they do not contain ES2015+ module syntax _and_ do not have an __esModule marker
         let external_module_indicator =
             with_source_file_info(file, |info| info.external_module_indicator);
         (external_module_indicator.is_nil() || external_module_indicator == file)

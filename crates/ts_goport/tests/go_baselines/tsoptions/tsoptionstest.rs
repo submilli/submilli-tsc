@@ -525,7 +525,6 @@ impl<'a> OmitZeroWriter<'a> {
 /// field order. Copied from the pinned core/compileroptions.go. Every tag is
 /// `"<name>,omitzero"`.
 pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
-    ("AllowJs", "allowJs"),
     ("AllowArbitraryExtensions", "allowArbitraryExtensions"),
     ("AllowImportingTsExtensions", "allowImportingTsExtensions"),
     ("AllowNonTsExtensions", "allowNonTsExtensions"),
@@ -536,7 +535,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
         "AssumeChangesOnlyAffectDirectDependencies",
         "assumeChangesOnlyAffectDirectDependencies",
     ),
-    ("CheckJs", "checkJs"),
     ("CustomConditions", "customConditions"),
     ("Composite", "composite"),
     ("EmitDeclarationOnly", "emitDeclarationOnly"),
@@ -641,7 +639,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
     ("UseDefineForClassFields", "useDefineForClassFields"),
     ("UseUnknownInCatchVariables", "useUnknownInCatchVariables"),
     ("VerbatimModuleSyntax", "verbatimModuleSyntax"),
-    ("MaxNodeModuleJsDepth", "maxNodeModuleJsDepth"),
     (
         "AllowSyntheticDefaultImports",
         "allowSyntheticDefaultImports",
@@ -662,7 +659,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
     ("ListFiles", "listFiles"),
     ("ExplainFiles", "explainFiles"),
     ("ListFilesOnly", "listFilesOnly"),
-    ("NoEmitForJsFiles", "noEmitForJsFiles"),
     ("PreserveWatchOutput", "preserveWatchOutput"),
     ("Pretty", "pretty"),
     ("Version", "version"),
@@ -688,7 +684,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
     fn marshal_json_to(&self, enc: &mut String) -> Result<(), JsonError> {
         let o = self.0;
         let mut w = OmitZeroWriter::new(enc);
-        w.tristate("allowJs", o.allow_js)?;
         w.tristate("allowArbitraryExtensions", o.allow_arbitrary_extensions)?;
         w.tristate(
             "allowImportingTsExtensions",
@@ -702,7 +697,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
             "assumeChangesOnlyAffectDirectDependencies",
             o.assume_changes_only_affect_direct_dependencies,
         )?;
-        w.tristate("checkJs", o.check_js)?;
         w.strings("customConditions", o.custom_conditions.as_deref())?;
         w.tristate("composite", o.composite)?;
         w.tristate("emitDeclarationOnly", o.emit_declaration_only)?;
@@ -819,7 +813,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
             o.use_unknown_in_catch_variables,
         )?;
         w.tristate("verbatimModuleSyntax", o.verbatim_module_syntax)?;
-        w.int_ptr("maxNodeModuleJsDepth", o.max_node_module_js_depth)?;
         w.tristate(
             "allowSyntheticDefaultImports",
             o.allow_synthetic_default_imports,
@@ -840,7 +833,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
         w.tristate("listFiles", o.list_files)?;
         w.tristate("explainFiles", o.explain_files)?;
         w.tristate("listFilesOnly", o.list_files_only)?;
-        w.tristate("noEmitForJsFiles", o.no_emit_for_js_files)?;
         w.tristate("preserveWatchOutput", o.preserve_watch_output)?;
         w.tristate("pretty", o.pretty)?;
         w.tristate("version", o.version)?;

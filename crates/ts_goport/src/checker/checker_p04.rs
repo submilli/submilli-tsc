@@ -723,11 +723,7 @@ impl Checker {
             // - if node.localSymbol === undefined - this node is non-exported so we can just pick the result of getSymbolOfNode
             let symbol = self.get_symbol_of_declaration(node);
             let local_symbol = or_else_symbol_p04(node.local_symbol(), symbol);
-            // Since the javascript won't do semantic analysis like typescript, ignore javascript function
-            // declarations so that redeclaring a function in a JS file is not reported as a duplicate.
-            if !node.flags().intersects(NodeFlags::JAVA_SCRIPT_FILE) {
-                self.check_function_or_constructor_symbol(local_symbol);
-            }
+            self.check_function_or_constructor_symbol(local_symbol);
             if self.sym(symbol).parent.is_some() {
                 // run check on export symbol to check that modifiers agree across all exported declarations
                 self.check_function_or_constructor_symbol(symbol);
@@ -737,23 +733,6 @@ impl Checker {
         self.check_source_element(body);
         let return_type = self.get_return_type_from_annotation(node);
         self.check_all_code_paths_in_non_void_function_return_or_throw(node, return_type);
-        // PORT: Go `node.FunctionLikeData().FullSignature`; every node that
-        // reaches here embeds FunctionLikeBase, which `full_signature()` covers.
-        let full_signature = node.full_signature();
-        if full_signature.is_some() {
-            self.check_source_element(full_signature);
-            let full_signature_type = self.get_type_from_type_node(full_signature);
-            if self
-                .get_contextual_call_signature(full_signature_type, node)
-                .is_nil()
-            {
-                self.error(
-                    full_signature,
-                    diag::A_JSDoc_type_tag_on_a_function_must_have_a_signature_with_the_correct_number_of_arguments,
-                    args![],
-                );
-            }
-        }
         if node.type_().is_nil() {
             // Report an implicit any error if there is no body, no explicit return type, and node is not a private method
             // in an ambient context
@@ -1042,7 +1021,6 @@ impl Checker {
                 } else if previous_declaration.is_some()
                     && previous_declaration.parent() == node.parent()
                     && previous_declaration.end() != node.pos()
-                    && !previous_declaration.flags().intersects(NodeFlags::REPARSED)
                 {
                     report_implementation_expected_error(self, previous_declaration);
                 }
@@ -1260,15 +1238,6 @@ impl Checker {
         }
         let has_explicit_return = fn_.flags().intersects(NodeFlags::HAS_EXPLICIT_RETURN);
         let mut error_node = fn_.type_();
-        if error_node.is_nil() {
-            // PORT: Go `fn.FunctionLikeData()` is non-nil for every function-like
-            // node that reaches here (it has a block body); `full_signature()`
-            // covers the same kinds.
-            let full_signature = fn_.full_signature();
-            if full_signature.is_some() {
-                error_node = full_signature;
-            }
-        }
         if error_node.is_nil() {
             error_node = fn_;
         }

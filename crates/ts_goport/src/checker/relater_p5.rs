@@ -1467,7 +1467,7 @@ impl Checker {
             )
             && !self.sym(symbol).flags.intersects(SymbolFlags::CLASS)
             && !self.type_has_call_or_construct_signatures(t)
-            || object_flags.intersects(ObjectFlags::JS_LITERAL | ObjectFlags::OBJECT_REST_TYPE)
+            || object_flags.intersects(ObjectFlags::OBJECT_REST_TYPE)
             || object_flags.intersects(ObjectFlags::REVERSE_MAPPED) && {
                 let reverse_source = self.ty(t).as_reverse_mapped_type().source;
                 self.is_object_type_with_inferable_index(reverse_source)

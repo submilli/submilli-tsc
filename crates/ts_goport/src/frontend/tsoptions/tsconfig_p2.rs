@@ -1516,14 +1516,6 @@ fn has_file_with_higher_priority_extension(
             return false;
         }
         if has_file(priority.changed(file, ext)) {
-            if ext == EXTENSION_DTS
-                && (file_extension_is(file, EXTENSION_JS) || file_extension_is(file, EXTENSION_JSX))
-            {
-                // LEGACY BEHAVIOR: An off-by-one bug somewhere in the extension priority system for wildcard module loading allowed declaration
-                // files to be loaded alongside their js(x) counterparts. We regard this as generally undesirable, but retain the behavior to
-                // prevent breakage.
-                continue;
-            }
             return true;
         }
     }
@@ -1598,10 +1590,7 @@ pub(crate) fn get_file_names_from_config_specs(
     let validated_exclude_specs = &config_file_specs.validated_exclude_specs;
     // Rather than re-query this for each file and filespec, we query the supported extensions
     // once and store it on the expansion context.
-    let supported_extensions = get_supported_extensions(
-        options.expect("nil pointer dereference: options"),
-        extra_extensions,
-    );
+    let supported_extensions = get_supported_extensions(extra_extensions);
     let supported_extensions_with_json_if_resolve_json_module =
         get_supported_extensions_with_json_if_resolve_json_module(
             options,
@@ -1721,27 +1710,14 @@ fn owned_groups(groups: &[&[&str]]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Go `tspath.AllSupportedExtensions` without `.tsx`: a `.tsx` file never
+/// Go `tspath.SupportedTSExtensions` without `.tsx`: a `.tsx` file never
 /// enters a program, as JSX is deleted (R-11, D-046). Module resolution
 /// keeps the tspath tables, so it still tries `.tsx` and reports a `.tsx`
 /// result with TS6142 (`get_resolution_diagnostic`).
-const ALL_SUPPORTED_SOURCE_EXTENSIONS: &[&[&str]] = &[
-    &[EXTENSION_TS, EXTENSION_DTS, EXTENSION_JS, EXTENSION_JSX],
-    &[EXTENSION_CTS, EXTENSION_DCTS, EXTENSION_CJS],
-    &[EXTENSION_MTS, EXTENSION_DMTS, EXTENSION_MJS],
-];
-/// Go `tspath.SupportedTSExtensions` without `.tsx` (see above).
 const SUPPORTED_TS_SOURCE_EXTENSIONS: &[&[&str]] = &[
     &[EXTENSION_TS, EXTENSION_DTS],
     &[EXTENSION_CTS, EXTENSION_DCTS],
     &[EXTENSION_MTS, EXTENSION_DMTS],
-];
-/// Go `tspath.AllSupportedExtensionsWithJson` without `.tsx` (see above).
-const ALL_SUPPORTED_SOURCE_EXTENSIONS_WITH_JSON: &[&[&str]] = &[
-    &[EXTENSION_TS, EXTENSION_DTS, EXTENSION_JS, EXTENSION_JSX],
-    &[EXTENSION_CTS, EXTENSION_DCTS, EXTENSION_CJS],
-    &[EXTENSION_MTS, EXTENSION_DMTS, EXTENSION_MJS],
-    &[EXTENSION_JSON],
 ];
 /// Go `tspath.SupportedTSExtensionsWithJson` without `.tsx` (see above).
 const SUPPORTED_TS_SOURCE_EXTENSIONS_WITH_JSON: &[&[&str]] = &[
@@ -1755,16 +1731,8 @@ const SUPPORTED_TS_SOURCE_EXTENSIONS_WITH_JSON: &[&[&str]] = &[
 // PORT: Go returns the shared tspath tables; this returns owned copies of
 // the tables without `.tsx` (D-046).
 // tsgo#4712: the extra extensions are plain extension strings.
-pub fn get_supported_extensions(
-    compiler_options: &CompilerOptions,
-    extra_extensions: &[String],
-) -> Vec<Vec<String>> {
-    let need_js_extensions = compiler_options.get_allow_js();
-    let builtins = if need_js_extensions {
-        owned_groups(ALL_SUPPORTED_SOURCE_EXTENSIONS)
-    } else {
-        owned_groups(SUPPORTED_TS_SOURCE_EXTENSIONS)
-    };
+pub fn get_supported_extensions(extra_extensions: &[String]) -> Vec<Vec<String>> {
+    let builtins = owned_groups(SUPPORTED_TS_SOURCE_EXTENSIONS);
     if extra_extensions.is_empty() {
         return builtins;
     }
@@ -1796,9 +1764,6 @@ pub fn get_supported_extensions_with_json_if_resolve_json_module(
     };
     if !compiler_options.get_resolve_json_module() {
         return supported_extensions;
-    }
-    if supported_extensions == owned_groups(ALL_SUPPORTED_SOURCE_EXTENSIONS) {
-        return owned_groups(ALL_SUPPORTED_SOURCE_EXTENSIONS_WITH_JSON);
     }
     if supported_extensions == owned_groups(SUPPORTED_TS_SOURCE_EXTENSIONS) {
         return owned_groups(SUPPORTED_TS_SOURCE_EXTENSIONS_WITH_JSON);
@@ -2160,7 +2125,7 @@ mod property_assignment_tests {
         let f = NodeFactory::for_file(new_file_store("/p/aliases.json", ""));
         let property = |name: Node| {
             let initializer = f.new_numeric_literal("1", TokenFlags::NONE);
-            f.new_property_assignment(ModifierList::NIL, name, Node::NIL, Node::NIL, initializer)
+            f.new_property_assignment(ModifierList::NIL, name, Node::NIL, initializer)
         };
         let own_a = property(f.new_string_literal("a", TokenFlags::NONE));
         let own_b = property(f.new_identifier("b"));
@@ -2274,7 +2239,7 @@ mod removed_option_tests {
         }
     }
 
-    const OPTIONS: [&str; 7] = [
+    const OPTIONS: [&str; 10] = [
         "jsx",
         "jsxFactory",
         "jsxFragmentFactory",
@@ -2282,6 +2247,9 @@ mod removed_option_tests {
         "reactNamespace",
         "experimentalDecorators",
         "emitDecoratorMetadata",
+        "allowJs",
+        "checkJs",
+        "maxNodeModuleJsDepth",
     ];
 
     #[test]
@@ -2340,29 +2308,25 @@ mod removed_option_tests {
     }
 
     #[test]
-    fn tsx_is_not_a_supported_source_extension() {
+    fn tsx_and_js_are_not_supported_source_extensions() {
         let options = CompilerOptions::default();
-        let flat: Vec<String> = get_supported_extensions(&options, &[])
+        let flat: Vec<String> = get_supported_extensions(&[])
             .into_iter()
             .flatten()
             .collect();
         assert_eq!(flat, [".ts", ".d.ts", ".cts", ".d.cts", ".mts", ".d.mts"]);
         let options = CompilerOptions {
-            allow_js: Tristate::True,
             resolve_json_module: Tristate::True,
             ..CompilerOptions::default()
         };
         let with_json = get_supported_extensions_with_json_if_resolve_json_module(
             Some(&options),
-            get_supported_extensions(&options, &[]),
+            get_supported_extensions(&[]),
         );
         let flat: Vec<String> = with_json.into_iter().flatten().collect();
         assert_eq!(
             flat,
-            [
-                ".ts", ".d.ts", ".js", ".jsx", ".cts", ".d.cts", ".cjs", ".mts", ".d.mts", ".mjs",
-                ".json"
-            ]
+            [".ts", ".d.ts", ".cts", ".d.cts", ".mts", ".d.mts", ".json"]
         );
     }
 }

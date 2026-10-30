@@ -299,7 +299,6 @@ pub struct ArrowFunctionData {
     pub asterisk_token: Option<NodeId>,
     pub body: NodeId,
     pub equals_greater_than_token: NodeId,
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -328,8 +327,6 @@ pub struct BinaryExpressionData {
     pub left: NodeId,
     pub operator_token: NodeId,
     pub right: NodeId,
-    pub type_: Option<NodeId>,
-    pub modifiers: Option<ModifierList>,
 }
 
 #[derive(Clone, Debug)]
@@ -366,7 +363,6 @@ pub struct CallExpressionData {
 
 #[derive(Clone, Debug)]
 pub struct CallSignatureDeclarationData {
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -437,7 +433,6 @@ pub struct ConditionalTypeNodeData {
 
 #[derive(Clone, Debug)]
 pub struct ConstructSignatureDeclarationData {
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -447,7 +442,6 @@ pub struct ConstructSignatureDeclarationData {
 pub struct ConstructorDeclarationData {
     pub asterisk_token: Option<NodeId>,
     pub body: Option<NodeId>,
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -456,7 +450,6 @@ pub struct ConstructorDeclarationData {
 
 #[derive(Clone, Debug)]
 pub struct ConstructorTypeNodeData {
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -516,7 +509,6 @@ pub struct EnumMemberData {
 pub struct ExportAssignmentData {
     pub expression: NodeId,
     pub is_export_equals: bool,
-    pub type_: Option<NodeId>,
     pub modifiers: Option<ModifierList>,
 }
 
@@ -572,7 +564,6 @@ pub struct ForStatementData {
 pub struct FunctionDeclarationData {
     pub asterisk_token: Option<NodeId>,
     pub body: Option<NodeId>,
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -584,7 +575,6 @@ pub struct FunctionDeclarationData {
 pub struct FunctionExpressionData {
     pub asterisk_token: Option<NodeId>,
     pub body: NodeId,
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -594,7 +584,6 @@ pub struct FunctionExpressionData {
 
 #[derive(Clone, Debug)]
 pub struct FunctionTypeNodeData {
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -605,7 +594,6 @@ pub struct FunctionTypeNodeData {
 pub struct GetAccessorDeclarationData {
     pub asterisk_token: Option<NodeId>,
     pub body: Option<NodeId>,
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub postfix_token: Option<NodeId>,
     pub type_: Option<NodeId>,
@@ -686,7 +674,6 @@ pub struct ImportTypeNodeData {
 
 #[derive(Clone, Debug)]
 pub struct IndexSignatureDeclarationData {
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: NodeId,
     pub type_parameters: Option<NodeList>,
@@ -872,7 +859,6 @@ pub struct JsDocSeeTagData {
 
 #[derive(Clone, Debug)]
 pub struct JsDocSignatureData {
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub type_: Option<NodeId>,
     pub type_parameters: Option<NodeList>,
@@ -979,7 +965,6 @@ pub struct MetaPropertyData {
 pub struct MethodDeclarationData {
     pub asterisk_token: Option<NodeId>,
     pub body: Option<NodeId>,
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub postfix_token: Option<NodeId>,
     pub type_: Option<NodeId>,
@@ -990,7 +975,6 @@ pub struct MethodDeclarationData {
 
 #[derive(Clone, Debug)]
 pub struct MethodSignatureDeclarationData {
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub postfix_token: Option<NodeId>,
     pub type_: Option<NodeId>,
@@ -1152,7 +1136,6 @@ pub struct PropertyAccessExpressionData {
 pub struct PropertyAssignmentData {
     pub initializer: NodeId,
     pub postfix_token: Option<NodeId>,
-    pub type_: Option<NodeId>,
     pub modifiers: Option<ModifierList>,
     pub name: NodeId,
 }
@@ -1210,7 +1193,6 @@ pub struct SemicolonClassElementData;
 pub struct SetAccessorDeclarationData {
     pub asterisk_token: Option<NodeId>,
     pub body: Option<NodeId>,
-    pub full_signature: Option<NodeId>,
     pub parameters: NodeList,
     pub postfix_token: Option<NodeId>,
     pub type_: Option<NodeId>,
@@ -1224,7 +1206,6 @@ pub struct ShorthandPropertyAssignmentData {
     pub equals_token: Option<NodeId>,
     pub object_assignment_initializer: Option<NodeId>,
     pub postfix_token: Option<NodeId>,
-    pub type_: Option<NodeId>,
     pub modifiers: Option<ModifierList>,
     pub name: NodeId,
 }
@@ -2230,7 +2211,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.type_parameters)?;
                 visitor(Child::List(node.parameters))?;
                 visit_optional_child(visitor, node.type_)?;
-                visit_optional_child(visitor, node.full_signature)?;
                 visitor(Child::Node(node.equals_greater_than_token))?;
                 visitor(Child::Node(node.body))
             }
@@ -2241,9 +2221,7 @@ impl<'a> NodeData<'a> {
             Self::AwaitExpression(node) => visitor(Child::Node(node.expression)),
             Self::BigIntLiteral(..) => std::ops::ControlFlow::Continue(()),
             Self::BinaryExpression(node) => {
-                visit_optional_modifier_list(visitor, node.modifiers)?;
                 visitor(Child::Node(node.left))?;
-                visit_optional_child(visitor, node.type_)?;
                 visitor(Child::Node(node.operator_token))?;
                 visitor(Child::Node(node.right))
             }
@@ -2318,7 +2296,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.type_parameters)?;
                 visitor(Child::List(node.parameters))?;
                 visit_optional_child(visitor, node.type_)?;
-                visit_optional_child(visitor, node.full_signature)?;
                 visit_optional_child(visitor, node.body)
             }
             Self::ConstructorTypeNode(node) => {
@@ -2352,7 +2329,6 @@ impl<'a> NodeData<'a> {
             }
             Self::ExportAssignment(node) => {
                 visit_optional_modifier_list(visitor, node.modifiers)?;
-                visit_optional_child(visitor, node.type_)?;
                 visitor(Child::Node(node.expression))
             }
             Self::ExportDeclaration(node) => {
@@ -2390,7 +2366,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.type_parameters)?;
                 visitor(Child::List(node.parameters))?;
                 visit_optional_child(visitor, node.type_)?;
-                visit_optional_child(visitor, node.full_signature)?;
                 visit_optional_child(visitor, node.body)
             }
             Self::FunctionExpression(node) => {
@@ -2400,7 +2375,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.type_parameters)?;
                 visitor(Child::List(node.parameters))?;
                 visit_optional_child(visitor, node.type_)?;
-                visit_optional_child(visitor, node.full_signature)?;
                 visitor(Child::Node(node.body))
             }
             Self::FunctionTypeNode(node) => {
@@ -2414,7 +2388,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.type_parameters)?;
                 visitor(Child::List(node.parameters))?;
                 visit_optional_child(visitor, node.type_)?;
-                visit_optional_child(visitor, node.full_signature)?;
                 visit_optional_child(visitor, node.body)
             }
             Self::HeritageClause(node) => visitor(Child::List(node.types)),
@@ -2628,7 +2601,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.type_parameters)?;
                 visitor(Child::List(node.parameters))?;
                 visit_optional_child(visitor, node.type_)?;
-                visit_optional_child(visitor, node.full_signature)?;
                 visit_optional_child(visitor, node.body)
             }
             Self::MethodSignatureDeclaration(node) => {
@@ -2697,7 +2669,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_modifier_list(visitor, node.modifiers)?;
                 visitor(Child::Node(node.name))?;
                 visit_optional_child(visitor, node.postfix_token)?;
-                visit_optional_child(visitor, node.type_)?;
                 visitor(Child::Node(node.initializer))
             }
             Self::PropertyDeclaration(node) => {
@@ -2732,14 +2703,12 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.type_parameters)?;
                 visitor(Child::List(node.parameters))?;
                 visit_optional_child(visitor, node.type_)?;
-                visit_optional_child(visitor, node.full_signature)?;
                 visit_optional_child(visitor, node.body)
             }
             Self::ShorthandPropertyAssignment(node) => {
                 visit_optional_modifier_list(visitor, node.modifiers)?;
                 visitor(Child::Node(node.name))?;
                 visit_optional_child(visitor, node.postfix_token)?;
-                visit_optional_child(visitor, node.type_)?;
                 visit_optional_child(visitor, node.equals_token)?;
                 visit_optional_child(visitor, node.object_assignment_initializer)
             }
@@ -2874,7 +2843,6 @@ impl<'a> NodeData<'a> {
                 visit(node.type_parameters);
                 visit(node.modifiers.map(|m| m.list));
             }
-            Self::BinaryExpression(node) => visit(node.modifiers.map(|m| m.list)),
             Self::BindingPattern(node) => visit(Some(node.elements)),
             Self::Block(node) => visit(Some(node.statements)),
             Self::CallExpression(node) => {

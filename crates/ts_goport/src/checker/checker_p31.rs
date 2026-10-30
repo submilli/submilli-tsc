@@ -708,9 +708,7 @@ impl Checker {
             return;
         }
         let source_file = get_source_file_of_node(location);
-        if !is_effective_external_module(source_file, self.compiler_options)
-            || location.flags().intersects(NodeFlags::AMBIENT)
-        {
+        if !is_external_module(source_file) || location.flags().intersects(NodeFlags::AMBIENT) {
             return;
         }
         let helpers_module = self.resolve_helpers_module(source_file, location);

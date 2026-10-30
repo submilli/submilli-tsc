@@ -152,8 +152,6 @@ pub struct Parser<'a> {
 
     pub script_kind: ScriptKind,
     pub diagnostics: Rc<RefCell<ParseDiagnostics>>,
-    pub js_diagnostics: Vec<Diagnostic>,
-    pub jsdoc_diagnostics: Vec<Diagnostic>,
 
     pub token: SyntaxKind,
     pub source_flags: NodeFlags,
@@ -172,10 +170,8 @@ pub struct Parser<'a> {
     pub jsdoc_comment_ranges_space: Vec<CommentRange>,
     pub jsdoc_tag_comments_space: Vec<std::borrow::Cow<'a, str>>,
     pub jsdoc_tag_comments_parts_space: Vec<Node>,
-    pub reparse_list: Vec<Node>,
 
     pub current_parent: Node,
-    pub reparsed_clones: Vec<Node>,
 
     pub store: usize,
 
@@ -205,8 +201,6 @@ pub fn new_parser<'a>() -> Parser<'a> {
         source_text: "",
         script_kind: ScriptKind::default(),
         diagnostics: Rc::new(RefCell::new(ParseDiagnostics::default())),
-        js_diagnostics: Vec::new(),
-        jsdoc_diagnostics: Vec::new(),
         token: SyntaxKind::Unknown,
         source_flags: NodeFlags::NONE,
         context_flags: NodeFlags::NONE,
@@ -221,9 +215,7 @@ pub fn new_parser<'a>() -> Parser<'a> {
         jsdoc_comment_ranges_space: Vec::new(),
         jsdoc_tag_comments_space: Vec::new(),
         jsdoc_tag_comments_parts_space: Vec::new(),
-        reparse_list: Vec::new(),
         current_parent: Node::NIL,
-        reparsed_clones: Vec::new(),
         store: 0,
         jsdoc_cut_text: None,
         jsdoc_tail_first: i32::MAX,
@@ -424,12 +416,6 @@ impl<'a> Parser<'a> {
     // `override_parent_in_immediate_children` reads `current_parent` directly.
     pub fn initialize_closures(&mut self) {}
 
-    // Go: parser.go:153 isJavaScript
-    #[must_use]
-    pub fn is_javascript(&self) -> bool {
-        self.script_kind == ScriptKind::JS || self.script_kind == ScriptKind::JSX
-    }
-
     // Go: parser.go:157 parseJSONText
     pub fn parse_json_text(&mut self) -> ParsedSourceFile {
         let pos = self.node_pos();
@@ -614,8 +600,7 @@ impl<'a> Parser<'a> {
         self.source_text = source_text;
         self.script_kind = script_kind;
         self.context_flags = match self.script_kind {
-            ScriptKind::JS | ScriptKind::JSX => NodeFlags::JAVA_SCRIPT_FILE,
-            ScriptKind::JSON => NodeFlags::JAVA_SCRIPT_FILE | NodeFlags::JSON_FILE,
+            ScriptKind::JSON => NodeFlags::JSON_FILE,
             _ => NodeFlags::NONE,
         };
         self.scanner.set_text(self.source_text);
@@ -697,9 +682,7 @@ impl<'a> Parser<'a> {
             scanner_state: self.scanner.mark(),
             context_flags: self.context_flags,
             diagnostics_len: diagnostics.diagnostics.len(),
-            js_diagnostics_len: self.js_diagnostics.len(),
             jsdoc_infos_len: self.jsdoc_infos.len(),
-            reparsed_clones_len: self.reparsed_clones.len(),
             statement_has_await_identifier: self.statement_has_await_identifier,
             has_parse_error: diagnostics.has_parse_error,
         }
@@ -715,9 +698,7 @@ impl<'a> Parser<'a> {
             diagnostics.diagnostics.truncate(state.diagnostics_len);
             diagnostics.has_parse_error = state.has_parse_error;
         }
-        self.js_diagnostics.truncate(state.js_diagnostics_len);
         self.jsdoc_infos.truncate(state.jsdoc_infos_len);
-        self.reparsed_clones.truncate(state.reparsed_clones_len);
         self.statement_has_await_identifier = state.statement_has_await_identifier;
     }
 
@@ -801,7 +782,7 @@ impl<'a> Parser<'a> {
             self.context_flags |= NodeFlags::AMBIENT;
         }
         let pos = self.node_pos();
-        let mut statements = self.parse_list_index(
+        let statements = self.parse_list_index(
             ParsingContext::SourceElements,
             Parser::parse_toplevel_statement,
         );
@@ -811,9 +792,6 @@ impl<'a> Parser<'a> {
         self.with_js_doc(eof, end_js_doc);
         if eof.kind() != SyntaxKind::EndOfFile {
             panic!("Expected end of file token from scanner.");
-        }
-        if !self.reparse_list.is_empty() {
-            statements.extend(self.reparse_list.drain(..));
         }
         let list = self.new_node_list(TextRange::new(pos, end), &statements);
         let node = self
@@ -846,10 +824,6 @@ impl<'a> Parser<'a> {
             }
         }
         collect_external_module_references(&mut result);
-        if is_in_js_file(node) {
-            result.js_diagnostics =
-                attach_file_to_diagnostics(self.js_diagnostics.clone(), result.root);
-        }
         result
     }
 
@@ -860,8 +834,6 @@ impl<'a> Parser<'a> {
         self.process_pragmas_into_fields(result);
         let diagnostics = self.diagnostics.borrow().diagnostics.clone();
         result.diagnostics = attach_file_to_diagnostics(diagnostics, result.root);
-        result.jsdoc_diagnostics =
-            attach_file_to_diagnostics(self.jsdoc_diagnostics.clone(), result.root);
         result.is_declaration_file = is_declaration_file;
         result.script_kind = self.script_kind;
         set_node_flags(result.root, result.root.flags() | self.source_flags);
@@ -871,18 +843,11 @@ impl<'a> Parser<'a> {
         result.jsdoc_cache = self.create_js_doc_cache();
         set_file_store_js_doc_cache(result.store, &result.jsdoc_cache);
         set_file_store_parse_fields(result.store, &result.diagnostics);
-        // For non-JS files, enable lazy JSDoc parsing on demand
-        if !self.is_javascript() {
-            result.has_lazy_js_doc = true;
-            // PORT: node reads before a program use the store (see
-            // `resolve_file_store_js_doc`).
-            set_file_store_lazy_js_doc(result.store, &result.parse_options, result.script_kind);
-        }
-        // Go: parser/parser.go:484 slices.SortFunc(p.reparsedClones, ast.CompareNodePositions)
-        crate::gostd::slices::sort_func(&mut self.reparsed_clones, |a, b| {
-            compare_node_positions(*a, *b)
-        });
-        result.reparsed_clones = self.reparsed_clones.clone();
+        // Enable lazy JSDoc parsing on demand
+        result.has_lazy_js_doc = true;
+        // PORT: node reads before a program use the store (see
+        // `resolve_file_store_js_doc`).
+        set_file_store_lazy_js_doc(result.store, &result.parse_options, result.script_kind);
         set_external_module_indicator(result, self.opts.external_module_indicator_options);
     }
 
@@ -905,10 +870,6 @@ impl<'a> Parser<'a> {
     pub fn parse_toplevel_statement(&mut self, i: i32) -> Node {
         self.statement_has_await_identifier = false;
         let statement = self.parse_statement();
-        // Reparsed nodes (e.g. JSDoc @typedef) produced while parsing this statement are inserted
-        // into the statement list before this statement, so account for them when recording the
-        // statement's index for possibleAwaitSpans.
-        let i = i + self.reparse_list.len() as i32;
         if self.statement_has_await_identifier
             && !statement.flags().intersects(NodeFlags::AWAIT_CONTEXT)
         {
@@ -1043,24 +1004,10 @@ impl<'a> Parser<'a> {
     ) -> SmallVec<[Node; 16]> {
         let save_parsing_contexts = self.parsing_contexts;
         self.parsing_contexts |= 1 << (kind as i32);
-        let mut outer_reparse_list = std::mem::take(&mut self.reparse_list);
         let mut list: SmallVec<[Node; 16]> = SmallVec::new();
         while !self.is_list_terminator(kind) {
             if self.is_list_element(kind, false /*inErrorRecovery*/) {
                 let elt = parse_element(self, list.len() as i32);
-                if !self.reparse_list.is_empty() {
-                    for e in std::mem::take(&mut self.reparse_list) {
-                        // Propagate @typedef type alias declarations outwards to a context that permits them.
-                        if (is_js_type_alias_declaration(e) || is_js_import_declaration(e))
-                            && kind != ParsingContext::SourceElements
-                            && kind != ParsingContext::BlockStatements
-                        {
-                            outer_reparse_list.push(e);
-                        } else {
-                            list.push(e);
-                        }
-                    }
-                }
                 list.push(elt);
                 continue;
             }
@@ -1068,7 +1015,6 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.reparse_list = outer_reparse_list;
         self.parsing_contexts = save_parsing_contexts;
         list
     }
@@ -2214,9 +2160,7 @@ pub struct ParserState<'a> {
     pub scanner_state: ScannerState<'a>,
     pub context_flags: NodeFlags,
     pub diagnostics_len: usize,
-    pub js_diagnostics_len: usize,
     pub jsdoc_infos_len: usize,
-    pub reparsed_clones_len: usize,
     pub statement_has_await_identifier: bool,
     pub has_parse_error: bool,
 }

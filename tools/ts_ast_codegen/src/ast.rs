@@ -1422,7 +1422,7 @@ mod tests {
             .split('}')
             .next()
             .unwrap();
-        assert!(export_assignment.contains("pub type_: Option<NodeId>"));
+        assert!(export_assignment.contains("pub expression: NodeId"));
         assert!(output.contains("pub type Expression = NodeId;"));
         assert!(output.contains("pub type StatementList = NodeList;"));
     }
@@ -1460,13 +1460,13 @@ mod tests {
             "Self::DoStatement(node) => {\n                visitor(Child::Node(node.statement))?;\n                visitor(Child::Node(node.expression))"
         ));
         assert!(output.contains(
-            "Self::FunctionDeclaration(node) => {\n                visit_optional_modifier_list(visitor, node.modifiers)?;\n                visit_optional_child(visitor, node.asterisk_token)?;\n                visit_optional_child(visitor, node.name)?;\n                visit_optional_node_list(visitor, node.type_parameters)?;\n                visitor(Child::List(node.parameters))?;\n                visit_optional_child(visitor, node.type_)?;\n                visit_optional_child(visitor, node.full_signature)?;\n                visit_optional_child(visitor, node.body)"
+            "Self::FunctionDeclaration(node) => {\n                visit_optional_modifier_list(visitor, node.modifiers)?;\n                visit_optional_child(visitor, node.asterisk_token)?;\n                visit_optional_child(visitor, node.name)?;\n                visit_optional_node_list(visitor, node.type_parameters)?;\n                visitor(Child::List(node.parameters))?;\n                visit_optional_child(visitor, node.type_)?;\n                visit_optional_child(visitor, node.body)"
         ));
         assert!(output.contains(
             "Self::ImportDeclaration(node) => {\n                visit_optional_modifier_list(visitor, node.modifiers)?;\n                visit_optional_child(visitor, node.import_clause)?;\n                visitor(Child::Node(node.module_specifier))?;\n                visit_optional_child(visitor, node.attributes)"
         ));
         assert!(output.contains(
-            "Self::ExportAssignment(node) => {\n                visit_optional_modifier_list(visitor, node.modifiers)?;\n                visit_optional_child(visitor, node.type_)?;\n                visitor(Child::Node(node.expression))"
+            "Self::ExportAssignment(node) => {\n                visit_optional_modifier_list(visitor, node.modifiers)?;\n                visitor(Child::Node(node.expression))"
         ));
         assert!(output.contains(
             "Self::SourceFile(node) => {\n                visitor(Child::List(node.statements))?;\n                visitor(Child::Node(node.end_of_file_token))"

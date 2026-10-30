@@ -257,7 +257,6 @@ pub fn can_have_symbol(node: Node) -> bool {
             | SyntaxKind::ImportSpecifier
             | SyntaxKind::IndexSignature
             | SyntaxKind::InterfaceDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::MappedType
             | SyntaxKind::MethodDeclaration
             | SyntaxKind::MethodSignature
@@ -284,31 +283,6 @@ pub fn can_have_symbol(node: Node) -> bool {
             | SyntaxKind::TypeLiteral
             | SyntaxKind::TypeParameter
             | SyntaxKind::VariableDeclaration
-    )
-}
-
-// Go: ast/utilities.go:1121 CanHaveIllegalDecorators
-pub fn can_have_illegal_decorators(node: Node) -> bool {
-    matches!(
-        node.kind(),
-        SyntaxKind::PropertyAssignment
-            | SyntaxKind::ShorthandPropertyAssignment
-            | SyntaxKind::FunctionDeclaration
-            | SyntaxKind::Constructor
-            | SyntaxKind::IndexSignature
-            | SyntaxKind::ClassStaticBlockDeclaration
-            | SyntaxKind::MissingDeclaration
-            | SyntaxKind::VariableStatement
-            | SyntaxKind::InterfaceDeclaration
-            | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::EnumDeclaration
-            | SyntaxKind::ModuleDeclaration
-            | SyntaxKind::ImportEqualsDeclaration
-            | SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
-            | SyntaxKind::NamespaceExportDeclaration
-            | SyntaxKind::ExportDeclaration
-            | SyntaxKind::ExportAssignment
     )
 }
 
@@ -351,23 +325,8 @@ pub fn can_have_modifiers(node: Node) -> bool {
             | SyntaxKind::ModuleDeclaration
             | SyntaxKind::ImportEqualsDeclaration
             | SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
             | SyntaxKind::ExportAssignment
             | SyntaxKind::ExportDeclaration
-    )
-}
-
-// Go: ast/utilities.go:1182 CanHaveDecorators
-pub fn can_have_decorators(node: Node) -> bool {
-    matches!(
-        node.kind(),
-        SyntaxKind::Parameter
-            | SyntaxKind::PropertyDeclaration
-            | SyntaxKind::MethodDeclaration
-            | SyntaxKind::GetAccessor
-            | SyntaxKind::SetAccessor
-            | SyntaxKind::ClassExpression
-            | SyntaxKind::ClassDeclaration
     )
 }
 
@@ -632,18 +591,6 @@ pub fn walk_up_binding_elements_and_patterns(binding: Node) -> Node {
     node.parent()
 }
 
-// Go: ast/utilities.go:1343 IsSourceFileJS
-pub fn is_source_file_js(file: Node) -> bool {
-    let script_kind = with_source_file_info(file, |info| info.script_kind);
-    script_kind == ScriptKind::JS || script_kind == ScriptKind::JSX
-}
-
-// Go: ast/utilities.go:1347 IsInJSFile
-// PERF: U4 (CH7). `JAVA_SCRIPT_FILE` is a parser bit (`Node::parser_flags`).
-pub fn is_in_js_file(node: Node) -> bool {
-    node.is_some() && !node.parser_flags(NodeFlags::JAVA_SCRIPT_FILE).is_empty()
-}
-
 // Go: ast/utilities.go:1351 IsDeclaration
 pub fn is_declaration(node: Node) -> bool {
     is_declaration_ref(NodeRef::new(node))
@@ -780,55 +727,6 @@ pub fn is_this_parameter(node: Node) -> bool {
     is_parameter_declaration(node) && node.name().is_some() && is_this_identifier(node.name())
 }
 
-// Go: ast/utilities.go:1424 IsBindableStaticAccessExpression
-pub fn is_bindable_static_access_expression(node: Node, exclude_this_keyword: bool) -> bool {
-    is_property_access_expression(node)
-        && (!exclude_this_keyword && node.expression().kind() == SyntaxKind::ThisKeyword
-            || is_identifier(node.name())
-                && is_bindable_static_name_expression(
-                    node.expression(),
-                    true, /*excludeThisKeyword*/
-                ))
-        || is_bindable_static_element_access_expression(node, exclude_this_keyword)
-}
-
-// Go: ast/utilities.go:1430 IsBindableStaticElementAccessExpression
-pub fn is_bindable_static_element_access_expression(
-    node: Node,
-    exclude_this_keyword: bool,
-) -> bool {
-    is_literal_like_element_access(node)
-        && ((!exclude_this_keyword && node.expression().kind() == SyntaxKind::ThisKeyword)
-            || is_entity_name_expression(node.expression())
-            || is_bindable_static_access_expression(
-                node.expression(),
-                true, /*excludeThisKeyword*/
-            ))
-}
-
-// Go: ast/utilities.go:1437 IsPrototypeAccess
-pub fn is_prototype_access(node: Node) -> bool {
-    if is_bindable_static_access_expression(node, false /*excludeThisKeyword*/) {
-        let name = get_element_or_property_access_name(node);
-        if name.is_some() {
-            return name.text() == "prototype";
-        }
-    }
-    false
-}
-
-// Go: ast/utilities.go:1446 IsLiteralLikeElementAccess
-pub fn is_literal_like_element_access(node: Node) -> bool {
-    is_element_access_expression(node)
-        && is_string_or_numeric_literal_like(node.argument_expression())
-}
-
-// Go: ast/utilities.go:1450 IsBindableStaticNameExpression
-pub fn is_bindable_static_name_expression(node: Node, exclude_this_keyword: bool) -> bool {
-    is_entity_name_expression(node)
-        || is_bindable_static_access_expression(node, exclude_this_keyword)
-}
-
 // Go: ast/utilities.go:1456 GetElementOrPropertyAccessName
 /// Does not handle signed numeric names like `a[+0]` - handling those would require handling prefix unary expressions
 /// throughout late binding handling as well, which is awkward (but ultimately probably doable if there is demand)
@@ -937,22 +835,14 @@ pub fn get_non_assigned_name_of_declaration(declaration: Node) -> Node {
 fn non_assigned_name_of_declaration(declaration: Node, read_name: impl FnOnce() -> Node) -> Node {
     // !!!
     match declaration.kind() {
-        SyntaxKind::BinaryExpression | SyntaxKind::CallExpression => {
-            let kind = get_assignment_declaration_kind(declaration);
-            if kind == JSDeclarationKind::PROPERTY
-                || kind == JSDeclarationKind::THIS_PROPERTY
-                || kind == JSDeclarationKind::EXPORTS_PROPERTY
-            {
+        SyntaxKind::BinaryExpression => {
+            if get_assignment_declaration_kind(declaration) == JSDeclarationKind::PROPERTY {
                 let left = declaration.left();
                 let name = get_element_or_property_access_name(left);
                 if name.is_some() {
                     return name;
                 }
                 return left;
-            } else if kind == JSDeclarationKind::OBJECT_DEFINE_PROPERTY_VALUE
-                || kind == JSDeclarationKind::OBJECT_DEFINE_PROPERTY_EXPORTS
-            {
-                return declaration.arguments().get(1);
             }
             return Node::NIL;
         }
@@ -1013,22 +903,8 @@ pub fn get_assigned_name(node: Node) -> Node {
 
 // Go: ast/utilities.go:1596 GetAssignmentDeclarationKind
 pub fn get_assignment_declaration_kind(node: Node) -> JSDeclarationKind {
-    match node.kind() {
-        SyntaxKind::BinaryExpression => {
-            return get_binary_assignment_declaration_kind(&BinaryView::new(node));
-        }
-        SyntaxKind::CallExpression => {
-            if is_in_js_file(node) && is_bindable_object_define_property_call(node) {
-                let entity_name = node.arguments().get(0);
-                if is_exports_identifier(entity_name)
-                    || is_module_exports_access_expression(entity_name)
-                {
-                    return JSDeclarationKind::OBJECT_DEFINE_PROPERTY_EXPORTS;
-                }
-                return JSDeclarationKind::OBJECT_DEFINE_PROPERTY_VALUE;
-            }
-        }
-        _ => {}
+    if node.kind() == SyntaxKind::BinaryExpression {
+        return get_binary_assignment_declaration_kind(&BinaryView::new(node));
     }
     JSDeclarationKind::NONE
 }
@@ -1036,9 +912,9 @@ pub fn get_assignment_declaration_kind(node: Node) -> JSDeclarationKind {
 /// `get_assignment_declaration_kind` of a BinaryExpression, on its fields
 /// that the caller already read (`BinaryView`): Go's `KindBinaryExpression`
 /// case.
-// PERF: binderview1. Every test is pure, so the kind, the expression and
-// the JS file bit of `bin.Left` are read once each, and the expression's
-// kind once for the identifier and access tests on it.
+// PERF: binderview1. Every test is pure, so the kind and the expression of
+// `bin.Left` are read once each, and the expression's kind once for the
+// identifier test on it.
 pub fn get_binary_assignment_declaration_kind(bin: &BinaryView) -> JSDeclarationKind {
     if bin.operator != SyntaxKind::EqualsToken {
         return JSDeclarationKind::NONE;
@@ -1052,41 +928,11 @@ pub fn get_binary_assignment_declaration_kind(bin: &BinaryView) -> JSDeclaration
     ) {
         return JSDeclarationKind::NONE;
     }
-    let in_js = is_in_js_file(left);
     let expression = left.expression();
-    let expression_kind = expression.kind();
-    let expression_is_identifier = expression_kind == SyntaxKind::Identifier;
-    if in_js {
-        // Go `IsModuleExportsAccessExpression(bin.Left)` on an access
-        // expression: its expression is the `module` identifier and its
-        // name is `exports`.
-        if expression_is_identifier
-            && expression.text_is(&MODULE_NAME)
-            && is_exports_access_name(left)
-            && !is_exports_identifier(bin.right)
-        {
-            return JSDeclarationKind::MODULE_EXPORTS;
-        }
-        // Go `IsModuleExportsAccessExpression(e) || IsExportsIdentifier(e)`
-        // of `e = bin.Left.Expression()`.
-        let module_exports_or_exports = if expression_is_identifier {
-            expression.text_is(&EXPORTS_NAME)
-        } else {
-            matches!(
-                expression_kind,
-                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-            ) && is_module_exports_access_expression(expression)
-        };
-        if module_exports_or_exports && get_element_or_property_access_name(left).is_some() {
-            return JSDeclarationKind::EXPORTS_PROPERTY;
-        }
-        if expression_kind == SyntaxKind::ThisKeyword {
-            return JSDeclarationKind::THIS_PROPERTY;
-        }
-    }
-    // Go `IsEntityNameExpressionEx(bin.Left.Expression(), IsInJSFile(bin.Left))`,
-    // whose first test is `IsIdentifier`.
-    let entity_name = expression_is_identifier || is_entity_name_expression_ex(expression, in_js);
+    // Go `IsEntityNameExpressionEx(bin.Left.Expression(), false)`, whose
+    // first test is `IsIdentifier`.
+    let entity_name =
+        expression.kind() == SyntaxKind::Identifier || is_entity_name_expression(expression);
     if left_kind == SyntaxKind::PropertyAccessExpression
         && entity_name
         && is_identifier(left.name())
@@ -1095,31 +941,6 @@ pub fn get_binary_assignment_declaration_kind(bin: &BinaryView) -> JSDeclaration
         return JSDeclarationKind::PROPERTY;
     }
     JSDeclarationKind::NONE
-}
-
-/// The tail of Go `IsModuleExportsAccessExpression(node)` for an access
-/// expression `node`: its access name is `exports`.
-fn is_exports_access_name(node: Node) -> bool {
-    let name = get_element_or_property_access_name(node);
-    name.is_some() && name.text() == "exports"
-}
-
-// Go: ast/utilities.go:1630 IsBindableObjectDefinePropertyCall
-pub fn is_bindable_object_define_property_call(node: Node) -> bool {
-    let args = node.arguments();
-    if args.len() == 3 {
-        let expr = node.expression();
-        if is_property_access_expression(expr)
-            && is_identifier(expr.expression())
-            && expr.expression().text() == "Object"
-            && expr.name().text() == "defineProperty"
-            && is_string_or_numeric_literal_like(args.get(1))
-            && is_bindable_static_name_expression(args.get(0), true /*excludeThisKeyword*/)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 // Go: ast/utilities.go:1651 HasDynamicName
@@ -1153,30 +974,14 @@ pub fn is_dynamic_name(name: Node) -> bool {
 
 // Go: ast/utilities.go:1669 IsEntityNameExpression
 pub fn is_entity_name_expression(node: Node) -> bool {
-    is_entity_name_expression_ex(node, false /*allowJS*/)
-}
-
-// Go: ast/utilities.go:1673 IsEntityNameExpressionEx
-pub fn is_entity_name_expression_ex(node: Node, allow_js: bool) -> bool {
-    is_identifier(node)
-        || is_property_access_entity_name_expression(node, allow_js)
-        || allow_js
-            && (node.kind() == SyntaxKind::ThisKeyword
-                || is_element_access_entity_name_expression(node, allow_js))
+    is_identifier(node) || is_property_access_entity_name_expression(node)
 }
 
 // Go: ast/utilities.go:1679 IsPropertyAccessEntityNameExpression
-pub fn is_property_access_entity_name_expression(node: Node, allow_js: bool) -> bool {
+pub fn is_property_access_entity_name_expression(node: Node) -> bool {
     is_property_access_expression(node)
         && is_identifier(node.name())
-        && is_entity_name_expression_ex(node.expression(), allow_js)
-}
-
-// Go: ast/utilities.go:1683 isElementAccessEntityNameExpression
-pub fn is_element_access_entity_name_expression(node: Node, allow_js: bool) -> bool {
-    is_element_access_expression(node)
-        && is_string_or_numeric_literal_like(node.argument_expression())
-        && is_entity_name_expression_ex(node.expression(), allow_js)
+        && is_entity_name_expression(node.expression())
 }
 
 // Go: ast/utilities.go:1687 IsDottedName
@@ -1191,19 +996,6 @@ pub fn is_dotted_name(node: Node) -> bool {
         }
         _ => false,
     }
-}
-
-// Go: ast/utilities.go:1697 HasSamePropertyAccessName
-pub fn has_same_property_access_name(node1: Node, node2: Node) -> bool {
-    if node1.kind() == SyntaxKind::Identifier && node2.kind() == SyntaxKind::Identifier {
-        return node1.text() == node2.text();
-    } else if node1.kind() == SyntaxKind::PropertyAccessExpression
-        && node2.kind() == SyntaxKind::PropertyAccessExpression
-    {
-        return node1.name().text() == node2.name().text()
-            && has_same_property_access_name(node1.expression(), node2.expression());
-    }
-    false
 }
 
 // Go: ast/utilities.go:1707 IsAmbientModule
@@ -1243,26 +1035,6 @@ pub fn try_get_ambient_module_name_from_symbol_name(s: &str) -> Option<&str> {
 /// PORT: Go takes `*SourceFile`; this takes the SourceFile node.
 pub fn is_external_module(file: Node) -> bool {
     with_source_file_info(file, |info| info.external_module_indicator.is_some())
-}
-
-// Go: ast/utilities.go:1739 IsExternalOrCommonJSModule
-pub fn is_external_or_common_js_module(file: Node) -> bool {
-    with_source_file_info(file, |info| {
-        info.external_module_indicator.is_some() || info.common_js_module_indicator.is_some()
-    })
-}
-
-// Go: ast/utilities.go:1744 IsEffectiveExternalModule
-// TODO(Go): Should we deprecate `IsExternalOrCommonJSModule` in favor of this function?
-pub fn is_effective_external_module(node: Node, compiler_options: &CompilerOptions) -> bool {
-    is_external_module(node)
-        || (is_common_js_containing_module_kind(compiler_options.get_emit_module_kind())
-            && with_source_file_info(node, |info| info.common_js_module_indicator.is_some()))
-}
-
-// Go: ast/utilities.go:1748 isCommonJSContainingModuleKind
-pub fn is_common_js_containing_module_kind(kind: ModuleKind) -> bool {
-    kind == ModuleKind::COMMON_JS || ModuleKind::NODE16 <= kind && kind <= ModuleKind::NODE_NEXT
 }
 
 // Go: ast/utilities.go:1752 IsExternalModuleIndicator

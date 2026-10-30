@@ -86,7 +86,6 @@ pub fn collect_external_module_references(file: &mut ParsedSourceFile) {
     if root
         .flags()
         .intersects(NodeFlags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT)
-        || is_in_js_file(root)
     {
         for_each_dynamic_import_or_require_call(
             root,

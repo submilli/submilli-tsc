@@ -144,7 +144,6 @@ fn test_name_generation() {
                 nil(),
                 f.new_node_list(&[]),
                 nil(),
-                nil(),
                 f.new_block(
                     f.new_node_list(&[f.new_variable_statement(
                         nil(),

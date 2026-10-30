@@ -272,7 +272,6 @@ pub struct PropertiesTypesKey {
 pub struct NonExistentPropertyKey {
     pub prop_node: Node,
     pub containing_type: TypeId,
-    pub is_unchecked_js: bool,
 }
 
 // FlowLoopKey
@@ -912,8 +911,6 @@ pub struct Checker {
     pub template_literal_types: CacheKeyMap<TypeId>,
     pub string_mapping_types: FxHashMap<StringMappingKey, TypeId>,
     pub unique_es_symbol_types: FxHashMap<SymbolId, TypeId>,
-    pub this_expando_kinds: FxHashMap<SymbolId, ThisAssignmentDeclarationKind>,
-    pub this_expando_locations: FxHashMap<SymbolId, Node>,
     pub subtype_reduction_cache: CacheKeyMap<Vec<TypeId>>,
     pub cached_types: FxHashMap<CachedTypeKey, TypeId>,
     pub cached_signatures: FxHashMap<CachedSignatureKey, SignatureId>,
@@ -932,7 +929,6 @@ pub struct Checker {
     pub constructor_or_function_checked: FxHashSet<SymbolId>,
     pub undefined_symbol: SymbolId,
     pub arguments_symbol: SymbolId,
-    pub require_symbol: SymbolId,
     pub unknown_symbol: SymbolId,
     pub unresolved_symbols: FxHashMap<String, SymbolId>,
     pub error_types: CacheKeyMap<TypeId>,
@@ -1433,8 +1429,6 @@ impl Checker {
             template_literal_types: CacheKeyMap::default(),
             string_mapping_types: FxHashMap::default(),
             unique_es_symbol_types: FxHashMap::default(),
-            this_expando_kinds: FxHashMap::default(),
-            this_expando_locations: FxHashMap::default(),
             subtype_reduction_cache: CacheKeyMap::default(),
             cached_types: FxHashMap::default(),
             cached_signatures: FxHashMap::default(),
@@ -1452,7 +1446,6 @@ impl Checker {
             constructor_or_function_checked: FxHashSet::default(),
             undefined_symbol: SymbolId::NIL,
             arguments_symbol: SymbolId::NIL,
-            require_symbol: SymbolId::NIL,
             unknown_symbol: SymbolId::NIL,
             unresolved_symbols: FxHashMap::default(),
             error_types: CacheKeyMap::default(),
@@ -1735,7 +1728,6 @@ impl Checker {
         );
         c.undefined_symbol = c.new_symbol(SymbolFlags::PROPERTY, "undefined");
         c.arguments_symbol = c.new_symbol(SymbolFlags::PROPERTY, "arguments");
-        c.require_symbol = c.new_symbol(SymbolFlags::PROPERTY, "require");
         c.unknown_symbol = c.new_symbol(SymbolFlags::PROPERTY, "unknown");
         c.global_this_symbol =
             c.new_symbol_ex(SymbolFlags::MODULE, "globalThis", CheckFlags::READONLY);

@@ -203,19 +203,12 @@ pub fn process_all_program_files(
     let config = Rc::clone(&opts.config);
     let root_files: &[String] = config.file_names();
     // The empty list is Go's content mapper extensions (DEL-001).
-    let supported_extensions = get_supported_extensions(&compiler_options, &[]);
+    let supported_extensions = get_supported_extensions(&[]);
     let supported_extensions_with_json_if_resolve_json_module =
         get_supported_extensions_with_json_if_resolve_json_module(
             Some(&compiler_options),
             supported_extensions.clone(),
         );
-    let mut max_node_module_js_depth = 0;
-    if let Some(p) = opts.config.compiler_options().max_node_module_js_depth {
-        // PORT: Go `int` (64-bit). The loader depth is `i32`; the file depth
-        // is small and not negative, so a saturated limit compares the same.
-        max_node_module_js_depth =
-            i32::try_from(p).unwrap_or(if p < 0 { i32::MIN } else { i32::MAX });
-    }
     let current_directory = host.get_current_directory();
     let mut loader = FileLoader {
         default_library_path: get_normalized_absolute_path(
@@ -229,7 +222,6 @@ pub fn process_all_program_files(
         files_parser: RefCell::new(FilesParser {
             queue: Vec::new(),
             task_data_by_path: Default::default(),
-            max_depth: max_node_module_js_depth,
         }),
         root_tasks: Vec::with_capacity(
             root_files.len() + compiler_options.lib.as_ref().map_or(0, Vec::len),
@@ -500,7 +492,6 @@ impl FileLoader {
                         file_name: resolved.resolved_file_name.clone(),
                         path: resolved.resolved_path.clone(),
                         increase_depth: resolved.is_external_library_import,
-                        elide_on_depth: false,
                         include_reason: Some(new_file_include_reason(
                             FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE,
                             FileIncludeData::AutomaticTypeDirectiveFile(
@@ -658,9 +649,12 @@ impl FileLoader {
             } else {
                 Cow::Owned(get_canonical_file_name(file_name, false))
             };
-            // `allowNonTsExtensions` accepts any extension but `.tsx`: JSX
-            // input never enters a program (R-11, D-046).
-            if (!allow_non_ts_extensions || is_tsx_file_name(file_name))
+            // `allowNonTsExtensions` accepts any extension but `.tsx` and the
+            // JavaScript ones: JSX and JavaScript input never enter a program
+            // (R-11, R-13).
+            if (!allow_non_ts_extensions
+                || is_tsx_file_name(file_name)
+                || is_js_file_name(file_name))
                 && !self.is_supported_extension(&canonical_file_name)
             {
                 if has_js_file_extension(&canonical_file_name) {
@@ -831,7 +825,6 @@ impl FileLoader {
                         file_name: resolved.resolved_file_name.clone(),
                         path: resolved.resolved_path.clone(),
                         increase_depth: resolved.is_external_library_import,
-                        elide_on_depth: false,
                         include_reason: Some(include_reason),
                         package_id: resolved.package_id.clone(),
                     },
@@ -955,7 +948,6 @@ impl FileLoader {
 
                 let resolved_file_name = &resolved_module.resolved_file_name;
                 let resolved_path = self.resolved_path(&resolved_module);
-                let is_from_node_modules_search = resolved_module.is_external_library_import;
                 // tsgo#4712: Don't treat files resolved through a content
                 // mapper extension as JS files.
                 // PORT: nor, in Go, the redirected files of a project
@@ -965,15 +957,12 @@ impl FileLoader {
                         resolved_file_name,
                         SUPPORTED_TS_EXTENSIONS_WITH_JSON_FLAT,
                     );
-                let is_js_file_from_node_modules = is_from_node_modules_search
-                    && is_js_file
-                    && resolved_file_name.contains("/node_modules/");
 
                 // add file to program only if:
                 // - resolution was successful
                 // - noResolve is falsy
                 // - module name comes from the list of imports
-                // - it's not a top level JavaScript module that exceeded the search max
+                // - it's not a JavaScript file
 
                 let import_index = index as i32 - imports_start;
 
@@ -981,7 +970,7 @@ impl FileLoader {
                     && get_resolution_diagnostic(&options_for_file, &resolved_module, &file)
                         .is_none()
                     && !options_for_file.no_resolve.is_true()
-                    && !(is_js_file && !options_for_file.get_allow_js())
+                    && !is_js_file
                     && (import_index < 0
                         || ((import_index as usize) < file.imports.len()
                             && import_adds_file(file.imports[import_index as usize])));
@@ -992,7 +981,6 @@ impl FileLoader {
                             file_name: resolved_file_name.clone(),
                             path: resolved_path.clone(),
                             increase_depth: resolved_module.is_external_library_import,
-                            elide_on_depth: is_js_file_from_node_modules,
                             include_reason: Some(new_file_include_reason(
                                 FileIncludeKind::IMPORT,
                                 FileIncludeData::ReferencedFile(ReferencedFileData {
@@ -1291,7 +1279,6 @@ pub(crate) enum ImportUsage {
 fn import_usage(usage: Node) -> ImportUsage {
     let parent = usage.parent();
     if is_import_declaration(parent)
-        || parent.kind() == SyntaxKind::JsImportDeclaration
         || is_export_declaration(parent)
         || is_js_doc_import_tag(parent)
     {
@@ -1302,7 +1289,6 @@ fn import_usage(usage: Node) -> ImportUsage {
             // `Node::attributes` reads the field of each of these kinds.
             let (override_, ok) = match parent.kind() {
                 SyntaxKind::ImportDeclaration
-                | SyntaxKind::JsImportDeclaration
                 | SyntaxKind::ExportDeclaration
                 | SyntaxKind::JsDocImportTag => {
                     parent.attributes().get_resolution_mode_override(None)
@@ -1374,7 +1360,7 @@ pub(crate) fn mode_for_import_usage(
 // Go: fileloader.go (*fileLoader).resolveImportsAndModuleAugmentations, the
 // importIndex condition (fileloader.go:934)
 fn import_adds_file(import: Node) -> bool {
-    is_in_js_file(import) || !import.flags().intersects(NodeFlags::JS_DOC)
+    !import.flags().intersects(NodeFlags::JS_DOC)
 }
 
 // Go: fileloader.go:1086 importSyntaxAffectsModuleResolution
@@ -1445,15 +1431,29 @@ fn emit_syntax_for_usage(
     ModuleKind::NONE
 }
 
+/// The file name ends in `extension`, in any case.
+fn has_extension_in_any_case(file_name: &str, extension: &str) -> bool {
+    file_name
+        .len()
+        .checked_sub(extension.len())
+        .and_then(|start| file_name.as_bytes().get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(extension.as_bytes()))
+}
+
 /// The file name ends in `.tsx`, in any case. A `.tsx` file never enters a
 /// program, not even under `allowNonTsExtensions`: JSX input is deleted
 /// (R-11, D-046).
 pub(crate) fn is_tsx_file_name(file_name: &str) -> bool {
-    file_name
-        .len()
-        .checked_sub(EXTENSION_TSX.len())
-        .and_then(|start| file_name.as_bytes().get(start..))
-        .is_some_and(|tail| tail.eq_ignore_ascii_case(EXTENSION_TSX.as_bytes()))
+    has_extension_in_any_case(file_name, EXTENSION_TSX)
+}
+
+/// The file name has a JavaScript extension, in any case. A JavaScript file
+/// never enters a program, not even under `allowNonTsExtensions` (R-13,
+/// D-048).
+pub(crate) fn is_js_file_name(file_name: &str) -> bool {
+    SUPPORTED_JS_EXTENSIONS_FLAT
+        .iter()
+        .any(|extension| has_extension_in_any_case(file_name, extension))
 }
 
 /// The synthetic imports of a file (Go `resolveImportsAndModuleAugmentations`,
@@ -1469,15 +1469,12 @@ impl SyntheticImports {
     /// The synthetic imports of `file` with the options of the file
     /// (with its project reference redirect).
     pub(crate) fn of(file: &ParsedSourceFile, options_for_file: &CompilerOptions) -> Self {
-        // PORT: Go `ast.IsSourceFileJS(file)` and `ast.IsExternalModule(file)`
-        // read the `ast.SourceFile` fields. The crate versions read
-        // `source_file_info`, which does not exist during load, so the
-        // fields of `ParsedSourceFile` are read here.
-        let is_java_script_file = file.is_js();
+        // PORT: Go `ast.IsExternalModule(file)` reads the `ast.SourceFile`
+        // field. The crate version reads `source_file_info`, which does not
+        // exist during load, so the field of `ParsedSourceFile` is read here.
         let is_external_module_file = file.external_module_indicator.is_some();
-        let helpers = (is_java_script_file
-            || (!file.is_declaration_file
-                && (options_for_file.get_isolated_modules() || is_external_module_file)))
+        let helpers = !file.is_declaration_file
+            && (options_for_file.get_isolated_modules() || is_external_module_file)
             && options_for_file.import_helpers.is_true();
         SyntheticImports { helpers }
     }
@@ -1593,16 +1590,22 @@ mod tests {
     // DEL-008 (D-046): `allowNonTsExtensions` admits a `.vue` root as in
     // the pin, but not a `.tsx` root, in any case.
     #[test]
-    fn allow_non_ts_extensions_does_not_admit_tsx() {
+    fn allow_non_ts_extensions_does_not_admit_tsx_or_js() {
         let names: Vec<String> = program_file_names_with(
             "non_ts_tsx",
             r#"{ "compilerOptions": { "types": [] },
-                 "files": ["a.tsx", "b.TSX", "c.vue", "d.ts"] }"#,
+                 "files": ["a.tsx", "b.TSX", "c.vue", "d.ts",
+                           "e.js", "f.jsx", "g.mjs", "h.cjs", "i.JS"] }"#,
             &[
                 ("a.tsx", "export const a = 1;\n"),
                 ("b.TSX", "export const b = 1;\n"),
                 ("c.vue", "export const c = 1;\n"),
                 ("d.ts", "export const d = 1;\n"),
+                ("e.js", "export const e = 1;\n"),
+                ("f.jsx", "export const f = 1;\n"),
+                ("g.mjs", "export const g = 1;\n"),
+                ("h.cjs", "exports.h = 1;\n"),
+                ("i.JS", "export const i = 1;\n"),
             ],
             |options| options.allow_non_ts_extensions = Tristate::True,
         )
@@ -1626,6 +1629,25 @@ mod tests {
             ("", false),
         ] {
             assert_eq!(is_tsx_file_name(name), tsx, "{name}");
+        }
+    }
+
+    #[test]
+    fn js_file_names_in_any_case() {
+        for (name, js) in [
+            ("a.js", true),
+            ("A.JS", true),
+            ("a.Jsx", true),
+            ("a.mJS", true),
+            ("é.CJS", true),
+            (".js", true),
+            ("a.ts", false),
+            ("a.json", false),
+            ("a.d.ts", false),
+            ("js", false),
+            ("", false),
+        ] {
+            assert_eq!(is_js_file_name(name), js, "{name}");
         }
     }
 
@@ -1674,8 +1696,8 @@ mod tests {
         assert_eq!(names, ["d.json", "a.ts"]);
     }
 
-    // Go fileloader.go:852 adds the importHelpers tslib import to a JS file
-    // or a non-declaration module, never to a JSON file.
+    // Go fileloader.go:852 adds the importHelpers tslib import to a
+    // non-declaration module, never to a JSON file.
     #[test]
     fn json_file_gets_no_tslib_import() {
         let names = user_file_names(

@@ -54,6 +54,9 @@ pub struct Options {
     pub diff_fixup_old: Option<DiffFixup>,
     pub diff_fixup_new: Option<DiffFixup>,
     pub skip_diff_with_old: bool,
+    /// Text edits (`from`, `to`) of the reference file: the pin's output
+    /// with a recorded removal (`docs/divergences.md`) applied. Not in Go.
+    pub expected_edits: &'static [(&'static str, &'static str)],
 }
 
 // Go: testutil/baseline/baseline.go:21 NoContent
@@ -155,7 +158,13 @@ pub fn run(file_name: &str, actual: &str, opts: &Options) -> Result<(), String> 
         // Record this baseline for tracking unused baselines
         record_baseline(&rel);
 
-        write_comparison(&mut errors, actual, &rel, &reference_root().join(&rel));
+        write_comparison(
+            &mut errors,
+            actual,
+            &rel,
+            &reference_root().join(&rel),
+            opts.expected_edits,
+        );
     }
 
     if !opts.is_submodule || opts.skip_diff_with_old {
@@ -214,9 +223,15 @@ pub fn run(file_name: &str, actual: &str, opts: &Options) -> Result<(), String> 
 
         let reference = reference_root().join(&rel);
         if root == out_root {
-            write_comparison(&mut errors, &diff, &rel, &reference);
+            write_comparison(&mut errors, &diff, &rel, &reference, opts.expected_edits);
         } else {
-            write_comparison(&mut errors, NO_CONTENT, &rel, &reference);
+            write_comparison(
+                &mut errors,
+                NO_CONTENT,
+                &rel,
+                &reference,
+                opts.expected_edits,
+            );
         }
     }
 
@@ -425,7 +440,13 @@ fn parse_unified_diff_header(s: &str) -> Option<([i64; 4], usize)> {
 // reports it at both layouts, as Go did at the typescript-go layout: the
 // reference is the Go output, so a baseline that the port does not make is
 // a port failure.
-fn write_comparison(errors: &mut Vec<String>, actual_content: &str, rel: &str, reference: &Path) {
+fn write_comparison(
+    errors: &mut Vec<String>,
+    actual_content: &str,
+    rel: &str,
+    reference: &Path,
+    edits: &[(&str, &str)],
+) {
     assert!(
         !actual_content.is_empty(),
         "the generated content was \"\". Return 'baseline.NoContent' if no baselining is required."
@@ -462,10 +483,22 @@ fn write_comparison(errors: &mut Vec<String>, actual_content: &str, rel: &str, r
     }
 
     let actual = go_string_bytes(actual_content);
-    let (expected, found_expected) = match std::fs::read(reference) {
+    let (mut expected, found_expected) = match std::fs::read(reference) {
         Ok(content) => (content, true),
         Err(_) => (NO_CONTENT.as_bytes().to_vec(), false),
     };
+    if !edits.is_empty() {
+        let mut text = String::from_utf8_lossy(&expected).into_owned();
+        for (from, to) in edits {
+            assert!(
+                text.contains(from),
+                "no {from:?} in {}",
+                reference.display()
+            );
+            text = text.replace(from, to);
+        }
+        expected = text.into_bytes();
+    }
     let changed = expected != *actual || (actual_content == NO_CONTENT && found_expected);
 
     if let (Some(local), Some(local_delete)) = (&local, &local_delete) {

@@ -262,9 +262,6 @@ impl Checker {
             if self.ty(index_type).flags.intersects(TypeFlags::NEVER) {
                 return self.never_type;
             }
-            if self.is_js_literal_type(object_type) {
-                return self.any_type;
-            }
             if access_expression.is_some() && !self.is_const_enum_object_type(object_type) {
                 if self.is_object_literal_type(object_type) {
                     let index_flags = self.ty(index_type).flags;
@@ -427,9 +424,6 @@ impl Checker {
             && self.is_object_literal_type(object_type)
         {
             return self.undefined_type;
-        }
-        if self.is_js_literal_type(object_type) {
-            return self.any_type;
         }
         if access_node.is_some() {
             let index_node = get_index_node_for_access_expression(access_node);
@@ -621,15 +615,7 @@ impl Checker {
         if is_access_expression(expr) {
             let node = skip_parentheses(expr.expression());
             if is_identifier(node) {
-                let expression_symbol = self.get_resolved_symbol(node);
-                // CommonJS module.exports is never readonly
-                if self
-                    .sym(expression_symbol)
-                    .flags
-                    .intersects(SymbolFlags::MODULE_EXPORTS)
-                {
-                    return false;
-                }
+                self.get_resolved_symbol(node);
             }
         }
         if self.is_readonly_symbol(symbol) {
@@ -690,10 +676,7 @@ impl Checker {
     // walk (it only reads the tree) is not made.
     pub fn is_this_property_access_in_constructor(&mut self, node: Node, prop: SymbolId) -> bool {
         let mut constructor = Node::NIL;
-        let (kind, location) = self.is_constructor_declared_this_property(prop);
-        if kind == ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_CONSTRUCTOR {
-            constructor = location;
-        } else if is_this_property(node) && self.is_auto_typed_property(prop) {
+        if is_this_property(node) && self.is_auto_typed_property(prop) {
             constructor = self.get_declaring_constructor(prop);
         }
         constructor.is_some()

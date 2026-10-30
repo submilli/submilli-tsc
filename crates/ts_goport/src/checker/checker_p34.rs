@@ -1211,7 +1211,7 @@ impl Checker {
         // const node = getParseTreeNode(nodeIn);
 
         // set ignoreErrors: true because any lookups invoked by the API shouldn't cause any new errors
-        self.get_symbol_at_location(get_reparsed_node_for_node(node), true /*ignoreErrors*/)
+        self.get_symbol_at_location(node, true /*ignoreErrors*/)
     }
 
     // Go: checker/checker.go:32242 getSymbolAtLocation
@@ -1234,7 +1234,7 @@ impl Checker {
         let node_ref = NodeRef::new(node);
         let kind = node_ref.kind();
         if kind == SyntaxKind::SourceFile {
-            if is_external_or_common_js_module(node) {
+            if is_external_module(node) {
                 return self.get_merged_symbol(node.symbol());
             }
             return SymbolId::NIL;
@@ -1367,16 +1367,13 @@ impl Checker {
                 if kind != SyntaxKind::NumericLiteral {
                     // 1). import x = require("./mo/*gotToDefinitionHere*/d")
                     // 2). External module name in an import declaration
-                    // 3). Require in Javascript
-                    // 4). type A = import("./f/*gotToDefinitionHere*/oo")
+                    // 3). type A = import("./f/*gotToDefinitionHere*/oo")
                     if (is_external_module_import_equals_declaration(grand_parent)
                         && get_external_module_import_equals_declaration_expression(grand_parent)
                             == node)
                         || ((parent.kind() == SyntaxKind::ImportDeclaration
-                            || parent.kind() == SyntaxKind::JsImportDeclaration
                             || parent.kind() == SyntaxKind::ExportDeclaration)
                             && get_external_module_name(parent) == node)
-                        || is_variable_declaration_initialized_to_require(grand_parent)
                         || is_import_call(parent)
                         || (is_literal_type_node(parent)
                             && is_literal_import_type_node(grand_parent)
@@ -1390,12 +1387,6 @@ impl Checker {
                             ignore_errors,
                             import_attributes_type,
                         );
-                    }
-                    if is_call_expression(parent)
-                        && is_bindable_object_define_property_call(parent)
-                        && parent.arguments().get(1) == node
-                    {
-                        return self.get_symbol_of_declaration(parent);
                     }
                 }
                 // index access

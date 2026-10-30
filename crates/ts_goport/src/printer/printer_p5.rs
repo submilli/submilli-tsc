@@ -255,8 +255,7 @@ impl Printer {
             SyntaxKind::ClassDeclaration
             | SyntaxKind::ClassExpression
             | SyntaxKind::InterfaceDeclaration
-            | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration => {
+            | SyntaxKind::TypeAliasDeclaration => {
                 if children == parent_node.type_parameter_list() {
                     original_list = original_parent.type_parameter_list();
                 }
@@ -1469,7 +1468,7 @@ impl Printer {
             SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
                 self.generate_all_names(node.element_list());
             }
-            SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+            SyntaxKind::ImportDeclaration => {
                 self.generate_names(node.import_clause());
             }
             SyntaxKind::ImportClause => {

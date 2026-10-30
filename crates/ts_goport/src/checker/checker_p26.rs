@@ -89,7 +89,7 @@ impl Checker {
             | SyntaxKind::TypeOperator
             | SyntaxKind::ArrayType
             | SyntaxKind::TupleType => self.is_resolved_by_type_alias(parent),
-            SyntaxKind::TypeAliasDeclaration | SyntaxKind::JsTypeAliasDeclaration => true,
+            SyntaxKind::TypeAliasDeclaration => true,
             _ => false,
         }
     }
@@ -705,12 +705,10 @@ impl Checker {
             .unwrap_or_default();
         if instantiation.is_nil() {
             let min_type_argument_count = self.get_min_type_argument_count(&type_parameters);
-            let value_declaration = self.sym(symbol).value_declaration;
             let filled = self.fill_missing_type_arguments(
                 type_arguments,
                 &type_parameters,
                 min_type_argument_count,
-                is_in_js_file(value_declaration),
             );
             let mapper = self.new_type_mapper(&type_parameters, &filled);
             instantiation = self.instantiate_type_with_alias(t, mapper, alias);
@@ -904,7 +902,6 @@ impl Checker {
                 | SyntaxKind::FunctionExpression
                 | SyntaxKind::ArrowFunction
                 | SyntaxKind::TypeAliasDeclaration
-                | SyntaxKind::JsTypeAliasDeclaration
                 | SyntaxKind::MappedType
                 | SyntaxKind::ConditionalType => {
                     let mut outer_type_parameters =
@@ -1066,7 +1063,7 @@ impl Checker {
                 .declarations
                 .iter()
                 .copied()
-                .find(|&d| is_type_or_js_type_alias_declaration(d))
+                .find(|&d| is_type_alias_declaration(d))
                 .unwrap_or_default();
             let type_node = declaration.type_();
             let mut t = self.get_type_from_type_node(type_node);

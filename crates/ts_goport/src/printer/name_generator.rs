@@ -259,9 +259,7 @@ impl NameGenerator {
                 }
                 self.generate_name_for_module_or_enum(node)
             }
-            SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
-            | SyntaxKind::ExportDeclaration => {
+            SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration => {
                 if private_name || !prefix.is_empty() || !suffix.is_empty() {
                     panic!(
                         "Generated name for an import or export cannot be private and may have neither a prefix nor suffix"

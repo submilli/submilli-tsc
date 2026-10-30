@@ -18,86 +18,6 @@ pub fn is_require_call(node: Node, require_string_literal_like_argument: bool) -
     !require_string_literal_like_argument || is_string_literal_like(call.arguments().get(0))
 }
 
-// Go: ast/utilities.go:2891 IsRequireVariableStatement
-pub fn is_require_variable_statement(node: Node) -> bool {
-    if is_variable_statement(node) {
-        let declarations = node.declaration_list().declarations().nodes();
-        if declarations.len() > 0 {
-            return declarations
-                .iter()
-                .all(|d| is_variable_declaration_initialized_to_require(d));
-        }
-    }
-    false
-}
-
-// Go: ast/utilities.go:2954 IsVariableDeclarationInitializedToRequire
-// Of the form: `const x = require("x")` or `const { x } = require("x")` or with `var` or `let`
-// The variable must not be exported and must not have a type annotation, even a jsdoc one.
-// The initializer must be a call to `require` with a string literal or a string literal-like argument.
-pub fn is_variable_declaration_initialized_to_require(node: Node) -> bool {
-    let mut node = node;
-    if node.kind() == SyntaxKind::BindingElement {
-        node = node.parent().parent();
-    }
-    is_variable_declaration_initialized_with_require_helper(
-        node, false, /*allowAccessedRequire*/
-    )
-}
-
-// Go: ast/utilities.go:2961 IsVariableDeclarationInitializedToBareOrAccessedRequire
-pub fn is_variable_declaration_initialized_to_bare_or_accessed_require(node: Node) -> bool {
-    is_variable_declaration_initialized_with_require_helper(
-        node, true, /*allowAccessedRequire*/
-    )
-}
-
-// Go: ast/utilities.go:2965 isVariableDeclarationInitializedWithRequireHelper
-pub fn is_variable_declaration_initialized_with_require_helper(
-    node: Node,
-    allow_accessed_require: bool,
-) -> bool {
-    if !is_in_js_file(node) {
-        return false;
-    }
-    if node.kind() != SyntaxKind::VariableDeclaration {
-        return false;
-    }
-    let mut initializer = node.initializer();
-    if initializer.is_nil() {
-        return false;
-    }
-    if allow_accessed_require {
-        initializer = get_leftmost_access_expression(initializer);
-    }
-
-    !node
-        .parent()
-        .parent()
-        .modifier_flags()
-        .intersects(ModifierFlags::EXPORT)
-        && node.type_().is_nil()
-        && is_require_call(initializer, true /*requireStringLiteralLikeArgument*/)
-}
-
-// Go: ast/utilities.go:2985 GetModuleSpecifierOfBareOrAccessedRequire
-pub fn get_module_specifier_of_bare_or_accessed_require(node: Node) -> Node {
-    if is_variable_declaration_initialized_with_require_helper(
-        node, false, /*allowAccessedRequire*/
-    ) {
-        return node.initializer().arguments().get(0);
-    }
-    if is_variable_declaration_initialized_with_require_helper(
-        node, true, /*allowAccessedRequire*/
-    ) {
-        let leftmost = get_leftmost_access_expression(node.initializer());
-        if is_require_call(leftmost, true /*requireStringLiteralLikeArgument*/) {
-            return leftmost.arguments().get(0);
-        }
-    }
-    Node::NIL
-}
-
 // Go: ast/utilities.go:2998 IsModuleExportsAccessExpression
 pub fn is_module_exports_access_expression(node: Node) -> bool {
     if is_access_expression(node) && is_module_identifier(node.expression()) {
@@ -107,42 +27,6 @@ pub fn is_module_exports_access_expression(node: Node) -> bool {
         }
     }
     false
-}
-
-// Go: ast/utilities.go:3007 IsModuleExportsQualifiedName
-pub fn is_module_exports_qualified_name(node: Node) -> bool {
-    is_qualified_name(node) && is_module_identifier(node.left()) && node.right().text() == "exports"
-}
-
-// Go: ast/utilities.go:3011 IsCheckJSEnabledForFile
-pub fn is_check_js_enabled_for_file(source_file: Node, compiler_options: &CompilerOptions) -> bool {
-    if let Some(enabled) = with_source_file_info(source_file, |info| {
-        info.check_js_directive
-            .as_ref()
-            .map(|directive| directive.enabled)
-    }) {
-        return enabled;
-    }
-    compiler_options.check_js == Tristate::True
-}
-
-// Go: ast/utilities.go:3018 IsPlainJSFile
-pub fn is_plain_js_file(file: Node, check_js: Tristate) -> bool {
-    file.is_some()
-        && with_source_file_info(file, |info| {
-            (info.script_kind == ScriptKind::JS || info.script_kind == ScriptKind::JSX)
-                && info.check_js_directive.is_none()
-        })
-        && check_js == Tristate::Unknown
-}
-
-// Go: ast/utilities.go:3022 GetLeftmostAccessExpression
-pub fn get_leftmost_access_expression(expr: Node) -> Node {
-    let mut expr = expr;
-    while is_access_expression(expr) {
-        expr = expr.expression();
-    }
-    expr
 }
 
 // Go: ast/utilities.go:3029 IsTypeOnlyImportDeclaration
@@ -179,7 +63,7 @@ pub fn is_exclusively_type_only_import_or_export(node: Node) -> bool {
         SyntaxKind::ExportDeclaration => {
             return node.is_type_only();
         }
-        SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+        SyntaxKind::ImportDeclaration => {
             let import_clause = node.import_clause();
             if import_clause.is_some() {
                 return import_clause.is_type_only();
@@ -393,7 +277,6 @@ pub fn get_type_annotation_node(node: Node) -> Node {
         | SyntaxKind::AsExpression
         | SyntaxKind::SatisfiesExpression
         | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration
         | SyntaxKind::NamedTupleMember
         | SyntaxKind::OptionalType
         | SyntaxKind::RestType
@@ -591,10 +474,7 @@ pub fn is_resolution_mode_override_host(node: Node) -> bool {
     }
     matches!(
         node.kind(),
-        SyntaxKind::ImportType
-            | SyntaxKind::ExportDeclaration
-            | SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
+        SyntaxKind::ImportType | SyntaxKind::ExportDeclaration | SyntaxKind::ImportDeclaration
     )
 }
 
@@ -625,7 +505,7 @@ pub fn has_resolution_mode_override(node: Node) -> bool {
         SyntaxKind::ImportType => {
             attributes = import_attributes_field_p4(node);
         }
-        SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+        SyntaxKind::ImportDeclaration => {
             attributes = import_attributes_field_p4(node);
         }
         SyntaxKind::ExportDeclaration => {
@@ -803,7 +683,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             );
         }
@@ -814,7 +693,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             );
         }
@@ -826,7 +704,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             );
         }
@@ -838,7 +715,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             );
         }
@@ -859,7 +735,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             );
         }
@@ -870,7 +745,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.equals_greater_than_token(),
                 node.body(),
             );
@@ -901,7 +775,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             );
         }
@@ -975,7 +848,6 @@ pub fn replace_modifiers(factory: &NodeFactory, node: Node, modifier_array: Modi
                 node,
                 modifier_array,
                 node.is_export_equals(),
-                node.type_(),
                 node.expression(),
             );
         }
@@ -1002,14 +874,12 @@ pub fn is_late_visibility_painted_statement(node: Node) -> bool {
     matches!(
         node.kind(),
         SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
             | SyntaxKind::ImportEqualsDeclaration
             | SyntaxKind::VariableStatement
             | SyntaxKind::ClassDeclaration
             | SyntaxKind::FunctionDeclaration
             | SyntaxKind::ModuleDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::EnumDeclaration
     )
@@ -1047,7 +917,6 @@ pub fn is_type_declaration(node: Node) -> bool {
         | SyntaxKind::ClassDeclaration
         | SyntaxKind::InterfaceDeclaration
         | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration
         | SyntaxKind::EnumDeclaration => true,
         SyntaxKind::ImportClause => node.is_type_only() && node.name().is_some(),
         SyntaxKind::ImportSpecifier | SyntaxKind::ExportSpecifier => {

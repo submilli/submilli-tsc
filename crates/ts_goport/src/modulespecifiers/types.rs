@@ -12,7 +12,6 @@ pub trait SourceFileForSpecifierGeneration {
     fn path(&self) -> tspath::Path;
     fn file_name(&self) -> String;
     fn imports(&self) -> Vec<Node>;
-    fn is_js(&self) -> bool;
     // PORT: Go passes the same value to host methods that take an
     // `ast.HasFileName`. Host methods here take the source file node.
     fn node(&self) -> Node;
@@ -30,10 +29,6 @@ impl SourceFileForSpecifierGeneration for Node {
 
     fn imports(&self) -> Vec<Node> {
         source_file_imports(*self).iter().collect()
-    }
-
-    fn is_js(&self) -> bool {
-        is_source_file_js(*self)
     }
 
     fn node(&self) -> Node {

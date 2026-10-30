@@ -356,13 +356,9 @@ fn write_type_or_symbol_with_checker(
         // Don't try to get the type of something that's already a type.
         // Exception for `T` in `type T = something` because that may evaluate to some interesting type.
         if is_part_of_type_node(node)
-            || (node.kind() == SyntaxKind::AsExpression
-                || node.kind() == SyntaxKind::SatisfiesExpression)
-                && node.type_().flags().intersects(NodeFlags::REPARSED)
             || is_identifier(node)
                 && !get_meaning_from_declaration(node.parent()).intersects(SemanticMeaning::VALUE)
-                && !(is_type_or_js_type_alias_declaration(node.parent())
-                    && node == node.parent().name())
+                && !(is_type_alias_declaration(node.parent()) && node == node.parent().name())
         {
             return None;
         }
@@ -510,20 +506,8 @@ pub fn for_each_ast_node(node: Node) -> Vec<Node> {
     let mut res_children: Vec<Node> = Vec::new();
 
     while let Some(elem) = work.pop() {
-        let reparsed = elem.flags().intersects(NodeFlags::REPARSED);
-        if !reparsed
-            || elem.kind() == SyntaxKind::AsExpression
-            || elem.kind() == SyntaxKind::SatisfiesExpression
-            || ((elem.parent().kind() == SyntaxKind::SatisfiesExpression
-                || elem.parent().kind() == SyntaxKind::AsExpression)
-                && elem == elem.parent().expression())
-        {
-            if !reparsed
-                || elem.parent().kind() == SyntaxKind::AsExpression
-                || elem.parent().kind() == SyntaxKind::SatisfiesExpression
-            {
-                result.push(elem);
-            }
+        if !elem.flags().intersects(NodeFlags::REPARSED) {
+            result.push(elem);
             elem.for_each_child(|child| {
                 res_children.push(child);
                 false

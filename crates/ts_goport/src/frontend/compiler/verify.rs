@@ -390,15 +390,6 @@ impl NewProgram {
         }
 
         if options.isolated_declarations.is_true() {
-            if options.get_allow_js() {
-                self.create_diagnostic_for_option_name(
-                    syntax,
-                    diag::Option_0_cannot_be_specified_with_option_1,
-                    "allowJs",
-                    "isolatedDeclarations",
-                    &[],
-                );
-            }
             if !options.get_emit_declarations() {
                 self.create_diagnostic_for_option_name(
                     syntax,
@@ -742,16 +733,6 @@ impl NewProgram {
                     args![],
                 )));
             }
-        }
-
-        if options.check_js.is_true() && !options.get_allow_js() {
-            self.create_diagnostic_for_option_name(
-                syntax,
-                diag::Option_0_cannot_be_specified_without_specifying_option_1,
-                "checkJs",
-                "allowJs",
-                &[],
-            );
         }
 
         if options.emit_declaration_only.is_true() && !options.get_emit_declarations() {

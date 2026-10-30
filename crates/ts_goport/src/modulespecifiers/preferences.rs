@@ -42,9 +42,6 @@ fn infer_preference(
     let mut specifiers: Vec<Node> = Vec::new();
     if let Some(sf) = source_file.filter(|sf| !sf.imports().is_empty()) {
         specifiers = sf.imports();
-    } else if source_file.is_some_and(|sf| sf.is_js()) {
-        // !!! TODO: JS support
-        // specifiers = core.Map(getRequiresAtTopOfFile(sourceFile), func(d *ast.Node) *ast.Node { return d.arguments[0] })
     }
 
     for specifier in specifiers {

@@ -1020,7 +1020,6 @@ fn visit_each_child_function_declaration<V: ChildVisitor + ?Sized>(node: Node, v
     let type_parameters = v.visit_nodes_hooked(node.type_parameter_list());
     let parameters = v.visit_parameters(node.parameter_list());
     let type_node = v.visit_node_hooked(node.type_());
-    let full_signature = v.visit_node_hooked(node.full_signature());
     let body = v.visit_function_body(node.body());
     v.factory().update_function_declaration(
         node,
@@ -1030,7 +1029,6 @@ fn visit_each_child_function_declaration<V: ChildVisitor + ?Sized>(node: Node, v
         type_parameters,
         parameters,
         type_node,
-        full_signature,
         body,
     )
 }
@@ -1168,15 +1166,9 @@ fn visit_each_child_named_imports<V: ChildVisitor + ?Sized>(node: Node, v: &mut 
 // Go: ast/ast_generated.go:2822 (node *ExportAssignment) VisitEachChild
 fn visit_each_child_export_assignment<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
     let modifiers = v.visit_modifiers_hooked(node.modifiers());
-    let type_node = v.visit_node_hooked(node.type_());
     let expression = v.visit_node_hooked(node.expression());
-    v.factory().update_export_assignment(
-        node,
-        modifiers,
-        node.is_export_equals(),
-        type_node,
-        expression,
-    )
+    v.factory()
+        .update_export_assignment(node, modifiers, node.is_export_equals(), expression)
 }
 
 // Go: ast/ast_generated.go:2864 (node *NamespaceExportDeclaration) VisitEachChild
@@ -1243,7 +1235,6 @@ fn visit_each_child_constructor_declaration<V: ChildVisitor + ?Sized>(
     let type_parameters = v.visit_nodes_hooked(node.type_parameter_list());
     let parameters = v.visit_parameters(node.parameter_list());
     let type_node = v.visit_node_hooked(node.type_());
-    let full_signature = v.visit_node_hooked(node.full_signature());
     let body = v.visit_function_body(node.body());
     v.factory().update_constructor_declaration(
         node,
@@ -1251,7 +1242,6 @@ fn visit_each_child_constructor_declaration<V: ChildVisitor + ?Sized>(
         type_parameters,
         parameters,
         type_node,
-        full_signature,
         body,
     )
 }
@@ -1266,7 +1256,6 @@ fn visit_each_child_get_accessor_declaration<V: ChildVisitor + ?Sized>(
     let type_parameters = v.visit_nodes_hooked(node.type_parameter_list());
     let parameters = v.visit_parameters(node.parameter_list());
     let type_node = v.visit_node_hooked(node.type_());
-    let full_signature = v.visit_node_hooked(node.full_signature());
     let body = v.visit_function_body(node.body());
     v.factory().update_get_accessor_declaration(
         node,
@@ -1275,7 +1264,6 @@ fn visit_each_child_get_accessor_declaration<V: ChildVisitor + ?Sized>(
         type_parameters,
         parameters,
         type_node,
-        full_signature,
         body,
     )
 }
@@ -1290,7 +1278,6 @@ fn visit_each_child_set_accessor_declaration<V: ChildVisitor + ?Sized>(
     let type_parameters = v.visit_nodes_hooked(node.type_parameter_list());
     let parameters = v.visit_parameters(node.parameter_list());
     let type_node = v.visit_node_hooked(node.type_());
-    let full_signature = v.visit_node_hooked(node.full_signature());
     let body = v.visit_function_body(node.body());
     v.factory().update_set_accessor_declaration(
         node,
@@ -1299,7 +1286,6 @@ fn visit_each_child_set_accessor_declaration<V: ChildVisitor + ?Sized>(
         type_parameters,
         parameters,
         type_node,
-        full_signature,
         body,
     )
 }
@@ -1347,7 +1333,6 @@ fn visit_each_child_method_declaration<V: ChildVisitor + ?Sized>(node: Node, v: 
     let type_parameters = v.visit_nodes_hooked(node.type_parameter_list());
     let parameters = v.visit_parameters(node.parameter_list());
     let type_node = v.visit_node_hooked(node.type_());
-    let full_signature = v.visit_node_hooked(node.full_signature());
     let body = v.visit_function_body(node.body());
     v.factory().update_method_declaration(
         node,
@@ -1358,7 +1343,6 @@ fn visit_each_child_method_declaration<V: ChildVisitor + ?Sized>(node: Node, v: 
         type_parameters,
         parameters,
         type_node,
-        full_signature,
         body,
     )
 }
@@ -1413,13 +1397,11 @@ fn visit_each_child_class_static_block_declaration<V: ChildVisitor + ?Sized>(
 
 // Go: ast/ast_generated.go:3821 (node *BinaryExpression) VisitEachChild
 fn visit_each_child_binary_expression<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let modifiers = v.visit_modifiers_hooked(node.modifiers());
     let left = v.visit_node_hooked(node.left());
-    let type_node = v.visit_node_hooked(node.type_());
     let operator_token = v.visit_node_hooked(node.operator_token());
     let right = v.visit_node_hooked(node.right());
     v.factory()
-        .update_binary_expression(node, modifiers, left, type_node, operator_token, right)
+        .update_binary_expression(node, left, operator_token, right)
 }
 
 // Go: ast/ast_generated.go:3861 (node *PrefixUnaryExpression) VisitEachChild
@@ -1456,7 +1438,6 @@ fn visit_each_child_arrow_function<V: ChildVisitor + ?Sized>(node: Node, v: &mut
     let type_parameters = v.visit_nodes_hooked(node.type_parameter_list());
     let parameters = v.visit_parameters(node.parameter_list());
     let type_node = v.visit_node_hooked(node.type_());
-    let full_signature = v.visit_node_hooked(node.full_signature());
     let equals_greater_than_token = v.visit_node_hooked(node.equals_greater_than_token());
     let body = v.visit_function_body(node.body());
     v.factory().update_arrow_function(
@@ -1465,7 +1446,6 @@ fn visit_each_child_arrow_function<V: ChildVisitor + ?Sized>(node: Node, v: &mut
         type_parameters,
         parameters,
         type_node,
-        full_signature,
         equals_greater_than_token,
         body,
     )
@@ -1479,7 +1459,6 @@ fn visit_each_child_function_expression<V: ChildVisitor + ?Sized>(node: Node, v:
     let type_parameters = v.visit_nodes_hooked(node.type_parameter_list());
     let parameters = v.visit_parameters(node.parameter_list());
     let type_node = v.visit_node_hooked(node.type_());
-    let full_signature = v.visit_node_hooked(node.full_signature());
     let body = v.visit_function_body(node.body());
     v.factory().update_function_expression(
         node,
@@ -1489,7 +1468,6 @@ fn visit_each_child_function_expression<V: ChildVisitor + ?Sized>(node: Node, v:
         type_parameters,
         parameters,
         type_node,
-        full_signature,
         body,
     )
 }
@@ -1684,16 +1662,9 @@ fn visit_each_child_property_assignment<V: ChildVisitor + ?Sized>(node: Node, v:
     let modifiers = v.visit_modifiers_hooked(node.modifiers());
     let name = v.visit_node_hooked(node.name());
     let postfix_token = v.visit_node_hooked(node.postfix_token());
-    let type_node = v.visit_node_hooked(node.type_());
     let initializer = v.visit_node_hooked(node.initializer());
-    v.factory().update_property_assignment(
-        node,
-        modifiers,
-        name,
-        postfix_token,
-        type_node,
-        initializer,
-    )
+    v.factory()
+        .update_property_assignment(node, modifiers, name, postfix_token, initializer)
 }
 
 // Go: ast/ast_generated.go:4948 (node *ShorthandPropertyAssignment) VisitEachChild
@@ -1704,7 +1675,6 @@ fn visit_each_child_shorthand_property_assignment<V: ChildVisitor + ?Sized>(
     let modifiers = v.visit_modifiers_hooked(node.modifiers());
     let name = v.visit_node_hooked(node.name());
     let postfix_token = v.visit_node_hooked(node.postfix_token());
-    let type_node = v.visit_node_hooked(node.type_());
     let equals_token = v.visit_node_hooked(node.equals_token());
     let object_assignment_initializer = v.visit_node_hooked(node.object_assignment_initializer());
     v.factory().update_shorthand_property_assignment(
@@ -1712,7 +1682,6 @@ fn visit_each_child_shorthand_property_assignment<V: ChildVisitor + ?Sized>(
         modifiers,
         name,
         postfix_token,
-        type_node,
         equals_token,
         object_assignment_initializer,
     )

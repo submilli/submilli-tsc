@@ -604,7 +604,7 @@ pub(crate) fn get_containing_node_array(node: Node) -> NodeList {
             if is_function_like(parent)
                 || is_class_like(parent)
                 || is_interface_declaration(parent)
-                || is_type_or_js_type_alias_declaration(parent)
+                || is_type_alias_declaration(parent)
             {
                 return parent.type_parameter_list();
             } else if is_infer_type_node(parent) {

@@ -169,17 +169,6 @@ pub fn index_of_node(nodes: NodeSlice, node: Node) -> i32 {
     -1
 }
 
-// Go: ast/utilities.go:3871 CompareNodePositions
-pub fn compare_node_positions(n1: Node, n2: Node) -> i32 {
-    // PORT: inlined Go core.CompareTextRanges(n1.Loc, n2.Loc).
-    let (r1, r2) = (n1.loc(), n2.loc());
-    let c = r1.pos() - r2.pos();
-    if c != 0 {
-        return c;
-    }
-    r1.end() - r2.end()
-}
-
 // Go: ast/utilities.go:3875 IsUnterminatedLiteral
 pub fn is_unterminated_literal(node: Node) -> bool {
     is_literal_kind(node.kind()) && node.token_flags().intersects(TokenFlags::UNTERMINATED)
@@ -522,7 +511,6 @@ pub fn get_host_signature_from_js_doc(node: Node) -> Node {
 }
 
 // Finds the declaration that owns the JSDoc for a function-like node.
-// Keep these hosts aligned with JSDoc parameter reparsing so unmatched @param diagnostics use the same attachment rules.
 // Keep in sync with getNextJSDocCommentLocation in the API's src/ast/jsdoc.ts
 // Go: ast/utilities.go:4180 GetNextJSDocCommentLocation
 pub fn get_next_js_doc_comment_location(node: Node) -> Node {
@@ -546,11 +534,6 @@ pub fn get_next_js_doc_comment_location(node: Node) -> Node {
         }
     }
     Node::NIL
-}
-
-// Go: ast/utilities.go:4195 IsImportOrImportEqualsDeclaration
-pub fn is_import_or_import_equals_declaration(node: Node) -> bool {
-    is_import_declaration(node) || is_import_equals_declaration(node)
 }
 
 // Go: ast/utilities.go:4199 IsPrimitiveLiteralValue
@@ -614,20 +597,8 @@ pub fn has_modifier(node: Node, flags: ModifierFlags) -> bool {
 }
 
 // Go: ast/utilities.go:4258 IsExpandoInitializer
-pub fn is_expando_initializer(declaration: Node, initializer: Node) -> bool {
-    if initializer.is_nil() {
-        return false;
-    }
-    if is_function_expression_or_arrow_function(initializer) {
-        return true;
-    }
-    if is_in_js_file(initializer) {
-        return is_class_expression(initializer)
-            || (is_object_literal_expression(initializer)
-                && initializer.properties().len() == 0
-                && declaration.type_().is_nil());
-    }
-    false
+pub fn is_expando_initializer(initializer: Node) -> bool {
+    initializer.is_some() && is_function_expression_or_arrow_function(initializer)
 }
 
 // Go: ast/utilities.go:4271 GetContainingFunction
@@ -647,9 +618,7 @@ pub fn import_from_module_specifier(node: Node) -> Node {
 // Go: ast/utilities.go:4283 TryGetImportFromModuleSpecifier
 pub fn try_get_import_from_module_specifier(node: Node) -> Node {
     match node.parent().kind() {
-        SyntaxKind::ImportDeclaration
-        | SyntaxKind::JsImportDeclaration
-        | SyntaxKind::ExportDeclaration => node.parent(),
+        SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration => node.parent(),
         SyntaxKind::ExternalModuleReference => node.parent().parent(),
         SyntaxKind::CallExpression => {
             if is_import_call(node.parent())
@@ -673,19 +642,6 @@ pub fn try_get_import_from_module_specifier(node: Node) -> Node {
         }
         _ => Node::NIL,
     }
-}
-
-// Go: ast/utilities.go:4306 IsImplicitlyExportedJSDocDeclaration
-pub fn is_implicitly_exported_js_doc_declaration(node: Node) -> bool {
-    if !is_source_file(node.parent()) || !is_external_or_common_js_module(node.parent()) {
-        return false;
-    }
-    if is_js_type_alias_declaration(node) {
-        return true;
-    }
-    // A reparsed ModuleDeclaration synthesized from a JSDoc @typedef/@callback
-    // dotted name should also be treated as implicitly exported in modules.
-    is_module_declaration(node) && node.flags().intersects(NodeFlags::REPARSED)
 }
 
 // Go: ast/utilities.go:4318 HasContextSensitiveParameters
@@ -853,78 +809,6 @@ pub fn is_argument_of_element_access_expression(node: Node) -> bool {
         && node.parent().is_some()
         && node.parent().kind() == SyntaxKind::ElementAccessExpression
         && node.parent().argument_expression() == node
-}
-
-// If the given node is part of a subtree of JSDoc nodes that have been cloned into a reparsed construct,
-// return the corresponding reparsed clone in the subtree. Otherwise, just return the node.
-// Go: ast/utilities.go:4628 GetReparsedNodeForNode
-pub fn get_reparsed_node_for_node(node: Node) -> Node {
-    if node.is_some()
-        && node.flags().intersects(NodeFlags::JS_DOC)
-        && !node.flags().intersects(NodeFlags::REPARSED)
-    {
-        let file = get_source_file_of_node(node);
-        let info = file.is_some().then(|| source_file_info(file));
-        if let Some(info) = &info
-            && !info.reparsed_clones.is_empty()
-        {
-            let reparsed_clones: &[Node] = &info.reparsed_clones;
-            // PORT: Go slices.BinarySearchFunc: first position whose element compares >= node.
-            let mut pos = reparsed_clones.partition_point(|c| compare_node_positions(*c, node) < 0);
-            let found = pos < reparsed_clones.len()
-                && compare_node_positions(reparsed_clones[pos], node) == 0;
-            if !found && pos > 0 {
-                pos -= 1;
-            }
-            let candidate = reparsed_clones[pos];
-            if text_range_contained_by(node.loc(), candidate.loc()) {
-                let reparsed = find_clone_in_node(candidate, node);
-                if reparsed.is_some() {
-                    return reparsed;
-                }
-            }
-        }
-    }
-    node
-}
-
-// PORT: Go `core.TextRange.ContainedBy` (`t2.pos <= t.pos && t2.end >= t.end`), inlined
-// here so this file does not depend on a TextRange method name.
-fn text_range_contained_by(t: TextRange, t2: TextRange) -> bool {
-    t2.pos() <= t.pos() && t2.end() >= t.end()
-}
-
-// Go: ast/utilities.go:4646 findCloneInNode
-// SIZE (inlineout1): out of line. PGO put a copy in a hot caller; it runs only for a JSDoc node
-// with a reparsed clone.
-#[inline(never)]
-fn find_clone_in_node(mut node: Node, original: Node) -> Node {
-    loop {
-        if node.kind() == original.kind()
-            && node.pos() == original.pos()
-            && node.end() == original.end()
-        {
-            return node;
-        }
-        let current = node;
-        let mut next = Node::NIL;
-        let found_containing_child = current.for_each_child(&mut |n: Node| -> bool {
-            if text_range_contained_by(original.loc(), n.loc()) {
-                next = n;
-                return true;
-            }
-            false
-        });
-        if !found_containing_child {
-            return Node::NIL;
-        }
-        node = next;
-    }
-}
-
-// Go: ast/utilities.go:4664 IsExpandoPropertyDeclaration
-pub fn is_expando_property_declaration(node: Node) -> bool {
-    node.is_some() && is_binary_expression(node)
 }
 
 // IsSuperProperty checks if a node is super.x or super[x].

@@ -624,7 +624,6 @@ impl Printer {
             SyntaxKind::IndexSignature => self.emit_index_signature(node),
             SyntaxKind::SemicolonClassElement => self.emit_semicolon_class_element(node),
             SyntaxKind::NotEmittedStatement => self.emit_not_emitted_statement(node),
-            SyntaxKind::JsTypeAliasDeclaration => self.emit_type_alias_declaration(node),
             _ => panic!("unexpected ClassElement: {}", kind_string(node.kind())),
         }
     }

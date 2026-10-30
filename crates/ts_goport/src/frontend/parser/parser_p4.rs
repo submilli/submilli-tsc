@@ -333,13 +333,11 @@ impl<'a> Parser<'a> {
             type_parameters,
             parameters,
             return_type,
-            Node::NIL, /*fullSignature*/
             equals_greater_than_token,
             body,
         );
         let result = self.finish_node(arrow, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -520,8 +518,7 @@ impl<'a> Parser<'a> {
             async_modifier,
             NodeList::NIL, /*typeParameters*/
             parameters,
-            Node::NIL, /*returnType*/
-            Node::NIL, /*fullSignature*/
+            Node::NIL,
             equals_greater_than_token,
             body,
         );
@@ -685,15 +682,13 @@ impl<'a> Parser<'a> {
     // Go: parser.go:4713 makeSatisfiesExpression
     pub fn make_satisfies_expression(&mut self, expression: Node, type_node: Node) -> Node {
         let node = self.factory.new_satisfies_expression(expression, type_node);
-        let node = self.finish_node(node, expression.pos());
-        self.check_js_syntax(node)
+        self.finish_node(node, expression.pos())
     }
 
     // Go: parser.go:4717 makeAsExpression
     pub fn make_as_expression(&mut self, left: Node, right: Node) -> Node {
         let node = self.factory.new_as_expression(left, right);
-        let node = self.finish_node(node, left.pos());
-        self.check_js_syntax(node)
+        self.finish_node(node, left.pos())
     }
 
     // Go: parser.go:4721 makeBinaryExpression
@@ -704,13 +699,9 @@ impl<'a> Parser<'a> {
         right: Node,
         pos: i32,
     ) -> Node {
-        let node = self.factory.new_binary_expression(
-            ModifierList::NIL, /*modifiers*/
-            left,
-            Node::NIL, /*typeNode*/
-            operator_token,
-            right,
-        );
+        let node = self
+            .factory
+            .new_binary_expression(left, operator_token, right);
         self.finish_node(node, pos)
     }
 
@@ -1061,11 +1052,11 @@ impl<'a> Parser<'a> {
     // that return does not pay for the large frame of the parse.
     #[inline]
     pub fn try_parse_type_arguments_in_expression(&mut self) -> NodeList {
-        // TypeArguments must not be parsed in JavaScript files to avoid ambiguity with binary operators.
+        // TypeArguments must not be parsed in JSON files to avoid ambiguity with binary operators.
         // Check the cheap preconditions before saving the parser state: unless the current token is `<`
         // (or `<<`, which reScanLessThanToken would split), there is nothing to speculatively parse and
         // the mark/rewind would be a no-op.
-        if self.context_flags.intersects(NodeFlags::JAVA_SCRIPT_FILE)
+        if self.context_flags.intersects(NodeFlags::JSON_FILE)
             || (self.token != SyntaxKind::LessThanToken
                 && self.token != SyntaxKind::LessThanLessThanToken)
         {
@@ -1241,8 +1232,7 @@ impl<'a> Parser<'a> {
                     let node = self
                         .factory
                         .new_non_null_expression(expression, NodeFlags::NONE);
-                    let node = self.finish_node(node, pos);
-                    expression = self.check_js_syntax(node);
+                    expression = self.finish_node(node, pos);
                     continue;
                 }
                 let type_arguments = self.try_parse_type_arguments_in_expression();
@@ -1447,8 +1437,7 @@ impl<'a> Parser<'a> {
                         NodeFlags::NONE
                     },
                 );
-                let node = self.finish_node(node, pos);
-                expression = self.check_js_syntax(node);
+                expression = self.finish_node(node, pos);
                 // PERF: parsefast2. Go runs unparseExpressionWithTypeArguments
                 // here. `inner` and the type arguments are children of the
                 // call, so `finish_node` (overrideParentInImmediateChildren)
@@ -1551,8 +1540,7 @@ impl<'a> Parser<'a> {
                 NodeFlags::NONE
             },
         );
-        let node = self.finish_node(node, pos);
-        self.check_js_syntax(node)
+        self.finish_node(node, pos)
     }
 }
 

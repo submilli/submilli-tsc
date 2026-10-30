@@ -461,7 +461,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         if modifiers != node.modifiers()
@@ -470,7 +469,6 @@ impl NodeFactory {
             || type_parameters != node.type_parameter_list()
             || parameters != node.parameter_list()
             || type_node != node.type_()
-            || full_signature != node.full_signature()
             || body != node.body()
         {
             return update_node(
@@ -481,7 +479,6 @@ impl NodeFactory {
                     type_parameters,
                     parameters,
                     type_node,
-                    full_signature,
                     body,
                 ),
                 node,
@@ -619,18 +616,6 @@ impl NodeFactory {
                         self.hooks(),
                     );
                 }
-                SyntaxKind::JsTypeAliasDeclaration => {
-                    return update_node(
-                        self.new_js_type_alias_declaration(
-                            modifiers,
-                            name,
-                            type_parameters,
-                            type_node,
-                        ),
-                        node,
-                        self.hooks(),
-                    );
-                }
                 _ => panic!(
                     "unexpected kind in UpdateTypeAliasDeclaration: {:?}",
                     node.kind()
@@ -701,18 +686,6 @@ impl NodeFactory {
                         self.hooks(),
                     );
                 }
-                SyntaxKind::JsImportDeclaration => {
-                    return update_node(
-                        self.new_js_import_declaration(
-                            modifiers,
-                            import_clause,
-                            module_specifier,
-                            attributes,
-                        ),
-                        node,
-                        self.hooks(),
-                    );
-                }
                 _ => panic!(
                     "unexpected kind in UpdateImportDeclaration: {:?}",
                     node.kind()
@@ -756,16 +729,14 @@ impl NodeFactory {
         node: Node,
         modifiers: ModifierList,
         is_export_equals: bool,
-        type_node: Node,
         expression: Node,
     ) -> Node {
         if modifiers != node.modifiers()
             || is_export_equals != node.is_export_equals()
-            || type_node != node.type_()
             || expression != node.expression()
         {
             return update_node(
-                self.new_export_assignment(modifiers, is_export_equals, type_node, expression),
+                self.new_export_assignment(modifiers, is_export_equals, expression),
                 node,
                 self.hooks(),
             );
@@ -877,14 +848,12 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         if modifiers != node.modifiers()
             || type_parameters != node.type_parameter_list()
             || parameters != node.parameter_list()
             || type_node != node.type_()
-            || full_signature != node.full_signature()
             || body != node.body()
         {
             return update_node(
@@ -893,7 +862,6 @@ impl NodeFactory {
                     type_parameters,
                     parameters,
                     type_node,
-                    full_signature,
                     body,
                 ),
                 node,
@@ -912,7 +880,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         if modifiers != node.modifiers()
@@ -920,7 +887,6 @@ impl NodeFactory {
             || type_parameters != node.type_parameter_list()
             || parameters != node.parameter_list()
             || type_node != node.type_()
-            || full_signature != node.full_signature()
             || body != node.body()
         {
             return update_node(
@@ -930,7 +896,6 @@ impl NodeFactory {
                     type_parameters,
                     parameters,
                     type_node,
-                    full_signature,
                     body,
                 ),
                 node,
@@ -949,7 +914,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         if modifiers != node.modifiers()
@@ -957,7 +921,6 @@ impl NodeFactory {
             || type_parameters != node.type_parameter_list()
             || parameters != node.parameter_list()
             || type_node != node.type_()
-            || full_signature != node.full_signature()
             || body != node.body()
         {
             return update_node(
@@ -967,7 +930,6 @@ impl NodeFactory {
                     type_parameters,
                     parameters,
                     type_node,
-                    full_signature,
                     body,
                 ),
                 node,
@@ -1043,7 +1005,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         if modifiers != node.modifiers()
@@ -1053,7 +1014,6 @@ impl NodeFactory {
             || type_parameters != node.type_parameter_list()
             || parameters != node.parameter_list()
             || type_node != node.type_()
-            || full_signature != node.full_signature()
             || body != node.body()
         {
             return update_node(
@@ -1065,7 +1025,6 @@ impl NodeFactory {
                     type_parameters,
                     parameters,
                     type_node,
-                    full_signature,
                     body,
                 ),
                 node,
@@ -1158,20 +1117,13 @@ impl NodeFactory {
     pub fn update_binary_expression(
         &self,
         node: Node,
-        modifiers: ModifierList,
         left: Node,
-        type_node: Node,
         operator_token: Node,
         right: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || left != node.left()
-            || type_node != node.type_()
-            || operator_token != node.operator_token()
-            || right != node.right()
-        {
+        if left != node.left() || operator_token != node.operator_token() || right != node.right() {
             return update_node(
-                self.new_binary_expression(modifiers, left, type_node, operator_token, right),
+                self.new_binary_expression(left, operator_token, right),
                 node,
                 self.hooks(),
             );
@@ -1238,7 +1190,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         equals_greater_than_token: Node,
         body: Node,
     ) -> Node {
@@ -1246,7 +1197,6 @@ impl NodeFactory {
             || type_parameters != node.type_parameter_list()
             || parameters != node.parameter_list()
             || type_node != node.type_()
-            || full_signature != node.full_signature()
             || equals_greater_than_token != node.equals_greater_than_token()
             || body != node.body()
         {
@@ -1256,7 +1206,6 @@ impl NodeFactory {
                     type_parameters,
                     parameters,
                     type_node,
-                    full_signature,
                     equals_greater_than_token,
                     body,
                 ),
@@ -1277,7 +1226,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         if modifiers != node.modifiers()
@@ -1286,7 +1234,6 @@ impl NodeFactory {
             || type_parameters != node.type_parameter_list()
             || parameters != node.parameter_list()
             || type_node != node.type_()
-            || full_signature != node.full_signature()
             || body != node.body()
         {
             return update_node(
@@ -1297,7 +1244,6 @@ impl NodeFactory {
                     type_parameters,
                     parameters,
                     type_node,
-                    full_signature,
                     body,
                 ),
                 node,
@@ -1628,23 +1574,15 @@ impl NodeFactory {
         modifiers: ModifierList,
         name: Node,
         postfix_token: Node,
-        type_node: Node,
         initializer: Node,
     ) -> Node {
         if modifiers != node.modifiers()
             || name != node.name()
             || postfix_token != node.postfix_token()
-            || type_node != node.type_()
             || initializer != node.initializer()
         {
             return update_node(
-                self.new_property_assignment(
-                    modifiers,
-                    name,
-                    postfix_token,
-                    type_node,
-                    initializer,
-                ),
+                self.new_property_assignment(modifiers, name, postfix_token, initializer),
                 node,
                 self.hooks(),
             );
@@ -1659,14 +1597,12 @@ impl NodeFactory {
         modifiers: ModifierList,
         name: Node,
         postfix_token: Node,
-        type_node: Node,
         equals_token: Node,
         object_assignment_initializer: Node,
     ) -> Node {
         if modifiers != node.modifiers()
             || name != node.name()
             || postfix_token != node.postfix_token()
-            || type_node != node.type_()
             || equals_token != node.equals_token()
             || object_assignment_initializer != node.object_assignment_initializer()
         {
@@ -1675,7 +1611,6 @@ impl NodeFactory {
                     modifiers,
                     name,
                     postfix_token,
-                    type_node,
                     equals_token,
                     object_assignment_initializer,
                 ),

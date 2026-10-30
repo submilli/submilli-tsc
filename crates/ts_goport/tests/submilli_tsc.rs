@@ -213,6 +213,89 @@ fn check_rejects_a_tsx_root_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// DEL-010 (R-13): a JavaScript file never enters a program. A root is the
+// pin's TS6504 for an unset `allowJs`, and an import stays out as the pin
+// leaves it without `allowJs`: `c.js` is resolved, and strict mode reports
+// TS7016. The base printed the same.
+#[test]
+fn check_rejects_a_js_root_file() {
+    for name in ["a.js", "a.jsx", "a.mjs", "a.cjs"] {
+        let dir = project(&[
+            (name, "export const a = 1;\n"),
+            ("b.ts", "export const y: number = \"s\";\n"),
+        ]);
+        let output = run(&dir, &["check", name, "b.ts"]);
+        assert_eq!(
+            text(&output.stdout),
+            format!(
+                "error TS6504: File '{name}' is a JavaScript file. Did you mean to enable the 'allowJs' option?\n  The file is in the program because:\n    Root file specified for compilation\n"
+            )
+        );
+        assert_eq!(output.status.code(), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn check_does_not_load_an_imported_js_file() {
+    let dir = project(&[
+        ("i.ts", "import { c } from \"./c\";\nexport const d = c;\n"),
+        ("c.js", "export const c: number = \"x\";\n"),
+    ]);
+    let output = run(&dir, &["check", "i.ts"]);
+    let stdout = text(&output.stdout);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(
+        stdout.starts_with(
+            "i.ts(1,19): error TS7016: Could not find a declaration file for module './c'. '"
+        ),
+        "{stdout}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-010 (R-13): TypeScript keeps its expando assignments, which share the
+// binder path of the deleted JS ones; `require`, `module` and `this` get no
+// JS meaning. The base printed the same.
+#[test]
+fn check_keeps_typescript_expandos() {
+    let dir = project(&[(
+        "e.ts",
+        "function f() {}\nf.x = 1;\nconst g = () => 1;\ng.y = 2;\n\
+         const n: number = f.x + g.y;\nconst bad: string = g.y;\n\
+         const z = require(\"./c\");\nmodule.exports = 1;\nexport {};\n",
+    )]);
+    let output = run(&dir, &["check", "e.ts"]);
+    let stdout = text(&output.stdout);
+    let codes: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.split(": error ").nth(1))
+        .filter_map(|rest| rest.split(':').next())
+        .collect();
+    assert_eq!(codes, ["TS2322", "TS2591", "TS2591"], "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-010 (R-13): a JSON file keeps the synthetic default rule it shared
+// with JS files (Go `canHaveSyntheticDefault`): an `__esModule` key takes the
+// default away, where a TypeScript file with `export =` keeps it. The base
+// printed the same.
+#[test]
+fn check_keeps_the_json_synthetic_default_rule() {
+    let dir = project(&[
+        (
+            "i.ts",
+            "import d from \"./d.json\";\nexport const x: number = d.a;\n",
+        ),
+        ("d.json", "{ \"__esModule\": true, \"a\": 1 }\n"),
+    ]);
+    let output = run(&dir, &["check", "i.ts"]);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("i.ts(1,8): error TS1192:"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // DEL-009 (R-12, D-047): the parser keeps decorators and the checker does
 // not read them: no decorator expression or target gives a diagnostic, and
 // where a decorator stands matters only as the next test shows. The rest

@@ -1152,17 +1152,6 @@ impl ResolutionState<'_> {
         // to prioritize `@types` packages higher up the directory tree over untyped
         // implementation packages. See the selfNameModuleAugmentation.ts test for why this
         // matters.
-        //
-        // However, there's an exception. If the user has `allowJs` and `declaration`, we need
-        // to ensure that self-name imports of their own package can resolve back to their
-        // input JS files via `tryLoadInputFileForPath` at a higher priority than their output
-        // declaration files, so we need to do a single pass with all extensions for that case.
-        if self.compiler_options.get_allow_js()
-            && !self.containing_directory.contains("/node_modules/")
-        {
-            let extensions = self.extensions;
-            return self.load_module_from_exports(&scope, extensions, &subpath);
-        }
         let priority_extensions =
             self.extensions & (Extensions::TYPE_SCRIPT | Extensions::DECLARATION);
         let secondary_extensions = self

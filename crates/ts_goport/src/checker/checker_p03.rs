@@ -234,7 +234,7 @@ impl Checker {
             self.renamed_binding_elements_in_types = Vec::new();
             self.check_source_elements(source_file.statements());
             self.check_deferred_nodes(source_file);
-            if is_external_or_common_js_module(source_file) {
+            if is_external_module(source_file) {
                 self.check_external_module_exports(source_file);
                 self.register_for_unused_identifiers_check(source_file);
             }
@@ -440,7 +440,7 @@ impl Checker {
             SyntaxKind::InterfaceDeclaration => {
                 self.check_interface_declaration(node);
             }
-            SyntaxKind::TypeAliasDeclaration | SyntaxKind::JsTypeAliasDeclaration => {
+            SyntaxKind::TypeAliasDeclaration => {
                 self.check_type_alias_declaration(node);
             }
             SyntaxKind::EnumDeclaration => {
@@ -452,7 +452,7 @@ impl Checker {
             SyntaxKind::ModuleDeclaration => {
                 self.check_module_declaration(node);
             }
-            SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+            SyntaxKind::ImportDeclaration => {
                 self.check_import_declaration(node);
             }
             SyntaxKind::ImportEqualsDeclaration => {
@@ -718,45 +718,43 @@ impl Checker {
 
     // Go: checker/checker.go:2648 checkJSDocType
     pub fn check_js_doc_type(&mut self, node: Node) {
-        self.check_js_doc_type_is_in_js_file(node);
+        self.check_js_doc_type_is_in_ts_file(node);
         node.for_each_child(&mut |child: Node| self.check_source_element(child));
     }
 
     // Go: checker/checker.go:2653 checkJSDocTypeIsInJsFile
-    pub fn check_js_doc_type_is_in_js_file(&mut self, node: Node) {
-        if !is_in_js_file(node) {
-            if is_js_doc_non_nullable_type(node) || is_js_doc_nullable_type(node) {
-                let token = if is_js_doc_non_nullable_type(node) {
-                    "!"
-                } else {
-                    "?"
-                };
-                let postfix = node.pos() == node.type_().pos();
-                let message = if postfix {
-                    diag::X_0_at_the_end_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1
-                } else {
-                    diag::X_0_at_the_start_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1
-                };
-                let mut t = self.get_type_from_type_node(node.type_());
-                if is_js_doc_nullable_type(node) && t != self.never_type && t != self.void_type {
-                    t = self.get_nullable_type(
-                        t,
-                        if postfix {
-                            TypeFlags::UNDEFINED
-                        } else {
-                            TypeFlags::NULLABLE
-                        },
-                    );
-                }
-                let type_string = self.type_to_string_exported(t);
-                self.grammar_error_on_node(node, message, args![token, type_string]);
+    pub fn check_js_doc_type_is_in_ts_file(&mut self, node: Node) {
+        if is_js_doc_non_nullable_type(node) || is_js_doc_nullable_type(node) {
+            let token = if is_js_doc_non_nullable_type(node) {
+                "!"
             } else {
-                self.grammar_error_on_node(
-                    node,
-                    diag::JSDoc_types_can_only_be_used_inside_documentation_comments,
-                    args![],
+                "?"
+            };
+            let postfix = node.pos() == node.type_().pos();
+            let message = if postfix {
+                diag::X_0_at_the_end_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1
+            } else {
+                diag::X_0_at_the_start_of_a_type_is_not_valid_TypeScript_syntax_Did_you_mean_to_write_1
+            };
+            let mut t = self.get_type_from_type_node(node.type_());
+            if is_js_doc_nullable_type(node) && t != self.never_type && t != self.void_type {
+                t = self.get_nullable_type(
+                    t,
+                    if postfix {
+                        TypeFlags::UNDEFINED
+                    } else {
+                        TypeFlags::NULLABLE
+                    },
                 );
             }
+            let type_string = self.type_to_string_exported(t);
+            self.grammar_error_on_node(node, message, args![token, type_string]);
+        } else {
+            self.grammar_error_on_node(
+                node,
+                diag::JSDoc_types_can_only_be_used_inside_documentation_comments,
+                args![],
+            );
         }
     }
 
@@ -807,7 +805,7 @@ impl Checker {
         let parent = node.parent();
         if is_interface_declaration(parent)
             || is_class_like(parent)
-            || is_type_or_js_type_alias_declaration(parent)
+            || is_type_alias_declaration(parent)
         {
             let tp_symbol = self.get_symbol_of_declaration(node);
             let type_parameter = self.get_declared_type_of_type_parameter(tp_symbol);
@@ -815,14 +813,13 @@ impl Checker {
                 & (ModifierFlags::IN | ModifierFlags::OUT);
             if modifiers != ModifierFlags::NONE {
                 let symbol = self.get_symbol_of_declaration(parent);
-                let is_alias_without_object_type = is_type_or_js_type_alias_declaration(parent)
-                    && {
-                        let declared = self.get_declared_type_of_symbol(symbol);
-                        !self
-                            .ty(declared)
-                            .object_flags
-                            .intersects(ObjectFlags::ANONYMOUS | ObjectFlags::MAPPED)
-                    };
+                let is_alias_without_object_type = is_type_alias_declaration(parent) && {
+                    let declared = self.get_declared_type_of_symbol(symbol);
+                    !self
+                        .ty(declared)
+                        .object_flags
+                        .intersects(ObjectFlags::ANONYMOUS | ObjectFlags::MAPPED)
+                };
                 if is_alias_without_object_type {
                     self.error(
                         node,
@@ -858,8 +855,8 @@ impl Checker {
     }
 
     // Go: checker/checker.go:2719 shouldCheckErasableSyntax
-    pub fn should_check_erasable_syntax(&self, node: Node) -> bool {
-        self.compiler_options.erasable_syntax_only.is_true() && !is_in_js_file(node)
+    pub fn should_check_erasable_syntax(&self) -> bool {
+        self.compiler_options.erasable_syntax_only.is_true()
     }
 
     // Go: checker/checker.go:2723 checkParameter
@@ -876,7 +873,7 @@ impl Checker {
             param_name = node.name().text();
         }
         if has_syntactic_modifier(node, ModifierFlags::PARAMETER_PROPERTY_MODIFIER) {
-            if self.should_check_erasable_syntax(node) {
+            if self.should_check_erasable_syntax() {
                 self.error(
                     node,
                     diag::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled,

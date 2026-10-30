@@ -40,17 +40,13 @@ pub(super) struct GoSharedState {
     /// Go `processedFiles.importHelpersImportSpecifiers`, by file path.
     import_helpers_import_specifiers: FxHashMap<String, Node>,
     /// Go include processor diagnostics of each program file, by file index.
-    /// Go builds them at the first read (`includeProcessor.getDiagnostics`),
-    /// and their file format lines read the bound CommonJS indicator. The
-    /// loading thread builds them at such a read, or after the bind that
+    /// Go builds them at the first read (`includeProcessor.getDiagnostics`).
+    /// The loading thread builds them at such a read, or after the bind that
     /// comes before any checker read (`fill_include_diagnostics`).
     include_diagnostics: OnceLock<FxHashMap<usize, Vec<Diagnostic>>>,
     /// The frontend `IncludeProcessor::diagnostics_read`: set where Go builds
     /// the include processor diagnostics (`get_include_processor_diagnostics`).
     include_diagnostics_read: Arc<std::sync::atomic::AtomicBool>,
-    /// The frontend `IncludeProcessor::program_bound`: set when the bind of
-    /// this program ran (`mark_program_bound`).
-    program_bound: Arc<std::sync::atomic::AtomicBool>,
     /// Go `processedFiles.redirectTargetsMap`, by path.
     redirect_targets: FxHashMap<String, Vec<String>>,
     /// Go `GetSourceFileFromReference` of each preserved `/// <reference
@@ -1040,9 +1036,6 @@ fn trace_from_sys() -> TraceFn {
 /// The parse lists that a `SourceFileInfo` keeps.
 struct KeptLists {
     diagnostics: KeptData<[Diagnostic]>,
-    js_diagnostics: KeptData<[Diagnostic]>,
-    jsdoc_diagnostics: KeptData<[Diagnostic]>,
-    reparsed_clones: KeptData<[Node]>,
     jsdoc_cache: KeptData<FxHashMap<Node, Vec<Node>>>,
 }
 
@@ -1051,9 +1044,6 @@ impl KeptLists {
     fn borrowed(file: &'static ParsedSourceFile) -> Self {
         Self {
             diagnostics: KeptData::Borrowed(&file.diagnostics),
-            js_diagnostics: KeptData::Borrowed(&file.js_diagnostics),
-            jsdoc_diagnostics: KeptData::Borrowed(&file.jsdoc_diagnostics),
-            reparsed_clones: KeptData::Borrowed(&file.reparsed_clones),
             jsdoc_cache: KeptData::Borrowed(&file.jsdoc_cache),
         }
     }
@@ -1072,9 +1062,6 @@ impl KeptLists {
         }
         Self {
             diagnostics: copy(&file.diagnostics),
-            js_diagnostics: copy(&file.js_diagnostics),
-            jsdoc_diagnostics: copy(&file.jsdoc_diagnostics),
-            reparsed_clones: copy(&file.reparsed_clones),
             jsdoc_cache: if file.jsdoc_cache.is_empty() {
                 KeptData::Borrowed(&super::EMPTY_JSDOC_CACHE)
             } else {
@@ -1086,7 +1073,7 @@ impl KeptLists {
 
 /// `SourceFileInfo` of a program file, from the Go parser fields. The Go
 /// program fields are in `VersionTables::file_meta`.
-// PERF: the diagnostics, reparsed clones and JSDoc cache are `lists`: the
+// PERF: the diagnostics and the JSDoc cache are `lists`: the
 // lists of the parse, which the publish keeps, or owned copies for a
 // freeable file version. The other lists stay copies: `source_file_parser_fields`
 // (ast/synthetic.rs) copies them out as owned lists, and the frontend
@@ -1095,13 +1082,11 @@ fn program_file_info(store: usize, file: &ParsedSourceFile, lists: KeptLists) ->
     let late = LateSourceFileInfo {
         file_index: store,
         external_module_indicator: file.external_module_indicator,
-        reparsed_clones: lists.reparsed_clones,
         imports: file.imports.clone(),
         module_augmentations: file.module_augmentations.clone(),
         ambient_module_names: file.ambient_module_names.clone(),
         uses_uri_style_node_core_modules: file.uses_uri_style_node_core_modules,
         jsdoc_cache: lists.jsdoc_cache,
-        post_bind: OnceLock::new(),
     };
     SourceFileInfo {
         file_name: file.file_name().to_string(),
@@ -1115,8 +1100,6 @@ fn program_file_info(store: usize, file: &ParsedSourceFile, lists: KeptLists) ->
         lib_reference_directives: file.lib_reference_directives.clone(),
         comment_directives: file.comment_directives.clone(),
         diagnostics: lists.diagnostics,
-        js_diagnostics: lists.js_diagnostics,
-        jsdoc_diagnostics: lists.jsdoc_diagnostics,
         has_lazy_js_doc: file.has_lazy_js_doc,
         external_module_indicator_options: file.parse_options.external_module_indicator_options,
         // PERF (buildprog1): set when made, without a `OnceLock::set`.
@@ -1145,8 +1128,6 @@ fn other_store_info(
         lib_reference_directives: Vec::new(),
         comment_directives: Vec::new(),
         diagnostics: KeptData::Borrowed(&[]),
-        js_diagnostics: KeptData::Borrowed(&[]),
-        jsdoc_diagnostics: KeptData::Borrowed(&[]),
         has_lazy_js_doc: false,
         external_module_indicator_options: Default::default(),
         late: OnceLock::new(),
@@ -1154,13 +1135,11 @@ fn other_store_info(
     let late = LateSourceFileInfo {
         file_index: store,
         external_module_indicator: Node::NIL,
-        reparsed_clones: KeptData::Borrowed(&[]),
         imports: Vec::new(),
         module_augmentations: Vec::new(),
         ambient_module_names: Vec::new(),
         uses_uri_style_node_core_modules: Tristate::Unknown,
         jsdoc_cache: KeptData::Borrowed(&EMPTY_JSDOC_CACHE),
-        post_bind: OnceLock::new(),
     };
     assert!(info.late.set(late).is_ok());
     info
@@ -1277,7 +1256,6 @@ impl GoSharedState {
             import_helpers_import_specifiers,
             include_diagnostics: OnceLock::new(),
             include_diagnostics_read: Arc::clone(&p.include_processor.diagnostics_read),
-            program_bound: Arc::clone(&p.include_processor.program_bound),
             redirect_targets,
             references,
             known_symlinks,
@@ -1359,14 +1337,6 @@ impl GoSharedState {
             .get(path)
             .copied()
             .unwrap_or(Node::NIL)
-    }
-
-    /// Marks the bind of this program as run (`program::bind_all`, any
-    /// thread). From then on the file format lines of the include processor
-    /// read the bound CommonJS indicator (`IncludeProcessor::program_bound`).
-    pub(super) fn mark_program_bound(&self) {
-        self.program_bound
-            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     // Go: compiler/program.go:869 GetIncludeProcessorDiagnostics (the

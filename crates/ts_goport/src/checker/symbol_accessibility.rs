@@ -1126,9 +1126,8 @@ impl Checker {
             }
             match location.kind() {
                 SyntaxKind::SourceFile | SyntaxKind::ModuleDeclaration => {
-                    if !(is_source_file(location) && !is_external_or_common_js_module(location)) {
-                        let sym =
-                            self.get_symbol_of_declaration(get_reparsed_node_for_node(location));
+                    if !(is_source_file(location) && !is_external_module(location)) {
+                        let sym = self.get_symbol_of_declaration(location);
                         let exports = self.sym(sym).exports;
                         if callback(
                             self,
@@ -1298,11 +1297,7 @@ impl Checker {
                         accessibility: SymbolAccessibility::CANNOT_BE_NAMED,
                         error_symbol_name,
                         error_module_name,
-                        error_node: if is_in_js_file(enclosing_declaration) {
-                            enclosing_declaration
-                        } else {
-                            Node::NIL
-                        },
+                        error_node: Node::NIL,
                         ..Default::default()
                     };
                 }
@@ -1332,8 +1327,7 @@ impl Checker {
 // Go: checker/symbolaccessibility.go:106 hasNonGlobalAugmentationExternalModuleSymbol
 pub fn has_non_global_augmentation_external_module_symbol(declaration: Node) -> bool {
     is_module_with_string_literal_name(declaration)
-        || (declaration.kind() == SyntaxKind::SourceFile
-            && is_external_or_common_js_module(declaration))
+        || (declaration.kind() == SyntaxKind::SourceFile && is_external_module(declaration))
 }
 
 // Go: checker/symbolaccessibility.go:110 getQualifiedLeftMeaning
@@ -1348,8 +1342,7 @@ pub fn get_qualified_left_meaning(right_meaning: SymbolFlags) -> SymbolFlags {
 // Go: checker/symbolaccessibility.go:311 hasExternalModuleSymbol
 pub fn has_external_module_symbol(declaration: Node) -> bool {
     is_ambient_module(declaration)
-        || (declaration.kind() == SyntaxKind::SourceFile
-            && is_external_or_common_js_module(declaration))
+        || (declaration.kind() == SyntaxKind::SourceFile && is_external_module(declaration))
 }
 
 // Go: checker/symbolaccessibility.go:453 accessibleSymbolChainContext

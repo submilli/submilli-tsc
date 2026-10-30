@@ -663,21 +663,6 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
         }
         let mut introduces_error = false;
         let leftmost = get_first_identifier(node);
-        if is_in_js_file(node)
-            && (is_exports_identifier(leftmost)
-                || is_module_exports_access_expression(leftmost.parent())
-                || (is_qualified_name(leftmost.parent())
-                    && is_module_identifier(leftmost.parent().left())
-                    && is_exports_identifier(leftmost.parent().right())))
-        {
-            introduces_error = true;
-            let cloned = f.deep_clone_node(node);
-            return (
-                introduces_error,
-                self.ctx.c.set_text_range(b, cloned, node),
-                SymbolId::NIL,
-            );
-        }
         let meaning = get_meaning_of_entity_name_reference(node);
         let mut sym;
         if is_this_identifier(leftmost) {
@@ -1110,10 +1095,6 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             if t.is_nil() {
                 self.ctx.bound.borrow_mut().mark_error(None);
                 return node;
-            }
-            if is_in_js_file(node) {
-                // !!! TODO: invalidate node reuse if js fallback logic used in type param list/typeof lookup (but isn't this logic gone?)
-                // s := b.ch.symbolNodeLinks.Get(node).resolvedSymbol
             }
             let original_spec = node.argument().literal();
             let mut specifier = self.ctx.c.rewrite_module_specifier(b, node, original_spec);

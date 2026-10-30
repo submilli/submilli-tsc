@@ -89,7 +89,6 @@ impl Checker {
                     kind,
                     SyntaxKind::InterfaceDeclaration
                         | SyntaxKind::TypeAliasDeclaration
-                        | SyntaxKind::JsTypeAliasDeclaration
                         | SyntaxKind::TypeLiteral
                 )
             })
@@ -219,19 +218,6 @@ impl Checker {
                 ) {
                     return self.error_type;
                 }
-                let containing_class = get_containing_class(right);
-                if containing_class.is_some()
-                    && is_plain_js_file(
-                        get_source_file_of_node(containing_class),
-                        self.compiler_options.check_js,
-                    )
-                {
-                    self.grammar_error_on_node(
-                        right,
-                        diag::Private_field_0_must_be_declared_in_an_enclosing_class,
-                        args![right.text()],
-                    );
-                }
             } else {
                 let prop_flags = self.sym(prop).flags;
                 let is_setonly_accessor = prop_flags.intersects(SymbolFlags::SET_ACCESSOR)
@@ -283,14 +269,6 @@ impl Checker {
             }
             if index_info.is_nil() {
                 let left_symbol = self.ty(left_type).symbol;
-                let is_unchecked_js = self.is_unchecked_js_suggestion(
-                    node,
-                    left_symbol,
-                    true, /*excludeClasses*/
-                );
-                if !is_unchecked_js && self.is_js_literal_type(left_type) {
-                    return self.any_type;
-                }
                 if left_symbol == self.global_this_symbol {
                     let global_exports = self.sym(self.global_this_symbol).exports;
                     let global_symbol = self.symbols.get(global_exports, right.text());
@@ -326,7 +304,7 @@ impl Checker {
                         } else {
                             left_type
                         };
-                        c.report_nonexistent_property(right, containing_type, is_unchecked_js);
+                        c.report_nonexistent_property(right, containing_type);
                     }));
                 }
                 return self.error_type;
@@ -739,16 +717,10 @@ impl Checker {
     }
 
     // Go: checker/checker.go:11764 reportNonexistentProperty
-    pub fn report_nonexistent_property(
-        &mut self,
-        prop_node: Node,
-        containing_type: TypeId,
-        is_unchecked_js: bool,
-    ) {
+    pub fn report_nonexistent_property(&mut self, prop_node: Node, containing_type: TypeId) {
         let key = NonExistentPropertyKey {
             prop_node,
             containing_type,
-            is_unchecked_js,
         };
         if self.non_existent_properties.contains(&key) {
             return;
@@ -840,15 +812,10 @@ impl Checker {
                         .get_suggested_symbol_for_nonexistent_property(prop_node, containing_type);
                     if suggestion.is_some() {
                         let suggested_name = symbol_name(&self.symbols, suggestion);
-                        let message = if is_unchecked_js {
-                            diag::Property_0_may_not_exist_on_type_1_Did_you_mean_2
-                        } else {
-                            diag::Property_0_does_not_exist_on_type_1_Did_you_mean_2
-                        };
                         let mut d = new_diagnostic_chain_for_node(
                             diagnostic.take(),
                             prop_node,
-                            message,
+                            diag::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
                             args![missing_property, container, suggested_name],
                         );
                         let suggestion_value_declaration = self.sym(suggestion).value_declaration;
@@ -884,10 +851,7 @@ impl Checker {
             }
         }
         let diagnostic = diagnostic.expect("reportNonexistentProperty: diagnostic is always set");
-        let is_error = !is_unchecked_js
-            || diagnostic.code()
-                != diag::Property_0_may_not_exist_on_type_1_Did_you_mean_2.code() as i32;
-        self.add_error_or_suggestion(is_error, diagnostic);
+        self.add_error_or_suggestion(true, diagnostic);
     }
 
     // Go: checker/checker.go:11827 getSuggestedLibForNonExistentProperty
@@ -1619,8 +1583,7 @@ impl Checker {
                 }
             }
         }
-        let in_js = is_in_js_file(func);
-        if self.no_implicit_this || in_js {
+        if self.no_implicit_this {
             let containing_literal = get_containing_object_literal(func);
             if containing_literal.is_some() {
                 // We have an object literal method. Check if the containing object literal has a contextual type
@@ -1654,24 +1617,6 @@ impl Checker {
                 let target = parent.left();
                 if is_access_expression(target) {
                     let expression = target.expression();
-                    // Don't contextually type `this` as `exports` in `exports.Point = function(x, y) { this.x = x; this.y = y; }`
-                    if in_js && is_identifier(expression) {
-                        let source_file = get_source_file_of_node(parent);
-                        if with_source_file_info(source_file, |info| {
-                            info.common_js_module_indicator
-                        })
-                        .is_some()
-                        {
-                            let resolved = self.get_resolved_symbol(expression);
-                            if self
-                                .sym(resolved)
-                                .flags
-                                .intersects(SymbolFlags::MODULE_EXPORTS)
-                            {
-                                return TypeId::NIL;
-                            }
-                        }
-                    }
                     let expression_type = self.check_expression_cached(expression);
                     return self.get_widened_type(expression_type);
                 }
@@ -1886,7 +1831,7 @@ mod tests {
     }
 
     // cfcache1: `get_control_flow_container` keeps answers in a small table.
-    // On every node of a TS file, a JS file and lib.es5.d.ts, in tree order
+    // On every node of two TS files and lib.es5.d.ts, in tree order
     // and then in reverse (so that slots are taken again by other nodes),
     // each answer must be the walk's answer, from the table or not.
     #[test]
@@ -1931,10 +1876,10 @@ module.exports.k = k;
         let dir = std::env::temp_dir().join(format!("ts_goport_cfcache_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.ts"), a).unwrap();
-        std::fs::write(dir.join("b.js"), b).unwrap();
+        std::fs::write(dir.join("b.ts"), b).unwrap();
         std::fs::write(
             dir.join("tsconfig.json"),
-            r#"{ "compilerOptions": { "target": "es2022", "types": [], "allowJs": true, "checkJs": true, "noEmit": true }, "files": ["a.ts", "b.js"] }"#,
+            r#"{ "compilerOptions": { "target": "es2022", "types": [], "noEmit": true }, "files": ["a.ts", "b.ts"] }"#,
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
@@ -1947,12 +1892,12 @@ module.exports.k = k;
             .filter(|file| {
                 let name = &file.info.file_name;
                 name.ends_with("/a.ts")
-                    || name.ends_with("/b.js")
+                    || name.ends_with("/b.ts")
                     || name.ends_with("/lib.es5.d.ts")
             })
             .map(|file| file.root)
             .collect();
-        assert_eq!(roots.len(), 3, "a.ts, b.js and lib.es5.d.ts");
+        assert_eq!(roots.len(), 3, "a.ts, b.ts and lib.es5.d.ts");
         let mut nodes = Vec::new();
         fn collect(node: Node, nodes: &mut Vec<Node>) {
             nodes.push(node);

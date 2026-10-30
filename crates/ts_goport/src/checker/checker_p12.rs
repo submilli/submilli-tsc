@@ -167,8 +167,10 @@ impl Checker {
                         TypeId::NIL,
                     );
                     if !self.is_type_assignable_to(initializer_type, t) {
-                        initializer_type = self
-                            .widen_type_inferred_from_initializer(declaration, initializer_type);
+                        initializer_type = self.get_widened_literal_type_for_initializer(
+                            declaration,
+                            initializer_type,
+                        );
                         if self.is_type_assignable_to(t, initializer_type) {
                             t = initializer_type;
                         }
@@ -323,7 +325,7 @@ impl Checker {
         }
         // In case of variable declaration, node.parent is variable statement so look at the variable statement's parent
         let parent = get_declaration_container(node);
-        if is_source_file(parent) && is_external_or_common_js_module(parent) {
+        if is_source_file(parent) && is_external_module(parent) {
             // If the declaration happens to be in external module, report error that require and exports are reserved keywords
             self.error_skipped_on_no_emit(
                 name,
@@ -350,7 +352,7 @@ impl Checker {
         // In case of variable declaration, node.parent is variable statement so look at the variable statement's parent
         let parent = get_declaration_container(node);
         if is_source_file(parent)
-            && is_external_or_common_js_module(parent)
+            && is_external_module(parent)
             && get_emit_module_format_of_file(parent) == ModuleKind::COMMON_JS
         {
             // If the declaration happens to be in external module, report error that Object is a reserved identifier.
@@ -481,7 +483,7 @@ impl Checker {
         // In case of variable declaration, node.parent is variable statement so look at the variable statement's parent
         let parent = get_declaration_container(node);
         if is_source_file(parent)
-            && is_external_or_common_js_module(parent)
+            && is_external_module(parent)
             && parent.flags().intersects(NodeFlags::HAS_ASYNC_FUNCTIONS)
         {
             // If the declaration happens to be in external module, report error that Promise is a reserved identifier.
@@ -701,14 +703,7 @@ impl Checker {
             let type_argument_types =
                 self.check_type_arguments(sig, &type_arguments, true /*reportErrors*/, None);
             if let Some(type_argument_types) = type_argument_types {
-                let declaration = self.sig(sig).declaration;
-                result.push(self.get_signature_instantiation(
-                    sig,
-                    &type_argument_types,
-                    is_in_js_file(declaration),
-                    &[],
-                    0,
-                ));
+                result.push(self.get_signature_instantiation(sig, &type_argument_types, &[], 0));
             } else {
                 result.push(sig);
             }
@@ -1444,9 +1439,7 @@ impl Checker {
         let assignment_kind = get_assignment_target_kind(node);
         let local_flags = self.sym(local_or_export_symbol).flags;
         if assignment_kind != AssignmentKind::NONE {
-            if !local_flags.intersects(SymbolFlags::VARIABLE)
-                && !(is_in_js_file(node) && local_flags.intersects(SymbolFlags::VALUE_MODULE))
-            {
+            if !local_flags.intersects(SymbolFlags::VARIABLE) {
                 let assignment_error: &'static Message;
                 if local_flags.intersects(SymbolFlags::ENUM) {
                     assignment_error = diag::Cannot_assign_to_0_because_it_is_an_enum;
@@ -1517,10 +1510,6 @@ impl Checker {
                 let grandparent = parent.parent();
                 grandparent.is_some() && self.is_destructuring_assignment_target(grandparent)
             };
-        let is_module_exports = self
-            .sym(symbol)
-            .flags
-            .intersects(SymbolFlags::MODULE_EXPORTS);
         let type_is_automatic = t == self.auto_type || t == self.auto_array_type;
         let is_automatic_type_in_non_null =
             type_is_automatic && parent_kind == SyntaxKind::NonNullExpression;
@@ -1551,7 +1540,6 @@ impl Checker {
             || is_alias
             || (is_outer_variable && !is_never_initialized)
             || is_spread_destructuring_assignment_target
-            || is_module_exports
             || self.is_same_scoped_binding_element(node, declaration)
             || t != self.auto_type
                 && t != self.auto_array_type

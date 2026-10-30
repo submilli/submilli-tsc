@@ -1,6 +1,6 @@
 //! Port of Go `parser/parser.go` lines 5534 to 6822: templates, primary
 //! expressions, literals, identifiers, node finishing, lookahead helpers,
-//! context flags, pragmas and the JavaScript syntax checks.
+//! context flags and pragmas.
 //!
 //! Unit U8 of the frontend plan (`/tmp/port/frontend/plan.md`). The `Parser`
 //! struct and its fields are in `parser_p1.rs` (U4).
@@ -249,7 +249,6 @@ impl<'a> Parser<'a> {
                 modifiers,
                 name,
                 postfix_token,
-                Node::NIL, /*typeNode*/
                 equals_token,
                 initializer,
             );
@@ -260,13 +259,9 @@ impl<'a> Parser<'a> {
                 false,
                 Parser::parse_assignment_expression_or_higher,
             );
-            node = self.factory.new_property_assignment(
-                modifiers,
-                name,
-                postfix_token,
-                Node::NIL, /*typeNode*/
-                initializer,
-            );
+            node =
+                self.factory
+                    .new_property_assignment(modifiers, name, postfix_token, initializer);
         }
         self.finish_node(node, pos);
         self.with_js_doc(node, jsdoc);
@@ -331,12 +326,10 @@ impl<'a> Parser<'a> {
             type_parameters,
             parameters,
             return_type,
-            Node::NIL, /*fullSignature*/
             body,
         );
         self.finish_node(result, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -429,8 +422,7 @@ impl<'a> Parser<'a> {
         let node = self
             .factory
             .new_new_expression(expression, type_arguments, argument_list);
-        let finished = self.finish_node(node, pos);
-        let result = self.check_js_syntax(finished);
+        let result = self.finish_node(node, pos);
         self.unparse_expression_with_type_arguments(expression, type_arguments, result);
         result
     }
@@ -1664,354 +1656,4 @@ impl<'a> Parser<'a> {
         );
         ResolutionMode::default()
     }
-
-    // Go: parser/parser.go:6713 jsErrorAtRange
-    pub fn js_error_at_range(
-        &mut self,
-        loc: TextRange,
-        message: &'static Message,
-        args: Vec<String>,
-    ) {
-        let range = TextRange::new(skip_trivia(self.source_text, loc.pos()), loc.end());
-        self.js_diagnostics
-            .push(new_diagnostic(Node::NIL, range, message, args));
-    }
-
-    // Go: parser/parser.go:6717 checkJSDecoratorSyntax
-    pub fn check_js_decorator_syntax(&mut self, node: Node) {
-        let modifiers = node.modifier_nodes();
-        if modifiers.is_empty() {
-            return;
-        }
-
-        if can_have_illegal_decorators(node) {
-            for modifier in modifiers.iter() {
-                if is_decorator(modifier) {
-                    self.js_error_at_range(
-                        modifier.loc(),
-                        diag::Decorators_are_not_valid_here,
-                        args![],
-                    );
-                    break;
-                }
-            }
-        } else if can_have_decorators(node) {
-            let decorator_index = find_index(modifiers, is_decorator);
-            if decorator_index >= 0 && is_class_declaration(node) {
-                let export_index = find_index(modifiers, is_export_modifier);
-                if export_index >= 0 {
-                    let default_index =
-                        find_index(modifiers, |m| m.kind() == SyntaxKind::DefaultKeyword);
-                    if decorator_index > export_index
-                        && default_index >= 0
-                        && decorator_index < default_index
-                    {
-                        // Decorator between `export` and `default`
-                        let loc = modifiers.get(decorator_index as usize).loc();
-                        self.js_error_at_range(loc, diag::Decorators_are_not_valid_here, args![]);
-                    } else if decorator_index < export_index {
-                        // Find a trailing decorator after the export keyword
-                        let mut trailing_decorator_index: i32 = -1;
-                        for i in export_index as usize..modifiers.len() {
-                            if is_decorator(modifiers.get(i)) {
-                                trailing_decorator_index = i as i32;
-                                break;
-                            }
-                        }
-                        if trailing_decorator_index >= 0 {
-                            let trailing_loc =
-                                modifiers.get(trailing_decorator_index as usize).loc();
-                            let decorator_loc = modifiers.get(decorator_index as usize).loc();
-                            let mut diag = new_diagnostic(
-                                Node::NIL,
-                                TextRange::new(skip_trivia(self.source_text, trailing_loc.pos()), trailing_loc.end()),
-                                diag::Decorators_may_not_appear_after_export_or_export_default_if_they_also_appear_before_export,
-                                args![],
-                            );
-                            diag.add_related_info(Some(new_diagnostic(
-                                Node::NIL,
-                                TextRange::new(
-                                    skip_trivia(self.source_text, decorator_loc.pos()),
-                                    decorator_loc.end(),
-                                ),
-                                diag::Decorator_used_before_export_here,
-                                args![],
-                            )));
-                            self.js_diagnostics.push(diag);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Go: parser/parser.go:6771 checkJSSyntax
-    // PORT: Go `fallthrough` from the Parameter, PropertyDeclaration and
-    // MethodDeclaration case (first switch) and from the class and function
-    // case (second switch) is written as a shared follow-up block.
-    // PERF: parsefast2. A node flag read is a store access here. A node
-    // gets JAVA_SCRIPT_FILE only from the context flags, which have it for
-    // the whole parse of a JS file (`initialize_state`) and never in another
-    // parse, so a non-JS parse returns with no read. That test is inline;
-    // the rest of the check is out of line.
-    #[inline]
-    pub fn check_js_syntax(&mut self, node: Node) -> Node {
-        if !self.context_flags.intersects(NodeFlags::JAVA_SCRIPT_FILE) {
-            debug_assert!(!node.flags().intersects(NodeFlags::JAVA_SCRIPT_FILE));
-            return node;
-        }
-        self.check_js_syntax_in_js_file(node)
-    }
-
-    /// `check_js_syntax` in the parse of a JS file.
-    #[inline(never)]
-    fn check_js_syntax_in_js_file(&mut self, node: Node) -> Node {
-        if !node.flags().intersects(NodeFlags::JAVA_SCRIPT_FILE)
-            || node
-                .flags()
-                .intersects(NodeFlags::JS_DOC | NodeFlags::REPARSED)
-        {
-            return node;
-        }
-        let kind = node.kind();
-        let mut check_signature_or_type = false;
-        match kind {
-            SyntaxKind::Parameter
-            | SyntaxKind::PropertyDeclaration
-            | SyntaxKind::MethodDeclaration => {
-                let token = node.question_token();
-                if token.is_some()
-                    && !token.flags().intersects(NodeFlags::REPARSED)
-                    && is_question_token(token)
-                {
-                    self.js_error_at_range(
-                        token.loc(),
-                        diag::The_0_modifier_can_only_be_used_in_TypeScript_files,
-                        args!["?"],
-                    );
-                }
-                check_signature_or_type = true;
-            }
-            SyntaxKind::MethodSignature
-            | SyntaxKind::Constructor
-            | SyntaxKind::GetAccessor
-            | SyntaxKind::SetAccessor
-            | SyntaxKind::FunctionExpression
-            | SyntaxKind::FunctionDeclaration
-            | SyntaxKind::ArrowFunction
-            | SyntaxKind::VariableDeclaration
-            | SyntaxKind::IndexSignature => {
-                check_signature_or_type = true;
-            }
-            SyntaxKind::ImportDeclaration => {
-                let clause = node.import_clause();
-                if clause.is_some() && clause.is_type_only() {
-                    self.js_error_at_range(
-                        node.loc(),
-                        diag::X_0_declarations_can_only_be_used_in_TypeScript_files,
-                        args!["import type"],
-                    );
-                }
-            }
-            SyntaxKind::ExportDeclaration => {
-                if node.is_type_only() {
-                    self.js_error_at_range(
-                        node.loc(),
-                        diag::X_0_declarations_can_only_be_used_in_TypeScript_files,
-                        args!["export type"],
-                    );
-                }
-            }
-            SyntaxKind::ImportSpecifier => {
-                if node.is_type_only() {
-                    self.js_error_at_range(
-                        node.loc(),
-                        diag::X_0_declarations_can_only_be_used_in_TypeScript_files,
-                        args!["import...type"],
-                    );
-                }
-            }
-            SyntaxKind::ExportSpecifier => {
-                if node.is_type_only() {
-                    self.js_error_at_range(
-                        node.loc(),
-                        diag::X_0_declarations_can_only_be_used_in_TypeScript_files,
-                        args!["export...type"],
-                    );
-                }
-            }
-            SyntaxKind::ImportEqualsDeclaration => {
-                self.js_error_at_range(
-                    node.loc(),
-                    diag::X_import_can_only_be_used_in_TypeScript_files,
-                    args![],
-                );
-            }
-            SyntaxKind::ExportAssignment => {
-                if node.is_export_equals() {
-                    self.js_error_at_range(
-                        node.loc(),
-                        diag::X_export_can_only_be_used_in_TypeScript_files,
-                        args![],
-                    );
-                }
-            }
-            SyntaxKind::HeritageClause => {
-                if node.token() == SyntaxKind::ImplementsKeyword {
-                    self.js_error_at_range(
-                        node.loc(),
-                        diag::X_implements_clauses_can_only_be_used_in_TypeScript_files,
-                        args![],
-                    );
-                }
-            }
-            SyntaxKind::InterfaceDeclaration => {
-                self.js_error_at_range(
-                    node.name().loc(),
-                    diag::X_0_declarations_can_only_be_used_in_TypeScript_files,
-                    args!["interface"],
-                );
-            }
-            SyntaxKind::ModuleDeclaration => {
-                self.js_error_at_range(
-                    node.name().loc(),
-                    diag::X_0_declarations_can_only_be_used_in_TypeScript_files,
-                    args![token_to_string(node.keyword())],
-                );
-            }
-            SyntaxKind::TypeAliasDeclaration => {
-                self.js_error_at_range(
-                    node.name().loc(),
-                    diag::Type_aliases_can_only_be_used_in_TypeScript_files,
-                    args![],
-                );
-            }
-            SyntaxKind::EnumDeclaration => {
-                self.js_error_at_range(
-                    node.name().loc(),
-                    diag::X_0_declarations_can_only_be_used_in_TypeScript_files,
-                    args!["enum"],
-                );
-            }
-            SyntaxKind::NonNullExpression => {
-                self.js_error_at_range(
-                    node.loc(),
-                    diag::Non_null_assertions_can_only_be_used_in_TypeScript_files,
-                    args![],
-                );
-            }
-            SyntaxKind::AsExpression => {
-                self.js_error_at_range(
-                    node.type_().loc(),
-                    diag::Type_assertion_expressions_can_only_be_used_in_TypeScript_files,
-                    args![],
-                );
-            }
-            SyntaxKind::SatisfiesExpression => {
-                self.js_error_at_range(
-                    node.type_().loc(),
-                    diag::Type_satisfaction_expressions_can_only_be_used_in_TypeScript_files,
-                    args![],
-                );
-            }
-            _ => {}
-        }
-        if check_signature_or_type {
-            let t = node.type_();
-            if is_function_like(node) && node.body().is_nil() {
-                self.js_error_at_range(
-                    node.loc(),
-                    diag::Signature_declarations_can_only_be_used_in_TypeScript_files,
-                    args![],
-                );
-            } else if t.is_some() && !t.flags().intersects(NodeFlags::REPARSED) {
-                self.js_error_at_range(
-                    t.loc(),
-                    diag::Type_annotations_can_only_be_used_in_TypeScript_files,
-                    args![],
-                );
-            }
-        }
-        // Check decorator placement in JS files
-        self.check_js_decorator_syntax(node);
-        // Check absence of type parameters, type arguments and non-JavaScript modifiers
-        let mut check_modifiers = false;
-        match kind {
-            SyntaxKind::ClassDeclaration
-            | SyntaxKind::ClassExpression
-            | SyntaxKind::MethodDeclaration
-            | SyntaxKind::Constructor
-            | SyntaxKind::GetAccessor
-            | SyntaxKind::SetAccessor
-            | SyntaxKind::FunctionExpression
-            | SyntaxKind::FunctionDeclaration
-            | SyntaxKind::ArrowFunction => {
-                let list = node.type_parameter_list();
-                if !list.is_nil()
-                    && list
-                        .nodes()
-                        .iter()
-                        .any(|n| !n.flags().intersects(NodeFlags::REPARSED))
-                {
-                    self.js_error_at_range(
-                        list.loc(),
-                        diag::Type_parameter_declarations_can_only_be_used_in_TypeScript_files,
-                        args![],
-                    );
-                }
-                check_modifiers = true;
-            }
-            SyntaxKind::VariableStatement | SyntaxKind::PropertyDeclaration => {
-                check_modifiers = true;
-            }
-            SyntaxKind::Parameter => {
-                if node.modifier_nodes().iter().any(is_modifier) {
-                    self.js_error_at_range(
-                        node.modifiers().loc(),
-                        diag::Parameter_modifiers_can_only_be_used_in_TypeScript_files,
-                        args![],
-                    );
-                }
-            }
-            SyntaxKind::CallExpression
-            | SyntaxKind::NewExpression
-            | SyntaxKind::ExpressionWithTypeArguments
-            | SyntaxKind::TaggedTemplateExpression => {
-                let list = node.type_argument_list();
-                if !list.is_nil()
-                    && list
-                        .nodes()
-                        .iter()
-                        .any(|n| !n.flags().intersects(NodeFlags::REPARSED))
-                {
-                    self.js_error_at_range(
-                        list.loc(),
-                        diag::Type_arguments_can_only_be_used_in_TypeScript_files,
-                        args![],
-                    );
-                }
-            }
-            _ => {}
-        }
-        if check_modifiers {
-            for modifier in node.modifier_nodes().iter() {
-                if !modifier.flags().intersects(NodeFlags::REPARSED)
-                    && modifier.kind() != SyntaxKind::Decorator
-                    && !modifier_to_flag(modifier.kind()).intersects(ModifierFlags::JAVA_SCRIPT)
-                {
-                    self.js_error_at_range(
-                        modifier.loc(),
-                        diag::The_0_modifier_can_only_be_used_in_TypeScript_files,
-                        args![token_to_string(modifier.kind())],
-                    );
-                }
-            }
-        }
-        node
-    }
-}
-
-/// Go `core.FindIndex` over modifier nodes.
-fn find_index(nodes: NodeSlice, mut f: impl FnMut(Node) -> bool) -> i32 {
-    nodes.iter().position(|n| f(n)).map_or(-1, |i| i as i32)
 }

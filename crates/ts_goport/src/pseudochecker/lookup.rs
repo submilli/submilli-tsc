@@ -70,16 +70,6 @@ impl PseudoChecker {
             SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
                 self.type_from_property_assignment(symbols, node)
             }
-            SyntaxKind::CallExpression => {
-                let kind = get_assignment_declaration_kind(node);
-                // TODO: How much of the checker's getTypeFromPropertyDescriptor is worth trying to emulate over ASTs?
-                if kind == JSDeclarationKind::OBJECT_DEFINE_PROPERTY_VALUE {
-                    // !!!
-                } else if kind == JSDeclarationKind::OBJECT_DEFINE_PROPERTY_EXPORTS {
-                    // !!!
-                }
-                new_pseudo_type_no_result(node)
-            }
             _ => crate::gostd::debug::fail_bad_syntax_kind(
                 node.kind(),
                 Some("node needs to be an inferrable node"),
@@ -247,7 +237,6 @@ impl PseudoChecker {
         if node.is_nil() {
             return Node::NIL;
         }
-        // !!! TODO: support ripping return type off of .FullSignature
         if node.kind() == SyntaxKind::GetAccessor {
             return node.type_();
         }
@@ -266,7 +255,6 @@ impl PseudoChecker {
     /// does not return `nil`, returns a `NoResult` pseudotype instead
     fn create_return_from_signature(&self, symbols: &SymbolArena, fn_: Node) -> Rc<PseudoType> {
         if is_function_like(fn_) {
-            // !!! TODO: support ripping return type off of .FullSignature
             let r = fn_.type_();
             if r.is_some() {
                 return new_pseudo_type_direct(r);
@@ -446,23 +434,14 @@ impl PseudoChecker {
                     let postfix_token = e.postfix_token();
                     let optional = postfix_token.is_some()
                         && postfix_token.kind() == SyntaxKind::QuestionToken;
-                    if e.full_signature().is_some() {
-                        results.push(new_pseudo_property_assignment(
-                            false,
-                            e.name(),
-                            optional,
-                            new_pseudo_type_direct(e.full_signature()),
-                        ));
-                    } else {
-                        results.push(new_pseudo_object_method(
-                            e,
-                            e.name(),
-                            optional,
-                            self.clone_type_parameters(e.type_parameter_list()),
-                            self.clone_parameters(symbols, e.parameter_list()),
-                            self.create_return_from_signature(symbols, e),
-                        ));
-                    }
+                    results.push(new_pseudo_object_method(
+                        e,
+                        e.name(),
+                        optional,
+                        self.clone_type_parameters(e.type_parameter_list()),
+                        self.clone_parameters(symbols, e.parameter_list()),
+                        self.create_return_from_signature(symbols, e),
+                    ));
                 }
                 SyntaxKind::PropertyAssignment => {
                     let postfix_token = e.postfix_token();
@@ -666,9 +645,6 @@ impl PseudoChecker {
         symbols: &SymbolArena,
         node: Node,
     ) -> Rc<PseudoType> {
-        if node.full_signature().is_some() {
-            return new_pseudo_type_direct(node.full_signature());
-        }
         let return_type = self.create_return_from_signature(symbols, node);
         let type_parameters = self.clone_type_parameters(node.type_parameter_list());
         let parameters = self.clone_parameters(symbols, node.parameter_list());

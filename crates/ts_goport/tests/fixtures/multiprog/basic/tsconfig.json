@@ -4,8 +4,6 @@
     "target": "es2015",
     "lib": ["es5"],
     "types": [],
-    "allowJs": true,
-    "checkJs": true,
     "declaration": true
   },
   "include": ["src"]

@@ -145,19 +145,6 @@ macro_rules! variant_has_kind {
             SyntaxKind::JsDocParameterTag | SyntaxKind::JsDocPropertyTag
         )
     };
-    // These three are named like a kind but also fit a second kind.
-    (TypeAliasDeclaration, $k:expr) => {
-        matches!(
-            $k,
-            SyntaxKind::TypeAliasDeclaration | SyntaxKind::JsTypeAliasDeclaration
-        )
-    };
-    (ImportDeclaration, $k:expr) => {
-        matches!(
-            $k,
-            SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration
-        )
-    };
     (ParameterDeclaration, $k:expr) => {
         $k == SyntaxKind::Parameter
     };
@@ -560,7 +547,6 @@ macro_rules! modifiers_variants {
             $($args)*
             [
                 ArrowFunction,
-                BinaryExpression,
                 ClassDeclaration,
                 ClassExpression,
                 ClassStaticBlockDeclaration,
@@ -833,12 +819,8 @@ macro_rules! type_arms {
                 VariableDeclaration,
                 ParameterDeclaration,
                 PropertyDeclaration,
-                PropertyAssignment,
-                ShorthandPropertyAssignment,
                 TypePredicateNode,
                 MappedTypeNode,
-                ExportAssignment,
-                BinaryExpression,
                 ArrowFunction,
                 CallSignatureDeclaration,
                 ConstructSignatureDeclaration,
@@ -3900,12 +3882,6 @@ trait ChildVisit<'d> {
     fn ids(&mut self, ids: &'d [crate::astdata::NodeId]) -> bool;
     /// Go `CaseOrDefaultClause.Expression` (see `case_expression`).
     fn case_expression(&mut self, id: crate::astdata::NodeId) -> bool;
-    /// The Go `FullSignature` field of a function-like node: an optional
-    /// child field (Go `visit`). Only `ChildFields` tells it apart.
-    #[inline(always)]
-    fn full_signature(&mut self, id: Option<crate::astdata::NodeId>) -> bool {
-        self.opt(id)
-    }
 }
 
 /// The generic walk of `for_each_child_impl`: the nodes that are not
@@ -4131,10 +4107,6 @@ impl<'d> ChildVisit<'d> for ScopedChildVisit<'_, '_> {
 pub enum ChildField<'d> {
     /// A single child (Go `visit`). `Node::NIL` for Go `nil`.
     Node(Node),
-    /// The `FullSignature` child of a function-like node (Go `visit`).
-    /// `Node::NIL` for Go `nil`. The API encoder's property mask has no bit
-    /// for it.
-    FullSignature(Node),
     /// A list (Go `visitNodeList`). `NodeList::NIL` for Go `nil`: no list,
     /// or the nil marker of a required list field.
     List(NodeList),
@@ -4225,14 +4197,6 @@ impl<'d, F: FnMut(ChildField<'d>)> ChildVisit<'d> for ChildFields<F> {
             Node::NIL
         };
         (self.f)(ChildField::Node(n));
-        false
-    }
-
-    #[inline(always)]
-    fn full_signature(&mut self, id: Option<crate::astdata::NodeId>) -> bool {
-        (self.f)(ChildField::FullSignature(
-            id.map_or(Node::NIL, |id| Node::new(self.file, id)),
-        ));
         false
     }
 }
@@ -4379,7 +4343,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
                 || ol!(d.type_parameters)
                 || l!(d.parameters)
                 || o!(d.type_)
-                || w.full_signature(d.full_signature)
                 || o!(d.body)
         }
         NodeData::ClassDeclaration(d) => {
@@ -4416,7 +4379,7 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
         NodeData::ExternalModuleReference(d) => n!(d.expression),
         NodeData::NamespaceImport(d) => n!(d.name),
         NodeData::NamedImports(d) => l!(d.elements),
-        NodeData::ExportAssignment(d) => m!(d.modifiers) || o!(d.type_) || n!(d.expression),
+        NodeData::ExportAssignment(d) => m!(d.modifiers) || n!(d.expression),
         NodeData::NamespaceExportDeclaration(d) => m!(d.modifiers) || n!(d.name),
         NodeData::NamespaceExport(d) => n!(d.name),
         NodeData::NamedExports(d) => l!(d.elements),
@@ -4432,7 +4395,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
                 || ol!(d.type_parameters)
                 || l!(d.parameters)
                 || o!(d.type_)
-                || w.full_signature(d.full_signature)
                 || o!(d.body)
         }
         NodeData::GetAccessorDeclaration(d) => {
@@ -4441,7 +4403,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
                 || ol!(d.type_parameters)
                 || l!(d.parameters)
                 || o!(d.type_)
-                || w.full_signature(d.full_signature)
                 || o!(d.body)
         }
         NodeData::SetAccessorDeclaration(d) => {
@@ -4450,7 +4411,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
                 || ol!(d.type_parameters)
                 || l!(d.parameters)
                 || o!(d.type_)
-                || w.full_signature(d.full_signature)
                 || o!(d.body)
         }
         NodeData::IndexSignatureDeclaration(d) => {
@@ -4472,7 +4432,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
                 || ol!(d.type_parameters)
                 || l!(d.parameters)
                 || o!(d.type_)
-                || w.full_signature(d.full_signature)
                 || o!(d.body)
         }
         NodeData::PropertySignatureDeclaration(d) => {
@@ -4482,9 +4441,7 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
             m!(d.modifiers) || n!(d.name) || o!(d.postfix_token) || o!(d.type_) || o!(d.initializer)
         }
         NodeData::ClassStaticBlockDeclaration(d) => m!(d.modifiers) || n!(d.body),
-        NodeData::BinaryExpression(d) => {
-            m!(d.modifiers) || n!(d.left) || o!(d.type_) || n!(d.operator_token) || n!(d.right)
-        }
+        NodeData::BinaryExpression(d) => n!(d.left) || n!(d.operator_token) || n!(d.right),
         NodeData::PrefixUnaryExpression(d) => n!(d.operand),
         NodeData::PostfixUnaryExpression(d) => n!(d.operand),
         NodeData::YieldExpression(d) => o!(d.asterisk_token) || o!(d.expression),
@@ -4493,7 +4450,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
                 || ol!(d.type_parameters)
                 || l!(d.parameters)
                 || o!(d.type_)
-                || w.full_signature(d.full_signature)
                 || n!(d.equals_greater_than_token)
                 || n!(d.body)
         }
@@ -4504,7 +4460,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
                 || ol!(d.type_parameters)
                 || l!(d.parameters)
                 || o!(d.type_)
-                || w.full_signature(d.full_signature)
                 || n!(d.body)
         }
         NodeData::AsExpression(d) => n!(d.expression) || n!(d.type_),
@@ -4539,13 +4494,12 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
         NodeData::ObjectLiteralExpression(d) => l!(d.properties),
         NodeData::SpreadAssignment(d) => n!(d.expression),
         NodeData::PropertyAssignment(d) => {
-            m!(d.modifiers) || n!(d.name) || o!(d.postfix_token) || o!(d.type_) || n!(d.initializer)
+            m!(d.modifiers) || n!(d.name) || o!(d.postfix_token) || n!(d.initializer)
         }
         NodeData::ShorthandPropertyAssignment(d) => {
             m!(d.modifiers)
                 || n!(d.name)
                 || o!(d.postfix_token)
-                || o!(d.type_)
                 || o!(d.equals_token)
                 || o!(d.object_assignment_initializer)
         }
@@ -5224,7 +5178,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                     | el!(d.type_parameters)
                     | pl!(d.parameters)
                     | e!(d.type_)
-                    | e!(d.full_signature)
                     | po!(d.body)
                     | facts_if(
                         is_async && is_generator,
@@ -5309,7 +5262,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         }
         // Go: ast.go:1825 (*ExportAssignment).computeSubtreeFacts
         NodeData::ExportAssignment(d) => {
-            pm!(d.modifiers) | po!(d.type_) | p!(d.expression) | facts_if(d.is_export_equals, TS)
+            pm!(d.modifiers) | p!(d.expression) | facts_if(d.is_export_equals, TS)
         }
         // Go: ast.go:1833 (*ExportDeclaration).computeSubtreeFacts
         NodeData::ExportDeclaration(d) => {
@@ -5336,7 +5289,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                     | el!(d.type_parameters)
                     | pl!(d.parameters)
                     | e!(d.type_)
-                    | e!(d.full_signature)
                     | po!(d.body)
             }
         }
@@ -5350,7 +5302,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                     | el!(d.type_parameters)
                     | pl!(d.parameters)
                     | e!(d.type_)
-                    | e!(d.full_signature)
                     | po!(d.body)
             }
         }
@@ -5363,7 +5314,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                     | el!(d.type_parameters)
                     | pl!(d.parameters)
                     | e!(d.type_)
-                    | e!(d.full_signature)
                     | po!(d.body)
             }
         }
@@ -5382,7 +5332,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                     | pl!(d.parameters)
                     | po!(d.body)
                     | e!(d.type_)
-                    | e!(d.full_signature)
                     | facts_if(
                         is_async && is_generator,
                         SubtreeFacts::SUBTREE_CONTAINS_FOR_AWAIT_OR_ASYNC_GENERATOR,
@@ -5426,9 +5375,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         NodeData::BinaryExpression(d) => {
             let left = req(f, d.left);
             let operator_kind = req(f, d.operator_token).kind();
-            let mut facts = pm!(d.modifiers)
-                | propagate_subtree_facts(left)
-                | po!(d.type_)
+            let mut facts = propagate_subtree_facts(left)
                 | p!(d.operator_token)
                 | p!(d.right)
                 | facts_if(
@@ -5454,7 +5401,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                 | el!(d.type_parameters)
                 | pl!(d.parameters)
                 | e!(d.type_)
-                | e!(d.full_signature)
                 | p!(d.body)
                 | facts_if(
                     n.modifier_flags().intersects(ModifierFlags::ASYNC),
@@ -5471,7 +5417,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                 | el!(d.type_parameters)
                 | pl!(d.parameters)
                 | e!(d.type_)
-                | e!(d.full_signature)
                 | p!(d.body)
                 | facts_if(
                     is_async && is_generator,
@@ -5529,10 +5474,10 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                 | SubtreeFacts::SUBTREE_CONTAINS_OBJECT_REST_OR_SPREAD
         }
         // Go: ast.go:2111 (*PropertyAssignment).computeSubtreeFacts
-        NodeData::PropertyAssignment(d) => p!(d.name) | po!(d.type_) | p!(d.initializer),
+        NodeData::PropertyAssignment(d) => p!(d.name) | p!(d.initializer),
         // Go: ast.go:2117 (*ShorthandPropertyAssignment).computeSubtreeFacts
         NodeData::ShorthandPropertyAssignment(d) => {
-            p!(d.name) | po!(d.type_) | po!(d.object_assignment_initializer) | TS
+            p!(d.name) | po!(d.object_assignment_initializer) | TS
         }
         // Go: ast.go:2124 (*AwaitExpression).computeSubtreeFacts
         NodeData::AwaitExpression(d) => {
@@ -5740,7 +5685,6 @@ fn declaration_is_write_access(decl: Node) -> bool {
         | SyntaxKind::Parameter
         | SyntaxKind::ShorthandPropertyAssignment
         | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration
         | SyntaxKind::TypeParameter => true,
         // In `({ x: y } = 0);`, `x` is not a write access.
         SyntaxKind::PropertyAssignment => {
@@ -6087,19 +6031,6 @@ fn cached_js_doc(
     }
 }
 
-// Go: ast.go:1757 IsTypeOrJSTypeAliasDeclaration
-#[must_use]
-pub fn is_type_or_js_type_alias_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeAliasDeclaration
-        || node.kind() == SyntaxKind::JsTypeAliasDeclaration
-}
-
-// Go: ast.go:1803 IsImportDeclarationOrJSImportDeclaration
-#[must_use]
-pub fn is_import_declaration_or_js_import_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportDeclaration || node.kind() == SyntaxKind::JsImportDeclaration
-}
-
 // Go: ast.go:1829 IsAnyExportAssignment
 #[must_use]
 pub fn is_any_export_assignment(node: Node) -> bool {
@@ -6273,34 +6204,6 @@ pub fn source_file_imports(file: Node) -> NodeSlice {
     }
 }
 
-/// A diagnostic list of `SourceFileInfo`, as the key of a `FileRef`.
-#[derive(Clone, Copy)]
-enum DiagnosticList {
-    Parse,
-    Js,
-    JsDoc,
-}
-
-/// The list of `info` that `key` (a `DiagnosticList`) names.
-fn diagnostic_list(info: &crate::program::SourceFileInfo, key: usize) -> &[Diagnostic] {
-    match key {
-        k if k == DiagnosticList::Parse as usize => &*info.diagnostics,
-        k if k == DiagnosticList::Js as usize => &*info.js_diagnostics,
-        _ => &*info.jsdoc_diagnostics,
-    }
-}
-
-/// Diagnostic list `list` of the info of `file` (see `source_file_info`).
-// PORT: the part must stay a place expression, with no braces around it. A
-// block is a value, so `&{ .. }` would move the list into a temporary.
-fn source_file_list(file: Node, list: DiagnosticList) -> FileRef<[Diagnostic]> {
-    use crate::ast::file_version::go_file_ref;
-    let file = published_source_file(file);
-    go_file_ref!(file.file_index(), list as usize, |g, key| *diagnostic_list(
-        &g.info, key
-    ))
-}
-
 // Go: ast.go:2640 (*SourceFile).Diagnostics
 // PORT: a file that is not published yet (a parse outside a program, as the
 // format tests make) has no `GoFile`; it reads its store.
@@ -6309,19 +6212,9 @@ pub fn source_file_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
     if !is_synthetic_node(file) && is_file_store_before_program(file.file_index()) {
         return FileRef::Static(file_store_diagnostics(file.file_index()));
     }
-    source_file_list(file, DiagnosticList::Parse)
-}
-
-// Go: ast.go:2648 (*SourceFile).JSDiagnostics
-#[must_use]
-pub fn source_file_js_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
-    source_file_list(file, DiagnosticList::Js)
-}
-
-// Go: ast.go:2656 (*SourceFile).JSDocDiagnostics
-#[must_use]
-pub fn source_file_jsdoc_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
-    source_file_list(file, DiagnosticList::JsDoc)
+    use crate::ast::file_version::go_file_ref;
+    let file = published_source_file(file);
+    go_file_ref!(file.file_index(), 0, |g, _key| *g.info.diagnostics)
 }
 
 // Go: ast.go:2699 (*SourceFile).BindDiagnostics
@@ -6333,12 +6226,6 @@ pub fn source_file_bind_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
         .get()
         .expect("source file is not bound")
         .bind_diagnostics)
-}
-
-// Go: ast.go:2715 (*SourceFile).IsJS
-#[must_use]
-pub fn source_file_is_js(file: Node) -> bool {
-    is_source_file_js(file)
 }
 
 // Go: ast.go:2761 (*SourceFile).ECMALineMap
@@ -6587,10 +6474,7 @@ fn compute_declaration_map(file: Node) -> FxHashMap<String, Vec<Node>> {
             }
             SyntaxKind::BinaryExpression => {
                 let kind = get_assignment_declaration_kind(node);
-                if kind == JSDeclarationKind::EXPORTS_PROPERTY
-                    || kind == JSDeclarationKind::THIS_PROPERTY
-                    || kind == JSDeclarationKind::PROPERTY
-                {
+                if kind == JSDeclarationKind::PROPERTY {
                     add_declaration(result, node);
                 }
                 node.for_each_child(|child| visit(result, child));

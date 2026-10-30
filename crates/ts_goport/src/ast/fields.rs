@@ -49,29 +49,6 @@ fn field_panic(n: Node, field: &str) -> ! {
 // ──────────────────────────────────────────────────────────────────────
 
 impl Node {
-    // Go: ast/ast_generated.go:160 FullSignature
-    /// Go `node.AsX().FullSignature` for: FunctionDeclaration, CallSignatureDeclaration, ConstructSignatureDeclaration, ConstructorDeclaration, GetAccessorDeclaration, SetAccessorDeclaration, IndexSignatureDeclaration, MethodSignatureDeclaration, MethodDeclaration, ArrowFunction, FunctionExpression, FunctionTypeNode, ConstructorTypeNode, JSDocSignature.
-    #[must_use]
-    pub fn full_signature(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::FunctionDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::CallSignatureDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::ConstructSignatureDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::ConstructorDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::GetAccessorDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::SetAccessorDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::IndexSignatureDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::MethodSignatureDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::MethodDeclaration(d) => ids.opt(d.full_signature),
-            NodeData::ArrowFunction(d) => ids.opt(d.full_signature),
-            NodeData::FunctionExpression(d) => ids.opt(d.full_signature),
-            NodeData::FunctionTypeNode(d) => ids.opt(d.full_signature),
-            NodeData::ConstructorTypeNode(d) => ids.opt(d.full_signature),
-            NodeData::JsDocSignature(d) => ids.opt(d.full_signature),
-            _ => field_panic(self, "FullSignature"),
-        })
-    }
-
     // Go: ast/ast_generated.go:164 AsteriskToken
     /// Go `node.AsX().AsteriskToken` for: FunctionDeclaration, ConstructorDeclaration, GetAccessorDeclaration, SetAccessorDeclaration, MethodDeclaration, YieldExpression, ArrowFunction, FunctionExpression, ModuleDeclaration.
     #[must_use]
@@ -1261,13 +1238,6 @@ pub fn is_type_alias_declaration(node: Node) -> bool {
     node.kind() == SyntaxKind::TypeAliasDeclaration
 }
 
-// Go: ast/ast_generated.go:2386 IsJSTypeAliasDeclaration
-#[inline]
-#[must_use]
-pub fn is_js_type_alias_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsTypeAliasDeclaration
-}
-
 // Go: ast/ast_generated.go:2432 IsEnumMember
 #[inline]
 #[must_use]
@@ -1308,13 +1278,6 @@ pub fn is_not_emitted_type_element(node: Node) -> bool {
 #[must_use]
 pub fn is_import_declaration(node: Node) -> bool {
     node.kind() == SyntaxKind::ImportDeclaration
-}
-
-// Go: ast/ast_generated.go:2651 IsJSImportDeclaration
-#[inline]
-#[must_use]
-pub fn is_js_import_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsImportDeclaration
 }
 
 // Go: ast/ast_generated.go:2693 IsExternalModuleReference
@@ -1554,13 +1517,6 @@ pub fn is_arrow_function(node: Node) -> bool {
 #[must_use]
 pub fn is_function_expression(node: Node) -> bool {
     node.kind() == SyntaxKind::FunctionExpression
-}
-
-// Go: ast/ast_generated.go:4114 IsAsExpression
-#[inline]
-#[must_use]
-pub fn is_as_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::AsExpression
 }
 
 // Go: ast/ast_generated.go:4154 IsSatisfiesExpression
@@ -2032,13 +1988,6 @@ pub fn is_js_doc_unknown_tag(node: Node) -> bool {
     node.kind() == SyntaxKind::JsDocUnknownTag
 }
 
-// Go: ast/ast_generated.go:7313 IsJSDocTemplateTag
-#[inline]
-#[must_use]
-pub fn is_js_doc_template_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocTemplateTag
-}
-
 // Go: ast/ast_generated.go:7353 IsJSDocReturnTag
 #[inline]
 #[must_use]
@@ -2109,13 +2058,6 @@ pub fn is_js_doc_augments_tag(node: Node) -> bool {
     node.kind() == SyntaxKind::JsDocAugmentsTag
 }
 
-// Go: ast/ast_generated.go:7741 IsJSDocSatisfiesTag
-#[inline]
-#[must_use]
-pub fn is_js_doc_satisfies_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocSatisfiesTag
-}
-
 // Go: ast/ast_generated.go:7781 IsJSDocThrowsTag
 #[inline]
 #[must_use]
@@ -2135,13 +2077,6 @@ pub fn is_js_doc_this_tag(node: Node) -> bool {
 #[must_use]
 pub fn is_js_doc_import_tag(node: Node) -> bool {
     node.kind() == SyntaxKind::JsDocImportTag
-}
-
-// Go: ast/ast_generated.go:7918 IsJSDocCallbackTag
-#[inline]
-#[must_use]
-pub fn is_js_doc_callback_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocCallbackTag
 }
 
 // Go: ast/ast_generated.go:7958 IsJSDocOverloadTag

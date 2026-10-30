@@ -705,13 +705,9 @@ impl<'a> Parser<'a> {
             NodeFlags::AWAIT_CONTEXT,
             flags.intersects(ParseFlags::AWAIT),
         );
-        let parameters =
-            self.parse_delimited_list(ParsingContext::Parameters, &mut |p: &mut Parser<'a>| {
-                let parameter = p.parse_parameter_ex(in_await_context, allow_ambiguity);
-                if parameter.is_some() && !flags.intersects(ParseFlags::TYPE) {
-                    p.check_js_syntax(parameter);
-                }
-                parameter
+        let parameters = self
+            .parse_delimited_list(ParsingContext::Parameters, &mut |p: &mut Parser<'a>| {
+                p.parse_parameter_ex(in_await_context, allow_ambiguity)
             });
         self.context_flags = save_context_flags;
         parameters
@@ -904,7 +900,6 @@ impl<'a> Parser<'a> {
                 type_parameters,
                 parameters,
                 return_type,
-                Node::NIL, /*fullSignature*/
                 body,
             )
         } else {
@@ -914,15 +909,11 @@ impl<'a> Parser<'a> {
                 type_parameters,
                 parameters,
                 return_type,
-                Node::NIL, /*fullSignature*/
                 body,
             )
         };
         let finished = self.finish_node(result, pos);
         self.with_js_doc(finished, jsdoc);
-        if !flags.intersects(ParseFlags::TYPE) {
-            self.check_js_syntax(result);
-        }
         result
     }
 

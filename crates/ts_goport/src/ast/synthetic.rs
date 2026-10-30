@@ -47,8 +47,8 @@
 //! - a new node, a factory list and a list copy go to the current program
 //!   version when it is an owner on this thread and no base scope
 //!   (`enter_base_synthetic_owner`) is open, else to the base owner;
-//! - a data write (`replace_node_data`, `set_node_kind`, and
-//!   `set_node_modifiers` with its new list) goes to the owner of the node,
+//! - a data write (`replace_node_data`, and `set_node_modifiers` with its
+//!   new list) goes to the owner of the node,
 //!   so a base node never points into a program version;
 //! - an alias slot goes to the file version of its parsed node when that is
 //!   a freeable version (`ast/file_version.rs`), else to the base owner. An
@@ -88,8 +88,8 @@
 use crate::astdata::{BoxedData, NodeData};
 use crate::prelude::*;
 use std::cell::{Cell, OnceCell};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 
 /// File index of synthetic nodes. `SYNTHETIC_FLOW_FILE` is `0xffff_ffff`.
 pub const SYNTHETIC_NODE_FILE: usize = 0xffff_fffe;
@@ -182,7 +182,6 @@ pub struct SyntheticSourceFileData {
     pub referenced_files: Vec<FileReference>,
     pub type_reference_directives: Vec<FileReference>,
     pub lib_reference_directives: Vec<FileReference>,
-    pub common_js_module_indicator: Node,
     pub external_module_indicator: Node,
 }
 
@@ -2447,23 +2446,6 @@ pub fn replace_node_data(n: Node, data: BoxedData) {
     });
 }
 
-/// Go `node.Kind = kind` on a factory node. The new kind must fit the node
-/// data (Go only does this between kinds with one data struct, such as
-/// `KindJSImportDeclaration` to `KindImportDeclaration`).
-// PORT: the kind lives in the astdata node, so the node gets a new astdata
-// node with the same data.
-pub fn set_node_kind(n: Node, kind: SyntaxKind) {
-    replace_synthetic_ast_node(n, |old| {
-        let data = old.data.clone();
-        assert!(
-            data.view().matches_syntax_kind(kind),
-            "{kind:?} does not fit the data of {:?}",
-            old.kind
-        );
-        new_ts_node(kind, data)
-    });
-}
-
 /// A astdata node for synthetic data. Only kind and data are read; the
 /// header lives in the slot.
 fn new_ts_node(kind: SyntaxKind, data: BoxedData) -> crate::astdata::Node {
@@ -2486,7 +2468,6 @@ pub fn set_node_modifiers(n: Node, modifiers: ModifierList) {
     let mut data = with_ast_data(n, |d| d.to_boxed());
     match &mut data {
         BoxedData::ArrowFunction(d) => d.modifiers = mods,
-        BoxedData::BinaryExpression(d) => d.modifiers = mods,
         BoxedData::ClassDeclaration(d) => d.modifiers = mods,
         BoxedData::ClassExpression(d) => d.modifiers = mods,
         BoxedData::ClassStaticBlockDeclaration(d) => d.modifiers = mods,
@@ -2675,7 +2656,6 @@ pub fn source_file_parser_fields(file: Node) -> SyntheticSourceFileData {
         referenced_files: info.referenced_files.clone(),
         type_reference_directives: info.type_reference_directives.clone(),
         lib_reference_directives: info.lib_reference_directives.clone(),
-        common_js_module_indicator: info.common_js_module_indicator,
         external_module_indicator: info.external_module_indicator,
     }
 }
@@ -2698,7 +2678,6 @@ pub fn source_file_copy_from(node: Node, other: Node) {
         d.referenced_files = o.referenced_files;
         d.type_reference_directives = o.type_reference_directives;
         d.lib_reference_directives = o.lib_reference_directives;
-        d.common_js_module_indicator = o.common_js_module_indicator;
         d.external_module_indicator = o.external_module_indicator;
     });
     set_node_flags(node, node.flags() | other.flags());
@@ -2871,47 +2850,6 @@ pub fn synthetic_modifiers_value(
 // the owner of `n`, as the new data does (`replace_synthetic_ast_node`), so
 // it lives as long as the data that names it. A list in the current owner
 // would die before that data, or live longer (astshrink2).
-
-/// The id that names `child` in the new data of node `n`.
-#[must_use]
-pub fn node_child_id(n: Node, child: Node) -> crate::astdata::NodeId {
-    if is_store_node(n) {
-        crate::ast::store::store_child_id(n.file_index(), child)
-    } else {
-        synthetic_child_id(child)
-    }
-}
-
-/// `node_child_id` for an optional field.
-#[must_use]
-pub fn node_opt_child_id(n: Node, child: Node) -> Option<crate::astdata::NodeId> {
-    if is_store_node(n) {
-        crate::ast::store::store_opt_child_id(n.file_index(), child)
-    } else {
-        synthetic_opt_child_id(child)
-    }
-}
-
-/// An optional list field of the new data of node `n`.
-#[must_use]
-pub fn node_list_value(n: Node, list: NodeList) -> Option<crate::astdata::NodeList> {
-    if is_store_node(n) {
-        return crate::ast::store::store_list_value(n.file_index(), list);
-    }
-    Some(push_node_owner_list(n, list_copy(list)?))
-}
-
-/// A required list field of the new data of node `n`. Go `nil` becomes an
-/// empty list with an undefined `Loc` (see `synthetic_req_list_value`).
-#[must_use]
-pub fn node_req_list_value(n: Node, list: NodeList) -> crate::astdata::NodeList {
-    if is_store_node(n) {
-        return crate::ast::store::store_req_list_value(n.file_index(), list);
-    }
-    let copy = list_copy(list)
-        .unwrap_or_else(|| ts_list(&[], TextRange::undefined(), false, Default::default()));
-    push_node_owner_list(n, copy)
-}
 
 /// A modifiers field of the new data of node `n` (`set_node_modifiers`).
 #[must_use]

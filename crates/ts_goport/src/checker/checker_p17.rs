@@ -127,12 +127,6 @@ impl Checker {
                 diag::X_0_can_only_be_imported_by_using_a_default_import,
                 args![declaration_name],
             );
-        } else if is_in_js_file(name) {
-            self.error(
-                name,
-                diag::X_0_can_only_be_imported_by_using_a_require_call_or_by_using_a_default_import,
-                args![declaration_name],
-            );
         } else {
             self.error(
                 name,
@@ -199,13 +193,6 @@ impl Checker {
             return SymbolId::NIL;
         }
         let resolved = self.get_target_of_alias_like_expression(node.expression());
-        self.mark_symbol_of_alias_declaration_if_type_only(node, Node::NIL);
-        resolved
-    }
-
-    // Go: checker/checker.go:15289 getTargetOfBinaryExpression
-    pub fn get_target_of_binary_expression(&mut self, node: Node) -> SymbolId {
-        let resolved = self.get_target_of_alias_like_expression(node.right());
         self.mark_symbol_of_alias_declaration_if_type_only(node, Node::NIL);
         resolved
     }
@@ -287,7 +274,7 @@ impl Checker {
 // Go: checker/checker.go:15351 getModuleSpecifierFromNode
 pub fn get_module_specifier_from_node(node: Node) -> Node {
     match node.kind() {
-        SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+        SyntaxKind::ImportDeclaration => {
             return node.module_specifier();
         }
         SyntaxKind::ExportDeclaration => return node.module_specifier(),
@@ -494,8 +481,6 @@ impl Checker {
             context_specifier = location.name();
         } else if is_literal_import_type_node(location) {
             context_specifier = location.argument().literal();
-        } else if is_variable_declaration_initialized_to_bare_or_accessed_require(location) {
-            context_specifier = get_module_specifier_of_bare_or_accessed_require(location);
         } else {
             let mut ancestor = find_ancestor(location, is_import_call);
             if ancestor.is_some() {
@@ -503,7 +488,7 @@ impl Checker {
             }
 
             if ancestor.is_nil() {
-                ancestor = find_ancestor(location, is_import_declaration_or_js_import_declaration);
+                ancestor = find_ancestor(location, is_import_declaration);
                 if ancestor.is_some() {
                     context_specifier = ancestor.module_specifier();
                 }
@@ -1478,53 +1463,6 @@ impl Checker {
         t
     }
 
-    // Go: checker/checker.go:16082 isCommonJSRequire
-    pub fn is_common_js_require(&mut self, node: Node) -> bool {
-        if !is_require_call(node, true /*requireStringLiteralLikeArgument*/) {
-            return false;
-        }
-        if !is_identifier(node.expression()) {
-            panic!("Expected identifier for require call");
-        }
-        // Make sure require is not a local function
-        let resolved_require = self.resolve_name(
-            node.expression(),
-            node.expression().text(),
-            SymbolFlags::VALUE,
-            None,  /*nameNotFoundMessage*/
-            true,  /*isUse*/
-            false, /*excludeGlobals*/
-        );
-        if resolved_require == self.require_symbol {
-            return true;
-        }
-        // project includes symbol named 'require' - make sure that it is ambient and local non-alias
-        if resolved_require.is_nil()
-            || self
-                .sym(resolved_require)
-                .flags
-                .intersects(SymbolFlags::ALIAS)
-        {
-            return false;
-        }
-
-        let resolved_flags = self.sym(resolved_require).flags;
-        let target_declaration_kind = if resolved_flags.intersects(SymbolFlags::FUNCTION) {
-            SyntaxKind::FunctionDeclaration
-        } else if resolved_flags.intersects(SymbolFlags::VARIABLE) {
-            SyntaxKind::VariableDeclaration
-        } else {
-            SyntaxKind::Unknown
-        };
-        if target_declaration_kind != SyntaxKind::Unknown {
-            let decl =
-                get_declaration_of_kind(&self.symbols, resolved_require, target_declaration_kind);
-            // function/variable declaration should be ambient
-            return decl.is_some() && decl.flags().intersects(NodeFlags::AMBIENT);
-        }
-        false
-    }
-
     // Go: checker/checker.go:16115 createDefaultPropertyWrapperForModule
     pub fn create_default_property_wrapper_for_module(
         &mut self,
@@ -1601,13 +1539,13 @@ impl Checker {
             return SymbolId::NIL;
         }
         match node.kind() {
-            SyntaxKind::ImportEqualsDeclaration | SyntaxKind::VariableDeclaration => {
+            SyntaxKind::ImportEqualsDeclaration => {
                 return self.get_target_of_import_equals_declaration(node);
             }
             SyntaxKind::ImportClause => return self.get_target_of_import_clause(node),
             SyntaxKind::NamespaceImport => return self.get_target_of_namespace_import(node),
             SyntaxKind::NamespaceExport => return self.get_target_of_namespace_export(node),
-            SyntaxKind::ImportSpecifier | SyntaxKind::BindingElement => {
+            SyntaxKind::ImportSpecifier => {
                 return self.get_target_of_import_specifier(node);
             }
             SyntaxKind::ExportSpecifier => {
@@ -1618,7 +1556,6 @@ impl Checker {
                 );
             }
             SyntaxKind::ExportAssignment => return self.get_target_of_export_assignment(node),
-            SyntaxKind::BinaryExpression => return self.get_target_of_binary_expression(node),
             SyntaxKind::NamespaceExportDeclaration => {
                 return self.get_target_of_namespace_export_declaration(node);
             }
@@ -2108,11 +2045,10 @@ mod module_p17 {
         file: Node,
     ) -> Option<&'static Message> {
         let need_allow_js = || -> Option<&'static Message> {
-            if options.get_allow_js()
-                || !options
-                    .no_implicit_any
-                    .default_if_unknown(options.strict)
-                    .is_true()
+            if !options
+                .no_implicit_any
+                .default_if_unknown(options.strict)
+                .is_true()
             {
                 return None;
             }

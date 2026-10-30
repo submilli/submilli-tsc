@@ -179,7 +179,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
         let o = self.0;
         let first = &mut true;
         write_object_start(enc);
-        marshal_tristate_omitzero(enc, first, "allowJs", o.allow_js)?;
         marshal_tristate_omitzero(
             enc,
             first,
@@ -212,7 +211,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
             "assumeChangesOnlyAffectDirectDependencies",
             o.assume_changes_only_affect_direct_dependencies,
         )?;
-        marshal_tristate_omitzero(enc, first, "checkJs", o.check_js)?;
         marshal_opt_field(enc, first, "customConditions", &o.custom_conditions)?;
         marshal_tristate_omitzero(enc, first, "composite", o.composite)?;
         marshal_tristate_omitzero(enc, first, "emitDeclarationOnly", o.emit_declaration_only)?;
@@ -382,12 +380,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
             o.use_unknown_in_catch_variables,
         )?;
         marshal_tristate_omitzero(enc, first, "verbatimModuleSyntax", o.verbatim_module_syntax)?;
-        marshal_opt_field(
-            enc,
-            first,
-            "maxNodeModuleJsDepth",
-            &o.max_node_module_js_depth,
-        )?;
 
         // Deprecated: Do not use outside of options parsing and validation.
         marshal_tristate_omitzero(
@@ -414,7 +406,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
         marshal_tristate_omitzero(enc, first, "listFiles", o.list_files)?;
         marshal_tristate_omitzero(enc, first, "explainFiles", o.explain_files)?;
         marshal_tristate_omitzero(enc, first, "listFilesOnly", o.list_files_only)?;
-        marshal_tristate_omitzero(enc, first, "noEmitForJsFiles", o.no_emit_for_js_files)?;
         marshal_tristate_omitzero(enc, first, "preserveWatchOutput", o.preserve_watch_output)?;
         marshal_tristate_omitzero(enc, first, "pretty", o.pretty)?;
         marshal_tristate_omitzero(enc, first, "version", o.version)?;
@@ -449,7 +440,6 @@ impl UnmarshalerFrom for CompilerOptions {
         let o = &mut *self;
         let is_object = unmarshal_struct_fields(dec, "core.CompilerOptions", |name, dec| {
             match name {
-                "allowJs" => unmarshal_tristate(dec, &mut o.allow_js)?,
                 "allowArbitraryExtensions" => {
                     unmarshal_tristate(dec, &mut o.allow_arbitrary_extensions)?
                 }
@@ -463,7 +453,6 @@ impl UnmarshalerFrom for CompilerOptions {
                 "assumeChangesOnlyAffectDirectDependencies" => {
                     unmarshal_tristate(dec, &mut o.assume_changes_only_affect_direct_dependencies)?
                 }
-                "checkJs" => unmarshal_tristate(dec, &mut o.check_js)?,
                 "customConditions" => json_unmarshal_decode(dec, &mut o.custom_conditions)?,
                 "composite" => unmarshal_tristate(dec, &mut o.composite)?,
                 "emitDeclarationOnly" => unmarshal_tristate(dec, &mut o.emit_declaration_only)?,
@@ -588,9 +577,6 @@ impl UnmarshalerFrom for CompilerOptions {
                     unmarshal_tristate(dec, &mut o.use_unknown_in_catch_variables)?
                 }
                 "verbatimModuleSyntax" => unmarshal_tristate(dec, &mut o.verbatim_module_syntax)?,
-                "maxNodeModuleJsDepth" => {
-                    unmarshal_go_int_ptr(dec, &mut o.max_node_module_js_depth)?
-                }
                 "allowSyntheticDefaultImports" => {
                     unmarshal_tristate(dec, &mut o.allow_synthetic_default_imports)?
                 }
@@ -610,7 +596,6 @@ impl UnmarshalerFrom for CompilerOptions {
                 "listFiles" => unmarshal_tristate(dec, &mut o.list_files)?,
                 "explainFiles" => unmarshal_tristate(dec, &mut o.explain_files)?,
                 "listFilesOnly" => unmarshal_tristate(dec, &mut o.list_files_only)?,
-                "noEmitForJsFiles" => unmarshal_tristate(dec, &mut o.no_emit_for_js_files)?,
                 "preserveWatchOutput" => unmarshal_tristate(dec, &mut o.preserve_watch_output)?,
                 "pretty" => unmarshal_tristate(dec, &mut o.pretty)?,
                 "version" => unmarshal_tristate(dec, &mut o.version)?,

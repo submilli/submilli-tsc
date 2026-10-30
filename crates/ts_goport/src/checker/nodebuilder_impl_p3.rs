@@ -722,10 +722,7 @@ impl Checker {
                         let name = get_name_of_declaration(decl);
                         if name.is_some()
                             && is_element_access_expression(name)
-                            && is_property_access_entity_name_expression(
-                                name.argument_expression(),
-                                false, /*allowJs*/
-                            )
+                            && is_property_access_entity_name_expression(name.argument_expression())
                         {
                             self.track_computed_name(
                                 b,

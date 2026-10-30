@@ -602,8 +602,7 @@ fn can_use_source_file(current_source_file: Node, node: Node) -> bool {
 }
 
 /// Go `scanner.GetSourceTextOfNodeFromSourceFile` that borrows the source
-/// slice. The missing-node, reparser-literal and JSDoc cases use the String
-/// form.
+/// slice. The missing-node and JSDoc cases use the String form.
 // PERF: no new String for the common case.
 // PORT: the JSDoc test is a cheap superset of the private scanner
 // `isJSDocTypeExpressionOrChild` (tsgo#4839). The String form makes the exact
@@ -616,9 +615,7 @@ fn source_text_of_node_cow(
 ) -> Cow<'static, str> {
     if node_is_missing(node)
         || is_js_doc_type_expression(node)
-        || node.flags().intersects(
-            NodeFlags::REPARSER_TRANSFORMED_LITERAL | NodeFlags::JS_DOC | NodeFlags::REPARSED,
-        )
+        || node.flags().intersects(NodeFlags::JS_DOC)
     {
         return Cow::Owned(get_source_text_of_node_from_source_file(
             source_file,
@@ -1500,7 +1497,6 @@ impl Printer {
             | SyntaxKind::GetAccessor
             | SyntaxKind::SetAccessor
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::FunctionType
             | SyntaxKind::ConstructorType
             | SyntaxKind::CallSignature

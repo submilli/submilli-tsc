@@ -418,11 +418,6 @@
             },
             "SyntaxList",
             {
-                "comment": "Reparsed JS nodes"
-            },
-            "JSTypeAliasDeclaration",
-            "JSImportDeclaration",
-            {
                 "comment": "Transformation nodes"
             },
             "NotEmittedStatement",
@@ -945,10 +940,6 @@
                     "list": "NodeList"
                 },
                 "Type": {
-                    "type": "TypeNode",
-                    "optional": true
-                },
-                "FullSignature": {
                     "type": "TypeNode",
                     "optional": true
                 }
@@ -1834,11 +1825,6 @@
                         "inherited": true
                     },
                     {
-                        "name": "FullSignature",
-                        "inherited": true,
-                        "noTS": true
-                    },
-                    {
                         "name": "Body",
                         "inherited": true,
                         "type": "FunctionBody",
@@ -1970,10 +1956,7 @@
                 "arena": true
             },
             "TypeAliasDeclaration": {
-                "kind": [
-                    "TypeAliasDeclaration",
-                    "JSTypeAliasDeclaration"
-                ],
+                "kind": "TypeAliasDeclaration",
                 "extends": [
                     "DeclarationBase",
                     "StatementBase",
@@ -2074,10 +2057,7 @@
                 ]
             },
             "ImportDeclaration": {
-                "kind": [
-                    "ImportDeclaration",
-                    "JSImportDeclaration"
-                ],
+                "kind": "ImportDeclaration",
                 "generateSubtreeFacts": true,
                 "extends": [
                     "StatementBase",
@@ -2162,10 +2142,6 @@
                     {
                         "name": "IsExportEquals",
                         "type": "bool"
-                    },
-                    {
-                        "name": "Type",
-                        "type": "TypeNode"
                     },
                     {
                         "name": "Expression",
@@ -2322,11 +2298,6 @@
                         "inherited": true
                     },
                     {
-                        "name": "FullSignature",
-                        "inherited": true,
-                        "noTS": true
-                    },
-                    {
                         "name": "Body",
                         "inherited": true,
                         "type": "FunctionBody",
@@ -2368,11 +2339,6 @@
                         "inherited": true
                     },
                     {
-                        "name": "FullSignature",
-                        "inherited": true,
-                        "noTS": true
-                    },
-                    {
                         "name": "Body",
                         "inherited": true,
                         "type": "FunctionBody",
@@ -2407,11 +2373,6 @@
                     {
                         "name": "Type",
                         "inherited": true
-                    },
-                    {
-                        "name": "FullSignature",
-                        "inherited": true,
-                        "noTS": true
                     },
                     {
                         "name": "Body",
@@ -2525,11 +2486,6 @@
                     {
                         "name": "Type",
                         "inherited": true
-                    },
-                    {
-                        "name": "FullSignature",
-                        "inherited": true,
-                        "noTS": true
                     },
                     {
                         "name": "Body",
@@ -2758,22 +2714,12 @@
                 "extends": [
                     "ExpressionBase",
                     "DeclarationBase",
-                    "ModifiersBase",
                     "CompositeBase"
                 ],
                 "members": [
                     {
-                        "name": "modifiers",
-                        "inherited": true
-                    },
-                    {
                         "name": "Left",
                         "type": "Expression"
-                    },
-                    {
-                        "name": "Type",
-                        "type": "TypeNode",
-                        "optional": true
                     },
                     {
                         "name": "OperatorToken",
@@ -2874,11 +2820,6 @@
                         "inherited": true
                     },
                     {
-                        "name": "FullSignature",
-                        "inherited": true,
-                        "noTS": true
-                    },
-                    {
                         "name": "EqualsGreaterThanToken",
                         "type": "EqualsGreaterThanToken"
                     },
@@ -2927,11 +2868,6 @@
                     {
                         "name": "Type",
                         "inherited": true
-                    },
-                    {
-                        "name": "FullSignature",
-                        "inherited": true,
-                        "noTS": true
                     },
                     {
                         "name": "Body",
@@ -3322,11 +3258,6 @@
                         "inherited": true
                     },
                     {
-                        "name": "Type",
-                        "type": "TypeNode",
-                        "optional": true
-                    },
-                    {
                         "name": "Initializer",
                         "type": "Expression"
                     }
@@ -3352,11 +3283,6 @@
                     {
                         "name": "PostfixToken",
                         "inherited": true
-                    },
-                    {
-                        "name": "Type",
-                        "type": "TypeNode",
-                        "optional": true
                     },
                     {
                         "name": "EqualsToken",

@@ -434,29 +434,6 @@ pub static OPTIONS_FOR_COMPILER: LazyLock<Vec<&'static CommandLineOption>> = Laz
         ..OptionDecl::DEFAULT
     },
     OptionDecl {
-        name: "allowJs",
-        kind: CommandLineOptionKind::BOOLEAN,
-        allow_js_flag: true,
-        affects_build_info: true,
-        show_in_simplified_help_view: true,
-        category: Some(&diag::JavaScript_Support),
-        description: Some(&diag::Allow_JavaScript_files_to_be_a_part_of_your_program_Use_the_checkJs_option_to_get_errors_from_these_files),
-        default_value_description: DefaultValue::Message(&diag::X_false_unless_checkJs_is_set),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
-        name: "checkJs",
-        kind: CommandLineOptionKind::BOOLEAN,
-        affects_module_resolution: true,
-        affects_semantic_diagnostics: true,
-        affects_build_info: true,
-        show_in_simplified_help_view: true,
-        category: Some(&diag::JavaScript_Support),
-        description: Some(&diag::Enable_error_reporting_in_type_checked_JavaScript_files),
-        default_value_description: DefaultValue::Bool(false),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
         name: "outFile",
         kind: CommandLineOptionKind::STRING,
         affects_emit: true,
@@ -1234,15 +1211,6 @@ pub static OPTIONS_FOR_COMPILER: LazyLock<Vec<&'static CommandLineOption>> = Laz
         ..OptionDecl::DEFAULT
     },
     OptionDecl {
-        name: "maxNodeModuleJsDepth",
-        kind: CommandLineOptionKind::NUMBER,
-        affects_module_resolution: true,
-        category: Some(&diag::JavaScript_Support),
-        description: Some(&diag::Specify_the_maximum_folder_depth_used_for_checking_JavaScript_files_from_node_modules_Only_applicable_with_allowJs),
-        default_value_description: DefaultValue::Int(0),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
         name: "useDefineForClassFields",
         kind: CommandLineOptionKind::BOOLEAN,
         affects_semantic_diagnostics: true,
@@ -1298,7 +1266,6 @@ pub fn compiler_options_field_values(
     // `None` is listed as empty here, so nil and empty compare equal. Go
     // nil and empty slices differ under `reflect.DeepEqual`.
     vec![
-        ("AllowJs", V::Tristate(o.allow_js)),
         (
             "AllowArbitraryExtensions",
             V::Tristate(o.allow_arbitrary_extensions),
@@ -1324,7 +1291,6 @@ pub fn compiler_options_field_values(
             "AssumeChangesOnlyAffectDirectDependencies",
             V::Tristate(o.assume_changes_only_affect_direct_dependencies),
         ),
-        ("CheckJs", V::Tristate(o.check_js)),
         (
             "CustomConditions",
             V::StringList(o.custom_conditions.clone().unwrap_or_default()),
@@ -1501,10 +1467,6 @@ pub fn compiler_options_field_values(
             V::Tristate(o.verbatim_module_syntax),
         ),
         (
-            "MaxNodeModuleJsDepth",
-            V::IntPtr(o.max_node_module_js_depth.clone()),
-        ),
-        (
             "AllowSyntheticDefaultImports",
             V::Tristate(o.allow_synthetic_default_imports),
         ),
@@ -1527,7 +1489,6 @@ pub fn compiler_options_field_values(
         ("ListFiles", V::Tristate(o.list_files)),
         ("ExplainFiles", V::Tristate(o.explain_files)),
         ("ListFilesOnly", V::Tristate(o.list_files_only)),
-        ("NoEmitForJsFiles", V::Tristate(o.no_emit_for_js_files)),
         ("PreserveWatchOutput", V::Tristate(o.preserve_watch_output)),
         ("Pretty", V::Tristate(o.pretty)),
         ("Version", V::Tristate(o.version)),
@@ -1575,9 +1536,6 @@ pub fn options_have_changes(
             };
             return old_options.get_strict_option_value(*old_value)
                 != new_options.get_strict_option_value(*new_value);
-        }
-        if option.allow_js_flag {
-            return old_options.get_allow_js() != new_options.get_allow_js();
         }
         new_value != *old_value
     })

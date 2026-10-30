@@ -540,15 +540,7 @@ impl ParsedCommandLine {
         self.parsed_config
             .file_names
             .iter()
-            .filter(|file| {
-                !(self
-                    .parsed_config
-                    .compiler_options
-                    .no_emit_for_js_files
-                    .is_true()
-                    && has_js_file_extension(file))
-                    && !is_declaration_file_name(file)
-            })
+            .filter(|file| !is_declaration_file_name(file))
             .cloned()
             .collect()
     }

@@ -268,7 +268,6 @@ impl Checker {
         if kind == SyntaxKind::InterfaceDeclaration
             || kind == SyntaxKind::TypeAliasDeclaration
             || kind == SyntaxKind::ImportDeclaration
-            || kind == SyntaxKind::JsImportDeclaration
             || kind == SyntaxKind::ImportEqualsDeclaration
             || kind == SyntaxKind::ExportDeclaration
             || kind == SyntaxKind::ExportAssignment

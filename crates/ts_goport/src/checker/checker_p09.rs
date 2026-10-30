@@ -666,7 +666,7 @@ impl Checker {
                 // `Reflect`.
                 let mut current = get_enclosing_block_scope_container(node.parent());
                 while current.is_some() {
-                    if !is_source_file(current) || is_external_or_common_js_module(current) {
+                    if !is_source_file(current) || is_external_module(current) {
                         self.node_links.get(current).flags |=
                             NodeCheckFlags::CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER;
                     }
@@ -1325,21 +1325,6 @@ impl Checker {
      */
     // Go: checker/checker.go:8521 checkCallExpression
     pub fn check_call_expression(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        // ts#64581 (checker.go:8522): a computed `require` specifier in JS is
-        // rewritten at run time by the imported helper.
-        if self
-            .compiler_options
-            .rewrite_relative_import_extensions
-            .is_true()
-            && is_in_js_file(node)
-            && is_require_call(node, false /*requireStringLiteralLikeArgument*/)
-            && !is_string_literal_like(node.arguments().get(0))
-        {
-            self.check_external_emit_helpers(
-                node,
-                ExternalEmitHelpers::REWRITE_RELATIVE_IMPORT_EXTENSION,
-            );
-        }
         self.check_grammar_type_arguments(node, node.type_argument_list());
         let signature =
             self.get_resolved_signature(node, None /*candidatesOutArray*/, check_mode);
@@ -1369,9 +1354,6 @@ impl Checker {
                 }
                 return self.any_type;
             }
-        }
-        if is_in_js_file(node) && self.is_common_js_require(node) {
-            return self.resolve_external_module_type_by_literal(node.arguments().get(0));
         }
         let return_type = self.get_return_type_of_signature(signature);
         // Treat any call to the global 'Symbol' function that is part of a const variable or readonly property

@@ -85,7 +85,7 @@ the most literal port and add a `// PORT:` comment that explains the choice.
 - `ast.KindFoo` -> `SyntaxKind::Foo` (`astdata::SyntaxKind`). Only difference:
   Go `JSDoc...`/`JS...` kinds are spelled `JsDoc...`/`Js...`
   (`ast.KindJSDocTypeTag` -> `SyntaxKind::JsDocTypeTag`,
-  `ast.KindJSImportDeclaration` -> `SyntaxKind::JsImportDeclaration`).
+  `ast.KindJSDocImportTag` -> `SyntaxKind::JsDocImportTag`).
   Range markers: `ast.KindFirstTypeNode` -> `SyntaxKind::FIRST_TYPE_NODE`
   (compare with `>=`/`<=`; SyntaxKind is `Ord`).
 - Diagnostics: `diagnostics.Type_0_is_not_assignable_to_type_1` ->
@@ -265,7 +265,6 @@ methods reach the AST through it.
   data accessors return a `FileRef<T>` guard, not a `&'static T`:
   `ast::go_file`, `try_go_file`, `source_file_info`, `file_bind_data`,
   `FlowNodeId::get_flow`, `source_file_diagnostics`,
-  `source_file_js_diagnostics`, `source_file_jsdoc_diagnostics`,
   `source_file_bind_diagnostics`,
   `source_file_ecma_line_map`, `get_ecma_line_starts`,
   `source_file_get_name_table`, `source_file_get_position_map`,

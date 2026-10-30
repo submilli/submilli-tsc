@@ -513,7 +513,7 @@ impl Checker {
             }
             // A matching dotted name might also be an expando property on a function *expression*,
             // in which case we continue control flow analysis back to the function's declaration
-            if is_variable_declaration(node) && (is_in_js_file(node) || is_var_const_like(node)) {
+            if is_variable_declaration(node) && is_var_const_like(node) {
                 let init = node.initializer();
                 if init.is_some() && is_function_expression_or_arrow_function(init) {
                     return self.get_type_at_flow_node(f, flow_data.antecedent);

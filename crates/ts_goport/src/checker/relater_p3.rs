@@ -1826,14 +1826,7 @@ impl Checker {
         target: TypeId,
         report_errors: bool,
     ) -> bool {
-        if !self.is_excess_property_check_target(target)
-            || !self.no_implicit_any
-                && self
-                    .ty(target)
-                    .object_flags
-                    .intersects(ObjectFlags::JS_LITERAL)
-        {
-            // Disable excess property checks on JS literals to simulate having an implicit "index signature" - but only outside of noImplicitAny
+        if !self.is_excess_property_check_target(target) {
             return false;
         }
         let kind = r.borrow().kind;

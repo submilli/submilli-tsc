@@ -32,8 +32,6 @@ pub struct ParsedSourceFile {
 
     // Fields set by parser
     pub diagnostics: Vec<Diagnostic>,
-    pub js_diagnostics: Vec<Diagnostic>,
-    pub jsdoc_diagnostics: Vec<Diagnostic>,
     pub script_kind: ScriptKind,
     pub is_declaration_file: bool,
     pub uses_uri_style_node_core_modules: Tristate,
@@ -45,7 +43,6 @@ pub struct ParsedSourceFile {
     pub comment_directives: Vec<CommentDirective>,
     pub jsdoc_cache: FxHashMap<Node, Vec<Node>>,
     pub has_lazy_js_doc: bool,
-    pub reparsed_clones: Vec<Node>,
     pub pragmas: Vec<Pragma>,
     pub referenced_files: Vec<FileReference>,
     pub type_reference_directives: Vec<FileReference>,
@@ -53,7 +50,6 @@ pub struct ParsedSourceFile {
     pub check_js_directive: Option<CheckJsDirective>,
     pub node_count: usize,
     pub text_count: usize,
-    pub common_js_module_indicator: Node,
     /// If this is the SourceFile itself, then this module was "forced"
     /// to be an external module (previously "true").
     pub external_module_indicator: Node,
@@ -86,8 +82,6 @@ impl ParsedSourceFile {
             end_of_file_token,
             hash: std::cell::Cell::new(None),
             diagnostics: Vec::new(),
-            js_diagnostics: Vec::new(),
-            jsdoc_diagnostics: Vec::new(),
             script_kind: ScriptKind::default(),
             is_declaration_file: false,
             uses_uri_style_node_core_modules: Tristate::Unknown,
@@ -98,7 +92,6 @@ impl ParsedSourceFile {
             comment_directives: Vec::new(),
             jsdoc_cache: FxHashMap::default(),
             has_lazy_js_doc: false,
-            reparsed_clones: Vec::new(),
             pragmas: Vec::new(),
             referenced_files: Vec::new(),
             type_reference_directives: Vec::new(),
@@ -106,7 +99,6 @@ impl ParsedSourceFile {
             check_js_directive: None,
             node_count: 0,
             text_count: 0,
-            common_js_module_indicator: Node::NIL,
             external_module_indicator: Node::NIL,
             version: std::cell::OnceCell::new(),
         }
@@ -119,19 +111,11 @@ impl ParsedSourceFile {
         self.store = remap.store();
         node(&mut self.root);
         node(&mut self.end_of_file_token);
-        node(&mut self.common_js_module_indicator);
         node(&mut self.external_module_indicator);
         self.imports.iter_mut().for_each(node);
         self.module_augmentations.iter_mut().for_each(node);
-        self.reparsed_clones.iter_mut().for_each(node);
-        for diagnostics in [
-            &mut self.diagnostics,
-            &mut self.js_diagnostics,
-            &mut self.jsdoc_diagnostics,
-        ] {
-            for d in diagnostics {
-                remap_diagnostic(d, remap);
-            }
+        for d in &mut self.diagnostics {
+            remap_diagnostic(d, remap);
         }
         self.jsdoc_cache = std::mem::take(&mut self.jsdoc_cache)
             .into_iter()
@@ -180,15 +164,6 @@ impl ParsedSourceFile {
     #[must_use]
     pub fn statements(&self) -> NodeList {
         self.root.statement_list()
-    }
-
-    // Go: ast/ast.go:2788 IsJS (IsSourceFileJS, ast/utilities.go:1294)
-    // Go tests the script kind, not the JAVA_SCRIPT_FILE flag: the parser
-    // also sets that flag on JSON files (parser.go:309), and a JSON file
-    // must not get the implicit tslib import.
-    #[must_use]
-    pub fn is_js(&self) -> bool {
-        self.script_kind == ScriptKind::JS || self.script_kind == ScriptKind::JSX
     }
 }
 

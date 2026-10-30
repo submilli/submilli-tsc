@@ -16,13 +16,7 @@ fn node_slice_element_or_nil(nodes: NodeSlice, index: usize) -> Node {
 impl Checker {
     // Go: checker/checker.go:9603 getEffectiveCheckNode
     pub fn get_effective_check_node(&mut self, argument: Node) -> Node {
-        let flags = if is_in_js_file(argument) {
-            OuterExpressionKinds::OEK_PARENTHESES
-                | OuterExpressionKinds::OEK_SATISFIES
-                | OuterExpressionKinds::OEK_EXCLUDE_JS_DOC_TYPE_ASSERTION
-        } else {
-            OuterExpressionKinds::OEK_PARENTHESES | OuterExpressionKinds::OEK_SATISFIES
-        };
+        let flags = OuterExpressionKinds::OEK_PARENTHESES | OuterExpressionKinds::OEK_SATISFIES;
         skip_outer_expressions(argument, flags)
     }
 
@@ -368,16 +362,8 @@ impl Checker {
         args: &[Node],
         check_mode: CheckMode,
     ) -> SignatureId {
-        let inference_context = self.new_inference_context(
-            type_parameters,
-            candidate,
-            if is_in_js_file(node) {
-                InferenceFlags::ANY_DEFAULT
-            } else {
-                InferenceFlags::NONE
-            },
-            None,
-        );
+        let inference_context =
+            self.new_inference_context(type_parameters, candidate, InferenceFlags::NONE, None);
         let type_argument_types = self.infer_type_arguments(
             node,
             candidate,
@@ -744,13 +730,6 @@ impl Checker {
             && args.is_empty()
             && self.is_promise_resolve_arity_error(node);
         let error_node = get_error_node_for_call_node(node);
-        if is_void_promise_error && is_in_js_file(node) {
-            return new_diagnostic_for_node(
-                error_node,
-                diag::Expected_1_argument_but_got_0_new_Promise_needs_a_JSDoc_hint_to_produce_a_resolve_that_can_be_called_without_arguments,
-                args![],
-            );
-        }
         let message: &'static Message = if has_rest_parameter {
             diag::Expected_at_least_0_arguments_but_got_1
         } else if is_void_promise_error {
@@ -1335,8 +1314,6 @@ impl Checker {
     // Go: checker/checker.go:10331 checkClassExpressionDeferred
     pub fn check_class_expression_deferred(&mut self, node: Node) {
         self.check_source_elements(node.members());
-        // ts#64646, Go N' checker.go:10336
-        self.check_constructor_declared_properties(node);
         self.register_for_unused_identifiers_check(node);
     }
 
@@ -1347,10 +1324,6 @@ impl Checker {
         check_mode: CheckMode,
     ) -> TypeId {
         self.check_node_deferred(node);
-        let full_signature = node.full_signature();
-        if full_signature.is_some() {
-            self.check_source_element(full_signature);
-        }
         if is_function_expression(node) {
             self.check_collisions_for_declaration_name(node, node.name());
         }
@@ -1399,18 +1372,6 @@ impl Checker {
         let has_grammar_error = self.check_grammar_function_like_declaration(node);
         if !has_grammar_error && is_function_expression(node) {
             self.check_grammar_for_generator(node);
-        }
-        // PORT: Go `node.FunctionLikeData().FullSignature` -> fields.rs accessor `full_signature()`.
-        let full_signature = node.full_signature();
-        if full_signature.is_some() {
-            let t = self.get_type_from_type_node(full_signature);
-            if self.get_contextual_call_signature(t, node).is_nil() {
-                self.error(
-                    full_signature,
-                    diag::A_JSDoc_type_tag_on_a_function_must_have_a_signature_with_the_correct_number_of_arguments,
-                    args![],
-                );
-            }
         }
         self.contextually_check_function_expression_or_object_literal_method(node, check_mode);
         let symbol = self.get_symbol_of_declaration(node);

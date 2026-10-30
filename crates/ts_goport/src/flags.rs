@@ -105,7 +105,6 @@ go_flags!(ModifierFlags, u32 {
     EXPORT_DEFAULT = 0x820; // ModifierFlagsExportDefault
     ALL = 0x1ffff; // ModifierFlagsAll
     MODIFIER = 0x17fff; // ModifierFlagsModifier
-    JAVA_SCRIPT = 0xf20; // ModifierFlagsJavaScript
 });
 
 go_flags!(NodeFlags, u32 {
@@ -126,7 +125,6 @@ go_flags!(NodeFlags, u32 {
     AWAIT_CONTEXT = 0x2000; // NodeFlagsAwaitContext
     DISALLOW_CONDITIONAL_TYPES_CONTEXT = 0x4000; // NodeFlagsDisallowConditionalTypesContext
     THIS_NODE_HAS_ERROR = 0x8000; // NodeFlagsThisNodeHasError
-    JAVA_SCRIPT_FILE = 0x10000; // NodeFlagsJavaScriptFile
     THIS_NODE_OR_ANY_SUB_NODES_HAS_ERROR = 0x20000; // NodeFlagsThisNodeOrAnySubNodesHasError
     HAS_ASYNC_FUNCTIONS = 0x40000; // NodeFlagsHasAsyncFunctions
     POSSIBLY_CONTAINS_DYNAMIC_IMPORT = 0x80000; // NodeFlagsPossiblyContainsDynamicImport
@@ -138,7 +136,6 @@ go_flags!(NodeFlags, u32 {
     JSON_FILE = 0x2000000; // NodeFlagsJsonFile
     POSSIBLY_CONTAINS_DEPRECATED_TAG = 0x4000000; // NodeFlagsPossiblyContainsDeprecatedTag
     UNREACHABLE = 0x8000000; // NodeFlagsUnreachable
-    REPARSER_TRANSFORMED_LITERAL = 0x10000000; // NodeFlagsReparserTransformedLiteral
     BLOCK_SCOPED = 7; // NodeFlagsBlockScoped
     CONSTANT = 6; // NodeFlagsConstant
     AWAIT_USING = 6; // NodeFlagsAwaitUsing
@@ -208,9 +205,7 @@ go_flags!(SymbolFlags, u32 {
     OPTIONAL = 0x1000000; // SymbolFlagsOptional
     TRANSIENT = 0x2000000; // SymbolFlagsTransient
     ASSIGNMENT = 0x4000000; // SymbolFlagsAssignment
-    MODULE_EXPORTS = 0x8000000; // SymbolFlagsModuleExports
     CONST_ENUM_ONLY_MODULE = 0x10000000; // SymbolFlagsConstEnumOnlyModule
-    REPLACEABLE_BY_METHOD = 0x20000000; // SymbolFlagsReplaceableByMethod
     GLOBAL_LOOKUP = 0x40000000; // SymbolFlagsGlobalLookup
     ALL = 0x3fffffff; // SymbolFlagsAll
     ENUM = 0x180; // SymbolFlagsEnum
@@ -286,7 +281,6 @@ go_flags!(OuterExpressionKinds, u16 {
     OEK_PARTIALLY_EMITTED_EXPRESSIONS = 8; // OEKPartiallyEmittedExpressions
     OEK_EXPRESSIONS_WITH_TYPE_ARGUMENTS = 0x10; // OEKExpressionsWithTypeArguments
     OEK_SATISFIES = 0x20; // OEKSatisfies
-    OEK_EXCLUDE_JS_DOC_TYPE_ASSERTION = 0x40; // OEKExcludeJSDocTypeAssertion
     OEK_ASSIGNMENTS = 0x80; // OEKAssignments
     OEK_COMMA = 0x100; // OEKComma
 });
@@ -299,12 +293,7 @@ go_enum!(FindAncestorResult, i32 {
 
 go_enum!(JSDeclarationKind, i64 {
     NONE = 0; // JSDeclarationKindNone
-    MODULE_EXPORTS = 1; // JSDeclarationKindModuleExports
-    EXPORTS_PROPERTY = 2; // JSDeclarationKindExportsProperty
-    THIS_PROPERTY = 3; // JSDeclarationKindThisProperty
     PROPERTY = 4; // JSDeclarationKindProperty
-    OBJECT_DEFINE_PROPERTY_VALUE = 5; // JSDeclarationKindObjectDefinePropertyValue
-    OBJECT_DEFINE_PROPERTY_EXPORTS = 6; // JSDeclarationKindObjectDefinePropertyExports
 });
 
 go_flags!(SemanticMeaning, i32 {
@@ -454,7 +443,6 @@ go_enum!(CachedTypeKind, i32 {
 go_flags!(InferenceFlags, u32 {
     NONE = 0; // InferenceFlagsNone
     NO_DEFAULT = 1; // InferenceFlagsNoDefault
-    ANY_DEFAULT = 2; // InferenceFlagsAnyDefault
     SKIPPED_GENERIC_FUNCTION = 4; // InferenceFlagsSkippedGenericFunction
     NO_CONSTRAINT_CHECKS = 8; // InferenceFlagsNoConstraintChecks
 });
@@ -640,13 +628,6 @@ go_flags!(PredicateSemantics, u32 {
     ALWAYS = 1; // PredicateSemanticsAlways
     NEVER = 2; // PredicateSemanticsNever
     SOMETIMES = 3; // PredicateSemanticsSometimes
-});
-
-go_enum!(ThisAssignmentDeclarationKind, i32 {
-    THIS_ASSIGNMENT_DECLARATION_NONE = 0; // thisAssignmentDeclarationNone
-    THIS_ASSIGNMENT_DECLARATION_TYPED = 1; // thisAssignmentDeclarationTyped
-    THIS_ASSIGNMENT_DECLARATION_CONSTRUCTOR = 2; // thisAssignmentDeclarationConstructor
-    THIS_ASSIGNMENT_DECLARATION_METHOD = 3; // thisAssignmentDeclarationMethod
 });
 
 go_enum!(UnionReduction, i32 {
@@ -885,7 +866,6 @@ go_flags!(ObjectFlags, u32 {
     EVOLVING_ARRAY = 0x100; // ObjectFlagsEvolvingArray
     OBJECT_LITERAL_PATTERN_WITH_COMPUTED_PROPERTIES = 0x200; // ObjectFlagsObjectLiteralPatternWithComputedProperties
     REVERSE_MAPPED = 0x400; // ObjectFlagsReverseMapped
-    JS_LITERAL = 0x1000; // ObjectFlagsJSLiteral
     FRESH_LITERAL = 0x2000; // ObjectFlagsFreshLiteral
     ARRAY_LITERAL = 0x4000; // ObjectFlagsArrayLiteral
     PRIMITIVE_UNION = 0x8000; // ObjectFlagsPrimitiveUnion
@@ -949,10 +929,9 @@ go_flags!(SignatureFlags, u32 {
     ABSTRACT = 8; // SignatureFlagsAbstract
     IS_INNER_CALL_CHAIN = 0x10; // SignatureFlagsIsInnerCallChain
     IS_OUTER_CALL_CHAIN = 0x20; // SignatureFlagsIsOuterCallChain
-    IS_UNTYPED_SIGNATURE_IN_JS_FILE = 0x40; // SignatureFlagsIsUntypedSignatureInJSFile
     IS_NON_INFERRABLE = 0x80; // SignatureFlagsIsNonInferrable
     IS_SIGNATURE_CANDIDATE_FOR_OVERLOAD_FAILURE = 0x100; // SignatureFlagsIsSignatureCandidateForOverloadFailure
-    PROPAGATING_FLAGS = 0x14f; // SignatureFlagsPropagatingFlags
+    PROPAGATING_FLAGS = 0x10f; // SignatureFlagsPropagatingFlags
     CALL_CHAIN_FLAGS = 0x30; // SignatureFlagsCallChainFlags
 });
 
@@ -982,7 +961,6 @@ go_flags!(SignatureCheckMode, u32 {
 
 go_flags!(MinArgumentCountFlags, u32 {
     NONE = 0; // MinArgumentCountFlagsNone
-    STRONG_ARITY_FOR_UNTYPED_JS = 1; // MinArgumentCountFlagsStrongArityForUntypedJS
     VOID_IS_NON_OPTIONAL = 2; // MinArgumentCountFlagsVoidIsNonOptional
 });
 
@@ -1103,8 +1081,7 @@ go_enum!(LanguageVariant, i32 {
 
 go_enum!(ScriptKind, i32 {
     UNKNOWN = 0; // ScriptKindUnknown
-    JS = 1; // ScriptKindJS
-    JSX = 2; // ScriptKindJSX
+    // Values 1 and 2 were ScriptKindJS and ScriptKindJSX (JavaScript input is deleted, R-13).
     TS = 3; // ScriptKindTS
     // Value 4 was ScriptKindTSX (JSX input is deleted, R-11).
     // Value 5 is reserved (formerly ScriptKindExternal).

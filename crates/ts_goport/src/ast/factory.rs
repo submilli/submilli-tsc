@@ -794,7 +794,6 @@ impl NodeFactory {
         self.new_node(
             SyntaxKind::FunctionType,
             crate::astdata::FunctionTypeNodeData {
-                full_signature: None,
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -814,7 +813,6 @@ impl NodeFactory {
         self.new_node(
             SyntaxKind::ConstructorType,
             crate::astdata::ConstructorTypeNodeData {
-                full_signature: None,
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -922,7 +920,6 @@ impl NodeFactory {
         self.new_node(
             SyntaxKind::CallSignature,
             crate::astdata::CallSignatureDeclarationData {
-                full_signature: None,
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -940,7 +937,6 @@ impl NodeFactory {
         self.new_node(
             SyntaxKind::ConstructSignature,
             crate::astdata::ConstructSignatureDeclarationData {
-                full_signature: None,
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -955,7 +951,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         self.new_node(
@@ -963,7 +958,6 @@ impl NodeFactory {
             crate::astdata::ConstructorDeclarationData {
                 asterisk_token: None,
                 body: self.oid(body),
-                full_signature: self.oid(full_signature),
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -981,7 +975,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         self.new_node(
@@ -989,7 +982,6 @@ impl NodeFactory {
             crate::astdata::GetAccessorDeclarationData {
                 asterisk_token: None,
                 body: self.oid(body),
-                full_signature: self.oid(full_signature),
                 parameters: self.req_list(parameters),
                 postfix_token: None,
                 type_: self.oid(type_node),
@@ -1009,7 +1001,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         self.new_node(
@@ -1017,7 +1008,6 @@ impl NodeFactory {
             crate::astdata::SetAccessorDeclarationData {
                 asterisk_token: None,
                 body: self.oid(body),
-                full_signature: self.oid(full_signature),
                 parameters: self.req_list(parameters),
                 postfix_token: None,
                 type_: self.oid(type_node),
@@ -1040,7 +1030,6 @@ impl NodeFactory {
         self.new_node(
             SyntaxKind::IndexSignature,
             crate::astdata::IndexSignatureDeclarationData {
-                full_signature: None,
                 parameters: self.req_list(parameters),
                 type_: self.id(type_node),
                 type_parameters: None,
@@ -1062,7 +1051,6 @@ impl NodeFactory {
         self.new_node(
             SyntaxKind::MethodSignature,
             crate::astdata::MethodSignatureDeclarationData {
-                full_signature: None,
                 parameters: self.req_list(parameters),
                 postfix_token: self.oid(postfix_token),
                 type_: self.oid(type_node),
@@ -1084,7 +1072,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         self.new_node(
@@ -1092,7 +1079,6 @@ impl NodeFactory {
             crate::astdata::MethodDeclarationData {
                 asterisk_token: self.oid(asterisk_token),
                 body: self.oid(body),
-                full_signature: self.oid(full_signature),
                 parameters: self.req_list(parameters),
                 postfix_token: self.oid(postfix_token),
                 type_: self.oid(type_node),
@@ -1197,7 +1183,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         self.new_node(
@@ -1205,7 +1190,6 @@ impl NodeFactory {
             crate::astdata::FunctionDeclarationData {
                 asterisk_token: self.oid(asterisk_token),
                 body: self.oid(body),
-                full_signature: self.oid(full_signature),
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -1373,7 +1357,6 @@ impl NodeFactory {
         &self,
         modifiers: ModifierList,
         is_export_equals: bool,
-        type_node: Node,
         expression: Node,
     ) -> Node {
         self.new_node(
@@ -1381,7 +1364,6 @@ impl NodeFactory {
             crate::astdata::ExportAssignmentData {
                 expression: self.id(expression),
                 is_export_equals,
-                type_: self.oid(type_node),
                 modifiers: self.mods(modifiers),
             },
         )
@@ -1668,22 +1650,13 @@ impl NodeFactory {
     }
 
     // Go: ast/ast_generated.go:3796 NewBinaryExpression
-    pub fn new_binary_expression(
-        &self,
-        modifiers: ModifierList,
-        left: Node,
-        type_node: Node,
-        operator_token: Node,
-        right: Node,
-    ) -> Node {
+    pub fn new_binary_expression(&self, left: Node, operator_token: Node, right: Node) -> Node {
         self.new_node(
             SyntaxKind::BinaryExpression,
             crate::astdata::BinaryExpressionData {
                 left: self.id(left),
                 operator_token: self.id(operator_token),
                 right: self.id(right),
-                type_: self.oid(type_node),
-                modifiers: self.mods(modifiers),
             },
         )
     }
@@ -1729,7 +1702,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         body: Node,
     ) -> Node {
         self.new_node(
@@ -1737,7 +1709,6 @@ impl NodeFactory {
             crate::astdata::FunctionExpressionData {
                 asterisk_token: self.oid(asterisk_token),
                 body: self.id(body),
-                full_signature: self.oid(full_signature),
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -1755,7 +1726,6 @@ impl NodeFactory {
         type_parameters: NodeList,
         parameters: NodeList,
         type_node: Node,
-        full_signature: Node,
         equals_greater_than_token: Node,
         body: Node,
     ) -> Node {
@@ -1765,7 +1735,6 @@ impl NodeFactory {
                 asterisk_token: None,
                 body: self.id(body),
                 equals_greater_than_token: self.id(equals_greater_than_token),
-                full_signature: self.oid(full_signature),
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),
@@ -1833,7 +1802,6 @@ impl NodeFactory {
         modifiers: ModifierList,
         name: Node,
         postfix_token: Node,
-        type_node: Node,
         initializer: Node,
     ) -> Node {
         self.new_node(
@@ -1841,7 +1809,6 @@ impl NodeFactory {
             crate::astdata::PropertyAssignmentData {
                 initializer: self.id(initializer),
                 postfix_token: self.oid(postfix_token),
-                type_: self.oid(type_node),
                 modifiers: self.mods(modifiers),
                 name: self.id(name),
             },

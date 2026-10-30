@@ -537,7 +537,7 @@ impl Checker {
         self.check_exports_on_merged_declarations(node);
         self.check_source_elements(node.members());
 
-        if self.should_check_erasable_syntax(node) && !node.flags().intersects(NodeFlags::AMBIENT) {
+        if self.should_check_erasable_syntax() && !node.flags().intersects(NodeFlags::AMBIENT) {
             self.error(
                 node,
                 diag::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled,
@@ -678,7 +678,7 @@ impl Checker {
             && !in_ambient_context
             && is_instantiated_module(node, self.compiler_options.should_preserve_const_enums())
         {
-            if self.should_check_erasable_syntax(node) {
+            if self.should_check_erasable_syntax() {
                 self.error(
                     node,
                     diag::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled,
@@ -886,9 +886,7 @@ impl Checker {
                     args![],
                 );
             }
-            SyntaxKind::ImportEqualsDeclaration
-            | SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration => {
+            SyntaxKind::ImportEqualsDeclaration | SyntaxKind::ImportDeclaration => {
                 // import a = e.x; in module augmentation is ok, but not import a = require('fs)
                 if node.kind() == SyntaxKind::ImportEqualsDeclaration
                     && is_internal_module_import_equals_declaration(node)
@@ -918,11 +916,8 @@ impl Checker {
     // Go: checker/checker.go:5416 checkImportDeclaration
     pub fn check_import_declaration(&mut self, node: Node) {
         // Grammar checking
-        let diagnostic = if is_in_js_file(node) {
-            diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_module
-        } else {
-            diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module
-        };
+        let diagnostic =
+            diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module;
         if self.check_grammar_module_element_context(node, diagnostic) {
             // If we hit an import declaration in an illegal context, just bail out to avoid cascading errors.
             self.check_external_module_name_in_global_scope(node);
@@ -1235,7 +1230,7 @@ impl Checker {
         module_specifier: Node,
     ) -> TypeId {
         let parent = module_specifier.parent();
-        if is_import_declaration_or_js_import_declaration(parent) || is_export_declaration(parent) {
+        if is_import_declaration(parent) || is_export_declaration(parent) {
             return self.get_type_from_import_attributes(get_import_attributes(parent));
         }
         if is_literal_type_node(parent) && is_literal_import_type_node(parent.parent()) {
@@ -1251,17 +1246,14 @@ impl Checker {
 
     // Go: checker/checker.go:5628 checkImportEqualsDeclaration
     pub fn check_import_equals_declaration(&mut self, node: Node) {
-        let diagnostic = if is_in_js_file(node) {
-            diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_module
-        } else {
-            diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module
-        };
+        let diagnostic =
+            diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module;
         if self.check_grammar_module_element_context(node, diagnostic) {
             self.check_external_module_name_in_global_scope(node);
             return; // If we hit an import declaration in an illegal context, just bail out to avoid cascading errors.
         }
         self.check_grammar_modifiers(node);
-        if self.should_check_erasable_syntax(node) && !node.flags().intersects(NodeFlags::AMBIENT) {
+        if self.should_check_erasable_syntax() && !node.flags().intersects(NodeFlags::AMBIENT) {
             self.error(
                 node,
                 diag::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled,
@@ -1335,11 +1327,8 @@ impl Checker {
 
     // Go: checker/checker.go:5671 checkExportDeclaration
     pub fn check_export_declaration(&mut self, node: Node) {
-        let diagnostic = if is_in_js_file(node) {
-            diag::An_export_declaration_can_only_be_used_at_the_top_level_of_a_module
-        } else {
-            diag::An_export_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module
-        };
+        let diagnostic =
+            diag::An_export_declaration_can_only_be_used_at_the_top_level_of_a_namespace_or_module;
         if self.check_grammar_module_element_context(node, diagnostic) {
             self.check_external_module_name_in_global_scope(node);
             return; // If we hit an export in an illegal context, just bail out to avoid cascading errors.
@@ -1421,8 +1410,7 @@ impl Checker {
     // Go: checker/checker.go:5720 checkExternalModuleNameInGlobalScope
     pub fn check_external_module_name_in_global_scope(&mut self, node: Node) {
         if get_enclosing_container(node).kind() != SyntaxKind::SourceFile
-            || (is_import_declaration_or_js_import_declaration(node)
-                && node.import_clause().is_nil())
+            || (is_import_declaration(node) && node.import_clause().is_nil())
         {
             return;
         }
@@ -1516,7 +1504,7 @@ impl Checker {
         if self.check_grammar_module_element_context(node, illegal_context_message) {
             return; // If we hit an export assignment in an illegal context, just bail out to avoid cascading errors.
         }
-        if self.should_check_erasable_syntax(node)
+        if self.should_check_erasable_syntax()
             && node.is_export_equals()
             && !node.flags().intersects(NodeFlags::AMBIENT)
         {
@@ -1668,18 +1656,6 @@ impl Checker {
             container = container.parent();
         }
         self.check_external_module_exports(container);
-        let type_node = node.type_();
-        if type_node.is_some() && node.kind() == SyntaxKind::ExportAssignment {
-            let t = self.get_type_from_type_node(type_node);
-            self.check_type_assignable_to_and_optionally_elaborate(
-                expr_type,
-                t,
-                node.expression(),
-                node.expression(),
-                None, /*headMessage*/
-                None,
-            );
-        }
         if node.flags().intersects(NodeFlags::AMBIENT)
             && !is_entity_name_expression(node.expression())
         {
@@ -1790,11 +1766,7 @@ impl Checker {
                     // so count should be either 1 (just type alias) or 2 (type alias + merged value)
                     continue;
                 }
-                if exported_declarations_count > 1
-                    && !declarations.iter().all(|&node| {
-                        get_assignment_declaration_kind(node) == JSDeclarationKind::EXPORTS_PROPERTY
-                    })
-                {
+                if exported_declarations_count > 1 {
                     for &declaration in &declarations {
                         if is_not_overload(declaration) {
                             self.error(

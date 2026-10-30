@@ -75,9 +75,6 @@ pub struct Binder {
     /// Rust-only: binder fields of `ast.SourceFile` (`BindDiagnostics`,
     /// `EndFlowNode`, `PatternAmbientModules`, `GlobalExports`, ...).
     pub file_bind: FileBindData,
-    /// Go `file.CommonJSModuleIndicator` while binding. It is copied to
-    /// `file_bind` when the bind ends.
-    pub common_js_module_indicator: Node,
     /// Rust-only: the child link column of `file` when it is a freeable
     /// file version (`ast::version_child_links`), for `bind_each_child`.
     /// The guard pins the version while the binder runs. `None` for a
@@ -434,7 +431,6 @@ pub fn bind_source_file_detached(file: Node, symbols: &mut SymbolArena) -> Bound
     b.bind(file);
     b.bind_deferred_expando_assignments();
     b.file_bind.symbol_count = b.symbol_count;
-    b.file_bind.common_js_module_indicator = b.common_js_module_indicator;
     *symbols = std::mem::take(&mut b.symbols);
     let Binder {
         node_bind,
@@ -507,7 +503,6 @@ impl BoundFile {
         }
         let file_bind = &mut self.file_bind;
         file_bind.global_exports = offsets.table(file_bind.global_exports);
-        file_bind.js_global_augmentations = offsets.table(file_bind.js_global_augmentations);
         for module in &mut file_bind.pattern_ambient_modules {
             module.symbol = offsets.symbol(module.symbol);
         }
@@ -728,12 +723,6 @@ impl Binder {
     pub fn file_is_declaration_file(&self) -> bool {
         with_source_file_info(self.file, |info| info.is_declaration_file)
     }
-
-    /// Go `ast.IsExternalOrCommonJSModule(b.file)` while binding. The binder
-    /// owns `CommonJSModuleIndicator`, so it reads its own copy.
-    pub fn file_is_external_or_common_js_module(&self) -> bool {
-        is_external_module(self.file) || self.common_js_module_indicator.is_some()
-    }
 }
 
 impl Binder {
@@ -752,6 +741,7 @@ impl Binder {
      * @param excludes - The flags which node cannot be declared alongside in a symbol table. Used to report forbidden declarations.
      */
     // Go: binder/binder.go:148 declareSymbol
+    // Go: binder/binder.go:152 declareSymbolEx
     pub fn declare_symbol(
         &mut self,
         symbol_table: SymbolTable,
@@ -760,33 +750,11 @@ impl Binder {
         includes: SymbolFlags,
         excludes: SymbolFlags,
     ) -> SymbolId {
-        self.declare_symbol_ex(
-            symbol_table,
-            parent,
-            node,
-            includes,
-            excludes,
-            false, /*isReplaceableByMethod*/
-            false, /*isComputedName*/
-        )
-    }
-
-    // Go: binder/binder.go:152 declareSymbolEx
-    pub fn declare_symbol_ex(
-        &mut self,
-        symbol_table: SymbolTable,
-        parent: SymbolId,
-        node: Node,
-        includes: SymbolFlags,
-        excludes: SymbolFlags,
-        is_replaceable_by_method: bool,
-        is_computed_name: bool,
-    ) -> SymbolId {
         // PERF: query Q7-3. The node data is looked up once here, and the
         // field reads below (modifiers, name) use it. The reads and their
         // order are the same as Go's.
         let data = parsed_node_data(node);
-        debug_assert!(is_computed_name || !has_dynamic_name_in(node, data));
+        debug_assert!(!has_dynamic_name_in(node, data));
         // PERF: parsefast1 item 2. The kind is read once (Go reads `Kind`).
         let kind = node.kind();
         // Go `ast.IsExportSpecifier(node)` (binder.go:153), inline. Its kind
@@ -796,9 +764,7 @@ impl Binder {
             || kind == SyntaxKind::ExportSpecifier
                 && module_export_name_is_default(node.name_in(data));
         // The exported symbol for an export default function/class node is always named "default"
-        let name: Name = if is_computed_name {
-            Name::from(INTERNAL_SYMBOL_NAME_COMPUTED)
-        } else if is_default_export && parent.is_some() {
+        let name: Name = if is_default_export && parent.is_some() {
             Name::from(INTERNAL_SYMBOL_NAME_DEFAULT)
         } else {
             self.get_declaration_name_of_kind(node, kind, data)
@@ -818,11 +784,6 @@ impl Binder {
             // declaration we have for this symbol, and then create a new symbol for this
             // declaration.
             //
-            // Note that when properties declared in Javascript constructors
-            // (marked by isReplaceableByMethod) conflict with another symbol, the property loses.
-            // Always. This allows the common Javascript pattern of overwriting a prototype method
-            // with an bound instance method of the same type: `this.method = this.method.bind(this)`
-            //
             // If we created a new symbol, either because we didn't have a symbol with this name
             // in the symbol table, or we conflicted with an existing symbol, then just add this
             // node as the sole declaration of the new symbol.
@@ -836,33 +797,15 @@ impl Binder {
             let (found, slot) = self.symbols.get_slot(symbol_table, &name);
             symbol = found;
             if symbol.is_nil() {
-                // Go `newSymbol(SymbolFlagsNone, name)`, the table write, the
-                // `SymbolFlagsReplaceableByMethod` flag, `addDeclarationToSymbol`
-                // and the parent write below, in one symbol write.
-                let flags = if is_replaceable_by_method {
-                    SymbolFlags::REPLACEABLE_BY_METHOD
-                } else {
-                    SymbolFlags::NONE
-                };
-                symbol = self.new_declared_symbol(name, flags, node, includes, parent);
+                // Go `newSymbol(SymbolFlagsNone, name)`, the table write,
+                // `addDeclarationToSymbol` and the parent write below, in one
+                // symbol write.
+                symbol = self.new_declared_symbol(name, SymbolFlags::NONE, node, includes, parent);
                 self.symbols.set_slot(slot, symbol);
-                return symbol;
-            } else if is_replaceable_by_method
-                && !self
-                    .sym(symbol)
-                    .flags
-                    .intersects(SymbolFlags::REPLACEABLE_BY_METHOD)
-            {
-                // A symbol already exists, so don't add this as a declaration.
                 return symbol;
             } else if self.sym(symbol).flags.intersects(excludes) {
                 let symbol_flags = self.sym(symbol).flags;
-                if symbol_flags.intersects(SymbolFlags::REPLACEABLE_BY_METHOD) {
-                    // Javascript constructor-declared symbols can be discarded in favor of
-                    // prototype symbols like methods.
-                    symbol = self.new_symbol(SymbolFlags::NONE, name.clone());
-                    self.symbols.set(symbol_table, name, symbol);
-                } else if !(includes.intersects(SymbolFlags::VARIABLE)
+                if !(includes.intersects(SymbolFlags::VARIABLE)
                     && symbol_flags.intersects(SymbolFlags::ASSIGNMENT)
                     || includes.intersects(SymbolFlags::ASSIGNMENT)
                         && symbol_flags.intersects(SymbolFlags::VARIABLE))
@@ -1274,9 +1217,8 @@ impl Binder {
         symbol_excludes: SymbolFlags,
     ) -> SymbolId {
         let container = self.container;
-        let has_export_modifier = get_combined_modifier_flags(node)
-            .intersects(ModifierFlags::EXPORT)
-            || self.is_implicitly_exported_js_doc_declaration(node);
+        let has_export_modifier =
+            get_combined_modifier_flags(node).intersects(ModifierFlags::EXPORT);
         if symbol_flags.intersects(SymbolFlags::ALIAS) {
             if node.kind() == SyntaxKind::ExportSpecifier
                 || (node.kind() == SyntaxKind::ImportEqualsDeclaration && has_export_modifier)
@@ -1476,7 +1418,6 @@ impl Binder {
             | SyntaxKind::ArrowFunction
             | SyntaxKind::ClassStaticBlockDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::MappedType => {
                 let locals = self.get_locals(self.container);
                 return self.declare_symbol(
@@ -1906,36 +1847,12 @@ impl Binder {
                     SymbolFlags::INTERFACE_EXCLUDES,
                 );
             }
-            SyntaxKind::CallExpression => {
-                match get_assignment_declaration_kind(node) {
-                    JSDeclarationKind::OBJECT_DEFINE_PROPERTY_VALUE => {
-                        self.bind_expando_property_assignment(node)
-                    }
-                    JSDeclarationKind::OBJECT_DEFINE_PROPERTY_EXPORTS => {
-                        self.bind_exports_or_object_define_property(node)
-                    }
-                    _ => {}
-                }
-                if is_in_js_file(node) {
-                    self.bind_call_expression(node);
-                }
-            }
             SyntaxKind::TypeAliasDeclaration => {
                 self.bind_block_scoped_declaration(
                     node,
                     SymbolFlags::TYPE_ALIAS,
                     SymbolFlags::TYPE_ALIAS_EXCLUDES,
                 );
-            }
-            SyntaxKind::JsTypeAliasDeclaration => {
-                // Top-level JSTypeAliasDeclaration nodes are processed in bindContainer
-                if !is_source_file(self.block_scope_container) {
-                    self.bind_block_scoped_declaration(
-                        node,
-                        SymbolFlags::TYPE_ALIAS,
-                        SymbolFlags::TYPE_ALIAS_EXCLUDES,
-                    );
-                }
             }
             SyntaxKind::EnumDeclaration => {
                 self.bind_enum_declaration(node);
@@ -1999,19 +1916,13 @@ impl Binder {
         false
     }
 
-    /// The BinaryExpression arm of `bind` (Go binder.go:622-633): the JS
-    /// assignment declarations, then the strict mode check. `bind` and the
+    /// The BinaryExpression arm of `bind` (Go binder.go:622-633): the
+    /// assignment declaration, then the strict mode check. `bind` and the
     /// binary frames (`bind_binary_expression_flow`) run it.
     #[inline]
     pub fn bind_binary_expression_kind(&mut self, node: Node, bin: &BinaryView) {
-        match get_binary_assignment_declaration_kind(bin) {
-            JSDeclarationKind::MODULE_EXPORTS => self.bind_module_exports_assignment(node),
-            JSDeclarationKind::EXPORTS_PROPERTY => {
-                self.bind_exports_or_object_define_property(node)
-            }
-            JSDeclarationKind::PROPERTY => self.bind_expando_property_assignment(node),
-            JSDeclarationKind::THIS_PROPERTY => self.bind_this_property_assignment(node),
-            _ => {}
+        if get_binary_assignment_declaration_kind(bin) == JSDeclarationKind::PROPERTY {
+            self.bind_expando_property_assignment(node);
         }
         self.check_strict_mode_binary_expression(node, bin);
     }
@@ -2044,7 +1955,7 @@ impl Binder {
     pub fn bind_source_file_if_external_module(&mut self) {
         let file = self.file;
         self.set_export_context_flag(file);
-        if self.file_is_external_or_common_js_module() {
+        if is_external_module(file) {
             self.bind_source_file_as_external_module();
         } else if is_json_source_file(file) {
             self.bind_source_file_as_external_module();

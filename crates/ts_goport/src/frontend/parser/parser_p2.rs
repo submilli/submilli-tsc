@@ -203,7 +203,6 @@ impl<'a> Parser<'a> {
             .new_variable_statement(modifiers, declaration_list);
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -304,7 +303,6 @@ impl<'a> Parser<'a> {
                 .new_variable_declaration(name, exclamation_token, type_node, initializer);
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -468,12 +466,10 @@ impl<'a> Parser<'a> {
             type_parameters,
             parameters,
             return_type,
-            Node::NIL, /*fullSignature*/
             body,
         );
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -563,18 +559,6 @@ impl<'a> Parser<'a> {
         };
         self.finish_node(result, pos);
         self.with_js_doc(result, jsdoc);
-        if result.flags().intersects(NodeFlags::JAVA_SCRIPT_FILE) {
-            self.check_js_syntax(result);
-            if heritage_clauses.is_some() {
-                for clause in heritage_clauses.nodes().iter() {
-                    if clause.token() == SyntaxKind::ExtendsKeyword {
-                        for expr in clause.types().nodes().iter() {
-                            self.check_js_syntax(expr);
-                        }
-                    }
-                }
-            }
-        }
         result
     }
 
@@ -637,8 +621,7 @@ impl<'a> Parser<'a> {
         }
         let types = self.parse_delimited_list(ParsingContext::HeritageClauseElement, parse_element);
         let node = self.factory.new_heritage_clause(kind, types);
-        let node = self.finish_node(node, pos);
-        self.check_js_syntax(node)
+        self.finish_node(node, pos)
     }
 }
 
@@ -754,8 +737,7 @@ impl<'a> Parser<'a> {
             }
         }
         if self.is_index_signature() {
-            let node = self.parse_index_signature_declaration(pos, jsdoc, modifiers);
-            return self.check_js_syntax(node);
+            return self.parse_index_signature_declaration(pos, jsdoc, modifiers);
         }
         // It is very important that we check this *after* checking indexers because
         // the [ token can start an index signature or a computed property name
@@ -852,12 +834,10 @@ impl<'a> Parser<'a> {
                 type_parameters,
                 parameters,
                 return_type,
-                Node::NIL, /*fullSignature*/
                 body,
             );
             let result = self.finish_node(node, pos);
             self.with_js_doc(result, jsdoc);
-            self.check_js_syntax(result);
             return result;
         }
         self.rewind(state);
@@ -931,12 +911,10 @@ impl<'a> Parser<'a> {
             type_parameters,
             parameters,
             type_node,
-            Node::NIL, /*fullSignature*/
             body,
         );
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 }
@@ -976,7 +954,6 @@ impl<'a> Parser<'a> {
         );
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -1184,7 +1161,6 @@ impl<'a> Parser<'a> {
         );
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -1215,7 +1191,6 @@ impl<'a> Parser<'a> {
                 .new_type_alias_declaration(modifiers, name, type_parameters, type_node);
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -1268,7 +1243,6 @@ impl<'a> Parser<'a> {
         let node = self.factory.new_enum_declaration(modifiers, name, members);
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         self.statement_has_await_identifier = save_has_await_identifier;
         result
     }
@@ -1389,7 +1363,6 @@ impl<'a> Parser<'a> {
             .new_module_declaration(modifiers, keyword, name, Node::NIL, body);
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         self.statement_has_await_identifier = save_has_await_identifier;
         result
     }
@@ -1439,14 +1412,13 @@ impl<'a> Parser<'a> {
             && phase_modifier != SyntaxKind::DeferKeyword
             && phase_modifier != SyntaxKind::SourceKeyword
         {
-            let node = self.parse_import_equals_declaration(
+            let import_equals = self.parse_import_equals_declaration(
                 pos,
                 jsdoc,
                 modifiers,
                 identifier,
                 phase_modifier == SyntaxKind::TypeKeyword,
             );
-            let import_equals = self.check_js_syntax(node);
             self.statement_has_await_identifier = save_has_await_identifier; // Import= declaration is always parsed in an Await context, no need to reparse
             return import_equals;
         }
@@ -1468,7 +1440,6 @@ impl<'a> Parser<'a> {
         );
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -1696,8 +1667,7 @@ impl<'a> Parser<'a> {
         let node = self
             .factory
             .new_import_specifier(is_type_only, property_name, identifier_name);
-        let node = self.finish_node(node, pos);
-        self.check_js_syntax(node)
+        self.finish_node(node, pos)
     }
 
     // Go: parser/parser.go:2461 parseImportOrExportSpecifier
@@ -1840,15 +1810,11 @@ impl<'a> Parser<'a> {
         self.parse_semicolon();
         self.context_flags = save_context_flags;
         self.statement_has_await_identifier = save_has_await_identifier;
-        let node = self.factory.new_export_assignment(
-            modifiers,
-            is_export_equals,
-            Node::NIL, /*typeNode*/
-            expression,
-        );
+        let node = self
+            .factory
+            .new_export_assignment(modifiers, is_export_equals, expression);
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -1932,7 +1898,6 @@ impl<'a> Parser<'a> {
         );
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 
@@ -1971,7 +1936,6 @@ impl<'a> Parser<'a> {
             .new_export_specifier(is_type_only, property_name, name);
         let result = self.finish_node(node, pos);
         self.with_js_doc(result, jsdoc);
-        self.check_js_syntax(result);
         result
     }
 

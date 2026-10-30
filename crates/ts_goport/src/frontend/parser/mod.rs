@@ -6,7 +6,6 @@ pub mod parser_p3;
 pub mod parser_p4;
 pub mod parser_p5;
 pub mod references;
-pub mod reparser;
 pub mod source_file;
 pub mod utilities;
 pub use jsdoc::*;

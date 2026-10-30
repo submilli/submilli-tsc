@@ -59,7 +59,7 @@ impl Checker {
         ignore_errors: bool,
         location: Node,
     ) -> SymbolId {
-        let mut namespace = self.resolve_entity_name(
+        let namespace = self.resolve_entity_name(
             left,
             SymbolFlags::NAMESPACE,
             ignore_errors,
@@ -71,29 +71,6 @@ impl Checker {
         }
         if namespace == self.unknown_symbol {
             return namespace;
-        }
-        let value_declaration = self.sym(namespace).value_declaration;
-        if value_declaration.is_some()
-            && is_in_js_file(value_declaration)
-            && self.compiler_options.get_module_resolution_kind() != ModuleResolutionKind::BUNDLER
-            && is_variable_declaration(value_declaration)
-            && value_declaration.initializer().is_some()
-            && self.is_common_js_require(value_declaration.initializer())
-        {
-            let module_name = value_declaration.initializer().arguments().get(0);
-            let module_sym = self.resolve_external_module_name(
-                module_name,
-                module_name,
-                false, /*ignoreErrors*/
-                TypeId::NIL,
-            );
-            if module_sym.is_some() {
-                let resolved_module_symbol = self
-                    .resolve_external_module_symbol(module_sym, false /*dontResolveAlias*/);
-                if resolved_module_symbol.is_some() {
-                    namespace = resolved_module_symbol;
-                }
-            }
         }
         // PERF: intern1 fix 9. The export lookups by the identifier's `Name`
         // compare ids; the text is read only for a diagnostic.
@@ -449,23 +426,7 @@ impl Checker {
         // Then just add the computed name as a late bound declaration
         // (note: unlike `addDeclarationToLateBoundSymbol` we do not set up a `.lateSymbol` on `decl`'s links,
         // since that would point at an index symbol and not a single property symbol, like most consumers would expect)
-        if self.sym(index_symbol).declarations.is_empty()
-            || !self
-                .sym(decl.symbol())
-                .flags
-                .intersects(SymbolFlags::REPLACEABLE_BY_METHOD)
-        {
-            self.sym_mut(index_symbol).declarations.push(decl);
-        }
-    }
-
-    // Go: checker/checker.go:16497 isNotReplacableByMethod
-    // PORT: Go package function; it reads symbol flags, so it is a Checker method.
-    pub fn is_not_replacable_by_method(&self, decl: Node) -> bool {
-        !self
-            .sym(decl.symbol())
-            .flags
-            .intersects(SymbolFlags::REPLACEABLE_BY_METHOD)
+        self.sym_mut(index_symbol).declarations.push(decl);
     }
 
     // Go: checker/checker.go:16504 addDeclarationToLateBoundSymbol
@@ -483,39 +444,9 @@ impl Checker {
             "Expected a late-bound symbol."
         );
         self.late_bound_links.get(member.symbol()).late_symbol = symbol;
-        let member_symbol_flags = self.sym(member.symbol()).flags;
-        if self.sym(symbol).declarations.is_empty()
-            || !member_symbol_flags.intersects(SymbolFlags::REPLACEABLE_BY_METHOD)
-        {
-            let s = self.sym_mut(symbol);
-            s.flags |= symbol_flags;
-            s.declarations.push(member);
-        } else if self
-            .sym(symbol)
-            .flags
-            .intersects(SymbolFlags::REPLACEABLE_BY_METHOD)
-            && member_symbol_flags.intersects(SymbolFlags::METHOD)
-        {
-            // Remove all replacable-by-method members, along with their flags.
-            let old_declarations = self.sym(symbol).declarations.clone();
-            let mut declarations: Vec<Node> = old_declarations
-                .into_iter()
-                .filter(|&d| self.is_not_replacable_by_method(d))
-                .collect();
-            declarations.push(member);
-            let old_flags = self.sym(symbol).flags;
-            // ts#64518 (Go N' checker.go:16492): the late-bound symbol stays transient.
-            let mut flags = SymbolFlags::TRANSIENT;
-            for &d in &declarations {
-                flags |= self.sym(d.symbol()).flags;
-            }
-            if old_flags.intersects(SymbolFlags::ACCESSOR) {
-                flags |= SymbolFlags::ACCESSOR;
-            }
-            let s = self.sym_mut(symbol);
-            s.declarations = declarations.into();
-            s.flags = flags;
-        }
+        let s = self.sym_mut(symbol);
+        s.flags |= symbol_flags;
+        s.declarations.push(member);
         if symbol_flags.intersects(SymbolFlags::VALUE) {
             set_value_declaration(&mut self.symbols, symbol, member);
         }
@@ -663,7 +594,6 @@ impl Checker {
                 if !matches!(
                     node.kind(),
                     SyntaxKind::ImportDeclaration
-                        | SyntaxKind::JsImportDeclaration
                         | SyntaxKind::ExportDeclaration
                         | SyntaxKind::JsDocImportTag
                 ) {
@@ -1278,10 +1208,6 @@ impl Checker {
         if self.sym(symbol).flags.intersects(SymbolFlags::PROTOTYPE) {
             return self.get_type_of_prototype_property(symbol);
         }
-        // CommonsJS require and module both have type any.
-        if symbol == self.require_symbol {
-            return self.any_type;
-        }
         let declaration = self.sym(symbol).value_declaration;
         go_assert!(declaration.is_some());
         if is_source_file(declaration) && is_json_source_file(declaration) {
@@ -1299,22 +1225,6 @@ impl Checker {
             TypeSystemPropertyName::TYPE,
         ) {
             return self.report_circularity_error(symbol);
-        }
-        if self
-            .sym(symbol)
-            .flags
-            .intersects(SymbolFlags::MODULE_EXPORTS)
-        {
-            if self.sym(symbol).name == "exports" {
-                let value_declaration_symbol = self.sym(symbol).value_declaration.symbol();
-                let module_symbol = self.resolve_external_module_symbol(
-                    value_declaration_symbol,
-                    false, /*dontResolveAlias*/
-                );
-                return self.get_type_of_symbol(module_symbol);
-            }
-            let members = self.sym(symbol).members;
-            return self.new_anonymous_type(symbol, members, &[], &[], &[]);
         }
         let result = match declaration.kind() {
             SyntaxKind::Parameter
@@ -1340,18 +1250,14 @@ impl Checker {
                 self.check_object_literal_method(declaration, CheckMode::NORMAL)
             }
             SyntaxKind::ExportAssignment => {
-                if declaration.type_().is_some() {
-                    self.get_type_from_type_node(declaration.type_())
-                } else {
-                    let t = self.check_expression_cached(declaration.expression());
-                    self.widen_type_for_variable_like_declaration(
-                        t,
-                        declaration,
-                        false, /*reportErrors*/
-                    )
-                }
+                let t = self.check_expression_cached(declaration.expression());
+                self.widen_type_for_variable_like_declaration(
+                    t,
+                    declaration,
+                    false, /*reportErrors*/
+                )
             }
-            SyntaxKind::BinaryExpression | SyntaxKind::CallExpression => {
+            SyntaxKind::BinaryExpression => {
                 self.get_widened_type_for_assignment_declaration(symbol)
             }
             SyntaxKind::EnumMember => self.get_type_of_enum_member(symbol),
@@ -1510,10 +1416,6 @@ impl Checker {
                     return self.get_return_type_of_signature(getter_signature);
                 }
             }
-            let t = self.get_parameter_type_of_full_signature(fn_, declaration);
-            if t.is_some() {
-                return t;
-            }
             // Use contextual parameter type if one is available
             let t = if self.sym(declaration.symbol()).name == INTERNAL_SYMBOL_NAME_THIS {
                 self.get_contextual_this_parameter_type(fn_)
@@ -1532,7 +1434,7 @@ impl Checker {
                 check_mode,
                 TypeId::NIL, /*contextualType*/
             );
-            let t = self.widen_type_inferred_from_initializer(declaration, initializer_type);
+            let t = self.get_widened_literal_type_for_initializer(declaration, initializer_type);
             return self.add_optionality_ex(t, is_property, is_optional);
         }
         if self.no_implicit_any && is_property_declaration(declaration) {

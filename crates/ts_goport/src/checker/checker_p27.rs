@@ -806,29 +806,6 @@ impl Checker {
                     } else {
                         let exports = self.get_exports_of_symbol(merged_resolved_symbol);
                         symbol_from_module = self.get_symbol(exports, current.text(), meaning);
-                        if symbol_from_module.is_nil() {
-                            // a CommonJS module might have typedefs exported alongside an export=
-                            // !!!
-                            let immediate_module_symbol = self.resolve_external_module_symbol(
-                                inner_module_symbol,
-                                true, /*dontResolveAlias*/
-                            );
-                            if immediate_module_symbol.is_some()
-                                && self
-                                    .sym(immediate_module_symbol)
-                                    .declarations
-                                    .iter()
-                                    .any(|&d| {
-                                        get_assignment_declaration_kind(d)
-                                            == JSDeclarationKind::MODULE_EXPORTS
-                                    })
-                            {
-                                let parent = self.sym(immediate_module_symbol).parent;
-                                let parent_exports = self.get_exports_of_symbol(parent);
-                                symbol_from_module =
-                                    self.get_symbol(parent_exports, current.text(), meaning);
-                            }
-                        }
                     }
                     let next = if symbol_from_module.is_some() {
                         symbol_from_module

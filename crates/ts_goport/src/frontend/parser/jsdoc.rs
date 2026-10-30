@@ -252,23 +252,21 @@ impl<'a> Parser<'a> {
             return Vec::new();
         }
 
-        // For TS/TSX files, defer JSDoc parsing to first access, unless the comment
+        // Defer JSDoc parsing to first access, unless the comment
         // contains @see/@link (needed for unused-identifier checks).
         // @deprecated is detected via cheap text scan to set PossiblyContainsDeprecatedTag;
         // callers must confirm via JSDoc lookup.
-        if !self.is_javascript() {
-            set_node_flags(node, node.flags() | NodeFlags::HAS_JS_DOC);
-            if info & JSDOC_SCANNER_INFO_HAS_DEPRECATED != 0 {
-                set_node_flags(
-                    node,
-                    node.flags() | NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG,
-                );
-            }
-            if info & JSDOC_SCANNER_INFO_HAS_SEE_OR_LINK == 0 {
-                return Vec::new();
-            }
-            // Fall through to eager parse for @see/@link
+        set_node_flags(node, node.flags() | NodeFlags::HAS_JS_DOC);
+        if info & JSDOC_SCANNER_INFO_HAS_DEPRECATED != 0 {
+            set_node_flags(
+                node,
+                node.flags() | NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG,
+            );
         }
+        if info & JSDOC_SCANNER_INFO_HAS_SEE_OR_LINK == 0 {
+            return Vec::new();
+        }
+        // Fall through to eager parse for @see/@link
 
         let ranges = get_js_doc_comment_ranges(&self.factory, Vec::new(), node, self.source_text);
 
@@ -294,9 +292,6 @@ impl<'a> Parser<'a> {
                     node,
                     node.flags() | NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG,
                 );
-            }
-            if self.is_javascript() {
-                self.reparse_tags(node, &jsdoc);
             }
             self.jsdoc_infos.push(JsDocInfo {
                 parent: node,
@@ -424,22 +419,12 @@ impl<'a> Parser<'a> {
         self.parsing_contexts |= 1 << (ParsingContext::JsDocComment as i32);
 
         let comment = self.parse_js_doc_comment_worker(start, end, full_start, initial_indent);
-        // move jsdoc diagnostics to jsdocDiagnostics -- for JS files only
-        let mut moved = self
-            .diagnostics
+        // JSDoc diagnostics are dropped: only JS files reported them.
+        self.diagnostics
             .borrow_mut()
             .diagnostics
-            .split_off(save_diagnostics_length);
-        if self.jsdoc_tail_first != i32::MAX {
-            for d in &mut moved {
-                d.pos = self.jsdoc_tail_pos(d.pos);
-                d.end = self.jsdoc_tail_pos(d.end);
-            }
-            self.jsdoc_tail_first = i32::MAX;
-        }
-        if self.context_flags.intersects(NodeFlags::JAVA_SCRIPT_FILE) {
-            self.jsdoc_diagnostics.extend(moved);
-        }
+            .truncate(save_diagnostics_length);
+        self.jsdoc_tail_first = i32::MAX;
 
         self.source_text = save_source_text;
         self.scanner.set_text(self.source_text);
@@ -2223,28 +2208,26 @@ mod tests {
     }
 
     /// The tree, the diagnostics and the Go counts of a parse of `text`.
+    /// A `@see` tag makes the parse read each JSDoc comment at once (Go
+    /// `withJSDoc`); it is otherwise lazy.
     fn parse(text: &str, replay: bool) -> String {
         NO_REPLAY.set(!replay);
+        let text = text.replace("/**", "/** @see S ");
         let file = parse_source_file(
             &SourceFileParseOptions {
-                file_name: "/a.js".to_string(),
-                path: Path("/a.js".to_string()),
+                file_name: "/a.ts".to_string(),
+                path: Path("/a.ts".to_string()),
                 ..Default::default()
             },
-            &*Box::leak(text.into()),
-            ScriptKind::JS,
+            &*Box::leak(text.into_boxed_str()),
+            ScriptKind::TS,
         );
         NO_REPLAY.set(false);
         let mut out = format!(
             "identifiers {} nodes {} texts {}\n",
             file.identifier_count, file.node_count, file.text_count
         );
-        let all = [
-            &file.diagnostics,
-            &file.js_diagnostics,
-            &file.jsdoc_diagnostics,
-        ];
-        for d in all.into_iter().flatten() {
+        for d in &file.diagnostics {
             out += &format!("diag {} {} {} {:?}\n", d.pos, d.end, d.code, d.message_args);
         }
         dump(&file, file.root, 0, &mut out);

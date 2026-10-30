@@ -119,7 +119,7 @@ pub fn has_type_annotation(declaration: Node) -> bool {
     }
     // Type alias declarations have a .Type() that is their type definition, not a type annotation on a value.
     // Exclude them so callers don't mistake them for annotated value declarations.
-    if is_type_alias_declaration(declaration) || is_js_type_alias_declaration(declaration) {
+    if is_type_alias_declaration(declaration) {
         return false;
     }
     true
@@ -1541,15 +1541,13 @@ impl Checker {
                 type_param_list,
                 param_list,
                 return_type_node,
-                Node::NIL, // fullSignature
                 Node::NIL, // body
             ),
             SyntaxKind::Constructor => f.new_constructor_declaration(
                 modifier_list,
                 NodeList::NIL, // typeParamList
                 param_list,
-                Node::NIL, // returnTypeNode
-                Node::NIL, // fullSignature
+                Node::NIL,
                 Node::NIL, // body
             ),
             SyntaxKind::GetAccessor => f.new_get_accessor_declaration(
@@ -1558,7 +1556,6 @@ impl Checker {
                 NodeList::NIL, // typeParamList
                 param_list,
                 return_type_node,
-                Node::NIL, // fullSignature
                 Node::NIL, // body
             ),
             SyntaxKind::SetAccessor => f.new_set_accessor_declaration(
@@ -1566,8 +1563,7 @@ impl Checker {
                 name,
                 NodeList::NIL, // typeParamList
                 param_list,
-                Node::NIL, // returnTypeNode
-                Node::NIL, // fullSignature
+                Node::NIL,
                 Node::NIL, // body
             ),
             SyntaxKind::IndexSignature => {
@@ -1603,7 +1599,6 @@ impl Checker {
                 type_param_list,
                 param_list,
                 return_type_node,
-                Node::NIL, // fullSignature
                 Node::NIL, // body
             ),
             // TODO: assert name is Identifier
@@ -1614,7 +1609,6 @@ impl Checker {
                 type_param_list,
                 param_list,
                 return_type_node,
-                Node::NIL, // fullSignature
                 f.new_block(f.new_node_list(&[]), false),
             ),
             SyntaxKind::ArrowFunction => f.new_arrow_function(
@@ -1622,7 +1616,6 @@ impl Checker {
                 type_param_list,
                 param_list,
                 return_type_node,
-                Node::NIL, // fullSignature
                 Node::NIL, // equalsGreaterThanToken
                 f.new_block(f.new_node_list(&[]), false),
             ),
@@ -1784,25 +1777,9 @@ impl Checker {
 
     // Go: checker/nodebuilderimpl.go:2086 tryGetThisParameterDeclaration
     fn try_get_this_parameter_declaration(&mut self, b: &Nb, signature: SignatureId) -> Node {
-        let (this_parameter, declaration) = {
-            let s = self.sig(signature);
-            (s.this_parameter, s.declaration)
-        };
+        let this_parameter = self.sig(signature).this_parameter;
         if this_parameter.is_some() {
             return self.symbol_to_parameter_declaration(b, this_parameter, false);
-        }
-        if declaration.is_some() && is_in_js_file(declaration) {
-            // !!! JSDoc Support
-            // thisTag := getJSDocThisTag(signature.declaration)
-            // if (thisTag && thisTag.typeExpression) {
-            // 	return factory.createParameterDeclaration(
-            // 		/*modifiers*/ undefined,
-            // 		/*dotDotDotToken*/ undefined,
-            // 		"this",
-            // 		/*questionToken*/ undefined,
-            // 		typeToTypeNodeHelper(getTypeFromTypeNode(context, thisTag.typeExpression), context),
-            // 	);
-            // }
         }
         Node::NIL
     }

@@ -927,9 +927,6 @@ impl Checker {
                     if s.recursive_resolution && s.candidates.len() == 1 {
                         flags |= InferenceFlags::NO_CONSTRAINT_CHECKS;
                     }
-                    if is_in_js_file(s.node) {
-                        flags |= InferenceFlags::ANY_DEFAULT;
-                    }
                     inference_context = self.new_inference_context_of_signature(candidate, flags);
                     type_argument_types = self.infer_type_arguments(
                         s.node,
@@ -953,11 +950,9 @@ impl Checker {
                     inferred_type_parameters = context.inferred_type_parameters().to_vec();
                     inferred_type_parameters_origin = context.inferred_type_parameters_origin();
                 }
-                let candidate_declaration = self.sig(candidate).declaration;
                 check_candidate = self.get_signature_instantiation(
                     candidate,
                     &type_argument_types,
-                    is_in_js_file(candidate_declaration),
                     &inferred_type_parameters,
                     inferred_type_parameters_origin,
                 );
@@ -1006,11 +1001,9 @@ impl Checker {
                     let context = self.inference_context(inference_context);
                     let inferred_type_parameters = context.inferred_type_parameters().to_vec();
                     let inferred_type_parameters_origin = context.inferred_type_parameters_origin();
-                    let candidate_declaration = self.sig(candidate).declaration;
                     check_candidate = self.get_signature_instantiation(
                         candidate,
                         &type_argument_types,
-                        is_in_js_file(candidate_declaration),
                         &inferred_type_parameters,
                         inferred_type_parameters_origin,
                     );
@@ -1158,19 +1151,14 @@ impl Checker {
         report_errors: bool,
         head_message: Option<&'static crate::diagnostics::Message>,
     ) -> Option<Vec<TypeId>> {
-        let is_java_script = is_in_js_file(self.sig(signature).declaration);
         let type_parameters = self.sig(signature).type_parameters.clone();
         let mut mapped: Vec<TypeId> = Vec::with_capacity(type_argument_nodes.len());
         for &n in type_argument_nodes {
             mapped.push(self.get_type_from_type_node(n));
         }
         let min_type_argument_count = self.get_min_type_argument_count(&type_parameters);
-        let type_argument_types = self.fill_missing_type_arguments(
-            &mapped,
-            &type_parameters,
-            min_type_argument_count,
-            is_java_script,
-        );
+        let type_argument_types =
+            self.fill_missing_type_arguments(&mapped, &type_parameters, min_type_argument_count);
         let mut mapper = MapperId::NIL;
         for i in 0..type_argument_nodes.len() {
             debug_assert!(

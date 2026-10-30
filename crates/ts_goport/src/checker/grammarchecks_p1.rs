@@ -75,15 +75,6 @@ impl Checker {
     }
 }
 
-// Go: checker/grammarchecks.go:58 getIdentifierFromEntityNameExpression
-pub fn get_identifier_from_entity_name_expression(node: Node) -> Node {
-    match node.kind() {
-        SyntaxKind::Identifier => node,
-        SyntaxKind::PropertyAccessExpression => node.name(),
-        _ => Node::NIL,
-    }
-}
-
 impl Checker {
     // Go: checker/grammarchecks.go:69 checkGrammarRegularExpressionLiteral
     // PORT: Go caches the scanner in `c.regExpScanner`; that field is not part
@@ -295,7 +286,6 @@ impl Checker {
             // are not checked (R-12).
             if !is_decorator(modifier) {
                 let modifier_kind = modifier.kind();
-                let not_reparsed = !modifier.flags().intersects(NodeFlags::REPARSED);
                 if modifier_kind != SyntaxKind::ReadonlyKeyword {
                     if node_kind == SyntaxKind::PropertySignature
                         || node_kind == SyntaxKind::MethodSignature
@@ -370,19 +360,19 @@ impl Checker {
                                 diag::X_0_modifier_cannot_be_used_with_1_modifier,
                                 args!["override", "declare"],
                             );
-                        } else if flags.intersects(ModifierFlags::READONLY) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::READONLY) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["override", "readonly"],
                             );
-                        } else if flags.intersects(ModifierFlags::ACCESSOR) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ACCESSOR) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["override", "accessor"],
                             );
-                        } else if flags.intersects(ModifierFlags::ASYNC) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ASYNC) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
@@ -404,31 +394,31 @@ impl Checker {
                                 diag::Accessibility_modifier_already_seen,
                                 args![],
                             );
-                        } else if flags.intersects(ModifierFlags::OVERRIDE) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::OVERRIDE) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args![text, "override"],
                             );
-                        } else if flags.intersects(ModifierFlags::STATIC) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::STATIC) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args![text, "static"],
                             );
-                        } else if flags.intersects(ModifierFlags::ACCESSOR) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ACCESSOR) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args![text, "accessor"],
                             );
-                        } else if flags.intersects(ModifierFlags::READONLY) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::READONLY) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args![text, "readonly"],
                             );
-                        } else if flags.intersects(ModifierFlags::ASYNC) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ASYNC) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
@@ -449,7 +439,7 @@ impl Checker {
                                     diag::X_0_modifier_cannot_be_used_with_1_modifier,
                                     args![text, "abstract"],
                                 );
-                            } else if not_reparsed {
+                            } else {
                                 return self.grammar_error_on_node(
                                     modifier,
                                     diag::X_0_modifier_must_precede_1_modifier,
@@ -472,19 +462,19 @@ impl Checker {
                                 diag::X_0_modifier_already_seen,
                                 args!["static"],
                             );
-                        } else if flags.intersects(ModifierFlags::READONLY) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::READONLY) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["static", "readonly"],
                             );
-                        } else if flags.intersects(ModifierFlags::ASYNC) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ASYNC) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["static", "async"],
                             );
-                        } else if flags.intersects(ModifierFlags::ACCESSOR) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ACCESSOR) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
@@ -510,7 +500,7 @@ impl Checker {
                                 diag::X_0_modifier_cannot_be_used_with_1_modifier,
                                 args!["static", "abstract"],
                             );
-                        } else if flags.intersects(ModifierFlags::OVERRIDE) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::OVERRIDE) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
@@ -598,25 +588,25 @@ impl Checker {
                                 diag::X_0_modifier_already_seen,
                                 args!["export"],
                             );
-                        } else if flags.intersects(ModifierFlags::AMBIENT) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::AMBIENT) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["export", "declare"],
                             );
-                        } else if flags.intersects(ModifierFlags::ABSTRACT) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ABSTRACT) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["export", "abstract"],
                             );
-                        } else if flags.intersects(ModifierFlags::ASYNC) && not_reparsed {
+                        } else if flags.intersects(ModifierFlags::ASYNC) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["export", "async"],
                             );
-                        } else if is_class_like(parent) && !is_js_type_alias_declaration(node) {
+                        } else if is_class_like(parent) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_cannot_appear_on_class_elements_of_this_kind,
@@ -669,7 +659,7 @@ impl Checker {
                                 diag::X_0_modifier_cannot_appear_on_an_await_using_declaration,
                                 args!["default"],
                             );
-                        } else if !flags.intersects(ModifierFlags::EXPORT) && not_reparsed {
+                        } else if !flags.intersects(ModifierFlags::EXPORT) {
                             return self.grammar_error_on_node(
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
@@ -799,14 +789,14 @@ impl Checker {
                                     args!["async", "abstract"],
                                 );
                             }
-                            if flags.intersects(ModifierFlags::OVERRIDE) && not_reparsed {
+                            if flags.intersects(ModifierFlags::OVERRIDE) {
                                 return self.grammar_error_on_node(
                                     modifier,
                                     diag::X_0_modifier_must_precede_1_modifier,
                                     args!["abstract", "override"],
                                 );
                             }
-                            if flags.intersects(ModifierFlags::ACCESSOR) && not_reparsed {
+                            if flags.intersects(ModifierFlags::ACCESSOR) {
                                 return self.grammar_error_on_node(
                                     modifier,
                                     diag::X_0_modifier_must_precede_1_modifier,
@@ -872,7 +862,7 @@ impl Checker {
                             || parent.is_some()
                                 && !(is_interface_declaration(parent)
                                     || is_class_like(parent)
-                                    || is_type_or_js_type_alias_declaration(parent))
+                                    || is_type_alias_declaration(parent))
                         {
                             return self.grammar_error_on_node(
                                 modifier,
@@ -927,7 +917,6 @@ impl Checker {
             }
             return false;
         } else if (node_kind == SyntaxKind::ImportDeclaration
-            || node_kind == SyntaxKind::JsImportDeclaration
             || node_kind == SyntaxKind::ImportEqualsDeclaration)
             && flags.intersects(ModifierFlags::AMBIENT)
         {
@@ -1016,15 +1005,13 @@ impl Checker {
             | SyntaxKind::IndexSignature
             | SyntaxKind::ModuleDeclaration
             | SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
             | SyntaxKind::ImportEqualsDeclaration
             | SyntaxKind::ExportDeclaration
             | SyntaxKind::ExportAssignment
             | SyntaxKind::FunctionExpression
             | SyntaxKind::ArrowFunction
             | SyntaxKind::Parameter
-            | SyntaxKind::TypeParameter
-            | SyntaxKind::JsTypeAliasDeclaration => Node::NIL,
+            | SyntaxKind::TypeParameter => Node::NIL,
             SyntaxKind::ClassStaticBlockDeclaration
             | SyntaxKind::PropertyAssignment
             | SyntaxKind::ShorthandPropertyAssignment
@@ -1187,12 +1174,7 @@ impl Checker {
                 }
             } else if is_optional_declaration(parameter) {
                 seen_optional_parameter = true;
-                // A reparsed '?' token indicates a bracketed name in @param tag
-                let question_token = parts.question_token;
-                if question_token.is_some()
-                    && !question_token.flags().intersects(NodeFlags::REPARSED)
-                    && parts.initializer.is_some()
-                {
+                if parts.question_token.is_some() && parts.initializer.is_some() {
                     return self.grammar_error_on_node(
                         parameter.name(),
                         diag::Parameter_cannot_have_question_mark_and_initializer,

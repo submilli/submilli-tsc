@@ -1446,12 +1446,7 @@ impl Checker {
             type_arguments.push(at);
         }
         let min_type_argument_count = self.get_min_type_argument_count(type_parameters);
-        self.fill_missing_type_arguments(
-            &type_arguments,
-            type_parameters,
-            min_type_argument_count,
-            is_in_js_file(node),
-        )
+        self.fill_missing_type_arguments(&type_arguments, type_parameters, min_type_argument_count)
     }
 
     // Gets the minimum number of type arguments needed to satisfy all non-optional type parameters.
@@ -1483,14 +1478,13 @@ impl Checker {
         type_arguments: &[TypeId],
         type_parameters: &[TypeId],
         min_type_argument_count: i32,
-        is_java_script_implicit_any: bool,
     ) -> Vec<TypeId> {
         let num_type_parameters = type_parameters.len();
         if num_type_parameters == 0 {
             return Vec::new();
         }
         let num_type_arguments = type_arguments.len();
-        if is_java_script_implicit_any || num_type_arguments < num_type_parameters {
+        if num_type_arguments < num_type_parameters {
             let mut result = vec![TypeId::NIL; num_type_parameters];
             // PORT: Go `copy` copies min(len(dst), len(src)) elements.
             let copied = num_type_arguments.min(num_type_parameters);
@@ -1499,18 +1493,9 @@ impl Checker {
             for i in num_type_arguments..num_type_parameters {
                 result[i] = self.error_type;
             }
-            let base_default_type =
-                self.get_default_type_argument_type(is_java_script_implicit_any);
+            let base_default_type = self.get_default_type_argument_type();
             for i in num_type_arguments..num_type_parameters {
-                let mut default_type = self.get_default_from_type_parameter(type_parameters[i]);
-
-                if is_java_script_implicit_any
-                    && default_type.is_some()
-                    && (self.is_type_identical_to(default_type, self.unknown_type)
-                        || self.is_type_identical_to(default_type, self.empty_object_type))
-                {
-                    default_type = self.any_type;
-                }
+                let default_type = self.get_default_from_type_parameter(type_parameters[i]);
 
                 if default_type.is_some() {
                     // PORT: Go's mapper shares the `result` backing array, so a
@@ -1528,10 +1513,7 @@ impl Checker {
     }
 
     // Go: checker/checker.go:22483 getDefaultTypeArgumentType
-    pub fn get_default_type_argument_type(&self, is_in_java_script_file: bool) -> TypeId {
-        if is_in_java_script_file {
-            return self.any_type;
-        }
+    pub fn get_default_type_argument_type(&self) -> TypeId {
         self.unknown_type
     }
 
@@ -2197,18 +2179,11 @@ impl Checker {
     pub fn is_non_generic_top_level_type(&self, t: TypeId) -> bool {
         if let Some(alias) = self.ty(t).alias.as_deref() {
             if alias.type_arguments.is_empty() {
-                let mut declaration = get_declaration_of_kind(
+                let declaration = get_declaration_of_kind(
                     &self.symbols,
                     alias.symbol,
                     SyntaxKind::TypeAliasDeclaration,
                 );
-                if declaration.is_nil() {
-                    declaration = get_declaration_of_kind(
-                        &self.symbols,
-                        alias.symbol,
-                        SyntaxKind::JsTypeAliasDeclaration,
-                    );
-                }
                 return declaration.is_some()
                     && find_ancestor_or_quit(declaration.parent(), |n: Node| match n.kind() {
                         SyntaxKind::SourceFile => FindAncestorResult::FIND_ANCESTOR_TRUE,

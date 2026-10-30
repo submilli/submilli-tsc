@@ -345,43 +345,23 @@ impl NodeFactory {
 
     // Go: printer/factory.go:210 NewCommaExpression
     pub fn new_comma_expression(&self, left: Node, right: Node) -> Node {
-        self.new_binary_expression(
-            ModifierList::NIL, /*modifiers*/
-            left,
-            Node::NIL, /*typeNode*/
-            self.new_token(SyntaxKind::CommaToken),
-            right,
-        )
+        self.new_binary_expression(left, self.new_token(SyntaxKind::CommaToken), right)
     }
 
     // Go: printer/factory.go:214 NewAssignmentExpression
     pub fn new_assignment_expression(&self, left: Node, right: Node) -> Node {
-        self.new_binary_expression(
-            ModifierList::NIL, /*modifiers*/
-            left,
-            Node::NIL, /*typeNode*/
-            self.new_token(SyntaxKind::EqualsToken),
-            right,
-        )
+        self.new_binary_expression(left, self.new_token(SyntaxKind::EqualsToken), right)
     }
 
     // Go: printer/factory.go:218 NewLogicalORExpression
     pub fn new_logical_or_expression(&self, left: Node, right: Node) -> Node {
-        self.new_binary_expression(
-            ModifierList::NIL, /*modifiers*/
-            left,
-            Node::NIL, /*typeNode*/
-            self.new_token(SyntaxKind::BarBarToken),
-            right,
-        )
+        self.new_binary_expression(left, self.new_token(SyntaxKind::BarBarToken), right)
     }
 
     // Go: printer/factory.go:222 NewLogicalANDExpression
     pub fn new_logical_and_expression(&self, left: Node, right: Node) -> Node {
         self.new_binary_expression(
-            ModifierList::NIL, /*modifiers*/
             left,
-            Node::NIL, /*typeNode*/
             self.new_token(SyntaxKind::AmpersandAmpersandToken),
             right,
         )
@@ -395,9 +375,7 @@ impl NodeFactory {
     // Go: printer/factory.go:230 NewStrictEqualityExpression
     pub fn new_strict_equality_expression(&self, left: Node, right: Node) -> Node {
         self.new_binary_expression(
-            ModifierList::NIL, /*modifiers*/
             left,
-            Node::NIL, /*typeNode*/
             self.new_token(SyntaxKind::EqualsEqualsEqualsToken),
             right,
         )
@@ -406,9 +384,7 @@ impl NodeFactory {
     // Go: printer/factory.go:234 NewStrictInequalityExpression
     pub fn new_strict_inequality_expression(&self, left: Node, right: Node) -> Node {
         self.new_binary_expression(
-            ModifierList::NIL, /*modifiers*/
             left,
-            Node::NIL, /*typeNode*/
             self.new_token(SyntaxKind::ExclamationEqualsEqualsToken),
             right,
         )
@@ -1224,11 +1200,10 @@ impl NodeFactory {
     /// Creates `(() => { ...statements })()` — an immediately invoked arrow function.
     pub fn new_immediately_invoked_arrow_function(&self, statements: &[Node]) -> Node {
         let arrow = self.new_arrow_function(
-            ModifierList::NIL,                                  /*modifiers*/
-            NodeList::NIL,                                      /*typeParameters*/
-            self.new_node_list(&[]),                            /*parameters*/
-            Node::NIL,                                          /*returnType*/
-            Node::NIL,                                          /*fullSignature*/
+            ModifierList::NIL,       /*modifiers*/
+            NodeList::NIL,           /*typeParameters*/
+            self.new_node_list(&[]), /*parameters*/
+            Node::NIL,
             self.new_token(SyntaxKind::EqualsGreaterThanToken), /*equalsGreaterThanToken*/
             self.new_block(self.new_node_list(statements), true),
         );
@@ -1244,7 +1219,7 @@ impl NodeFactory {
     // Go: printer/factory.go:809 NewExportDefault
     /// Creates `export default <expression>;`.
     pub fn new_export_default(&self, expression: Node) -> Node {
-        self.new_export_assignment(ModifierList::NIL, false, Node::NIL, expression)
+        self.new_export_assignment(ModifierList::NIL, false, expression)
     }
 
     // Go: printer/factory.go:814 NewExternalModuleExport
@@ -1319,9 +1294,7 @@ impl NodeFactory {
                         temp,
                         self.new_token(SyntaxKind::ColonToken),
                         self.new_binary_expression(
-                            ModifierList::NIL,
                             temp,
-                            Node::NIL,
                             self.new_token(SyntaxKind::PlusToken),
                             self.new_string_literal("", TokenFlags::NONE),
                         ),
@@ -1440,8 +1413,7 @@ impl NodeFactory {
             Node::NIL,     /*name*/
             NodeList::NIL, /*typeParameters*/
             params,
-            Node::NIL, /*returnType*/
-            Node::NIL, /*fullSignature*/
+            Node::NIL,
             body,
         );
 
@@ -1486,20 +1458,17 @@ impl NodeFactory {
                 ModifierList::NIL,
                 self.new_identifier("kind"),
                 Node::NIL,
-                Node::NIL,
                 self.new_string_literal("class", TokenFlags::NONE),
             ),
             self.new_property_assignment(
                 ModifierList::NIL,
                 self.new_identifier("name"),
                 Node::NIL,
-                Node::NIL,
                 name_expr,
             ),
             self.new_property_assignment(
                 ModifierList::NIL,
                 self.new_identifier("metadata"),
-                Node::NIL,
                 Node::NIL,
                 metadata,
             ),
@@ -1543,7 +1512,6 @@ impl NodeFactory {
             NodeList::NIL,
             self.new_node_list(&[obj_param]),
             Node::NIL,
-            Node::NIL,
             self.new_token(SyntaxKind::EqualsGreaterThanToken),
             accessor,
         );
@@ -1551,7 +1519,6 @@ impl NodeFactory {
         self.new_property_assignment(
             ModifierList::NIL,
             self.new_identifier("get"),
-            Node::NIL,
             Node::NIL,
             arrow,
         )
@@ -1605,7 +1572,6 @@ impl NodeFactory {
             NodeList::NIL,
             self.new_node_list(&[obj_param, value_param]),
             Node::NIL,
-            Node::NIL,
             self.new_token(SyntaxKind::EqualsGreaterThanToken),
             body,
         );
@@ -1613,7 +1579,6 @@ impl NodeFactory {
         self.new_property_assignment(
             ModifierList::NIL,
             self.new_identifier("set"),
-            Node::NIL,
             Node::NIL,
             arrow,
         )
@@ -1641,9 +1606,7 @@ impl NodeFactory {
             Node::NIL,
         );
         let in_expr = self.new_binary_expression(
-            ModifierList::NIL,
             property_name,
-            Node::NIL,
             self.new_token(SyntaxKind::InKeyword),
             self.new_identifier("obj"),
         );
@@ -1653,7 +1616,6 @@ impl NodeFactory {
             NodeList::NIL,
             self.new_node_list(&[obj_param]),
             Node::NIL,
-            Node::NIL,
             self.new_token(SyntaxKind::EqualsGreaterThanToken),
             in_expr,
         );
@@ -1661,7 +1623,6 @@ impl NodeFactory {
         self.new_property_assignment(
             ModifierList::NIL,
             self.new_identifier("has"),
-            Node::NIL,
             Node::NIL,
             arrow,
         )
@@ -1756,13 +1717,11 @@ impl NodeFactory {
                 ModifierList::NIL,
                 self.new_identifier("kind"),
                 Node::NIL,
-                Node::NIL,
                 self.new_string_literal(kind, TokenFlags::NONE),
             ),
             self.new_property_assignment(
                 ModifierList::NIL,
                 self.new_identifier("name"),
-                Node::NIL,
                 Node::NIL,
                 name_value,
             ),
@@ -1770,13 +1729,11 @@ impl NodeFactory {
                 ModifierList::NIL,
                 self.new_identifier("static"),
                 Node::NIL,
-                Node::NIL,
                 static_expr,
             ),
             self.new_property_assignment(
                 ModifierList::NIL,
                 self.new_identifier("private"),
-                Node::NIL,
                 Node::NIL,
                 private_expr,
             ),
@@ -1784,13 +1741,11 @@ impl NodeFactory {
                 ModifierList::NIL,
                 self.new_identifier("access"),
                 Node::NIL,
-                Node::NIL,
                 access_obj,
             ),
             self.new_property_assignment(
                 ModifierList::NIL,
                 self.new_identifier("metadata"),
-                Node::NIL,
                 Node::NIL,
                 metadata,
             ),
@@ -1953,8 +1908,7 @@ impl NodeFactory {
                 Node::NIL,
                 Node::NIL,
             )]),
-            Node::NIL, /*returnType*/
-            Node::NIL, /*fullSignature*/
+            Node::NIL,
             self.new_block(
                 self.new_node_list(&[self.new_expression_statement(expression)]),
                 false,

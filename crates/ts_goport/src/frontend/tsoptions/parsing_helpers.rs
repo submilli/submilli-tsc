@@ -265,7 +265,6 @@ fn parse_compiler_options_worker(
         key = option.name;
     }
     match key {
-        "allowJs" => all_options.allow_js = parse_tristate(value),
         "allowImportingTsExtensions" => {
             all_options.allow_importing_ts_extensions = parse_tristate(value)
         }
@@ -285,7 +284,6 @@ fn parse_compiler_options_worker(
         }
         "baseUrl" => all_options.base_url = parse_string(value),
         "build" => all_options.build = parse_tristate(value),
-        "checkJs" => all_options.check_js = parse_tristate(value),
         "customConditions" => all_options.custom_conditions = parse_string_array(value),
         "composite" => all_options.composite = parse_tristate(value),
         "declarationDir" => all_options.declaration_dir = parse_string(value),
@@ -359,7 +357,6 @@ fn parse_compiler_options_worker(
         "noFallthroughCasesInSwitch" => {
             all_options.no_fallthrough_cases_in_switch = parse_tristate(value)
         }
-        "noEmitForJsFiles" => all_options.no_emit_for_js_files = parse_tristate(value),
         "noErrorTruncation" => all_options.no_error_truncation = parse_tristate(value),
         "noImplicitAny" => all_options.no_implicit_any = parse_tristate(value),
         "noImplicitThis" => all_options.no_implicit_this = parse_tristate(value),
@@ -459,7 +456,6 @@ fn parse_compiler_options_worker(
         "version" => all_options.version = parse_tristate(value),
         "help" => all_options.help = parse_tristate(value),
         "all" => all_options.all = parse_tristate(value),
-        "maxNodeModuleJsDepth" => all_options.max_node_module_js_depth = parse_number(value),
         "skipLibCheck" => all_options.skip_lib_check = parse_tristate(value),
         "noEmit" => all_options.no_emit = parse_tristate(value),
         "showConfig" => all_options.show_config = parse_tristate(value),
@@ -634,7 +630,6 @@ pub fn merge_compiler_options<'a>(
         };
     }
     merge_fields! {
-        allow_js => "allowJs",
         allow_arbitrary_extensions => "allowArbitraryExtensions",
         allow_importing_ts_extensions => "allowImportingTsExtensions",
         allow_non_ts_extensions => "allowNonTsExtensions",
@@ -642,7 +637,6 @@ pub fn merge_compiler_options<'a>(
         allow_unreachable_code => "allowUnreachableCode",
         allow_unused_labels => "allowUnusedLabels",
         assume_changes_only_affect_direct_dependencies => "assumeChangesOnlyAffectDirectDependencies",
-        check_js => "checkJs",
         custom_conditions => "customConditions",
         composite => "composite",
         emit_declaration_only => "emitDeclarationOnly",
@@ -726,7 +720,6 @@ pub fn merge_compiler_options<'a>(
         use_define_for_class_fields => "useDefineForClassFields",
         use_unknown_in_catch_variables => "useUnknownInCatchVariables",
         verbatim_module_syntax => "verbatimModuleSyntax",
-        max_node_module_js_depth => "maxNodeModuleJsDepth",
         allow_synthetic_default_imports => "allowSyntheticDefaultImports",
         always_strict => "alwaysStrict",
         base_url => "baseUrl",
@@ -744,7 +737,6 @@ pub fn merge_compiler_options<'a>(
         list_files => "listFiles",
         explain_files => "explainFiles",
         list_files_only => "listFilesOnly",
-        no_emit_for_js_files => "noEmitForJsFiles",
         preserve_watch_output => "preserveWatchOutput",
         pretty => "pretty",
         version => "version",

@@ -268,8 +268,7 @@ impl Checker {
         }
 
         // Constructors
-        let constructors =
-            self.serialize_constructors(b, static_type, static_base_type, is_class, symbol);
+        let constructors = self.serialize_constructors(b, static_type, static_base_type);
 
         // Index signatures
         let first_base = base_types.first().copied().unwrap_or(TypeId::NIL);
@@ -496,29 +495,7 @@ impl Checker {
         b: &Rc<RefCell<NodeBuilderImpl>>,
         static_type: TypeId,
         static_base_type: TypeId,
-        is_class: bool,
-        symbol: SymbolId,
     ) -> Vec<Node> {
-        let value_declaration = self.sym(symbol).value_declaration;
-        let is_non_constructable = !is_class
-            && value_declaration.is_some()
-            && is_in_js_file(value_declaration)
-            && self
-                .get_signatures_of_type(static_type, SignatureKind::CONSTRUCT)
-                .is_empty();
-        if is_non_constructable {
-            let bb = b.borrow();
-            bb.ctx.borrow_mut().approximate_length += 21;
-            let modifiers = modifier_list_from_flags(bb.f(), ModifierFlags::PRIVATE);
-            return vec![bb.f().new_constructor_declaration(
-                modifiers,
-                NodeList::NIL,
-                bb.f().new_node_list(&[]),
-                Node::NIL,
-                Node::NIL,
-                Node::NIL,
-            )];
-        }
         let signatures = self.get_signatures_of_type(static_type, SignatureKind::CONSTRUCT);
         if static_base_type.is_some() {
             let base_sigs = self.get_signatures_of_type(static_base_type, SignatureKind::CONSTRUCT);
@@ -564,7 +541,6 @@ impl Checker {
                     modifier_list_from_flags(bb.f(), private_protected),
                     NodeList::NIL,
                     bb.f().new_node_list(&[]),
-                    Node::NIL,
                     Node::NIL,
                     Node::NIL,
                 )];
@@ -1021,7 +997,6 @@ pub fn type_elements_to_class_elements(f: &NodeFactory, mut members: Vec<Node>) 
                     node.type_parameter_list(),
                     node.parameter_list(),
                     node.type_(),
-                    Node::NIL,
                     Node::NIL,
                 );
             }

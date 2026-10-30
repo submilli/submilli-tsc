@@ -985,9 +985,7 @@ impl Printer {
                     let left = self.parenthesize_expression_for_no_asi(node.left());
                     return self.emit_context.factory.update_binary_expression(
                         node,
-                        node.modifiers(),
                         left,
-                        node.type_(),
                         node.operator_token(),
                         node.right(),
                     );

@@ -1605,30 +1605,15 @@ impl Checker {
         if !type_parameters.is_empty() {
             let num_type_arguments = node.type_arguments().len() as i32;
             let min_type_argument_count = self.get_min_type_argument_count(&type_parameters);
-            let is_js = is_in_js_file(node);
-            let is_js_implicit_any = !self.no_implicit_any && is_js;
-            if !is_js_implicit_any
-                && (num_type_arguments < min_type_argument_count
-                    || num_type_arguments > type_parameters.len() as i32)
+            if num_type_arguments < min_type_argument_count
+                || num_type_arguments > type_parameters.len() as i32
             {
-                let message: &'static crate::diagnostics::Message;
-
-                let missing_augments_tag = is_js
-                    && is_expression_with_type_arguments(node)
-                    && !is_js_doc_augments_tag(node.parent());
-                if missing_augments_tag {
-                    message = if (min_type_argument_count as usize) < type_parameters.len() {
-                        diag::Expected_0_1_type_arguments_provide_these_with_an_extends_tag
-                    } else {
-                        diag::Expected_0_type_arguments_provide_these_with_an_extends_tag
-                    };
-                } else {
-                    message = if (min_type_argument_count as usize) < type_parameters.len() {
+                let message: &'static crate::diagnostics::Message =
+                    if (min_type_argument_count as usize) < type_parameters.len() {
                         diag::Generic_type_0_requires_between_1_and_2_type_arguments
                     } else {
                         diag::Generic_type_0_requires_1_type_argument_s
                     };
-                }
                 let type_str = self.type_to_string_ex(
                     t,
                     Node::NIL, /*enclosingDeclaration*/
@@ -1640,10 +1625,7 @@ impl Checker {
                     message,
                     args![type_str, min_type_argument_count, type_parameters.len()],
                 );
-                if !is_js {
-                    // TODO: Adopt same permissive behavior in TS as in JS to reduce follow-on editing experience failures (requires editing fillMissingTypeArguments)
-                    return self.error_type;
-                }
+                return self.error_type;
             }
             if node.kind() == SyntaxKind::TypeReference
                 && self.is_deferred_type_reference_node(
@@ -1666,7 +1648,6 @@ impl Checker {
                 &node_type_arguments,
                 &type_parameters,
                 min_type_argument_count,
-                is_js,
             );
             // PORT: the arguments stay on the stack; `create_type_reference_ex`
             // copies them only on a cache miss.

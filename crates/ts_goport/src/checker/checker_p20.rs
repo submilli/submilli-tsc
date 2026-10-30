@@ -167,7 +167,7 @@ impl Checker {
             None,
             TypeId::NIL,
         );
-        self.widen_type_inferred_from_initializer(declaration, union)
+        self.get_widened_literal_type_for_initializer(declaration, union)
     }
 
     // Go: checker/checker.go:18224 getRestType
@@ -554,112 +554,28 @@ impl Checker {
         class_type
     }
 
-    // PORT: Go `thisAssignmentDeclarationKind` consts (checker.go:17961) are
-    // generated in `crate::flags` as `ThisAssignmentDeclarationKind`.
-
     // Go: checker/checker.go:18495 getWidenedTypeForAssignmentDeclaration
     pub fn get_widened_type_for_assignment_declaration(&mut self, symbol: SymbolId) -> TypeId {
-        let mut t = TypeId::NIL;
-        let (kind, location) = self.is_constructor_declared_this_property(symbol);
-        match kind {
-            ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_TYPED => {
-                if location.is_nil() {
-                    panic!("location should not be nil when this assignment has a type.");
-                }
-                t = self.get_type_from_type_node(location);
-            }
-            ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_CONSTRUCTOR => {
-                if location.is_nil() {
-                    panic!(
-                        "constructor should not be nil when this assignment is in a constructor."
-                    );
-                }
-                t = self.get_flow_type_in_constructor(symbol, location);
-            }
-            ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_METHOD => {
-                t = self.get_type_of_property_in_base_class(symbol);
-            }
-            _ => {}
-        }
-        if t.is_nil() {
-            let mut types: Vec<TypeId> = Vec::new();
-            let declarations = self.sym(symbol).declarations.clone();
-            for (i, &declaration) in declarations.iter().enumerate() {
-                if is_binary_expression(declaration) && declaration.type_().is_some() {
-                    t = self.get_type_from_type_node(declaration.type_());
-                    break;
-                }
-                let assigned_type = self.get_assignment_declaration_initializer_type(declaration);
-                if assigned_type.is_some() {
-                    // We ignore initial assignments of undefined to CommonJS exports when there are multiple assignment declarations
-                    if get_assignment_declaration_kind(declaration)
-                        != JSDeclarationKind::EXPORTS_PROPERTY
-                        || i != 0
-                        || declarations.len() == 1
-                        || !self
-                            .ty(assigned_type)
-                            .flags
-                            .intersects(TypeFlags::UNDEFINED)
-                    {
-                        if !types.contains(&assigned_type) {
-                            types.push(assigned_type);
-                        }
-                    }
-                }
-            }
-            if kind == ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_METHOD
-                && !types.is_empty()
-            {
-                if self.strict_null_checks {
-                    let undefined_or_missing_type = self.undefined_or_missing_type;
-                    if !types.contains(&undefined_or_missing_type) {
-                        types.push(undefined_or_missing_type);
-                    }
-                }
-            }
-            if t.is_nil() {
-                t = self.any_type;
-                if !types.is_empty() {
-                    t = self.get_union_type(&types);
-                }
+        let mut types: Vec<TypeId> = Vec::new();
+        let declarations = self.sym(symbol).declarations.clone();
+        for &declaration in declarations.iter() {
+            let assigned_type = self.get_assignment_declaration_initializer_type(declaration);
+            if assigned_type.is_some() && !types.contains(&assigned_type) {
+                types.push(assigned_type);
             }
         }
-        t = self.get_widened_type(t);
-        // report an all-nullable or empty union as an implicit any in JS files
-        let value_declaration = self.sym(symbol).value_declaration;
-        if value_declaration.is_some() && is_in_js_file(value_declaration) && {
-            let filtered = self.filter_type(t, &mut |c: &mut Checker, t: TypeId| {
-                !c.ty(t).flags.without(TypeFlags::NULLABLE).is_empty()
-            });
-            filtered == self.never_type
-        } {
-            let any_type = self.any_type;
-            self.report_implicit_any(value_declaration, any_type, WideningKind::NORMAL);
-            return self.any_type;
-        }
-        t
+        let t = if types.is_empty() {
+            self.any_type
+        } else {
+            self.get_union_type(&types)
+        };
+        self.get_widened_type(t)
     }
 
     // Go: checker/checker.go:18548 getAssignmentDeclarationInitializerType
     pub fn get_assignment_declaration_initializer_type(&mut self, node: Node) -> TypeId {
         if is_binary_expression(node) {
-            let t: TypeId;
-            match get_assignment_declaration_kind(node) {
-                JSDeclarationKind::MODULE_EXPORTS | JSDeclarationKind::EXPORTS_PROPERTY => {
-                    let expr_type =
-                        self.check_expression_cached(get_right_most_assigned_expression(node));
-                    t = self.get_regular_type_of_literal_type(expr_type);
-                }
-                kind => {
-                    if kind == JSDeclarationKind::THIS_PROPERTY
-                        && self.contains_same_named_this_property(node.left(), node.right())
-                    {
-                        return TypeId::NIL;
-                    }
-                    // fallthrough
-                    t = self.check_expression_for_mutable_location(node.right(), CheckMode::NORMAL);
-                }
-            }
+            let t = self.check_expression_for_mutable_location(node.right(), CheckMode::NORMAL);
             if self.is_empty_array_literal_type(t)
                 && !self.has_parent_with_type_annotation(node.symbol())
             {
@@ -668,9 +584,6 @@ impl Checker {
                 return self.any_array_type;
             }
             return t;
-        }
-        if is_call_expression(node) {
-            return self.get_type_from_property_descriptor(node.arguments().get(2));
         }
         TypeId::NIL
     }
@@ -699,110 +612,6 @@ impl Checker {
             }
         }
         false
-    }
-
-    // Go: checker/checker.go:18588 containsSameNamedThisProperty
-    pub fn contains_same_named_this_property(
-        &mut self,
-        this_property: Node,
-        expression: Node,
-    ) -> bool {
-        fn visit(c: &mut Checker, this_property: Node, node: Node) -> bool {
-            if c.is_matching_reference(this_property, node) {
-                return true;
-            }
-            if is_function_like(node) {
-                return false;
-            }
-            node.for_each_child(&mut |child: Node| visit(c, this_property, child))
-        }
-        visit(self, this_property, expression)
-    }
-
-    // Go: checker/checker.go:18602 getTypeFromPropertyDescriptor
-    pub fn get_type_from_property_descriptor(&mut self, node: Node) -> TypeId {
-        let object_literal_type = self.check_expression_cached(node);
-        let value_type = self.get_type_of_property_of_type(object_literal_type, "value");
-        if value_type.is_some() {
-            return value_type;
-        }
-        let get_func = self.get_type_of_property_of_type(object_literal_type, "get");
-        if get_func.is_some() {
-            let get_sig = self.get_single_call_signature(get_func);
-            if get_sig.is_some() {
-                return self.get_return_type_of_signature(get_sig);
-            }
-        }
-        let set_func = self.get_type_of_property_of_type(object_literal_type, "set");
-        if set_func.is_some() {
-            let set_sig = self.get_single_call_signature(set_func);
-            if set_sig.is_some() {
-                return self.get_type_of_first_parameter_of_signature(set_sig);
-            }
-        }
-        self.any_type
-    }
-
-    // A property is considered a constructor declared property when all declaration sites are this.xxx assignments,
-    // when no declaration sites have JSDoc type annotations, and when at least one declaration site is in the body of
-    // a class constructor.
-    // Go: checker/checker.go:18623 isConstructorDeclaredThisProperty
-    pub fn is_constructor_declared_this_property(
-        &mut self,
-        symbol: SymbolId,
-    ) -> (ThisAssignmentDeclarationKind, Node) {
-        let value_declaration = self.sym(symbol).value_declaration;
-        if value_declaration.is_nil() || !is_binary_expression(value_declaration) {
-            return (
-                ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_NONE,
-                Node::NIL,
-            );
-        }
-        if let Some(&kind) = self.this_expando_kinds.get(&symbol) {
-            let Some(&location) = self.this_expando_locations.get(&symbol) else {
-                panic!("location should be cached whenever this expando symbol is cached");
-            };
-            return (kind, location);
-        }
-        let mut all_this = true;
-        let mut type_annotation = Node::NIL;
-        let declarations = self.sym(symbol).declarations.clone();
-        for &declaration in declarations.iter() {
-            if !is_binary_expression(declaration) {
-                all_this = false;
-                break;
-            }
-            let left = declaration.left();
-            if get_assignment_declaration_kind(declaration) == JSDeclarationKind::THIS_PROPERTY
-                && (left.kind() != SyntaxKind::ElementAccessExpression
-                    || is_string_or_numeric_literal_like(left.argument_expression()))
-            {
-                if declaration.type_().is_some() {
-                    type_annotation = declaration.type_();
-                }
-            } else {
-                all_this = false;
-                break;
-            }
-        }
-        let mut location = Node::NIL;
-        let mut kind = ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_NONE;
-        if all_this {
-            if type_annotation.is_some() {
-                location = type_annotation;
-                kind = ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_TYPED;
-            } else {
-                location = self.get_declaring_constructor(symbol);
-                kind = if location.is_nil() {
-                    ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_METHOD
-                } else {
-                    ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_CONSTRUCTOR
-                };
-            }
-        }
-        self.this_expando_kinds.insert(symbol, kind);
-        self.this_expando_locations.insert(symbol, location);
-        (kind, location)
     }
 
     // Go: checker/checker.go:18668 isGlobalSymbolConstructor
@@ -869,13 +678,8 @@ impl Checker {
         t: TypeId,
         widening_kind: WideningKind,
     ) {
-        if is_in_js_file(declaration)
-            && !is_check_js_enabled_for_file(
-                get_source_file_of_node(declaration),
-                self.compiler_options,
-            )
-        {
-            // Only report implicit any errors/suggestions in TS and ts-check JS files
+        if is_in_json_file(declaration) {
+            // Only report implicit any errors/suggestions in TS files
             return;
         }
         let widened = self.get_widened_type(t);
@@ -981,22 +785,6 @@ impl Checker {
                 }
                 if !self.no_implicit_any {
                     diagnostic = diag::X_0_implicitly_has_an_1_return_type_but_a_better_type_may_be_inferred_from_usage;
-                } else if declaration.flags().intersects(NodeFlags::REPARSED) {
-                    let name = declaration_name_to_string(get_name_of_declaration(declaration));
-                    if !name.is_empty() {
-                        self.error(
-                            declaration,
-                            diag::X_0_which_lacks_return_type_annotation_implicitly_has_an_1_return_type,
-                            args![name, type_as_string],
-                        );
-                    } else {
-                        self.error(
-                            declaration,
-                            diag::This_overload_implicitly_returns_the_type_0_because_it_lacks_a_return_type_annotation,
-                            args![type_as_string],
-                        );
-                    }
-                    return;
                 } else if widening_kind == WideningKind::GENERATOR_YIELD {
                     diagnostic =
                         diag::X_0_which_lacks_return_type_annotation_implicitly_has_an_1_yield_type;
@@ -1178,9 +966,7 @@ impl Checker {
             ));
         }
         let result = self.new_anonymous_type(symbol, members, &[], &[], &widened_infos);
-        // Retain js literal flag through widening
-        let retained =
-            self.ty(t).object_flags & (ObjectFlags::JS_LITERAL | ObjectFlags::NON_INFERRABLE_TYPE);
+        let retained = self.ty(t).object_flags & ObjectFlags::NON_INFERRABLE_TYPE;
         self.ty_mut(result).object_flags |= retained;
         // Only cache in child contexts since the root context never widens a particular object literal type more than once
         if let Some(ctx) = &context {

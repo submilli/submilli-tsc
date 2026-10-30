@@ -406,7 +406,6 @@ impl Checker {
                                 f.new_node_list(&[parameter]),
                                 Node::NIL,
                                 Node::NIL,
-                                Node::NIL,
                             );
                         }
                         PseudoObjectElementKind::GET_ACCESSOR => {
@@ -419,7 +418,6 @@ impl Checker {
                                 NodeList::NIL,
                                 NodeList::NIL,
                                 type_node,
-                                Node::NIL,
                                 Node::NIL,
                             );
                         }

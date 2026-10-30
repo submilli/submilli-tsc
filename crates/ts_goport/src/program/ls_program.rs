@@ -606,9 +606,8 @@ impl CompilerCheckerPool {
 // arena (`program::bind_all`). A file version that an earlier version
 // bound is not bound again.
 // Go builds the include processor diagnostics at the first read, which in
-// the project system comes after this bind (project.go:598), so their file
-// format lines read the bound CommonJS indicator. They are built here, for
-// the checker (`go_frontend::fill_include_diagnostics`).
+// the project system comes after this bind (project.go:598). They are built
+// here, for the checker (`go_frontend::fill_include_diagnostics`).
 pub fn bind_source_files(p: &NewProgram) {
     let _program = enter(p);
     bind_all();
@@ -749,11 +748,7 @@ pub fn get_syntactic_diagnostics(p: &NewProgram, source_file: Node) -> Vec<Diagn
     let _program = enter(p);
     collect_diagnostics(p, source_file, &mut |file| {
         let info = source_file_info(file);
-        info.diagnostics
-            .iter()
-            .chain(info.js_diagnostics.iter())
-            .cloned()
-            .collect()
+        info.diagnostics.iter().cloned().collect()
     })
 }
 
@@ -830,30 +825,18 @@ pub fn skip_type_checking(p: &NewProgram, source_file: Node, ignore_no_check: bo
     (!ignore_no_check && options.no_check.is_true())
         || options.skip_lib_check.is_true() && info.is_declaration_file
         || options.skip_default_lib_check.is_true() && p.is_source_file_default_library(&path)
-        || !can_include_bind_and_check_diagnostics(p, source_file)
+        || !can_include_bind_and_check_diagnostics(source_file)
 }
 
 // Go: compiler/program.go:885 canIncludeBindAndCheckDiagnostics
-fn can_include_bind_and_check_diagnostics(p: &NewProgram, source_file: Node) -> bool {
+fn can_include_bind_and_check_diagnostics(source_file: Node) -> bool {
     let info = source_file_info(source_file);
     if info.check_js_directive.is_some_and(|d| !d.enabled) {
         return false;
     }
 
-    // #4712: no ScriptKindExternal.
-    if info.script_kind == ScriptKind::TS {
-        return true;
-    }
-
-    let is_js = info.script_kind == ScriptKind::JS || info.script_kind == ScriptKind::JSX;
-    let is_check_js = is_js && is_check_js_enabled_for_file(source_file, p.options());
-    let is_plain_js = is_plain_js_file(source_file, p.options().check_js);
-
-    // By default, only type-check .ts, .tsx, plain JS, and checked JS
-    // - plain JS: .js files with no // ts-check and checkJs: undefined
-    // - check JS: .js files with either // ts-check or checkJs: true
-    // #4712: no ScriptKindDeferred.
-    is_plain_js || is_check_js
+    // #4712: no ScriptKindExternal, no ScriptKindDeferred.
+    info.script_kind == ScriptKind::TS
 }
 
 // Go: compiler/program.go:1492 GetGlobalDiagnostics

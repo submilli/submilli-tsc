@@ -25,9 +25,7 @@ fn parenthesize_decorator() {
         &f,
         f.new_node_list(&[f.new_class_declaration(
             f.new_modifier_list(&[f.new_decorator(f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::PlusToken),
                 f.new_identifier("b"),
             ))]),
@@ -59,9 +57,7 @@ fn parenthesize_computed_property_name() {
                 f.new_computed_property_name(
                     // will be parenthesized on emit:
                     f.new_binary_expression(
-                        nil(), /*modifiers*/
                         f.new_identifier("a"),
-                        nil(), /*typeNode*/
                         f.new_token(SyntaxKind::CommaToken),
                         f.new_identifier("b"),
                     ),
@@ -88,9 +84,7 @@ fn parenthesize_array_literal() {
             f.new_node_list(&[
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("a"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("b"),
                 ),
@@ -114,9 +108,7 @@ fn parenthesize_property_access1() {
             &[f.new_expression_statement(f.new_property_access_expression(
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("a"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("b"),
                 ),
@@ -195,9 +187,7 @@ fn parenthesize_element_access1() {
             &[f.new_expression_statement(f.new_element_access_expression(
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("a"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("b"),
                 ),
@@ -275,9 +265,7 @@ fn parenthesize_call1() {
         f.new_node_list(&[f.new_expression_statement(f.new_call_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -355,9 +343,7 @@ fn parenthesize_call4() {
             nil(), /*questionDotToken*/
             nil(), /*typeArguments*/
             f.new_node_list(&[f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("b"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("c"),
             )]),
@@ -379,9 +365,7 @@ fn parenthesize_new1() {
         f.new_node_list(&[f.new_expression_statement(f.new_new_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -430,9 +414,7 @@ fn parenthesize_new3() {
             f.new_identifier("C"),
             nil(), /*typeArguments*/
             f.new_node_list(&[f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             )]),
@@ -454,9 +436,7 @@ fn parenthesize_tagged_template1() {
             &[f.new_expression_statement(f.new_tagged_template_expression(
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("a"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("b"),
                 ),
@@ -511,9 +491,7 @@ fn parenthesize_type_assertion1() {
             f.new_type_reference_node(f.new_identifier("T"), nil() /*typeArguments*/),
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::PlusToken),
                 f.new_identifier("b"),
             ),
@@ -535,8 +513,7 @@ fn parenthesize_arrow_function1() {
             nil(), /*modifiers*/
             nil(), /*typeParameters*/
             f.new_node_list(&[]),
-            nil(), /*returnType*/
-            nil(), /*fullSignature*/
+            nil(),
             f.new_token(SyntaxKind::EqualsGreaterThanToken),
             // will be parenthesized on emit:
             f.new_object_literal_expression(f.new_node_list(&[]), false /*multiLine*/),
@@ -558,8 +535,7 @@ fn parenthesize_arrow_function2() {
             nil(), /*modifiers*/
             nil(), /*typeParameters*/
             f.new_node_list(&[]),
-            nil(), /*returnType*/
-            nil(), /*fullSignature*/
+            nil(),
             f.new_token(SyntaxKind::EqualsGreaterThanToken),
             // will be parenthesized on emit:
             f.new_property_access_expression(
@@ -585,9 +561,7 @@ fn parenthesize_delete() {
         f.new_node_list(&[f.new_expression_statement(f.new_delete_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::PlusToken),
                 f.new_identifier("b"),
             ),
@@ -608,9 +582,7 @@ fn parenthesize_void() {
         f.new_node_list(&[f.new_expression_statement(f.new_void_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::PlusToken),
                 f.new_identifier("b"),
             ),
@@ -631,9 +603,7 @@ fn parenthesize_type_of() {
         f.new_node_list(&[f.new_expression_statement(f.new_type_of_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::PlusToken),
                 f.new_identifier("b"),
             ),
@@ -654,9 +624,7 @@ fn parenthesize_await() {
         f.new_node_list(&[f.new_expression_statement(f.new_await_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::PlusToken),
                 f.new_identifier("b"),
             ),
@@ -677,9 +645,7 @@ fn parenthesize_conditional1() {
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -704,9 +670,7 @@ fn parenthesize_conditional2() {
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::EqualsToken),
                 f.new_identifier("b"),
             ),
@@ -734,8 +698,7 @@ fn parenthesize_conditional3() {
                 nil(), /*modifiers*/
                 nil(), /*typeParameters*/
                 f.new_node_list(&[]),
-                nil(), /*returnType*/
-                nil(), /*fullSignature*/
+                nil(),
                 f.new_token(SyntaxKind::EqualsGreaterThanToken),
                 f.new_block(f.new_node_list(&[]), false /*multiLine*/),
             ),
@@ -783,9 +746,7 @@ fn parenthesize_conditional5() {
             f.new_token(SyntaxKind::QuestionToken),
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("b"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("c"),
             ),
@@ -812,9 +773,7 @@ fn parenthesize_conditional6() {
             f.new_token(SyntaxKind::ColonToken),
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("c"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("d"),
             ),
@@ -836,9 +795,7 @@ fn parenthesize_yield1() {
             nil(), /*asteriskToken*/
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -860,9 +817,7 @@ fn parenthesize_spread_element1() {
             f.new_node_list(&[f.new_spread_element(
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("a"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("b"),
                 ),
@@ -889,9 +844,7 @@ fn parenthesize_spread_element2() {
             f.new_node_list(&[f.new_spread_element(
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("b"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("c"),
                 ),
@@ -917,9 +870,7 @@ fn parenthesize_spread_element3() {
             f.new_node_list(&[f.new_spread_element(
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("b"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("c"),
                 ),
@@ -942,9 +893,7 @@ fn parenthesize_expression_with_type_arguments() {
             f.new_expression_statement(f.new_expression_with_type_arguments(
                 // will be parenthesized on emit:
                 f.new_binary_expression(
-                    nil(), /*modifiers*/
                     f.new_identifier("a"),
-                    nil(), /*typeNode*/
                     f.new_token(SyntaxKind::CommaToken),
                     f.new_identifier("b"),
                 ),
@@ -967,9 +916,7 @@ fn parenthesize_as_expression() {
         f.new_node_list(&[f.new_expression_statement(f.new_as_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -991,9 +938,7 @@ fn parenthesize_satisfies_expression() {
         f.new_node_list(&[f.new_expression_statement(f.new_satisfies_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -1015,9 +960,7 @@ fn parenthesize_non_null_expression() {
         f.new_node_list(&[f.new_expression_statement(f.new_non_null_expression(
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -1058,8 +1001,7 @@ fn parenthesize_expression_statement2() {
             nil(), /*name*/
             nil(), /*typeParameters*/
             f.new_node_list(&[]),
-            nil(), /*returnType*/
-            nil(), /*fullSignature*/
+            nil(),
             f.new_block(f.new_node_list(&[]), false /*multiLine*/),
         ))]),
         f.new_token(SyntaxKind::EndOfFile),
@@ -1097,8 +1039,7 @@ fn parenthesize_expression_default1() {
         &f,
         f.new_node_list(&[f.new_export_assignment(
             nil(), /*modifiers*/
-            false, /*isExportEquals*/
-            nil(), /*typeNode*/
+            false,
             // will be parenthesized on emit:
             f.new_class_expression(
                 nil(), /*modifiers*/
@@ -1123,8 +1064,7 @@ fn parenthesize_expression_default2() {
         &f,
         f.new_node_list(&[f.new_export_assignment(
             nil(), /*modifiers*/
-            false, /*isExportEquals*/
-            nil(), /*typeNode*/
+            false,
             // will be parenthesized on emit:
             f.new_function_expression(
                 nil(), /*modifiers*/
@@ -1132,8 +1072,7 @@ fn parenthesize_expression_default2() {
                 nil(), /*name*/
                 nil(), /*typeParameters*/
                 f.new_node_list(&[]),
-                nil(), /*returnType*/
-                nil(), /*fullSignature*/
+                nil(),
                 f.new_block(f.new_node_list(&[]), false /*multiLine*/),
             ),
         )]),
@@ -1152,13 +1091,10 @@ fn parenthesize_expression_default3() {
         &f,
         f.new_node_list(&[f.new_export_assignment(
             nil(), /*modifiers*/
-            false, /*isExportEquals*/
-            nil(), /*typeNode*/
+            false,
             // will be parenthesized on emit:
             f.new_binary_expression(
-                nil(), /*modifiers*/
                 f.new_identifier("a"),
-                nil(), /*typeNode*/
                 f.new_token(SyntaxKind::CommaToken),
                 f.new_identifier("b"),
             ),
@@ -1621,16 +1557,13 @@ fn make_side(label: &str, kind: SyntaxKind, factory: &NodeFactory) -> Node {
             nil(), /*modifiers*/
             nil(), /*typeParameters*/
             factory.new_node_list(&[]),
-            nil(), /*returnType*/
-            nil(), /*fullSignature*/
+            nil(),
             factory.new_token(SyntaxKind::EqualsGreaterThanToken),
             factory.new_block(factory.new_node_list(&[]), false /*multiLine*/),
         )
     } else if is_binary_operator(kind) {
         factory.new_binary_expression(
-            nil(), /*modifiers*/
             factory.new_identifier(format!("{label}l")),
-            nil(), /*typeNode*/
             factory.new_token(kind),
             factory.new_identifier(format!("{label}r")),
         )
@@ -1671,9 +1604,7 @@ fn parenthesize_binary() {
                 &factory,
                 factory.new_node_list(&[factory.new_expression_statement(
                     factory.new_binary_expression(
-                        nil(), /*modifiers*/
                         make_side("l", left, &factory),
-                        nil(), /*typeNode*/
                         factory.new_token(operator),
                         make_side("r", right, &factory),
                     ),
@@ -1714,16 +1645,12 @@ fn parenthesize_binary_expression_mixing_nullish_coalescing() {
             let factory = NodeFactory::new();
             let outer_expr = if side == "left" {
                 let inner_expr = factory.new_binary_expression(
-                    nil(), /*modifiers*/
                     factory.new_identifier("a"),
-                    nil(), /*typeNode*/
                     factory.new_token(inner_op),
                     factory.new_identifier("b"),
                 );
                 factory.new_binary_expression(
-                    nil(),      /*modifiers*/
-                    inner_expr, /*left: (a innerOp b)*/
-                    nil(),      /*typeNode*/
+                    inner_expr,
                     factory.new_token(outer_op),
                     factory.new_identifier("c"),
                 )
@@ -1734,16 +1661,12 @@ fn parenthesize_binary_expression_mixing_nullish_coalescing() {
                 // are fixed when it is made here, so it is made with `b`
                 // and `c`.
                 let inner_expr = factory.new_binary_expression(
-                    nil(), /*modifiers*/
                     factory.new_identifier("b"),
-                    nil(), /*typeNode*/
                     factory.new_token(inner_op),
                     factory.new_identifier("c"),
                 );
                 factory.new_binary_expression(
-                    nil(), /*modifiers*/
                     factory.new_identifier("a"),
-                    nil(), /*typeNode*/
                     factory.new_token(outer_op),
                     inner_expr, /*right: (b innerOp c)*/
                 )

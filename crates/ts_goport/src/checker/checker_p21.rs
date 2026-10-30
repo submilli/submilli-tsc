@@ -1508,13 +1508,7 @@ impl Checker {
         let mut result = Vec::with_capacity(signatures.len());
         for sig in signatures {
             if !self.sig(sig).type_parameters.is_empty() {
-                result.push(self.get_signature_instantiation(
-                    sig,
-                    &type_arguments,
-                    is_in_js_file(location),
-                    &[],
-                    0,
-                ));
+                result.push(self.get_signature_instantiation(sig, &type_arguments, &[], 0));
             } else {
                 result.push(sig);
             }
@@ -1548,7 +1542,6 @@ impl Checker {
         &mut self,
         sig: SignatureId,
         type_arguments: &[TypeId],
-        is_java_script: bool,
         inferred_type_parameters: &[TypeId],
         // PORT: slice identity of `inferred_type_parameters`
         // (`InferenceContext::inferred_type_parameters_origin`; 0 when empty).
@@ -1560,7 +1553,6 @@ impl Checker {
             type_arguments,
             &type_parameters,
             min_type_argument_count,
-            is_java_script,
         );
         let instantiated_signature =
             self.get_signature_instantiation_without_filling_in_type_arguments(sig, &filled);
@@ -1847,11 +1839,9 @@ impl Checker {
                 type_arguments.push(tp);
             }
         }
-        let declaration = self.sig(signature).declaration;
         self.get_signature_instantiation(
             signature,
             &type_arguments,
-            is_in_js_file(declaration),
             &[], /*inferredTypeParameters*/
             0,
         )
@@ -1979,11 +1969,9 @@ impl Checker {
             );
         }
         let inferred_types = self.get_inferred_types(context);
-        let declaration = self.sig(contextual_signature).declaration;
         self.get_signature_instantiation(
             signature,
             &inferred_types,
-            is_in_js_file(declaration),
             &[], /*inferredTypeParameters*/
             0,
         )

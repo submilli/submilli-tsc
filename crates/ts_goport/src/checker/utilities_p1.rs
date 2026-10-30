@@ -85,7 +85,7 @@ impl Checker {
         // PERF: the binder names the symbol of a private-identifier class
         // element `INTERNAL_SYMBOL_NAME_PREFIX` + "#..." (or
         // `INTERNAL_SYMBOL_NAME_MISSING` outside a class, or "default" when
-        // the element has a `default` modifier, see `declare_symbol_ex`).
+        // the element has a `default` modifier, see `declare_symbol`).
         // Checker copies (instantiated, transient, merged, union and spread
         // properties) keep the name of a symbol that has that value
         // declaration. Any other name gives false without a declaration load.
@@ -276,7 +276,6 @@ pub fn can_have_locals(node: Node) -> bool {
             | SyntaxKind::SetAccessor
             | SyntaxKind::SourceFile
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
     )
 }
 
@@ -328,14 +327,6 @@ pub fn is_side_effect_import(node: Node) -> bool {
     ancestor.is_some() && ancestor.import_clause().is_nil()
 }
 
-// Go: checker/utilities.go:234 getExternalModuleRequireArgument
-pub fn get_external_module_require_argument(node: Node) -> Node {
-    if is_variable_declaration_initialized_to_require(node) {
-        return node.initializer().arguments().get(0);
-    }
-    Node::NIL
-}
-
 // Go: checker/utilities.go:241 isRightSideOfAccessExpression
 pub fn is_right_side_of_access_expression(node: Node) -> bool {
     node.parent().is_some()
@@ -374,7 +365,7 @@ impl Checker {
 
 // Go: checker/utilities.go:261 isTypeAlias
 pub fn is_type_alias(node: Node) -> bool {
-    is_type_or_js_type_alias_declaration(node)
+    is_type_alias_declaration(node)
 }
 
 // Go: checker/utilities.go:265 hasOnlyExpressionInitializer
@@ -442,8 +433,7 @@ impl Checker {
             return parameter_index
                 >= self.get_min_argument_count_ex(
                     signature,
-                    MinArgumentCountFlags::STRONG_ARITY_FOR_UNTYPED_JS
-                        | MinArgumentCountFlags::VOID_IS_NON_OPTIONAL,
+                    MinArgumentCountFlags::VOID_IS_NON_OPTIONAL,
                 );
         }
         let iife = get_immediately_invoked_function_expression(node.parent());

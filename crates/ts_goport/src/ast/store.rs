@@ -206,7 +206,7 @@ struct FileStore {
     /// until the file is published (its `GoFile` holds it then), so
     /// `publish_file_stores` empties it.
     jsdoc_cache: FxHashMap<Node, &'static [Node]>,
-    /// Go `file.hasLazyJSDoc`, set by `finishSourceFile` for a non-JS file,
+    /// Go `file.hasLazyJSDoc`, set by `finishSourceFile`,
     /// with the inputs that Go `parseJSDocForNode` reads from the file
     /// (`ParseOptions()` and `ScriptKind`; the text is `text`). Node reads
     /// use it until the file is published. Then the `SourceFileInfo` of the
@@ -694,8 +694,8 @@ impl NodeRecord {
     /// The slot holds no node: the nil slot or an alias slot. Its target is
     /// in `up`.
     const NO_NODE: u32 = 1 << 31;
-    /// The record bits in the `flags` word. Go `NodeFlags` ends at bit 28
-    /// (`REPARSER_TRANSFORMED_LITERAL`); a flags write checks it: the parse
+    /// The record bits in the `flags` word. `NodeFlags` ends below bit 29;
+    /// a flags write checks it: the parse
     /// writes in `checked_flags`, the bind writes in `bind_store_records`
     /// (`BINDER_ADDED_FLAGS`, which has no record bit).
     const RECORD_BITS: u32 = Self::SOURCE_FILE_ROOT | Self::TEXT_IS_KEYWORD | Self::NO_NODE;
@@ -1699,8 +1699,7 @@ static KIND_OF_WORD: [SyntaxKind; 512] = {
         K::JsDocReadonlyTag, K::JsDocOverrideTag, K::JsDocCallbackTag, K::JsDocOverloadTag,
         K::JsDocParameterTag, K::JsDocReturnTag, K::JsDocThisTag, K::JsDocTypeTag, K::JsDocTemplateTag,
         K::JsDocTypedefTag, K::JsDocSeeTag, K::JsDocPropertyTag, K::JsDocThrowsTag,
-        K::JsDocSatisfiesTag, K::JsDocImportTag, K::SyntaxList, K::JsTypeAliasDeclaration,
-        K::JsImportDeclaration, K::NotEmittedStatement, K::PartiallyEmittedExpression,
+        K::JsDocSatisfiesTag, K::JsDocImportTag, K::SyntaxList, K::NotEmittedStatement, K::PartiallyEmittedExpression,
         K::SyntheticReferenceExpression, K::NotEmittedTypeElement,
     ];
     let mut table = [K::Unknown; 512];
@@ -8769,35 +8768,35 @@ mod tests {
             SourceFileParseOptions, adopt_detached_parse, parse_source_file,
             parse_source_file_detached,
         };
-        // A JS file: its parse makes the JSDoc cache (a TS file's is lazy).
-        let text = "/** @param {number} a */\nexport async function f(a, b = 1) { return a + b; }\n\
-            /** @type {string[]} */\nlet x = [1, 2].map(y => `${y}`);\n";
+        // `@see` makes the parse fill the JSDoc cache (the cache is otherwise lazy).
+        let text = "/** @see f @param {number} a */\nexport async function f(a, b = 1) { return a + b; }\n\
+            /** @see f @type {string[]} */\nlet x = [1, 2].map(y => `${y}`);\n";
         let opts = |name: &str| SourceFileParseOptions {
             file_name: name.to_string(),
             ..Default::default()
         };
-        let fixed = parse_source_file(&opts("/static.js"), text, ScriptKind::JS);
+        let fixed = parse_source_file(&opts("/static.ts"), text, ScriptKind::TS);
         let worker = |job: usize, name: &'static str| {
             let worker_opts = opts(name);
             let text = FileText::Shared(Arc::from(text));
             let weak = text.weak().expect("a shared text");
             let parse = std::thread::spawn(move || {
                 let _scope = enter_owned_parse();
-                parse_source_file_detached(job, &worker_opts, text, ScriptKind::JS)
+                parse_source_file_detached(job, &worker_opts, text, ScriptKind::TS)
             })
             .join()
             .unwrap();
             (parse, weak)
         };
 
-        let (detached, _) = worker(8, "/owned.js");
+        let (detached, _) = worker(8, "/owned.ts");
         assert!(detached.freeable);
         assert!(detached.store.is_self_contained());
         assert!(
             detached.store.store.owned.is_some(),
             "the worker parse owns its nodes"
         );
-        let owned = adopt_detached_parse(detached, &opts("/owned.js"));
+        let owned = adopt_detached_parse(detached, &opts("/owned.ts"));
         assert!(with_store(owned.store, |s| s.owned.is_some()));
         let (a, b) = (tree(fixed.root), tree(owned.root));
         assert_eq!(a.len(), b.len());

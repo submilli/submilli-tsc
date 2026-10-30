@@ -17,15 +17,27 @@ use super::Subtests;
 use super::childprog::in_child;
 use super::parsetestutil::{check_diagnostics, parse_type_script, parse_type_script_file};
 use super::{leak, must};
-use ts_goport::ast::{
-    get_reparsed_node_for_node, get_source_file_of_node, source_file_diagnostics,
-    source_file_get_position_map,
-};
+use ts_goport::ast::{source_file_diagnostics, source_file_get_position_map};
 use ts_goport::frontend::parser::{ParsedSourceFile, SourceFileParseOptions, parse_source_file};
 use ts_goport::frontend::scanner::new_scanner;
 use ts_goport::frontend::tspath::Path;
 use ts_goport::prelude::*;
 use ts_goport::program::{note_parsed_source_file, publish_parsed_files};
+
+// Go `tryParseTypeArgumentsInExpression` (parser.go:5337): a JSON file has
+// the JavaScript context flag, so `f<x>(1)` is a comparison there.
+#[test]
+fn json_file_parses_no_type_arguments_in_an_expression() {
+    let opts = SourceFileParseOptions {
+        file_name: "/index.json".to_string(),
+        path: Path("/index.json".to_string()),
+        ..Default::default()
+    };
+    let file = parse_source_file(&opts, leak("{ \"a\": f<x>(1) }"), ScriptKind::JSON);
+    let object = file.statements().nodes().get(0).expression();
+    let value = object.properties().get(0).initializer();
+    assert_eq!(value.kind(), SyntaxKind::BinaryExpression);
+}
 
 // Go: scanner/scanner_test.go:13 TestScanStringPreservesLoneSurrogates
 // PORT: Go strings hold lone surrogates as WTF-8 bytes. The port keeps them
@@ -331,145 +343,6 @@ fn test_parse_escaped_dynamic_import_phase() {
     t.finish();
 }
 
-// Go: parser/parser_test.go:189 TestJSDocImportTypeParentChain
-// PORT: `GetSourceFileOfNode` reads the Go file data of the file, which
-// exists once its node store is published. Publishing is process-wide, so
-// the test runs in a child process of its own.
-#[test]
-fn test_js_doc_import_type_parent_chain() {
-    in_child(
-        module_path!(),
-        "test_js_doc_import_type_parent_chain",
-        js_doc_import_type_parent_chain,
-    );
-}
-
-fn js_doc_import_type_parent_chain() {
-    let source_text = r#"test("", async function () {
-  ;(/** @type {typeof import("a")} */ ({}))
-})
-
-test("", async function () {
-  ;(/** @type {typeof import("a")} */ a)
-})
-
-test("", async function () {
-  (/** @type {typeof import("a")} */ ({}))
-  ;(/** @type {typeof import("a")} */ ({}))
-})
-
-test("", async function () {
-  (/** @type {typeof import("a")} */ a)
-  ;(/** @type {typeof import("a")} */ a)
-})
-
-test("", async function () {
-  (/** @type {typeof import("a")} */ ({}))
-  ;(/** @type {typeof import("a")} */ ({}))
-})
-"#;
-    let opts = SourceFileParseOptions {
-        file_name: "/index.js".to_string(),
-        path: Path("/index.js".to_string()),
-        ..Default::default()
-    };
-
-    let file = Rc::new(parse_source_file(&opts, leak(source_text), ScriptKind::JS));
-    note_parsed_source_file(&file);
-    publish_parsed_files("/");
-
-    let mut errors = Vec::new();
-    for i in 1..file.reparsed_clones.len() {
-        let (a, b) = (file.reparsed_clones[i - 1], file.reparsed_clones[i]);
-        if a.pos() == b.pos() && a.end() == b.end() && a.kind() == b.kind() {
-            errors.push(format!(
-                "duplicate ReparsedClones at [{}] and [{i}]: {:?} pos={} end={}",
-                i - 1,
-                a.kind(),
-                a.pos(),
-                a.end()
-            ));
-        }
-    }
-    for &imp in &file.imports {
-        let reparsed = get_reparsed_node_for_node(imp);
-        if get_source_file_of_node(reparsed).is_nil() {
-            errors.push(format!(
-                "reparsed import at pos={} has broken parent chain",
-                imp.pos()
-            ));
-        }
-    }
-    assert!(errors.is_empty(), "{}", errors.join("\n"));
-}
-
-// Go: parser/parser_test.go:236 TestJSDocTypeSourceSurvivesReparse
-// PORT: `GetTextOfNode` reads the source file of the node, which exists once
-// its node store is published, so the test runs in a child process (see
-// `test_js_doc_import_type_parent_chain`).
-#[test]
-fn test_js_doc_type_source_survives_reparse() {
-    in_child(
-        module_path!(),
-        "test_js_doc_type_source_survives_reparse",
-        js_doc_type_source_survives_reparse,
-    );
-}
-
-fn js_doc_type_source_survives_reparse() {
-    let source_text = r#"/**
- * @typedef {(
- *   "a" |
- *   "b"
- * )[]} T
- */
-const value = 0;"#;
-    let opts = SourceFileParseOptions {
-        file_name: "/index.js".to_string(),
-        path: Path("/index.js".to_string()),
-        ..Default::default()
-    };
-
-    let file = Rc::new(parse_source_file(&opts, leak(source_text), ScriptKind::JS));
-    note_parsed_source_file(&file);
-    publish_parsed_files("/");
-    let mut type_alias = Node::NIL;
-    for statement in file.statements().nodes().iter() {
-        if is_js_type_alias_declaration(statement) {
-            type_alias = statement;
-            break;
-        }
-    }
-    assert!(type_alias.is_some());
-
-    let js_docs = type_alias.js_doc(file.root);
-    assert_eq!(js_docs.len(), 1);
-    let tags = js_docs.get(0).tags();
-    assert!(tags.is_some());
-    assert_eq!(tags.nodes().len(), 1);
-
-    let type_expression = tags.nodes().get(0).type_expression();
-    assert!(type_expression.is_some());
-
-    let expected =
-        ["(", r#""a" |"#, r#""b""#, ")[]"].join(NewLineKind::LF.get_new_line_character());
-    let tests = [
-        ("original", type_expression.type_()),
-        ("reparsed", type_alias.type_()),
-    ];
-    let mut t = Subtests::new("TestJSDocTypeSourceSurvivesReparse");
-    for (name, node) in tests {
-        t.run(name, || {
-            let text = get_text_of_node(node);
-            if text != expected {
-                return Err(format!("assertion failed: {text:?} != {expected:?}"));
-            }
-            Ok(())
-        });
-    }
-    t.finish();
-}
-
 // PORT: no Go counterpart. Go cuts a JSDoc comment that ends the file 2
 // bytes before its end (jsdoc.go:163), here inside the 3 bytes of `日`. The
 // string literal type keeps the first byte of the char, so its node ends
@@ -479,181 +352,29 @@ const value = 0;"#;
 // the `&str` slice (CLI exit 70).
 #[test]
 fn test_text_of_js_doc_node_that_ends_inside_a_char() {
-    let source_text = "/** @typedef {\"日";
+    // `@see` makes the parse read the comment at once (Go `withJSDoc`).
+    let source_text = "/** @see S @typedef {\"日";
     let opts = SourceFileParseOptions {
-        file_name: "/index.js".to_string(),
-        path: Path("/index.js".to_string()),
+        file_name: "/index.ts".to_string(),
+        path: Path("/index.ts".to_string()),
         ..Default::default()
     };
-    let file = parse_source_file(&opts, leak(source_text), ScriptKind::JS);
-    let type_alias = file
-        .statements()
+    let file = parse_source_file(&opts, leak(source_text), ScriptKind::TS);
+    let js_doc = file.jsdoc_cache[&file.end_of_file_token][0];
+    let tags = js_doc.tags();
+    let tag = tags
         .nodes()
         .iter()
-        .find(|&s| is_js_type_alias_declaration(s))
-        .expect("the reparsed @typedef");
-    let literal = type_alias.type_().literal();
+        .find(|&tag| is_js_doc_typedef_tag(tag))
+        .expect("the @typedef tag");
+    let literal = tag.type_expression().type_().literal();
     assert!(is_string_literal(literal));
-    // Go: the literal ends 1 byte into `日` (bytes 15 to 17).
-    assert_eq!((literal.pos(), literal.end()), (14, 16));
+    // Go: the literal ends 1 byte into `日` (bytes 22 to 24).
+    assert_eq!((literal.pos(), literal.end()), (21, 23));
     assert_eq!(
         get_text_of_node_from_source_text(source_text, literal, false),
         go_string_from_bytes(b"\"\xE6".to_vec())
     );
-}
-
-// PORT: no Go counterpart. A missing `@typedef` name reports "Identifier
-// expected" on the char before the name (reparser.go:49), Go `pos-1`: one
-// Go byte back. The char before is the invalid byte FF, 1 Go byte and 7
-// port bytes (`scanner_util::GO_STRING_MARKER`), so the error starts at the
-// unit, not 1 port byte back inside it. Go N: (15, 16) in Go bytes. The
-// port's start inside the unit ended after its start, and `--pretty` then
-// panicked (a negative squiggle length).
-#[test]
-fn test_missing_typedef_name_error_starts_one_go_byte_back() {
-    let source_text = go_string_from_bytes(b"/** @typedef {\"\xFFyz".to_vec());
-    let opts = SourceFileParseOptions {
-        file_name: "/index.js".to_string(),
-        path: Path("/index.js".to_string()),
-        ..Default::default()
-    };
-    let file = parse_source_file(&opts, leak(&source_text), ScriptKind::JS);
-    let found: Vec<_> = file
-        .diagnostics
-        .iter()
-        .filter(|d| d.code() == 1003)
-        .map(|d| (d.pos(), d.end()))
-        .collect();
-    // The unit of FF is port bytes 15 to 22.
-    assert_eq!(found, [(15, 22)]);
-}
-
-// Go: parser/parser_test.go:284 TestJSDocTypeSourcePropagatesToConstructedReparse
-#[test]
-fn test_js_doc_type_source_propagates_to_constructed_reparse() {
-    in_child(
-        module_path!(),
-        "test_js_doc_type_source_propagates_to_constructed_reparse",
-        js_doc_type_source_propagates_to_constructed_reparse,
-    );
-}
-
-fn js_doc_type_source_propagates_to_constructed_reparse() {
-    let source_text = r#"/**
- * @param {{
- *   value: string
- * }} options
- */
-function foo(options) {}"#;
-    let opts = SourceFileParseOptions {
-        file_name: "/index.js".to_string(),
-        path: Path("/index.js".to_string()),
-        ..Default::default()
-    };
-
-    let file = Rc::new(parse_source_file(&opts, leak(source_text), ScriptKind::JS));
-    note_parsed_source_file(&file);
-    publish_parsed_files("/");
-    let function = file.statements().nodes().get(0);
-    assert!(is_function_declaration(function));
-    assert_eq!(function.parameters().len(), 1);
-
-    let type_node = function.parameters().get(0).type_();
-    assert!(type_node.is_some());
-    assert!(type_node.flags().intersects(NodeFlags::REPARSED));
-
-    let expected = ["{", "value: string", "}"].join(NewLineKind::LF.get_new_line_character());
-    assert_eq!(get_text_of_node(type_node), expected);
-    assert_eq!(
-        get_token_pos_of_node(type_node, file.root, false /*includeJSDoc*/),
-        (source_text.find("{{").unwrap() + 1) as i32
-    );
-}
-
-// Go: parser/parser_test.go:490 TestJSDocAugmentsHeritage (ts#64072)
-// PORT: `GetTextOfNode` reads the source file of the node, which exists once
-// its node store is published, so the test runs in a child process (see
-// `test_js_doc_import_type_parent_chain`). Go runs the cases in parallel;
-// here they run in turn, each with a file of its own.
-#[test]
-fn test_js_doc_augments_heritage() {
-    in_child(
-        module_path!(),
-        "test_js_doc_augments_heritage",
-        js_doc_augments_heritage,
-    );
-}
-
-fn js_doc_augments_heritage() {
-    // (name, expression, tag name, augments)
-    let tests = [
-        ("identifier", "A", "A", true),
-        ("dotted name", "ns.A", "ns.A", true),
-        ("call", "A.extend()", "A", true),
-        ("mixin", "mixin(A)", "A", true),
-        ("element access", r#"ns["A"]"#, "A", true),
-        ("conditional", "(cond ? A : A)", "A", true),
-        ("parenthesized name", "(A)", "A", true),
-        ("null", "null", "A", false),
-        ("mismatched identifier", "A", "Other", false),
-        ("mismatched dotted name", "ns.A", "ns.Other", false),
-    ];
-    let mut t = Subtests::new("TestJSDocAugmentsHeritage");
-    for (name, expression, tag_name, augments) in tests {
-        t.run(name, || {
-            let source_text = format!(
-                "/** @extends {{{tag_name}<string>}} */\nclass B extends {expression} {{}}"
-            );
-            let opts = SourceFileParseOptions {
-                file_name: "/index.js".to_string(),
-                path: Path("/index.js".to_string()),
-                ..Default::default()
-            };
-            let file = Rc::new(parse_source_file(&opts, leak(&source_text), ScriptKind::JS));
-            note_parsed_source_file(&file);
-            publish_parsed_files("/");
-            check_diagnostics(file.root)?;
-            assert_eq!(file.statements().nodes().len(), 1);
-            let class_b = file.statements().nodes().get(0);
-            assert!(is_class_declaration(class_b));
-
-            let base_type = get_class_extends_heritage_element(class_b);
-            assert!(base_type.is_some());
-            assert_eq!(get_text_of_node(base_type.expression()), expression);
-
-            let js_docs = class_b.js_doc(file.root);
-            assert_eq!(js_docs.len(), 1);
-            let tags = js_docs.get(0).tags();
-            assert!(tags.is_some());
-            assert_eq!(tags.nodes().len(), 1);
-            let tag = tags.nodes().get(0);
-            assert!(is_js_doc_augments_tag(tag));
-            let source_type_arguments = tag.class_name().type_arguments().to_vec();
-            assert_eq!(source_type_arguments.len(), 1);
-
-            let type_arguments = base_type.type_arguments().to_vec();
-            if augments {
-                assert_eq!(type_arguments.len(), 1);
-                let type_argument = type_arguments[0];
-                assert_eq!(type_argument.kind(), SyntaxKind::StringKeyword);
-                assert!(type_argument.flags().intersects(NodeFlags::REPARSED));
-                assert_eq!(type_argument.parent(), base_type);
-                assert_eq!(get_text_of_node(type_argument), "string");
-                assert_eq!(
-                    get_reparsed_node_for_node(source_type_arguments[0]),
-                    type_argument
-                );
-            } else {
-                assert_eq!(type_arguments.len(), 0);
-                assert_eq!(
-                    get_reparsed_node_for_node(source_type_arguments[0]),
-                    source_type_arguments[0]
-                );
-            }
-            Ok(())
-        });
-    }
-    t.finish();
 }
 
 // PORT: no Go counterpart. Go `JSDoc` of a TS file parses a comment

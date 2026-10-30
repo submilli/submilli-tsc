@@ -844,11 +844,7 @@ impl Checker {
                 .inferred_type
                 .is_nil()
             {
-                let t = if n_flags.intersects(InferenceFlags::ANY_DEFAULT) {
-                    self.any_type
-                } else {
-                    self.unknown_type
-                };
+                let t = self.unknown_type;
                 self.inference_context_mut(n).inferences[index].inferred_type = t;
             }
             let constraint = self.get_constraint_of_type_parameter(type_parameter);

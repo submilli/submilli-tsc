@@ -324,7 +324,7 @@ impl NewProgram {
             &[&r.file_name],
         );
         // The empty list is Go's content mapper extensions (DEL-001).
-        let supported_extensions_base = get_supported_extensions(self.options(), &[]);
+        let supported_extensions_base = get_supported_extensions(&[]);
         let supported_extensions = get_supported_extensions_with_json_if_resolve_json_module(
             Some(self.options()),
             supported_extensions_base,
@@ -569,8 +569,8 @@ impl NewProgram {
         file1.parse_options() == file2.parse_options()
             // tsgo#4712
             && file1.script_kind == file2.script_kind
-            && is_external_or_common_js_module_of(file1)
-                == is_external_or_common_js_module_of(file2)
+            && file1.external_module_indicator.is_some()
+                == file2.external_module_indicator.is_some()
             && file1.uses_uri_style_node_core_modules == file2.uses_uri_style_node_core_modules
             && slices_equal_func(&file1.imports, &file2.imports, |n1, n2| {
                 equal_module_specifiers(*n1, *n2)
@@ -607,27 +607,6 @@ impl NewProgram {
     }
 }
 
-/// Go `ast.IsExternalOrCommonJSModule(file)` for a file of the loader
-/// (tsgo#4712 `canReplaceFileInProgram`, and the file format lines of
-/// `explainRedirectAndImpliedFormat`).
-// PORT: the binder sets Go `SourceFile.CommonJSModuleIndicator`. A
-// published file reads the indicators from its `source_file_info`, which has
-// the bind result once the file is bound (nil before, as in Go). A file that
-// is not published yet is not bound; its parse has both indicators. A file
-// that `tsc --watch` or the project system keeps has the bind of an earlier
-// program, as in Go. `tsc -b --watch` also keeps parses
-// (`BuildHost::watch_source_file`), where Go gives each build program a new,
-// unbound `.ts` or `.js` file: the include processor reads this only after
-// this program's bind (`IncludeProcessor::program_bound`).
-// `can_replace_file_in_program` reads an old file of the old program and a
-// new parse, as Go does.
-pub(crate) fn is_external_or_common_js_module_of(file: &ParsedSourceFile) -> bool {
-    if crate::ast::is_published(file.store) {
-        return is_external_or_common_js_module(file.root);
-    }
-    file.external_module_indicator.is_some() || file.common_js_module_indicator.is_some()
-}
-
 /// Go `slices.EqualFunc`.
 fn slices_equal_func<T>(s1: &[T], s2: &[T], eq: impl Fn(&T, &T) -> bool) -> bool {
     s1.len() == s2.len() && s1.iter().zip(s2).all(|(v1, v2)| eq(v1, v2))
@@ -640,14 +619,12 @@ impl NewProgram {
         if !options_for_file.import_helpers.is_true() {
             return false;
         }
-        // PORT: Go `ast.IsSourceFileJS` and `ast.IsExternalModule` take the
+        // PORT: Go `ast.IsExternalModule` takes the
         // source file. `prog()` is not set during program construction, so
         // this reads the `ParsedSourceFile` fields.
-        let is_java_script_file = file.is_js();
         let is_external_module_file = file.external_module_indicator.is_some();
-        if !is_java_script_file
-            && (file.is_declaration_file
-                || (!options_for_file.get_isolated_modules() && !is_external_module_file))
+        if file.is_declaration_file
+            || (!options_for_file.get_isolated_modules() && !is_external_module_file)
         {
             return false;
         }

@@ -3,7 +3,7 @@
 //! cache and the `plainJSErrors` set.
 
 use crate::frontend::prelude::*;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 // Go: program.go:92 packageNamesInfo
 // PORT: U21 dropped the `packageNames` field and this type. It is here
@@ -566,121 +566,6 @@ pub fn for_each_resolution<T>(
     }
 }
 
-// Go: program.go:2417 plainJSErrors
-// PORT: Go package-level set; built once on first use.
-pub fn plain_js_errors() -> &'static FxHashSet<i32> {
-    static PLAIN_JS_ERRORS: OnceLock<FxHashSet<i32>> = OnceLock::new();
-    PLAIN_JS_ERRORS.get_or_init(|| {
-        [
-            // binder errors
-            diag::Cannot_redeclare_block_scoped_variable_0.code() as i32,
-            diag::A_module_cannot_have_multiple_default_exports.code() as i32,
-            diag::Another_export_default_is_here.code() as i32,
-            diag::The_first_export_default_is_here.code() as i32,
-            diag::Identifier_expected_0_is_a_reserved_word_at_the_top_level_of_a_module.code() as i32,
-            diag::Identifier_expected_0_is_a_reserved_word_in_strict_mode_Modules_are_automatically_in_strict_mode.code() as i32,
-            diag::Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here.code() as i32,
-            diag::X_constructor_is_a_reserved_word.code() as i32,
-            diag::X_delete_cannot_be_called_on_an_identifier_in_strict_mode.code() as i32,
-            diag::Code_contained_in_a_class_is_evaluated_in_JavaScript_s_strict_mode_which_does_not_allow_this_use_of_0_For_more_information_see_https_Colon_Slash_Slashdeveloper_mozilla_org_Slashen_US_Slashdocs_SlashWeb_SlashJavaScript_SlashReference_SlashStrict_mode.code() as i32,
-            diag::Invalid_use_of_0_Modules_are_automatically_in_strict_mode.code() as i32,
-            diag::Invalid_use_of_0_in_strict_mode.code() as i32,
-            diag::A_label_is_not_allowed_here.code() as i32,
-            diag::X_with_statements_are_not_allowed_in_strict_mode.code() as i32,
-            // grammar errors
-            diag::A_break_statement_can_only_be_used_within_an_enclosing_iteration_or_switch_statement.code() as i32,
-            diag::A_break_statement_can_only_jump_to_a_label_of_an_enclosing_statement.code() as i32,
-            diag::A_class_declaration_without_the_default_modifier_must_have_a_name.code() as i32,
-            diag::A_class_member_cannot_have_the_0_keyword.code() as i32,
-            diag::A_comma_expression_is_not_allowed_in_a_computed_property_name.code() as i32,
-            diag::A_continue_statement_can_only_be_used_within_an_enclosing_iteration_statement.code() as i32,
-            diag::A_continue_statement_can_only_jump_to_a_label_of_an_enclosing_iteration_statement.code() as i32,
-            diag::A_default_clause_cannot_appear_more_than_once_in_a_switch_statement.code() as i32,
-            diag::A_default_export_must_be_at_the_top_level_of_a_file_or_module_declaration.code() as i32,
-            // ts#64640
-            diag::A_deferred_import_must_specify_a_namespace_binding.code() as i32,
-            diag::A_definite_assignment_assertion_is_not_permitted_in_this_context.code() as i32,
-            diag::A_destructuring_declaration_must_have_an_initializer.code() as i32,
-            diag::A_get_accessor_cannot_have_parameters.code() as i32,
-            diag::A_rest_element_cannot_contain_a_binding_pattern.code() as i32,
-            diag::A_rest_element_cannot_have_a_property_name.code() as i32,
-            diag::A_rest_element_cannot_have_an_initializer.code() as i32,
-            diag::A_rest_element_must_be_last_in_a_destructuring_pattern.code() as i32,
-            diag::A_rest_parameter_cannot_have_an_initializer.code() as i32,
-            diag::A_rest_parameter_must_be_last_in_a_parameter_list.code() as i32,
-            diag::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma.code() as i32,
-            diag::A_return_statement_cannot_be_used_inside_a_class_static_block.code() as i32,
-            diag::A_set_accessor_cannot_have_rest_parameter.code() as i32,
-            diag::A_set_accessor_must_have_exactly_one_parameter.code() as i32,
-            // ts#63915
-            diag::A_source_phase_import_must_specify_a_local_binding.code() as i32,
-            diag::An_export_declaration_can_only_be_used_at_the_top_level_of_a_module.code() as i32,
-            diag::An_export_declaration_cannot_have_modifiers.code() as i32,
-            diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_module.code() as i32,
-            diag::An_import_declaration_cannot_have_modifiers.code() as i32,
-            diag::An_object_member_cannot_be_declared_optional.code() as i32,
-            diag::Argument_of_dynamic_import_cannot_be_spread_element.code() as i32,
-            diag::Cannot_assign_to_private_method_0_Private_methods_are_not_writable.code() as i32,
-            diag::Cannot_redeclare_identifier_0_in_catch_clause.code() as i32,
-            diag::Catch_clause_variable_cannot_have_an_initializer.code() as i32,
-            diag::Classes_can_only_extend_a_single_class.code() as i32,
-            diag::Classes_may_not_have_a_field_named_constructor.code() as i32,
-            diag::Did_you_mean_to_use_a_Colon_An_can_only_follow_a_property_name_when_the_containing_object_literal_is_part_of_a_destructuring_pattern.code() as i32,
-            diag::Duplicate_label_0.code() as i32,
-            diag::Dynamic_imports_can_only_accept_a_module_specifier_and_an_optional_set_of_attributes_as_arguments.code() as i32,
-            diag::X_for_await_loops_cannot_be_used_inside_a_class_static_block.code() as i32,
-            diag::Jump_target_cannot_cross_function_boundary.code() as i32,
-            diag::Line_terminator_not_permitted_before_arrow.code() as i32,
-            diag::Modifiers_cannot_appear_here.code() as i32,
-            // ts#63915
-            diag::Named_and_namespace_imports_are_not_allowed_in_a_source_phase_import.code() as i32,
-            diag::Only_a_single_variable_declaration_is_allowed_in_a_for_in_statement.code() as i32,
-            diag::Only_a_single_variable_declaration_is_allowed_in_a_for_of_statement.code() as i32,
-            // ts#63915
-            diag::Optional_chaining_cannot_be_used_with_import_source.code() as i32,
-            diag::Private_identifiers_are_not_allowed_outside_class_bodies.code() as i32,
-            diag::Private_identifiers_are_only_allowed_in_class_bodies_and_may_only_be_used_as_part_of_a_class_member_declaration_property_access_or_on_the_left_hand_side_of_an_in_expression.code() as i32,
-            diag::Property_0_is_not_accessible_outside_class_1_because_it_has_a_private_identifier.code() as i32,
-            // ts#63915
-            diag::Source_phase_imports_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls.code() as i32,
-            // ts#63915
-            diag::Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve.code() as i32,
-            diag::Tagged_template_expressions_are_not_permitted_in_an_optional_chain.code() as i32,
-            diag::The_left_hand_side_of_a_for_of_statement_may_not_be_async.code() as i32,
-            diag::The_variable_declaration_of_a_for_in_statement_cannot_have_an_initializer.code() as i32,
-            diag::The_variable_declaration_of_a_for_of_statement_cannot_have_an_initializer.code() as i32,
-            diag::Trailing_comma_not_allowed.code() as i32,
-            diag::Variable_declaration_list_cannot_be_empty.code() as i32,
-            diag::X_0_and_1_operations_cannot_be_mixed_without_parentheses.code() as i32,
-            diag::X_0_expected.code() as i32,
-            // ts#63915
-            diag::X_0_is_not_a_valid_meta_property_for_keyword_import_Did_you_mean_meta_defer_or_source.code() as i32,
-            diag::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2.code() as i32,
-            diag::X_0_list_cannot_be_empty.code() as i32,
-            diag::X_0_modifier_already_seen.code() as i32,
-            diag::X_0_modifier_cannot_appear_on_a_constructor_declaration.code() as i32,
-            diag::X_0_modifier_cannot_appear_on_a_module_or_namespace_element.code() as i32,
-            diag::X_0_modifier_cannot_appear_on_a_parameter.code() as i32,
-            diag::X_0_modifier_cannot_appear_on_class_elements_of_this_kind.code() as i32,
-            diag::X_0_modifier_cannot_be_used_here.code() as i32,
-            diag::X_0_modifier_must_precede_1_modifier.code() as i32,
-            diag::X_0_declarations_can_only_be_declared_inside_a_block.code() as i32,
-            diag::X_0_declarations_must_be_initialized.code() as i32,
-            diag::X_extends_clause_already_seen.code() as i32,
-            diag::X_let_is_not_allowed_to_be_used_as_a_name_in_let_or_const_declarations.code() as i32,
-            diag::Class_constructor_may_not_be_a_generator.code() as i32,
-            diag::Class_constructor_may_not_be_an_accessor.code() as i32,
-            diag::X_await_expressions_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules.code() as i32,
-            diag::X_await_using_statements_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules.code() as i32,
-            diag::Private_field_0_must_be_declared_in_an_enclosing_class.code() as i32,
-            // Type errors
-            diag::This_condition_will_always_return_0_since_JavaScript_compares_objects_by_reference_not_value.code() as i32,
-        ]
-        .into_iter()
-        .collect()
-    })
-}
-
 // Go: symlinks/knownsymlinks.go:91 (*KnownSymlinks).SetSymlinksFromResolutions
 // PORT: the method lives here because it needs frontend resolution types.
 impl KnownSymlinks {
@@ -922,12 +807,6 @@ pub fn source_file_may_be_emitted(
     // TODO: move this to outputpaths?
 
     let options = host.options();
-    // Js files are emitted only if option is enabled
-    // #4699: a forced JS emit keeps JS files.
-    if !force_js_emit && options.no_emit_for_js_files.is_true() && source_file.is_js() {
-        return false;
-    }
-
     // Declaration files are not emitted
     if source_file.is_declaration_file {
         return false;

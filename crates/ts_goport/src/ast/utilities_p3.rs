@@ -83,17 +83,9 @@ pub fn is_instance_of_expression(node: Node) -> bool {
 
 // Go: ast/utilities.go:1968 IsAnyImportOrReExport
 pub fn is_any_import_or_re_export(node: Node) -> bool {
-    is_import_node(node) || is_export_declaration(node)
+    is_any_import_syntax(node) || is_export_declaration(node)
 }
 
-// Go: ast/utilities.go:1972 IsImportNode
-pub fn is_import_node(node: Node) -> bool {
-    is_any_import_syntax(node) || node_kind_is(node, &[SyntaxKind::JsImportDeclaration])
-}
-
-// Checks if the node is a genuine import declation. In particular the re-parsed KindJSImportDeclaration
-// is explicitly excluded because the callers of this function are typically not prepared to handle it properly.
-// For more permissive check, use IsImportNode.
 // Go: ast/utilities.go:1979 IsAnyImportSyntax
 pub fn is_any_import_syntax(node: Node) -> bool {
     node_kind_is(
@@ -118,9 +110,7 @@ pub fn is_in_json_file(node: Node) -> bool {
 // Go: ast/utilities.go:1991 GetExternalModuleName
 pub fn get_external_module_name(node: Node) -> Node {
     match node.kind() {
-        SyntaxKind::ImportDeclaration
-        | SyntaxKind::JsImportDeclaration
-        | SyntaxKind::ExportDeclaration => {
+        SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration => {
             return node.module_specifier();
         }
         SyntaxKind::ImportEqualsDeclaration => {
@@ -155,17 +145,14 @@ pub fn get_external_module_name(node: Node) -> Node {
 pub fn has_import_attributes(node: Node) -> bool {
     matches!(
         node.kind(),
-        SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
-            | SyntaxKind::ExportDeclaration
-            | SyntaxKind::ImportType
+        SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration | SyntaxKind::ImportType
     )
 }
 
 // Go: ast/utilities.go:2021 GetImportAttributes
 pub fn get_import_attributes(node: Node) -> Node {
     match node.kind() {
-        SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+        SyntaxKind::ImportDeclaration => {
             return node.attributes();
         }
         SyntaxKind::ExportDeclaration => {
@@ -766,7 +753,6 @@ pub fn get_meaning_from_declaration(node: Node) -> SemanticMeaning {
         SyntaxKind::TypeParameter
         | SyntaxKind::InterfaceDeclaration
         | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration
         | SyntaxKind::TypeLiteral => {
             return SemanticMeaning::TYPE;
         }
@@ -789,7 +775,6 @@ pub fn get_meaning_from_declaration(node: Node) -> SemanticMeaning {
         | SyntaxKind::ImportSpecifier
         | SyntaxKind::ImportEqualsDeclaration
         | SyntaxKind::ImportDeclaration
-        | SyntaxKind::JsImportDeclaration
         | SyntaxKind::ExportAssignment
         | SyntaxKind::ExportDeclaration => {
             return SemanticMeaning::ALL;
@@ -1030,9 +1015,7 @@ fn get_module_instance_state_worker(
 ) -> ModuleInstanceState {
     // A module is uninstantiated if it contains only
     match node.kind() {
-        SyntaxKind::InterfaceDeclaration
-        | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration => {
+        SyntaxKind::InterfaceDeclaration | SyntaxKind::TypeAliasDeclaration => {
             return ModuleInstanceState::NON_INSTANTIATED;
         }
         SyntaxKind::EnumDeclaration => {
@@ -1040,9 +1023,7 @@ fn get_module_instance_state_worker(
                 return ModuleInstanceState::CONST_ENUM_ONLY;
             }
         }
-        SyntaxKind::ImportDeclaration
-        | SyntaxKind::JsImportDeclaration
-        | SyntaxKind::ImportEqualsDeclaration => {
+        SyntaxKind::ImportDeclaration | SyntaxKind::ImportEqualsDeclaration => {
             if !has_syntactic_modifier(node, ModifierFlags::EXPORT) {
                 return ModuleInstanceState::NON_INSTANTIATED;
             }
@@ -1211,7 +1192,7 @@ pub fn is_const_type_reference(node: Node) -> bool {
 
 // Go: ast/utilities.go:2606 IsGlobalSourceFile
 pub fn is_global_source_file(node: Node) -> bool {
-    node.kind() == SyntaxKind::SourceFile && !is_external_or_common_js_module(node)
+    node.kind() == SyntaxKind::SourceFile && !is_external_module(node)
 }
 
 // Go: ast/utilities.go:2610 IsParameterLike
@@ -1265,7 +1246,7 @@ pub fn get_first_identifier(node: Node) -> Node {
 // Go: ast/utilities.go:2648 GetNamespaceDeclarationNode
 pub fn get_namespace_declaration_node(node: Node) -> Node {
     match node.kind() {
-        SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+        SyntaxKind::ImportDeclaration => {
             let import_clause = node.import_clause();
             if import_clause.is_some()
                 && import_clause.named_bindings().is_some()
@@ -1301,7 +1282,7 @@ pub fn is_default_import(
     node: Node, /*ImportDeclaration | ImportEqualsDeclaration | ExportDeclaration*/
 ) -> bool {
     match node.kind() {
-        SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration => {
+        SyntaxKind::ImportDeclaration => {
             let import_clause = node.import_clause();
             // PORT: Go reads the unexported ImportClause `name` field; `name()` returns it.
             return import_clause.is_some() && import_clause.name().is_some();
@@ -1411,8 +1392,6 @@ pub fn is_non_local_alias(symbols: &SymbolArena, symbol: SymbolId, excludes: Sym
 // An alias symbol is created by one of the following declarations:
 //
 //	import <symbol> = ...
-//	const <symbol> = ... (JS only)
-//	const { <symbol>, ... } = ... (JS only)
 //	import <symbol> from ...
 //	import * as <symbol> from ...
 //	import { x as <symbol> } from ...
@@ -1420,9 +1399,6 @@ pub fn is_non_local_alias(symbols: &SymbolArena, symbol: SymbolId, excludes: Sym
 //	export * as ns <symbol> from ...
 //	export = <EntityNameExpression>
 //	export default <EntityNameExpression>
-//	module.exports = <EntityNameExpression> (JS only)
-//	module.exports.<symbol> = <EntityNameExpression> (JS only)
-//	exports.<symbol> = <EntityNameExpression> (JS only)
 // Go: ast/utilities.go:2760 IsAliasSymbolDeclaration
 pub fn is_alias_symbol_declaration(node: Node) -> bool {
     match node.kind() {
@@ -1440,15 +1416,6 @@ pub fn is_alias_symbol_declaration(node: Node) -> bool {
         SyntaxKind::ExportAssignment => {
             return expression_is_alias(node.expression());
         }
-        SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
-            return is_variable_declaration_initialized_to_require(node);
-        }
-        SyntaxKind::BinaryExpression => match get_assignment_declaration_kind(node) {
-            JSDeclarationKind::MODULE_EXPORTS | JSDeclarationKind::EXPORTS_PROPERTY => {
-                return expression_is_alias(node.right());
-            }
-            _ => {}
-        },
         _ => {}
     }
     false
@@ -1515,8 +1482,7 @@ pub fn node_contains_position(node: Node, position: i32) -> bool {
 // `skip`, the count of leading children that contain no position from the
 // last one on. A later position only grows, so the scan of a level starts
 // at `skip`, and the children it passes cannot contain the position. This
-// holds for any tree shape (overlapping or unsorted children, JSDoc), so
-// the JS files use the cursor too.
+// holds for any tree shape (overlapping or unsorted children, JSDoc).
 #[derive(Default)]
 struct NodeAtPositionCursor {
     /// The levels of the last descent, root first. A level past the
@@ -1671,26 +1637,20 @@ pub fn for_each_dynamic_import_or_require_call(
     require_string_literal_like_argument: bool,
     cb: &mut dyn FnMut(Node, Node) -> bool,
 ) -> bool {
-    let is_java_script_file = is_in_js_file(file);
     let text = source_file_text(file);
-    let include_js_doc = is_java_script_file && include_type_space_imports;
     // PERF: loadcrit1 step 0. Go calls `GetNodeAtPosition` from the root for
     // each word. The cursor gives the same node for each word (see
     // `NodeAtPositionCursor`).
     let mut cursor = NodeAtPositionCursor::default();
     let (mut last_index, mut size) = find_import_or_require(&text, 0);
     while last_index >= 0 {
-        let node = cursor.node_at(file, last_index, include_js_doc);
+        let node = cursor.node_at(file, last_index, false /*includeJSDoc*/);
         debug_assert_eq!(
             node,
-            get_node_at_position(file, last_index, include_js_doc),
+            get_node_at_position(file, last_index, false /*includeJSDoc*/),
             "cursor node at {last_index}"
         );
-        if is_java_script_file && is_require_call(node, require_string_literal_like_argument) {
-            if cb(node, node.arguments().get(0)) {
-                return true;
-            }
-        } else if is_import_call(node)
+        if is_import_call(node)
             && node.arguments().len() > 0
             && (!require_string_literal_like_argument
                 || is_string_literal_like(node.arguments().get(0)))
@@ -1783,7 +1743,7 @@ mod node_at_position_cursor_tests {
         ));
 
         check(parse(
-            "/a.js",
+            "/a.ts",
             "const a = require(\"a\");\n\
              /** @type {import(\"b\").B} */\n\
              const b = require(`b`).b;\n\
@@ -1791,7 +1751,7 @@ mod node_at_position_cursor_tests {
              function f(d) { return import(\"e\"); }\n\
              module.exports = { requireIt: () => require(\"f\") };\n\
              /** @import { G } from \"g\" */\n",
-            ScriptKind::JS,
+            ScriptKind::TS,
         ));
 
         // Error recovery: missing and zero-width nodes, unclosed lists.

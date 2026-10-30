@@ -8,7 +8,6 @@ use crate::prelude::*;
 // locals live in this struct so the closure can become a method.
 struct ObjectLiteralBuildState {
     node: Node,
-    contextual_type: TypeId,
     in_destructuring_pattern: bool,
     properties_table: SymbolTable,
     properties_array: Vec<SymbolId>,
@@ -46,13 +45,7 @@ impl Checker {
             if self.symbol_node_links.get(left).resolved_symbol.is_nil()
                 && get_containing_class(left).is_some()
             {
-                let right_symbol = self.ty(right_type).symbol;
-                let is_unchecked_js = self.is_unchecked_js_suggestion(
-                    left,
-                    right_symbol,
-                    true, /*excludeClasses*/
-                );
-                self.report_nonexistent_property(left, right_type, is_unchecked_js);
+                self.report_nonexistent_property(left, right_type);
             }
         } else {
             // The type of the left operand must be assignable to string, number, or symbol.
@@ -154,21 +147,7 @@ impl Checker {
 
     // Go: checker/checker.go:13385 checkObjectLiteral
     pub fn check_object_literal(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        // Expando object literals have empty properties but filled exports
         let node_symbol = node.symbol();
-        if node.properties().is_empty()
-            && node_symbol.is_some()
-            && self.symbols.len(self.sym(node_symbol).exports) != 0
-        {
-            let exports = self.sym(node_symbol).exports;
-            let result = self.new_anonymous_type(node_symbol, exports, &[], &[], &[]);
-            if is_in_js_file(node) && !is_in_json_file(node) {
-                self.ty_mut(result).object_flags |= ObjectFlags::JS_LITERAL;
-            }
-            // An expando object literal has no property children (len == 0), so there
-            // is nothing to check here.
-            return result;
-        }
         self.check_node_deferred(node);
         let in_destructuring_pattern = is_assignment_target(node);
         // Grammar checking
@@ -202,7 +181,6 @@ impl Checker {
         };
         let mut st = ObjectLiteralBuildState {
             node,
-            contextual_type,
             in_destructuring_pattern,
             properties_table,
             properties_array: Vec::new(),
@@ -498,9 +476,6 @@ impl Checker {
         self.ty_mut(result).object_flags |= st.object_flags
             | ObjectFlags::OBJECT_LITERAL
             | ObjectFlags::CONTAINS_OBJECT_OR_ARRAY_LITERAL;
-        if st.contextual_type.is_nil() && is_in_js_file(node) && !is_in_json_file(node) {
-            self.ty_mut(result).object_flags |= ObjectFlags::JS_LITERAL;
-        }
         if st.pattern_with_computed_properties {
             self.ty_mut(result).object_flags |=
                 ObjectFlags::OBJECT_LITERAL_PATTERN_WITH_COMPUTED_PROPERTIES;

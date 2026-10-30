@@ -38,7 +38,6 @@ pub struct ParseTask {
     pub import_helpers_import_specifier: Node,
 
     pub increase_depth: bool,
-    pub elide_on_depth: bool,
 
     pub loaded_task: Option<ParseTaskRef>,
     pub all_include_reasons: Vec<Rc<FileIncludeReason>>,
@@ -84,9 +83,13 @@ impl ParseTask {
         if has_extension(&self.normalized_file_path) {
             let compiler_options = loader.opts.config.compiler_options();
             let allow_non_ts_extensions = compiler_options.allow_non_ts_extensions.is_true();
-            // `allowNonTsExtensions` accepts any extension but `.tsx`: JSX
-            // input never enters a program (R-11, D-046).
-            if !allow_non_ts_extensions || is_tsx_file_name(&self.normalized_file_path) {
+            // `allowNonTsExtensions` accepts any extension but `.tsx` and the
+            // JavaScript ones: JSX and JavaScript input never enter a program
+            // (R-11, R-13).
+            if !allow_non_ts_extensions
+                || is_tsx_file_name(&self.normalized_file_path)
+                || is_js_file_name(&self.normalized_file_path)
+            {
                 let canonical_file_name = get_canonical_file_name(
                     &self.normalized_file_path,
                     loader.host.fs().use_case_sensitive_file_names(),
@@ -223,7 +226,6 @@ impl ParseTask {
             path: ref_.path,
             lib_file,
             increase_depth: ref_.increase_depth,
-            elide_on_depth: ref_.elide_on_depth,
             include_reason: ref_.include_reason,
             package_id: ref_.package_id,
             ..Default::default()
@@ -240,7 +242,6 @@ pub struct ResolvedRef {
     /// the resolution. Empty: `FilesParser::start` makes it.
     pub path: Path,
     pub increase_depth: bool,
-    pub elide_on_depth: bool,
     pub include_reason: Option<Rc<FileIncludeReason>>,
     pub package_id: PackageId,
 }
@@ -293,7 +294,6 @@ pub(crate) struct QueuedParseTask {
 pub struct FilesParser {
     pub(crate) queue: Vec<QueuedParseTask>,
     pub task_data_by_path: TaskDataByPath,
-    pub max_depth: i32,
 }
 
 // PORT: Go's garbage collector frees the parse tasks with the loader. Here
@@ -466,10 +466,6 @@ impl FilesParser {
                 start_subtasks = true;
                 d.started_sub_tasks = true;
             }
-        }
-
-        if task.borrow().elide_on_depth && current_depth > self.max_depth {
-            return;
         }
 
         // PORT: Go does not change `data.tasks` in this loop, so an index

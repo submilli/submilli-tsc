@@ -1426,8 +1426,6 @@ impl Checker {
         signature: SignatureId,
         flags: MinArgumentCountFlags,
     ) -> i32 {
-        let strong_arity_for_untyped_js =
-            flags & MinArgumentCountFlags::STRONG_ARITY_FOR_UNTYPED_JS;
         let void_is_non_optional = flags & MinArgumentCountFlags::VOID_IS_NON_OPTIONAL;
         if void_is_non_optional.0 != 0 || self.sig(signature).resolved_min_argument_count == -1 {
             let mut min_argument_count: i32 = -1;
@@ -1452,14 +1450,6 @@ impl Checker {
                 }
             }
             if min_argument_count == -1 {
-                if strong_arity_for_untyped_js.0 == 0
-                    && self
-                        .sig(signature)
-                        .flags
-                        .intersects(SignatureFlags::IS_UNTYPED_SIGNATURE_IN_JS_FILE)
-                {
-                    return 0;
-                }
                 min_argument_count = self.sig(signature).min_argument_count;
             }
             if void_is_non_optional.0 != 0 {

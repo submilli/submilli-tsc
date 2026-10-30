@@ -410,7 +410,7 @@ impl Checker {
                 let source_file = get_source_file_of_node(as_node);
                 if is_in_top_level_context(as_node) {
                     if !self.has_parse_diagnostics(source_file) {
-                        if !is_effective_external_module(source_file, self.compiler_options) {
+                        if !is_external_module(source_file) {
                             self.add_diagnostic(create_diagnostic_for_node(
                                 await_modifier,
                                 diag::X_for_await_loops_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module,
@@ -1225,7 +1225,7 @@ impl Checker {
                     // PORT: Go zero value `core.TextRange{}`.
                     let mut span = TextRange::new(0, 0);
                     let mut span_calculated = false;
-                    if !is_effective_external_module(source_file, self.compiler_options) {
+                    if !is_external_module(source_file) {
                         span = get_range_of_token_at_position(source_file, node.pos());
                         span_calculated = true;
                         let message = if is_await_expression(node) {

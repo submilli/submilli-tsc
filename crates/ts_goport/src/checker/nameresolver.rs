@@ -109,7 +109,6 @@ pub struct NameResolver {
     pub globals: SymbolTable,
     // PORT: `Cell` because Go `argumentsSymbol()` lazily assigns it.
     pub arguments_symbol: Cell<SymbolId>,
-    pub require_symbol: SymbolId,
     pub lookup: Option<NameResolverLookupFn>,
     pub symbol_referenced: Option<NameResolverSymbolReferencedFn>,
     pub set_requires_scope_change_cache: Option<NameResolverSetRequiresScopeChangeCacheFn>,
@@ -255,7 +254,7 @@ impl NameResolver {
             // Locals of a source file are not in scope (because they get merged into the global symbol table)
             // PORT: `!is_global_source_file(location)` with the kind read.
             if locals.is_some()
-                && !(kind == SyntaxKind::SourceFile && !is_external_or_common_js_module(location))
+                && !(kind == SyntaxKind::SourceFile && !is_external_module(location))
             {
                 result = self.lookup(c, locals, &name_key, meaning);
                 if result.is_some() {
@@ -332,9 +331,7 @@ impl NameResolver {
                 match kind {
                     SyntaxKind::SourceFile | SyntaxKind::ModuleDeclaration => {
                         // PORT: Go `case KindSourceFile: if !external { break }; fallthrough`.
-                        if kind == SyntaxKind::SourceFile
-                            && !is_external_or_common_js_module(location)
-                        {
+                        if kind == SyntaxKind::SourceFile && !is_external_module(location) {
                             break 'switch_;
                         }
                         if is_module_attributes {
@@ -405,21 +402,7 @@ impl NameResolver {
                                 meaning & SymbolFlags::MODULE_MEMBER,
                             );
                             if result.is_some() {
-                                if kind == SyntaxKind::SourceFile
-                                    && with_source_file_info(location, |info| {
-                                        info.common_js_module_indicator
-                                    })
-                                    .is_some()
-                                    && !c
-                                        .symbol_arena()
-                                        .sym(result)
-                                        .flags
-                                        .intersects(SymbolFlags::TYPE)
-                                {
-                                    result = SymbolId::NIL;
-                                } else {
-                                    break 'loop_;
-                                }
+                                break 'loop_;
                             }
                         }
                     }
@@ -689,19 +672,6 @@ impl NameResolver {
                 &name_key,
                 meaning | SymbolFlags::GLOBAL_LOOKUP,
             );
-        }
-        if result.is_nil() {
-            if original_location.is_some()
-                && is_in_js_file(original_location)
-                && original_location.parent().is_some()
-            {
-                if is_require_call(
-                    original_location.parent(),
-                    false, /*requireStringLiteralLikeArgument*/
-                ) {
-                    return self.require_symbol;
-                }
-            }
         }
         if let Some(name_not_found_message) = name_not_found_message {
             if property_with_invalid_initializer.is_some() {
@@ -1013,7 +983,6 @@ pub fn is_locals_container_kind(kind: SyntaxKind) -> bool {
             | SyntaxKind::SetAccessor
             | SyntaxKind::SourceFile
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
     )
 }
 
@@ -1027,7 +996,6 @@ pub fn is_self_reference_location(node: Node, kind: SyntaxKind, last_location: N
         | SyntaxKind::InterfaceDeclaration
         | SyntaxKind::EnumDeclaration
         | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration
         | SyntaxKind::ModuleDeclaration => true, // For `namespace N { N; }`
         _ => false,
     }

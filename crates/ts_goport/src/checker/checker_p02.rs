@@ -27,7 +27,7 @@ impl Checker {
     pub fn count_global_symbols(&self, files: &[Node]) -> i32 {
         let mut count = 0;
         for &file in files {
-            if !is_external_or_common_js_module(file) {
+            if !is_external_module(file) {
                 count += self.symbols.len(file.locals()) as i32;
             }
         }
@@ -394,7 +394,7 @@ impl Checker {
         let files = self.files.clone();
         let mut augmentations: Vec<Vec<Node>> = Vec::with_capacity(files.len());
         for &file in &files {
-            if !is_external_or_common_js_module(file) {
+            if !is_external_module(file) {
                 // It is an error for a non-external-module (i.e. script) to declare its own `globalThis`.
                 let file_global_this_symbol = self.symbols.get(file.locals(), "globalThis");
                 if file_global_this_symbol.is_some() {
@@ -844,7 +844,6 @@ impl Checker {
             error: Some(error),
             globals: self.globals,
             arguments_symbol: Cell::new(self.arguments_symbol),
-            require_symbol: self.require_symbol,
             lookup: Some(lookup),
             symbol_referenced: Some(symbol_referenced),
             set_requires_scope_change_cache: Some(set_requires_scope_change_cache),
@@ -895,7 +894,6 @@ impl Checker {
             error: Some(error),
             globals: self.globals,
             arguments_symbol: Cell::new(self.arguments_symbol),
-            require_symbol: self.require_symbol,
             lookup: Some(lookup),
             symbol_referenced: Some(symbol_referenced),
             set_requires_scope_change_cache: Some(set_requires_scope_change_cache),
@@ -1087,15 +1085,8 @@ impl Checker {
                 && is_global_scope_augmentation(value_declaration))
         } {
             let suggestion_name = self.symbol_to_string(suggestion);
-            let is_unchecked_js = self.is_unchecked_js_suggestion(
-                error_location,
-                suggestion,
-                false, /*excludeClasses*/
-            );
             let message = if meaning == SymbolFlags::NAMESPACE {
                 diag::Cannot_find_namespace_0_Did_you_mean_1
-            } else if is_unchecked_js {
-                diag::Could_not_find_name_0_Did_you_mean_1
             } else {
                 diag::Cannot_find_name_0_Did_you_mean_1
             };
@@ -1112,7 +1103,7 @@ impl Checker {
                     args![suggestion_name],
                 )));
             }
-            self.add_error_or_suggestion(!is_unchecked_js, diagnostic);
+            self.add_error_or_suggestion(true, diagnostic);
             return;
         }
         // And then fall back to unspecified "not found"
@@ -1681,7 +1672,7 @@ impl Checker {
         let name = self.sym(result).name.clone();
         let is_in_external_module = last_location.is_some()
             && is_source_file(last_location)
-            && is_external_or_common_js_module(last_location);
+            && is_external_module(last_location);
         // Only check for block-scoped variable if we have an error location and are looking for the
         // name with variable meaning
         //      For example,

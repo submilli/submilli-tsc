@@ -135,7 +135,6 @@ pub struct PluginImport {
 // equality does. Go `reflect.DeepEqual` sees it: use `deep_equal` for that.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompilerOptions {
-    pub allow_js: Tristate,
     pub allow_arbitrary_extensions: Tristate,
     pub allow_importing_ts_extensions: Tristate,
     pub allow_non_ts_extensions: Tristate,
@@ -143,7 +142,6 @@ pub struct CompilerOptions {
     pub allow_unreachable_code: Tristate,
     pub allow_unused_labels: Tristate,
     pub assume_changes_only_affect_direct_dependencies: Tristate,
-    pub check_js: Tristate,
     pub custom_conditions: Option<Vec<String>>,
     pub composite: Tristate,
     pub emit_declaration_only: Tristate,
@@ -230,7 +228,6 @@ pub struct CompilerOptions {
     pub use_define_for_class_fields: Tristate,
     pub use_unknown_in_catch_variables: Tristate,
     pub verbatim_module_syntax: Tristate,
-    pub max_node_module_js_depth: Option<i64>,
 
     // Deprecated: Do not use outside of options parsing and validation.
     pub allow_synthetic_default_imports: Tristate,
@@ -260,7 +257,6 @@ pub struct CompilerOptions {
     pub list_files: Tristate,
     pub explain_files: Tristate,
     pub list_files_only: Tristate,
-    pub no_emit_for_js_files: Tristate,
     pub preserve_watch_output: Tristate,
     pub pretty: Tristate,
     pub version: Tristate,
@@ -408,15 +404,6 @@ impl CompilerOptions {
     #[must_use]
     pub fn should_preserve_const_enums(&self) -> bool {
         self.preserve_const_enums == Tristate::True || self.get_isolated_modules()
-    }
-
-    // Go: core/compileroptions.go:286 GetAllowJS
-    #[must_use]
-    pub fn get_allow_js(&self) -> bool {
-        if self.allow_js != Tristate::Unknown {
-            return self.allow_js == Tristate::True;
-        }
-        self.check_js == Tristate::True
     }
 
     // Go: core/compileroptions.go:298 GetStrictOptionValue
@@ -720,8 +707,6 @@ impl ScriptKind {
     pub fn string(self) -> String {
         let name = match self {
             ScriptKind::UNKNOWN => "ScriptKindUnknown",
-            ScriptKind::JS => "ScriptKindJS",
-            ScriptKind::JSX => "ScriptKindJSX",
             ScriptKind::TS => "ScriptKindTS",
             ScriptKind::JSON => "ScriptKindJSON",
             _ => return format!("ScriptKind({})", self.0),

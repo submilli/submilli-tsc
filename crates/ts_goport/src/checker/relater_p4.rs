@@ -1259,19 +1259,10 @@ impl Checker {
                 }
                 let params = self.type_alias_links.get(sa.symbol).type_parameters.clone();
                 let min_params = self.get_min_type_argument_count(&params);
-                let node_is_in_js_file = is_in_js_file(self.sym(sa.symbol).value_declaration);
-                let source_types = self.fill_missing_type_arguments(
-                    &sa.type_arguments,
-                    &params,
-                    min_params,
-                    node_is_in_js_file,
-                );
-                let target_types = self.fill_missing_type_arguments(
-                    &ta.type_arguments,
-                    &params,
-                    min_params,
-                    node_is_in_js_file,
-                );
+                let source_types =
+                    self.fill_missing_type_arguments(&sa.type_arguments, &params, min_params);
+                let target_types =
+                    self.fill_missing_type_arguments(&ta.type_arguments, &params, min_params);
                 let (variance_result, ok) = relate_variances(
                     self,
                     r,

@@ -235,44 +235,6 @@ impl NodeFactory {
         )
     }
 
-    // Go: ast/ast_generated.go:2333 NewJSTypeAliasDeclaration
-    pub fn new_js_type_alias_declaration(
-        &self,
-        modifiers: ModifierList,
-        name: Node,
-        type_parameters: NodeList,
-        type_node: Node,
-    ) -> Node {
-        self.new_node(
-            SyntaxKind::JsTypeAliasDeclaration,
-            crate::astdata::TypeAliasDeclarationData {
-                type_: self.id(type_node),
-                type_parameters: self.opt_list(type_parameters),
-                modifiers: self.mods(modifiers),
-                name: self.id(name),
-            },
-        )
-    }
-
-    // Go: ast/ast_generated.go:2595 NewJSImportDeclaration
-    pub fn new_js_import_declaration(
-        &self,
-        modifiers: ModifierList,
-        import_clause: Node,
-        module_specifier: Node,
-        attributes: Node,
-    ) -> Node {
-        self.new_node(
-            SyntaxKind::JsImportDeclaration,
-            crate::astdata::ImportDeclarationData {
-                attributes: self.oid(attributes),
-                import_clause: self.oid(import_clause),
-                module_specifier: self.id(module_specifier),
-                modifiers: self.mods(modifiers),
-            },
-        )
-    }
-
     // Go: ast/ast_generated.go:2708 NewNamespaceImport
     pub fn new_namespace_import(&self, name: Node) -> Node {
         self.new_node(
@@ -391,7 +353,6 @@ impl NodeFactory {
         modifiers: ModifierList,
         name: Node,
         postfix_token: Node,
-        type_node: Node,
         equals_token: Node,
         object_assignment_initializer: Node,
     ) -> Node {
@@ -401,7 +362,6 @@ impl NodeFactory {
                 equals_token: self.oid(equals_token),
                 object_assignment_initializer: self.oid(object_assignment_initializer),
                 postfix_token: self.oid(postfix_token),
-                type_: self.oid(type_node),
                 modifiers: self.mods(modifiers),
                 name: self.id(name),
             },
@@ -802,7 +762,6 @@ impl NodeFactory {
         self.new_node(
             SyntaxKind::JsDocSignature,
             crate::astdata::JsDocSignatureData {
-                full_signature: None,
                 parameters: self.req_list(parameters),
                 type_: self.oid(type_node),
                 type_parameters: self.opt_list(type_parameters),

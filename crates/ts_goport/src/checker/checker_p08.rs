@@ -218,80 +218,6 @@ impl Checker {
             symbol
         });
         let target_flags = self.get_symbol_flags(target);
-        // A type-only import/export will already have a grammar error in a JS file, so no need to issue more errors within
-        if is_in_js_file(node)
-            && !target_flags.intersects(SymbolFlags::VALUE)
-            && !is_type_only_import_or_export_declaration(node)
-        {
-            let property_name_or_name = node.property_name_or_name();
-            let error_node = if property_name_or_name.is_some() {
-                property_name_or_name
-            } else {
-                node
-            };
-            debug_assert!(node.kind() != SyntaxKind::NamespaceExport);
-            if is_export_specifier(node) {
-                // PORT: Go mutates the diagnostic returned by `c.error` after it
-                // was added. `Diagnostic` is owned here, so this builds it,
-                // adds the related info, then adds it (the same steps as `c.error`).
-                let mut diagnostic = new_diagnostic_for_node(
-                    error_node,
-                    diag::Types_cannot_appear_in_export_declarations_in_JavaScript_files,
-                    args![],
-                );
-                let source_symbol = get_source_file_of_node(node).symbol();
-                if source_symbol.is_some() {
-                    let exports = self.sym(source_symbol).exports;
-                    let already_exported_symbol = self
-                        .symbols
-                        .get(exports, node.property_name_or_name().text());
-                    if already_exported_symbol == target {
-                        let exporting_declaration = self
-                            .sym(already_exported_symbol)
-                            .declarations
-                            .iter()
-                            .copied()
-                            .find(|d| is_js_type_alias_declaration(*d))
-                            .unwrap_or(Node::NIL);
-                        if exporting_declaration.is_some() {
-                            let name = self.sym(already_exported_symbol).name.clone();
-                            diagnostic.add_related_info(Some(new_diagnostic_for_node(
-                                exporting_declaration,
-                                diag::X_0_is_automatically_exported_here,
-                                args![name],
-                            )));
-                        }
-                    }
-                }
-                self.add_diagnostic(diagnostic);
-            } else {
-                let mut identifier_text = self.sym(symbol).name.to_string();
-                if is_identifier(error_node) {
-                    identifier_text = error_node.text().to_string();
-                }
-                let mut specifier_text = "...".to_string();
-                let import_declaration = find_ancestor(node, |n: Node| {
-                    is_import_or_import_equals_declaration(n) || is_variable_declaration(n)
-                });
-                if import_declaration.is_some() {
-                    let module_specifier =
-                        try_get_module_specifier_from_declaration(import_declaration);
-                    if module_specifier.is_some() {
-                        specifier_text = module_specifier.text().to_string();
-                    }
-                }
-                let mut import_text = format!("import(\"{specifier_text}\")");
-                if is_import_specifier(node) {
-                    import_text = format!("{import_text}.{identifier_text}");
-                }
-                self.error(
-                    error_node,
-                    diag::X_0_is_a_type_and_cannot_be_imported_in_JavaScript_files_Use_1_in_a_JSDoc_type_annotation,
-                    args![identifier_text, import_text],
-                );
-            }
-            return;
-        }
         let symbol_flags = self.sym(symbol).flags;
         let excluded_meanings =
             (if symbol_flags.intersects(SymbolFlags::VALUE | SymbolFlags::EXPORT_VALUE) {
@@ -425,7 +351,6 @@ impl Checker {
             }
             if self.compiler_options.verbatim_module_syntax.is_true()
                 && !is_import_equals_declaration(node)
-                && !is_in_js_file(node)
                 && get_emit_module_format_of_file(get_source_file_of_node(node))
                     == ModuleKind::COMMON_JS
             {
@@ -650,7 +575,6 @@ impl Checker {
         match node.kind() {
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::JsDocTypedefTag
             | SyntaxKind::JsDocCallbackTag => return DeclarationSpaces::EXPORT_TYPE,
             SyntaxKind::ModuleDeclaration => {
@@ -825,7 +749,6 @@ impl Checker {
                 | SyntaxKind::FunctionType
                 | SyntaxKind::ConstructorType
                 | SyntaxKind::TypeAliasDeclaration
-                | SyntaxKind::JsTypeAliasDeclaration
                 | SyntaxKind::InterfaceDeclaration => {
                     self.check_unused_type_parameters(node);
                 }
@@ -943,8 +866,7 @@ impl Checker {
                 }
                 SyntaxKind::IndexSignature
                 | SyntaxKind::SemicolonClassElement
-                | SyntaxKind::ClassStaticBlockDeclaration
-                | SyntaxKind::JsTypeAliasDeclaration => {
+                | SyntaxKind::ClassStaticBlockDeclaration => {
                     // Can't be private
                 }
                 _ => panic!("Unhandled case in checkUnusedClassMembers"),
@@ -966,9 +888,7 @@ impl Checker {
                 && (!local_flags.intersects(SymbolFlags::VARIABLE)
                     || reference_kinds.intersects(SymbolFlags::VARIABLE))
                 || !local_flags.intersects(SymbolFlags::TYPE_PARAMETER)
-                    && (!reference_kinds.is_empty()
-                        || local_export_symbol.is_some()
-                        || local_flags.intersects(SymbolFlags::MODULE_EXPORTS))
+                    && (!reference_kinds.is_empty() || local_export_symbol.is_some())
             {
                 continue;
             }

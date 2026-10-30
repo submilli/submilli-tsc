@@ -47,7 +47,6 @@ fn compiler_options_declaration() {
         "build",
         "configFilePath",
         "noDtsResolution",
-        "noEmitForJsFiles",
         "pathsBasePath",
         "suppressOutputPathCheck",
         "build",

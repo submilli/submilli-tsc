@@ -10,7 +10,6 @@
 //!   extras (`node_symbol`, `node_locals`, `add_node_flags`, ...).
 //! - `flow_node_arena: Vec<FlowNode>` indexed by `FlowNodeId::local_index()`.
 //! - `symbol_arena` (Go `symbolArena`): the `SymbolArena` (owned or `&mut`).
-//! - `common_js_module_indicator: Node` (Go `file.CommonJSModuleIndicator`, set by the binder).
 //! The small module-private helpers below read and write that state.
 
 use crate::astdata::NodeData;
@@ -64,36 +63,6 @@ fn binder_get_locals(b: &mut Binder, container: Node) -> SymbolTable {
     b.get_locals(container)
 }
 
-/// Go `ast.IsExternalOrCommonJSModule(b.file)` while binding: the CommonJS
-/// indicator is binder state until binding ends.
-fn binder_is_external_or_common_js_module(b: &Binder) -> bool {
-    with_source_file_info(b.file, |info| info.external_module_indicator).is_some()
-        || b.common_js_module_indicator.is_some()
-}
-
-impl Binder {
-    // Go: ast/utilities.go:4306 IsImplicitlyExportedJSDocDeclaration
-    // PORT: while binding, the CommonJS indicator of the file is binder
-    // state, so the Go `ast.IsExternalOrCommonJSModule(node.Parent)` test
-    // reads it from the binder. The parent is always the file being bound.
-    pub(super) fn is_implicitly_exported_js_doc_declaration(&self, node: Node) -> bool {
-        let parent = node.parent();
-        if !is_source_file(parent) {
-            return false;
-        }
-        debug_assert!(parent == self.file);
-        if !binder_is_external_or_common_js_module(self) {
-            return false;
-        }
-        if is_js_type_alias_declaration(node) {
-            return true;
-        }
-        // A reparsed ModuleDeclaration synthesized from a JSDoc @typedef/@callback
-        // dotted name should also be treated as implicitly exported in modules.
-        is_module_declaration(node) && node.flags().intersects(NodeFlags::REPARSED)
-    }
-}
-
 /// Go `node.BodyData() != nil`: kinds that embed `ast.BodyBase`.
 fn has_body_data(node: Node) -> bool {
     matches!(
@@ -126,33 +95,6 @@ impl Binder {
             binding_name = node.name().text().to_string();
         }
         self.bind_anonymous_declaration(node, SymbolFlags::FUNCTION, &binding_name);
-    }
-
-    // Go: binder/binder.go:927 bindCallExpression
-    pub fn bind_call_expression(&mut self, node: Node) {
-        // We're only inspecting call expressions to detect CommonJS modules, so we can skip
-        // this check if we've already seen the module indicator
-        if self.common_js_module_indicator.is_nil()
-            && is_require_call(node, false /*requireStringLiteralLikeArgument*/)
-        {
-            self.set_common_js_module_indicator(node);
-        }
-    }
-
-    // Go: binder/binder.go:935 setCommonJSModuleIndicator
-    pub fn set_common_js_module_indicator(&mut self, node: Node) -> bool {
-        let external_module_indicator =
-            with_source_file_info(self.file, |info| info.external_module_indicator);
-        if external_module_indicator.is_some() && external_module_indicator != self.file {
-            return false;
-        }
-        if self.common_js_module_indicator.is_nil() {
-            self.common_js_module_indicator = node;
-            if external_module_indicator.is_nil() {
-                self.bind_source_file_as_external_module();
-            }
-        }
-        true
     }
 
     // Go: binder/binder.go:948 bindClassLikeDeclaration
@@ -276,23 +218,6 @@ impl Binder {
             .push(node);
     }
 
-    // Go: binder/binder.go:1018 bindModuleExportsAssignment
-    pub fn bind_module_exports_assignment(&mut self, node: Node) {
-        if self.set_common_js_module_indicator(node) {
-            let container = self.file;
-            let flags = if expression_is_alias(node.right()) {
-                SymbolFlags::ALIAS
-            } else {
-                SymbolFlags::PROPERTY
-            };
-            let container_symbol = self.node_symbol(container);
-            let exports = binder_get_exports(self, container_symbol);
-            let symbol =
-                self.declare_symbol(exports, container_symbol, node, flags, SymbolFlags::NONE);
-            set_value_declaration(&mut self.symbols, symbol, node);
-        }
-    }
-
     // Go: binder/binder.go:1027 bindExpandoPropertyAssignment
     pub fn bind_expando_property_assignment(&mut self, node: Node) {
         self.expando_assignments.push(ExpandoAssignmentInfo {
@@ -343,7 +268,8 @@ impl Binder {
 
     // Go: binder/binder.go:1058 bindDeferredExpandoAssignment
     pub fn bind_deferred_expando_assignment(&mut self, node: Node) {
-        let parent = get_parent_of_property_assignment(node);
+        // Go: binder/binder.go:1078 getParentOfPropertyAssignment
+        let parent = node.left().expression();
         let block_scope_container = self.block_scope_container;
         let mut symbol = self.lookup_entity(parent, block_scope_container);
         if symbol.is_nil() {
@@ -352,9 +278,6 @@ impl Binder {
         }
         symbol = get_initializer_symbol(self, symbol);
         if symbol.is_some() {
-            // PERF: a superset of "gave `node` a symbol". The declaration
-            // transformer walks for expando assignments only when it is set.
-            self.file_bind.has_expando_assignments = true;
             if has_dynamic_name(node) {
                 self.bind_anonymous_declaration(
                     node,
@@ -387,39 +310,6 @@ impl Binder {
     }
 }
 
-// Go: binder/binder.go:1078 getParentOfPropertyAssignment
-pub fn get_parent_of_property_assignment(node: Node) -> Node {
-    match node.kind() {
-        SyntaxKind::BinaryExpression => return node.left().expression(),
-        SyntaxKind::CallExpression => return node.arguments().get(0),
-        _ => {}
-    }
-    panic!("Unhandled case in getParentOfPropertyAssignment")
-}
-
-impl Binder {
-    // Go: binder/binder.go:1088 bindExportsOrObjectDefineProperty
-    pub fn bind_exports_or_object_define_property(&mut self, node: Node) {
-        if self.set_common_js_module_indicator(node) {
-            let container = self.file;
-            let flags = if is_binary_expression(node) && expression_is_alias(node.right()) {
-                SymbolFlags::ALIAS
-            } else {
-                SymbolFlags::FUNCTION_SCOPED_VARIABLE
-            };
-            let container_symbol = self.node_symbol(container);
-            let exports = binder_get_exports(self, container_symbol);
-            self.declare_symbol(
-                exports,
-                container_symbol,
-                node,
-                flags,
-                SymbolFlags::FUNCTION_SCOPED_VARIABLE_EXCLUDES,
-            );
-        }
-    }
-}
-
 // Go: binder/binder.go:1096 getInitializerSymbol
 // PORT: Go reads `initializer.Symbol()` from the node; during binding that lives in
 // the binder, so this takes the binder instead of only the symbol arena.
@@ -430,23 +320,14 @@ pub fn get_initializer_symbol(b: &Binder, symbol: SymbolId) -> SymbolId {
     let declaration = b.symbols.sym(symbol).value_declaration;
     // For an assignment 'fn.xxx = ...', where 'fn' is a previously declared function or a previously
     // declared const variable initialized with a function expression or arrow function, we add expando
-    // property declarations to the function's symbol. This also applies to class expressions in JS files,
-    // and empty object literals in JS files when the declaration doesn't have a type annotation.
-    if is_function_declaration(declaration)
-        || is_in_js_file(declaration) && is_class_declaration(declaration)
-    {
+    // property declarations to the function's symbol.
+    if is_function_declaration(declaration) {
         return symbol;
     } else if is_variable_declaration(declaration)
-        && (node_flags(b, declaration.parent()).intersects(NodeFlags::CONST)
-            || is_in_js_file(declaration))
+        && node_flags(b, declaration.parent()).intersects(NodeFlags::CONST)
     {
         let initializer = declaration.initializer();
-        if is_expando_initializer(declaration, initializer) {
-            return b.node_symbol(initializer);
-        }
-    } else if is_binary_expression(declaration) && is_in_js_file(declaration) {
-        let initializer = declaration.right();
-        if is_expando_initializer(declaration, initializer) {
+        if is_expando_initializer(initializer) {
             return b.node_symbol(initializer);
         }
     }
@@ -454,83 +335,6 @@ pub fn get_initializer_symbol(b: &Binder, symbol: SymbolId) -> SymbolId {
 }
 
 impl Binder {
-    // Go: binder/binder.go:1123 bindThisPropertyAssignment
-    pub fn bind_this_property_assignment(&mut self, node: Node) {
-        if !is_in_js_file(node) {
-            return;
-        }
-        let left = node.left();
-        if is_property_access_expression(left) && is_private_identifier(left.name())
-            || self.this_container.is_nil()
-        {
-            return;
-        }
-        let (class_symbol, symbol_table) = self.get_this_class_and_symbol_table();
-        if symbol_table.is_some() {
-            if has_dynamic_name(node) {
-                self.declare_symbol_ex(
-                    symbol_table,
-                    class_symbol,
-                    node,
-                    SymbolFlags::PROPERTY,
-                    SymbolFlags::NONE,
-                    true, /*isReplaceableByMethod*/
-                    true, /*isComputedName*/
-                );
-                self.add_late_bound_assignment_declaration_to_symbol(node, class_symbol);
-            } else {
-                self.declare_symbol_ex(
-                    symbol_table,
-                    class_symbol,
-                    node,
-                    SymbolFlags::PROPERTY | SymbolFlags::ASSIGNMENT,
-                    SymbolFlags::NONE,
-                    true,  /*isReplaceableByMethod*/
-                    false, /*isComputedName*/
-                );
-            }
-        } else if self.this_container.kind() != SyntaxKind::FunctionDeclaration
-            && self.this_container.kind() != SyntaxKind::FunctionExpression
-        {
-            // !!! constructor functions
-            panic!(
-                "Unhandled case in bindThisPropertyAssignment: {:?}",
-                self.this_container.kind()
-            );
-        }
-    }
-
-    // Go: binder/binder.go:1145 getThisClassAndSymbolTable
-    pub fn get_this_class_and_symbol_table(&mut self) -> (SymbolId, SymbolTable) {
-        let mut class_symbol = SymbolId::NIL;
-        let mut symbol_table = SymbolTable::NIL;
-        if self.this_container.is_nil() {
-            return (SymbolId::NIL, SymbolTable::NIL);
-        }
-        match self.this_container.kind() {
-            SyntaxKind::FunctionDeclaration | SyntaxKind::FunctionExpression => {
-                // !!! constructor functions
-            }
-            SyntaxKind::Constructor
-            | SyntaxKind::PropertyDeclaration
-            | SyntaxKind::MethodDeclaration
-            | SyntaxKind::GetAccessor
-            | SyntaxKind::SetAccessor
-            | SyntaxKind::ClassStaticBlockDeclaration => {
-                // this.property assignment in class member -- bind to the containing class
-                let this_container = self.this_container;
-                class_symbol = self.node_symbol(this_container.parent());
-                if is_static(this_container) {
-                    symbol_table = binder_get_exports(self, class_symbol);
-                } else {
-                    symbol_table = binder_get_members(self, class_symbol);
-                }
-            }
-            _ => {}
-        }
-        (class_symbol, symbol_table)
-    }
-
     // Go: binder/binder.go:1164 bindEnumDeclaration
     pub fn bind_enum_declaration(&mut self, node: Node) {
         if is_enum_const(node) {
@@ -555,13 +359,7 @@ impl Binder {
         let name = node.name();
         self.check_strict_mode_eval_or_arguments(node, name);
         if name.is_some() && !is_binding_pattern(name) {
-            if is_variable_declaration_initialized_to_require(node) {
-                self.declare_symbol_and_add_to_symbol_table(
-                    node,
-                    SymbolFlags::ALIAS,
-                    SymbolFlags::ALIAS_EXCLUDES,
-                );
-            } else if is_block_or_catch_scoped(node) {
+            if is_block_or_catch_scoped(node) {
                 self.bind_block_scoped_declaration(
                     node,
                     SymbolFlags::BLOCK_SCOPED_VARIABLE,
@@ -713,10 +511,8 @@ impl Binder {
                 return;
             }
             SyntaxKind::SourceFile => {
-                // PORT: Go `ast.IsExternalOrCommonJSModule(b.container.AsSourceFile())`; the
-                // container here is the file being bound, whose CommonJS indicator is binder state.
                 debug_assert!(self.container == self.file);
-                if binder_is_external_or_common_js_module(self) {
+                if is_external_module(self.container) {
                     self.declare_module_member(node, symbol_flags, symbol_excludes);
                     return;
                 }
@@ -769,16 +565,6 @@ impl Binder {
     pub fn lookup_entity(&mut self, node: Node, container: Node) -> SymbolId {
         if is_identifier(node) {
             return self.lookup_name(node.text(), container);
-        }
-        if node.expression().kind() == SyntaxKind::ThisKeyword {
-            let (_, symbol_table) = self.get_this_class_and_symbol_table();
-            if symbol_table.is_some() {
-                let name = get_element_or_property_access_name(node);
-                if name.is_some() {
-                    return self.symbols.get(symbol_table, name.text());
-                }
-            }
-            return SymbolId::NIL;
         }
         let entity = self.lookup_entity(node.expression(), container);
         let symbol = get_initializer_symbol(self, entity);
@@ -1235,69 +1021,13 @@ impl Binder {
         } else {
             self.bind_children_of_kind(node, kind, None);
         }
-        if is_source_file(node) && is_in_js_file(node) {
-            // Binding of top-level JSTypeAliasDeclaration nodes is deferred to ensure CommonJS module
-            // indicators, if any, are processed first.
-            for statement in node.statements().iter() {
-                if is_js_type_alias_declaration(statement) {
-                    self.bind_block_scoped_declaration(
-                        statement,
-                        SymbolFlags::TYPE_ALIAS,
-                        SymbolFlags::TYPE_ALIAS_EXCLUDES,
-                    );
-                }
-            }
-            if self.common_js_module_indicator.is_some() {
-                self.declare_common_js_variable("module");
-                self.declare_common_js_variable("exports");
-            }
-        }
-        // PORT: Go `ast.IsExternalOrCommonJSModule(node.AsSourceFile())`; a SourceFile node here
-        // is always the file being bound.
-        if is_source_file(node) && binder_is_external_or_common_js_module(self)
-            || is_ambient_module(node)
-        {
+        if is_source_file(node) && is_external_module(node) || is_ambient_module(node) {
             let node_symbol = self.node_symbol(node);
             self.bind_common_js_type_exports(node_symbol);
         }
         self.container = save_container;
         self.this_container = save_this_container;
         self.block_scope_container = saved_block_scope_container;
-    }
-
-    // Go: binder/binder.go:1628 declareCommonJSVariable
-    pub fn declare_common_js_variable(&mut self, name: &str) {
-        let file = self.file;
-        let locals = binder_get_locals(self, file);
-        if self.symbols.get(locals, name).is_nil() {
-            let symbol = self.new_symbol(
-                SymbolFlags::FUNCTION_SCOPED_VARIABLE | SymbolFlags::MODULE_EXPORTS,
-                name,
-            );
-            let declarations = self.new_single_declaration(file);
-            let value_declaration = declarations[0];
-            {
-                let s = self.symbols.sym_mut(symbol);
-                s.declarations = declarations.clone();
-                s.value_declaration = value_declaration;
-            }
-            if name == "module" {
-                let exports_property = self.new_symbol(
-                    SymbolFlags::MODULE_EXPORTS | SymbolFlags::PROPERTY,
-                    "exports",
-                );
-                {
-                    let p = self.symbols.sym_mut(exports_property);
-                    p.declarations = declarations;
-                    p.value_declaration = value_declaration;
-                    p.parent = symbol;
-                }
-                let members = self.symbols.new_table();
-                self.symbols.sym_mut(symbol).members = members;
-                self.symbols.set(members, "exports", exports_property);
-            }
-            self.symbols.set(locals, name, symbol);
-        }
     }
 
     // Go: binder/binder.go:1646 bindChildren

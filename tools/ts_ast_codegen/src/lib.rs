@@ -549,8 +549,8 @@ mod tests {
         assert!(output.contains("    SourceKeyword = 164,"));
         assert!(output.contains("    QualifiedName = 165,"));
         assert!(output.contains("    SourceFile = 293,"));
-        assert!(output.contains("    NotEmittedTypeElement = 336,"));
-        assert!(output.contains("pub const COUNT: usize = 337;"));
+        assert!(output.contains("    NotEmittedTypeElement = 334,"));
+        assert!(output.contains("pub const COUNT: usize = 335;"));
     }
 
     #[test]

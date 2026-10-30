@@ -147,8 +147,6 @@ pub struct SourceFileInfo {
     // file version (lsshells M3b) keeps no parse and owns copies, which are
     // freed with it.
     pub diagnostics: KeptData<[Diagnostic]>,
-    pub js_diagnostics: KeptData<[Diagnostic]>,
-    pub jsdoc_diagnostics: KeptData<[Diagnostic]>,
     /// True when a JSDoc cache miss means "not parsed" (Go parses lazily).
     pub has_lazy_js_doc: bool,
     /// Go `ParseOptions().ExternalModuleIndicatorOptions`. With the name,
@@ -192,57 +190,17 @@ impl Deref for SourceFileInfo {
 pub struct LateSourceFileInfo {
     pub file_index: usize,
     pub external_module_indicator: Node,
-    // PERF: like the diagnostic lists, `reparsed_clones` and `jsdoc_cache`
-    // of a static file borrow the kept parse; a freeable file version owns
-    // copies. The JSDoc cache has one list per host node, so a copy costs
-    // one allocation per entry.
-    pub reparsed_clones: KeptData<[Node]>,
     pub imports: Vec<Node>,
     pub module_augmentations: Vec<Node>,
     pub ambient_module_names: Vec<String>,
     pub uses_uri_style_node_core_modules: Tristate,
     /// Go `SourceFile.jsdocCache`: parsed JSDoc nodes by host node.
     pub jsdoc_cache: KeptData<FxHashMap<Node, Vec<Node>>>,
-    post_bind: OnceLock<PostBindInfo>,
 }
 
 /// The JSDoc cache of a file with no eager entries.
 static EMPTY_JSDOC_CACHE: FxHashMap<Node, Vec<Node>> =
     FxHashMap::with_hasher(rustc_hash::FxBuildHasher);
-
-/// Go `ast.SourceFile` fields that the binder sets but that live on the
-/// SourceFile in Go.
-pub struct PostBindInfo {
-    pub common_js_module_indicator: Node,
-}
-
-static NOT_BOUND: PostBindInfo = PostBindInfo {
-    common_js_module_indicator: Node::NIL,
-};
-
-impl Deref for LateSourceFileInfo {
-    type Target = PostBindInfo;
-
-    // PORT: Go `SourceFile.CommonJSModuleIndicator` is set by the binder
-    // (binder.go:924-943). The Rust binder stores it in `FileBindData`.
-    // Before the file is bound the value is nil and not cached.
-    fn deref(&self) -> &PostBindInfo {
-        if let Some(info) = self.post_bind.get() {
-            return info;
-        }
-        let indicator = crate::ast::with_go_file(self.file_index, |file| {
-            file.file_bind
-                .get()
-                .map(|file_bind| file_bind.common_js_module_indicator)
-        });
-        let Some(common_js_module_indicator) = indicator else {
-            return &NOT_BOUND;
-        };
-        self.post_bind.get_or_init(|| PostBindInfo {
-            common_js_module_indicator,
-        })
-    }
-}
 
 /// Program-level state that `GoProgram` does not hold. One per program
 /// version, in `GoProgram::state`; read it with `state()`. It is leaked with
@@ -909,13 +867,6 @@ pub fn bind_all() {
             Arc::clone(&lineage.symbols)
         });
         give_private_name_class_ids(&symbols, &unbound);
-        // Every program file is bound now, by this program or an earlier
-        // one (a kept parse): mark the program bound, so its include
-        // processor reads the bound CommonJS indicator from here on
-        // (`GoSharedState::mark_program_bound`).
-        if let Some(go) = &tables.go {
-            go.mark_program_bound();
-        }
         symbols
     });
 }
@@ -995,7 +946,6 @@ fn get_mode_for_usage_location_worker(
 ) -> ResolutionMode {
     let parent = usage.parent();
     if is_import_declaration(parent)
-        || parent.kind() == SyntaxKind::JsImportDeclaration
         || is_export_declaration(parent)
         || parent.kind() == SyntaxKind::JsDocImportTag
     {
@@ -1520,10 +1470,6 @@ fn source_file_may_be_emitted_worker(
 ) -> bool {
     let options = &prog().options;
     let info = source_file_info(source_file);
-    // Js files are emitted only if option is enabled
-    if !force_js_emit && options.no_emit_for_js_files.is_true() && is_source_file_js(source_file) {
-        return false;
-    }
     // Declaration files are not emitted
     if info.is_declaration_file {
         return false;
@@ -1906,11 +1852,7 @@ fn collect_checker_diagnostics_from_files(
 pub fn get_syntactic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
     collect_diagnostics(source_file, &mut |file| {
         let info = source_file_info(file);
-        info.diagnostics
-            .iter()
-            .chain(info.js_diagnostics.iter())
-            .cloned()
-            .collect()
+        info.diagnostics.iter().cloned().collect()
     })
 }
 
@@ -1988,23 +1930,12 @@ pub fn skip_type_checking(source_file: Node, ignore_no_check: bool) -> bool {
 
 // Go: compiler/program.go:885 canIncludeBindAndCheckDiagnostics
 fn can_include_bind_and_check_diagnostics(source_file: Node) -> bool {
-    let options = &prog().options;
     let info = source_file_info(source_file);
     if info.check_js_directive.is_some_and(|d| !d.enabled) {
         return false;
     }
-    // #4712: no ScriptKindExternal.
-    if info.script_kind == ScriptKind::TS {
-        return true;
-    }
-    let is_js = info.script_kind == ScriptKind::JS || info.script_kind == ScriptKind::JSX;
-    let is_check_js = is_js && is_check_js_enabled_for_file(source_file, options);
-    let is_plain_js = is_plain_js_file(source_file, options.check_js);
-    // By default, only type-check .ts, .tsx, plain JS, and checked JS
-    // - plain JS: .js files with no // ts-check and checkJs: undefined
-    // - check JS: .js files with either // ts-check or checkJs: true
-    // #4712: no ScriptKindDeferred.
-    is_plain_js || is_check_js
+    // #4712: no ScriptKindExternal, no ScriptKindDeferred.
+    info.script_kind == ScriptKind::TS
 }
 
 // Go: compiler/program.go:1492 GetGlobalDiagnostics
@@ -2091,7 +2022,6 @@ pub fn get_bind_and_check_diagnostics_with_checker(
     source_file: Node,
     include_deferred_globals: bool,
 ) -> Vec<Diagnostic> {
-    let compiler_options = &prog().options;
     if skip_type_checking(source_file, false) {
         return Vec::new();
     }
@@ -2122,19 +2052,6 @@ pub fn get_bind_and_check_diagnostics_with_checker(
                 }
             }
         }
-    }
-
-    let is_plain_js = is_plain_js_file(source_file, compiler_options.check_js);
-    if is_plain_js {
-        diags.retain(|d| is_plain_js_error(d.code));
-        return diags;
-    }
-
-    let info = source_file_info(source_file);
-    let is_js = info.script_kind == ScriptKind::JS || info.script_kind == ScriptKind::JSX;
-    let is_check_js = is_js && is_check_js_enabled_for_file(source_file, compiler_options);
-    if is_check_js {
-        diags.extend(info.jsdoc_diagnostics.iter().cloned());
     }
 
     let (mut filtered, directives_by_line) =
@@ -2504,118 +2421,6 @@ pub fn get_diagnostics_of_any_program(
         }
     }
     all_diagnostics
-}
-
-// Go: compiler/program.go:2417 plainJSErrors
-// PORT: built on each call from the generated message statics (a static set
-// cannot read them at compile time). It is only used for plain JS files.
-fn is_plain_js_error(code: i32) -> bool {
-    let messages: [&'static crate::diagnostics::Message; 93] = [
-        // binder errors
-        diag::Cannot_redeclare_block_scoped_variable_0,
-        diag::A_module_cannot_have_multiple_default_exports,
-        diag::Another_export_default_is_here,
-        diag::The_first_export_default_is_here,
-        diag::Identifier_expected_0_is_a_reserved_word_at_the_top_level_of_a_module,
-        diag::Identifier_expected_0_is_a_reserved_word_in_strict_mode_Modules_are_automatically_in_strict_mode,
-        diag::Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here,
-        diag::X_constructor_is_a_reserved_word,
-        diag::X_delete_cannot_be_called_on_an_identifier_in_strict_mode,
-        diag::Code_contained_in_a_class_is_evaluated_in_JavaScript_s_strict_mode_which_does_not_allow_this_use_of_0_For_more_information_see_https_Colon_Slash_Slashdeveloper_mozilla_org_Slashen_US_Slashdocs_SlashWeb_SlashJavaScript_SlashReference_SlashStrict_mode,
-        diag::Invalid_use_of_0_Modules_are_automatically_in_strict_mode,
-        diag::Invalid_use_of_0_in_strict_mode,
-        diag::A_label_is_not_allowed_here,
-        diag::X_with_statements_are_not_allowed_in_strict_mode,
-        // grammar errors
-        diag::A_break_statement_can_only_be_used_within_an_enclosing_iteration_or_switch_statement,
-        diag::A_break_statement_can_only_jump_to_a_label_of_an_enclosing_statement,
-        diag::A_class_declaration_without_the_default_modifier_must_have_a_name,
-        diag::A_class_member_cannot_have_the_0_keyword,
-        diag::A_comma_expression_is_not_allowed_in_a_computed_property_name,
-        diag::A_continue_statement_can_only_be_used_within_an_enclosing_iteration_statement,
-        diag::A_continue_statement_can_only_jump_to_a_label_of_an_enclosing_iteration_statement,
-        diag::A_default_clause_cannot_appear_more_than_once_in_a_switch_statement,
-        diag::A_default_export_must_be_at_the_top_level_of_a_file_or_module_declaration,
-        // ts#64640
-        diag::A_deferred_import_must_specify_a_namespace_binding,
-        diag::A_definite_assignment_assertion_is_not_permitted_in_this_context,
-        diag::A_destructuring_declaration_must_have_an_initializer,
-        diag::A_get_accessor_cannot_have_parameters,
-        diag::A_rest_element_cannot_contain_a_binding_pattern,
-        diag::A_rest_element_cannot_have_a_property_name,
-        diag::A_rest_element_cannot_have_an_initializer,
-        diag::A_rest_element_must_be_last_in_a_destructuring_pattern,
-        diag::A_rest_parameter_cannot_have_an_initializer,
-        diag::A_rest_parameter_must_be_last_in_a_parameter_list,
-        diag::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma,
-        diag::A_return_statement_cannot_be_used_inside_a_class_static_block,
-        diag::A_set_accessor_cannot_have_rest_parameter,
-        diag::A_set_accessor_must_have_exactly_one_parameter,
-        // ts#63915
-        diag::A_source_phase_import_must_specify_a_local_binding,
-        diag::An_export_declaration_can_only_be_used_at_the_top_level_of_a_module,
-        diag::An_export_declaration_cannot_have_modifiers,
-        diag::An_import_declaration_can_only_be_used_at_the_top_level_of_a_module,
-        diag::An_import_declaration_cannot_have_modifiers,
-        diag::An_object_member_cannot_be_declared_optional,
-        diag::Argument_of_dynamic_import_cannot_be_spread_element,
-        diag::Cannot_assign_to_private_method_0_Private_methods_are_not_writable,
-        diag::Cannot_redeclare_identifier_0_in_catch_clause,
-        diag::Catch_clause_variable_cannot_have_an_initializer,
-        diag::Classes_can_only_extend_a_single_class,
-        diag::Classes_may_not_have_a_field_named_constructor,
-        diag::Did_you_mean_to_use_a_Colon_An_can_only_follow_a_property_name_when_the_containing_object_literal_is_part_of_a_destructuring_pattern,
-        diag::Duplicate_label_0,
-        diag::Dynamic_imports_can_only_accept_a_module_specifier_and_an_optional_set_of_attributes_as_arguments,
-        diag::X_for_await_loops_cannot_be_used_inside_a_class_static_block,
-        diag::Jump_target_cannot_cross_function_boundary,
-        diag::Line_terminator_not_permitted_before_arrow,
-        diag::Modifiers_cannot_appear_here,
-        // ts#63915
-        diag::Named_and_namespace_imports_are_not_allowed_in_a_source_phase_import,
-        diag::Only_a_single_variable_declaration_is_allowed_in_a_for_in_statement,
-        diag::Only_a_single_variable_declaration_is_allowed_in_a_for_of_statement,
-        // ts#63915
-        diag::Optional_chaining_cannot_be_used_with_import_source,
-        diag::Private_identifiers_are_not_allowed_outside_class_bodies,
-        diag::Private_identifiers_are_only_allowed_in_class_bodies_and_may_only_be_used_as_part_of_a_class_member_declaration_property_access_or_on_the_left_hand_side_of_an_in_expression,
-        diag::Property_0_is_not_accessible_outside_class_1_because_it_has_a_private_identifier,
-        // ts#63915
-        diag::Source_phase_imports_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls,
-        // ts#63915
-        diag::Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve,
-        diag::Tagged_template_expressions_are_not_permitted_in_an_optional_chain,
-        diag::The_left_hand_side_of_a_for_of_statement_may_not_be_async,
-        diag::The_variable_declaration_of_a_for_in_statement_cannot_have_an_initializer,
-        diag::The_variable_declaration_of_a_for_of_statement_cannot_have_an_initializer,
-        diag::Trailing_comma_not_allowed,
-        diag::Variable_declaration_list_cannot_be_empty,
-        diag::X_0_and_1_operations_cannot_be_mixed_without_parentheses,
-        diag::X_0_expected,
-        // ts#63915
-        diag::X_0_is_not_a_valid_meta_property_for_keyword_import_Did_you_mean_meta_defer_or_source,
-        diag::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2,
-        diag::X_0_list_cannot_be_empty,
-        diag::X_0_modifier_already_seen,
-        diag::X_0_modifier_cannot_appear_on_a_constructor_declaration,
-        diag::X_0_modifier_cannot_appear_on_a_module_or_namespace_element,
-        diag::X_0_modifier_cannot_appear_on_a_parameter,
-        diag::X_0_modifier_cannot_appear_on_class_elements_of_this_kind,
-        diag::X_0_modifier_cannot_be_used_here,
-        diag::X_0_modifier_must_precede_1_modifier,
-        diag::X_0_declarations_can_only_be_declared_inside_a_block,
-        diag::X_0_declarations_must_be_initialized,
-        diag::X_extends_clause_already_seen,
-        diag::X_let_is_not_allowed_to_be_used_as_a_name_in_let_or_const_declarations,
-        diag::Class_constructor_may_not_be_a_generator,
-        diag::Class_constructor_may_not_be_an_accessor,
-        diag::X_await_expressions_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules,
-        diag::X_await_using_statements_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules,
-        diag::Private_field_0_must_be_declared_in_an_enclosing_class,
-        // Type errors
-        diag::This_condition_will_always_return_0_since_JavaScript_compares_objects_by_reference_not_value,
-    ];
-    messages.iter().any(|m| m.code() as i32 == code)
 }
 
 // ---------------------------------------------------------------------------

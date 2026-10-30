@@ -64,13 +64,6 @@ fn test_is_js_doc_type_expression_or_child() {
 
         let js_doc_type = with_fields(type_reference(), NodeFlags::JS_DOC, Node::NIL);
         let js_doc_type_child = with_fields(f.new_identifier("a"), NodeFlags::JS_DOC, js_doc_type);
-        let reparsed_type = with_fields(
-            f.new_type_literal_node(NodeList::NIL),
-            NodeFlags::REPARSED,
-            Node::NIL,
-        );
-        let reparsed_type_child =
-            with_fields(f.new_identifier("b"), NodeFlags::REPARSED, reparsed_type);
         let ordinary_type = with_fields(type_reference(), NodeFlags::NONE, Node::NIL);
         let js_doc_tag = with_fields(
             f.new_js_doc_parameter_or_property_tag(
@@ -96,8 +89,6 @@ fn test_is_js_doc_type_expression_or_child() {
             ("type expression", type_expression, true),
             ("JSDoc type", js_doc_type, true),
             ("JSDoc type child", js_doc_type_child, true),
-            ("reparsed type", reparsed_type, true),
-            ("reparsed type child", reparsed_type_child, true),
             ("ordinary type", ordinary_type, false),
             ("other JSDoc child", js_doc_tag_child, false),
         ];

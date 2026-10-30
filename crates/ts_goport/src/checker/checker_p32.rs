@@ -757,9 +757,6 @@ impl Checker {
             SyntaxKind::SatisfiesExpression => {
                 return self.get_type_from_type_node(parent.type_());
             }
-            SyntaxKind::ExportAssignment => {
-                return self.try_get_type_from_type_node(parent);
-            }
             SyntaxKind::ImportAttribute => {
                 return self.get_contextual_import_attribute_type(parent);
             }
@@ -1486,11 +1483,6 @@ impl Checker {
         context_flags: ContextFlags,
     ) -> TypeId {
         let binary = node.parent();
-        // PORT: Go reads the `Type` field of `*ast.BinaryExpression` (a JSDoc cast type); `type_()` returns it.
-        let t = binary.type_();
-        if t.is_some() {
-            return self.get_type_from_type_node(t);
-        }
         match binary.operator_token().kind() {
             SyntaxKind::EqualsToken
             | SyntaxKind::AmpersandAmpersandEqualsToken
@@ -1500,12 +1492,10 @@ impl Checker {
                 // unless it's an assignment declaration.
                 if node == binary.right() {
                     let target = get_leftmost_expression(binary.left(), false);
-                    if !(is_identifier(target) && {
-                        let s = self.get_resolved_symbol(target);
-                        self.sym(s).flags.intersects(SymbolFlags::MODULE_EXPORTS)
-                    }) {
-                        return self.get_contextual_type_for_assignment_expression(binary);
+                    if is_identifier(target) {
+                        self.get_resolved_symbol(target);
                     }
+                    return self.get_contextual_type_for_assignment_expression(binary);
                 }
             }
             SyntaxKind::BarBarToken | SyntaxKind::QuestionQuestionToken => {
@@ -1548,14 +1538,6 @@ impl Checker {
                 SyntaxKind::Identifier => {
                     let resolved = self.get_resolved_symbol(expr);
                     let symbol = self.get_export_symbol_of_value_symbol_if_exported(resolved);
-                    if self
-                        .sym(symbol)
-                        .flags
-                        .intersects(SymbolFlags::MODULE_EXPORTS)
-                    {
-                        // No contextual type for an expression of the form 'module.exports = expr'.
-                        return TypeId::NIL;
-                    }
                     if binary.symbol().is_some() {
                         // We have an assignment declaration (a binary expression with a symbol assigned by the binder) of the form
                         // 'F.id = expr' or 'F[xxx] = expr'. If 'F' is declared as a variable with a type annotation, we can obtain a

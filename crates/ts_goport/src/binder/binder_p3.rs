@@ -74,12 +74,10 @@ fn p3_has_flow_node_data(node: Node) -> bool {
             | SyntaxKind::ClassDeclaration
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::EnumDeclaration
             | SyntaxKind::ModuleBlock
             | SyntaxKind::NotEmittedStatement
             | SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
             | SyntaxKind::ExportAssignment
             | SyntaxKind::NamespaceExportDeclaration
             | SyntaxKind::ModuleDeclaration
@@ -623,11 +621,9 @@ impl Binder {
             self.bind(expr.right);
             self.in_assignment_pattern = true;
             self.bind(expr.left);
-            self.bind(expr.type_);
         } else {
             self.in_assignment_pattern = true;
             self.bind(expr.left);
-            self.bind(expr.type_);
             self.in_assignment_pattern = false;
             self.bind(expr.operator_token);
             self.bind(expr.right);
@@ -686,7 +682,6 @@ impl Binder {
             let left = expr.left;
             let right = expr.right;
             self.bind(left);
-            self.bind(expr.type_);
             if operator == SyntaxKind::CommaToken {
                 self.maybe_bind_expression_flow_if_call(left);
             }
@@ -1219,7 +1214,6 @@ impl<'a> BindFrames<'a> {
                 BindStage::Right => {
                     let b = &mut *self.b;
                     b.binary_frames[top].stage = BindStage::End;
-                    b.bind(expr.type_);
                     if expr.operator == SyntaxKind::CommaToken {
                         b.maybe_bind_expression_flow_if_call(expr.left);
                     }
@@ -1437,7 +1431,7 @@ impl Binder {
 
 impl Binder {
     /// Go `newSymbol(flags, name)`, then `addDeclarationToSymbol(symbol,
-    /// node, includes)` and `symbol.Parent = parent`: `declare_symbol_ex`
+    /// node, includes)` and `symbol.Parent = parent`: `declare_symbol`
     /// for a name that its table does not hold yet. The caller writes the
     /// table.
     // PERF: parsefast1 item 2. The symbol is pushed with all its fields, as
@@ -1528,7 +1522,6 @@ pub fn get_container_flags_of_kind(node: Node, kind: SyntaxKind) -> ContainerFla
         }
         SyntaxKind::ModuleDeclaration
         | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration
         | SyntaxKind::MappedType
         | SyntaxKind::IndexSignature => {
             return ContainerFlags::IS_CONTAINER | ContainerFlags::HAS_LOCALS;

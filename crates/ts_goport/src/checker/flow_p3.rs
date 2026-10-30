@@ -1367,7 +1367,6 @@ impl Checker {
             }
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::EnumDeclaration => {
                 return false;
             }

@@ -122,12 +122,6 @@ impl Checker {
 
 // Go: checker/utilities.go:1139 isClassInstanceProperty
 pub fn is_class_instance_property(node: Node) -> bool {
-    if is_in_js_file(node) && is_expando_property_declaration(node) {
-        let left = node.left();
-        return (!is_bindable_static_access_expression(left, false /*excludeThisKeyword*/)
-            || !is_prototype_access(left.expression()))
-            && !is_bindable_static_name_expression(left, true /*excludeThisKeyword*/);
-    }
     node.parent().is_some()
         && is_class_like(node.parent())
         && is_property_declaration(node)
@@ -199,7 +193,6 @@ pub fn is_in_ambient_or_type_node(node: Node) -> bool {
                 kind,
                 SyntaxKind::InterfaceDeclaration
                     | SyntaxKind::TypeAliasDeclaration
-                    | SyntaxKind::JsTypeAliasDeclaration
                     | SyntaxKind::TypeLiteral
             )
         })
@@ -252,12 +245,10 @@ pub fn can_have_flow_node(node: Node) -> bool {
             | SyntaxKind::ClassDeclaration
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::EnumDeclaration
             | SyntaxKind::ModuleBlock
             | SyntaxKind::NotEmittedStatement
             | SyntaxKind::ImportDeclaration
-            | SyntaxKind::JsImportDeclaration
             | SyntaxKind::ExportAssignment
             | SyntaxKind::NamespaceExportDeclaration
             | SyntaxKind::ModuleDeclaration
@@ -1341,89 +1332,6 @@ pub fn node_starts_new_lexical_environment(node: Node) -> bool {
             | SyntaxKind::ModuleDeclaration
             | SyntaxKind::SourceFile
     )
-}
-
-impl Checker {
-    // Go: checker/utilities.go:1856 isUncheckedJSSuggestion
-    // Determines whether a did-you-mean error should be a suggestion in an unchecked JS file.
-    // Only applies to unchecked JS files without checkJS, // @ts-check or // @ts-nocheck
-    // It does not suggest when the suggestion:
-    // - Is from a global file that is different from the reference file, or
-    // - (optionally) Is a class, or is a this.x property access expression
-    pub fn is_unchecked_js_suggestion(
-        &self,
-        node: Node,
-        suggestion: SymbolId,
-        exclude_classes: bool,
-    ) -> bool {
-        let file = get_source_file_of_node(node);
-        if file.is_some() {
-            let info = source_file_info(file);
-            if self.compiler_options.check_js.is_unknown()
-                && info.check_js_directive.is_none()
-                && (info.script_kind == ScriptKind::JS || info.script_kind == ScriptKind::JSX)
-            {
-                let mut declaration_file = Node::NIL;
-                if suggestion.is_some() {
-                    if let Some(&first_declaration) = self.sym(suggestion).declarations.first() {
-                        if first_declaration.is_some() {
-                            declaration_file = get_source_file_of_node(first_declaration);
-                        }
-                    }
-                }
-                let suggestion_has_no_extends = suggestion.is_nil() || {
-                    let value_declaration = self.sym(suggestion).value_declaration;
-                    value_declaration.is_nil()
-                        || !is_class_like(value_declaration)
-                        || !get_extends_heritage_clause_elements(value_declaration).is_empty()
-                };
-                return !(file != declaration_file
-                    && declaration_file.is_some()
-                    && is_global_source_file(declaration_file))
-                    && !(exclude_classes
-                        && suggestion.is_some()
-                        && self.sym(suggestion).flags.intersects(SymbolFlags::CLASS)
-                        && suggestion_has_no_extends)
-                    && !(node.is_some()
-                        && exclude_classes
-                        && is_property_access_expression(node)
-                        && node.expression().kind() == SyntaxKind::ThisKeyword
-                        && suggestion_has_no_extends);
-            }
-        }
-        false
-    }
-
-    // Go: checker/utilities.go:1886 isJSLiteralType
-    // Returns if a type is or consists of a JSLiteral object type
-    // In addition to objects which are directly literals,
-    // * unions where every element is a jsliteral
-    // * intersections where at least one element is a jsliteral
-    // * and instantiable types constrained to a jsliteral
-    // Should all count as literals and not print errors on access or assignment of possibly existing properties.
-    // This mirrors the behavior of the index signature propagation, to which this behaves similarly (but doesn't affect assignability or inference).
-    pub fn is_js_literal_type(&mut self, t: TypeId) -> bool {
-        if self.no_implicit_any {
-            return false;
-            // Flag is meaningless under `noImplicitAny` mode
-        }
-        if self.ty(t).object_flags.intersects(ObjectFlags::JS_LITERAL) {
-            return true;
-        }
-        if self.ty(t).flags.intersects(TypeFlags::UNION) {
-            let types = self.ty(t).types_list();
-            return types.into_iter().all(|u| self.is_js_literal_type(u));
-        }
-        if self.ty(t).flags.intersects(TypeFlags::INTERSECTION) {
-            let types = self.ty(t).types_list();
-            return types.into_iter().any(|u| self.is_js_literal_type(u));
-        }
-        if self.ty(t).flags.intersects(TypeFlags::INSTANTIABLE) {
-            let constraint = self.get_resolved_base_constraint(t, &[]);
-            return constraint != t && self.is_js_literal_type(constraint);
-        }
-        false
-    }
 }
 
 // Go: checker/utilities.go:1909 DiagnosticDetails

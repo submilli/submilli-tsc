@@ -796,7 +796,6 @@ impl Checker {
             return vec![sig];
         }
         let base_type_node = self.get_base_type_node_of_class(class_type);
-        let is_java_script = declaration.is_some() && is_in_js_file(declaration);
         let type_arguments = self.get_type_arguments_from_node(base_type_node);
         let type_arg_count = type_arguments.len() as i32;
         let mut result: Vec<SignatureId> = Vec::new();
@@ -805,15 +804,12 @@ impl Checker {
             let min_type_argument_count =
                 self.get_min_type_argument_count(&base_sig_type_parameters);
             let type_param_count = base_sig_type_parameters.len() as i32;
-            if is_java_script
-                || type_arg_count >= min_type_argument_count && type_arg_count <= type_param_count
-            {
+            if type_arg_count >= min_type_argument_count && type_arg_count <= type_param_count {
                 let sig = if type_param_count != 0 {
                     let filled = self.fill_missing_type_arguments(
                         &type_arguments,
                         &base_sig_type_parameters,
                         min_type_argument_count,
-                        is_java_script,
                     );
                     self.create_signature_instantiation(base_sig, &filled)
                 } else {

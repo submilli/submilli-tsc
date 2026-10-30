@@ -998,13 +998,10 @@ impl Checker {
         // Source and target are types originating in the same generic type alias declaration.
         // Simply infer from source type arguments to target type arguments, with defaults applied.
         let params_len = self.type_alias_links.get(sa.symbol).type_parameters.len();
-        let node_is_in_js_file = is_in_js_file(self.sym(sa.symbol).value_declaration);
-        // PERF: when no argument is missing and the alias is not in a
-        // JS file, Go fillMissingTypeArguments returns its input and
+        // PERF: when no argument is missing, Go fillMissingTypeArguments returns its input and
         // getMinTypeArgumentCount only reads declarations, so the
         // argument lists are read in place, without the copies.
         if params_len != 0
-            && !node_is_in_js_file
             && sa.type_arguments.len() >= params_len
             && ta.type_arguments.len() >= params_len
         {
@@ -1014,18 +1011,10 @@ impl Checker {
         }
         let params = self.type_alias_links.get(sa.symbol).type_parameters.clone();
         let min_params = self.get_min_type_argument_count(&params);
-        let source_types = self.fill_missing_type_arguments(
-            &sa.type_arguments,
-            &params,
-            min_params,
-            node_is_in_js_file,
-        );
-        let target_types = self.fill_missing_type_arguments(
-            &ta.type_arguments,
-            &params,
-            min_params,
-            node_is_in_js_file,
-        );
+        let source_types =
+            self.fill_missing_type_arguments(&sa.type_arguments, &params, min_params);
+        let target_types =
+            self.fill_missing_type_arguments(&ta.type_arguments, &params, min_params);
         let variances = self.get_alias_variances(sa.symbol);
         self.infer_from_type_arguments(n, &source_types, &target_types, &variances);
     }

@@ -144,24 +144,6 @@ impl Checker {
         self.create_tuple_type_ex(&element_types, &element_infos, readonly)
     }
 
-    // Go: checker/checker.go:17291 widenTypeInferredFromInitializer
-    pub fn widen_type_inferred_from_initializer(&mut self, declaration: Node, t: TypeId) -> TypeId {
-        let widened = self.get_widened_literal_type_for_initializer(declaration, t);
-        if is_in_js_file(declaration) {
-            if self.is_empty_literal_type(widened) {
-                let any_type = self.any_type;
-                self.report_implicit_any(declaration, any_type, WideningKind::NORMAL);
-                return self.any_type;
-            }
-            if self.is_empty_array_literal_type(widened) {
-                let any_array_type = self.any_array_type;
-                self.report_implicit_any(declaration, any_array_type, WideningKind::NORMAL);
-                return self.any_array_type;
-            }
-        }
-        widened
-    }
-
     // Go: checker/checker.go:17306 getWidenedLiteralTypeForInitializer
     pub fn get_widened_literal_type_for_initializer(
         &mut self,
@@ -201,21 +183,9 @@ impl Checker {
     // Go: checker/checker.go:17321 getTypeOfFuncClassEnumModuleWorker
     pub fn get_type_of_func_class_enum_module_worker(&mut self, symbol: SymbolId) -> TypeId {
         let flags = self.sym(symbol).flags;
-        let value_declaration = self.sym(symbol).value_declaration;
         if flags.intersects(SymbolFlags::MODULE) && self.is_shorthand_ambient_module_symbol(symbol)
         {
             return self.any_type;
-        } else if flags.intersects(SymbolFlags::VALUE_MODULE)
-            && value_declaration.is_some()
-            && is_source_file(value_declaration)
-            && with_source_file_info(value_declaration, |info| info.common_js_module_indicator)
-                .is_some()
-        {
-            let resolved_module =
-                self.resolve_external_module_symbol(symbol, false /*dontResolveAlias*/);
-            if resolved_module != symbol {
-                return self.get_type_of_symbol(resolved_module);
-            }
         }
         let t = self.new_object_type(ObjectFlags::ANONYMOUS, symbol);
         if flags.intersects(SymbolFlags::CLASS) {

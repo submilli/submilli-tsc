@@ -684,29 +684,7 @@ impl Checker {
         }
         self.check_class_like_declaration(node);
         self.check_source_elements(node.members());
-        // ts#64646, Go N' checker.go:4321
-        self.check_constructor_declared_properties(node);
         self.register_for_unused_identifiers_check(node);
-    }
-
-    // Go: checker/checker.go:4347 checkConstructorDeclaredProperties (ts#64646, Go N')
-    // Gets the type of each JS property that the class constructor declares,
-    // so the diagnostics of its type do not depend on what is checked first.
-    pub fn check_constructor_declared_properties(&mut self, node: Node) {
-        if !is_in_js_file(node) {
-            return;
-        }
-        let symbol = self.get_symbol_of_declaration(node);
-        let class_type = self.get_declared_type_of_symbol(symbol);
-        let properties = self.get_properties_of_type(class_type);
-        for property in properties.iter().copied() {
-            let (kind, constructor) = self.is_constructor_declared_this_property(property);
-            if kind == ThisAssignmentDeclarationKind::THIS_ASSIGNMENT_DECLARATION_CONSTRUCTOR
-                && constructor.parent() == node
-            {
-                self.get_type_of_symbol(property);
-            }
-        }
     }
 
     // Go: checker/checker.go:4359 checkClassLikeDeclaration
@@ -736,7 +714,6 @@ impl Checker {
             if !base_types.is_empty() {
                 let base_type = base_types[0];
                 let base_constructor_type = self.get_base_constructor_type_of_class(class_type);
-                self.check_js_doc_augments_tag_matches_extends(node, base_type_node, base_type);
                 let static_base_type = self.get_apparent_type(base_constructor_type);
                 self.check_base_type_accessibility(static_base_type, base_type_node);
                 self.check_source_element(base_type_node.expression());
@@ -898,65 +875,6 @@ impl Checker {
         self.check_index_constraints(static_type, symbol, true /*isStaticIndex*/);
         self.check_class_or_interface_for_duplicate_index_signatures(node);
         self.check_property_initialization(node);
-    }
-
-    // Go: checker/jsdoc.go:103 checkJSDocAugmentsTagMatchesExtends
-    // PORT: Go moved it to jsdoc.go (#64072); the port keeps it beside its caller.
-    pub fn check_js_doc_augments_tag_matches_extends(
-        &mut self,
-        node: Node,
-        base_type_node: Node,
-        base_type: TypeId,
-    ) {
-        if !is_in_js_file(node) {
-            return;
-        }
-        let file = get_source_file_of_node(node);
-        for j in node.eager_js_doc(file).to_vec() {
-            let tags = j.tags();
-            if tags.is_nil() {
-                continue;
-            }
-            for tag in tags.nodes().to_vec() {
-                if tag.kind() != SyntaxKind::JsDocAugmentsTag {
-                    continue;
-                }
-                let source_type_node = tag.class_name();
-                let source_type = self.get_type_from_type_node(source_type_node);
-                let source_name =
-                    get_identifier_from_entity_name_expression(source_type_node.expression());
-                if is_entity_name_expression(base_type_node.expression()) {
-                    if self.is_type_identical_to(source_type, base_type) {
-                        continue;
-                    }
-                    let target_name =
-                        get_identifier_from_entity_name_expression(base_type_node.expression());
-                    if target_name.is_some() && source_name.is_some() {
-                        self.error(
-                            source_name,
-                            diag::JSDoc_0_1_does_not_match_the_extends_2_clause,
-                            args![
-                                tag.tag_name().text(),
-                                source_name.text(),
-                                target_name.text()
-                            ],
-                        );
-                    }
-                } else if source_name.is_some()
-                    && !self.is_type_assignable_to(base_type, source_type)
-                {
-                    self.error(
-                        source_name,
-                        diag::JSDoc_0_1_does_not_match_the_extends_2_clause,
-                        args![
-                            tag.tag_name().text(),
-                            source_name.text(),
-                            get_text_of_node(base_type_node.expression())
-                        ],
-                    );
-                }
-            }
-        }
     }
 
     // Go: checker/checker.go:4462 checkClassForStaticPropertyNameConflicts
@@ -1630,7 +1548,6 @@ impl Checker {
         member: SymbolId,
         error_node: Node,
     ) -> MemberOverrideStatus {
-        let is_js = is_in_js_file(node);
         let value_declaration = self.sym(member).value_declaration;
         if member_has_override_modifier
             && value_declaration.is_some()
@@ -1639,11 +1556,8 @@ impl Checker {
             && self.is_non_bindable_dynamic_name(value_declaration.name())
         {
             if error_node.is_some() {
-                let message = if is_js {
-                    diag::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_name_is_dynamic
-                } else {
-                    diag::This_member_cannot_have_an_override_modifier_because_its_name_is_dynamic
-                };
+                let message =
+                    diag::This_member_cannot_have_an_override_modifier_because_its_name_is_dynamic;
                 self.error(error_node, message, args![]);
             }
             return MemberOverrideStatus::HAS_INVALID_OVERRIDE;
@@ -1673,20 +1587,12 @@ impl Checker {
                     let suggestion =
                         self.get_suggested_symbol_for_nonexistent_class_member(&name, base_type);
                     if suggestion.is_some() {
-                        let message = if is_js {
-                            diag::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1
-                        } else {
-                            diag::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1
-                        };
+                        let message = diag::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0_Did_you_mean_1;
                         let base_string = self.type_to_string_exported(base_with_this);
                         let suggestion_string = self.symbol_to_string(suggestion);
                         self.error(error_node, message, args![base_string, suggestion_string]);
                     } else {
-                        let message = if is_js {
-                            diag::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_it_is_not_declared_in_the_base_class_0
-                        } else {
-                            diag::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0
-                        };
+                        let message = diag::This_member_cannot_have_an_override_modifier_because_it_is_not_declared_in_the_base_class_0;
                         let base_string = self.type_to_string_exported(base_with_this);
                         self.error(error_node, message, args![base_string]);
                     }
@@ -1711,13 +1617,7 @@ impl Checker {
                 if !base_has_abstract {
                     if error_node.is_some() {
                         let message = if member_is_parameter_property {
-                            if is_js {
-                                diag::This_parameter_property_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0
-                            } else {
-                                diag::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0
-                            }
-                        } else if is_js {
-                            diag::This_member_must_have_a_JSDoc_comment_with_an_override_tag_because_it_overrides_a_member_in_the_base_class_0
+                            diag::This_parameter_property_must_have_an_override_modifier_because_it_overrides_a_member_in_base_class_0
                         } else {
                             diag::This_member_must_have_an_override_modifier_because_it_overrides_a_member_in_the_base_class_0
                         };
@@ -1740,11 +1640,7 @@ impl Checker {
             }
         } else if member_has_override_modifier {
             if error_node.is_some() {
-                let message = if is_js {
-                    diag::This_member_cannot_have_a_JSDoc_comment_with_an_override_tag_because_its_containing_class_0_does_not_extend_another_class
-                } else {
-                    diag::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class
-                };
+                let message = diag::This_member_cannot_have_an_override_modifier_because_its_containing_class_0_does_not_extend_another_class;
                 let type_string = self.type_to_string_exported(t);
                 self.error(error_node, message, args![type_string]);
             }

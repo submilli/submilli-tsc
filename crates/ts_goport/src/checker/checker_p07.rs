@@ -239,14 +239,7 @@ impl Checker {
             }
             return;
         }
-        // For a commonjs `const x = require`, validate the alias and exit
         let symbol = self.get_symbol_of_declaration(node);
-        if self.sym(symbol).flags.intersects(SymbolFlags::ALIAS)
-            && is_variable_declaration_initialized_to_require(node)
-        {
-            self.check_alias_symbol(node);
-            return;
-        }
         if is_big_int_literal(name) {
             self.error(
                 name,

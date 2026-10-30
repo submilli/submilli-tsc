@@ -138,22 +138,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: ARC-004, which makes the synthetic arenas and flow nodes checker-
   or program-owned state; then a release drops the whole list.
 
-## I-008 — A JS file accepts a type assertion with no diagnostic
-
-- Repro: `allowJs` and `checkJs`, `a.js` holding `var v = <string>undefined;`
-  (found by the DEL-008 review, 2026-10-30; corpus case
-  `jsFileCompilationTypeAssertions`, excluded as `jsx`).
-- Observed: no diagnostic; `v` is typed `string`. Since DEL-008 (D-046) JS
-  files parse in the standard language variant, so `<string>` is a type
-  assertion, and no JS diagnostic covers a `TypeAssertionExpression`.
-- Pin behavior: the JSX variant parses `<string>` as a JSX element and
-  reports TS17008 and TS1005; Go's JS diagnostics cover `AsExpression` only
-  (parser.go:6855), as the JSX variant never made a type assertion in a JS
-  file.
-- Owner: DEL-010, which deletes JavaScript inputs, so no JS file reaches the
-  checker; `submilli` mode never has JS input (`js-input`). Pick it up only
-  if DEL-010 keeps any JS input.
-
 ## I-009 — A host query can hand `resolve_signature` a decorator
 
 - Repro: call `Checker::get_resolved_signature_exported`,

@@ -824,9 +824,29 @@ fn baseline_parse_config_with(
         &baseline_content,
         &baseline::Options {
             subfolder: "config/tsconfigParsing".into(),
+            expected_edits: removed_js_option_edits(baseline_file_name),
             ..Default::default()
         },
     )
+}
+
+/// The reference files that show the removed JS options (R-13): `checkJs`
+/// no longer backs a spelling suggestion, and `jsconfig.json` no longer
+/// defaults them.
+fn removed_js_option_edits(file_name: &str) -> &'static [(&'static str, &'static str)] {
+    if file_name.starts_with("reports errors for incorrectly cased option names") {
+        &[(
+            "TS5025: \u{1b}[0mUnknown compiler option 'checkjs'. Did you mean 'checkJs'?",
+            "TS5023: \u{1b}[0mUnknown compiler option 'checkjs'.",
+        )]
+    } else if file_name.contains("jsconfig.json") {
+        &[
+            ("  \"allowJs\": true,\n", ""),
+            ("  \"maxNodeModuleJsDepth\": 2,\n", ""),
+        ]
+    } else {
+        &[]
+    }
 }
 
 // Go: tsconfigparsing_test.go:1729 writeJsonReadableText
@@ -1504,21 +1524,6 @@ fn parse_json_config_file_tests() -> Vec<ParseJsonConfigTestCase> {
             ],
         },
         ParseJsonConfigTestCase {
-            title: "generates errors for empty directory",
-            include_compiler_options: false,
-            input: vec![TestConfig {
-                json_text: r#"{
-                "compilerOptions": {
-                    "allowJs": true
-                }
-            }"#,
-                config_file_name: "/apath/tsconfig.json",
-                base_path: "/apath",
-                all_file_list: file_map(&[]),
-                existing_options: None,
-            }],
-        },
-        ParseJsonConfigTestCase {
             title: "generates errors for includes with outDir",
             include_compiler_options: false,
             input: vec![TestConfig {
@@ -1806,41 +1811,6 @@ fn parse_json_config_file_tests() -> Vec<ParseJsonConfigTestCase> {
     "outDir": "./dist",
     "baseUrl": "./src",
     "rootDir": "./src"
-  }
-}"#,
-                    ),
-                    ("/app.ts", ""),
-                ]),
-                existing_options: None,
-            }],
-        },
-        ParseJsonConfigTestCase {
-            title: "null overrides in extended tsconfig - mixed field types",
-            include_compiler_options: true,
-            input: vec![TestConfig {
-                json_text: r#"{
-  "extends": "./tsconfig-base.json",
-  "compilerOptions": {
-    "types": null,
-    "outDir": null,
-    "strict": false,
-    "lib": ["es2022"],
-    "allowJs": null
-  }
-}"#,
-                config_file_name: "tsconfig.json",
-                base_path: "/",
-                all_file_list: file_map(&[
-                    (
-                        "/tsconfig-base.json",
-                        r#"{
-  "compilerOptions": {
-    "types": ["node"],
-    "lib": ["es2020", "dom"],
-    "outDir": "./dist",
-    "strict": true,
-    "allowJs": true,
-    "target": "es2020"
   }
 }"#,
                     ),

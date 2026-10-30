@@ -502,18 +502,12 @@ impl Checker {
                 let previous = declarations[i - 1];
                 if decl.parent() == previous.parent()
                     && decl.kind() == previous.kind()
-                    && (decl.pos() == previous.end()
-                        || previous.flags().intersects(NodeFlags::REPARSED))
+                    && decl.pos() == previous.end()
                 {
                     continue;
                 }
             }
-            // If this is a function or method declaration, get the signature from the @type tag for the sake of optional parameters.
-            // Exclude contextually-typed kinds because we already apply the @type tag to the context, plus applying it here to the initializer would suppress checks that the two are compatible.
-            let mut sig = self.get_signature_of_full_signature_type(decl);
-            if sig.is_nil() {
-                sig = self.get_signature_from_declaration(decl);
-            }
+            let sig = self.get_signature_from_declaration(decl);
             result.push(sig);
         }
         result
@@ -548,25 +542,6 @@ impl Checker {
         let mut min_argument_count: i32 = 0;
         let mut has_this_parameter = false;
         let iife = get_immediately_invoked_function_expression(declaration);
-        let is_untyped_signature_in_js_file = iife.is_nil()
-            && is_in_js_file(declaration)
-            && matches!(
-                kind,
-                SyntaxKind::FunctionExpression
-                    | SyntaxKind::ArrowFunction
-                    | SyntaxKind::MethodDeclaration
-                    | SyntaxKind::GetAccessor
-                    | SyntaxKind::SetAccessor
-                    | SyntaxKind::FunctionDeclaration
-                    | SyntaxKind::Constructor
-            )
-            && params.iter().all(|param| param.type_().is_nil())
-            && self
-                .get_contextual_type(declaration, ContextFlags::SIGNATURE)
-                .is_nil();
-        if is_untyped_signature_in_js_file {
-            flags |= SignatureFlags::IS_UNTYPED_SIGNATURE_IN_JS_FILE;
-        }
         for (i, param) in params.iter().enumerate() {
             let param_node_symbol = param.symbol();
             let mut param_symbol = param_node_symbol;
@@ -690,11 +665,6 @@ impl Checker {
         &mut self,
         declaration: Node,
     ) -> (Vec<TypeId>, u32) {
-        let sig = self.get_signature_of_full_signature_type(declaration);
-        if sig.is_some() {
-            let origin = self.share_type_parameters_origin(sig);
-            return (self.sig(sig).type_parameters().to_vec(), origin);
-        }
         let mut result: Vec<TypeId> = Vec::new();
         for node in declaration.type_parameters().iter() {
             let t = self.get_declared_type_of_type_parameter(node.symbol());
@@ -904,47 +874,6 @@ impl Checker {
             let set_accessor =
                 get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::SetAccessor);
             return self.get_annotated_accessor_type(set_accessor);
-        }
-        self.get_return_type_of_full_signature(declaration)
-    }
-
-    // Go: checker/checker.go:20508 getSignatureOfFullSignatureType
-    pub fn get_signature_of_full_signature_type(&mut self, node: Node) -> SignatureId {
-        if is_in_js_file(node)
-            && (is_function_declaration(node)
-                || is_method_declaration(node)
-                || is_function_expression_or_arrow_function(node))
-            && node.full_signature().is_some()
-        {
-            let t = self.get_type_from_type_node(node.full_signature());
-            return self.get_single_call_signature(t);
-        }
-        SignatureId::NIL
-    }
-
-    // Go: checker/checker.go:20515 getParameterTypeOfFullSignature
-    pub fn get_parameter_type_of_full_signature(&mut self, node: Node, parameter: Node) -> TypeId {
-        let signature = self.get_signature_of_full_signature_type(node);
-        if signature.is_some() {
-            let pos = node
-                .parameters()
-                .iter()
-                .position(|p| p == parameter)
-                .map_or(-1, |p| p as i32);
-            if parameter.dot_dot_dot_token().is_some() {
-                return self.get_rest_type_at_position(signature, pos, false /*readonly*/);
-            } else {
-                return self.get_type_at_position(signature, pos);
-            }
-        }
-        TypeId::NIL
-    }
-
-    // Go: checker/checker.go:20527 getReturnTypeOfFullSignature
-    pub fn get_return_type_of_full_signature(&mut self, node: Node) -> TypeId {
-        let signature = self.get_signature_of_full_signature_type(node);
-        if signature.is_some() {
-            return self.get_return_type_of_signature(signature);
         }
         TypeId::NIL
     }

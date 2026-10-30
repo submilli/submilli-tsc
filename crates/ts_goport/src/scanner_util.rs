@@ -955,19 +955,6 @@ pub fn get_identifier_token(str: &str) -> SyntaxKind {
     SyntaxKind::Identifier
 }
 
-// Go: scanner/scanner.go:2223 IsValidIdentifier
-pub fn is_valid_identifier(s: &str) -> bool {
-    if s.is_empty() {
-        return false;
-    }
-    for (i, ch) in s.char_indices() {
-        if i == 0 && !is_identifier_start(ch) || i != 0 && !is_identifier_part(ch) {
-            return false;
-        }
-    }
-    true
-}
-
 // Go: scanner/scanner.go:2236 isWordCharacter
 // Section 6.1.4
 fn is_word_character(ch: char) -> bool {
@@ -1330,48 +1317,6 @@ fn get_error_range_for_arrow_function(source_file: Node, node: Node) -> TextRang
     TextRange::new(pos, node.end())
 }
 
-// Go: scanner/scanner.go:2555 findOriginatingJSDocSatisfiesTag
-fn find_originating_js_doc_satisfies_tag(source_file: Node, node: Node) -> Node {
-    let target_type = node.type_();
-    if !target_type.flags().intersects(NodeFlags::REPARSED) {
-        return Node::NIL;
-    }
-    let mut current = node.parent();
-    while current.is_some() {
-        if !current.flags().intersects(NodeFlags::HAS_JS_DOC) {
-            current = current.parent();
-            continue;
-        }
-        let mut first_satisfies_tag = Node::NIL;
-        for js_doc in current.eager_js_doc(source_file).iter() {
-            let tags = js_doc.tags();
-            if !tags.is_nil() {
-                for tag in tags.nodes().iter() {
-                    if !is_js_doc_satisfies_tag(tag) {
-                        continue;
-                    }
-                    if first_satisfies_tag.is_nil() {
-                        first_satisfies_tag = tag;
-                    }
-                    let type_expr = tag.type_expression();
-                    if type_expr.is_some() {
-                        let t = type_expr.type_();
-                        // PORT: Go compares `t.Loc == targetType.Loc` (TextRange equality).
-                        if t.is_some()
-                            && t.pos() == target_type.pos()
-                            && t.end() == target_type.end()
-                        {
-                            return tag;
-                        }
-                    }
-                }
-            }
-        }
-        return first_satisfies_tag;
-    }
-    Node::NIL
-}
-
 // Go: scanner/scanner.go:2587 GetErrorRangeForNode
 pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
     let mut error_node = node;
@@ -1388,11 +1333,7 @@ pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
         }
         // This list is a work in progress. Add missing node kinds to improve their error spans
         SyntaxKind::FunctionDeclaration | SyntaxKind::MethodDeclaration => {
-            if node.flags().intersects(NodeFlags::REPARSED) {
-                error_node = node;
-            } else {
-                use_declaration_name = true;
-            }
+            use_declaration_name = true;
         }
         SyntaxKind::VariableDeclaration
         | SyntaxKind::BindingElement
@@ -1405,7 +1346,6 @@ pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
         | SyntaxKind::GetAccessor
         | SyntaxKind::SetAccessor
         | SyntaxKind::TypeAliasDeclaration
-        | SyntaxKind::JsTypeAliasDeclaration
         | SyntaxKind::PropertyDeclaration
         | SyntaxKind::PropertySignature
         | SyntaxKind::NamespaceImport => {
@@ -1431,32 +1371,20 @@ pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
             return get_range_of_token_at_position(source_file, pos);
         }
         SyntaxKind::SatisfiesExpression => {
-            let js_doc_satisfies_tag = find_originating_js_doc_satisfies_tag(source_file, node);
-            if js_doc_satisfies_tag.is_some() {
-                let pos = skip_trivia(
-                    &source_file_text(source_file),
-                    js_doc_satisfies_tag.tag_name().pos(),
-                );
-                return get_range_of_token_at_position(source_file, pos);
-            }
             let pos = skip_trivia(&source_file_text(source_file), node.expression().end());
             return get_range_of_token_at_position(source_file, pos);
         }
         SyntaxKind::Constructor => {
-            if node.flags().intersects(NodeFlags::REPARSED) {
-                error_node = node;
-            } else {
-                let sf_text = source_file_text(source_file);
-                let mut scanner = get_scanner_for_source_file(&sf_text, node.pos());
-                let start = scanner.token_start();
-                while scanner.token() != SyntaxKind::ConstructorKeyword
-                    && scanner.token() != SyntaxKind::StringLiteral
-                    && scanner.token() != SyntaxKind::EndOfFile
-                {
-                    scanner.scan();
-                }
-                return TextRange::new(start, scanner.token_end());
+            let sf_text = source_file_text(source_file);
+            let mut scanner = get_scanner_for_source_file(&sf_text, node.pos());
+            let start = scanner.token_start();
+            while scanner.token() != SyntaxKind::ConstructorKeyword
+                && scanner.token() != SyntaxKind::StringLiteral
+                && scanner.token() != SyntaxKind::EndOfFile
+            {
+                scanner.scan();
             }
+            return TextRange::new(start, scanner.token_end());
         }
         _ => {}
     }
@@ -1701,10 +1629,7 @@ fn is_js_doc_type_expression_or_child(node: Node) -> bool {
     if is_js_doc_type_expression(node) {
         return true;
     }
-    if !node
-        .flags()
-        .intersects(NodeFlags::JS_DOC | NodeFlags::REPARSED)
-    {
+    if !node.flags().intersects(NodeFlags::JS_DOC) {
         return false;
     }
     let mut current = node;
@@ -1768,27 +1693,6 @@ pub fn get_text_of_node_from_source_text(
     let mut text = go_cut_slice(source_text, pos as usize, node.end() as usize);
     if is_js_doc_type_expression_or_child(node) {
         text = Cow::Owned(normalize_js_doc_type_source_text(&text));
-    }
-    if node
-        .flags()
-        .intersects(NodeFlags::REPARSER_TRANSFORMED_LITERAL)
-    {
-        // This is similar to `getLiteralTextOfNode` in the printer, but without the context of an `emitContext` to provide overrides
-        if is_string_literal(node) {
-            if node.token_flags().intersects(TokenFlags::SINGLE_QUOTE) {
-                return format!("'{text}'");
-            }
-            return format!("\"{text}\"");
-        } else if is_identifier(node) {
-            return node.text().to_string();
-        }
-        // Only the above node kinds are currently transformed into one another by the reparser, requiring the textual remapping.
-        // (Any reamppings done by emit transforms are handled by `getLiteralTextOfNode` in the printer)
-        // Fail on any other kinds.
-        crate::gostd::debug::fail_bad_syntax_kind(
-            node.kind(),
-            Some("Unexpected reparser-transformed node kind"),
-        );
     }
     text.into_owned()
 }
@@ -4578,35 +4482,6 @@ mod tests {
             assert!(!text.is_empty(), "{kind:?}");
             assert_eq!(string_to_token(text), kind, "{text}");
         }
-    }
-}
-
-#[cfg(test)]
-mod debug_site_tests {
-    use super::get_text_of_node_from_source_text;
-    use crate::core::go_panic_text;
-    use crate::prelude::*;
-
-    // Go `GetTextOfNodeFromSourceText` (scanner/utilities.go:97) runs
-    // `debug.FailBadSyntaxKind(node, "Unexpected reparser-transformed node kind")`
-    // for a reparser-transformed literal that is not a string literal or an
-    // identifier. The reparser makes no such node, so the test sets the flag
-    // on a synthetic numeric literal (the nodes of a parsed file are frozen).
-    #[test]
-    fn reparser_transformed_numeric_literal_is_a_go_debug_failure() {
-        let literal = NodeFactory::new().new_numeric_literal("1", TokenFlags::NONE);
-        set_node_loc(literal, TextRange::new(0, 1));
-        set_node_flags(
-            literal,
-            literal.flags() | NodeFlags::REPARSER_TRANSFORMED_LITERAL,
-        );
-        let got = go_panic_text(|| {
-            get_text_of_node_from_source_text("1;", literal, false);
-        });
-        assert_eq!(
-            got,
-            "Debug failure. Unexpected reparser-transformed node kind\nNode KindNumericLiteral was unexpected."
-        );
     }
 }
 

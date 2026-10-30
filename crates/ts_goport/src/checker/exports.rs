@@ -516,14 +516,8 @@ impl Checker {
         type_arguments: &[TypeId],
         type_parameters: &[TypeId],
         min_type_argument_count: i32,
-        is_java_script_implicit_any: bool,
     ) -> Vec<TypeId> {
-        self.fill_missing_type_arguments(
-            type_arguments,
-            type_parameters,
-            min_type_argument_count,
-            is_java_script_implicit_any,
-        )
+        self.fill_missing_type_arguments(type_arguments, type_parameters, min_type_argument_count)
     }
 
     // Go: checker/exports.go:370 GetMinTypeArgumentCount

@@ -40,14 +40,8 @@ impl NodeData<'_> {
                 kind,
                 SyntaxKind::JsDocParameterTag | SyntaxKind::JsDocPropertyTag
             ),
-            Self::TypeAliasDeclaration(_) => matches!(
-                kind,
-                SyntaxKind::TypeAliasDeclaration | SyntaxKind::JsTypeAliasDeclaration
-            ),
-            Self::ImportDeclaration(_) => matches!(
-                kind,
-                SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration
-            ),
+            Self::TypeAliasDeclaration(_) => kind == SyntaxKind::TypeAliasDeclaration,
+            Self::ImportDeclaration(_) => kind == SyntaxKind::ImportDeclaration,
             Self::ParameterDeclaration(_) => kind == SyntaxKind::Parameter,
             Self::CallSignatureDeclaration(_) => kind == SyntaxKind::CallSignature,
             Self::ConstructSignatureDeclaration(_) => kind == SyntaxKind::ConstructSignature,
@@ -97,9 +91,6 @@ impl NodeFlags {
     /// identifiers for `IdentifierHasExtendedUnicodeEscape`, so consumers must
     /// not infer the binder fact from a parser-owned identifier flag.
     pub const CONTAINS_THIS: Self = Self(1 << 7);
-
-    /// The node was parsed in JavaScript source context.
-    pub const JAVASCRIPT_FILE: Self = Self(1 << 16);
 }
 
 impl ModifierFlags {

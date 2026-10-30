@@ -591,22 +591,6 @@ pub fn position_is_synthesized(pos: i32) -> bool {
     pos < 0
 }
 
-// Go: ast/utilities.go:138 FindLastVisibleNode
-pub fn find_last_visible_node(nodes: &[Node]) -> Node {
-    let mut from_end = 1usize;
-    while from_end <= nodes.len()
-        && nodes[nodes.len() - from_end]
-            .flags()
-            .intersects(NodeFlags::REPARSED)
-    {
-        from_end += 1;
-    }
-    if from_end <= nodes.len() {
-        return nodes[nodes.len() - from_end];
-    }
-    Node::NIL
-}
-
 // Go: ast/utilities.go:149 NodeKindIs
 pub fn node_kind_is(node: Node, kinds: &[SyntaxKind]) -> bool {
     kinds.contains(&node.kind())
@@ -643,7 +627,6 @@ pub struct BinaryView {
     /// Go `OperatorToken.Kind`.
     pub operator: SyntaxKind,
     pub right: Node,
-    pub type_: Node,
 }
 
 impl BinaryView {
@@ -664,7 +647,6 @@ impl BinaryView {
                     operator_token,
                     operator: operator_token.kind(),
                     right: ids.node(d.right),
-                    type_: d.type_.map_or(Node::NIL, |id| ids.node(id)),
                 }
             }
             _ => Self::read(node),
@@ -690,7 +672,6 @@ impl BinaryView {
             operator_token,
             operator: operator_token.kind(),
             right: node.right(),
-            type_: node.type_(),
         }
     }
 
@@ -716,15 +697,6 @@ pub fn is_assignment_expression(node: Node, exclude_compound_assignment: bool) -
             && is_left_hand_side_expression(node.left());
     }
     false
-}
-
-// Go: ast/utilities.go:174 GetRightMostAssignedExpression
-pub fn get_right_most_assigned_expression(node: Node) -> Node {
-    let mut node = node;
-    while is_assignment_expression(node, false /*excludeCompoundAssignment*/) {
-        node = node.right();
-    }
-    node
 }
 
 // Go: ast/utilities.go:181 IsDestructuringAssignment
@@ -1447,11 +1419,9 @@ const DECLARATION_STATEMENT_KIND_LIST: &[SyntaxKind] = &[
     SyntaxKind::ClassDeclaration,
     SyntaxKind::InterfaceDeclaration,
     SyntaxKind::TypeAliasDeclaration,
-    SyntaxKind::JsTypeAliasDeclaration,
     SyntaxKind::EnumDeclaration,
     SyntaxKind::ModuleDeclaration,
     SyntaxKind::ImportDeclaration,
-    SyntaxKind::JsImportDeclaration,
     SyntaxKind::ImportEqualsDeclaration,
     SyntaxKind::ExportDeclaration,
     SyntaxKind::ExportAssignment,
@@ -1629,17 +1599,6 @@ pub fn is_js_doc_kind(kind: SyntaxKind) -> bool {
         && (kind as u16) <= (SyntaxKind::LAST_JS_DOC_NODE as u16)
 }
 
-// Go: ast/utilities.go:808 IsJSDocTypeAssertion
-pub fn is_js_doc_type_assertion(node: Node) -> bool {
-    if node.is_nil() || !is_parenthesized_expression(node) || !is_in_js_file(node) {
-        return false;
-    }
-    let expr = node.expression();
-    is_as_expression(expr)
-        && expr.type_().is_some()
-        && expr.type_().flags().intersects(NodeFlags::REPARSED)
-}
-
 // Go: ast/utilities.go:816 IsPrologueDirective
 pub fn is_prologue_directive(node: Node) -> bool {
     node.kind() == SyntaxKind::ExpressionStatement
@@ -1669,9 +1628,7 @@ impl OuterExpressionKinds {
 pub fn is_outer_expression(node: Node, kinds: OuterExpressionKinds) -> bool {
     match node.kind() {
         SyntaxKind::ParenthesizedExpression => {
-            return kinds.intersects(OuterExpressionKinds::OEK_PARENTHESES)
-                && !(kinds.intersects(OuterExpressionKinds::OEK_EXCLUDE_JS_DOC_TYPE_ASSERTION)
-                    && is_js_doc_type_assertion(node));
+            return kinds.intersects(OuterExpressionKinds::OEK_PARENTHESES);
         }
         SyntaxKind::TypeAssertionExpression | SyntaxKind::AsExpression => {
             return kinds.intersects(OuterExpressionKinds::OEK_TYPE_ASSERTIONS);
@@ -1796,38 +1753,6 @@ fn walk_to_source_file(node: Node) -> Node {
         node = node.parent();
     }
     Node::NIL
-}
-
-// Go: ast/utilities.go:926 newParentInChildrenSetter
-// PORT: Go keeps `parent` in a closure state and recurses through
-// `node.ForEachChild(state.visit)`. Rust carries the same state in a
-// struct. Go pools the closure with `sync.Pool`; that is only an
-// allocation cache, so it is not ported.
-struct ParentInChildrenSetter {
-    parent: Node,
-}
-
-impl ParentInChildrenSetter {
-    fn visit(&mut self, node: Node) -> bool {
-        if self.parent.is_some() {
-            crate::ast::synthetic::set_node_parent(node, self.parent);
-        }
-        let save_parent = self.parent;
-        self.parent = node;
-        node.for_each_child(|child| self.visit(child));
-        self.parent = save_parent;
-        false
-    }
-}
-
-fn new_parent_in_children_setter() -> ParentInChildrenSetter {
-    ParentInChildrenSetter { parent: Node::NIL }
-}
-
-// Go: ast/utilities.go:948 SetParentInChildren
-pub fn set_parent_in_children(node: Node) {
-    let mut f = new_parent_in_children_setter();
-    f.visit(node);
 }
 
 #[cfg(test)]
@@ -2031,7 +1956,7 @@ mod binary_view_tests {
             let f = NodeFactory::for_file(file);
             let left = f.new_identifier("x");
             let operator_token = f.new_token(operator);
-            f.new_binary_expression(ModifierList::NIL, left, Node::NIL, operator_token, right)
+            f.new_binary_expression(left, operator_token, right)
         };
         let a = make(
             plain,
@@ -2051,7 +1976,6 @@ mod binary_view_tests {
                     operator_token,
                     operator: operator_token.kind(),
                     right: n.right(),
-                    type_: n.type_(),
                 };
                 assert_eq!(BinaryView::new(n), read, "{when}");
                 assert_eq!(BinaryView::with_ids(n, None), read, "{when}");

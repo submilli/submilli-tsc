@@ -171,11 +171,10 @@ pub fn get_resolution_diagnostic(
     file: &ParsedSourceFile,
 ) -> Option<&'static Message> {
     let need_allow_js = || -> Option<&'static Message> {
-        if options.get_allow_js()
-            || !options
-                .no_implicit_any
-                .default_if_unknown(options.strict)
-                .is_true()
+        if !options
+            .no_implicit_any
+            .default_if_unknown(options.strict)
+            .is_true()
         {
             return None;
         }

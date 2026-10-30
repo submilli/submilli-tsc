@@ -77,7 +77,6 @@ impl Checker {
             | SyntaxKind::ClassDeclaration
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::JsTypeAliasDeclaration
             | SyntaxKind::FunctionDeclaration
             | SyntaxKind::EnumDeclaration
             | SyntaxKind::ImportEqualsDeclaration => {
@@ -89,8 +88,7 @@ impl Checker {
                     // falls through
                 }
                 // External module augmentation is always visible
-                // A @typedef at top-level in an external module is always visible
-                if is_external_module_augmentation(node) || is_implicitly_exported_js_doc_declaration(node) {
+                if is_external_module_augmentation(node) {
                     return true;
                 }
                 let parent = get_declaration_container(node);
@@ -299,24 +297,6 @@ impl Checker {
                     continue;
                 }
                 if is_binding_element(declaration) {
-                    if symbol_flags.intersects(SymbolFlags::ALIAS)
-                        && is_in_js_file(declaration)
-                        && declaration.parent().is_some()
-                        && declaration.parent().parent().is_some() // exported import-like top-level JS require statement
-                        && is_variable_declaration(declaration.parent().parent())
-                        && declaration.parent().parent().parent().parent().is_some()
-                        && is_variable_statement(declaration.parent().parent().parent().parent())
-                        && !has_syntactic_modifier(declaration.parent().parent().parent().parent(), ModifierFlags::EXPORT)
-                        && declaration.parent().parent().parent().parent().parent().is_some() // check if the thing containing the variable statement is visible (ie, the file)
-                        && self.is_declaration_visible(declaration.parent().parent().parent().parent().parent())
-                    {
-                        add_visible_alias(
-                            self,
-                            declaration,
-                            declaration.parent().parent().parent().parent(),
-                        );
-                        continue;
-                    }
                     if symbol_flags.intersects(SymbolFlags::BLOCK_SCOPED_VARIABLE) {
                         let root_declaration = walk_up_binding_elements_and_patterns(declaration);
                         if is_parameter_declaration(root_declaration) {

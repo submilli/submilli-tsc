@@ -138,8 +138,6 @@ pub struct CommandLineOption {
     pub affects_source_file: bool,
     pub affects_module_resolution: bool,
     pub affects_emit: bool,
-
-    pub allow_js_flag: bool,
     pub strict_flag: bool,
 
     // used in transpileoptions worker
@@ -222,7 +220,6 @@ pub(crate) struct OptionDecl {
     pub affects_source_file: bool,
     pub affects_module_resolution: bool,
     pub affects_emit: bool,
-    pub allow_js_flag: bool,
     pub strict_flag: bool,
     pub transpile_option_value: Tristate,
     pub list_preserve_falsy_values: bool,
@@ -235,7 +232,6 @@ pub(crate) struct OptionDecl {
 pub(crate) enum DefaultValue {
     Nil,
     Bool(bool),
-    Int(i64),
     String(&'static str),
     Message(&'static &'static Message),
     Tristate(Tristate),
@@ -247,7 +243,6 @@ impl DefaultValue {
         match self {
             DefaultValue::Nil => CompilerOptionsValue::Nil,
             DefaultValue::Bool(b) => CompilerOptionsValue::Bool(b),
-            DefaultValue::Int(i) => CompilerOptionsValue::Int(i),
             DefaultValue::String(s) => CompilerOptionsValue::String(s.to_string()),
             DefaultValue::Message(m) => CompilerOptionsValue::Message(*m),
             DefaultValue::Tristate(t) => CompilerOptionsValue::Tristate(t),
@@ -279,7 +274,6 @@ impl OptionDecl {
         affects_source_file: false,
         affects_module_resolution: false,
         affects_emit: false,
-        allow_js_flag: false,
         strict_flag: false,
         transpile_option_value: Tristate::Unknown,
         list_preserve_falsy_values: false,
@@ -309,7 +303,6 @@ impl OptionDecl {
             affects_source_file: self.affects_source_file,
             affects_module_resolution: self.affects_module_resolution,
             affects_emit: self.affects_emit,
-            allow_js_flag: self.allow_js_flag,
             strict_flag: self.strict_flag,
             transpile_option_value: self.transpile_option_value,
             list_preserve_falsy_values: self.list_preserve_falsy_values,

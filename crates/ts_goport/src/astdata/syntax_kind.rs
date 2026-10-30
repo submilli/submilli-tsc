@@ -361,18 +361,15 @@ pub enum SyntaxKind {
     JsDocImportTag = 329,
     // Synthesized list
     SyntaxList = 330,
-    // Reparsed JS nodes
-    JsTypeAliasDeclaration = 331,
-    JsImportDeclaration = 332,
     // Transformation nodes
-    NotEmittedStatement = 333,
-    PartiallyEmittedExpression = 334,
-    SyntheticReferenceExpression = 335,
-    NotEmittedTypeElement = 336,
+    NotEmittedStatement = 331,
+    PartiallyEmittedExpression = 332,
+    SyntheticReferenceExpression = 333,
+    NotEmittedTypeElement = 334,
 }
 
 impl SyntaxKind {
-    pub const COUNT: usize = 337;
+    pub const COUNT: usize = 335;
     pub const FIRST_ASSIGNMENT: Self = Self::EqualsToken;
     pub const LAST_ASSIGNMENT: Self = Self::CaretEqualsToken;
     pub const FIRST_COMPOUND_ASSIGNMENT: Self = Self::PlusEqualsToken;
@@ -747,8 +744,6 @@ impl SyntaxKind {
             Self::JsDocSatisfiesTag => "JSDocSatisfiesTag",
             Self::JsDocImportTag => "JSDocImportTag",
             Self::SyntaxList => "SyntaxList",
-            Self::JsTypeAliasDeclaration => "JSTypeAliasDeclaration",
-            Self::JsImportDeclaration => "JSImportDeclaration",
             Self::NotEmittedStatement => "NotEmittedStatement",
             Self::PartiallyEmittedExpression => "PartiallyEmittedExpression",
             Self::SyntheticReferenceExpression => "SyntheticReferenceExpression",
@@ -1588,12 +1583,10 @@ impl TryFrom<u16> for SyntaxKind {
             328 => Ok(Self::JsDocSatisfiesTag),
             329 => Ok(Self::JsDocImportTag),
             330 => Ok(Self::SyntaxList),
-            331 => Ok(Self::JsTypeAliasDeclaration),
-            332 => Ok(Self::JsImportDeclaration),
-            333 => Ok(Self::NotEmittedStatement),
-            334 => Ok(Self::PartiallyEmittedExpression),
-            335 => Ok(Self::SyntheticReferenceExpression),
-            336 => Ok(Self::NotEmittedTypeElement),
+            331 => Ok(Self::NotEmittedStatement),
+            332 => Ok(Self::PartiallyEmittedExpression),
+            333 => Ok(Self::SyntheticReferenceExpression),
+            334 => Ok(Self::NotEmittedTypeElement),
             _ => Err(()),
         }
     }

@@ -560,6 +560,15 @@ impl CommandLineSubScenario {
                 ),
                 &baseline::Options {
                     subfolder: "tsoptions/commandLineParsing".into(),
+                    // `allowJs` no longer backs the suggestion (R-13).
+                    expected_edits: if self.test_name.contains("Handles did you mean") {
+                        &[(
+                            "error TS5025: Unknown compiler option '--allowTS'. Did you mean 'allowJs'?",
+                            "error TS5023: Unknown compiler option '--allowTS'.",
+                        )]
+                    } else {
+                        &[]
+                    },
                     ..Default::default()
                 },
             )

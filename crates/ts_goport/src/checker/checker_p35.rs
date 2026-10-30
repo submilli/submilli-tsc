@@ -258,7 +258,7 @@ impl Checker {
 
     // Go: checker/checker.go:32578 getTypeOfNode
     pub fn get_type_of_node(&mut self, node: Node) -> TypeId {
-        if is_source_file(node) && !is_external_or_common_js_module(node) {
+        if is_source_file(node) && !is_external_module(node) {
             return self.error_type;
         }
 
@@ -556,7 +556,7 @@ impl Checker {
 
     // Go: checker/checker.go:32807 GetTypeAtLocation
     pub fn get_type_at_location(&mut self, node: Node) -> TypeId {
-        self.get_type_of_node(get_reparsed_node_for_node(node))
+        self.get_type_of_node(node)
     }
 
     // Go: checker/checker.go:32815 GetAliasedSymbol

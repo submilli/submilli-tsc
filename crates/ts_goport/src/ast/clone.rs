@@ -536,7 +536,6 @@ impl NodeFactory {
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             ),
             node,
@@ -600,32 +599,16 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2367 (node *TypeAliasDeclaration) Clone
     fn clone_type_alias_declaration(&self, node: Node) -> Node {
-        match node.kind() {
-            SyntaxKind::TypeAliasDeclaration => clone_node_from(
-                self.new_type_alias_declaration(
-                    node.modifiers(),
-                    node.name(),
-                    node.type_parameter_list(),
-                    node.type_(),
-                ),
-                node,
-                self.hooks(),
+        clone_node_from(
+            self.new_type_alias_declaration(
+                node.modifiers(),
+                node.name(),
+                node.type_parameter_list(),
+                node.type_(),
             ),
-            SyntaxKind::JsTypeAliasDeclaration => clone_node_from(
-                self.new_js_type_alias_declaration(
-                    node.modifiers(),
-                    node.name(),
-                    node.type_parameter_list(),
-                    node.type_(),
-                ),
-                node,
-                self.hooks(),
-            ),
-            _ => panic!(
-                "unexpected kind in TypeAliasDeclaration.Clone: {:?}",
-                node.kind()
-            ),
-        }
+            node,
+            self.hooks(),
+        )
     }
 
     // Go: ast/ast_generated.go:2424 (node *EnumMember) Clone
@@ -667,32 +650,16 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2629 (node *ImportDeclaration) Clone
     fn clone_import_declaration(&self, node: Node) -> Node {
-        match node.kind() {
-            SyntaxKind::ImportDeclaration => clone_node_from(
-                self.new_import_declaration(
-                    node.modifiers(),
-                    node.import_clause(),
-                    node.module_specifier(),
-                    node.attributes(),
-                ),
-                node,
-                self.hooks(),
+        clone_node_from(
+            self.new_import_declaration(
+                node.modifiers(),
+                node.import_clause(),
+                node.module_specifier(),
+                node.attributes(),
             ),
-            SyntaxKind::JsImportDeclaration => clone_node_from(
-                self.new_js_import_declaration(
-                    node.modifiers(),
-                    node.import_clause(),
-                    node.module_specifier(),
-                    node.attributes(),
-                ),
-                node,
-                self.hooks(),
-            ),
-            _ => panic!(
-                "unexpected kind in ImportDeclaration.Clone: {:?}",
-                node.kind()
-            ),
-        }
+            node,
+            self.hooks(),
+        )
     }
 
     // Go: ast/ast_generated.go:2685 (node *ExternalModuleReference) Clone
@@ -724,7 +691,6 @@ impl NodeFactory {
             self.new_export_assignment(
                 node.modifiers(),
                 node.is_export_equals(),
-                node.type_(),
                 node.expression(),
             ),
             node,
@@ -798,7 +764,6 @@ impl NodeFactory {
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             ),
             node,
@@ -815,7 +780,6 @@ impl NodeFactory {
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             ),
             node,
@@ -832,7 +796,6 @@ impl NodeFactory {
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             ),
             node,
@@ -880,7 +843,6 @@ impl NodeFactory {
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             ),
             node,
@@ -990,13 +952,7 @@ impl NodeFactory {
     // Go: ast/ast_generated.go:3825 (node *BinaryExpression) Clone
     fn clone_binary_expression(&self, node: Node) -> Node {
         clone_node_from(
-            self.new_binary_expression(
-                node.modifiers(),
-                node.left(),
-                node.type_(),
-                node.operator_token(),
-                node.right(),
-            ),
+            self.new_binary_expression(node.left(), node.operator_token(), node.right()),
             node,
             self.hooks(),
         )
@@ -1037,7 +993,6 @@ impl NodeFactory {
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.equals_greater_than_token(),
                 node.body(),
             ),
@@ -1056,7 +1011,6 @@ impl NodeFactory {
                 node.type_parameter_list(),
                 node.parameter_list(),
                 node.type_(),
-                node.full_signature(),
                 node.body(),
             ),
             node,
@@ -1256,7 +1210,6 @@ impl NodeFactory {
                 node.modifiers(),
                 node.name(),
                 node.postfix_token(),
-                node.type_(),
                 node.initializer(),
             ),
             node,
@@ -1271,7 +1224,6 @@ impl NodeFactory {
                 node.modifiers(),
                 node.name(),
                 node.postfix_token(),
-                node.type_(),
                 node.equals_token(),
                 node.object_assignment_initializer(),
             ),
@@ -2192,84 +2144,5 @@ impl NodeFactory {
     #[must_use]
     pub fn deep_clone_node(&self, node: Node) -> Node {
         get_deep_clone_visitor(self, true /*syntheticLocation*/).visit_node(node)
-    }
-
-    // Go: ast/deepclone.go:75 DeepCloneReparse
-    #[must_use]
-    pub fn deep_clone_reparse(&self, node: Node) -> Node {
-        let mut node = node;
-        if node.is_some() {
-            node = get_deep_clone_visitor(self, false /*syntheticLocation*/).visit_node(node);
-            set_parent_in_children(node);
-            set_node_flags(node, node.flags() | NodeFlags::REPARSED);
-        }
-        node
-    }
-
-    // Go: ast/deepclone.go:84 DeepCloneReparseModifiers
-    #[must_use]
-    pub fn deep_clone_reparse_modifiers(&self, modifiers: ModifierList) -> ModifierList {
-        get_deep_clone_visitor(self, false /*syntheticLocation*/).visit_modifiers(modifiers)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::ast::synthetic::synthetic_slot_count;
-    use crate::frontend::parser::{
-        SourceFileParseOptions, parse_source_file, parse_source_file_detached,
-    };
-    use crate::prelude::*;
-
-    /// JSDoc that the reparser deep clones with lists of nodes: `@import`,
-    /// `@overload`, a function type in `@type`, an object type in `@typedef`.
-    const TEXT: &str = "/** @import { a } from \"./b.js\" */\n\
-        /** @overload @param {number} x @returns {void} */\n\
-        /** @param {any} x */\nexport function o(x) {}\n\
-        /** @type {(x: number) => void} */\nexport const fn = (x) => {};\n\
-        /** @typedef {{x: number}} T */\n";
-
-    fn opts() -> SourceFileParseOptions {
-        SourceFileParseOptions {
-            file_name: "/a.js".to_string(),
-            ..Default::default()
-        }
-    }
-
-    /// A detached parse of `TEXT` makes no synthetic slot and no id, so the
-    /// loader could adopt it (the parse workers' parses until DEL-006). Go
-    /// makes those lists with the parser's factory (ast/visitor.go
-    /// `VisitNodes`, `VisitModifiers`).
-    #[test]
-    fn reparsed_jsdoc_lists_stay_in_the_detached_store() {
-        std::thread::spawn(|| {
-            let before = (synthetic_slot_count(), crate::ast::utilities_p1::next_ids());
-            let parse = parse_source_file_detached(0, &opts(), TEXT, ScriptKind::JS);
-            assert!(parse.store.is_self_contained());
-            assert_eq!(
-                (synthetic_slot_count(), crate::ast::utilities_p1::next_ids()),
-                before
-            );
-        })
-        .join()
-        .unwrap();
-    }
-
-    /// A language server parse of `TEXT` (a freeable parse, whose store owns
-    /// its nodes) puts those lists in its store too, not in the thread's
-    /// synthetic arena, so they are freed with the file version.
-    #[test]
-    fn reparsed_jsdoc_lists_stay_in_the_owned_store() {
-        std::thread::spawn(|| {
-            let before = synthetic_slot_count();
-            let file = {
-                let _scope = crate::ast::enter_owned_parse();
-                parse_source_file(&opts(), TEXT, ScriptKind::JS)
-            };
-            assert!(crate::ast::try_store_ast_node(file.root).is_none(), "owned");
-            assert_eq!(synthetic_slot_count(), before);
-        })
-        .join()
-        .unwrap();
     }
 }

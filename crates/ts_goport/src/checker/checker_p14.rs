@@ -32,17 +32,10 @@ impl Checker {
         include_global_this: bool,
         container: Node,
     ) -> TypeId {
-        let reparsed = get_reparsed_node_for_node(node);
-        if reparsed.flags().intersects(NodeFlags::JS_DOC)
-            && !reparsed.flags().intersects(NodeFlags::REPARSED)
-        {
-            return TypeId::NIL; // Binder doesn't process non-reparsed JSDoc nodes
+        if node.flags().intersects(NodeFlags::JS_DOC) {
+            return TypeId::NIL; // Binder doesn't process JSDoc nodes
         }
-        self.try_get_this_type_at_ex(
-            reparsed,
-            include_global_this,
-            get_reparsed_node_for_node(container),
-        )
+        self.try_get_this_type_at_ex(node, include_global_this, container)
     }
 
     // Go: checker/checker.go:12382 tryGetThisTypeAtEx
@@ -63,13 +56,9 @@ impl Checker {
             && (!self.is_in_parameter_initializer_before_containing_function(node)
                 || get_this_parameter(container).is_some())
         {
-            let mut sig = self.get_signature_of_full_signature_type(container);
-            if sig.is_nil() {
-                sig = self.get_signature_from_declaration(container);
-            }
+            let sig = self.get_signature_from_declaration(container);
             let mut this_type = self.get_this_type_of_signature(sig);
             // Note: a parameter initializer should refer to class-this unless function-this is explicitly annotated.
-            // If this is a function in a JS file, it might be a class method.
             if this_type.is_nil() {
                 this_type = self.get_contextual_this_parameter_type(container);
             }
@@ -246,7 +235,7 @@ impl Checker {
                     args![],
                 );
             }
-            if self.should_check_erasable_syntax(node) {
+            if self.should_check_erasable_syntax() {
                 let sf = get_source_file_of_node(node);
                 self.add_diagnostic(new_diagnostic(
                     sf,
@@ -290,14 +279,10 @@ impl Checker {
         if !self.is_error_type(target_type) {
             let widened_type = self.get_widened_type(expr_type);
             if !self.is_type_comparable_to(target_type, widened_type) {
-                let mut err_node = node;
-                if type_node.flags().intersects(NodeFlags::REPARSED) {
-                    err_node = type_node;
-                }
                 self.check_type_comparable_to(
                     expr_type,
                     target_type,
-                    err_node,
+                    node,
                     Some(diag::Conversion_of_type_0_to_type_1_may_be_a_mistake_because_neither_type_sufficiently_overlaps_with_the_other_If_this_was_intentional_convert_the_expression_to_unknown_first),
                 );
             }
@@ -676,10 +661,8 @@ impl Checker {
                 // control flow analysis it is possible for operands to temporarily have narrower types, and those narrower
                 // types may cause the operands to not be comparable. We don't want such errors reported (see #46475).
                 if !check_mode.intersects(CheckMode::TYPE_ONLY) {
-                    if (is_literal_expression_of_object(left) || is_literal_expression_of_object(right))
-                        // only report for === and !== in JS, not == or !=
-                        && (!is_in_js_file(left)
-                            || (operator == SyntaxKind::EqualsEqualsEqualsToken || operator == SyntaxKind::ExclamationEqualsEqualsToken))
+                    if is_literal_expression_of_object(left)
+                        || is_literal_expression_of_object(right)
                     {
                         let eq_type = operator == SyntaxKind::EqualsEqualsToken
                             || operator == SyntaxKind::EqualsEqualsEqualsToken;
@@ -1238,19 +1221,6 @@ impl Checker {
     ) {
         let mut left_type = left_type;
         if is_assignment_operator(operator) {
-            // We ignore assignments of undefined to CommonJS exports when there are multiple assignment declarations
-            if is_declaration_node(left.parent())
-                && get_assignment_declaration_kind(left.parent())
-                    == JSDeclarationKind::EXPORTS_PROPERTY
-            {
-                let symbol = self.symbol_node_links.get(left).resolved_symbol;
-                if symbol.is_some()
-                    && self.sym(symbol).declarations.len() > 1
-                    && self.ty(right_type).flags.intersects(TypeFlags::UNDEFINED)
-                {
-                    return;
-                }
-            }
             // getters can be a subtype of setters, so to check for assignability we use the setter's type instead
             if is_compound_assignment(operator) && is_property_access_expression(left) {
                 left_type = self.check_property_access_expression(
