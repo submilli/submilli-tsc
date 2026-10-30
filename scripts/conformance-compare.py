@@ -129,13 +129,16 @@ class Exclusion:
         self.line = line
         self.kind = kind
         self.pattern = pattern
+        # Compiled here: fnmatchcase's own cache holds fewer patterns than the
+        # exclusions, so it would recompile on nearly every call.
+        self.match = re.compile(fnmatch.translate(pattern)).match
         self.feature = feature
         self.owner = owner
         self.evidence = evidence
         self.covered = 0
 
     def covers(self, kind, configuration):
-        return self.kind in (ANY_KIND, kind) and fnmatch.fnmatchcase(configuration, self.pattern)
+        return self.kind in (ANY_KIND, kind) and self.match(configuration) is not None
 
     def label(self):
         return f"line {self.line}: {self.kind} {self.pattern} ({self.feature}, {self.owner})"

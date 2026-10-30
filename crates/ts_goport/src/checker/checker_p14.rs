@@ -132,20 +132,6 @@ impl Checker {
                     // the *body* of the container.
                     node = node.parent().parent();
                 }
-                SyntaxKind::Decorator => {
-                    // Decorators are always applied outside of the body of a class or method.
-                    if node.parent().kind() == SyntaxKind::Parameter
-                        && is_class_element(node.parent().parent())
-                    {
-                        // If the decorator's parent is a Parameter, we resolve the this container from
-                        // the grandparent class declaration.
-                        node = node.parent().parent();
-                    } else if is_class_element(node.parent()) {
-                        // If the decorator's parent is a class element, we resolve the 'this' container
-                        // from the parent class declaration.
-                        node = node.parent();
-                    }
-                }
                 SyntaxKind::ArrowFunction => {
                     if !include_arrow_functions {
                         continue;
@@ -207,30 +193,6 @@ impl Checker {
         }
 
         false
-    }
-
-    // Go: checker/checker.go:12490 checkThisInStaticClassFieldInitializerInDecoratedClass
-    pub fn check_this_in_static_class_field_initializer_in_decorated_class(
-        &mut self,
-        this_expression: Node,
-        container: Node,
-    ) {
-        if is_property_declaration(container)
-            && has_static_modifier(container)
-            && self.legacy_decorators
-        {
-            let initializer = container.initializer();
-            if initializer.is_some()
-                && initializer.loc().contains_inclusive(this_expression.pos())
-                && has_decorators(container.parent())
-            {
-                self.error(
-                    this_expression,
-                    diag::Cannot_use_this_in_a_static_property_initializer_of_a_decorated_class,
-                    args![],
-                );
-            }
-        }
     }
 
     // Go: checker/checker.go:12499 checkThisBeforeSuper

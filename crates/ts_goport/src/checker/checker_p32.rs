@@ -710,9 +710,6 @@ impl Checker {
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 return self.get_contextual_type_for_argument(parent, node);
             }
-            SyntaxKind::Decorator => {
-                return self.get_contextual_type_for_decorator(parent);
-            }
             SyntaxKind::TypeAssertionExpression | SyntaxKind::AsExpression => {
                 if is_const_assertion(parent) {
                     return self.get_contextual_type(parent, context_flags);
@@ -1480,15 +1477,6 @@ impl Checker {
             );
         }
         self.get_type_at_position(signature, arg_index)
-    }
-
-    // Go: checker/checker.go:30445 getContextualTypeForDecorator
-    pub fn get_contextual_type_for_decorator(&mut self, decorator: Node) -> TypeId {
-        let signature = self.get_decorator_call_signature(decorator);
-        if signature.is_some() {
-            return self.get_or_create_type_from_signature(signature);
-        }
-        TypeId::NIL
     }
 
     // Go: checker/checker.go:30453 getContextualTypeForBinaryOperand

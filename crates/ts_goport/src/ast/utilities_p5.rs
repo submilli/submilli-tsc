@@ -47,21 +47,6 @@ pub fn is_tagged_template_tag(
     )
 }
 
-// Go: ast/utilities.go:3785 IsDecoratorTarget
-pub fn is_decorator_target(
-    node: Node,
-    include_element_access: bool,
-    skip_past_outer_expressions: bool,
-) -> bool {
-    is_callee_worker(
-        node,
-        is_decorator,
-        select_expression_of_call_or_new_expression_or_decorator,
-        include_element_access,
-        skip_past_outer_expressions,
-    )
-}
-
 // Go: ast/utilities.go:3793 isCalleeWorker
 // PORT: Go func params become plain `fn` pointers; all callers pass package functions.
 pub fn is_callee_worker(
@@ -212,11 +197,6 @@ pub fn is_initialized_property(member: Node) -> bool {
 pub fn is_trivia(token: SyntaxKind) -> bool {
     (SyntaxKind::FIRST_TRIVIA_TOKEN as u16) <= (token as u16)
         && (token as u16) <= (SyntaxKind::LAST_TRIVIA_TOKEN as u16)
-}
-
-// Go: ast/utilities.go:3890 HasDecorators
-pub fn has_decorators(node: Node) -> bool {
-    has_syntactic_modifier(node, ModifierFlags::DECORATOR)
 }
 
 /// Go `hasFileNameImpl` (implements the Go `HasFileName` interface).
@@ -742,16 +722,6 @@ pub fn is_infinity_or_na_n_string(name: &str) -> bool {
     name == "Infinity" || name == "-Infinity" || name == "NaN"
 }
 
-// Go: ast/utilities.go:4341 GetFirstConstructorWithBody
-pub fn get_first_constructor_with_body(node: Node) -> Node {
-    for member in node.members().iter() {
-        if is_constructor_declaration(member) && node_is_present(member.body()) {
-            return member;
-        }
-    }
-    Node::NIL
-}
-
 // Returns true for nodes that are considered executable for the purposes of unreachable code detection.
 // Go: ast/utilities.go:4351 IsPotentiallyExecutableNode
 pub fn is_potentially_executable_node(node: Node) -> bool {
@@ -779,151 +749,6 @@ pub fn has_abstract_modifier(node: Node) -> bool {
 // Go: ast/utilities.go:4372 HasAmbientModifier
 pub fn has_ambient_modifier(node: Node) -> bool {
     has_syntactic_modifier(node, ModifierFlags::AMBIENT)
-}
-
-// Go: ast/utilities.go:4376 NodeCanBeDecorated
-pub fn node_can_be_decorated(
-    use_legacy_decorators: bool,
-    node: Node,
-    parent: Node,
-    grandparent: Node,
-) -> bool {
-    // private names cannot be used with decorators yet
-    if use_legacy_decorators && node.name().is_some() && is_private_identifier(node.name()) {
-        return false;
-    }
-    match node.kind() {
-        SyntaxKind::ClassDeclaration => {
-            // class declarations are valid targets
-            return true;
-        }
-        SyntaxKind::ClassExpression => {
-            // class expressions are valid targets for native decorators
-            return !use_legacy_decorators;
-        }
-        SyntaxKind::PropertyDeclaration => {
-            // property declarations are valid if their parent is a class declaration.
-            return parent.is_some()
-                && (use_legacy_decorators && is_class_declaration(parent)
-                    || !use_legacy_decorators
-                        && is_class_like(parent)
-                        && !has_abstract_modifier(node)
-                        && !has_ambient_modifier(node));
-        }
-        SyntaxKind::GetAccessor | SyntaxKind::SetAccessor | SyntaxKind::MethodDeclaration => {
-            // if this method has a body and its parent is a class declaration, this is a valid target.
-            return parent.is_some()
-                && node.body().is_some()
-                && (use_legacy_decorators && is_class_declaration(parent)
-                    || !use_legacy_decorators && is_class_like(parent));
-        }
-        SyntaxKind::Parameter => {
-            // TODO(rbuckton): ParameterDeclaration decorator support for ES decorators must wait until it is standardized
-            if !use_legacy_decorators {
-                return false;
-            }
-            // if the parameter's parent has a body and its grandparent is a class declaration, this is a valid target.
-            return parent.is_some()
-                && parent.body().is_some()
-                && (parent.kind() == SyntaxKind::Constructor
-                    || parent.kind() == SyntaxKind::MethodDeclaration
-                    || parent.kind() == SyntaxKind::SetAccessor)
-                && get_this_parameter(parent) != node
-                && grandparent.is_some()
-                && grandparent.kind() == SyntaxKind::ClassDeclaration;
-        }
-        _ => {}
-    }
-
-    false
-}
-
-// Go: ast/utilities.go:4410 ClassOrConstructorParameterIsDecorated
-pub fn class_or_constructor_parameter_is_decorated(
-    use_legacy_decorators: bool,
-    node: Node,
-) -> bool {
-    if node_is_decorated(use_legacy_decorators, node, Node::NIL, Node::NIL) {
-        return true;
-    }
-    let constructor = get_first_constructor_with_body(node);
-    constructor.is_some() && child_is_decorated(use_legacy_decorators, constructor, node)
-}
-
-// Go: ast/utilities.go:4418 ClassElementOrClassElementParameterIsDecorated
-pub fn class_element_or_class_element_parameter_is_decorated(
-    use_legacy_decorators: bool,
-    node: Node,
-    parent: Node,
-) -> bool {
-    let mut parameters = NodeList::NIL;
-    if is_accessor(node) {
-        let decls = get_all_accessor_declarations(&parent.members().to_vec(), node);
-        let mut first_accessor_with_decorators = Node::NIL;
-        if has_decorators(decls.first_accessor) {
-            first_accessor_with_decorators = decls.first_accessor;
-        } else if decls.second_accessor.is_some() && has_decorators(decls.second_accessor) {
-            first_accessor_with_decorators = decls.second_accessor;
-        }
-        if first_accessor_with_decorators.is_nil() || node != first_accessor_with_decorators {
-            return false;
-        }
-        if decls.set_accessor.is_some() {
-            parameters = decls.set_accessor.parameter_list();
-        }
-    } else if is_method_declaration(node) {
-        parameters = node.parameter_list();
-    }
-    if node_is_decorated(use_legacy_decorators, node, parent, Node::NIL) {
-        return true;
-    }
-    if !parameters.is_nil() && parameters.nodes().len() > 0 {
-        for parameter in parameters.nodes().iter() {
-            if is_this_parameter(parameter) {
-                continue;
-            }
-            if node_is_decorated(use_legacy_decorators, parameter, node, parent) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-// Go: ast/utilities.go:4453 NodeIsDecorated
-pub fn node_is_decorated(
-    use_legacy_decorators: bool,
-    node: Node,
-    parent: Node,
-    grandparent: Node,
-) -> bool {
-    has_decorators(node) && node_can_be_decorated(use_legacy_decorators, node, parent, grandparent)
-}
-
-// Go: ast/utilities.go:4457 NodeOrChildIsDecorated
-pub fn node_or_child_is_decorated(
-    use_legacy_decorators: bool,
-    node: Node,
-    parent: Node,
-    grandparent: Node,
-) -> bool {
-    node_is_decorated(use_legacy_decorators, node, parent, grandparent)
-        || child_is_decorated(use_legacy_decorators, node, parent)
-}
-
-// Go: ast/utilities.go:4461 ChildIsDecorated
-pub fn child_is_decorated(use_legacy_decorators: bool, node: Node, parent: Node) -> bool {
-    match node.kind() {
-        SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression => node
-            .members()
-            .iter()
-            .any(|m| node_or_child_is_decorated(use_legacy_decorators, m, node, parent)),
-        SyntaxKind::MethodDeclaration | SyntaxKind::SetAccessor | SyntaxKind::Constructor => node
-            .parameters()
-            .iter()
-            .any(|p| node_is_decorated(use_legacy_decorators, p, node, parent)),
-        _ => false,
-    }
 }
 
 /// Go `ast.AllAccessorDeclarations`. Typed Go pointers (`*AccessorDeclaration`,
@@ -989,31 +814,6 @@ pub fn get_all_accessor_declarations_for_declaration(
     }
 }
 
-// Go: ast/utilities.go:4535 GetAllAccessorDeclarations
-pub fn get_all_accessor_declarations(
-    parent_declarations: &[Node],
-    accessor: Node,
-) -> AllAccessorDeclarations {
-    if has_dynamic_name(accessor) {
-        // dynamic names can only be match up via checker symbol lookup, just return an object with just this accessor
-        return get_all_accessor_declarations_for_declaration(accessor, &[accessor]);
-    }
-
-    let accessor_name = get_property_name_for_property_name_node(accessor.name());
-    let accessor_static = is_static(accessor);
-    let mut matches: Vec<Node> = Vec::new();
-    for &member in parent_declarations {
-        if !is_accessor(member) || is_static(member) != accessor_static {
-            continue;
-        }
-        let member_name = get_property_name_for_property_name_node(member.name());
-        if member_name == accessor_name {
-            matches.push(member);
-        }
-    }
-    get_all_accessor_declarations_for_declaration(accessor, &matches)
-}
-
 // Go: ast/utilities.go:4556 IsAsyncFunction
 pub fn is_async_function(node: Node) -> bool {
     match node.kind() {
@@ -1028,30 +828,6 @@ pub fn is_async_function(node: Node) -> bool {
         }
         _ => false,
     }
-}
-
-/// Gets the most likely element type for a TypeNode. This is not an exhaustive test
-/// as it assumes a rest argument can only be an array type (either T[], or Array<T>).
-///
-/// @param node The type node.
-// Go: ast/utilities.go:4573 GetRestParameterElementType
-pub fn get_rest_parameter_element_type(node: Node) -> Node {
-    if node.is_nil() {
-        return node;
-    }
-    if node.kind() == SyntaxKind::ArrayType {
-        return node.element_type();
-    }
-    if node.kind() == SyntaxKind::TypeReference && !node.type_argument_list().is_nil() {
-        // Go: core.FirstOrNil(TypeArguments.Nodes)
-        let type_arguments = node.type_argument_list().nodes();
-        return if type_arguments.is_empty() {
-            Node::NIL
-        } else {
-            type_arguments.get(0)
-        };
-    }
-    Node::NIL
 }
 
 // Go: ast/utilities.go:4605 IsTagName

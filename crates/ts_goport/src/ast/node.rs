@@ -1800,7 +1800,7 @@ enum ListRef {
         file: u32,
         list: &'static StaticList,
     },
-    /// A list of this thread's synthetic arena (`SyntheticList::Own`): a
+    /// A list of this thread's synthetic arena (`SyntheticList`): a
     /// factory list or a list field of synthetic node data.
     Own { index: u32 },
     /// A list of a store that owns its nodes (a freeable parse, lsshells
@@ -1812,15 +1812,12 @@ const _: () = assert!(std::mem::size_of::<NodeList>() == 16);
 
 impl ListRef {
     fn synthetic(list: SyntheticList) -> Self {
-        match list {
-            SyntheticList::Own { index } => Self::Own { index },
-            SyntheticList::Slice { .. } => panic!("a node slice is not a NodeList"),
-        }
+        Self::Own { index: list.index }
     }
 
     fn synthetic_list(self) -> Option<SyntheticList> {
         match self {
-            Self::Own { index } => Some(SyntheticList::Own { index }),
+            Self::Own { index } => Some(SyntheticList { index }),
             Self::Nil | Self::Ts { .. } | Self::Store(_) => None,
         }
     }
@@ -1957,7 +1954,7 @@ impl NodeList {
             ListRef::Nil => None,
             ListRef::Ts { list, .. } => Some(std::ptr::from_ref(list).cast()),
             ListRef::Store(list) => Some(with_store_list(list, |l| l.ptr())),
-            ListRef::Own { index } => Some(synthetic_list_ptr(SyntheticList::Own { index })),
+            ListRef::Own { index } => Some(synthetic_list_ptr(SyntheticList { index })),
         }
     }
 
@@ -1973,7 +1970,7 @@ impl NodeList {
             ListRef::Ts { list, .. } => list.has_trailing_comma(),
             ListRef::Store(list) => list.stored_trailing_comma(),
             ListRef::Own { index } => {
-                with_synthetic_list(SyntheticList::Own { index }, |l| l.has_trailing_comma)
+                with_synthetic_list(SyntheticList { index }, |l| l.has_trailing_comma)
             }
         }
     }
@@ -1996,7 +1993,7 @@ impl NodeList {
             }
             // A factory parse (lazy JSDoc): the thread's arena owns the list.
             ListRef::Own { index } => {
-                Self::synthetic(synthetic_missing_list(SyntheticList::Own { index }))
+                Self::synthetic(synthetic_missing_list(SyntheticList { index }))
             }
         }
     }
@@ -2027,7 +2024,7 @@ impl NodeList {
             ListRef::Ts { file, list } => NodeSlice::from_ids(file as usize, list.nodes),
             ListRef::Nil => NodeSlice::NIL,
             ListRef::Store(list) => NodeSlice::from_store(list),
-            ListRef::Own { index } => NodeSlice::from_synthetic(SyntheticList::Own { index }),
+            ListRef::Own { index } => NodeSlice::from_synthetic(SyntheticList { index }),
         }
     }
 
@@ -2048,7 +2045,7 @@ impl NodeList {
             }
             // A synthetic list holds the Go `Loc`.
             ListRef::Own { index } => {
-                with_synthetic_list(SyntheticList::Own { index }, |l| text_range_of(&l.range))
+                with_synthetic_list(SyntheticList { index }, |l| text_range_of(&l.range))
             }
         }
     }
@@ -2203,7 +2200,7 @@ impl ModifierList {
             ListRef::Ts { list, .. } => ModifierFlags(list.modifier_flags().0),
             ListRef::Store(list) => with_store_list(list, |l| l.modifier_flags()),
             ListRef::Own { index } => {
-                with_synthetic_list(SyntheticList::Own { index }, |l| ModifierFlags(l.flags.0))
+                with_synthetic_list(SyntheticList { index }, |l| ModifierFlags(l.flags.0))
             }
         }
     }
@@ -2252,12 +2249,6 @@ fn visit_modifiers(v: &mut dyn FnMut(Node) -> bool, modifiers: ModifierList) -> 
 // ──────────────────────────────────────────────────────────────────────
 
 thread_local! {
-    /// Go `Node.Decorators()` results. Go allocates a new slice on each call;
-    /// we keep one per node: a leaked slice for a parsed node, a slice of the
-    /// thread's synthetic arena for a factory node (see `Node::decorators`).
-    /// It forgets the nodes of dead file versions (`PerFileMap`, lsshells
-    /// M3c); their small slices stay leaked.
-    static DECORATORS: RefCell<PerFileMap<NodeSlice>> = const { RefCell::new(PerFileMap::new()) };
     /// Go `CompositeBase.facts` of the parsed nodes that have no facts
     /// column (`static_facts_word`): nodes of freeable file versions and of
     /// unpublished stores. Per file (keyed by `facts_file_key`), the cached
@@ -2583,34 +2574,6 @@ impl Node {
     #[must_use]
     pub fn subtree_facts(self) -> SubtreeFacts {
         with_data!(self, |d| subtree_facts_with_data(self, d))
-    }
-
-    // Go: ast.go:204 Decorators
-    #[must_use]
-    pub fn decorators(self) -> NodeSlice {
-        let modifiers = self.modifiers();
-        if modifiers.is_nil() {
-            return NodeSlice::NIL;
-        }
-        if let Some(cached) = DECORATORS.with(|c| c.borrow().get(&self).copied()) {
-            return cached;
-        }
-        let filtered: Vec<Node> = modifiers
-            .nodes()
-            .iter()
-            .filter(|&m| is_decorator(m))
-            .collect();
-        // The slice of a factory node belongs to the thread's synthetic
-        // arena, which frees it with the node.
-        let slice = if !is_synthetic_node(self) {
-            NodeSlice::from_nodes(Box::leak(filtered.into_boxed_slice()))
-        } else if filtered.is_empty() {
-            NodeSlice::NIL
-        } else {
-            NodeSlice::from_synthetic(new_synthetic_slice(filtered))
-        };
-        DECORATORS.with(|c| c.borrow_mut().write().insert(self, slice));
-        slice
     }
 
     // Go: ast.go:215 Symbol
@@ -5169,7 +5132,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         // Go: ast.go:1595 (*PrivateIdentifier).computeSubtreeFacts
         NodeData::PrivateIdentifier(_) => SubtreeFacts::SUBTREE_CONTAINS_CLASS_FIELDS,
         // Go: ast.go:1603 (*Decorator).computeSubtreeFacts
-        NodeData::Decorator(d) => p!(d.expression) | TS | SubtreeFacts::SUBTREE_CONTAINS_DECORATORS,
+        NodeData::Decorator(d) => p!(d.expression) | TS,
         // Go: ast.go:1609 (*ForInOrOfStatement).computeSubtreeFacts
         NodeData::ForInOrOfStatement(d) => {
             p!(d.initializer)
@@ -6697,10 +6660,6 @@ mod tests {
             ..Default::default()
         };
         let root = parse_source_file(&opts, text, ScriptKind::TS).root;
-        assert!(
-            root.subtree_facts()
-                .intersects(SubtreeFacts::SUBTREE_CONTAINS_DECORATORS)
-        );
         let mut nodes = Vec::new();
         collect(root, &mut nodes);
         let (mut cached, mut computed) = (0, 0);

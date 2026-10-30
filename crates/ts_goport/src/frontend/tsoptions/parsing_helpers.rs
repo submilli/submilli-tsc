@@ -307,14 +307,12 @@ fn parse_compiler_options_worker(
         "erasableSyntaxOnly" => all_options.erasable_syntax_only = parse_tristate(value),
         "emitDeclarationOnly" => all_options.emit_declaration_only = parse_tristate(value),
         "extendedDiagnostics" => all_options.extended_diagnostics = parse_tristate(value),
-        "emitDecoratorMetadata" => all_options.emit_decorator_metadata = parse_tristate(value),
         "emitBOM" => all_options.emit_bom = parse_tristate(value),
         "esModuleInterop" => all_options.es_module_interop = parse_tristate(value),
         "exactOptionalPropertyTypes" => {
             all_options.exact_optional_property_types = parse_tristate(value)
         }
         "explainFiles" => all_options.explain_files = parse_tristate(value),
-        "experimentalDecorators" => all_options.experimental_decorators = parse_tristate(value),
         "forceConsistentCasingInFileNames" => {
             all_options.force_consistent_casing_in_file_names = parse_tristate(value)
         }
@@ -649,7 +647,6 @@ pub fn merge_compiler_options<'a>(
         composite => "composite",
         emit_declaration_only => "emitDeclarationOnly",
         emit_bom => "emitBOM",
-        emit_decorator_metadata => "emitDecoratorMetadata",
         declaration => "declaration",
         declaration_dir => "declarationDir",
         declaration_map => "declarationMap",
@@ -660,7 +657,6 @@ pub fn merge_compiler_options<'a>(
         disable_referenced_project_load => "disableReferencedProjectLoad",
         erasable_syntax_only => "erasableSyntaxOnly",
         exact_optional_property_types => "exactOptionalPropertyTypes",
-        experimental_decorators => "experimentalDecorators",
         force_consistent_casing_in_file_names => "forceConsistentCasingInFileNames",
         isolated_modules => "isolatedModules",
         isolated_declarations => "isolatedDeclarations",

@@ -541,7 +541,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
     ("Composite", "composite"),
     ("EmitDeclarationOnly", "emitDeclarationOnly"),
     ("EmitBOM", "emitBOM"),
-    ("EmitDecoratorMetadata", "emitDecoratorMetadata"),
     ("Declaration", "declaration"),
     ("DeclarationDir", "declarationDir"),
     ("DeclarationMap", "declarationMap"),
@@ -558,7 +557,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
     ),
     ("ErasableSyntaxOnly", "erasableSyntaxOnly"),
     ("ExactOptionalPropertyTypes", "exactOptionalPropertyTypes"),
-    ("ExperimentalDecorators", "experimentalDecorators"),
     (
         "ForceConsistentCasingInFileNames",
         "forceConsistentCasingInFileNames",
@@ -709,7 +707,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
         w.tristate("composite", o.composite)?;
         w.tristate("emitDeclarationOnly", o.emit_declaration_only)?;
         w.tristate("emitBOM", o.emit_bom)?;
-        w.tristate("emitDecoratorMetadata", o.emit_decorator_metadata)?;
         w.tristate("declaration", o.declaration)?;
         w.string("declarationDir", &o.declaration_dir)?;
         w.tristate("declarationMap", o.declaration_map)?;
@@ -729,7 +726,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
             "exactOptionalPropertyTypes",
             o.exact_optional_property_types,
         )?;
-        w.tristate("experimentalDecorators", o.experimental_decorators)?;
         w.tristate(
             "forceConsistentCasingInFileNames",
             o.force_consistent_casing_in_file_names,

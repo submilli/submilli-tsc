@@ -271,58 +271,6 @@ impl Checker {
         f(self)
     }
 
-    pub fn get_global_typed_property_descriptor_type(&mut self) -> TypeId {
-        let f = self.get_global_typed_property_descriptor_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_decorator_context_type(&mut self) -> TypeId {
-        let f = self.get_global_class_decorator_context_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_method_decorator_context_type(&mut self) -> TypeId {
-        let f = self.get_global_class_method_decorator_context_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_getter_decorator_context_type(&mut self) -> TypeId {
-        let f = self.get_global_class_getter_decorator_context_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_setter_decorator_context_type(&mut self) -> TypeId {
-        let f = self.get_global_class_setter_decorator_context_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_accessor_decorator_contxt_type(&mut self) -> TypeId {
-        let f = self.get_global_class_accessor_decorator_contxt_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_accessor_decorator_context_type(&mut self) -> TypeId {
-        let f = self
-            .get_global_class_accessor_decorator_context_type
-            .clone();
-        f(self)
-    }
-
-    pub fn get_global_class_accessor_decorator_target_type(&mut self) -> TypeId {
-        let f = self.get_global_class_accessor_decorator_target_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_accessor_decorator_result_type(&mut self) -> TypeId {
-        let f = self.get_global_class_accessor_decorator_result_type.clone();
-        f(self)
-    }
-
-    pub fn get_global_class_field_decorator_context_type(&mut self) -> TypeId {
-        let f = self.get_global_class_field_decorator_context_type.clone();
-        f(self)
-    }
-
     pub fn is_primitive_or_object_or_empty_type(&mut self, t: TypeId) -> bool {
         let f = self.is_primitive_or_object_or_empty_type.clone();
         f(self, t)

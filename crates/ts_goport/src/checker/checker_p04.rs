@@ -115,7 +115,7 @@ impl Checker {
     pub fn get_deprecated_suggestion_node(&mut self, node: Node) -> Node {
         let node = skip_parentheses(node);
         match node.kind() {
-            SyntaxKind::CallExpression | SyntaxKind::Decorator | SyntaxKind::NewExpression => {
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 return self.get_deprecated_suggestion_node(node.expression());
             }
             SyntaxKind::TaggedTemplateExpression => {
@@ -707,7 +707,6 @@ impl Checker {
 
     // Go: checker/checker.go:3463 checkFunctionOrMethodDeclaration
     pub fn check_function_or_method_declaration(&mut self, node: Node) {
-        self.check_decorators(node);
         self.check_signature_declaration(node);
         let function_flags = get_function_flags(node);
         // Do not use hasDynamicName here, because that returns false for well known symbols.

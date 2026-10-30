@@ -91,18 +91,6 @@ impl Checker {
         t
     }
 
-    // Go: checker/checker.go:25676 tryCreateTypeReference
-    pub fn try_create_type_reference(
-        &mut self,
-        target: TypeId,
-        type_arguments: &[TypeId],
-    ) -> TypeId {
-        if !type_arguments.is_empty() && target == self.empty_generic_type {
-            return self.unknown_type;
-        }
-        self.create_type_reference(target, type_arguments)
-    }
-
     // Go: checker/checker.go:25683 createTypeReference
     pub fn create_type_reference(&mut self, target: TypeId, type_arguments: &[TypeId]) -> TypeId {
         self.create_type_reference_ex(target, type_arguments, ObjectFlags::NONE)

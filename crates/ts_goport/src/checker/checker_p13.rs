@@ -197,7 +197,7 @@ impl Checker {
                     }
                     return apparent_type;
                 }
-                if get_containing_class_excluding_class_decorators(right).is_nil() {
+                if get_containing_class(right).is_nil() {
                     self.grammar_error_on_node(
                         right,
                         diag::Private_identifiers_are_not_allowed_outside_class_bodies,
@@ -219,7 +219,7 @@ impl Checker {
                 ) {
                     return self.error_type;
                 }
-                let containing_class = get_containing_class_excluding_class_decorators(right);
+                let containing_class = get_containing_class(right);
                 if containing_class.is_some()
                     && is_plain_js_file(
                         get_source_file_of_node(containing_class),
@@ -639,7 +639,7 @@ impl Checker {
         prop_name: &str,
         location: Node,
     ) -> SymbolId {
-        let mut containing_class = get_containing_class_excluding_class_decorators(location);
+        let mut containing_class = get_containing_class(location);
         while containing_class.is_some() {
             let symbol = containing_class.symbol();
             let name = self.private_identifier_symbol_name(symbol, prop_name);
@@ -1718,7 +1718,6 @@ impl Checker {
             }
             break;
         }
-        self.check_this_in_static_class_field_initializer_in_decorated_class(node, container);
         if this_in_computed_property_name {
             self.error(
                 node,

@@ -154,7 +154,6 @@ go_flags!(NodeFlags, u32 {
 
 go_flags!(SubtreeFacts, u32 {
     SUBTREE_CONTAINS_TYPE_SCRIPT = 1; // SubtreeContainsTypeScript
-    SUBTREE_CONTAINS_ES_DECORATORS = 4; // SubtreeContainsESDecorators
     SUBTREE_CONTAINS_USING = 8; // SubtreeContainsUsing
     SUBTREE_CONTAINS_CLASS_STATIC_BLOCKS = 0x10; // SubtreeContainsClassStaticBlocks
     SUBTREE_CONTAINS_ES_CLASS_FIELDS = 0x20; // SubtreeContainsESClassFields
@@ -173,7 +172,6 @@ go_flags!(SubtreeFacts, u32 {
     SUBTREE_CONTAINS_AWAIT = 0x40000; // SubtreeContainsAwait
     SUBTREE_CONTAINS_DYNAMIC_IMPORT = 0x80000; // SubtreeContainsDynamicImport
     SUBTREE_CONTAINS_CLASS_FIELDS = 0x100000; // SubtreeContainsClassFields
-    SUBTREE_CONTAINS_DECORATORS = 0x200000; // SubtreeContainsDecorators
     SUBTREE_CONTAINS_IDENTIFIER = 0x400000; // SubtreeContainsIdentifier
     SUBTREE_CONTAINS_PRIVATE_IDENTIFIER_IN_EXPRESSION = 0x800000; // SubtreeContainsPrivateIdentifierInExpression
     SUBTREE_CONTAINS_INVALID_TEMPLATE_ESCAPE = 0x1000000; // SubtreeContainsInvalidTemplateEscape
@@ -451,10 +449,6 @@ go_enum!(CachedTypeKind, i32 {
     PROMISED_TYPE_OF_PROMISE = 15; // CachedTypeKindPromisedTypeOfPromise
     DEFAULT_ONLY_TYPE = 16; // CachedTypeKindDefaultOnlyType
     SYNTHETIC_TYPE = 17; // CachedTypeKindSyntheticType
-    DECORATOR_CONTEXT = 18; // CachedTypeKindDecoratorContext
-    DECORATOR_CONTEXT_STATIC = 19; // CachedTypeKindDecoratorContextStatic
-    DECORATOR_CONTEXT_PRIVATE = 20; // CachedTypeKindDecoratorContextPrivate
-    DECORATOR_CONTEXT_PRIVATE_STATIC = 21; // CachedTypeKindDecoratorContextPrivateStatic
 });
 
 go_flags!(InferenceFlags, u32 {
@@ -523,13 +517,11 @@ go_enum!(MappedTypeNameTypeKind, i32 {
 });
 
 go_enum!(ReferenceHint, i32 {
-    UNSPECIFIED = 0; // ReferenceHintUnspecified
     IDENTIFIER = 1; // ReferenceHintIdentifier
     PROPERTY = 2; // ReferenceHintProperty
     EXPORT_ASSIGNMENT = 3; // ReferenceHintExportAssignment
     EXPORT_IMPORT_EQUALS = 5; // ReferenceHintExportImportEquals
     EXPORT_SPECIFIER = 6; // ReferenceHintExportSpecifier
-    DECORATOR = 7; // ReferenceHintDecorator
 });
 
 go_flags!(TypeFacts, u32 {
@@ -737,9 +729,6 @@ go_flags!(SymbolFormatFlags, u32 {
 
 go_flags!(ExternalEmitHelpers, u32 {
     REST = 1; // ExternalEmitHelpersRest
-    DECORATE = 2; // ExternalEmitHelpersDecorate
-    METADATA = 4; // ExternalEmitHelpersMetadata
-    PARAM = 8; // ExternalEmitHelpersParam
     AWAITER = 0x10; // ExternalEmitHelpersAwaiter
     AWAIT = 0x20; // ExternalEmitHelpersAwait
     ASYNC_GENERATOR = 0x40; // ExternalEmitHelpersAsyncGenerator
@@ -756,7 +745,6 @@ go_flags!(ExternalEmitHelpers, u32 {
     PROP_KEY = 0x20000; // ExternalEmitHelpersPropKey
     ADD_DISPOSABLE_RESOURCE_AND_DISPOSE_RESOURCES = 0x40000; // ExternalEmitHelpersAddDisposableResourceAndDisposeResources
     REWRITE_RELATIVE_IMPORT_EXTENSION = 0x80000; // ExternalEmitHelpersRewriteRelativeImportExtension
-    ES_DECORATE_AND_RUN_INITIALIZERS = 2; // ExternalEmitHelpersESDecorateAndRunInitializers
     FIRST_EMIT_HELPER = 1; // ExternalEmitHelpersFirstEmitHelper
     LAST_EMIT_HELPER = 0x80000; // ExternalEmitHelpersLastEmitHelper
     FOR_AWAIT_OF_INCLUDES = 0x100; // ExternalEmitHelpersForAwaitOfIncludes

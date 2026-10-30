@@ -738,7 +738,6 @@ pub struct SourceFileLinks {
 pub struct SignatureLinks {
     pub resolved_signature: SignatureId, // Cached signature of signature node or call expression
     pub effects_signature: SignatureId,  // Signature with possible control flow effects
-    pub decorator_signature: SignatureId, // Signature for decorator as if invoked by the runtime
 }
 
 // Go: checker/types.go:593 typeFlagNames

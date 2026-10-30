@@ -1577,9 +1577,6 @@ impl Checker {
                     check_mode,
                 );
             }
-            SyntaxKind::Decorator => {
-                return self.resolve_decorator(node, candidates_out_array, check_mode);
-            }
             SyntaxKind::BinaryExpression => {
                 return self.resolve_instanceof_expression(node, candidates_out_array, check_mode);
             }

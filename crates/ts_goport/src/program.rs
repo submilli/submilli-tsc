@@ -1904,58 +1904,14 @@ fn collect_checker_diagnostics_from_files(
 
 // Go: compiler/program.go:772 GetSyntacticDiagnostics
 pub fn get_syntactic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    let options = &prog().options;
     collect_diagnostics(source_file, &mut |file| {
         let info = source_file_info(file);
-        let mut diags: Vec<Diagnostic> = info
-            .diagnostics
+        info.diagnostics
             .iter()
             .chain(info.js_diagnostics.iter())
             .cloned()
-            .collect();
-        // For JS files that won't be checked by the checker (no checkJs/ts-check), we need
-        // program-level syntactic checks that require compiler options. This mirrors Strada's
-        // getJSSyntacticDiagnosticsForFile in program.ts.
-        if is_source_file_js(file) && !is_check_js_enabled_for_file(file, options) {
-            diags.extend(get_additional_js_syntactic_diagnostics(file, options));
-        }
-        diags
+            .collect()
     })
-}
-
-// Go: compiler/program.go:791 getAdditionalJSSyntacticDiagnostics
-fn get_additional_js_syntactic_diagnostics(
-    file: Node,
-    options: &CompilerOptions,
-) -> Vec<Diagnostic> {
-    if options.experimental_decorators.is_true() {
-        return Vec::new();
-    }
-    let mut diags = Vec::new();
-    // Parameter decorators are only valid with experimentalDecorators. Without it,
-    // the checker would report this, but the checker doesn't run on unchecked JS files.
-    fn walk(node: Node, file: Node, diags: &mut Vec<Diagnostic>) -> bool {
-        if !node
-            .subtree_facts()
-            .intersects(SubtreeFacts::SUBTREE_CONTAINS_DECORATORS)
-        {
-            return false;
-        }
-        if node.kind() == SyntaxKind::Parameter && has_decorators(node) {
-            if let Some(decorator) = node.modifier_nodes().into_iter().find(|n| is_decorator(*n)) {
-                diags.push(new_diagnostic(
-                    file,
-                    decorator.loc(),
-                    diag::Decorators_are_not_valid_here,
-                    Vec::new(),
-                ));
-            }
-        }
-        node.for_each_child(|child| walk(child, file, diags));
-        false
-    }
-    file.for_each_child(|child| walk(child, file, &mut diags));
-    diags
 }
 
 // Go: compiler/program.go:816 GetBindDiagnostics
@@ -2554,7 +2510,7 @@ pub fn get_diagnostics_of_any_program(
 // PORT: built on each call from the generated message statics (a static set
 // cannot read them at compile time). It is only used for plain JS files.
 fn is_plain_js_error(code: i32) -> bool {
-    let messages: [&'static crate::diagnostics::Message; 94] = [
+    let messages: [&'static crate::diagnostics::Message; 93] = [
         // binder errors
         diag::Cannot_redeclare_block_scoped_variable_0,
         diag::A_module_cannot_have_multiple_default_exports,
@@ -2606,7 +2562,6 @@ fn is_plain_js_error(code: i32) -> bool {
         diag::Cannot_assign_to_private_method_0_Private_methods_are_not_writable,
         diag::Cannot_redeclare_identifier_0_in_catch_clause,
         diag::Catch_clause_variable_cannot_have_an_initializer,
-        diag::Class_decorators_can_t_be_used_with_static_private_identifier_Consider_removing_the_experimental_decorator,
         diag::Classes_can_only_extend_a_single_class,
         diag::Classes_may_not_have_a_field_named_constructor,
         diag::Did_you_mean_to_use_a_Colon_An_can_only_follow_a_property_name_when_the_containing_object_literal_is_part_of_a_destructuring_pattern,
@@ -3311,37 +3266,5 @@ mod tests {
             "/proj",
             true
         ));
-    }
-
-    // Go `getAdditionalJSSyntacticDiagnostics` reports only decorated
-    // parameters: class and member decorators give none, and a decorated
-    // `this` parameter gives none (its facts are only
-    // `SUBTREE_CONTAINS_TYPESCRIPT`, ast.go `ParameterDeclaration`). The
-    // parse mark of decorated parameters went with the early bind (DEL-006).
-    #[test]
-    fn only_decorated_parameters_give_additional_js_diagnostics() {
-        use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
-        // (text, the additional diagnostics)
-        const CASES: [(&str, usize); 6] = [
-            ("export class B { m(@d x) {} }\n", 1),
-            ("export class B { constructor(@d x, @e y) {} }\n", 2),
-            (
-                "export function f(@d x) { return function (@e y) { return x + y; }; }\n",
-                2,
-            ),
-            ("export function f(@d this) {}\n", 0),
-            ("@d export class B { @d m(x) {} @d accessor y = 1; }\n", 0),
-            ("export function f(x) { return (y) => x + y; }\n", 0),
-        ];
-        let options = CompilerOptions::default();
-        for (text, count) in CASES {
-            let opts = SourceFileParseOptions {
-                file_name: "/a.js".to_string(),
-                ..Default::default()
-            };
-            let parsed = parse_source_file(&opts, text, ScriptKind::JS);
-            let found = get_additional_js_syntactic_diagnostics(parsed.root, &options);
-            assert_eq!(found.len(), count, "{text}");
-        }
     }
 }

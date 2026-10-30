@@ -883,7 +883,6 @@ pub struct Checker {
     pub module_kind: ModuleKind,
     pub module_resolution_kind: ModuleResolutionKind,
     pub is_inference_partially_blocked: bool,
-    pub legacy_decorators: bool,
     pub emit_standard_class_fields: bool,
     pub strict_null_checks: bool,
     pub strict_function_types: bool,
@@ -1182,17 +1181,6 @@ pub struct Checker {
     pub get_global_async_generator_type: GlobalTypeFn,
     pub get_global_iterator_yield_result_type: GlobalTypeFn,
     pub get_global_iterator_return_result_type: GlobalTypeFn,
-    pub get_global_typed_property_descriptor_type: GlobalTypeFn,
-    pub get_global_class_decorator_context_type: GlobalTypeFn,
-    pub get_global_class_method_decorator_context_type: GlobalTypeFn,
-    pub get_global_class_getter_decorator_context_type: GlobalTypeFn,
-    pub get_global_class_setter_decorator_context_type: GlobalTypeFn,
-    /// Go field with a typo; Go never assigns it.
-    pub get_global_class_accessor_decorator_contxt_type: GlobalTypeFn,
-    pub get_global_class_accessor_decorator_context_type: GlobalTypeFn,
-    pub get_global_class_accessor_decorator_target_type: GlobalTypeFn,
-    pub get_global_class_accessor_decorator_result_type: GlobalTypeFn,
-    pub get_global_class_field_decorator_context_type: GlobalTypeFn,
     /// Go `*IterationTypesResolver`. PORT: not an `Option`; Go reads these
     /// only after `initializeIterationResolvers`, so a placeholder whose func
     /// fields panic (see `nil_iteration_types_resolver`) stands for nil.
@@ -1409,7 +1397,6 @@ impl Checker {
             module_kind: compiler_options.get_emit_module_kind(),
             module_resolution_kind: compiler_options.get_module_resolution_kind(),
             is_inference_partially_blocked: false,
-            legacy_decorators: compiler_options.experimental_decorators == Tristate::True,
             emit_standard_class_fields: compiler_options.get_emit_standard_class_fields(),
             strict_null_checks: compiler_options
                 .get_strict_option_value(compiler_options.strict_null_checks),
@@ -1688,16 +1675,6 @@ impl Checker {
             get_global_async_generator_type: nil_global_type_fn(),
             get_global_iterator_yield_result_type: nil_global_type_fn(),
             get_global_iterator_return_result_type: nil_global_type_fn(),
-            get_global_typed_property_descriptor_type: nil_global_type_fn(),
-            get_global_class_decorator_context_type: nil_global_type_fn(),
-            get_global_class_method_decorator_context_type: nil_global_type_fn(),
-            get_global_class_getter_decorator_context_type: nil_global_type_fn(),
-            get_global_class_setter_decorator_context_type: nil_global_type_fn(),
-            get_global_class_accessor_decorator_contxt_type: nil_global_type_fn(),
-            get_global_class_accessor_decorator_context_type: nil_global_type_fn(),
-            get_global_class_accessor_decorator_target_type: nil_global_type_fn(),
-            get_global_class_accessor_decorator_result_type: nil_global_type_fn(),
-            get_global_class_field_decorator_context_type: nil_global_type_fn(),
             sync_iteration_types_resolver: nil_iteration_types_resolver(),
             async_iteration_types_resolver: nil_iteration_types_resolver(),
             is_primitive_or_object_or_empty_type: nil_type_test_fn(),
@@ -2223,51 +2200,6 @@ impl Checker {
             "IteratorReturnResult",
             1,     /*arity*/
             false, /*reportErrors*/
-        );
-        c.get_global_typed_property_descriptor_type = c.get_global_type_resolver(
-            "TypedPropertyDescriptor",
-            1,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_decorator_context_type = c.get_global_type_resolver(
-            "ClassDecoratorContext",
-            1,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_method_decorator_context_type = c.get_global_type_resolver(
-            "ClassMethodDecoratorContext",
-            2,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_getter_decorator_context_type = c.get_global_type_resolver(
-            "ClassGetterDecoratorContext",
-            2,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_setter_decorator_context_type = c.get_global_type_resolver(
-            "ClassSetterDecoratorContext",
-            2,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_accessor_decorator_context_type = c.get_global_type_resolver(
-            "ClassAccessorDecoratorContext",
-            2,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_accessor_decorator_target_type = c.get_global_type_resolver(
-            "ClassAccessorDecoratorTarget",
-            2,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_accessor_decorator_result_type = c.get_global_type_resolver(
-            "ClassAccessorDecoratorResult",
-            2,    /*arity*/
-            true, /*reportErrors*/
-        );
-        c.get_global_class_field_decorator_context_type = c.get_global_type_resolver(
-            "ClassFieldDecoratorContext",
-            2,    /*arity*/
-            true, /*reportErrors*/
         );
         c.initialize_closures();
         c.initialize_iteration_resolvers();

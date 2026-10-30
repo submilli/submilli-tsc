@@ -666,8 +666,7 @@ pub fn get_type_checker_for_file_exclusive(
 // (Go program.go:1315 getSemanticDiagnosticsWithChecker),
 // `get_bind_and_check_diagnostics_with_checker` (:1325),
 // `get_diagnostics_with_preceding_directives` (:1359),
-// `get_suggestion_diagnostics_with_checker` (:1410) and
-// `get_additional_js_syntactic_diagnostics` (:618). They read the file data
+// and `get_suggestion_diagnostics_with_checker` (:1410). They read the file data
 // of the current program; each public function here makes `p` current.
 // Go's context argument went with the threads (DEL-006).
 
@@ -748,22 +747,13 @@ fn collect_checker_diagnostics_from_files(
 // Go: compiler/program.go:772 GetSyntacticDiagnostics
 pub fn get_syntactic_diagnostics(p: &NewProgram, source_file: Node) -> Vec<Diagnostic> {
     let _program = enter(p);
-    let options = p.options();
     collect_diagnostics(p, source_file, &mut |file| {
         let info = source_file_info(file);
-        let mut diags: Vec<Diagnostic> = info
-            .diagnostics
+        info.diagnostics
             .iter()
             .chain(info.js_diagnostics.iter())
             .cloned()
-            .collect();
-        // For JS files that won't be checked by the checker (no checkJs/ts-check), we need
-        // program-level syntactic checks that require compiler options. This mirrors Strada's
-        // getJSSyntacticDiagnosticsForFile in program.ts.
-        if is_source_file_js(file) && !is_check_js_enabled_for_file(file, options) {
-            diags.extend(get_additional_js_syntactic_diagnostics(file, options));
-        }
-        diags
+            .collect()
     })
 }
 

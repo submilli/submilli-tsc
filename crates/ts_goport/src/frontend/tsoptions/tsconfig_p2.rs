@@ -2255,14 +2255,15 @@ mod removed_locale_tests {
     }
 }
 
-// The JSX options are deleted with JSX (R-11, D-046): each is an unknown
-// option, on the command line and in a tsconfig file.
+// The JSX options (R-11, D-046) and the decorator options (R-12, D-047) are
+// deleted: each is an unknown option, on the command line and in a tsconfig
+// file.
 #[cfg(test)]
-mod removed_jsx_option_tests {
+mod removed_option_tests {
     use super::*;
     use crate::frontend::vfs::osvfs_fs;
 
-    struct Host(String);
+    pub(super) struct Host(pub(super) String);
 
     impl ParseConfigHost for Host {
         fn fs(&self) -> Rc<dyn Fs> {
@@ -2273,16 +2274,18 @@ mod removed_jsx_option_tests {
         }
     }
 
-    const OPTIONS: [&str; 5] = [
+    const OPTIONS: [&str; 7] = [
         "jsx",
         "jsxFactory",
         "jsxFragmentFactory",
         "jsxImportSource",
         "reactNamespace",
+        "experimentalDecorators",
+        "emitDecoratorMetadata",
     ];
 
     #[test]
-    fn jsx_options_are_unknown_command_line_options() {
+    fn removed_options_are_unknown_command_line_options() {
         for option in OPTIONS {
             let args: Vec<String> = [
                 format!("--{option}"),
@@ -2305,10 +2308,10 @@ mod removed_jsx_option_tests {
     }
 
     #[test]
-    fn jsx_options_are_unknown_tsconfig_options() {
+    fn removed_options_are_unknown_tsconfig_options() {
         for option in OPTIONS {
             let dir = std::env::temp_dir().join(format!(
-                "goport_removed_jsx_{option}_{}",
+                "goport_removed_option_{option}_{}",
                 std::process::id()
             ));
             let _ = std::fs::remove_dir_all(&dir);
@@ -2361,5 +2364,50 @@ mod removed_jsx_option_tests {
                 ".json"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod extended_config_tests {
+    use super::removed_option_tests::Host;
+    use super::*;
+
+    // The subject of Go's "issue 1267 scenario", whose pin baseline prints
+    // `emitDecoratorMetadata`: the `files` of an extended config are relative
+    // to that config, and the extending config's `include` adds to them.
+    #[test]
+    fn extended_files_are_relative_to_the_extended_config() {
+        let dir =
+            std::env::temp_dir().join(format!("goport_extended_files_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("base/types")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("tsconfig.json"),
+            r#"{ "extends": "./base/backend.json", "include": ["src/**/*"] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("base/backend.json"),
+            r#"{ "files": ["types/a.d.ts"] }"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("base/types/a.d.ts"), "export {}").unwrap();
+        std::fs::write(dir.join("src/main.ts"), "export {}").unwrap();
+        let root = normalize_slashes(dir.to_str().unwrap());
+        let host = Host(root.clone());
+        let (parsed, errors) =
+            get_parsed_command_line_of_config_file("tsconfig.json", None, None, &host, None);
+        assert!(errors.is_empty());
+        let parsed = parsed.unwrap();
+        assert!(parsed.errors.is_empty());
+        assert_eq!(
+            parsed.file_names(),
+            [
+                format!("{root}/base/types/a.d.ts"),
+                format!("{root}/src/main.ts")
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

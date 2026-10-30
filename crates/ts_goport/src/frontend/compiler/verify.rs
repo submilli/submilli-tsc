@@ -764,18 +764,6 @@ impl NewProgram {
             );
         }
 
-        if options.emit_decorator_metadata.is_true()
-            && options.experimental_decorators.is_false_or_unknown()
-        {
-            self.create_diagnostic_for_option_name(
-                syntax,
-                diag::Option_0_cannot_be_specified_without_specifying_option_1,
-                "emitDecoratorMetadata",
-                "experimentalDecorators",
-                &[],
-            );
-        }
-
         let module_kind = options.get_emit_module_kind();
 
         if options.allow_importing_ts_extensions.is_true()

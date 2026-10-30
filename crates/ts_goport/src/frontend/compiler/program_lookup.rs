@@ -623,7 +623,6 @@ pub fn plain_js_errors() -> &'static FxHashSet<i32> {
             diag::Cannot_assign_to_private_method_0_Private_methods_are_not_writable.code() as i32,
             diag::Cannot_redeclare_identifier_0_in_catch_clause.code() as i32,
             diag::Catch_clause_variable_cannot_have_an_initializer.code() as i32,
-            diag::Class_decorators_can_t_be_used_with_static_private_identifier_Consider_removing_the_experimental_decorator.code() as i32,
             diag::Classes_can_only_extend_a_single_class.code() as i32,
             diag::Classes_may_not_have_a_field_named_constructor.code() as i32,
             diag::Did_you_mean_to_use_a_Colon_An_can_only_follow_a_property_name_when_the_containing_object_literal_is_part_of_a_destructuring_pattern.code() as i32,

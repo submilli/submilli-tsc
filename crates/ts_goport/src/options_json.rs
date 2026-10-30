@@ -217,12 +217,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
         marshal_tristate_omitzero(enc, first, "composite", o.composite)?;
         marshal_tristate_omitzero(enc, first, "emitDeclarationOnly", o.emit_declaration_only)?;
         marshal_tristate_omitzero(enc, first, "emitBOM", o.emit_bom)?;
-        marshal_tristate_omitzero(
-            enc,
-            first,
-            "emitDecoratorMetadata",
-            o.emit_decorator_metadata,
-        )?;
         marshal_tristate_omitzero(enc, first, "declaration", o.declaration)?;
         marshal_field_omitzero(enc, first, "declarationDir", &o.declaration_dir)?;
         marshal_tristate_omitzero(enc, first, "declarationMap", o.declaration_map)?;
@@ -252,12 +246,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
             first,
             "exactOptionalPropertyTypes",
             o.exact_optional_property_types,
-        )?;
-        marshal_tristate_omitzero(
-            enc,
-            first,
-            "experimentalDecorators",
-            o.experimental_decorators,
         )?;
         marshal_tristate_omitzero(
             enc,
@@ -480,7 +468,6 @@ impl UnmarshalerFrom for CompilerOptions {
                 "composite" => unmarshal_tristate(dec, &mut o.composite)?,
                 "emitDeclarationOnly" => unmarshal_tristate(dec, &mut o.emit_declaration_only)?,
                 "emitBOM" => unmarshal_tristate(dec, &mut o.emit_bom)?,
-                "emitDecoratorMetadata" => unmarshal_tristate(dec, &mut o.emit_decorator_metadata)?,
                 "declaration" => unmarshal_tristate(dec, &mut o.declaration)?,
                 "declarationDir" => json_unmarshal_decode(dec, &mut o.declaration_dir)?,
                 "declarationMap" => unmarshal_tristate(dec, &mut o.declaration_map)?,
@@ -498,9 +485,6 @@ impl UnmarshalerFrom for CompilerOptions {
                 "erasableSyntaxOnly" => unmarshal_tristate(dec, &mut o.erasable_syntax_only)?,
                 "exactOptionalPropertyTypes" => {
                     unmarshal_tristate(dec, &mut o.exact_optional_property_types)?
-                }
-                "experimentalDecorators" => {
-                    unmarshal_tristate(dec, &mut o.experimental_decorators)?
                 }
                 "forceConsistentCasingInFileNames" => {
                     unmarshal_tristate(dec, &mut o.force_consistent_casing_in_file_names)?

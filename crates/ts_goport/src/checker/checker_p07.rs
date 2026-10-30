@@ -60,11 +60,6 @@ pub fn is_not_overload(node: Node) -> bool {
 }
 
 impl Checker {
-    // Go: checker/checker.go:5943 checkMissingDeclaration
-    pub fn check_missing_declaration(&mut self, node: Node) {
-        self.check_decorators(node);
-    }
-
     // Go: checker/checker.go:5947 checkVariableStatement
     pub fn check_variable_statement(&mut self, node: Node) {
         let declaration_list = node.declaration_list();
@@ -99,7 +94,6 @@ impl Checker {
     // Check variable, parameter, or property declaration
     // Go: checker/checker.go:5973 checkVariableLikeDeclaration
     pub fn check_variable_like_declaration(&mut self, node: Node) {
-        self.check_decorators(node);
         let name = node.name();
         if name.is_nil() {
             return; // Missing array binding elements have no name
@@ -561,121 +555,6 @@ impl Checker {
                 }
             }
         }
-    }
-
-    // Go: checker/checker.go:6219 checkDecorators
-    pub fn check_decorators(&mut self, node: Node) {
-        // skip this check for nodes that cannot have decorators. These should have already had an error reported by
-        // checkGrammarModifiers.
-        if !can_have_decorators(node)
-            || !has_decorators(node)
-            || !node_can_be_decorated(
-                self.legacy_decorators,
-                node,
-                node.parent(),
-                node.parent().parent(),
-            )
-        {
-            return;
-        }
-        let first_decorator = node
-            .modifier_nodes()
-            .iter()
-            .find(|&m| is_decorator(m))
-            .unwrap_or(Node::NIL);
-        if first_decorator.is_nil() {
-            return;
-        }
-        if self.legacy_decorators {
-            self.check_external_emit_helpers(first_decorator, ExternalEmitHelpers::DECORATE);
-            if is_parameter_declaration(node) {
-                self.check_external_emit_helpers(first_decorator, ExternalEmitHelpers::PARAM);
-            }
-        } else if self.language_version
-            < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators
-        {
-            self.check_external_emit_helpers(
-                first_decorator,
-                ExternalEmitHelpers::ES_DECORATE_AND_RUN_INITIALIZERS,
-            );
-            if is_class_declaration(node) {
-                if node.name().is_nil()
-                    || self
-                        .get_first_transformable_static_class_element(node)
-                        .is_some()
-                {
-                    self.check_external_emit_helpers(
-                        first_decorator,
-                        ExternalEmitHelpers::SET_FUNCTION_NAME,
-                    );
-                }
-            } else if !is_class_expression(node) {
-                let name = node.name();
-                if is_private_identifier(name)
-                    && (is_method_declaration(node)
-                        || is_accessor(node)
-                        || is_auto_accessor_property_declaration(node))
-                {
-                    self.check_external_emit_helpers(
-                        first_decorator,
-                        ExternalEmitHelpers::SET_FUNCTION_NAME,
-                    );
-                }
-                if is_computed_property_name(name) {
-                    self.check_external_emit_helpers(
-                        first_decorator,
-                        ExternalEmitHelpers::PROP_KEY,
-                    );
-                }
-            }
-        }
-        self.mark_linked_references(node, ReferenceHint::DECORATOR, SymbolId::NIL, TypeId::NIL);
-        for modifier in node.modifier_nodes() {
-            if is_decorator(modifier) {
-                self.check_decorator(modifier);
-            }
-        }
-    }
-
-    // Go: checker/checker.go:6258 checkDecorator
-    pub fn check_decorator(&mut self, node: Node) {
-        self.check_grammar_decorator(node);
-        let signature = self.get_resolved_signature(node, None, CheckMode::NORMAL);
-        self.check_deprecated_signature(signature, node);
-        let return_type = self.get_return_type_of_signature(signature);
-        if self.ty(return_type).flags.intersects(TypeFlags::ANY) {
-            return;
-        }
-        // if we fail to get a signature and return type here, we will have already reported a grammar error in `checkDecorators`.
-        let decorator_signature = self.get_decorator_call_signature(node);
-        if decorator_signature.is_nil()
-            || self.sig(decorator_signature).resolved_return_type.is_nil()
-        {
-            return;
-        }
-        let expected_return_type = self.sig(decorator_signature).resolved_return_type;
-        let head_message: &'static Message = match node.parent().kind() {
-            SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression => {
-                diag::Decorator_function_return_type_0_is_not_assignable_to_type_1
-            }
-            SyntaxKind::PropertyDeclaration if !self.legacy_decorators => {
-                diag::Decorator_function_return_type_0_is_not_assignable_to_type_1
-            }
-            // Go: `case ast.KindPropertyDeclaration: ... fallthrough` into `case ast.KindParameter`.
-            SyntaxKind::PropertyDeclaration | SyntaxKind::Parameter => {
-                diag::Decorator_function_return_type_is_0_but_is_expected_to_be_void_or_any
-            }
-            SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
-                diag::Decorator_function_return_type_0_is_not_assignable_to_type_1
-            }
-            _ => panic!("Unhandled case in checkDecorator"),
-        };
-        self.check_type_assignable_to(
-            return_type,
-            expected_return_type,
-            node.expression(),
-            Some(head_message),
-        );
     }
 
     // Go: checker/checker.go:6292 checkIteratedTypeOrElementType

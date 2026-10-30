@@ -112,26 +112,6 @@ impl Checker {
     }
 }
 
-// Go: checker/utilities.go:1116 getContainingClassExcludingClassDecorators
-pub fn get_containing_class_excluding_class_decorators(node: Node) -> Node {
-    let decorator = find_ancestor_or_quit(node.parent(), |n: Node| {
-        if is_class_like(n) {
-            return FindAncestorResult::FIND_ANCESTOR_QUIT;
-        }
-        if is_decorator(n) {
-            return FindAncestorResult::FIND_ANCESTOR_TRUE;
-        }
-        FindAncestorResult::FIND_ANCESTOR_FALSE
-    });
-    if decorator.is_some() && is_class_like(decorator.parent()) {
-        return get_containing_class(decorator.parent());
-    }
-    if decorator.is_some() {
-        return get_containing_class(decorator);
-    }
-    get_containing_class(node)
-}
-
 impl Checker {
     // Go: checker/utilities.go:1135 isThisTypeParameter
     pub fn is_this_type_parameter(&self, t: TypeId) -> bool {
@@ -387,11 +367,6 @@ pub fn get_containing_object_literal(f: Node) -> Node {
         return f.parent().parent();
     }
     Node::NIL
-}
-
-// Go: checker/utilities.go:1253 isImportTypeQualifierPart
-pub fn is_import_type_qualifier_part(node: Node) -> Node {
-    is_import_type_qualifier_part_ref(NodeRef::new(node))
 }
 
 /// `is_import_type_qualifier_part` on the view of the node.
@@ -1396,12 +1371,11 @@ impl Checker {
                         }
                     }
                 }
-                let suggestion_has_no_extends_or_decorators = suggestion.is_nil() || {
+                let suggestion_has_no_extends = suggestion.is_nil() || {
                     let value_declaration = self.sym(suggestion).value_declaration;
                     value_declaration.is_nil()
                         || !is_class_like(value_declaration)
                         || !get_extends_heritage_clause_elements(value_declaration).is_empty()
-                        || class_or_constructor_parameter_is_decorated(false, value_declaration)
                 };
                 return !(file != declaration_file
                     && declaration_file.is_some()
@@ -1409,12 +1383,12 @@ impl Checker {
                     && !(exclude_classes
                         && suggestion.is_some()
                         && self.sym(suggestion).flags.intersects(SymbolFlags::CLASS)
-                        && suggestion_has_no_extends_or_decorators)
+                        && suggestion_has_no_extends)
                     && !(node.is_some()
                         && exclude_classes
                         && is_property_access_expression(node)
                         && node.expression().kind() == SyntaxKind::ThisKeyword
-                        && suggestion_has_no_extends_or_decorators);
+                        && suggestion_has_no_extends);
             }
         }
         false

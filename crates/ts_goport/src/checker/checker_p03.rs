@@ -470,9 +470,6 @@ impl Checker {
             SyntaxKind::DebuggerStatement => {
                 self.check_grammar_statement_in_ambient_context(node);
             }
-            SyntaxKind::MissingDeclaration => {
-                self.check_missing_declaration(node);
-            }
             SyntaxKind::JsDocNonNullableType
             | SyntaxKind::JsDocNullableType
             | SyntaxKind::JsDocAllType
@@ -626,8 +623,7 @@ impl Checker {
         match node.kind() {
             SyntaxKind::CallExpression
             | SyntaxKind::NewExpression
-            | SyntaxKind::TaggedTemplateExpression
-            | SyntaxKind::Decorator => {
+            | SyntaxKind::TaggedTemplateExpression => {
                 // These node kinds are deferred checked when overload resolution fails. To save on work,
                 // we ensure the arguments are checked just once in a deferred way.
                 self.resolve_untyped_call(node);
@@ -1331,7 +1327,6 @@ impl Checker {
                 args![],
             );
         }
-        self.check_decorators(node);
         self.check_signature_declaration(node);
         if is_get_accessor_declaration(node) {
             if !node.flags().intersects(NodeFlags::AMBIENT)

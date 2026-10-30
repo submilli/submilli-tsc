@@ -206,89 +206,6 @@ impl Checker {
         false
     }
 
-    // Go: checker/grammarchecks.go:127 checkGrammarDecorator
-    pub fn check_grammar_decorator(&mut self, decorator: Node) -> bool {
-        let source_file = get_source_file_of_node(decorator);
-        if !self.has_parse_diagnostics(source_file) {
-            let mut node = decorator.expression();
-
-            // DecoratorParenthesizedExpression :
-            //   `(` Expression `)`
-
-            if is_parenthesized_expression(node) {
-                return false;
-            }
-
-            let mut can_have_call_expression = true;
-            let mut error_node = Node::NIL;
-            loop {
-                // Allow TS syntax such as non-null assertions and instantiation expressions
-                if is_expression_with_type_arguments(node) || is_non_null_expression(node) {
-                    node = node.expression();
-                    continue;
-                }
-
-                // DecoratorCallExpression :
-                //   DecoratorMemberExpression Arguments
-
-                if is_call_expression(node) {
-                    if !can_have_call_expression {
-                        error_node = node;
-                    }
-                    if node.question_dot_token().is_some() {
-                        // Even if we already have an error node, error at the `?.` token since it appears earlier.
-                        error_node = node.question_dot_token();
-                    }
-                    node = node.expression();
-                    can_have_call_expression = false;
-                    continue;
-                }
-
-                // DecoratorMemberExpression :
-                //   IdentifierReference
-                //   DecoratorMemberExpression `.` IdentifierName
-                //   DecoratorMemberExpression `.` PrivateIdentifier
-
-                if is_property_access_expression(node) {
-                    if node.question_dot_token().is_some() {
-                        // Even if we already have an error node, error at the `?.` token since it appears earlier.
-                        error_node = node.question_dot_token();
-                    }
-                    node = node.expression();
-                    can_have_call_expression = false;
-                    continue;
-                }
-
-                if !is_identifier(node) {
-                    // Even if we already have an error node, error at this node since it appears earlier.
-                    error_node = node;
-                }
-
-                break;
-            }
-
-            if error_node.is_some() {
-                // PORT: Go `c.error(...)` then mutates the stored diagnostic.
-                // Here the related info is attached before the add, which
-                // gives the same stored diagnostic.
-                let mut err = new_diagnostic_for_node(
-                    decorator.expression(),
-                    diag::Expression_must_be_enclosed_in_parentheses_to_be_used_as_a_decorator,
-                    args![],
-                );
-                err.add_related_info(Some(create_diagnostic_for_node(
-                    error_node,
-                    diag::Invalid_syntax_in_decorator,
-                    args![],
-                )));
-                self.add_diagnostic(err);
-                return true;
-            }
-        }
-
-        false
-    }
-
     // Go: checker/grammarchecks.go:199 checkGrammarExportDeclaration
     pub fn check_grammar_export_declaration(&mut self, node: Node) -> bool {
         // PORT: Go reads the `IsTypeOnly` field; the Go `IsTypeOnly()` method
@@ -354,9 +271,7 @@ impl Checker {
         let modifiers = modifier_list.nodes();
         let node_kind = node.kind();
         let parent = node.parent();
-        if self.report_obvious_decorator_errors(node, modifiers)
-            || self.report_obvious_modifier_errors(node, node_kind, parent, modifiers)
-        {
+        if self.report_obvious_modifier_errors(node, node_kind, parent, modifiers) {
             return true;
         }
         if is_this_parameter(node) {
@@ -374,97 +289,11 @@ impl Checker {
         let mut last_declare = Node::NIL;
         let mut last_async = Node::NIL;
         let mut last_override = Node::NIL;
-        let mut first_decorator = Node::NIL;
         let mut flags = ModifierFlags::NONE;
-        let mut saw_export_before_decorators = false;
-        // We parse decorators and modifiers in four contiguous chunks:
-        // [...leadingDecorators, ...leadingModifiers, ...trailingDecorators, ...trailingModifiers]. It is an error to
-        // have both leading and trailing decorators.
-        let mut has_leading_decorators = false;
         for modifier in modifiers {
-            if is_decorator(modifier) {
-                if !node_can_be_decorated(self.legacy_decorators, node, parent, parent.parent()) {
-                    if node_kind == SyntaxKind::MethodDeclaration && !node_is_present(node.body()) {
-                        return self.grammar_error_on_first_token(
-                            node,
-                            diag::A_decorator_can_only_decorate_a_method_implementation_not_an_overload,
-                            args![],
-                        );
-                    } else {
-                        return self.grammar_error_on_first_token(
-                            node,
-                            diag::Decorators_are_not_valid_here,
-                            args![],
-                        );
-                    }
-                } else if self.legacy_decorators
-                    && (node_kind == SyntaxKind::GetAccessor
-                        || node_kind == SyntaxKind::SetAccessor)
-                {
-                    let symbol = self.get_symbol_of_declaration(node);
-                    let declarations = self.sym(symbol).declarations.clone();
-                    let accessors =
-                        get_all_accessor_declarations_for_declaration(node, &declarations);
-                    if has_decorators(accessors.first_accessor) && node == accessors.second_accessor
-                    {
-                        return self.grammar_error_on_first_token(
-                            node,
-                            diag::Decorators_cannot_be_applied_to_multiple_get_Slashset_accessors_of_the_same_name,
-                            args![],
-                        );
-                    }
-                }
-
-                // if we've seen any modifiers aside from `export`, `default`, or another decorator, then this is an invalid position
-                if !flags
-                    .without(ModifierFlags::EXPORT_DEFAULT | ModifierFlags::DECORATOR)
-                    .is_empty()
-                {
-                    return self.grammar_error_on_node(
-                        modifier,
-                        diag::Decorators_are_not_valid_here,
-                        args![],
-                    );
-                }
-
-                // if we've already seen leading decorators and leading modifiers, then trailing decorators are an invalid position
-                if has_leading_decorators && flags.intersects(ModifierFlags::MODIFIER) {
-                    if first_decorator.is_nil() {
-                        panic!("Expected firstDecorator to be set");
-                    }
-                    let source_file = get_source_file_of_node(modifier);
-                    if !self.has_parse_diagnostics(source_file) {
-                        // PORT: Go `c.error(...)` then mutates the stored
-                        // diagnostic; the related info is attached before the add.
-                        let mut err = new_diagnostic_for_node(
-                            modifier,
-                            diag::Decorators_may_not_appear_after_export_or_export_default_if_they_also_appear_before_export,
-                            args![],
-                        );
-                        err.add_related_info(Some(create_diagnostic_for_node(
-                            first_decorator,
-                            diag::Decorator_used_before_export_here,
-                            args![],
-                        )));
-                        self.add_diagnostic(err);
-                        return true;
-                    }
-                    return false;
-                }
-
-                flags |= ModifierFlags::DECORATOR;
-
-                // if we have not yet seen a modifier, then these are leading decorators
-                if !flags.intersects(ModifierFlags::MODIFIER) {
-                    has_leading_decorators = true;
-                } else if flags.intersects(ModifierFlags::EXPORT) {
-                    saw_export_before_decorators = true;
-                }
-
-                if first_decorator.is_nil() {
-                    first_decorator = modifier;
-                }
-            } else {
+            // The modifier list also holds the decorators the parser keeps; they
+            // are not checked (R-12).
+            if !is_decorator(modifier) {
                 let modifier_kind = modifier.kind();
                 let not_reparsed = !modifier.flags().intersects(NodeFlags::REPARSED);
                 if modifier_kind != SyntaxKind::ReadonlyKeyword {
@@ -845,12 +674,6 @@ impl Checker {
                                 modifier,
                                 diag::X_0_modifier_must_precede_1_modifier,
                                 args!["export", "default"],
-                            );
-                        } else if saw_export_before_decorators {
-                            return self.grammar_error_on_node(
-                                first_decorator,
-                                diag::Decorators_are_not_valid_here,
-                                args![],
                             );
                         }
 
@@ -1244,30 +1067,6 @@ impl Checker {
                     _ => panic!("Unhandled case in findFirstIllegalModifier."),
                 }
             }
-        }
-    }
-
-    // Go: checker/grammarchecks.go:642 reportObviousDecoratorErrors
-    // PERF: chkport1 item 4. Takes `node.ModifierNodes()`, read once.
-    pub fn report_obvious_decorator_errors(&mut self, node: Node, modifiers: NodeSlice) -> bool {
-        let decorator = self.find_first_illegal_decorator(node, modifiers);
-        if decorator.is_nil() {
-            return false;
-        }
-        self.grammar_error_on_first_token(decorator, diag::Decorators_are_not_valid_here, args![])
-    }
-
-    // Go: checker/grammarchecks.go:650 findFirstIllegalDecorator
-    // PERF: chkport1 item 4. Takes `node.ModifierNodes()`, read once.
-    pub fn find_first_illegal_decorator(&self, node: Node, modifiers: NodeSlice) -> Node {
-        if can_have_illegal_decorators(node) {
-            let decorator = modifiers
-                .iter()
-                .find(|&m| is_decorator(m))
-                .unwrap_or(Node::NIL);
-            decorator
-        } else {
-            Node::NIL
         }
     }
 

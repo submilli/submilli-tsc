@@ -213,6 +213,67 @@ fn check_rejects_a_tsx_root_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// DEL-009 (R-12, D-047): the parser keeps decorators and the checker does
+// not read them: no decorator expression or target gives a diagnostic, and
+// where a decorator stands matters only as the next test shows. The rest
+// of the file is checked as before.
+#[test]
+fn check_does_not_check_decorators() {
+    let dir = project(&[(
+        "a.ts",
+        "@missing @other() class A<T> {\n\
+         \x20   @missing<string>(1) m(@missing p: number) {}\n\
+         \x20   @missing x = 1;\n\
+         \x20   @missing accessor y = 2;\n\
+         \x20   @missing get g() { return 1; }\n\
+         \x20   @missing set g(v) {}\n\
+         \x20   @missing static {}\n\
+         }\n\
+         @((): number => \"s\") class B {}\n\
+         @missing enum E {}\n\
+         @missing function f(@missing p: number) {}\n\
+         @missing const c = (@missing class {});\n\
+         export @missing class D {}\n\
+         @missing export class F {}\n\
+         export const z: number = \"s\";\n",
+    )]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(15,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-009 (D-047): a decorator stays an entry of the modifier list, so a
+// check that a list is absent still sees it. The base reported TS1206.
+#[test]
+fn check_counts_a_decorator_where_no_modifier_may_stand() {
+    let dir = project(&[("a.ts", "@dec export {};\n")]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(1,1): error TS1193: An export declaration cannot have modifiers.\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-009: a decorator that decorates nothing is a missing declaration,
+// which the checker has no more to do for: only the parser reports it.
+#[test]
+fn check_reports_a_dangling_decorator_once() {
+    let dir = project(&[("a.ts", "@missing\n")]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(1,9): error TS1146: Declaration expected.\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // DEL-008 (D-046): module resolution still finds `c.tsx`, which the
 // pin reports with TS6142 when `jsx` is unset, and does not add to the
 // program: its type error is not reported. The base printed the same.

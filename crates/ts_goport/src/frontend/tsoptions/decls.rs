@@ -1019,30 +1019,6 @@ pub static OPTIONS_FOR_COMPILER: LazyLock<Vec<&'static CommandLineOption>> = Laz
         ..OptionDecl::DEFAULT
     },
 
-    // Experimental
-    OptionDecl {
-        name: "experimentalDecorators",
-        kind: CommandLineOptionKind::BOOLEAN,
-        affects_emit: true,
-        affects_semantic_diagnostics: true,
-        affects_build_info: true,
-        category: Some(&diag::Language_and_Environment),
-        description: Some(&diag::Enable_experimental_support_for_legacy_experimental_decorators),
-        default_value_description: DefaultValue::Bool(false),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
-        name: "emitDecoratorMetadata",
-        kind: CommandLineOptionKind::BOOLEAN,
-        affects_semantic_diagnostics: true,
-        affects_emit: true,
-        affects_build_info: true,
-        category: Some(&diag::Language_and_Environment),
-        description: Some(&diag::Emit_design_type_metadata_for_decorated_declarations_in_source_files),
-        default_value_description: DefaultValue::Bool(false),
-        ..OptionDecl::DEFAULT
-    },
-
     // Advanced
     OptionDecl {
         name: "resolveJsonModule",
@@ -1356,10 +1332,6 @@ pub fn compiler_options_field_values(
         ("Composite", V::Tristate(o.composite)),
         ("EmitDeclarationOnly", V::Tristate(o.emit_declaration_only)),
         ("EmitBOM", V::Tristate(o.emit_bom)),
-        (
-            "EmitDecoratorMetadata",
-            V::Tristate(o.emit_decorator_metadata),
-        ),
         ("Declaration", V::Tristate(o.declaration)),
         ("DeclarationDir", V::String(o.declaration_dir.clone())),
         ("DeclarationMap", V::Tristate(o.declaration_map)),
@@ -1381,10 +1353,6 @@ pub fn compiler_options_field_values(
         (
             "ExactOptionalPropertyTypes",
             V::Tristate(o.exact_optional_property_types),
-        ),
-        (
-            "ExperimentalDecorators",
-            V::Tristate(o.experimental_decorators),
         ),
         (
             "ForceConsistentCasingInFileNames",

@@ -667,8 +667,8 @@ The batch that adds it is not accepted until Theo approves.
   and the `GoFile` are freed, a later read of the id panics, and each
   per-file
   thread-local map (`PerFileMap`: `SOURCE_FILE_DATA`, `TOKEN_CACHES`,
-  `TOKEN_FACTORIES`, `NODE_IDS`, `SUBTREE_FACTS`, `JOINED_TEXT`,
-  `DECORATORS`) forgets the entries of the file at its next write. Its
+  `TOKEN_FACTORIES`, `NODE_IDS`, `SUBTREE_FACTS`, `JOINED_TEXT`)
+  forgets the entries of the file at its next write. Its
   symbols and tables in the binder lineage are whole chunks of its own
   (M3d); after it dies, the next bind frees them, and a read of one of its
   symbol or table ids panics (index out of bounds). Its pooled block goes

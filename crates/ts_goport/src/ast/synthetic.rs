@@ -20,8 +20,8 @@
 //! `node.AsX().Symbol = s`). Those fields live in the slot, not in the
 //! `crate::astdata::Node`, and `node.rs` reads them through the hooks below.
 //!
-//! Ownership: the slots, the node data, the factory lists and the node
-//! slices that reads make belong to the thread's arena. Nothing hands out a
+//! Ownership: the slots, the node data and the factory lists belong to the
+//! thread's arena. Nothing hands out a
 //! reference into them that outlives a read. Data is read inside a closure
 //! (`with_ast_data`, or the `with_data!` macro in hot code),
 //! and a list field through a selector (`list_of!`, `modifiers_of!`). A list
@@ -581,13 +581,10 @@ struct SyntheticArena {
     // node a 64-byte allocation plus an 8-byte pointer (goport_typesyms on
     // effect: +16% peak memory).
     datas: ChunkTable<DataChunk>,
-    /// Factory lists (`SyntheticList::Own`), in chunks of `LIST_CHUNK`. A
+    /// Factory lists (`SyntheticList`), in chunks of `LIST_CHUNK`. A
     /// chunk never grows past its capacity, so a list keeps its address
     /// (`synthetic_list_ptr`).
     lists: ChunkTable<Vec<OwnList>>,
-    /// Node slices that node reads made (`SyntheticList::Slice`), where Go
-    /// allocates a new slice on each call. They belong to the thread.
-    slices: Vec<Box<[Node]>>,
     /// The chunks of the thread (the base owner).
     base: OwnerChunks,
     /// The chunks of each program version that is an owner on this thread,
@@ -652,7 +649,6 @@ impl SyntheticArena {
             aliases: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
             datas: ChunkTable::new(),
             lists: ChunkTable::new(),
-            slices: Vec::new(),
             base: OwnerChunks::EMPTY,
             owners: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
             loads: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
@@ -968,12 +964,9 @@ impl SyntheticArena {
         }
     }
 
-    /// The list that `list` names. Panics on a node slice.
+    /// The list that `list` names.
     fn list(&self, list: SyntheticList) -> &SyntheticListData {
-        match list {
-            SyntheticList::Own { index } => self.own_list(index).get(),
-            SyntheticList::Slice { .. } => panic!("a node slice is not a NodeList"),
-        }
+        self.own_list(list.index).get()
     }
 }
 
@@ -1863,7 +1856,7 @@ pub fn static_tier_ast_node_lists(
 #[must_use]
 pub fn data_list(n: Node, l: crate::astdata::NodeList) -> NodeList {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        return NodeList::synthetic(SyntheticList::Own {
+        return NodeList::synthetic(SyntheticList {
             index: l.index() as u32,
         });
     }
@@ -2241,12 +2234,10 @@ pub fn synthetic_expression_type(n: Node) -> TypeId {
 /// form of a list that this thread's arena owns. It is an index, so it is
 /// only valid on the thread that made it (like a synthetic `Node`).
 #[derive(Clone, Copy, Debug)]
-pub enum SyntheticList {
+pub struct SyntheticList {
     /// An entry of the list table: a factory list, or a list field of node
     /// data (astshrink1).
-    Own { index: u32 },
-    /// A node slice that a read made (`NodeSlice` only).
-    Slice { index: u32 },
+    pub index: u32,
 }
 
 /// The list field that `sel` finds in the data of synthetic node `n`. `None`
@@ -2257,15 +2248,15 @@ pub fn synthetic_list_of(n: Node, sel: ListSel) -> Option<Option<SyntheticList>>
         let a = a.borrow();
         let data = a.node_inline(n).data;
         sel(a.data(data).data.view()).map(|l| {
-            l.map(|l| SyntheticList::Own {
+            l.map(|l| SyntheticList {
                 index: l.index() as u32,
             })
         })
     })
 }
 
-/// Calls `f` with the list that `list` names. Panics on a node slice. The
-/// arena stays borrowed while `f` runs, so `f` must not make or change
+/// Calls `f` with the list that `list` names. The arena stays borrowed while
+/// `f` runs, so `f` must not make or change
 /// synthetic nodes.
 pub fn with_synthetic_list<R>(list: SyntheticList, f: impl FnOnce(&SyntheticListData) -> R) -> R {
     ARENA.with(|a| f(a.borrow().list(list)))
@@ -2276,13 +2267,7 @@ pub fn with_synthetic_list<R>(list: SyntheticList, f: impl FnOnce(&SyntheticList
 #[inline(never)]
 #[must_use]
 pub fn synthetic_list_len(list: SyntheticList) -> usize {
-    ARENA.with(|a| {
-        let a = a.borrow();
-        match list {
-            SyntheticList::Slice { index } => a.slices[index as usize].len(),
-            SyntheticList::Own { .. } => a.list(list).nodes.len(),
-        }
-    })
+    ARENA.with(|a| a.borrow().list(list).nodes.len())
 }
 
 /// The children of factory node `n` whose ids `pick` selects from its node
@@ -2306,7 +2291,7 @@ pub fn synthetic_children<const N: usize>(
 }
 
 /// Go `list.Nodes` (copied) and `list.Loc` of factory list `list`, read in
-/// one arena borrow. Panics on a node slice, which is not a `NodeList`.
+/// one arena borrow.
 // PERF: printfast1. `NodeSlice::to_vec` of a synthetic list reads the arena
 // once per node (`synthetic_list_node`), and `NodeList::loc` once more; the
 // printer reads both for each list it emits (`Printer::emit_list_range`).
@@ -2330,21 +2315,14 @@ pub fn synthetic_list_nodes_and_loc(list: SyntheticList) -> (Vec<Node>, TextRang
 pub fn synthetic_list_node(list: SyntheticList, i: usize) -> Node {
     ARENA.with(|a| {
         let a = a.borrow();
-        match list {
-            SyntheticList::Slice { index } => a.slices[index as usize][i],
-            SyntheticList::Own { .. } => a.resolve(a.list(list).nodes[i].index()),
-        }
+        a.resolve(a.list(list).nodes[i].index())
     })
 }
 
 /// Go pointer equality of two lists.
 #[must_use]
 pub fn synthetic_list_eq(x: SyntheticList, y: SyntheticList) -> bool {
-    match (x, y) {
-        (SyntheticList::Own { index: i }, SyntheticList::Own { index: j })
-        | (SyntheticList::Slice { index: i }, SyntheticList::Slice { index: j }) => i == j,
-        _ => false,
-    }
+    x.index == y.index
 }
 
 /// The address of the node list that `list` names, for Go pointer keys
@@ -2353,20 +2331,6 @@ pub fn synthetic_list_eq(x: SyntheticList, y: SyntheticList) -> bool {
 #[must_use]
 pub fn synthetic_list_ptr(list: SyntheticList) -> *const () {
     ARENA.with(|a| std::ptr::from_ref(a.borrow().list(list)).cast())
-}
-
-/// A new node slice of this thread (Go allocates one on each call, for
-/// example in `Node.Decorators()`). It belongs to the thread: `node.rs`
-/// keeps one per node.
-#[must_use]
-pub fn new_synthetic_slice(nodes: Vec<Node>) -> SyntheticList {
-    ARENA.with(|a| {
-        let mut a = a.borrow_mut();
-        a.slices.push(nodes.into_boxed_slice());
-        SyntheticList::Slice {
-            index: (a.slices.len() - 1) as u32,
-        }
-    })
 }
 
 /// Parser `createMissingList` for synthetic `list` (see
@@ -2391,7 +2355,7 @@ fn push_own_list_in(print: bool, list: OwnList) -> SyntheticList {
     ARENA.with(|a| {
         let mut a = a.borrow_mut();
         let owner = a.owner_for(print);
-        SyntheticList::Own {
+        SyntheticList {
             index: a.push_list(owner, list),
         }
     })
@@ -2994,10 +2958,7 @@ fn modifiers_copy(modifiers: ModifierList) -> Option<SyntheticListData> {
 
 /// Adds `list` to the arena for a list field of new node data.
 fn own_list_field(print: bool, list: SyntheticListData) -> crate::astdata::NodeList {
-    match push_own_list_in(print, OwnList::List(list)) {
-        SyntheticList::Own { index } => crate::astdata::NodeList::new(index),
-        SyntheticList::Slice { .. } => unreachable!("a factory list is not a slice"),
-    }
+    crate::astdata::NodeList::new(push_own_list_in(print, OwnList::List(list)).index)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! Port of Go `checker/checker.go` lines 8445-9354: call, new, tagged
-//! template, decorator and instanceof resolution, overload selection
+//! template and instanceof resolution, overload selection
 //! (`resolveCall`, `chooseOverload`), arity checks and signature
 //! applicability.
 
@@ -539,121 +539,6 @@ impl Checker {
         )
     }
 
-    // Go: checker/checker.go:8957 resolveDecorator
-    pub fn resolve_decorator(
-        &mut self,
-        node: Node,
-        candidates_out_array: Option<&mut Vec<SignatureId>>,
-        check_mode: CheckMode,
-    ) -> SignatureId {
-        if !can_have_decorators(node.parent()) {
-            return self.resolve_error_call(node);
-        }
-        let func_type = self.check_expression(node.expression());
-        let apparent_type = self.get_apparent_type(func_type);
-        if self.is_error_type(apparent_type) {
-            return self.resolve_error_call(node);
-        }
-        let call_signatures = self.get_signatures_of_type(apparent_type, SignatureKind::CALL);
-        let num_construct_signatures = self
-            .get_signatures_of_type(apparent_type, SignatureKind::CONSTRUCT)
-            .len() as i32;
-        if self.is_untyped_function_call(
-            func_type,
-            apparent_type,
-            call_signatures.len() as i32,
-            num_construct_signatures,
-        ) {
-            return self.resolve_untyped_call(node);
-        }
-        if self.is_potentially_uncalled_decorator(node, &call_signatures)
-            && !is_parenthesized_expression(node.expression())
-        {
-            let node_str = get_text_of_node(node.expression());
-            self.error(
-                node,
-                diag::X_0_accepts_too_few_arguments_to_be_used_as_a_decorator_here_Did_you_mean_to_call_it_first_and_write_0,
-                args![node_str],
-            );
-            return self.resolve_error_call(node);
-        }
-        let head_message = self.get_diagnostic_head_message_for_decorator_resolution(node);
-        if call_signatures.is_empty() {
-            let details = self.invocation_error_details(
-                node.expression(),
-                apparent_type,
-                SignatureKind::CALL,
-            );
-            let diag = new_diagnostic_chain(Some(details), head_message, args![]);
-            // Go (#4825): the recovery adds related info to the stored
-            // diagnostic (see `invocation_error_recovery` for the order).
-            let recovery = self.invocation_error_recovery(apparent_type, SignatureKind::CALL);
-            if let Some(diag) = self.add_diagnostic(diag) {
-                diag.add_related_info(recovery);
-            }
-            return self.resolve_error_call(node);
-        }
-        let decorator_signature = self.get_decorator_call_signature(node);
-        if decorator_signature.is_nil() {
-            return self.resolve_error_call(node);
-        }
-        self.resolve_call(
-            node,
-            &call_signatures,
-            candidates_out_array,
-            check_mode,
-            SignatureFlags::NONE,
-            Some(head_message),
-        )
-    }
-
-    // Sometimes, we have a decorator that could accept zero arguments,
-    // but is receiving too many arguments as part of the decorator invocation.
-    // In those cases, a user may have meant to *call* the expression before using it as a decorator.
-    // Go: checker/checker.go:8993 isPotentiallyUncalledDecorator
-    pub fn is_potentially_uncalled_decorator(
-        &mut self,
-        decorator: Node,
-        signatures: &[SignatureId],
-    ) -> bool {
-        if signatures.is_empty() {
-            return false;
-        }
-        for &sig in signatures {
-            let ok = self.sig(sig).min_argument_count == 0
-                && !self.signature_has_rest_parameter(sig)
-                && (self.sig(sig).parameters.len() as i32)
-                    < self.get_decorator_argument_count(decorator, sig);
-            if !ok {
-                return false;
-            }
-        }
-        true
-    }
-
-    // Gets the localized diagnostic head message to use for errors when resolving a decorator as a call expression.
-    // Go: checker/checker.go:9000 getDiagnosticHeadMessageForDecoratorResolution
-    pub fn get_diagnostic_head_message_for_decorator_resolution(
-        &mut self,
-        node: Node,
-    ) -> &'static crate::diagnostics::Message {
-        match node.parent().kind() {
-            SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression => {
-                diag::Unable_to_resolve_signature_of_class_decorator_when_called_as_an_expression
-            }
-            SyntaxKind::Parameter => {
-                diag::Unable_to_resolve_signature_of_parameter_decorator_when_called_as_an_expression
-            }
-            SyntaxKind::PropertyDeclaration => {
-                diag::Unable_to_resolve_signature_of_property_decorator_when_called_as_an_expression
-            }
-            SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
-                diag::Unable_to_resolve_signature_of_method_decorator_when_called_as_an_expression
-            }
-            _ => panic!("Unhandled case in getDiagnosticHeadMessageForDecoratorResolution"),
-        }
-    }
-
     // Go: checker/checker.go:9014 resolveInstanceofExpression
     pub fn resolve_instanceof_expression(
         &mut self,
@@ -726,7 +611,6 @@ impl Checker {
         // test; here the kind is read once.
         let kind = node.kind();
         let is_tagged_template = kind == SyntaxKind::TaggedTemplateExpression;
-        let is_decorator = kind == SyntaxKind::Decorator;
         let is_instanceof = kind == SyntaxKind::BinaryExpression;
         let has_candidates_out_array = candidates_out_array.is_some();
         let report_errors = !self.is_inference_partially_blocked && !has_candidates_out_array;
@@ -735,8 +619,7 @@ impl Checker {
         // PORT: Go calls the checker package's `isSuperCall`, which has the same
         // body as `ast.IsSuperCall` (utilities.go:2138): here it is inlined on
         // the kind read above.
-        if !is_decorator
-            && !is_instanceof
+        if !is_instanceof
             && !(kind == SyntaxKind::CallExpression
                 && node.expression().kind() == SyntaxKind::SuperKeyword)
         {
@@ -779,13 +662,10 @@ impl Checker {
         //
         // For a tagged template, then the first argument be 'undefined' if necessary because it
         // represents a TemplateStringsArray.
-        //
-        // For a decorator, no arguments are susceptible to contextual typing due to the fact
-        // decorators are applied to a declaration by the emitter, and not to an expression.
         s.is_single_non_generic_candidate =
             s.candidates.len() == 1 && self.sig(s.candidates[0]).type_parameters.is_empty();
         let mut any_context_sensitive = false;
-        if !is_decorator && !s.is_single_non_generic_candidate {
+        if !s.is_single_non_generic_candidate {
             for &arg in &s.args {
                 if self.is_context_sensitive(arg) {
                     any_context_sensitive = true;
@@ -1202,8 +1082,6 @@ impl Checker {
                 // so we consider the call to be incomplete.
                 call_is_incomplete = is_unterminated_literal(template);
             }
-        } else if is_decorator(node) {
-            arg_count = self.get_decorator_argument_count(node, signature);
         } else if is_binary_expression(node) {
             arg_count = 1;
         } else if is_new_expression(node) && node.argument_list().is_nil() {
@@ -1248,43 +1126,6 @@ impl Checker {
     // PORT: Go package-level func; it reads type data, so it is a Checker method.
     pub fn accepts_void(&self, t: TypeId) -> bool {
         self.ty(t).flags.intersects(TypeFlags::VOID)
-    }
-
-    // Go: checker/checker.go:9405 getDecoratorArgumentCount
-    pub fn get_decorator_argument_count(&mut self, node: Node, signature: SignatureId) -> i32 {
-        if self.compiler_options.experimental_decorators.is_true() {
-            return self.get_legacy_decorator_argument_count(node, signature);
-        }
-        self.get_parameter_count(signature).max(1).min(2)
-    }
-
-    /**
-     * Returns the argument count for a decorator node that works like a function invocation.
-     */
-    // Go: checker/checker.go:9415 getLegacyDecoratorArgumentCount
-    pub fn get_legacy_decorator_argument_count(
-        &mut self,
-        node: Node,
-        signature: SignatureId,
-    ) -> i32 {
-        match node.parent().kind() {
-            SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression => 1,
-            SyntaxKind::PropertyDeclaration => {
-                if has_accessor_modifier(node.parent()) {
-                    return 3;
-                }
-                2
-            }
-            SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
-                // For decorators with only two parameters we supply only two arguments
-                if self.get_parameter_count(signature) <= 2 {
-                    return 2;
-                }
-                3
-            }
-            SyntaxKind::Parameter => 3,
-            _ => panic!("Unhandled case in getLegacyDecoratorArgumentCount"),
-        }
     }
 
     // Go: checker/checker.go:9436 hasCorrectTypeArgumentArity
@@ -1562,8 +1403,6 @@ impl Checker {
             expression = node.expression();
         } else if is_tagged_template_expression(node) {
             expression = node.tag();
-        } else if is_decorator(node) && !self.legacy_decorators {
-            expression = node.expression();
         }
         if expression.is_some() {
             let callee = skip_outer_expressions(expression, OuterExpressionKinds::OEK_ALL);

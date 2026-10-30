@@ -1964,23 +1964,10 @@ impl Checker {
                 );
             } else if is_class_like(declaration) {
                 // still might be illegal if the usage is within a computed property name in the class (eg class A { static p = "a"; [A.p]() {} })
-                // or when used within a decorator in the class (e.g. `@dec(A.x) class A { static x = "x" }`),
-                // except when used in a function that is not an IIFE (e.g., `@dec(() => A.x) class A { ... }`)
                 let mut container = usage;
                 while container.is_some() && container != declaration {
                     if is_computed_property_name(container)
                         && container.parent().parent() == declaration
-                        || !self.legacy_decorators
-                            && is_decorator(container)
-                            && (container.parent() == declaration
-                                || is_method_declaration(container.parent())
-                                    && container.parent().parent() == declaration
-                                || is_accessor(container.parent())
-                                    && container.parent().parent() == declaration
-                                || is_property_declaration(container.parent())
-                                    && container.parent().parent() == declaration
-                                || is_parameter_declaration(container.parent())
-                                    && container.parent().parent().parent() == declaration)
                     {
                         break;
                     }
@@ -1988,18 +1975,6 @@ impl Checker {
                 }
                 if container.is_nil() || container == declaration {
                     return true;
-                }
-                if !self.legacy_decorators && is_decorator(container) {
-                    let mut n = usage;
-                    while n.is_some() && n != container {
-                        if is_function_like(n)
-                            && get_immediately_invoked_function_expression(n).is_nil()
-                        {
-                            break;
-                        }
-                        n = n.parent();
-                    }
-                    return n.is_some() && n != container;
                 }
                 return false;
             } else if is_property_declaration(declaration) {
@@ -2116,32 +2091,6 @@ impl Checker {
                         {
                             return FindAncestorResult::FIND_ANCESTOR_TRUE;
                         }
-                    }
-                }
-            }
-
-            if current.parent().is_some() && is_decorator(current.parent()) {
-                let decorator = current.parent();
-                if decorator.expression() == current {
-                    if is_parameter_declaration(decorator.parent()) {
-                        if self.is_used_in_function_or_instance_property(
-                            decorator.parent().parent().parent(),
-                            declaration,
-                            decl_container,
-                        ) {
-                            return FindAncestorResult::FIND_ANCESTOR_TRUE;
-                        }
-                        return FindAncestorResult::FIND_ANCESTOR_QUIT;
-                    }
-                    if is_method_declaration(decorator.parent()) {
-                        if self.is_used_in_function_or_instance_property(
-                            decorator.parent().parent(),
-                            declaration,
-                            decl_container,
-                        ) {
-                            return FindAncestorResult::FIND_ANCESTOR_TRUE;
-                        }
-                        return FindAncestorResult::FIND_ANCESTOR_QUIT;
                     }
                 }
             }

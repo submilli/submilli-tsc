@@ -603,39 +603,6 @@ impl NameResolver {
                             }
                         }
                     }
-                    SyntaxKind::Decorator => {
-                        // Decorators are resolved at the class declaration. Resolving at the parameter
-                        // or member would result in looking up locals in the method.
-                        //
-                        //   function y() {}
-                        //   class C {
-                        //       method(@y x, y) {} // <-- decorator y should be resolved at the class declaration, not the parameter.
-                        //   }
-                        //
-                        if location.parent().is_some()
-                            && location.parent().kind() == SyntaxKind::Parameter
-                        {
-                            location = location.parent();
-                        }
-                        //   function y() {}
-                        //   class C {
-                        //       @y method(x, y) {} // <-- decorator y should be resolved at the class declaration, not the method.
-                        //   }
-                        //
-                        // class Decorators are resolved outside of the class to avoid referencing type parameters of that class.
-                        //
-                        //   type T = number;
-                        //   declare function y(x: T): any;
-                        //   @param(1 as T) // <-- T should resolve to the type alias outside of class C
-                        //   class C<T> {}
-                        if location.parent().is_some()
-                            && (is_class_element(location.parent())
-                                || location.parent().kind() == SyntaxKind::ClassDeclaration)
-                        {
-                            location = location.parent();
-                        }
-                        kind = location.kind();
-                    }
                     SyntaxKind::Parameter => {
                         if last_location.is_some()
                             && (last_location == location.initializer()

@@ -843,7 +843,7 @@ impl Checker {
     // getUninstantiatedSignatures gets generic signatures from the function's/constructor's type.
     pub fn get_uninstantiated_signatures(&mut self, node: Node) -> Vec<SignatureId> {
         match node.kind() {
-            SyntaxKind::CallExpression | SyntaxKind::Decorator => {
+            SyntaxKind::CallExpression => {
                 let t = self.get_type_of_expression(node.expression());
                 return self.get_signatures_of_type(t, SignatureKind::CALL).to_vec();
             }
@@ -900,19 +900,11 @@ impl Checker {
         }
 
         if type_argument_position >= 0 {
-            // The node could be a type argument of a call, a `new` expression, a decorator, an
+            // The node could be a type argument of a call, a `new` expression, an
             // instantiation expression, or a generic type instantiation.
 
             if is_call_like_expression(node.parent()) {
                 let signatures = self.get_uninstantiated_signatures(node.parent());
-                return self.get_type_parameter_constraint_for_position_across_signatures(
-                    &signatures,
-                    type_argument_position,
-                );
-            }
-
-            if is_decorator(node.parent().parent()) {
-                let signatures = self.get_uninstantiated_signatures(node.parent().parent());
                 return self.get_type_parameter_constraint_for_position_across_signatures(
                     &signatures,
                     type_argument_position,

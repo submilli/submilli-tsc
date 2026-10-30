@@ -153,3 +153,18 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: DEL-010, which deletes JavaScript inputs, so no JS file reaches the
   checker; `submilli` mode never has JS input (`js-input`). Pick it up only
   if DEL-010 keeps any JS input.
+
+## I-009 — A host query can hand `resolve_signature` a decorator
+
+- Repro: call `Checker::get_resolved_signature_exported`,
+  `get_resolved_signature_for_signature_help` or
+  `get_candidate_signatures_for_string_literal_completions` with a `Decorator`
+  node (found by the DEL-009 review, 2026-10-30). These entry points take any
+  node and have no caller in this repository, so no source input reaches this
+  today.
+- Observed: `resolve_signature` panics at its default, "Unhandled case in
+  resolveSignature": its decorator arm went with R-12 (D-047).
+- Pin behavior: Go resolves the decorator as a call.
+- Owner: SAF-012, which makes call resolution free of panics; INT-004 if a
+  recording point calls one of these first. `submilli` mode rejects decorators
+  before a host sees the program (PRF-001).

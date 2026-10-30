@@ -675,23 +675,6 @@ impl Checker {
 
     // Go: checker/checker.go:4331 checkClassDeclaration
     pub fn check_class_declaration(&mut self, node: Node) {
-        let first_decorator = node
-            .modifier_nodes()
-            .iter()
-            .find(|&n| is_decorator(n))
-            .unwrap_or(Node::NIL);
-        if self.legacy_decorators
-            && first_decorator.is_some()
-            && node.members().iter().any(|p| {
-                has_static_modifier(p) && is_private_identifier_class_element_declaration(p)
-            })
-        {
-            self.grammar_error_on_node(
-                first_decorator,
-                diag::Class_decorators_can_t_be_used_with_static_private_identifier_Consider_removing_the_experimental_decorator,
-                args![],
-            );
-        }
         if node.name().is_nil() && !has_syntactic_modifier(node, ModifierFlags::DEFAULT) {
             self.grammar_error_on_first_token(
                 node,
@@ -729,7 +712,6 @@ impl Checker {
     // Go: checker/checker.go:4359 checkClassLikeDeclaration
     pub fn check_class_like_declaration(&mut self, node: Node) {
         self.check_grammar_class_like_declaration(node);
-        self.check_decorators(node);
         self.check_collisions_for_declaration_name(node, node.name());
         self.check_type_parameters(node.type_parameters());
         self.check_exports_on_merged_declarations(node);

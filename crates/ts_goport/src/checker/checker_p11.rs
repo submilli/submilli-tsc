@@ -39,7 +39,7 @@ impl Checker {
         // example, given a 'function wrap<T, U>(cb: (x: T) => U): (x: T) => U' and a call expression
         // 'let f: (x: string) => number = wrap(s => s.length)', we infer from the declared type of 'f' to the
         // return type of 'wrap'.
-        if !is_decorator(node) && !is_binary_expression(node) {
+        if !is_binary_expression(node) {
             // PERF: the type parameters are read from the signature in place,
             // not copied.
             let mut skip_binding_patterns = true;
@@ -751,13 +751,7 @@ impl Checker {
                 args![],
             );
         }
-        let message: &'static Message = if is_decorator(node) {
-            if has_rest_parameter {
-                diag::The_runtime_will_invoke_the_decorator_with_1_arguments_but_the_decorator_expects_at_least_0
-            } else {
-                diag::The_runtime_will_invoke_the_decorator_with_1_arguments_but_the_decorator_expects_0
-            }
-        } else if has_rest_parameter {
+        let message: &'static Message = if has_rest_parameter {
             diag::Expected_at_least_0_arguments_but_got_1
         } else if is_void_promise_error {
             diag::Expected_0_arguments_but_got_1_Did_you_forget_to_include_void_in_your_type_argument_to_Promise
@@ -1294,36 +1288,20 @@ impl Checker {
 
     // Go: checker/checker.go:10276 getFirstTransformableStaticClassElement
     pub fn get_first_transformable_static_class_element(&mut self, node: Node) -> Node {
-        let will_transform_static_elements_of_decorated_class = !self.legacy_decorators
-            && self.language_version
-                < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators
-            && class_or_constructor_parameter_is_decorated(false, node);
         let will_transform_private_elements_or_class_static_blocks = self.language_version
             < LANGUAGE_FEATURE_MINIMUM_TARGET.private_names_and_class_static_blocks
             || self.language_version
                 < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators;
         let will_transform_initializers = !self.emit_standard_class_fields;
-        if will_transform_static_elements_of_decorated_class
-            || will_transform_private_elements_or_class_static_blocks
-        {
+        if will_transform_private_elements_or_class_static_blocks {
             for member in node.members() {
-                if will_transform_static_elements_of_decorated_class
-                    && class_element_or_class_element_parameter_is_decorated(false, member, node)
+                if is_class_static_block_declaration(member) {
+                    return member;
+                } else if is_static(member)
+                    && (is_private_identifier_class_element_declaration(member)
+                        || will_transform_initializers && is_initialized_property(member))
                 {
-                    let first_decorator = node_slice_element_or_nil(node.decorators(), 0);
-                    if first_decorator.is_some() {
-                        return first_decorator;
-                    }
-                    return node;
-                } else if will_transform_private_elements_or_class_static_blocks {
-                    if is_class_static_block_declaration(member) {
-                        return member;
-                    } else if is_static(member)
-                        && (is_private_identifier_class_element_declaration(member)
-                            || will_transform_initializers && is_initialized_property(member))
-                    {
-                        return member;
-                    }
+                    return member;
                 }
             }
         }
@@ -1340,21 +1318,7 @@ impl Checker {
             return;
         }
 
-        let will_transform_es_decorators = !self.legacy_decorators
-            && self.language_version
-                < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators;
-        let location;
-        if will_transform_es_decorators && class_or_constructor_parameter_is_decorated(false, node)
-        {
-            let first_decorator = node_slice_element_or_nil(node.decorators(), 0);
-            location = if first_decorator.is_some() {
-                first_decorator
-            } else {
-                node
-            };
-        } else {
-            location = self.get_first_transformable_static_class_element(node);
-        }
+        let location = self.get_first_transformable_static_class_element(node);
 
         if location.is_some() {
             self.check_external_emit_helpers(location, ExternalEmitHelpers::SET_FUNCTION_NAME);
