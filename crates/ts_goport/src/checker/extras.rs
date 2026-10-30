@@ -5,91 +5,10 @@
 use crate::prelude::*;
 
 /// File index for flow nodes that the checker creates. Go allocates
-/// `&ast.FlowNode{}` values; here a thread-local list owns them.
+/// `&ast.FlowNode{}` values; here the checker that makes one owns it
+/// (`Checker::synthetic_flows`), and the low half of its id is its index
+/// there, so the id means nothing to another checker.
 pub const SYNTHETIC_FLOW_FILE: usize = 0xffff_ffff;
-
-/// The synthetic flow nodes of one thread. A slot is `None` once its owner
-/// frees it; a freed slot is never used again, so an id never names another
-/// flow node.
-#[derive(Default)]
-struct SyntheticFlows {
-    flows: Vec<Option<Rc<FlowNode>>>,
-    /// The slots of each program version that owns flow nodes on this
-    /// thread (`open_synthetic_flow_owner`), by program version id.
-    owners: FxHashMap<u32, Vec<usize>>,
-}
-
-thread_local! {
-    static SYNTHETIC_FLOWS: RefCell<SyntheticFlows> = RefCell::new(SyntheticFlows::default());
-}
-
-/// Reads a flow node that `new_synthetic_flow_node` created. A read of a
-/// flow node whose owner freed it panics, as a read of a freed synthetic
-/// node does: only the checker of the owner reads it, and the release
-/// drops that checker first. The one invariant site stands where the base
-/// indexed a list that the worker's exit had emptied (D-044); SAF-002 makes
-/// the flow walk's reads fallible.
-pub fn synthetic_flow(id: FlowNodeId) -> Rc<FlowNode> {
-    let flow = SYNTHETIC_FLOWS.with(|f| f.borrow().flows.get(id.local_index()).cloned().flatten());
-    flow.unwrap_or_else(|| panic!("synthetic flow node {} is freed", id.local_index()))
-}
-
-/// The synthetic flow nodes of this thread whose owner is not freed. Tests
-/// read it.
-#[cfg(test)]
-pub(crate) fn live_synthetic_flow_count() -> usize {
-    SYNTHETIC_FLOWS.with(|f| {
-        f.borrow()
-            .flows
-            .iter()
-            .filter(|flow| flow.is_some())
-            .count()
-    })
-}
-
-/// Adds `flow`. It belongs to the current program version when that version
-/// is an owner on this thread, else to the thread.
-fn push_synthetic_flow(flow: FlowNode) -> FlowNodeId {
-    let owner = crate::core::try_prog().map(|program| program.id);
-    SYNTHETIC_FLOWS.with(|f| {
-        let mut f = f.borrow_mut();
-        let slot = f.flows.len();
-        f.flows.push(Some(Rc::new(flow)));
-        if let Some(slots) = owner.and_then(|owner| f.owners.get_mut(&owner)) {
-            slots.push(slot);
-        }
-        FlowNodeId::new(SYNTHETIC_FLOW_FILE, slot)
-    })
-}
-
-/// Makes program version `id` an owner on this thread: the synthetic flow
-/// nodes made while it is current belong to it, until
-/// `free_synthetic_flow_owner(id)` frees them. The checker of a releasable
-/// program version opens it (`program::program_checker`), as it opens the
-/// owner of its synthetic nodes (`ast::open_synthetic_owner_once`).
-pub fn open_synthetic_flow_owner(id: u32) {
-    SYNTHETIC_FLOWS.with(|f| {
-        f.borrow_mut().owners.entry(id).or_default();
-    });
-}
-
-/// Frees the synthetic flow nodes of program version `id` on this thread
-/// (`program::release_program`). Their ids must not be read again. It does
-/// nothing when `id` is not an owner. A holder of a flow node (`get_flow`)
-/// keeps it until it lets go.
-pub fn free_synthetic_flow_owner(id: u32) {
-    let freed: Vec<Rc<FlowNode>> = SYNTHETIC_FLOWS.with(|f| {
-        let mut f = f.borrow_mut();
-        let Some(slots) = f.owners.remove(&id) else {
-            return Vec::new();
-        };
-        slots
-            .into_iter()
-            .filter_map(|slot| f.flows.get_mut(slot).and_then(Option::take))
-            .collect()
-    });
-    drop(freed);
-}
 
 impl Checker {
     /// Go `&ast.FlowNode{Flags: flags, Node: node, Antecedent: antecedent}` in the checker.
@@ -99,12 +18,40 @@ impl Checker {
         node: Node,
         antecedent: FlowNodeId,
     ) -> FlowNodeId {
-        push_synthetic_flow(FlowNode {
+        let id = FlowNodeId::new(SYNTHETIC_FLOW_FILE, self.synthetic_flows.len());
+        self.synthetic_flows.push(Rc::new(FlowNode {
             flags,
             node,
             antecedent,
             antecedents: Vec::new(),
-        })
+        }));
+        id
+    }
+
+    /// Reads a flow node that `new_synthetic_flow_node` made. A flow walk
+    /// reads only the ids of its own checker, so `flow` has an entry. Nothing
+    /// tells the ids of two checkers apart: an id of another checker that is
+    /// in range reads a flow node of this one, and only an id past the end
+    /// stops here. Nothing outside a checker keeps an id. This is the
+    /// invariant site of D-044, which SAF-002 makes fallible.
+    pub(crate) fn synthetic_flow(&self, flow: FlowNodeId) -> Rc<FlowNode> {
+        match self.synthetic_flows.get(flow.local_index()) {
+            Some(data) => Rc::clone(data),
+            None => panic!(
+                "flow node {} is past the end of this checker's list",
+                flow.local_index()
+            ),
+        }
+    }
+
+    /// Go `*FlowNode` dereference of a flow node of this checker's program
+    /// or of this checker. The guard holds the read; copy the fields out
+    /// rather than keep it.
+    pub(crate) fn flow_ref(&self, flow: FlowNodeId) -> FlowRef {
+        if flow.file_index() == SYNTHETIC_FLOW_FILE {
+            return FlowRef::Synthetic(self.synthetic_flow(flow));
+        }
+        flow.get_flow()
     }
 
     // Go: checker/emitresolver.go:383 isConstEnumOrConstEnumOnlyModule
@@ -136,11 +83,16 @@ impl Checker {
 mod tests {
     use super::*;
 
-    #[test]
-    fn synthetic_flow_guard_survives_its_owner_free() {
-        let dir = std::env::temp_dir().join(format!("flow_owner-{}", std::process::id()));
+    /// Runs `f` on the checker of a new program of `text`, and releases the
+    /// program after it.
+    fn with_program_checker<R>(text: &str, f: impl FnOnce(&mut Checker) -> R) -> R {
+        let dir = std::env::temp_dir().join(format!(
+            "flow_owner-{}-{}",
+            std::process::id(),
+            crate::core::next_program_id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.ts"), "export {};\n").unwrap();
+        std::fs::write(dir.join("a.ts"), text).unwrap();
         std::fs::write(
             dir.join("tsconfig.json"),
             r#"{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["a.ts"] }"#,
@@ -153,40 +105,69 @@ mod tests {
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
-        open_synthetic_flow_owner(program.id);
-        let id0 = push_synthetic_flow(FlowNode {
-            flags: FlowFlags::START,
-            node: Node::NIL,
-            antecedent: FlowNodeId::NIL,
-            antecedents: Vec::new(),
-        });
-        let id1 = push_synthetic_flow(FlowNode {
-            flags: FlowFlags::TRUE_CONDITION,
-            node: Node(1),
-            antecedent: id0,
-            antecedents: Vec::new(),
-        });
+        let result = crate::program::with_checker(f);
         drop(scope);
-        // Made with no current program: it belongs to the thread.
-        let kept = push_synthetic_flow(FlowNode {
-            flags: FlowFlags::UNREACHABLE,
-            node: Node::NIL,
-            antecedent: FlowNodeId::NIL,
-            antecedents: Vec::new(),
-        });
-        let held = id0.get_flow();
-        assert_eq!(held.flags, FlowFlags::START);
-        {
-            let flow = id1.get_flow();
-            assert_eq!(flow.flags, FlowFlags::TRUE_CONDITION);
-            assert_eq!(flow.node, Node(1));
-            assert_eq!(flow.antecedent, id0);
-        }
-        free_synthetic_flow_owner(program.id);
-        assert_eq!(held.flags, FlowFlags::START);
-        assert!(SYNTHETIC_FLOWS.with(|f| f.borrow().flows[id1.local_index()].is_none()));
-        assert_eq!(kept.get_flow().flags, FlowFlags::UNREACHABLE);
         crate::program::release_program(program);
+        result
+    }
+
+    fn new_flow(c: &mut Checker, flags: FlowFlags, antecedent: FlowNodeId) -> FlowNodeId {
+        c.new_synthetic_flow_node(flags, Node::NIL, antecedent)
+    }
+
+    #[test]
+    fn synthetic_flows_are_read_through_their_checker() {
+        with_program_checker("export {};\n", |c| {
+            let start = new_flow(c, FlowFlags::START, FlowNodeId::NIL);
+            let condition = new_flow(c, FlowFlags::TRUE_CONDITION, start);
+            assert_eq!(c.flow_ref(start).flags, FlowFlags::START);
+            let flow = c.flow_ref(condition);
+            assert_eq!(flow.flags, FlowFlags::TRUE_CONDITION);
+            assert_eq!(flow.antecedent, start);
+        });
+    }
+
+    // I-007: the arena was a list of the thread, which grew by a slot per
+    // flow node for as long as the thread lived. Each checker now starts
+    // with no flow nodes, and a flow node goes with its checker unless a
+    // reader still holds it.
+    #[test]
+    fn synthetic_flows_go_with_their_checker() {
+        let (first, held) = with_program_checker("export {};\n", |c| {
+            assert!(c.synthetic_flows.is_empty());
+            let first = new_flow(c, FlowFlags::START, FlowNodeId::NIL);
+            let held = c.flow_ref(first);
+            (Rc::downgrade(&c.synthetic_flows[first.local_index()]), held)
+        });
+        assert_eq!(held.flags, FlowFlags::START);
+        assert!(first.upgrade().is_some(), "a reader keeps its flow node");
+        drop(held);
+        assert!(first.upgrade().is_none(), "the checker's list is gone");
+    }
+
+    // Each checker numbers its flow nodes from 0, so a program no longer sees
+    // the slots of the one before it (D-044's freed slots). The same id in
+    // two checkers names two flow nodes: an id means nothing outside its
+    // checker (`synthetic_flow`).
+    #[test]
+    fn checkers_of_one_thread_own_separate_synthetic_flows() {
+        let first = with_program_checker("export {};\n", |c| {
+            new_flow(c, FlowFlags::START, FlowNodeId::NIL)
+        });
+        let second = with_program_checker("export {};\n", |c| {
+            let id = new_flow(c, FlowFlags::UNREACHABLE, FlowNodeId::NIL);
+            assert_eq!(c.flow_ref(id).flags, FlowFlags::UNREACHABLE);
+            id
+        });
+        assert_eq!(first, second, "each checker starts at slot 0");
+    }
+
+    #[test]
+    #[should_panic(expected = "is past the end of this checker's list")]
+    fn a_flow_id_past_the_list_stops_at_the_invariant_site() {
+        with_program_checker("export {};\n", |c| {
+            let _ = c.synthetic_flow(FlowNodeId::new(SYNTHETIC_FLOW_FILE, 0));
+        });
     }
 }
 

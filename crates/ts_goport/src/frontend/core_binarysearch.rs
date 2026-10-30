@@ -8,7 +8,7 @@ use crate::frontend::prelude::*;
 /// in the slice could match the target. Also, unlike [slices.BinarySearchFunc],
 /// the comparison function is passed the current index of the element being
 /// compared, instead of the target element.
-// PORT: Go `int` indexes are `i32` (PORTING `int` -> `i32`). Go passes the
+// PORT: Go `int` indexes are `i32`. Go passes the
 // element by value; here it is cloned (`E: Clone`), which is a plain copy for
 // the `Node` and integer slices that the callers search.
 pub fn binary_search_unique_func<E: Clone>(

@@ -1,5 +1,5 @@
 //! Port of `checker/checker.go` lines 1-1115: checker-wide key and state
-//! types, `Checker` itself (with the arenas from `PORTING.md`), and
+//! types, `Checker` itself (with the arenas from `docs/architecture.md`), and
 //! `NewChecker` as `Checker::new`.
 //!
 //! PORT: Go consts in this range (`CheckMode`, `TypeSystemPropertyName`,
@@ -840,7 +840,7 @@ impl FlatKey for TypeId {
 // - `program Program` is `&'static GoProgram` (the installed `prog()`).
 // - `symbolArena`, `signatureArena`, `indexInfoArena` are replaced by the
 //   arenas at the end (`symbols`, `types`, `signatures`, `index_infos`,
-//   `type_predicates`, `mappers`, `inference_contexts`), see `PORTING.md`.
+//   `type_predicates`, `mappers`, `inference_contexts`), see `docs/architecture.md`.
 // - `regExpScanner` (Go scanner) and `mu` are out of scope (scanner object,
 //   concurrency) and are not fields. `ctx` and `wasCanceled` (Go's
 //   cancellation from another goroutine) went with the threads (DEL-006).
@@ -1221,7 +1221,7 @@ pub struct Checker {
     /// (`get_temporary_property_counts`).
     pub(crate) free_property_counts: Vec<crate::checker::checker_p24::TemporaryPropertyCounts>,
 
-    // Arenas (PORTING.md "Checker data"). Index 0 of each is a dummy entry
+    // Arenas (docs/architecture.md "Checker data"). Index 0 of each is a dummy entry
     // so handle value 0 stays nil.
     pub symbols: SymbolArena,
     pub types: ChunkedArena<Type>,
@@ -1237,6 +1237,10 @@ pub struct Checker {
     // up to half its room unused and copied every context when it grew
     // (typebox: buffers of 512 and 256 MiB).
     pub inference_contexts: ChunkedArena<InferenceContext>,
+    /// The flow nodes that this checker makes (`new_synthetic_flow_node`),
+    /// by the local index of their `SYNTHETIC_FLOW_FILE` ids. An `Rc`, so a
+    /// flow walk holds the one it reads while it calls `&mut self` methods.
+    pub(crate) synthetic_flows: Vec<Rc<FlowNode>>,
 
     // PORT: Go `tracer *Tracer` (checker.go:897), the `--generateTrace`
     // events and type recording, went with tracing (DEL-004).
@@ -1247,7 +1251,7 @@ pub struct Checker {
     pub binary_frames: Vec<CheckBinaryFrame>,
 }
 
-// Arena accessors (PORTING.md "Checker data"). Handles index their arena
+// Arena accessors (docs/architecture.md "Checker data"). Handles index their arena
 // directly; index 0 is the nil dummy.
 impl Checker {
     #[must_use]
@@ -1695,6 +1699,7 @@ impl Checker {
             type_predicates: vec![TypePredicate::default()],
             mappers: ChunkedArena::with_nil(TypeMapper::default()),
             inference_contexts: ChunkedArena::with_nil(InferenceContext::default()),
+            synthetic_flows: Vec::new(),
             binary_frames: Vec::new(),
         };
         // Closure optimization

@@ -1,7 +1,7 @@
 //! Port of typescript-go `checker/inference.go` lines 947-1627.
 //!
 //! PORT: Go `*InferenceInfo` is an index into
-//! `inference_contexts[ctx].inferences` (see `PORTING.md`). Go functions that
+//! `inference_contexts[ctx].inferences` (see `docs/architecture.md`). Go functions that
 //! take a standalone `*InferenceInfo` take `(ctx: InferenceContextId,
 //! index: usize)`. Go functions that take `[]*InferenceInfo` take the
 //! `InferenceContextId` that owns the list.

@@ -5,7 +5,7 @@ use crate::prelude::*;
 // language service calls.
 //
 // PORT: names. When the unexported Go twin has the same snake name, the
-// exported method ends in `_exported` (PORTING.md). The names follow
+// exported method ends in `_exported` (docs/architecture.md). The names follow
 // `checker-api-tools/names_exports_services.tsv` column 5.
 // PORT: Go package-level functions in this file (`IsTypeUsableAsPropertyName`,
 // `GetPropertyNameFromType`, `GetDeclarationModifierFlagsFromSymbol`,

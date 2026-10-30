@@ -61,7 +61,7 @@ impl<T: GoComparable> GoComparable for Option<T> {
 }
 
 // PORT: read access to a Go `map[K]V`. Go has one map type; Rust callers
-// hold `FxHashMap` / `HashMap` or `IndexMap` (PORTING "Types"), or
+// hold `FxHashMap` / `HashMap` or `IndexMap` (docs/architecture.md "Types"), or
 // `Option<..>` with `None` for a nil map. The map helpers below take any of
 // them.
 pub trait GoMap<K, V> {

@@ -161,7 +161,7 @@ pub struct Parser<'a> {
     pub has_deprecated_tag: bool,
 
     // PORT: Go `int` is 64 bits. The JSDoc reparse of one file can make more
-    // than 2^31 identifiers, so this is `i64`, not the `i32` of PORTING.md.
+    // than 2^31 identifiers, so this is `i64`, not the usual `i32`.
     pub identifier_count: i64,
     pub not_parenthesized_arrow: FxHashSet<i32>,
     pub jsdoc_infos: Vec<JsDocInfo>,

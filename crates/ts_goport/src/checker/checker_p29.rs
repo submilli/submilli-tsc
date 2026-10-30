@@ -1077,7 +1077,7 @@ impl Checker {
     }
 
     // Go: checker/checker.go:27265 getCrossProductUnionSize
-    // PORT: Go `int` is `i32` (PORTING.md), so the overflow cap is `i32::MAX`
+    // PORT: Go `int` is `i32` (docs/architecture.md), so the overflow cap is `i32::MAX`
     // in place of `math.MaxInt`. Both are far above the 100_000 limit.
     pub fn get_cross_product_union_size(&self, types: &[TypeId]) -> i32 {
         let mut size: i32 = 1;

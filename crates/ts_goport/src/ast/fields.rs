@@ -12,7 +12,7 @@
 //! The `is_*` kind tests are `#[inline]`: they are one kind compare, and a
 //! caller in another codegen unit must not pay a call for them.
 //!
-//! Rules (see PORTING.md "AST"):
+//! Rules (see docs/architecture.md "AST reads"):
 //! - One `Node` method per exported Go node field. It works for every node
 //!   struct that has the field and panics on other kinds, like a Go `AsX()`
 //!   type assertion.

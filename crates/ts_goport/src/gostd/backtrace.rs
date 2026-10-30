@@ -5,7 +5,7 @@
 //! PORT: the tsc that upstream shipped had no symbol table (its release
 //! workflow stripped it). There std names no frame, and its short text is
 //! only `   N: <unknown>`. `text` then adds what the unstripped tsc needs to
-//! name each frame later (PORTING.md "Release builds", "Panic frames of a stripped tsc").
+//! name each frame later.
 
 use std::backtrace::Backtrace;
 use std::fmt::Write as _;

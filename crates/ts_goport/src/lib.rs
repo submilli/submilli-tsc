@@ -1,6 +1,6 @@
 //! Faithful Rust port of the pinned typescript-go binder and checker.
-//! `crates/ts_goport/PORTING.md` is the upstream port's history (see its
-//! banner); this fork's rules are `AGENTS.md` and `docs/refactor-rules.md`.
+//! `docs/architecture.md` describes it; this fork's rules are `AGENTS.md`
+//! and `docs/refactor-rules.md`.
 //!
 //! Two parts of `src` build as their own crates (`parts/`): `goport_util`
 //! (`src/goport_util_root.rs`) and `goport_core`

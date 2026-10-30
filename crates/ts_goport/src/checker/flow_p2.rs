@@ -484,9 +484,9 @@ impl Checker {
         let mut bypass_flow = FlowNodeId::NIL;
         for &antecedent in antecedents {
             // PERF: lsshells M3b. No guard for a static file (`get_flow_in`).
-            // flowcost1: the walk's cached flow nodes (`FlowState::flow_data`).
+            // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
             let mut antecedent_node_guard = None;
-            let antecedent_node = f.flow_data(antecedent, &mut antecedent_node_guard);
+            let antecedent_node = self.flow_data(f, antecedent, &mut antecedent_node_guard);
             if bypass_flow.is_nil()
                 && antecedent_node.flags.intersects(FlowFlags::SWITCH_CLAUSE)
                 && antecedent_node.as_flow_switch_clause_data().is_empty()
@@ -529,8 +529,7 @@ impl Checker {
             if !self.ty(flow_type.t).flags.intersects(TypeFlags::NEVER)
                 && !self.antecedent_types[antecedent_start..].contains(&flow_type.t)
                 && !self.is_exhaustive_switch_statement(
-                    bypass_flow
-                        .get_flow()
+                    self.flow_ref(bypass_flow)
                         .as_flow_switch_clause_data()
                         .switch_statement,
                 )

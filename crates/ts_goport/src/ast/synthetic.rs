@@ -2,7 +2,7 @@
 //!
 //! Go factory nodes are ordinary `*ast.Node` values. Here a synthetic node is
 //! a `Node` handle whose file index is `SYNTHETIC_NODE_FILE`. Its low 32 bits
-//! index a thread-local slot list (like `SYNTHETIC_FLOW_FILE` for flow nodes).
+//! index a thread-local slot list.
 //!
 //! Each node slot names a `crate::astdata::Node` (kind and `NodeData`) that the
 //! thread owns, so the accessors in `node.rs` and `fields.rs` that match on

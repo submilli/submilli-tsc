@@ -13,7 +13,7 @@
 //! `tspath_p17` module there names the tspath functions this unit uses.
 //!
 //! PORT: Go `c.program.X(...)` methods are free functions with the Go snake
-//! names (see `PORTING.md`, Program section). `*module.ResolvedModule` is
+//! names. `*module.ResolvedModule` is
 //! `Option<&ResolvedModule>`.
 
 use crate::diagnostics::Message;

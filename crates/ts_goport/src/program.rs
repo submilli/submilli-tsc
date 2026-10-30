@@ -1151,9 +1151,9 @@ pub fn publish_parsed_files(cwd: &str) {
     go_frontend::publish_parsed_files(cwd);
 }
 
-/// Frees what the loading thread keeps for `program`: it drops the checker
-/// and frees the synthetic nodes and synthetic flow nodes that this thread
-/// made while the program was current (`program_checker`), removes the
+/// Frees what the loading thread keeps for `program`: it drops the checker,
+/// with its synthetic flow nodes, and frees the synthetic nodes that this
+/// thread made while the program was current (`program_checker`), removes the
 /// frontend program from this thread and takes the program tables
 /// (`VersionTables`), which are freed when nothing else holds them. Do not
 /// use `program` after this: a read of its tables panics. The frontend
@@ -1178,7 +1178,6 @@ pub fn release_program_later(program: &'static GoProgram) -> ReleasedProgram {
     );
     drop(CHECKERS.with(|checkers| checkers.borrow_mut().remove(&program.id)));
     crate::ast::free_synthetic_owner(program.id);
-    crate::checker::free_synthetic_flow_owner(program.id);
     // The map borrow ends before the frontend program can be freed.
     let frontend = FRONTENDS.with(|frontends| frontends.borrow_mut().remove(&program.id));
     let tables = program
@@ -1540,9 +1539,9 @@ thread_local! {
 /// program binds (Go `NewChecker` binds the program), the include processor
 /// diagnostics are built (Go builds them at their first read, which comes
 /// after that bind), and the checker is made. A program version that a
-/// release can free owns the synthetic nodes and synthetic flow nodes that
-/// this thread makes while it is current from then on, so the release frees
-/// them (`release_program`); the program of a one-program process is never
+/// release can free owns the synthetic nodes that this thread makes while
+/// it is current from then on, so the release frees them
+/// (`release_program`); the program of a one-program process is never
 /// released.
 fn program_checker() -> Rc<RefCell<Checker>> {
     let program = prog();
@@ -1557,7 +1556,6 @@ fn program_checker() -> Rc<RefCell<Checker>> {
     }
     if is_releasable(program) {
         crate::ast::open_synthetic_owner_once(program.id);
-        crate::checker::open_synthetic_flow_owner(program.id);
     }
     let checker = Rc::new(RefCell::new(Checker::new(0)));
     CHECKERS.with(|checkers| {
@@ -2465,9 +2463,9 @@ mod tests {
     }
 
     // DEL-006: the checker of a program version that a release can free is
-    // on the loading thread and owns the synthetic nodes and synthetic flow
-    // nodes that it makes (`program_checker`); the release frees them, and
-    // the entries of the thread stay. A type predicate inferred from
+    // on the loading thread. It owns its synthetic flow nodes, and its
+    // version owns the synthetic nodes that it makes (`program_checker`);
+    // the release frees them, and the entries of the thread stay. A type predicate inferred from
     // `typeof` and used to narrow makes flow nodes
     // (`check_if_expression_refines_parameter`), and the spread calls make
     // synthetic nodes.
@@ -2503,23 +2501,17 @@ mod tests {
             assert!(is_releasable(program), "a program version can be released");
             // Made with no current program: an entry of the thread.
             let kept = crate::ast::NodeFactory::new().new_identifier("kept");
-            let (slots, flows) = (
-                crate::ast::synthetic_live_slot_count(),
-                crate::checker::live_synthetic_flow_count(),
-            );
+            let slots = crate::ast::synthetic_live_slot_count();
             let scope = crate::core::enter_program(Some(program));
             let messages: usize = program
                 .source_files()
                 .map(|file| get_semantic_diagnostics(file.root).len())
                 .sum();
+            let flow = with_checker(|checker| Rc::downgrade(&checker.synthetic_flows[0]));
             drop(scope);
             assert!(messages > 0, "the check reports the object literals");
             let checked = crate::ast::synthetic_live_slot_count();
             assert!(checked > slots, "the check made synthetic nodes");
-            assert!(
-                crate::checker::live_synthetic_flow_count() > flows,
-                "the check made synthetic flow nodes"
-            );
             release_program(program);
             // The entries that the arena gives the thread stay: aliases of
             // static parsed nodes and node slices (`ast/synthetic.rs`
@@ -2529,7 +2521,7 @@ mod tests {
                 released < checked,
                 "the release frees the checker's nodes: {slots}, {checked}, {released}"
             );
-            assert_eq!(crate::checker::live_synthetic_flow_count(), flows);
+            assert!(flow.upgrade().is_none(), "the release frees the flow nodes");
             assert_eq!(kept.text(), "kept", "the thread keeps its own entries");
         })
         .join()

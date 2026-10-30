@@ -10,7 +10,7 @@
 //! synthetic arena (`ast/synthetic.rs`).
 //!
 //! PORT: Go methods that panic with "Unhandled case in Node.X" return nil,
-//! an empty list or "" here (PORTING.md "AST"). They also cover every node
+//! an empty list or "" here (docs/architecture.md "AST reads"). They also cover every node
 //! struct that has the Go field of the same name, because `fields.rs` does not
 //! generate accessors for names that clash with Go `Node` methods.
 //!
@@ -2709,9 +2709,8 @@ impl FlowNodeId {
     /// while it lives; copy the fields out rather than keep it.
     // PERF: lsshells M3b. A static file (a static publish) returns its
     // `FileRef::Static` inline, as R134 returned the `&'static FlowNode`;
-    // the synthetic flow file and a freeable file version are out of line
-    // (`get_flow_slow`). The synthetic id is above every publish, so the
-    // static test misses it.
+    // a freeable file version is out of line (`get_flow_slow`). The
+    // checker reads its synthetic flow nodes itself (`Checker::flow_ref`).
     #[must_use]
     pub fn get_flow(self) -> FlowRef {
         match self.static_flow() {
@@ -2722,9 +2721,8 @@ impl FlowNodeId {
 
     /// Go `*FlowNode` dereference for a hot walk: the `'static` borrow of a
     /// static file (a static publish), with no guard, or the borrow of a guard
-    /// that `guard` keeps (a synthetic flow node or a freeable file
-    /// version). Use: `let mut guard = None; let data = flow.get_flow_in(&mut
-    /// guard);`.
+    /// that `guard` keeps (a freeable file version). Use: `let mut guard =
+    /// None; let data = flow.get_flow_in(&mut guard);`.
     // PERF: lsshells M3b. The checker flow walks read one flow node per
     // step. A `FileRef` there is returned through memory, matched at each
     // read and dropped at each step: `goport -p` ran about 0.3% more
@@ -2738,9 +2736,9 @@ impl FlowNodeId {
         }
     }
 
-    /// `get_flow_in` for a synthetic flow node or a node of a freeable file
-    /// version. A guard that pins the version of this flow node already is
-    /// pointed at it, with no new `Arc`.
+    /// `get_flow_in` for a flow node of a freeable file version. A guard that
+    /// pins the version of this flow node already is pointed at it, with no
+    /// new `Arc`.
     // PERF: lsshells M3 repair. A flow walk of the edited file reads one flow
     // node per step; a new `FileRef` per step cloned and dropped the `Arc` of
     // the version (two atomic writes per step).
@@ -2760,8 +2758,8 @@ impl FlowNodeId {
         guard.as_deref().expect("the guard is set")
     }
 
-    /// The flow node of a static file (a static publish), or `None` for any
-    /// other flow node (synthetic, a freeable file version).
+    /// The flow node of a static file (a static publish), or `None` for a
+    /// freeable file version.
     #[inline]
     fn static_flow(self) -> Option<&'static FlowNode> {
         assert!(self.is_some(), "nil flow node dereference");
@@ -2769,14 +2767,10 @@ impl FlowNodeId {
         Some(&flow_nodes_of(g)[self.local_index()])
     }
 
-    /// `get_flow` for a synthetic flow node or a node of a freeable file
-    /// version.
+    /// `get_flow` for a flow node of a freeable file version.
     #[cold]
     #[inline(never)]
     fn get_flow_slow(self) -> FlowRef {
-        if self.file_index() == crate::checker::SYNTHETIC_FLOW_FILE {
-            return FlowRef::Synthetic(crate::checker::synthetic_flow(self));
-        }
         match crate::ast::go_file(self.file_index()) {
             FileRef::Static(g) => {
                 FlowRef::File(FileRef::Static(&flow_nodes_of(g)[self.local_index()]))

@@ -1052,9 +1052,9 @@ impl Checker {
                 return self.last_flow_node_reachable;
             }
             // PERF: lsshells M3b. No guard for a static file (`get_flow_in`).
-            // flowcost1: the walk's cached flow nodes (`FlowState::flow_data`).
+            // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
             let mut flow_data_guard = None;
-            let flow_data = f.flow_data(flow, &mut flow_data_guard);
+            let flow_data = self.flow_data(f, flow, &mut flow_data_guard);
             let flags = flow_data.flags;
             if flags.intersects(FlowFlags::SHARED) {
                 if !no_cache_check && f.reduce_labels.is_empty() {
@@ -1175,9 +1175,9 @@ impl Checker {
         let mut no_cache_check = no_cache_check;
         loop {
             // PERF: lsshells M3b. No guard for a static file (`get_flow_in`).
-            // flowcost1: the walk's cached flow nodes (`FlowState::flow_data`).
+            // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
             let mut flow_data_guard = None;
-            let flow_data = f.flow_data(flow, &mut flow_data_guard);
+            let flow_data = self.flow_data(f, flow, &mut flow_data_guard);
             let flags = flow_data.flags;
             if flags.intersects(FlowFlags::SHARED) {
                 if !no_cache_check {

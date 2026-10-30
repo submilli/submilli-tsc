@@ -6,7 +6,7 @@
 //! the goroutine stack size and `GOMAXPROCS` went with the threads
 //! (DEL-006); `net/url`, `net/netip` and `golang.org/x/text` (`collate`,
 //! `unicode/norm`, `language`), which no retained code called, went with
-//! localization (DEL-007). See PORTING.md "Go runtime".
+//! localization (DEL-007).
 
 pub mod backtrace;
 pub mod debug;

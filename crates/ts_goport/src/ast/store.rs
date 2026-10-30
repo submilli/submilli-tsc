@@ -1745,7 +1745,7 @@ static PUBLISHED: AtomicUsize = AtomicUsize::new(0);
 #[inline(never)]
 fn high_block_path() {}
 
-/// The one file lookup of the registry reads (PORTING.md "AST": store
+/// The one file lookup of the registry reads (docs/architecture.md "AST reads": store
 /// columns are read through one helper): the block of published file
 /// `file`, the node shell of a freeable file version included. `None` for
 /// any other id: unpublished, synthetic or provisional.
@@ -1759,7 +1759,7 @@ fn high_block_path() {}
 // (`block_is_owned`), as a read of a dead version's store does ("file
 // version N is released"). A release build checks only the binder field
 // reads (`check_block_owner`), not the hot header and kids reads
-// (PORTING.md, "AST": a stale read after a reuse gives the new owner's
+// (docs/architecture.md "AST reads": a stale read after a reuse gives the new owner's
 // data).
 // PERF: step 4b. The release body is the one of step 3, with no call to
 // `registry_block`: in that form (and a `cfg!` check) LLVM made the entry
@@ -5410,7 +5410,7 @@ fn frozen_owned_record(n: Node) -> Option<&'static NodeRecord> {
 /// file version took (`block_is_owned`). The binder field reads
 /// (`frozen_owned_record`) and the bind (`bind_records`,
 /// `bind_store_records`) run it; the header and kids reads do not
-/// (PORTING.md, "AST").
+/// (docs/architecture.md "AST reads").
 // PERF: ownercheck1. One load of the owner word (the nil slot record of
 // the block, next to the `records` address that the read loaded), one
 // compare and one branch to a cold call. A hot header read is about 6

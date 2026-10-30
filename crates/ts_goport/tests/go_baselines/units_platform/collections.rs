@@ -1,7 +1,7 @@
 //! Go: `internal/collections/{ordered_map,ordered_set,syncmap}_test.go`.
 //!
 //! PORT: the port has no `collections` package. Each Go site uses the Rust
-//! type that PORTING.md names for it, and these tests run the Go checks on
+//! type that docs/architecture.md names for it, and these tests run the Go checks on
 //! those types with the operations the port uses:
 //! - `OrderedMap` is `IndexMap`: `Set` is `insert` (keeps the first
 //!   position), `Delete` is `shift_remove` (keeps the order), `Clone` is

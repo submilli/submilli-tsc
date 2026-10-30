@@ -1,4 +1,4 @@
-//! Shared handles and stores for the Go port. Read `PORTING.md` first.
+//! Shared handles and stores for the Go port. Read `docs/architecture.md` first.
 //!
 //! Every Go pointer to a shared object becomes a `Copy` handle. Handle value
 //! zero is Go `nil`, so Go `x == nil` ports to `x.is_nil()`.
@@ -86,7 +86,8 @@ handle!(
 
 /// Go `*ast.FlowNode`. High 32 bits: file index. Low 32 bits: index + 1 into
 /// that file's `GoFile::flow_nodes`. Zero is nil. Read with `flow.get_flow()`
-/// (defined in `crate::ast`).
+/// (defined in `crate::ast`), or `Checker::flow_ref`, which also reads the
+/// checker's own flow nodes (`checker::SYNTHETIC_FLOW_FILE`).
 #[derive(Clone, Copy, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Debug)]
 pub struct FlowNodeId(pub u64);
 

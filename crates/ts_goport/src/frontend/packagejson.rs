@@ -1236,7 +1236,7 @@ mod info_cache_tests {
 }
 
 // PORT: Go decodes `packagejson.DependencyFields` by reflection with the
-// JSON v2 default struct rules (PORTING "JSON"). Only this file decodes that
+// JSON v2 default struct rules. Only this file decodes that
 // struct on its own (project/ata/discovertypings.rs). The impl is here, with the
 // type: project is in the upper crate (orphan rule). The four fields
 // are `packagejson.Expected`, which never fails.

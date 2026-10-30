@@ -34,8 +34,8 @@ are deleted by the plan's DEL issues.
   `PackageDeclaration` and `TypedAst`.
 - [docs/decisions.md](docs/decisions.md), [docs/issues.md](docs/issues.md),
   [docs/clean-code.md](docs/clean-code.md), [docs/diagnostics.md](docs/diagnostics.md).
-- [crates/ts_goport/PORTING.md](crates/ts_goport/PORTING.md): the upstream port's own contract
-  (history until `docs/architecture.md` replaces it).
+- [docs/architecture.md](docs/architecture.md): the pipeline, who owns what, and the port's
+  conventions.
 
 ## Development
 

@@ -101,9 +101,8 @@ pub struct FlowState {
 }
 
 /// All flow nodes of the file of `flow` when that file is in a static
-/// publish, indexed by `local_index`; `None` for any other flow node
-/// (synthetic, a freeable file version), as the static path of
-/// `FlowNodeId::get_flow_in`.
+/// publish, indexed by `local_index`; `None` for a freeable file version,
+/// as the static path of `FlowNodeId::get_flow_in`.
 #[inline]
 fn static_file_flow_nodes(flow: FlowNodeId) -> Option<&'static [FlowNode]> {
     assert!(flow.is_some(), "nil flow node dereference");
@@ -134,35 +133,40 @@ impl Default for FlowState {
     }
 }
 
-impl FlowState {
-    /// Go `*flow` for a step of this walk. A flow node of a static file is
-    /// read from the cached slice of its file; any other flow node (synthetic,
-    /// a freeable file version) through `guard`, as `FlowNodeId::get_flow_in`.
+impl Checker {
+    /// Go `*flow` for a step of walk `f`. A flow node of a static file is
+    /// read from the cached slice of its file; any other flow node (this
+    /// checker's own, a freeable file version) through `guard`.
     #[inline]
     pub fn flow_data<'g>(
-        &mut self,
+        &self,
+        f: &mut FlowState,
         flow: FlowNodeId,
         guard: &'g mut Option<FlowRef>,
     ) -> &'g FlowNode {
-        let nodes = self.flow_nodes;
+        let nodes = f.flow_nodes;
         // `checked_add`: the synthetic flow file is 0xffff_ffff, and on a
         // 32-bit target `+ 1` wraps to 0, the "no file" marker.
-        if flow.file_index().checked_add(1) == Some(self.flow_nodes_file) {
+        if flow.file_index().checked_add(1) == Some(f.flow_nodes_file) {
             return &nodes[flow.local_index()];
         }
-        self.flow_data_slow(flow, guard)
+        self.flow_data_slow(f, flow, guard)
     }
 
     #[inline(never)]
     fn flow_data_slow<'g>(
-        &mut self,
+        &self,
+        f: &mut FlowState,
         flow: FlowNodeId,
         guard: &'g mut Option<FlowRef>,
     ) -> &'g FlowNode {
+        if flow.file_index() == SYNTHETIC_FLOW_FILE {
+            return guard.insert(FlowRef::Synthetic(self.synthetic_flow(flow)));
+        }
         match static_file_flow_nodes(flow) {
             Some(nodes) => {
-                self.flow_nodes = nodes;
-                self.flow_nodes_file = flow.file_index().wrapping_add(1);
+                f.flow_nodes = nodes;
+                f.flow_nodes_file = flow.file_index().wrapping_add(1);
                 &nodes[flow.local_index()]
             }
             None => flow.get_flow_in(guard),
@@ -294,10 +298,10 @@ impl Checker {
         // lsshells M3 repair: one guard for the whole walk, so the steps in
         // one freeable file version share one pin (`get_flow_in`).
         // flowcost1: a static file's flow nodes come from the walk's cache
-        // (`FlowState::flow_data`).
+        // (`Checker::flow_data`).
         let mut flow_data_guard = None;
         loop {
-            let flow_data = f.flow_data(flow, &mut flow_data_guard);
+            let flow_data = self.flow_data(f, flow, &mut flow_data_guard);
             let flags = flow_data.flags;
             if flags.intersects(FlowFlags::SHARED) {
                 // We cache results of flow type resolution for shared nodes that were previously visited in

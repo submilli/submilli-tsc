@@ -1,5 +1,4 @@
 //! Port of typescript-go `internal/checker/checker.go` lines 28753-29671.
-//! Read `crates/ts_goport/PORTING.md` before editing.
 
 use crate::jsnum::Number;
 use crate::prelude::*;

@@ -1,6 +1,7 @@
 //! Go `*compiler.Program` checker and diagnostics methods for the language
 //! service, plus the Go compiler checker pool (`compiler/checkerpool.go`)
-//! with one checker (D-005). The tests use it; ARC-002 owns the module.
+//! with one checker (D-005). The tests use it; ARC-009 and ARC-002 own the
+//! module.
 //!
 //! Everything here runs on the LSP dispatch thread. Go `*compiler.Program`
 //! is `Rc<NewProgram>` where it is stored and `&NewProgram` where code only
@@ -482,11 +483,10 @@ fn init_checker_pool(
     if !p.finished_processing {
         panic!("Program must finish processing files before initializing checker pool");
     }
-    // PORT: the synthetic nodes and synthetic flow nodes that this thread
-    // makes while `version` is current belong to it; the release frees them
+    // PORT: the synthetic nodes that this thread makes while `version` is
+    // current belong to it; the release frees them
     // (`program::release_program_later`).
     crate::ast::open_synthetic_owner_once(version.id);
-    crate::checker::open_synthetic_flow_owner(version.id);
     let checkers = Rc::new(ProgramCheckers {
         program: Rc::clone(p),
         version,
