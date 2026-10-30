@@ -265,18 +265,6 @@ impl Checker {
                     diag::X_for_await_loops_cannot_be_used_inside_a_class_static_block,
                     args![],
                 );
-            } else {
-                let function_flags = get_function_flags(container);
-                if (function_flags & (FunctionFlags::INVALID | FunctionFlags::ASYNC))
-                    == FunctionFlags::ASYNC
-                    && self.language_version < LANGUAGE_FEATURE_MINIMUM_TARGET.for_await_of
-                {
-                    // for..await..of in an async function or async generator function prior to ESNext requires the __asyncValues helper
-                    self.check_external_emit_helpers(
-                        node,
-                        ExternalEmitHelpers::FOR_AWAIT_OF_INCLUDES,
-                    );
-                }
             }
         } // Check the LHS and RHS
         // If the LHS is a declaration, just check it as a variable declaration, which will in turn check the RHS

@@ -1,15 +1,10 @@
 //! Go: internal/testrunner/test_case_parser.go and test_case_parser_test.go.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use ts_goport::frontend::prelude::*;
-use ts_goport::frontend::tspath::to_rooted_path;
 
 use super::go_regex;
-use super::harness::get_config_name_from_file_name;
-use super::runner::SRC_FOLDER;
-use crate::tsoptions::tsoptionstest::new_vfs_parse_config_host_with_symlinks;
 
 // Go: test_case_parser.go:25 rawCompilerSettings
 // This maps a compiler setting to its value as written in the test file. For example, if a test file contains:
@@ -31,8 +26,6 @@ pub struct TestUnit {
 // Go: test_case_parser.go:33 testCaseContent
 pub struct TestCaseContent {
     pub test_unit_data: Vec<TestUnit>,
-    pub ts_config: Option<Rc<ParsedCommandLine>>,
-    pub ts_config_file_unit_data: Option<TestUnit>,
     pub symlinks: BTreeMap<String, String>,
 }
 
@@ -45,7 +38,7 @@ const FOURSLASH_DIRECTIVES: &[&str] = &["emitthisfile", "noopen"];
 // Given a test file containing // @FileName directives,
 // return an array of named units of code to be added to an existing compiler instance.
 pub fn make_units_from_test(code: &str, file_name: &str) -> TestCaseContent {
-    let (mut test_units, symlinks, raw_current_directory, global_options, _) =
+    let (test_units, symlinks, _, _, _) =
         parse_test_files_and_symlinks(code, file_name, |filename, content, _file_options| {
             Ok(TestUnit {
                 content: content.to_string(),
@@ -53,81 +46,10 @@ pub fn make_units_from_test(code: &str, file_name: &str) -> TestCaseContent {
             })
         });
 
-    // ts#64159 (test_case_parser.go:60): a raw current directory is rooted
-    // against `srcFolder`.
-    let current_directory = if raw_current_directory.is_empty() {
-        SRC_FOLDER.to_string()
-    } else {
-        to_rooted_path(&raw_current_directory, SRC_FOLDER)
-    };
-
-    // unit tests always list files explicitly
-    let mut all_files: BTreeMap<String, String> = BTreeMap::new();
-    for data in &test_units {
-        all_files.insert(
-            to_rooted_path(&data.name, &current_directory),
-            data.content.clone(),
-        );
-    }
-    let parse_config_host = new_vfs_parse_config_host_with_symlinks(
-        &all_files,
-        &symlinks,
-        &current_directory,
-        true, /*useCaseSensitiveFileNames*/
-    );
-
-    // Go: test_case_parser.go:71 (tsgo#4712)
-    // Content mappers are gated behind --runExternalCode, a command-line-only option. A test
-    // opts in with a top-level `// @runExternalCode: true`, which we surface to the config
-    // parse as an existing option so the gate passes and the mappers register.
-    let existing_options = (global_options.get("runexternalcode").map(String::as_str)
-        == Some("true"))
-    .then(|| CompilerOptions {
-        run_external_code: Tristate::True,
-        ..CompilerOptions::default()
-    });
-
-    // check if project has tsconfig.json in the list of files
-    let mut ts_config = None;
-    let mut ts_config_file_unit_data = None;
-    for i in 0..test_units.len() {
-        let data = &test_units[i];
-        if !get_config_name_from_file_name(&data.name).is_empty() {
-            let config_file_name = to_rooted_path(&data.name, &current_directory);
-            // Go `configFS.CaseSensitivity().PathKey(configFileName)`
-            // (test_case_parser.go:86): `to_path` of the rooted name.
-            let path = to_path(
-                &config_file_name,
-                &parse_config_host.get_current_directory(),
-                parse_config_host.fs().use_case_sensitive_file_names(),
-            );
-            // Go: parser.ParseSourceFile(...ScriptKindJSON) wrapped in a
-            // TsConfigSourceFile, which is `NewTsconfigSourceFileFromFilePath`.
-            let ts_config_source_file =
-                new_tsconfig_source_file_from_file_path(&config_file_name, path, &data.content);
-            let config_dir = get_directory_path(&config_file_name);
-            ts_config = Some(Rc::new(parse_json_source_file_config_file_content(
-                ts_config_source_file,
-                &parse_config_host,
-                &config_dir,
-                existing_options.as_ref(),
-                None, /*existingOptionsRaw*/
-                &config_file_name,
-                &[],  /*resolutionStack*/
-                None, /*extendedConfigCache*/
-            )));
-            ts_config_file_unit_data = Some(data.clone());
-
-            // delete tsconfig file entry from the list
-            test_units.remove(i);
-            break;
-        }
-    }
-
+    // A `tsconfig.json` unit is an ordinary file: the harness has no config
+    // file (D-049).
     TestCaseContent {
         test_unit_data: test_units,
-        ts_config,
-        ts_config_file_unit_data,
         symlinks,
     }
 }
@@ -381,7 +303,5 @@ function bar() { return "b"; }"#;
     };
     let actual = make_units_from_test(code, "simpleTest.ts");
     assert_eq!(actual.test_unit_data, vec![test_unit1, test_unit2]);
-    assert!(actual.ts_config.is_none());
-    assert!(actual.ts_config_file_unit_data.is_none());
     assert_eq!(actual.symlinks, BTreeMap::new());
 }

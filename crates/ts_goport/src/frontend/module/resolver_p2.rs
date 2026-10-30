@@ -204,7 +204,7 @@ impl ResolutionState<'_> {
             return continue_searching();
         }
         let current_directory = self.resolver.host.get_current_directory();
-        let base_directory = compiler_options.get_paths_base_path(&current_directory);
+        let base_directory = current_directory.to_string();
         let path_patterns = self.get_parsed_patterns_for_paths();
         let extensions = self.extensions;
         let name = self.name.clone();
@@ -513,17 +513,11 @@ impl ResolutionState<'_> {
             );
             return continue_searching();
         }
-        // esm mode relative imports shouldn't do any directory lookups (either inside `package.json`
-        // files or implicit `index.js`es). This is a notable departure from cjs norms, where `./foo/pkg`
-        // could have been redirected by `./foo/pkg/package.json` to an arbitrary location!
-        if !self.esm_mode {
-            return self.load_node_module_from_directory(
-                extensions,
-                &directory_candidate,
-                consider_package_json,
-            );
-        }
-        continue_searching()
+        self.load_node_module_from_directory(
+            extensions,
+            &directory_candidate,
+            consider_package_json,
+        )
     }
 
     // Go: module/resolver.go:1625 loadModuleFromFile
@@ -540,13 +534,9 @@ impl ResolutionState<'_> {
         }
 
         // ./foo -> ./foo.ts
-        if !self.esm_mode {
-            // ts#64159: Go adds extensions to `candidate.path`, the name
-            // without the trailing separator of a directory-only candidate.
-            return self.try_adding_extensions(candidate_path(candidate), extensions, "");
-        }
-
-        continue_searching()
+        // ts#64159: Go adds extensions to `candidate.path`, the name
+        // without the trailing separator of a directory-only candidate.
+        self.try_adding_extensions(candidate_path(candidate), extensions, "")
     }
 
     // Go: module/resolver.go:1640 loadModuleFromFileNoImplicitExtensions
@@ -724,12 +714,6 @@ impl ResolutionState<'_> {
                         return resolved;
                     }
                 }
-                if self.is_config_lookup {
-                    let resolved = self.try_extension(EXTENSION_JSON, extensionless, false);
-                    if resolved.is_some() {
-                        return resolved;
-                    }
-                }
                 continue_searching()
             }
             _ => {
@@ -874,16 +858,6 @@ impl ResolutionState<'_> {
             }
         }
 
-        let package_is_module = package_info.as_ref().filter(|p| p.exists()).map(|p| {
-            p.contents
-                .as_ref()
-                .unwrap()
-                .fields
-                .header_fields
-                .type_
-                .value
-                == "module"
-        });
         let mut loader = |state: &mut Self,
                           extensions: Extensions,
                           candidate: &str|
@@ -901,29 +875,18 @@ impl ResolutionState<'_> {
                 expanded_extensions = Extensions::TYPE_SCRIPT | Extensions::DECLARATION;
             }
 
-            // Disable `esmMode` for the resolution of the package path for CJS-mode packages (so the `main` field can omit extensions)
-            let save_esm_mode = state.esm_mode;
             let save_candidate_ending_is_from_config = state.candidate_ending_is_from_config;
             state.candidate_ending_is_from_config = true;
-            // Go: `packageInfo.Exists() && packageInfo.Contents.Type.Value != "module"`.
-            if package_is_module == Some(false) {
-                state.esm_mode = false;
-            }
             let result = state.node_load_module_by_relative_name(
                 expanded_extensions,
                 candidate,
                 false, /*considerPackageJson*/
             );
-            state.esm_mode = save_esm_mode;
             state.candidate_ending_is_from_config = save_candidate_ending_is_from_config;
             result
         };
 
-        let index_path = if self.is_config_lookup {
-            combine_paths(candidate, &["tsconfig"])
-        } else {
-            combine_paths(candidate, &["index"])
-        };
+        let index_path = combine_paths(candidate, &["index"]);
 
         // Go tests rooted paths without case (`tspath.CaseInsensitive.ContainsPath`,
         // resolver.go:1879): the candidate and the package file are rooted
@@ -988,14 +951,10 @@ impl ResolutionState<'_> {
             }
         }
 
-        // ESM mode resolutions don't do package 'index' lookups
-        if !self.esm_mode {
-            if !self.resolver.host.fs().directory_exists(candidate) {
-                return continue_searching();
-            }
-            return self.load_module_from_file(ext, &index_path);
+        if !self.resolver.host.fs().directory_exists(candidate) {
+            return continue_searching();
         }
-        continue_searching()
+        self.load_module_from_file(ext, &index_path)
     }
 
     // Go: module/resolver.go:1928 loadFileNameFromPackageJSONField
@@ -1037,20 +996,6 @@ impl ResolutionState<'_> {
             return continue_searching();
         }
 
-        if self.is_config_lookup
-            && extensions.intersects(Extensions::JSON)
-            && file_extension_is(candidate, EXTENSION_JSON)
-        {
-            let (path, ok) = self.try_file(candidate);
-            if ok {
-                return Some(Resolved {
-                    path,
-                    extension: EXTENSION_JSON.to_string(),
-                    ..Default::default()
-                });
-            }
-        }
-
         self.load_module_from_file_no_implicit_extensions(extensions, candidate)
     }
 
@@ -1066,13 +1011,6 @@ impl ResolutionState<'_> {
         let package_info = package_info.as_ref().unwrap();
         let contents = package_info.contents.clone().unwrap();
         let path_fields = &contents.fields.path_fields;
-        if self.is_config_lookup {
-            return self.get_package_json_path_field(
-                "tsconfig",
-                &path_fields.ts_config,
-                &package_info.package_directory,
-            );
-        }
         if extensions.intersects(Extensions::DECLARATION) {
             let (package_file, ok) = self.get_package_json_path_field(
                 "typings",
@@ -1352,8 +1290,7 @@ impl ResolutionState<'_> {
 // Go: module/resolver.go:2148 GetConditions
 pub fn get_conditions(options: &CompilerOptions, resolution_mode: ResolutionMode) -> Vec<String> {
     let mut resolution_mode = resolution_mode;
-    let module_resolution = options.get_module_resolution_kind();
-    if resolution_mode == ModuleKind::NONE && module_resolution == ModuleResolutionKind::BUNDLER {
+    if resolution_mode == ModuleKind::NONE {
         resolution_mode = ModuleKind::ES_NEXT;
     }
     let custom_conditions = options.custom_conditions.as_deref().unwrap_or_default();
@@ -1364,26 +1301,15 @@ pub fn get_conditions(options: &CompilerOptions, resolution_mode: ResolutionMode
         conditions.push("require".to_string());
     }
 
-    if options.no_dts_resolution != Tristate::True {
-        conditions.push("types".to_string());
-    }
-    if module_resolution != ModuleResolutionKind::BUNDLER {
-        conditions.push("node".to_string());
-    }
+    conditions.push("types".to_string());
     conditions.extend(custom_conditions.iter().cloned());
     conditions
 }
 
 // Go: module/resolver.go:2170 getNodeResolutionFeatures
 pub fn get_node_resolution_features(options: &CompilerOptions) -> NodeResolutionFeatures {
-    let mut features = NodeResolutionFeatures::NONE;
+    let mut features = NodeResolutionFeatures::BUNDLER_DEFAULT;
 
-    match options.get_module_resolution_kind() {
-        ModuleResolutionKind::NODE16 => features = NodeResolutionFeatures::NODE16_DEFAULT,
-        ModuleResolutionKind::NODE_NEXT => features = NodeResolutionFeatures::NODE_NEXT_DEFAULT,
-        ModuleResolutionKind::BUNDLER => features = NodeResolutionFeatures::BUNDLER_DEFAULT,
-        _ => {}
-    }
     if options.resolve_package_json_exports == Tristate::True {
         features |= NodeResolutionFeatures::EXPORTS;
     } else if options.resolve_package_json_exports == Tristate::False {
@@ -1667,23 +1593,6 @@ pub fn extension_is_ok(extensions: Extensions, extension: &str) -> bool {
                 || extension == EXTENSION_DMTS
                 || extension == EXTENSION_DCTS))
         || (extensions.intersects(Extensions::JSON) && extension == EXTENSION_JSON)
-}
-
-// Go: module/resolver.go:2320 ResolveConfig
-pub fn resolve_config(
-    module_name: &str,
-    containing_file: &str,
-    host: Rc<dyn ResolutionHost>,
-) -> ResolvedModule {
-    let resolver = new_resolver(ResolverOptions {
-        host: Some(host),
-        compiler_options: Some(Rc::new(CompilerOptions {
-            module_resolution: ModuleResolutionKind::NODE_NEXT,
-            ..Default::default()
-        })),
-        ..Default::default()
-    });
-    resolver.resolve_config(module_name, containing_file)
 }
 
 // Go: module/resolver.go:2328 GetAutomaticTypeDirectiveNames

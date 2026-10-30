@@ -120,10 +120,9 @@ pub fn get_external_module_indicator_options(
         ModuleDetectionKind::FORCE => ExternalModuleIndicatorOptions { force: true },
         // Files are modules if they have imports, exports, or import.meta
         ModuleDetectionKind::LEGACY => ExternalModuleIndicatorOptions::default(),
-        // If module is nodenext or node16, all esm format files are modules
-        // otherwise, the presence of import or export statments (or import.meta) implies module-ness
+        // The presence of import or export statments (or import.meta) implies module-ness
         ModuleDetectionKind::AUTO => ExternalModuleIndicatorOptions {
-            force: is_file_forced_to_be_module_by_format(file_name, options, metadata),
+            force: is_file_forced_to_be_module_by_format(file_name, metadata),
         },
         _ => ExternalModuleIndicatorOptions::default(),
     }
@@ -134,16 +133,11 @@ const IS_FILE_FORCED_TO_BE_MODULE_BY_FORMAT_EXTENSIONS: [&str; 4] =
     [EXTENSION_CJS, EXTENSION_CTS, EXTENSION_MJS, EXTENSION_MTS];
 
 // Go: ast/parseoptions.go:46 isFileForcedToBeModuleByFormat
-fn is_file_forced_to_be_module_by_format(
-    file_name: &str,
-    options: &CompilerOptions,
-    metadata: &SourceFileMetaData,
-) -> bool {
+fn is_file_forced_to_be_module_by_format(file_name: &str, metadata: &SourceFileMetaData) -> bool {
     // Excludes declaration files - they still require an explicit `export {}` or the like
     // for back compat purposes. The only non-declaration files _not_ forced to be a module are `.js` files
     // that aren't esm-mode (meaning not in a `type: module` scope).
-    get_implied_node_format_for_emit_worker(file_name, options.get_emit_module_kind(), metadata)
-        == ModuleKind::ES_NEXT
+    get_implied_node_format_for_emit_worker(file_name, metadata) == ModuleKind::ES_NEXT
         || file_extension_is_one_of(file_name, &IS_FILE_FORCED_TO_BE_MODULE_BY_FORMAT_EXTENSIONS)
 }
 

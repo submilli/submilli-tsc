@@ -962,7 +962,6 @@ impl Checker {
             self.check_grammar_computed_property_name(node.name());
         }
         self.check_variable_like_declaration(node);
-        self.set_node_links_for_private_identifier_scope(node);
         // property signatures already report "initializer not allowed in ambient context" elsewhere
         if has_syntactic_modifier(node, ModifierFlags::ABSTRACT) && is_property_declaration(node) {
             if node.initializer().is_some() {
@@ -1005,22 +1004,6 @@ impl Checker {
             _ => {}
         }
         let function_flags = get_function_flags(node);
-        if !function_flags.intersects(FunctionFlags::INVALID) {
-            // Async generators prior to ES2018 require the __await and __asyncGenerator helpers
-            if (function_flags & FunctionFlags::ASYNC_GENERATOR) == FunctionFlags::ASYNC_GENERATOR
-                && self.language_version < LANGUAGE_FEATURE_MINIMUM_TARGET.async_generators
-            {
-                self.check_external_emit_helpers(
-                    node,
-                    ExternalEmitHelpers::ASYNC_GENERATOR_INCLUDES,
-                );
-            }
-            if (function_flags & FunctionFlags::ASYNC_GENERATOR) == FunctionFlags::ASYNC
-                && self.language_version < LANGUAGE_FEATURE_MINIMUM_TARGET.async_functions
-            {
-                self.check_external_emit_helpers(node, ExternalEmitHelpers::AWAITER);
-            }
-        }
         self.check_type_parameters(node.type_parameters());
         self.check_unmatched_js_doc_parameters(node);
         self.check_source_elements(node.parameters());
@@ -1155,7 +1138,6 @@ impl Checker {
                 args![],
             );
         }
-        self.set_node_links_for_private_identifier_scope(node);
     }
 
     // Go: checker/checker.go:2887 checkClassStaticBlockDeclaration
@@ -1396,7 +1378,6 @@ impl Checker {
             self.check_all_code_paths_in_non_void_function_return_or_throw(node, return_type);
         }
         self.check_source_element(node.body());
-        self.set_node_links_for_private_identifier_scope(node);
     }
 }
 

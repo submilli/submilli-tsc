@@ -1339,67 +1339,6 @@ pub fn get_relative_path_from_directory(
     get_path_from_path_components(&path_components)
 }
 
-// Go: tspath/path.go:811 GetRelativePathFromFile
-pub fn get_relative_path_from_file(from: &str, to: &str, options: &ComparePathsOptions) -> String {
-    ensure_path_is_non_module_name(&get_relative_path_from_directory(
-        &get_directory_path(from),
-        to,
-        options,
-    ))
-}
-
-// Go: tspath/relative_path.go:82 CaseSensitivity.RelativePathFromPath (ts#64159)
-/// The path from `directory` to `path`, both rooted and normalized, without
-/// reducing "." or "..". `None` when the result is rooted: the roots differ
-/// (R4: the caller then uses the absolute name). Dynamic roots compare
-/// exactly, the rest by the case sensitivity.
-// PORT: Go `(RelativePath, bool)` is `Option<String>`; the case sensitivity
-// is the bool. Go RelativePathFromDirectory (:76) is this function for a
-// file name.
-pub fn relative_path_from_directory(
-    directory: &str,
-    path: &str,
-    use_case_sensitive_file_names: bool,
-) -> Option<String> {
-    let relative =
-        relative_path_from_normalized_paths(directory, path, use_case_sensitive_file_names);
-    if get_encoded_root_length(&relative) != 0 {
-        return None;
-    }
-    Some(relative)
-}
-
-// Go: tspath/rooted_path.go:607 relativePathFromNormalizedPaths (ts#64159)
-// When one name is an encoded dynamic name, Go trims one trailing separator
-// of both root components, compares them exactly, and gives the trimmed
-// components to getPathComponentsRelativeTo, which compares index 0 again.
-// So a bare dynamic root and the same root with its separator are one root.
-fn relative_path_from_normalized_paths(
-    from: &str,
-    to: &str,
-    use_case_sensitive_file_names: bool,
-) -> String {
-    let mut from_components = path_components(from, get_root_length(from));
-    let mut to_components = path_components(to, get_root_length(to));
-    let mut use_case_sensitive_file_names = use_case_sensitive_file_names;
-    if is_encoded_dynamic_file_name(from) || is_encoded_dynamic_file_name(to) {
-        for root in [&mut from_components[0], &mut to_components[0]] {
-            if root.ends_with('/') {
-                root.pop();
-            }
-        }
-        if from_components[0] != to_components[0] {
-            return to.to_string();
-        }
-        use_case_sensitive_file_names = true;
-    }
-    get_path_from_path_components(&path_components_relative_to(
-        from_components,
-        to_components,
-        use_case_sensitive_file_names,
-    ))
-}
-
 // Go: tspath/rooted_path.go:58 TryRootedPathFromAbsolute (ts#64159)
 /// TryRootedPathFromAbsolute validates and normalizes an absolute path,
 /// including converting platform directory separators to '/'.
@@ -1421,9 +1360,8 @@ pub fn try_rooted_path_from_absolute(path: &str) -> Option<String> {
 
 // Go: tspath/rooted_path.go:106 hasRootedURLSuffix (ts#64159)
 /// A URL root with a query or a fragment after its scheme.
-// PORT: private in Go tspath. `to_rooted_path` uses it; the Rust ports of
-// the rooted path constructors outside tspath that also did went with
-// emit (`transpile.rs`, DEL-003) and DEL-001.
+// PORT: private in Go tspath; the compiler runner's `to_rooted_path` uses it
+// too.
 pub fn has_rooted_url_suffix(path: &str) -> bool {
     if !has_url_root(path) {
         return false;
@@ -1436,42 +1374,6 @@ pub fn has_rooted_url_suffix(path: &str) -> bool {
 // PORT: private in Go tspath (see `has_rooted_url_suffix`).
 pub fn has_url_root(path: &str) -> bool {
     get_encoded_root_length(path) < 0 && path.contains("://")
-}
-
-// Go: tspath/rooted_path.go:29 ToRootedPath (ts#64159)
-// ToRootedPath resolves path against currentDirectory and normalizes it.
-// Go `ToRootedFilePath` (:120) and `ToRootedDirectoryPath` (:154) are this
-// function with a typed result. An empty `path`, or a URL `path` with a
-// query or fragment, is a Go panic; a request handler answers it as
-// `panic: <message>`.
-// PORT: the API and the command line parser use it (the API's other
-// rooted path checks are in `api::session_p2`). Go normalizes with
-// `getNormalizedAbsolutePathFromDirectory` (path.go:409), which gives the
-// text of `get_normalized_absolute_path` for a rooted current directory.
-pub fn to_rooted_path(path: &str, current_directory: &str) -> String {
-    if path.is_empty() {
-        crate::core::go_panic("path must not be empty".to_string());
-    }
-    if has_rooted_url_suffix(path) {
-        crate::core::go_panic("path must not contain a URL query or fragment".to_string());
-    }
-    if get_encoded_root_length(path) == 0
-        && has_url_root(current_directory)
-        && path.contains(['?', '#'])
-    {
-        crate::core::go_panic("relative URL path must not contain a query or fragment".to_string());
-    }
-    let mut normalized = get_normalized_absolute_path(path, current_directory);
-    if get_encoded_root_length(&normalized) == 0 || has_rooted_url_suffix(&normalized) {
-        crate::core::go_panic("path must be rooted".to_string());
-    }
-    // Go: tspath/rooted_path.go:65 ensureRootedPathRootSeparator
-    if get_root_length(&normalized) == normalized.len()
-        && !has_trailing_directory_separator(&normalized)
-    {
-        normalized.push('/');
-    }
-    normalized
 }
 
 // Go: tspath/rooted_path.go:575 CaseSensitivity.trimContainedPath (ts#64159)
@@ -2392,79 +2294,6 @@ mod directory_path_tests {
             assert!(matches!(normalize_slashes_cow(path), Cow::Owned(ref p) if p == want));
             assert_eq!(normalize_slashes(path), want);
         }
-    }
-}
-
-#[cfg(test)]
-mod relative_path_tests {
-    use super::{get_directory_path, relative_path_from_directory};
-
-    // Go: tspath/relative_path.go:82 RelativePathFromPath and :94
-    // RelativePathFromFileToPath (ts#64159). The answers of Go N'
-    // (fed0bf24149f) for these inputs, on both kinds of file system: a
-    // relative `path` comes back as it is, a dynamic root that ends in "//"
-    // loses one separator, and a result that reads as rooted is None.
-    #[test]
-    fn relative_path_edge_cases_match_go() {
-        let cases: &[(&str, &str, Option<&str>)] = &[
-            ("^/~ts-uri~/custom//x", "^/~ts-uri~/custom/", None),
-            (
-                "^/~ts-uri~/custom//x",
-                "^/~ts-uri~/custom//y/a.ts",
-                Some("../y/a.ts"),
-            ),
-            ("^/~ts-uri~/custom/authority", "a.ts", Some("a.ts")),
-            ("/project", "a.ts", Some("a.ts")),
-            (
-                "^/~ts-uri~/custom/authority/src",
-                "../a.ts",
-                Some("../a.ts"),
-            ),
-            ("c:/x", "c:", None),
-            (
-                "^/~ts-uri~/custom/authority/",
-                "^/~ts-uri~/custom/authority//a.ts",
-                None,
-            ),
-            (
-                "^/~ts-uri~/custom/authority",
-                "^/~ts-uri~/custom/authority/Foo.ts",
-                Some("Foo.ts"),
-            ),
-            (
-                "/project/src",
-                "/project/lib/file.ts",
-                Some("../lib/file.ts"),
-            ),
-            ("c:/project/src", "d:/project/lib/file.ts", None),
-        ];
-        for case_sensitive in [true, false] {
-            for (directory, path, want) in cases {
-                assert_eq!(
-                    relative_path_from_directory(directory, path, case_sensitive).as_deref(),
-                    *want,
-                    "{directory} {path} {case_sensitive}"
-                );
-            }
-        }
-        // Go RelativePathFromFileToPath is the same from the file's directory.
-        assert_eq!(
-            relative_path_from_directory(
-                &get_directory_path("^/~ts-uri~/custom/authority/a.ts"),
-                "b.ts",
-                true
-            )
-            .as_deref(),
-            Some("b.ts")
-        );
-        assert_eq!(
-            relative_path_from_directory("/PROJECT/src", "/project/lib/util.ts", false).as_deref(),
-            Some("../lib/util.ts")
-        );
-        assert_eq!(
-            relative_path_from_directory("/PROJECT/src", "/project/lib/util.ts", true).as_deref(),
-            Some("../../project/lib/util.ts")
-        );
     }
 }
 

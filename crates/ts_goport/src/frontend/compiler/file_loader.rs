@@ -9,13 +9,6 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::Arc;
 
-// Go: fileloader.go:28 libResolution
-pub struct LibResolution {
-    pub library_name: String,
-    pub resolution: Arc<ResolvedModule>,
-    pub trace: Vec<DiagAndArgs>,
-}
-
 // Go: fileloader.go:38 LibFile
 #[derive(Clone, Debug, Default)]
 pub struct LibFile {
@@ -23,7 +16,6 @@ pub struct LibFile {
     pub path: String,
     /// ts#64159 (Go N' `LibFile.pathKey`): the path of `path`.
     pub path_key: Path,
-    pub replaced: bool,
 }
 
 // Go: fileloader.go:45 sourceFileFromReferenceDiagnostic
@@ -54,11 +46,7 @@ pub struct FileLoader {
     pub total_file_count: Cell<i32>,
     pub lib_file_count: Cell<i32>,
 
-    pub factory: NodeFactory,
-    pub synthetic_owner: Rc<crate::ast::LoadSyntheticOwner>,
-
     pub path_for_lib_file_cache: RefCell<FxHashMap<String, Rc<LibFile>>>,
-    pub path_for_lib_file_resolutions: RefCell<FxHashMap<Path, Rc<LibResolution>>>,
 
     // ts#64299. PORT: Go `moduleResolutionErrorOnce` plus the error is an
     // `Option` that keeps the first error.
@@ -134,10 +122,6 @@ pub struct ProcessedFiles {
     pub type_resolutions_in_file:
         Rc<FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>>,
     pub source_file_meta_datas: Rc<FxHashMap<Path, SourceFileMetaData>>,
-    pub import_helpers_import_specifiers: Option<Rc<FxHashMap<Path, Node>>>,
-    /// Keeps the nodes of import_helpers_import_specifiers alive.
-    /// A clone (update_program, program_new.rs:706; Go program.go:336 shares processedFiles) shares it.
-    pub synthetic_owner: Option<Rc<crate::ast::LoadSyntheticOwner>>,
     pub lib_files: Rc<FxHashMap<Path, Rc<LibFile>>>,
     // List of present unsupported extensions
     pub source_files_found_searching_node_modules: Rc<FxHashSet<Path>>,
@@ -202,13 +186,9 @@ pub fn process_all_program_files(
     // reads `opts.Config.FileNames()`, not from a copy of the list.
     let config = Rc::clone(&opts.config);
     let root_files: &[String] = config.file_names();
-    // The empty list is Go's content mapper extensions (DEL-001).
-    let supported_extensions = get_supported_extensions(&[]);
+    let supported_extensions = get_supported_extensions();
     let supported_extensions_with_json_if_resolve_json_module =
-        get_supported_extensions_with_json_if_resolve_json_module(
-            Some(&compiler_options),
-            supported_extensions.clone(),
-        );
+        get_supported_extensions_with_json_if_resolve_json_module(&compiler_options);
     let current_directory = host.get_current_directory();
     let mut loader = FileLoader {
         default_library_path: get_normalized_absolute_path(
@@ -224,18 +204,16 @@ pub fn process_all_program_files(
             task_data_by_path: Default::default(),
         }),
         root_tasks: Vec::with_capacity(
-            root_files.len() + compiler_options.lib.as_ref().map_or(0, Vec::len),
+            root_files
+                .len()
+                .saturating_add(config.library.as_ref().map_or(0, Vec::len)),
         ),
         supported_extensions,
         supported_extensions_with_json_if_resolve_json_module,
         resolver: None,
         total_file_count: Cell::new(0),
         lib_file_count: Cell::new(0),
-        // PORT: Go uses the zero `ast.NodeFactory`, which makes synthetic nodes.
-        factory: NodeFactory::new(),
-        synthetic_owner: Rc::new(crate::ast::LoadSyntheticOwner::new()),
         path_for_lib_file_cache: RefCell::new(FxHashMap::default()),
-        path_for_lib_file_resolutions: RefCell::new(FxHashMap::default()),
         module_resolution_error: RefCell::new(None),
         opts,
         host,
@@ -244,7 +222,7 @@ pub fn process_all_program_files(
         Rc::new(CompilerResolutionHost::new(loader.host.clone()));
     let resolver_options = ResolverOptions {
         host: Some(resolver_host),
-        compiler_options: Some(compiler_options.clone()),
+        compiler_options: Some(compiler_options),
         typings_location: loader.opts.typings_location.clone(),
         project_name: loader.opts.project_name.clone(),
         extra_extensions: Vec::new(), // Go's content mapper extensions (DEL-001)
@@ -256,40 +234,16 @@ pub fn process_all_program_files(
         let resolver = new_resolver(resolver_options);
         loader.resolver = Some(Rc::new(resolver));
     }
-    for (index, root_file) in root_files.iter().enumerate() {
-        // ts#64159 (Go N' fileloader.go:210): the diagnostics name a root
-        // file as the command line gave it.
-        let reference_text = config.root_file_name_for_diagnostic(index);
+    for root_file in root_files {
         loader.add_root_file_task(
             root_file,
-            reference_text,
             None,
-            new_file_include_reason(
-                FileIncludeKind::ROOT_FILE,
-                FileIncludeData::Index(index as i32),
-            ),
+            new_file_include_reason(FileIncludeKind::ROOT_FILE, FileIncludeData::None),
         );
     }
-    if !root_files.is_empty() && compiler_options.no_lib.is_false_or_unknown() {
-        if let Some(libs) = &compiler_options.lib {
-            for (index, lib) in libs.iter().enumerate() {
-                let (name, ok) = get_lib_file_name(lib);
-                if ok {
-                    let lib_file = loader.path_for_lib_file(&name);
-                    loader.add_root_task(
-                        &lib_file.path,
-                        Some(lib_file.clone()),
-                        new_file_include_reason(
-                            FileIncludeKind::LIB_FILE,
-                            FileIncludeData::Index(index as i32),
-                        ),
-                    );
-                }
-                // !!! error on unknown name
-            }
-        } else {
-            let name = get_default_lib_file_name(&compiler_options);
-            let lib_file = loader.path_for_lib_file(&name);
+    if !root_files.is_empty() {
+        for name in config.library.iter().flatten() {
+            let lib_file = loader.path_for_lib_file(name);
             loader.add_root_task(
                 &lib_file.path,
                 Some(lib_file.clone()),
@@ -392,11 +346,9 @@ impl FileLoader {
     }
 
     // Go: fileloader.go:254 (*fileLoader).addRootFileTask
-    // ts#64159: `reference_text` is the diagnostic text of the root file.
     pub fn add_root_file_task(
         &mut self,
         file_name: &str,
-        reference_text: &str,
         lib_file: Option<Rc<LibFile>>,
         include_reason: Rc<FileIncludeReason>,
     ) {
@@ -404,8 +356,7 @@ impl FileLoader {
         // (`set_task_path`), not a copy for each root file.
         let abs_path =
             get_normalized_absolute_path(file_name, &self.compare_paths_options.current_directory);
-        let (resolved_file, diagnostic) =
-            self.get_source_file_from_reference(&abs_path, reference_text);
+        let (resolved_file, diagnostic) = self.get_source_file_from_reference(&abs_path, file_name);
         // A borrowed result is `abs_path` itself (or empty with a
         // diagnostic), so the task takes `abs_path` and no copy is made.
         let resolved_file = match resolved_file {
@@ -431,13 +382,7 @@ impl FileLoader {
 
     // Go: fileloader.go:278 (*fileLoader).addAutomaticTypeDirectiveTasks
     pub fn add_automatic_type_directive_tasks(&mut self) {
-        let containing_directory;
-        let compiler_options = self.opts.config.compiler_options();
-        if !compiler_options.config_file_path.is_empty() {
-            containing_directory = get_directory_path(&compiler_options.config_file_path);
-        } else {
-            containing_directory = self.host.get_current_directory();
-        }
+        let containing_directory = self.host.get_current_directory();
         let containing_file_name =
             combine_paths(&containing_directory, &[INFERRED_TYPES_CONTAINING_FILE]);
         self.root_tasks.push(Rc::new(RefCell::new(ParseTask {
@@ -471,8 +416,7 @@ impl FileLoader {
         if !automatic_type_directive_names.is_empty() {
             to_parse.reserve(automatic_type_directive_names.len());
             for name in &automatic_type_directive_names {
-                // Under node16/nodenext module resolution, load `types`/ata include names as cjs resolution results by passing an `undefined` mode.
-                // Under bundler module resolution, this also triggers the "import" condition to be used.
+                // Under bundler module resolution, an `undefined` mode triggers the "import" condition.
                 let resolution_mode = RESOLUTION_MODE_NONE;
                 let (resolved, trace) = self.resolver().resolve_type_reference_directive(
                     name,
@@ -560,11 +504,11 @@ impl FileLoader {
             let name = without_prefix
                 .strip_suffix(".d.ts")
                 .unwrap_or(without_prefix);
-            if let Some(index) = LIBS.iter().position(|lib| lib == name) {
+            if let Some(index) = LIB_MAP.iter().position(|(lib, _)| *lib == name) {
                 return index + 1;
             }
         }
-        LIBS.len() + 2
+        LIB_MAP.len() + 2
     }
 
     // Go: fileloader.go:383 (*fileLoader).loadSourceFileMetaData
@@ -576,11 +520,7 @@ impl FileLoader {
             };
         }
 
-        source_file_meta_data(
-            self.resolver(),
-            self.opts.config.compiler_options(),
-            file_name,
-        )
+        source_file_meta_data(self.resolver(), file_name)
     }
 
     // Go: fileloader.go:413 (*fileLoader).parseSourceFile
@@ -716,7 +656,7 @@ impl FileLoader {
         &self,
         module_name: &str,
         containing_file: &str,
-        index: i32,
+        index: usize,
     ) -> (Option<ResolvedRef>, Option<Rc<ProcessingDiagnostic>>) {
         // ts#64159 (fileloader.go:724): Go
         // `containingFile.Directory().ResolveFile(moduleName)` normalizes the
@@ -732,7 +672,6 @@ impl FileLoader {
             FileIncludeData::ReferencedFile(ReferencedFileData {
                 file: containing_path.clone(),
                 index,
-                synthetic: Node::NIL,
             }),
         );
 
@@ -813,8 +752,7 @@ impl FileLoader {
                 FileIncludeKind::TYPE_REFERENCE_DIRECTIVE,
                 FileIncludeData::ReferencedFile(ReferencedFileData {
                     file: t.path.clone(),
-                    index: index as i32,
-                    synthetic: Node::NIL,
+                    index,
                 }),
             );
             type_resolutions_trace.extend(trace);
@@ -840,10 +778,6 @@ impl FileLoader {
         t.type_resolutions_trace = type_resolutions_trace;
     }
 
-    // Go: fileloader.go:824 externalHelpersModuleNameText
-    // PORT: the Go constant is `EXTERNAL_HELPERS_MODULE_NAME_TEXT` in
-    // checker/types.rs. It is reused here.
-
     // Go: fileloader.go:826 (*fileLoader).resolveImportsAndModuleAugmentations
     pub(crate) fn resolve_imports_and_module_augmentations(&self, t: &mut ParseTask) {
         let file = t
@@ -857,14 +791,6 @@ impl FileLoader {
 
         let file_name = file.file_name();
         let options_for_file = self.opts.config.compiler_options().clone();
-        let synthetic = SyntheticImports::of(&file, &options_for_file);
-        if synthetic.helpers {
-            let specifier = self.create_synthetic_import(EXTERNAL_HELPERS_MODULE_NAME_TEXT, &file);
-            module_names.push(specifier);
-            t.import_helpers_import_specifier = specifier;
-        }
-
-        let imports_start = module_names.len() as i32;
 
         module_names.extend(file.imports.iter().copied());
         for imp in &file.module_augmentations {
@@ -964,16 +890,15 @@ impl FileLoader {
                 // - module name comes from the list of imports
                 // - it's not a JavaScript file
 
-                let import_index = index as i32 - imports_start;
-
                 let should_add_file = !module_name.is_empty()
                     && get_resolution_diagnostic(&options_for_file, &resolved_module, &file)
                         .is_none()
                     && !options_for_file.no_resolve.is_true()
                     && !is_js_file
-                    && (import_index < 0
-                        || ((import_index as usize) < file.imports.len()
-                            && import_adds_file(file.imports[import_index as usize])));
+                    && file
+                        .imports
+                        .get(index)
+                        .is_some_and(|&import| import_adds_file(import));
 
                 if should_add_file {
                     t.add_sub_task(
@@ -985,8 +910,7 @@ impl FileLoader {
                                 FileIncludeKind::IMPORT,
                                 FileIncludeData::ReferencedFile(ReferencedFileData {
                                     file: t.path.clone(),
-                                    index: import_index,
-                                    synthetic: if import_index < 0 { entry } else { Node::NIL },
+                                    index,
                                 }),
                             )),
                             package_id: resolved_module.package_id.clone(),
@@ -1001,97 +925,24 @@ impl FileLoader {
         }
     }
 
-    // Go: fileloader.go:960 (*fileLoader).createSyntheticImport
-    pub fn create_synthetic_import(&self, text: &str, file: &ParsedSourceFile) -> Node {
-        let _owner = self.synthetic_owner.enter();
-        let external_helpers_module_reference =
-            self.factory.new_string_literal(text, TokenFlags::NONE);
-        let import_decl = self.factory.new_import_declaration(
-            ModifierList::NIL,
-            Node::NIL,
-            external_helpers_module_reference,
-            Node::NIL,
-        );
-        set_node_parent(external_helpers_module_reference, import_decl);
-        set_node_parent(import_decl, file.root);
-        external_helpers_module_reference
-    }
-
     // Go: fileloader.go:970 (*fileLoader).pathForLibFile
     pub fn path_for_lib_file(&self, name: &str) -> Rc<LibFile> {
         if let Some(cached) = self.path_for_lib_file_cache.borrow().get(name) {
             return cached.clone();
         }
 
-        let mut path = combine_paths(&self.default_library_path, &[name]);
-        let mut path_key = None;
-        let mut replaced = false;
-        if !self.opts.skip_module_resolution
-            && self
-                .opts
-                .config
-                .compiler_options()
-                .lib_replacement
-                .is_true()
-            && name != "lib.d.ts"
-        {
-            let library_name = get_library_name_from_lib_file_name(name);
-            let resolve_from = get_inferred_library_name_resolve_from(
-                self.opts.config.compiler_options(),
-                &self.host.get_current_directory(),
-                name,
-            );
-            let (resolution, trace) = self.resolve_library(&library_name, &resolve_from);
-            if resolution.is_resolved() {
-                path = resolution.resolved_file_name.clone();
-                path_key = Some(self.resolved_path(&resolution).clone());
-                replaced = true;
-            }
-            self.path_for_lib_file_resolutions
-                .borrow_mut()
-                .entry(self.to_path(&resolve_from))
-                .or_insert_with(|| {
-                    Rc::new(LibResolution {
-                        library_name,
-                        resolution,
-                        trace,
-                    })
-                });
-        }
-
+        let path = combine_paths(&self.default_library_path, &[name]);
         self.path_for_lib_file_cache
             .borrow_mut()
             .entry(name.to_string())
             .or_insert_with(|| {
                 Rc::new(LibFile {
                     name: name.to_string(),
-                    path_key: path_key.unwrap_or_else(|| self.to_path(&path)),
+                    path_key: self.to_path(&path),
                     path,
-                    replaced,
                 })
             })
             .clone()
-    }
-
-    // Go: fileloader.go:998 (*fileLoader).resolveLibrary
-    pub fn resolve_library(
-        &self,
-        library_name: &str,
-        resolve_from: &str,
-    ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>) {
-        let (resolved, trace, err) =
-            self.resolver()
-                .resolve_module_name(library_name, resolve_from, ModuleKind::COMMON_JS);
-        if let Some(err) = err {
-            self.note_module_resolution_error(err);
-        }
-        // PORT: Go returns a nil result from a `create_module_resolver`
-        // resolver as is; its callers only ask `IsResolved`, which is false
-        // for nil, as for an empty result.
-        (
-            resolved.unwrap_or_else(|| Arc::new(ResolvedModule::default())),
-            trace,
-        )
     }
 
     /// Go `p.moduleResolutionErrorOnce.Do(func() { p.moduleResolutionError = err })`
@@ -1112,35 +963,25 @@ impl FileLoader {
 }
 
 /// Whether Go `loadSourceFileMetaData` takes the package.json `type` of the
-/// scope of `file_name` (fileloader.go:397 to :400): for node16 to nodenext
-/// module resolution (not for `.mts`, `.cts`, `.mjs` and `.cjs` files), or
-/// for a path under `/node_modules/`.
-pub fn package_json_type_applies(
-    file_name: &str,
-    module_resolution_kind: ModuleResolutionKind,
-) -> bool {
-    !file_extension_is_one_of(
-        file_name,
-        &[EXTENSION_MTS, EXTENSION_CTS, EXTENSION_MJS, EXTENSION_CJS],
-    ) && ModuleResolutionKind::NODE16 <= module_resolution_kind
-        && module_resolution_kind <= ModuleResolutionKind::NODE_NEXT
-        || file_name.contains("/node_modules/")
+/// scope of `file_name` (fileloader.go:397 to :400): for a path under
+/// `/node_modules/`.
+pub fn package_json_type_applies(file_name: &str) -> bool {
+    file_name.contains("/node_modules/")
 }
 
 /// The body of Go `(*fileLoader).loadSourceFileMetaData` with the loader's
-/// resolver and options as parameters.
+/// resolver as a parameter.
 // Go: fileloader.go:383 (*fileLoader).loadSourceFileMetaData
 // PORT: the scope is the parts of it that this function reads
 // (`PackageScope`).
 pub(crate) fn source_file_meta_data(
     resolver: &dyn Resolver,
-    options: &CompilerOptions,
     file_name: &str,
 ) -> SourceFileMetaData {
     let directory = get_directory_path(file_name);
     let package_json_scope =
         PackageScope::of(resolver.get_package_scope_for_path(&directory).as_deref());
-    meta_of_package_scope(package_json_scope, options, file_name)
+    meta_of_package_scope(package_json_scope, file_name)
 }
 
 /// The metadata of `file_name` in the package scope `package_json_scope`
@@ -1148,17 +989,14 @@ pub(crate) fn source_file_meta_data(
 // Go: fileloader.go:383 (*fileLoader).loadSourceFileMetaData
 pub(crate) fn meta_of_package_scope(
     package_json_scope: Option<PackageScope>,
-    options: &CompilerOptions,
     file_name: &str,
 ) -> SourceFileMetaData {
-    let module_resolution_kind = options.get_module_resolution_kind();
-
     let mut package_json_type = String::new();
     let mut package_json_directory = String::new();
     if let Some(scope) = package_json_scope {
         package_json_directory = scope.package_directory;
         if let Some(value) = scope.type_
-            && package_json_type_applies(file_name, module_resolution_kind)
+            && package_json_type_applies(file_name)
         {
             package_json_type = value;
         }
@@ -1170,46 +1008,6 @@ pub(crate) fn meta_of_package_scope(
         package_json_directory,
         implied_node_format,
     }
-}
-
-// Go: fileloader.go:1011 getLibraryNameFromLibFileName
-pub fn get_library_name_from_lib_file_name(lib_file_name: &str) -> String {
-    // Support resolving to lib.dom.d.ts -> @typescript/lib-dom, and
-    //                      lib.dom.iterable.d.ts -> @typescript/lib-dom/iterable
-    //                      lib.es2015.symbol.wellknown.d.ts -> @typescript/lib-es2015/symbol-wellknown
-    let components: Vec<&str> = lib_file_name.split('.').collect();
-    let mut path = String::from("@typescript/lib-");
-    if components.len() > 1 {
-        path.push_str(components[1]);
-    }
-    let mut i = 2;
-    while i < components.len() && !components[i].is_empty() && components[i] != "d" {
-        if i == 2 {
-            path.push('/');
-        } else {
-            path.push('-');
-        }
-        path.push_str(components[i]);
-        i += 1;
-    }
-    path
-}
-
-// Go: fileloader.go:1034 getInferredLibraryNameResolveFrom
-pub fn get_inferred_library_name_resolve_from(
-    options: &CompilerOptions,
-    current_directory: &str,
-    lib_file_name: &str,
-) -> String {
-    let containing_directory = if !options.config_file_path.is_empty() {
-        get_directory_path(&options.config_file_path)
-    } else {
-        current_directory.to_string()
-    };
-    combine_paths(
-        &containing_directory,
-        &[&format!("__lib_node_modules_lookup_{lib_file_name}__.ts")],
-    )
 }
 
 // Go: fileloader.go:1038 getModeForTypeReferenceDirectiveInFile
@@ -1235,7 +1033,7 @@ pub(crate) fn get_default_resolution_mode_for_file(
     options: &CompilerOptions,
 ) -> ResolutionMode {
     if import_syntax_affects_module_resolution(options) {
-        get_implied_node_format_for_emit_worker(file_name, options.get_emit_module_kind(), meta)
+        get_implied_node_format_for_emit_worker(file_name, meta)
     } else {
         RESOLUTION_MODE_NONE
     }
@@ -1348,7 +1146,7 @@ pub(crate) fn mode_for_import_usage(
     }
     if let Some(options) = options {
         if import_syntax_affects_module_resolution(options) {
-            return emit_syntax_for_usage(usage, file_name, meta, options, file_emit_mode);
+            return emit_syntax_for_usage(usage, file_name, meta, file_emit_mode);
         }
     }
 
@@ -1365,11 +1163,7 @@ fn import_adds_file(import: Node) -> bool {
 
 // Go: fileloader.go:1086 importSyntaxAffectsModuleResolution
 fn import_syntax_affects_module_resolution(options: &CompilerOptions) -> bool {
-    let module_resolution = options.get_module_resolution_kind();
-    ModuleResolutionKind::NODE16 <= module_resolution
-        && module_resolution <= ModuleResolutionKind::NODE_NEXT
-        || options.get_resolve_package_json_exports()
-        || options.get_resolve_package_json_imports()
+    options.get_resolve_package_json_exports() || options.get_resolve_package_json_imports()
 }
 
 // Go: fileloader.go:1092 getEmitSyntaxForUsageLocationWorker
@@ -1377,15 +1171,8 @@ pub(crate) fn get_emit_syntax_for_usage_location_worker(
     file_name: &str,
     meta: &SourceFileMetaData,
     usage: Node,
-    options: &CompilerOptions,
 ) -> ResolutionMode {
-    emit_syntax_for_usage(
-        emit_usage(usage.parent()),
-        file_name,
-        meta,
-        options,
-        &mut None,
-    )
+    emit_syntax_for_usage(emit_usage(usage.parent()), file_name, meta, &mut None)
 }
 
 /// Go `getEmitSyntaxForUsageLocationWorker` for a module name of `usage`
@@ -1397,38 +1184,52 @@ fn emit_syntax_for_usage(
     usage: ImportUsage,
     file_name: &str,
     meta: &SourceFileMetaData,
-    options: &CompilerOptions,
     file_emit_mode: &mut Option<ModuleKind>,
 ) -> ResolutionMode {
     if usage == ImportUsage::Require {
         return ModuleKind::COMMON_JS;
     }
     let file_emit_mode = *file_emit_mode
-        .get_or_insert_with(|| get_emit_module_format_of_file_worker(file_name, options, meta));
+        .get_or_insert_with(|| get_emit_module_format_of_file_worker(file_name, meta));
     // ts#63915: `import.source(...)` is ESNext syntax (fileloader.go:1092).
     if usage == ImportUsage::SourcePhaseImportCall {
         return ModuleKind::ES_NEXT;
     }
     if usage == ImportUsage::ImportCall {
-        return if should_transform_import_call(file_name, options, file_emit_mode) {
-            ModuleKind::COMMON_JS
-        } else {
-            ModuleKind::ES_NEXT
-        };
+        return file_emit_mode;
     }
-    // If we're in --module preserve on an input file, we know that an import
-    // is an import. But if this is a declaration file, we'd prefer to use the
-    // impliedNodeFormat. Since we want things to be consistent between the two,
-    // we need to issue errors when the user writes ESM syntax in a definitely-CJS
-    // file, until/unless declaration emit can indicate a true ESM import. On the
-    // other hand, writing CJS syntax in a definitely-ESM file is fine, since declaration
-    // emit preserves the CJS syntax.
-    if file_emit_mode == ModuleKind::COMMON_JS {
-        return ModuleKind::COMMON_JS;
-    } else if file_emit_mode.is_non_node_esm() || file_emit_mode == ModuleKind::PRESERVE {
-        return ModuleKind::ES_NEXT;
+    file_emit_mode
+}
+
+/// Go `tspath.SupportedTSExtensions` without `.tsx`: a `.tsx` file never
+/// enters a program, as JSX is deleted (R-11, D-046). Module resolution
+/// keeps the tspath tables, so it still tries `.tsx` and reports a `.tsx`
+/// result with TS6142 (`get_resolution_diagnostic`).
+const SUPPORTED_TS_SOURCE_EXTENSIONS: &[&[&str]] = &[
+    &[EXTENSION_TS, EXTENSION_DTS],
+    &[EXTENSION_CTS, EXTENSION_DCTS],
+    &[EXTENSION_MTS, EXTENSION_DMTS],
+];
+
+// Go: tsoptions/tsconfigparsing.go:1946 GetSupportedExtensions
+// PORT: Go returns the shared tspath tables; this returns owned copies of
+// the tables without `.tsx` (D-046).
+pub fn get_supported_extensions() -> Vec<Vec<String>> {
+    SUPPORTED_TS_SOURCE_EXTENSIONS
+        .iter()
+        .map(|group| group.iter().map(|ext| (*ext).to_string()).collect())
+        .collect()
+}
+
+// Go: tsoptions/tsconfigparsing.go:1970 GetSupportedExtensionsWithJsonIfResolveJsonModule
+pub fn get_supported_extensions_with_json_if_resolve_json_module(
+    compiler_options: &CompilerOptions,
+) -> Vec<Vec<String>> {
+    let mut extensions = get_supported_extensions();
+    if compiler_options.get_resolve_json_module() {
+        extensions.push(vec![EXTENSION_JSON.to_string()]);
     }
-    ModuleKind::NONE
+    extensions
 }
 
 /// The file name ends in `extension`, in any case.
@@ -1456,50 +1257,11 @@ pub(crate) fn is_js_file_name(file_name: &str) -> bool {
         .any(|extension| has_extension_in_any_case(file_name, extension))
 }
 
-/// The synthetic imports of a file (Go `resolveImportsAndModuleAugmentations`,
-/// before its imports): `tslib` for `importHelpers`.
-// Go: fileloader.go:835 to :858 (resolveImportsAndModuleAugmentations)
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SyntheticImports {
-    /// The file gets the `tslib` import (`EXTERNAL_HELPERS_MODULE_NAME_TEXT`).
-    pub helpers: bool,
-}
-
-impl SyntheticImports {
-    /// The synthetic imports of `file` with the options of the file
-    /// (with its project reference redirect).
-    pub(crate) fn of(file: &ParsedSourceFile, options_for_file: &CompilerOptions) -> Self {
-        // PORT: Go `ast.IsExternalModule(file)` reads the `ast.SourceFile`
-        // field. The crate version reads `source_file_info`, which does not
-        // exist during load, so the field of `ParsedSourceFile` is read here.
-        let is_external_module_file = file.external_module_indicator.is_some();
-        let helpers = !file.is_declaration_file
-            && (options_for_file.get_isolated_modules() || is_external_module_file)
-            && options_for_file.import_helpers.is_true();
-        SyntheticImports { helpers }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::frontend::bundled;
-    use crate::frontend::tsoptions::{ParseConfigHost, get_parsed_command_line_of_config_file};
     use crate::frontend::vfs::osvfs_fs;
-
-    struct System {
-        fs: Rc<dyn Fs>,
-        current_directory: String,
-    }
-
-    impl ParseConfigHost for System {
-        fn fs(&self) -> Rc<dyn Fs> {
-            self.fs.clone()
-        }
-        fn get_current_directory(&self) -> String {
-            self.current_directory.clone()
-        }
-    }
 
     /// Writes `files` (path, text) and a tsconfig.json with `tsconfig` to a
     /// temp dir, loads the program and returns its file names in program
@@ -1508,8 +1270,8 @@ mod tests {
         program_file_names_with(label, tsconfig, files, |_| {})
     }
 
-    /// `program_file_names` with the parsed options edited by `edit`, for an
-    /// internal option that a tsconfig file cannot set.
+    /// `program_file_names` with the read options edited by `edit`, for an
+    /// internal option that a test project does not set.
     fn program_file_names_with(
         label: &str,
         tsconfig: &str,
@@ -1529,22 +1291,10 @@ mod tests {
         std::fs::write(dir.join("tsconfig.json"), tsconfig).unwrap();
         let cwd = dir.to_string_lossy().replace('\\', "/");
         let fs = bundled::wrap_fs(osvfs_fs());
-        let sys = System {
-            fs: fs.clone(),
-            current_directory: cwd.clone(),
-        };
-        let (config, errors) = get_parsed_command_line_of_config_file(
-            &format!("{cwd}/tsconfig.json"),
-            None,
-            None,
-            &sys,
-            None,
-        );
-        assert!(errors.is_empty());
-        let mut config = config.unwrap();
-        let mut options = (**config.compiler_options()).clone();
+        let mut config = super::super::test_config::input_of_text(tsconfig, &cwd);
+        let mut options = (*config.compiler_options).clone();
         edit(&mut options);
-        config.set_compiler_options(Rc::new(options));
+        config.compiler_options = Rc::new(options);
         let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
         let processed = process_all_program_files_of(ProgramOptions {
             host,
@@ -1577,14 +1327,6 @@ mod tests {
         .into_iter()
         .filter(|name| name.starts_with("lib."))
         .collect()
-    }
-
-    /// Program files that are not lib files.
-    fn user_file_names(label: &str, tsconfig: &str, files: &[(&str, &str)]) -> Vec<String> {
-        program_file_names(label, tsconfig, files)
-            .into_iter()
-            .filter(|name| !name.starts_with("lib."))
-            .collect()
     }
 
     // DEL-008 (D-046): `allowNonTsExtensions` admits a `.vue` root as in
@@ -1661,61 +1403,29 @@ mod tests {
         );
     }
 
+    // DEL-011 (D-049): the library comes from the program input. No library
+    // means no lib file at all, and a lib reference finds nothing to load,
+    // as under the pin's `noLib`.
     #[test]
-    fn absent_lib_loads_default_lib() {
-        let names = lib_file_names("absent", r#"{ "target": "es2015" }"#);
-        assert!(names.iter().any(|name| name == "lib.es6.d.ts"), "{names:?}");
-    }
-
-    // Go fileloader.go:830 adds the implicit jsx-runtime import only to a
-    // JS or JSX file (IsSourceFileJS reads the script kind) or a TSX file.
-    // A JSON file also has the JAVA_SCRIPT_FILE flag, but gets no import.
-    // DEL-008 (D-046) deletes the import and the `jsx` options (TS5023
-    // now), so no file gets it: `preact/jsx-runtime` stays out.
-    #[test]
-    fn json_file_gets_no_jsx_runtime_import() {
-        let names = user_file_names(
-            "json_jsx",
-            r#"{ "compilerOptions": { "jsx": "react-jsx", "jsxImportSource": "preact",
-                 "module": "esnext", "moduleResolution": "bundler",
-                 "resolveJsonModule": true, "types": [] },
-                 "files": ["a.ts"] }"#,
-            &[
-                (
-                    "a.ts",
-                    "import d from \"./d.json\";\nexport const x = d.a;\n",
-                ),
-                ("d.json", "{ \"a\": 1 }\n"),
-                (
-                    "node_modules/preact/package.json",
-                    "{ \"name\": \"preact\" }\n",
-                ),
-                ("node_modules/preact/jsx-runtime/index.d.ts", "export {};\n"),
-            ],
+    fn a_program_without_a_library_loads_no_lib_file() {
+        let files = [(
+            "a.ts",
+            "/// <reference lib=\"es2015.core\" />\nexport const a = 1;\n",
+        )];
+        let no_library =
+            r#"{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["a.ts"] }"#;
+        assert_eq!(
+            program_file_names("no_library", no_library, &files),
+            ["a.ts"]
         );
-        assert_eq!(names, ["d.json", "a.ts"]);
-    }
-
-    // Go fileloader.go:852 adds the importHelpers tslib import to a
-    // non-declaration module, never to a JSON file.
-    #[test]
-    fn json_file_gets_no_tslib_import() {
-        let names = user_file_names(
-            "json_tslib",
-            r#"{ "compilerOptions": { "importHelpers": true, "module": "esnext",
-                 "moduleResolution": "bundler", "resolveJsonModule": true, "types": [] },
-                 "files": ["a.ts", "d.json"] }"#,
-            &[
-                ("a.ts", "const x = 1;\n"),
-                ("d.json", "{ \"a\": 1 }\n"),
-                (
-                    "node_modules/tslib/package.json",
-                    "{ \"name\": \"tslib\", \"types\": \"tslib.d.ts\" }\n",
-                ),
-                ("node_modules/tslib/tslib.d.ts", "export {};\n"),
-            ],
+        let library =
+            r#"{ "compilerOptions": { "lib": ["es5"], "types": [] }, "files": ["a.ts"] }"#;
+        let names = program_file_names("library", library, &files);
+        assert!(names.iter().any(|name| name == "lib.es5.d.ts"), "{names:?}");
+        assert!(
+            names.iter().any(|name| name == "lib.es2015.core.d.ts"),
+            "{names:?}"
         );
-        assert_eq!(names, ["a.ts", "d.json"]);
     }
 
     /// A temp dir with `files` and a `tsconfig.json` with `tsconfig`, its
@@ -1724,7 +1434,7 @@ mod tests {
         label: &str,
         tsconfig: &str,
         files: &[(&str, &str)],
-    ) -> (std::path::PathBuf, String, Rc<ParsedCommandLine>) {
+    ) -> (std::path::PathBuf, String, Rc<ProgramInput>) {
         let dir =
             std::env::temp_dir().join(format!("ts_goport_ts64519_{label}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1735,19 +1445,8 @@ mod tests {
         }
         std::fs::write(dir.join("tsconfig.json"), tsconfig).unwrap();
         let cwd = dir.to_string_lossy().replace('\\', "/");
-        let sys = System {
-            fs: bundled::wrap_fs(osvfs_fs()),
-            current_directory: cwd.clone(),
-        };
-        let (config, errors) = get_parsed_command_line_of_config_file(
-            &format!("{cwd}/tsconfig.json"),
-            None,
-            None,
-            &sys,
-            None,
-        );
-        assert!(errors.is_empty());
-        (dir, cwd, Rc::new(config.unwrap()))
+        let config = super::super::test_config::input_of_text(tsconfig, &cwd);
+        (dir, cwd, Rc::new(config))
     }
 
     /// A fresh compiler host on the OS file system in `cwd`.
@@ -1762,7 +1461,7 @@ mod tests {
 
     fn ts64519_options(
         host: Rc<dyn CompilerHost>,
-        config: &Rc<ParsedCommandLine>,
+        config: &Rc<ProgramInput>,
         create_module_resolver: Option<CreateModuleResolver>,
     ) -> ProgramOptions {
         ProgramOptions {
@@ -2165,100 +1864,6 @@ mod tests {
         .map(|name| Some(format!("{cwd}/{name}")))
         .collect();
         assert_eq!(referenced, expected);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    // ts#64159: the program compares paths with the file system's case
-    // sensitivity (Go `p.caseSensitivity`), not the N zero value, which
-    // compared case-insensitively. On a case-sensitive file system "Proj"
-    // and "proj" are different directories:
-    // - program.go:1844: the files under proj/src are not under the default
-    //   rootDir Proj (TS6059);
-    // - program.go:1261: the TS5011 common source directory is "../proj/src"
-    //   (N: "./src");
-    // - program.go:1006: the baseUrl suggestion is "../proj/src/*" (N:
-    //   "./src/*").
-    #[test]
-    fn program_paths_use_the_file_system_case_sensitivity() {
-        if !osvfs_fs().use_case_sensitive_file_names() {
-            return;
-        }
-        let dir =
-            std::env::temp_dir().join(format!("ts_goport_ts64159_case_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        for (path, text) in [
-            ("proj/src/a/x.ts", "export const x = 1;\n"),
-            ("proj/src/b/y.ts", "export const y = 1;\n"),
-            (
-                "Proj/tsconfig.json",
-                r#"{"compilerOptions":{"outDir":"../out","noLib":true},"include":["../proj/src"]}"#,
-            ),
-            (
-                "Proj/baseurl.json",
-                r#"{"compilerOptions":{"noEmit":true,"noLib":true,"baseUrl":"../proj/src"},"include":["../proj/src"]}"#,
-            ),
-        ] {
-            let path = dir.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        let cwd = dir.to_string_lossy().replace('\\', "/");
-        let sys = System {
-            fs: bundled::wrap_fs(osvfs_fs()),
-            current_directory: cwd.clone(),
-        };
-        let _scope = crate::core::enter_program(None);
-        let program_diagnostics = |config_name: &str| {
-            let (config, errors) = get_parsed_command_line_of_config_file(
-                &format!("{cwd}/Proj/{config_name}"),
-                None,
-                None,
-                &sys,
-                None,
-            );
-            assert!(errors.is_empty());
-            let config = Rc::new(config.unwrap());
-            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
-            let mut diagnostics = program.program_diagnostics.clone();
-            diagnostics.extend(
-                program
-                    .include_processor
-                    .get_diagnostics(&program)
-                    .borrow_mut()
-                    .get_global_diagnostics(),
-            );
-            diagnostics
-        };
-
-        let diagnostics = program_diagnostics("tsconfig.json");
-        let not_under_root_dir: Vec<_> = diagnostics
-            .iter()
-            .filter(|d| d.code == 6059)
-            .map(|d| d.message_args.clone())
-            .collect();
-        assert_eq!(
-            not_under_root_dir,
-            [
-                vec![format!("{cwd}/proj/src/a/x.ts"), format!("{cwd}/Proj")],
-                vec![format!("{cwd}/proj/src/b/y.ts"), format!("{cwd}/Proj")],
-            ]
-        );
-        let common_source_directory: Vec<_> = diagnostics
-            .iter()
-            .filter(|d| d.code == 5011)
-            .map(|d| d.message_args.clone())
-            .collect();
-        assert_eq!(
-            common_source_directory,
-            [vec!["tsconfig.json".to_string(), "../proj/src".to_string()]]
-        );
-
-        let diagnostics = program_diagnostics("baseurl.json");
-        let base_url = diagnostics.iter().find(|d| d.code == 5102).unwrap();
-        assert_eq!(
-            base_url.message_chain[0].message_args,
-            [r#""paths": {"*": ["../proj/src/*"]}"#]
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

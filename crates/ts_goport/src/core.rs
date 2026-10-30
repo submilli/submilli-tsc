@@ -3752,8 +3752,6 @@ pub struct Diagnostic {
     pub related_information: Vec<Diagnostic>,
     pub reports_unnecessary: bool,
     pub reports_deprecated: bool,
-    /// Go `skippedOnNoEmit`: dropped from semantic diagnostics when noEmit is set.
-    pub skipped_on_no_emit: bool,
     /// Go `repopulateInfo`: lets an incremental build recompute a module
     /// resolution diagnostic chain. `Arc` as the port's checker threads
     /// shared diagnostics until DEL-006 (ARC-002 may make it `Rc`).
@@ -4635,10 +4633,7 @@ pub struct GoProgram {
     /// Unique in the process, from `next_program_id`. It keys the checker
     /// pool and the frontend of the program on the loading thread.
     pub id: u32,
-    /// One leaked copy per distinct options value
-    /// (`program::intern_compiler_options`), so program versions with the
-    /// same options share it.
-    pub options: &'static crate::options::CompilerOptions,
+    pub options: std::sync::Arc<crate::options::CompilerOptions>,
     // The binder symbols of the program and its file order
     // (`source_file_order`) are in its tables (`program::bound_symbols`,
     // lsshells M2c), so a release frees them.

@@ -30,6 +30,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "go_baselines/support/directives.rs"]
+mod directives;
 #[path = "multi_program/drivers.rs"]
 mod drivers;
 #[path = "multi_program/live_programs.rs"]
@@ -38,6 +40,8 @@ mod live_programs;
 mod multiprog;
 #[path = "multi_program/report.rs"]
 mod report;
+#[path = "go_baselines/support/test_project.rs"]
+mod test_project;
 #[path = "multi_program/typesyms.rs"]
 mod typesyms;
 

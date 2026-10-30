@@ -1,5 +1,4 @@
-//! Rust port of the pinned typescript-go baseline tests: tsoptions, config,
-//! the compiler runner and the unit tests, and the port-only checks of
+//! Rust port of the pinned typescript-go baseline tests: the compiler runner and the unit tests, and the port-only checks of
 //! projects that ran through `tsc` (`project_checks`). Each generated
 //! baseline is compared byte for byte with `testdata/baselines/reference`
 //! of the Go checkout. The execute/tsctests baselines (tsc, tsbuild,
@@ -23,7 +22,6 @@
 mod compiler_runner;
 mod project_checks;
 mod support;
-mod tsoptions;
 mod units_emit;
 mod units_platform;
 

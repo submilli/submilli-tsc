@@ -1463,16 +1463,6 @@ impl NodeSlice {
         self.len() == 0
     }
 
-    /// The file and the astdata ids of a slice over the ids of one store
-    /// (`from_ids`), for `BuildStoreReads::node`. `None` for other slices.
-    #[must_use]
-    pub fn store_ids(self) -> Option<(usize, &'static [crate::astdata::NodeId])> {
-        match self.0 {
-            SliceRepr::Ids { file, ids } => Some((file as usize, ids)),
-            _ => None,
-        }
-    }
-
     /// Go `nodes[i]`. Panics when `i` is out of range, like Go.
     #[inline]
     #[must_use]
@@ -6594,8 +6584,10 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let root = program

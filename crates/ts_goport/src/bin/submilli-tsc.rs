@@ -5,8 +5,10 @@
 //! ```
 //!
 //! `check` makes one program of the given source files, checks it and prints
-//! its diagnostics. The options are fixed: `strict` and `noEmit`, the pin's
-//! defaults for everything else; there is no configuration file. The text
+//! its diagnostics. The options are fixed: `strict`, and the pin's defaults
+//! at the newest language level for everything else; there is no
+//! configuration file. The library is the bundled `lib.esnext.full.d.ts`
+//! until INT-002 replaces it with the runtime's prelude. The text
 //! output is the pin's `--pretty false` form (`file(line,col): error TS1234:
 //! message`, Go `diagnosticwriter.WriteFormatDiagnostic`). `--json` prints
 //! one JSON object instead (see `write_json`); `docs/diagnostics.md` is the
@@ -17,8 +19,8 @@
 //! cannot load, or the compile thread cannot start or panics). Nothing is
 //! printed on stdout unless the check completes.
 //!
-//! The diagnostics are those of the pin's `tsc --noEmit` on the same files
-//! and options (Go `execute/tsc/emit.go` `EmitFilesAndReportErrors`, through
+//! The diagnostics are those of the pin's `tsc --noEmit --target esnext` on
+//! the same files and options (Go `execute/tsc/emit.go` `EmitFilesAndReportErrors`, through
 //! `GetDiagnosticsOfAnyProgram`), sorted and deduplicated.
 
 #![deny(
@@ -42,18 +44,19 @@ use std::rc::Rc;
 
 use ts_goport::diagnostics::Category;
 use ts_goport::frontend::bundled;
-use ts_goport::frontend::compiler::{ProgramOptions, new_cached_fs_compiler_host};
+use ts_goport::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use ts_goport::frontend::diagnosticwriter::{
     AstDiagnostic, FormattingOptions, Writer, get_ecma_line_and_utf16_character_of_file_position,
     write_format_diagnostics_to,
 };
-use ts_goport::frontend::tsoptions::new_parsed_command_line;
 use ts_goport::frontend::tspath::{ComparePathsOptions, convert_to_relative_path, normalize_path};
 use ts_goport::frontend::vfs::os_current_dir;
 use ts_goport::frontend::vfs::osvfs::osvfs_fs;
 use ts_goport::prelude::{CompilerOptions, Diagnostic, Tristate};
 use ts_goport::program;
 use ts_goport::scanner_util::go_string_bytes;
+
+const CHECK_LIBRARY: &str = "lib.esnext.full.d.ts";
 
 const USAGE: &str = "usage: submilli-tsc check <paths>... [--json]\n";
 
@@ -175,21 +178,22 @@ fn run_check(check: &Check) -> Result<Report, String> {
     };
     let options = CompilerOptions {
         strict: Tristate::True,
-        no_emit: Tristate::True,
         ..CompilerOptions::default()
     };
-    let config = new_parsed_command_line(
+    // The library is the bundled one at the checker's language level until
+    // INT-002 replaces it with the runtime's prelude.
+    let input = ProgramInput::new(
         Rc::new(options),
         check.paths.clone(),
-        None,
-        compare_paths_options.clone(),
+        Some(vec![CHECK_LIBRARY.to_string()]),
+        current_directory.clone(),
     );
     // Go: execute/tsc.go:293 NewCachedFSCompilerHost and :321 NewProgram,
     // as `tsc` makes the program of a command line with file names.
     let host = new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None);
     program::install_new_program(ProgramOptions {
         host,
-        config: Rc::new(config),
+        config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,

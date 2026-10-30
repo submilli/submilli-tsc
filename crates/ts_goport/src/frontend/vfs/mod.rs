@@ -4,6 +4,8 @@ pub mod mod_impl;
 pub mod osvfs;
 pub mod trackingvfs;
 pub mod vfsmatch;
+#[cfg(test)]
+mod vfsmatch_tests;
 pub mod walkdir;
 pub mod wrapvfs;
 pub use cachedvfs::*;

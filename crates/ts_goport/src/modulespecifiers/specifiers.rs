@@ -453,7 +453,6 @@ fn compute_module_specifiers(
     let info = get_info(&importing_source_file.file_name(), host);
     let preferences = get_module_specifier_preferences(
         user_preferences,
-        host,
         compiler_options,
         importing_source_file,
         "",
@@ -618,7 +617,7 @@ fn get_local_module_specifier(
 
     let source_directory = info.source_directory.as_str();
 
-    let allowed_endings = (preferences.get_allowed_endings_in_preferred_order)(import_mode);
+    let allowed_endings = (preferences.get_allowed_endings_in_preferred_order)();
     let mut relative_path = String::new();
     if !root_dirs.is_empty() {
         relative_path = try_get_module_name_from_root_dirs(
@@ -659,8 +658,8 @@ fn get_local_module_specifier(
     // ts#64159 (specifiers.go:524, R1): the host's base directory, not its
     // current directory.
     let host_base_directory = host.base_directory();
-    let root = compiler_options.get_paths_base_path(&host_base_directory);
-    let base_directory = tspath::get_normalized_absolute_path(&root, &host_base_directory);
+    let base_directory =
+        tspath::get_normalized_absolute_path(&host_base_directory, &host_base_directory);
     let relative_to_base_url = get_relative_path_if_in_same_volume(
         module_file_name,
         &base_directory,
@@ -734,16 +733,8 @@ fn get_local_module_specifier(
     {
         let cwd = host.get_current_directory();
         let case = host.use_case_sensitive_file_names();
-        let project_directory = if !compiler_options.config_file_path.is_empty() {
-            tspath::to_path(
-                &tspath::get_directory_path(&compiler_options.config_file_path),
-                &cwd,
-                case,
-            )
-        } else {
-            // ts#64159 (specifiers.go:593, R1): the host's base directory.
-            tspath::to_path(&host.base_directory(), &cwd, case)
-        };
+        // ts#64159 (specifiers.go:593, R1): the host's base directory.
+        let project_directory = tspath::to_path(&host.base_directory(), &cwd, case);
         let canonical_source_directory = tspath::to_path(source_directory, &cwd, case);
         let module_path = tspath::to_path(module_file_name, &project_directory, case);
 
@@ -1013,15 +1004,9 @@ pub(crate) fn try_get_module_name_as_node_module(
     }
 
     // Simplify the full file path to something that can be resolved by Node.
-    let preferences = get_module_specifier_preferences(
-        user_preferences,
-        host,
-        options,
-        importing_source_file,
-        "",
-    );
-    let allowed_endings =
-        (preferences.get_allowed_endings_in_preferred_order)(RESOLUTION_MODE_NONE);
+    let preferences =
+        get_module_specifier_preferences(user_preferences, options, importing_source_file, "");
+    let allowed_endings = (preferences.get_allowed_endings_in_preferred_order)();
 
     let mut module_specifier = path_obj.file_name.clone();
     // ts#64159 (specifiers.go:778): a file directly in node_modules
@@ -1448,12 +1433,6 @@ fn try_get_module_name_from_package_json_imports(
                 if k == "#" || k == "#/" || !k.starts_with('#') {
                     continue; // invalid imports entry
                 }
-                if k.starts_with("#/")
-                    && options.get_module_resolution_kind() != ModuleResolutionKind::NODE_NEXT
-                    && options.get_module_resolution_kind() != ModuleResolutionKind::BUNDLER
-                {
-                    continue; // "#/" imports keys are only valid in nodenext/bundler
-                }
                 let mut mode = MatchingMode::Exact;
                 if k.ends_with('/') {
                     mode = MatchingMode::Directory;
@@ -1624,16 +1603,8 @@ fn try_get_module_name_from_exports_or_imports(
             let mut output_file = String::new();
             let mut declaration_file = String::new();
             if is_imports {
-                output_file = deps::get_output_js_file_name_worker(
-                    target_file_path,
-                    options,
-                    host.as_output_paths_host(),
-                );
-                declaration_file = deps::get_output_declaration_file_name_worker(
-                    target_file_path,
-                    options,
-                    host.as_output_paths_host(),
-                );
+                output_file = deps::get_output_js_file_name_worker(target_file_path);
+                declaration_file = deps::get_output_declaration_file_name_worker(target_file_path);
             }
 
             let mut extension_swapped_target = String::new();
@@ -1992,7 +1963,6 @@ fn get_module_specifier_with_preferences(
     );
     let preferences = get_module_specifier_preferences(
         user_preferences,
-        host,
         compiler_options,
         &importing_source_file,
         old_import_specifier,
@@ -2043,23 +2013,8 @@ mod tests {
         use_case_sensitive_file_names: bool,
     }
 
-    impl deps::OutputPathsHost for CaseHost {
-        fn common_source_directory(&self) -> String {
-            unreachable!()
-        }
-        fn get_current_directory(&self) -> String {
-            "/project".to_string()
-        }
-        fn use_case_sensitive_file_names(&self) -> bool {
-            self.use_case_sensitive_file_names
-        }
-    }
-
     impl ModuleSpecifierGenerationHost for CaseHost {
         fn get_symlink_cache(&self) -> Option<Rc<KnownSymlinks>> {
-            unreachable!()
-        }
-        fn common_source_directory(&self) -> String {
             unreachable!()
         }
         fn get_global_typings_cache_location(&self) -> String {
@@ -2099,9 +2054,6 @@ mod tests {
             _module_specifier: Node,
         ) -> ResolutionMode {
             unreachable!()
-        }
-        fn as_output_paths_host(&self) -> &dyn deps::OutputPathsHost {
-            self
         }
     }
 

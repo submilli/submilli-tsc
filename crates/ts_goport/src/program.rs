@@ -18,6 +18,7 @@
 //! loading thread keeps the frontend program and the checker of each
 //! version, by program id.
 
+use crate::frontend::compiler::ProgramInput;
 use crate::frontend::parser::ExternalModuleIndicatorOptions;
 use crate::frontend::tspath;
 use crate::prelude::*;
@@ -27,7 +28,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod go_frontend;
 pub(crate) use go_frontend::cached_lazy_js_doc;
-pub mod emit_result;
 pub mod ls_program;
 
 // ---------------------------------------------------------------------------
@@ -210,9 +210,6 @@ static EMPTY_JSDOC_CACHE: FxHashMap<Node, Vec<Node>> =
 pub(crate) struct ProgramState {
     cwd: &'static str,
     use_case_sensitive_file_names: bool,
-    /// Go `Program.CommonSourceDirectory`. The Go frontend sets it when it
-    /// builds the program; a program without a Go frontend has none.
-    common_source_directory: Option<&'static str>,
     tables: TablesSlot,
 }
 
@@ -513,24 +510,6 @@ impl Deref for SourceFileOrder {
     }
 }
 
-/// The leaked copy of `options` that `GoProgram::options` keeps: one per
-/// distinct value in the process, so the program versions of a language
-/// server session share one copy. Two values are the same only when
-/// `deep_equal` says so, so a copy keeps the `paths` order of its program.
-// PERF: a linear search, once per program and once per build info read
-// (`build_info_to_snapshot`). A process has about two values per project
-// config: its program options and its build info options.
-pub(crate) fn intern_compiler_options(options: &CompilerOptions) -> &'static CompilerOptions {
-    static INTERNED: Mutex<Vec<&'static CompilerOptions>> = Mutex::new(Vec::new());
-    let mut interned = INTERNED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(&found) = interned.iter().find(|found| found.deep_equal(options)) {
-        return found;
-    }
-    let leaked: &'static CompilerOptions = Box::leak(Box::new(options.clone()));
-    interned.push(leaked);
-    leaked
-}
-
 /// `text` interned (`Name`): a program string that is leaked with the
 /// program shell, once per distinct value.
 fn intern_program_str(text: &str) -> &'static str {
@@ -677,8 +656,8 @@ fn with_go<R>(f: impl FnOnce(&go_frontend::GoSharedState) -> R) -> R {
 }
 
 // PORT: Go's autoimport alias resolver programs (ls/autoimport/aliasresolver.go)
-// went with the language service (DEL-001). `VersionTables::go` and
-// `ProgramState::common_source_directory` are still `Option`s whose `None`
+// went with the language service (DEL-001). `VersionTables::go` is still
+// an `Option` whose `None`
 // only such a program had ("a program without a Go frontend" below);
 // ARC-002 makes them plain.
 
@@ -931,7 +910,7 @@ fn get_default_resolution_mode_for_file_worker(
     options: &CompilerOptions,
 ) -> ResolutionMode {
     if import_syntax_affects_module_resolution(options) {
-        get_implied_node_format_for_emit_worker(file_name, options.get_emit_module_kind(), meta)
+        get_implied_node_format_for_emit_worker(file_name, meta)
     } else {
         RESOLUTION_MODE_NONE
     }
@@ -967,18 +946,14 @@ fn get_mode_for_usage_location_worker(
         }
     }
     if import_syntax_affects_module_resolution(options) {
-        return get_emit_syntax_for_usage_location_worker(file_name, meta, usage, options);
+        return get_emit_syntax_for_usage_location_worker(file_name, meta, usage);
     }
     RESOLUTION_MODE_NONE
 }
 
 // Go: compiler/fileloader.go:1086 importSyntaxAffectsModuleResolution
 fn import_syntax_affects_module_resolution(options: &CompilerOptions) -> bool {
-    let module_resolution = options.get_module_resolution_kind();
-    ModuleResolutionKind::NODE16 <= module_resolution
-        && module_resolution <= ModuleResolutionKind::NODE_NEXT
-        || options.get_resolve_package_json_exports()
-        || options.get_resolve_package_json_imports()
+    options.get_resolve_package_json_exports() || options.get_resolve_package_json_imports()
 }
 
 // Go: compiler/fileloader.go:1092 getEmitSyntaxForUsageLocationWorker
@@ -986,7 +961,6 @@ fn get_emit_syntax_for_usage_location_worker(
     file_name: &str,
     meta: &SourceFileMetaData,
     usage: Node,
-    options: &CompilerOptions,
 ) -> ResolutionMode {
     let parent = usage.parent();
     if is_require_call(parent, false)
@@ -994,28 +968,11 @@ fn get_emit_syntax_for_usage_location_worker(
     {
         return ModuleKind::COMMON_JS;
     }
-    let file_emit_mode = get_emit_module_format_of_file_worker(file_name, options, meta);
+    let file_emit_mode = get_emit_module_format_of_file_worker(file_name, meta);
     if is_import_call(walk_up_parenthesized_expressions(parent)) {
-        return if should_transform_import_call(file_name, options, file_emit_mode) {
-            ModuleKind::COMMON_JS
-        } else {
-            ModuleKind::ES_NEXT
-        };
+        return file_emit_mode;
     }
-    // If we're in --module preserve on an input file, we know that an import
-    // is an import. But if this is a declaration file, we'd prefer to use the
-    // impliedNodeFormat. Since we want things to be consistent between the two,
-    // we need to issue errors when the user writes ESM syntax in a definitely-CJS
-    // file, until/unless declaration emit can indicate a true ESM import. On the
-    // other hand, writing CJS syntax in a definitely-ESM file is fine, since declaration
-    // emit preserves the CJS syntax.
-    if file_emit_mode == ModuleKind::COMMON_JS {
-        return ModuleKind::COMMON_JS;
-    }
-    if file_emit_mode.is_non_node_esm() || file_emit_mode == ModuleKind::PRESERVE {
-        return ModuleKind::ES_NEXT;
-    }
-    ModuleKind::NONE
+    file_emit_mode
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,7 +1038,7 @@ fn with_file_options_and_meta<R>(
         std::sync::LazyLock::new(SourceFileMetaData::default);
     let path = &source_file_info(file).path;
     with_tables(|tables| {
-        let options = prog().options;
+        let options = &prog().options;
         let meta = tables
             .file_meta_by_path(path)
             .map_or(&*MISSING, |meta| &meta.meta_data);
@@ -1109,25 +1066,17 @@ pub fn install_new_program(
 /// server, tests), with the Go frontend. It loads a new program version and
 /// does not make it current: read it inside `core::enter_program`. Call it
 /// on the loading thread, which keeps the frontend and the checker of the
-/// version. `edit_options` edits the command line options of the config
-/// (for example `--noEmit`) before the files are built. The version is
-/// leaked; `release_program` frees its checker.
-pub fn try_load_version(
-    config_path: &str,
-    edit_options: impl FnOnce(&mut CompilerOptions),
-) -> Result<&'static GoProgram, String> {
-    go_frontend::try_load_version(config_path, edit_options, false)
+/// version. The version is leaked; `release_program` frees its checker.
+pub fn try_load_version(input: ProgramInput) -> Result<&'static GoProgram, String> {
+    go_frontend::try_load_version(input, false)
 }
 
 /// `try_load_version`, and checks the version's include processor
 /// diagnostics against the frontend's when they are built (a panic
 /// otherwise), as `update_program_version_checked` does. A debug build
 /// checks every version so.
-pub fn try_load_version_checked(
-    config_path: &str,
-    edit_options: impl FnOnce(&mut CompilerOptions),
-) -> Result<&'static GoProgram, String> {
-    go_frontend::try_load_version(config_path, edit_options, true)
+pub fn try_load_version_checked(input: ProgramInput) -> Result<&'static GoProgram, String> {
+    go_frontend::try_load_version(input, true)
 }
 
 /// Go `Program.UpdateProgram`: a new version of `old` after an edit of
@@ -1294,18 +1243,8 @@ pub fn source_files() -> Vec<Node> {
 }
 
 // Go: compiler/program.go:535 Options
-pub fn options() -> &'static CompilerOptions {
-    &prog().options
-}
-
-// Go: compiler/program.go:558 GetConfigFileParsingDiagnostics
-// PORT: a program without a Go frontend has no config, so its list is
-// empty.
-pub fn get_config_file_parsing_diagnostics() -> Vec<Diagnostic> {
-    let Some(go) = go_frontend() else {
-        return Vec::new();
-    };
-    go.get_config_file_parsing_diagnostics()
+pub fn options() -> Arc<CompilerOptions> {
+    Arc::clone(&prog().options)
 }
 
 /// A module resolution of the current program (`get_resolved_module`).
@@ -1387,28 +1326,24 @@ pub fn get_emit_module_format_of_file(source_file: Node) -> ModuleKind {
         crate::core::go_nil_dereference_at(0x50);
     }
     let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |options, meta| {
-        get_emit_module_format_of_file_worker(&info.file_name, options, meta)
+    with_file_options_and_meta(source_file, |_, meta| {
+        get_emit_module_format_of_file_worker(&info.file_name, meta)
     })
 }
 
 // Go: compiler/program.go:1784 GetEmitSyntaxForUsageLocation
 pub fn get_emit_syntax_for_usage_location(source_file: Node, location: Node) -> ResolutionMode {
     let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |options, meta| {
-        get_emit_syntax_for_usage_location_worker(&info.file_name, meta, location, options)
+    with_file_options_and_meta(source_file, |_, meta| {
+        get_emit_syntax_for_usage_location_worker(&info.file_name, meta, location)
     })
 }
 
 // Go: compiler/program.go:1788 GetImpliedNodeFormatForEmit
 pub fn get_implied_node_format_for_emit(source_file: Node) -> ResolutionMode {
     let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |options, meta| {
-        get_implied_node_format_for_emit_worker(
-            &info.file_name,
-            options.get_emit_module_kind(),
-            meta,
-        )
+    with_file_options_and_meta(source_file, |_, meta| {
+        get_implied_node_format_for_emit_worker(&info.file_name, meta)
     })
 }
 
@@ -1437,124 +1372,21 @@ pub fn is_source_file_default_library(path: &str) -> bool {
     })
 }
 
-// Go: compiler/program.go:1836 CommonSourceDirectory
-// PORT: the Go frontend sets it when it builds the program
-// (`go_frontend::common_source_directory_of`).
-pub fn common_source_directory() -> &'static str {
-    state()
-        .common_source_directory
-        .expect("the Go frontend sets the common source directory")
+/// Whether the caller named `file_name` (`lib.dom.d.ts`) as a root of the
+/// program's library.
+pub fn library_includes(file_name: &str) -> bool {
+    with_tables(|tables| {
+        tables
+            .go
+            .as_ref()
+            .is_some_and(|go| go.library_includes(file_name))
+    })
 }
 
 // Go: compiler/program.go:2237 IsSourceFileFromExternalLibrary
 pub fn is_source_file_from_external_library(file: Node) -> bool {
     let path = &source_file_info(file).path;
     with_go(|go| go.is_source_file_from_external_library(path))
-}
-
-// Go: compiler/program.go:1427 IsEmitBlocked
-pub fn is_emit_blocked(emit_file_name: &str) -> bool {
-    with_go(|go| go.is_emit_blocked(emit_file_name))
-}
-
-// Go: compiler/program.go:2252 SourceFileMayBeEmitted
-pub fn source_file_may_be_emitted(source_file: Node, force_dts_emit: bool) -> bool {
-    source_file_may_be_emitted_worker(source_file, force_dts_emit, false)
-}
-
-// Go: compiler/emitter.go:478 sourceFileMayBeEmitted
-fn source_file_may_be_emitted_worker(
-    source_file: Node,
-    force_dts_emit: bool,
-    force_js_emit: bool,
-) -> bool {
-    let options = &prog().options;
-    let info = source_file_info(source_file);
-    // Declaration files are not emitted
-    if info.is_declaration_file {
-        return false;
-    }
-    // PORT: Go leaves a content-mapped file out of the emit set unless it
-    // can produce declarations (#4712); DEL-001 deleted the content mappers.
-    // Source file from node_modules are not emitted
-    if is_source_file_from_external_library(source_file) {
-        return false;
-    }
-    // forcing dts emit => file needs to be emitted
-    if force_dts_emit || force_js_emit {
-        return true;
-    }
-    // PORT: Go does not emit the source files of referenced projects here;
-    // DEL-012 deleted project references.
-    // Any non json file should be emitted
-    if !is_json_source_file(source_file) {
-        return true;
-    }
-    json_file_may_be_emitted(
-        &info.file_name,
-        options,
-        get_current_directory(),
-        use_case_sensitive_file_names(),
-    )
-}
-
-// Go: compiler/emitter.go:518-537 sourceFileMayBeEmitted: the JSON file part
-// PORT: its own function, so the tests below can run it without a loaded
-// program. Like `frontend::compiler::source_file_may_be_emitted`, it uses the
-// Go ports in `frontend::outputpaths` and `frontend::tspath`. ts#64159
-// (emitter.go:523-535): `GetSourceFileNameInNewDir` takes the path below the
-// common directory with `RelativeFilePathFromDirectory`, so a file that is
-// not under it keeps its name and is not emitted, and a file under it is
-// not emitted when outDir is the common directory.
-fn json_file_may_be_emitted(
-    file_name: &str,
-    options: &CompilerOptions,
-    current_directory: &str,
-    use_case_sensitive_file_names: bool,
-) -> bool {
-    use crate::frontend::outputpaths;
-    use crate::frontend::tspath::{
-        ComparePathsOptions, compare_paths, get_normalized_absolute_path,
-    };
-
-    // Json file is not emitted if outDir is not specified
-    if options.out_dir.is_empty() {
-        return false;
-    }
-
-    // Otherwise, if rootDir is specified or a config file exists, we know the common source directory and can check if the file would be emitted in the same location
-    if !options.root_dir.is_empty() || !options.config_file_path.is_empty() {
-        let common_dir = get_normalized_absolute_path(
-            &outputpaths::get_common_source_directory(
-                options,
-                Vec::new,
-                current_directory,
-                use_case_sensitive_file_names,
-                None,
-            ),
-            current_directory,
-        );
-        let output_path = outputpaths::get_source_file_path_in_new_dir_worker(
-            file_name,
-            &options.out_dir,
-            current_directory,
-            &common_dir,
-            use_case_sensitive_file_names,
-        );
-        if compare_paths(
-            file_name,
-            &output_path,
-            &ComparePathsOptions {
-                use_case_sensitive_file_names,
-                current_directory: current_directory.to_string(),
-            },
-        ) == 0
-        {
-            return false;
-        }
-    }
-
-    true
 }
 
 // Go: compiler/program.go:2107 GetSourceFile
@@ -1633,12 +1465,6 @@ pub fn get_redirect_targets(path: &crate::frontend::tspath::Path) -> Vec<String>
 // resolver.
 pub fn get_source_file_from_reference(origin: Node, r: &FileReference) -> Node {
     with_go(|go| go.get_source_file_from_reference(origin, r))
-}
-
-// Go: compiler/program.go:2248 GetImportHelpersImportSpecifier
-// PORT: the Go frontend loader records the synthetic imports.
-pub fn get_import_helpers_import_specifier(path: &str) -> Node {
-    with_go(|go| go.get_import_helpers_import_specifier(path))
 }
 
 // Go: compiler/program.go:679 GetPackagesMap
@@ -1953,27 +1779,6 @@ pub fn get_global_diagnostics() -> Vec<Diagnostic> {
 // (program.go:1504, :1655) run the declaration emit transform, which went
 // with emit (DEL-003).
 
-// Go: compiler/emitter.go:540 getSourceFilesToEmit
-// PORT: Go takes a `SourceFileMayBeEmittedHost`; the program functions are that host.
-// Go `Program.getSourceFilesToEmit` caches the result for nil targets and no
-// force; this computes it each time. Go nil `targetSourceFiles` is `None`.
-pub(crate) fn get_source_files_to_emit(
-    target_source_files: Option<&[Node]>,
-    force_dts_emit: bool,
-    force_js_emit: bool,
-) -> Vec<Node> {
-    let target_source_files = match target_source_files {
-        Some(files) => files.to_vec(),
-        None => source_files(),
-    };
-    target_source_files
-        .into_iter()
-        .filter(|&source_file| {
-            source_file_may_be_emitted_worker(source_file, force_dts_emit, force_js_emit)
-        })
-        .collect()
-}
-
 // Go: compiler/emitter.go:549 isSourceFileNotJson
 fn is_source_file_not_json(file: Node) -> bool {
     !is_json_source_file(file)
@@ -1982,18 +1787,6 @@ fn is_source_file_not_json(file: Node) -> bool {
 // PORT: Go `getDeclarationDiagnostics` (emitter.go:553) and `emitHost`
 // (emitHost.go) went with emit (DEL-003).
 
-// Go: compiler/program.go:1508 FilterNoEmitSemanticDiagnostics
-pub fn filter_no_emit_semantic_diagnostics(
-    mut diagnostics: Vec<Diagnostic>,
-    options: &CompilerOptions,
-) -> Vec<Diagnostic> {
-    if !options.no_emit.is_true() {
-        return diagnostics;
-    }
-    diagnostics.retain(|d| !d.skipped_on_no_emit());
-    diagnostics
-}
-
 // Go: compiler/program.go:1517 getSemanticDiagnosticsWithChecker
 // PORT: Go's context argument went with the threads (DEL-006), here and
 // in the two functions below.
@@ -2001,13 +1794,10 @@ pub fn get_semantic_diagnostics_with_checker(
     c: &mut Checker,
     source_file: Node,
 ) -> Vec<Diagnostic> {
-    let mut diags = filter_no_emit_semantic_diagnostics(
-        get_bind_and_check_diagnostics_with_checker(
-            c,
-            source_file,
-            false, /*includeDeferredGlobals*/
-        ),
-        &prog().options,
+    let mut diags = get_bind_and_check_diagnostics_with_checker(
+        c,
+        source_file,
+        false, /*includeDeferredGlobals*/
     );
     diags.extend(get_include_processor_diagnostics(source_file));
     diags
@@ -2380,9 +2170,7 @@ pub fn get_diagnostics_of_any_program(
         }
     }
 
-    let options = &prog().options;
-    let mut all_diagnostics = get_config_file_parsing_diagnostics();
-    let config_file_parsing_diagnostics_length = all_diagnostics.len();
+    let mut all_diagnostics: Vec<Diagnostic> = Vec::new();
 
     // #4712
     let mut syntactic_diagnostics = Vec::new();
@@ -2397,26 +2185,20 @@ pub fn get_diagnostics_of_any_program(
 
     // If we didn't have any syntactic errors, then also try getting the program (options),
     // global and semantic errors.
-    if all_diagnostics.len() == config_file_parsing_diagnostics_length {
+    if all_diagnostics.is_empty() {
         all_diagnostics.extend(get_program_diagnostics());
 
         // Do binding early so we can track the time.
         append_diagnostics_for_all_files(files, &mut Vec::new(), get_bind_diagnostics);
 
-        if options.list_files_only.is_false_or_unknown() {
-            all_diagnostics.extend(get_global_diagnostics());
+        all_diagnostics.extend(get_global_diagnostics());
 
-            if all_diagnostics.len() == config_file_parsing_diagnostics_length {
-                append_diagnostics_for_all_files(
-                    files,
-                    &mut all_diagnostics,
-                    get_semantic_diagnostics,
-                );
-                if is_compiler_program {
-                    // Incremental programs cache checking globals with file diagnostics;
-                    // a late sweep would also collect incidental signature-generation globals.
-                    all_diagnostics.extend(get_global_diagnostics());
-                }
+        if all_diagnostics.is_empty() {
+            append_diagnostics_for_all_files(files, &mut all_diagnostics, get_semantic_diagnostics);
+            if is_compiler_program {
+                // Incremental programs cache checking globals with file diagnostics;
+                // a late sweep would also collect incidental signature-generation globals.
+                all_diagnostics.extend(get_global_diagnostics());
             }
         }
     }
@@ -2615,110 +2397,6 @@ mod tests {
         assert!(sort_and_deduplicate_diagnostics(Vec::new()).is_empty());
     }
 
-    // Options that differ only in the `paths` order are different values:
-    // each program keeps its own order.
-    #[test]
-    fn interned_options_keep_the_paths_order() {
-        let with_paths = |keys: [&str; 2]| CompilerOptions {
-            config_file_path: "/interned_options_keep_the_paths_order/tsconfig.json".into(),
-            paths: Some(
-                keys.iter()
-                    .map(|&key| (key.to_string(), Some(vec![format!("./{key}")])))
-                    .collect(),
-            ),
-            ..CompilerOptions::default()
-        };
-        let a = with_paths(["a/*", "*"]);
-        let b = with_paths(["*", "a/*"]);
-        assert_eq!(a, b, "the derived == ignores the order");
-        assert!(!a.deep_equal(&b));
-        assert!(a.deep_equal(&a.clone()));
-
-        let interned_a = intern_compiler_options(&a);
-        let interned_b = intern_compiler_options(&b);
-        assert!(!std::ptr::eq(interned_a, interned_b));
-        let keys = |options: &CompilerOptions| {
-            options
-                .paths
-                .as_ref()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(keys(interned_a), ["a/*", "*"]);
-        assert_eq!(keys(interned_b), ["*", "a/*"]);
-        let again = intern_compiler_options(&b.clone());
-        assert!(std::ptr::eq(again, interned_b));
-
-        // The watch mode config check (Go `reflect.DeepEqual`) sees it too.
-        use crate::frontend::tsoptions::parsed_options::ParsedOptions;
-        let parsed = |options: CompilerOptions| ParsedOptions {
-            compiler_options: std::rc::Rc::new(options),
-            ..ParsedOptions::default()
-        };
-        assert!(parsed(a.clone()) != parsed(b));
-        assert!(parsed(a.clone()) == parsed(a));
-    }
-
-    // Go: compiler/emitter.go:518-537 sourceFileMayBeEmitted: the JSON file part. No Go test covers this part. The
-    // expected values come from Go at pin B (16c25522e123): the same calls in
-    // a Go test, and for the cases marked "oracle" also a `noEmit`
-    // incremental tsgo run, where a JSON file that Go may emit is in
-    // `affectedFilesPendingEmit`. ts#64159 changed three of them (marked
-    // "pin 3e9236361fa9"): the same calls in a followups79 Go probe at that
-    // pin (`TestFollowups79ProbeD`).
-    #[test]
-    fn json_file_may_be_emitted_matches_go() {
-        // (file, outDir, rootDir, config file path, may be emitted)
-        let cases = [
-            // No outDir.
-            ("/proj/src/data.json", "", "/proj/src", "", false),
-            // No rootDir and no config file: the common directory is unknown.
-            ("/proj/src/data.json", "/proj/dist", "", "", true),
-            // oracle: under rootDir.
-            ("/proj/src/data.json", "/proj/dist", "/proj/src", "", true),
-            // oracle: outside rootDir, the output path is the file itself.
-            ("/proj/data.json", "/proj/dist", "/proj/src", "", false),
-            // pin 3e9236361fa9: outDir is rootDir, so the output path is the
-            // file itself (pin B: true).
-            ("/proj/src/data.json", "/proj/src", "/proj/src", "", false),
-            // pin 3e9236361fa9: outDir is the config file directory (pin B:
-            // true).
-            (
-                "/proj/src/data.json",
-                "/proj",
-                "",
-                "/proj/tsconfig.json",
-                false,
-            ),
-            // pin 3e9236361fa9: the path starts with rootDir, but not at a
-            // separator, so it is outside rootDir (pin B: true).
-            (
-                "/proj/src-data/data.json",
-                "/proj/dist",
-                "/proj/src",
-                "",
-                false,
-            ),
-            // A root keeps its separator.
-            ("/data.json", "/", "/", "", false),
-        ];
-        for (file, out_dir, root_dir, config_file_path, expected) in cases {
-            let options = CompilerOptions {
-                out_dir: out_dir.to_string(),
-                root_dir: root_dir.to_string(),
-                config_file_path: config_file_path.to_string(),
-                ..Default::default()
-            };
-            assert_eq!(
-                json_file_may_be_emitted(file, &options, "/proj", true),
-                expected,
-                "{file} outDir {out_dir:?} rootDir {root_dir:?} config {config_file_path:?}"
-            );
-        }
-    }
-
     // followups63 (R214 reviewer item 2): the binder names a pattern
     // ambient module with import attributes after the node id of the
     // attributes (Go binder.go:311 getDeclarationName, `ast.GetNodeId`). The
@@ -2752,8 +2430,10 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let names: Vec<String> = std::thread::spawn(move || {
-            let program = try_load_version(&config.to_string_lossy(), |_| {})
-                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+            let program = try_load_version(crate::frontend::compiler::test_config::input_of(
+                &config.to_string_lossy(),
+            ))
+            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let scope = crate::core::enter_program(Some(program));
             bind_all();
             let symbols = bound_symbols();
@@ -2816,8 +2496,10 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         std::thread::spawn(move || {
-            let program = try_load_version(&config.to_string_lossy(), |_| {})
-                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+            let program = try_load_version(crate::frontend::compiler::test_config::input_of(
+                &config.to_string_lossy(),
+            ))
+            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             assert!(is_releasable(program), "a program version can be released");
             // Made with no current program: an entry of the thread.
             let kept = crate::ast::NodeFactory::new().new_identifier("kept");
@@ -2862,13 +2544,12 @@ mod tests {
         let shell = |one_program: bool| -> &'static GoProgram {
             let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
                 id: crate::core::next_program_id(),
-                options: intern_compiler_options(&CompilerOptions::default()),
+                options: Arc::default(),
                 state: OnceLock::new(),
             }));
             let state = ProgramState {
                 cwd: "/",
                 use_case_sensitive_file_names: true,
-                common_source_directory: None,
                 tables: TablesSlot::new(
                     VersionTables::new(Vec::new(), std::iter::empty()),
                     one_program,
@@ -2932,8 +2613,10 @@ mod tests {
             )
             .unwrap();
             std::thread::spawn(move || {
-                let program = try_load_version(&config.to_string_lossy(), |_| {})
-                    .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+                let program = try_load_version(crate::frontend::compiler::test_config::input_of(
+                    &config.to_string_lossy(),
+                ))
+                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
                 let scope = crate::core::enter_program(Some(program));
                 let start = next_ids().1;
                 bind_all();
@@ -3024,8 +2707,10 @@ mod tests {
         )
         .unwrap();
         let (messages, start) = std::thread::spawn(move || {
-            let program = try_load_version(&config.to_string_lossy(), |_| {})
-                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+            let program = try_load_version(crate::frontend::compiler::test_config::input_of(
+                &config.to_string_lossy(),
+            ))
+            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let scope = crate::core::enter_program(Some(program));
             let start = next_ids().1;
             bind_all();
@@ -3050,26 +2735,5 @@ mod tests {
                 && messages[2].contains("'a' is specified more than once"),
             "TS2783 prints Go's private name ids: {messages:?}"
         );
-    }
-
-    #[test]
-    fn json_file_may_be_emitted_case_insensitive() {
-        let options = CompilerOptions {
-            out_dir: "/proj/dist".to_string(),
-            root_dir: "/proj/SRC".to_string(),
-            ..Default::default()
-        };
-        assert!(json_file_may_be_emitted(
-            "/proj/src/data.json",
-            &options,
-            "/proj",
-            false
-        ));
-        assert!(!json_file_may_be_emitted(
-            "/proj/src/data.json",
-            &options,
-            "/proj",
-            true
-        ));
     }
 }

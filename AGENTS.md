@@ -64,8 +64,9 @@ them from this repository's tooling, and never edit them.
 ## Two modes
 
 - **`pin` mode** is exact TypeScript at the pin: options come from the test
-  case, except that there is no `target` (the language level is always the
-  newest), and the dev harness supplies `lib.*.d.ts` as test data. It exists
+  case, except that there is no `target`, `module` or `moduleResolution` (the
+  language level is always the newest, with ESNext modules and Bundler
+  resolution, D-049), and the dev harness supplies `lib.*.d.ts` as test data. It exists
   only to keep the oracle; nothing of it ships. A change
   that alters a `pin` result outside a listed exclusion is a regression.
 - **`submilli` mode** is the product: fixed options, the runtime's prelude, the

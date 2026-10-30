@@ -2207,8 +2207,10 @@ pub(crate) mod union_sort_tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let file = program

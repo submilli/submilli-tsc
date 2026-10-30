@@ -1322,29 +1322,20 @@ pub fn get_implied_node_format_for_file(path: &str, package_json_type: &str) -> 
 // Go: ast/utilities.go:2694 GetEmitModuleFormatOfFileWorker
 pub fn get_emit_module_format_of_file_worker(
     file_name: &str,
-    options: &CompilerOptions,
     source_file_meta_data: &SourceFileMetaData,
 ) -> ModuleKind {
-    let result = get_implied_node_format_for_emit_worker(
-        file_name,
-        options.get_emit_module_kind(),
-        source_file_meta_data,
-    );
+    let result = get_implied_node_format_for_emit_worker(file_name, source_file_meta_data);
     if result != ModuleKind::NONE {
         return result;
     }
-    options.get_emit_module_kind()
+    ModuleKind::ES_NEXT
 }
 
 // Go: ast/utilities.go:2702 GetImpliedNodeFormatForEmitWorker
 pub fn get_implied_node_format_for_emit_worker(
     file_name: &str,
-    emit_module_kind: ModuleKind,
     source_file_meta_data: &SourceFileMetaData,
 ) -> ModuleKind {
-    if ModuleKind::NODE16 <= emit_module_kind && emit_module_kind <= ModuleKind::NODE_NEXT {
-        return source_file_meta_data.implied_node_format;
-    }
     if source_file_meta_data.implied_node_format == ModuleKind::COMMON_JS
         && (source_file_meta_data.package_json_type == "commonjs"
             || file_extension_is_one_of_p3(file_name, &[".cjs", ".cts"]))

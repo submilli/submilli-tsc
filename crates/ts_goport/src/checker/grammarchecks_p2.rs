@@ -417,49 +417,6 @@ impl Checker {
                                 args![],
                             ));
                         }
-                        // PORT: Go `switch` with `fallthrough`. `report_top_level` is
-                        // true when control reaches the `default` case.
-                        let mut report_top_level = false;
-                        match self.module_kind {
-                            ModuleKind::NODE16
-                            | ModuleKind::NODE18
-                            | ModuleKind::NODE20
-                            | ModuleKind::NODE_NEXT => {
-                                let source_file_meta_data =
-                                    get_source_file_meta_data(&source_file_info(source_file).path);
-                                if source_file_meta_data.implied_node_format
-                                    == ModuleKind::COMMON_JS
-                                {
-                                    self.add_diagnostic(create_diagnostic_for_node(
-                                        await_modifier,
-                                        diag::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level,
-                                        args![],
-                                    ));
-                                } else if self.language_version < ScriptTarget::ES2017 {
-                                    // fallthrough, fallthrough
-                                    report_top_level = true;
-                                }
-                            }
-                            ModuleKind::ES2022
-                            | ModuleKind::ES_NEXT
-                            | ModuleKind::PRESERVE
-                            | ModuleKind::SYSTEM => {
-                                if self.language_version < ScriptTarget::ES2017 {
-                                    // fallthrough
-                                    report_top_level = true;
-                                }
-                            }
-                            _ => {
-                                report_top_level = true;
-                            }
-                        }
-                        if report_top_level {
-                            self.add_diagnostic(create_diagnostic_for_node(
-                                await_modifier,
-                                diag::Top_level_for_await_loops_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher,
-                                args![],
-                            ));
-                        }
                     }
                 } else {
                     // use of 'for-await-of' in non-async function
@@ -1070,17 +1027,6 @@ impl Checker {
             return self.grammar_error_on_node(exclamation_token, message, args![]);
         }
 
-        if get_emit_module_format_of_file(get_source_file_of_node(node)) < ModuleKind::SYSTEM
-            && !node
-                .parent()
-                .parent()
-                .flags()
-                .intersects(NodeFlags::AMBIENT)
-            && has_syntactic_modifier(node.parent().parent(), ModifierFlags::EXPORT)
-        {
-            self.check_grammar_for_es_module_marker_in_binding_name(node.name());
-        }
-
         // 1. LexicalDeclaration : LetOrConst BindingList ;
         // It is a Syntax Error if the BoundNames of BindingList contains "let".
         // 2. ForDeclaration: ForDeclaration : LetOrConst ForBinding
@@ -1090,26 +1036,6 @@ impl Checker {
         // and its Identifier is eval or arguments
         !block_scope_kind.is_empty()
             && self.check_grammar_name_in_let_or_const_declarations(node.name())
-    }
-
-    // Go: checker/grammarchecks.go:1596 checkGrammarForEsModuleMarkerInBindingName
-    pub fn check_grammar_for_es_module_marker_in_binding_name(&mut self, name: Node) -> bool {
-        if is_identifier(name) {
-            if name.text() == "__esModule" {
-                return self.grammar_error_on_node_skipped_on_no_emit(
-                    name,
-                    diag::Identifier_expected_esModule_is_reserved_as_an_exported_marker_when_transforming_ECMAScript_modules,
-                    args![],
-                );
-            }
-        } else {
-            for element in name.elements().iter() {
-                if element.name().is_some() {
-                    return self.check_grammar_for_es_module_marker_in_binding_name(element.name());
-                }
-            }
-        }
-        false
     }
 
     // Go: checker/grammarchecks.go:1611 checkGrammarNameInLetOrConstDeclarations
@@ -1222,12 +1148,8 @@ impl Checker {
             if is_in_top_level_context(node) {
                 let source_file = get_source_file_of_node(node);
                 if !self.has_parse_diagnostics(source_file) {
-                    // PORT: Go zero value `core.TextRange{}`.
-                    let mut span = TextRange::new(0, 0);
-                    let mut span_calculated = false;
                     if !is_external_module(source_file) {
-                        span = get_range_of_token_at_position(source_file, node.pos());
-                        span_calculated = true;
+                        let span = get_range_of_token_at_position(source_file, node.pos());
                         let message = if is_await_expression(node) {
                             diag::X_await_expressions_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module
                         } else {
@@ -1235,57 +1157,6 @@ impl Checker {
                         };
                         let diagnostic = new_diagnostic(source_file, span, message, args![]);
                         self.add_diagnostic(diagnostic);
-                        has_error = true;
-                    }
-                    // PORT: Go `switch` with `fallthrough`. `report_default` is true
-                    // when control reaches the `default` case.
-                    let mut report_default = false;
-                    match self.module_kind {
-                        ModuleKind::NODE16
-                        | ModuleKind::NODE18
-                        | ModuleKind::NODE20
-                        | ModuleKind::NODE_NEXT => {
-                            let source_file_meta_data =
-                                get_source_file_meta_data(&source_file_info(source_file).path);
-                            if source_file_meta_data.implied_node_format == ModuleKind::COMMON_JS {
-                                if !span_calculated {
-                                    span = get_range_of_token_at_position(source_file, node.pos());
-                                }
-                                self.add_diagnostic(new_diagnostic(
-                                    source_file,
-                                    span,
-                                    diag::The_current_file_is_a_CommonJS_module_and_cannot_use_await_at_the_top_level,
-                                    args![],
-                                ));
-                                has_error = true;
-                            } else if self.language_version < ScriptTarget::ES2017 {
-                                // fallthrough, fallthrough
-                                report_default = true;
-                            }
-                        }
-                        ModuleKind::ES2022
-                        | ModuleKind::ES_NEXT
-                        | ModuleKind::PRESERVE
-                        | ModuleKind::SYSTEM => {
-                            if self.language_version < ScriptTarget::ES2017 {
-                                // fallthrough
-                                report_default = true;
-                            }
-                        }
-                        _ => {
-                            report_default = true;
-                        }
-                    }
-                    if report_default {
-                        if !span_calculated {
-                            span = get_range_of_token_at_position(source_file, node.pos());
-                        }
-                        let message = if is_await_expression(node) {
-                            diag::Top_level_await_expressions_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher
-                        } else {
-                            diag::Top_level_await_using_statements_are_only_allowed_when_the_module_option_is_set_to_es2022_esnext_system_node16_node18_node20_nodenext_or_preserve_and_the_target_option_is_set_to_es2017_or_higher
-                        };
-                        self.add_diagnostic(new_diagnostic(source_file, span, message, args![]));
                         has_error = true;
                     }
                 }

@@ -295,7 +295,7 @@ fn assert_parse_result(
     let zero: Expected<String> = Expected::default();
     assert_eq!(exported(&got.header_fields.type_), exported(&zero));
     let paths = &got.path_fields;
-    for e in [&paths.ts_config, &paths.main, &paths.types, &paths.typings] {
+    for e in [&paths.main, &paths.types, &paths.typings] {
         assert_eq!(exported(e), exported(&zero));
     }
     assert_eq!(paths.types_versions.type_, JSONValueType::NOT_PRESENT);

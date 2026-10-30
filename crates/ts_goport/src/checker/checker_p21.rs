@@ -2132,8 +2132,10 @@ type T9 = string;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let file = program
@@ -2832,8 +2834,7 @@ export = o.s;
             ("y.ts", y.to_string()),
             g_ts(),
         ];
-        let options = format!(r#"{STRICT}, "module": "commonjs""#);
-        let (a_codes, y_codes) = with_checked_a(&files, &options, |c, codes, _| {
+        let (a_codes, y_codes) = with_checked_a(&files, STRICT, |c, codes, _| {
             let y = c
                 .files
                 .iter()
@@ -2848,9 +2849,10 @@ export = o.s;
             (codes, y_codes)
         });
         // Go N (tsgo-oracle-673a5f17d713): TS2671 for `./x` and `./y`, and
-        // in `y.ts` only TS7053 for `missingY`.
+        // in `y.ts` only TS7053 for `missingY`, and TS1203 for its `export =`
+        // now that `module` is ESNext (D-049).
         assert_eq!(a_codes, [2671, 2671]);
-        assert_eq!(y_codes, [7053]);
+        assert_eq!(y_codes, [7053, 1203]);
     }
 }
 

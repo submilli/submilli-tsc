@@ -550,7 +550,6 @@ impl Default for ScannerState<'_> {
 pub struct Scanner<'a> {
     pub(crate) text: &'a str,
     pub(crate) end: i32,
-    pub(crate) script_target: ScriptTarget,
     pub(crate) on_error: Option<ErrorCallback>,
     pub(crate) skip_trivia: bool,
     pub(crate) scanner_state: ScannerState<'a>,
@@ -581,7 +580,6 @@ pub(crate) fn default_scanner<'a>() -> Scanner<'a> {
     Scanner {
         text: "",
         end: 0,
-        script_target: ScriptTarget::NONE,
         on_error: None,
         skip_trivia: true,
         scanner_state: ScannerState::default(),
@@ -851,19 +849,6 @@ impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:402 SetOnError
     pub fn set_on_error(&mut self, error_callback: Option<ErrorCallback>) {
         self.on_error = error_callback;
-    }
-
-    // Go: scanner/scanner.go:410 SetScriptTarget
-    pub fn set_script_target(&mut self, script_target: ScriptTarget) {
-        self.script_target = script_target;
-    }
-
-    // Go: scanner/scanner.go:414 languageVersion
-    pub(crate) fn language_version(&self) -> ScriptTarget {
-        if self.script_target == ScriptTarget::NONE {
-            return ScriptTarget::LATEST;
-        }
-        self.script_target
     }
 
     // Go: scanner/scanner.go:421 error
@@ -1874,7 +1859,6 @@ impl<'a> Scanner<'a> {
                                     );
                                 } else {
                                     reg_exp_flags |= flag;
-                                    self.check_regular_expression_flag_availability(flag, p, size);
                                 }
                             }
                         }

@@ -154,25 +154,6 @@ impl Checker {
             self.is_type_any(apparent_type) || apparent_type == self.silent_never_type;
         let mut prop = SymbolId::NIL;
         if is_private_identifier(right) {
-            if self.language_version
-                < LANGUAGE_FEATURE_MINIMUM_TARGET.private_names_and_class_static_blocks
-                || self.language_version
-                    < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators
-                || !self.compiler_options.get_use_define_for_class_fields()
-            {
-                if assignment_kind != AssignmentKind::NONE {
-                    self.check_external_emit_helpers(
-                        node,
-                        ExternalEmitHelpers::CLASS_PRIVATE_FIELD_SET,
-                    );
-                }
-                if assignment_kind != AssignmentKind::DEFINITE {
-                    self.check_external_emit_helpers(
-                        node,
-                        ExternalEmitHelpers::CLASS_PRIVATE_FIELD_GET,
-                    );
-                }
-            }
             let lexically_scoped_symbol =
                 self.lookup_symbol_for_private_identifier_declaration(right.text(), right);
             if assignment_kind != AssignmentKind::NONE
@@ -958,12 +939,7 @@ impl Checker {
 
     // Go: checker/checker.go:11888 containerSeemsToBeEmptyDomElement
     pub fn container_seems_to_be_empty_dom_element(&mut self, containing_type: TypeId) -> bool {
-        !self
-            .compiler_options
-            .lib
-            .iter()
-            .flatten()
-            .any(|lib| lib == "lib.dom.d.ts")
+        !crate::program::library_includes("lib.dom.d.ts")
             && self.every_contained_type(containing_type, &mut |c: &mut Checker, t: TypeId| {
                 c.has_common_dom_type_name(t)
             })
@@ -1778,8 +1754,10 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let file = program
@@ -1883,8 +1861,10 @@ module.exports.k = k;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let roots: Vec<Node> = program
@@ -2000,8 +1980,10 @@ module.exports.k = k;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let root = program

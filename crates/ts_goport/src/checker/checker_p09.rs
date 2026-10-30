@@ -409,7 +409,6 @@ impl Checker {
                 return self.get_fresh_type_of_literal_type(t);
             }
             SyntaxKind::BigIntLiteral => {
-                self.check_grammar_big_int_literal(node);
                 let t = self.get_big_int_literal_type(crate::jsnum::PseudoBigInt::new(
                     &crate::jsnum::parse_pseudo_big_int(node.text()),
                     false, /*negative*/
@@ -656,23 +655,6 @@ impl Checker {
             return self.error_type;
         }
         if is_static(container) || is_call_expression {
-            if !is_call_expression
-                && self.language_version <= ScriptTarget::ES2021
-                && (is_property_declaration(container)
-                    || is_class_static_block_declaration(container))
-            {
-                // for `super.x` or `super[x]` in a static initializer, mark all enclosing
-                // block scope containers so that we can report potential collisions with
-                // `Reflect`.
-                let mut current = get_enclosing_block_scope_container(node.parent());
-                while current.is_some() {
-                    if !is_source_file(current) || is_external_module(current) {
-                        self.node_links.get(current).flags |=
-                            NodeCheckFlags::CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER;
-                    }
-                    current = get_enclosing_block_scope_container(current);
-                }
-            }
             return self.get_base_constructor_type_of_class(class_type);
         }
         let this_type = self.ty(class_type).as_interface_type().this_type;
@@ -1219,19 +1201,6 @@ impl Checker {
             return self.create_promise_return_type(node, self.any_type);
         }
         let specifier = args[0];
-        // ts#64581 (checker.go:8467): a computed specifier is rewritten at
-        // run time by the imported helper.
-        if self
-            .compiler_options
-            .rewrite_relative_import_extensions
-            .is_true()
-            && !is_string_literal_like(specifier)
-        {
-            self.check_external_emit_helpers(
-                node,
-                ExternalEmitHelpers::REWRITE_RELATIVE_IMPORT_EXTENSION,
-            );
-        }
         let specifier_type = self.check_expression_cached(specifier);
         let mut options_type = TypeId::NIL;
         if args.len() > 1 {
@@ -1296,22 +1265,12 @@ impl Checker {
                 self.resolve_external_module_symbol(module_symbol, true /*dontResolveAlias*/);
             if es_module_symbol.is_some() {
                 let es_module_type = self.get_type_of_symbol(es_module_symbol);
-                let mut synthetic_type = self.get_type_with_synthetic_default_only(
+                let synthetic_type = self.get_type_with_synthetic_default_import_type(
                     es_module_type,
                     es_module_symbol,
                     module_symbol,
                     specifier,
-                    import_attributes_type,
                 );
-                if synthetic_type.is_nil() {
-                    let es_module_type = self.get_type_of_symbol(es_module_symbol);
-                    synthetic_type = self.get_type_with_synthetic_default_import_type(
-                        es_module_type,
-                        es_module_symbol,
-                        module_symbol,
-                        specifier,
-                    );
-                }
                 return self.create_promise_return_type(node, synthetic_type);
             }
         }

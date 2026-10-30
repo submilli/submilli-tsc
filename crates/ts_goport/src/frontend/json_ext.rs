@@ -865,18 +865,6 @@ pub fn unmarshal_uint_as<U: TryFrom<u64>>(
     U::try_from(n).map_err(|_| unmarshal_kind_error(b'0', go_type))
 }
 
-/// Go v2 int arshaler for a Go named int type such as `lsproto.LogVerbosity`:
-/// errors name `go_type`. The Go size is the size of `I`.
-pub fn unmarshal_int_as<I: TryFrom<i64>>(
-    dec: &mut JsonDecoder<'_>,
-    go_type: &str,
-) -> Result<I, JsonError> {
-    let bits = u32::try_from(std::mem::size_of::<I>() * 8).unwrap_or(64);
-    let n = unmarshal_int(dec, bits, go_type)?;
-    // `unmarshal_int` checked the range.
-    I::try_from(n).map_err(|_| unmarshal_kind_error(b'0', go_type))
-}
-
 /// Go v2 string arshaler (arshal_default.go:257) for a Go named string type
 /// such as `lsproto.DocumentUri`: null sets "", a string sets the value, and
 /// any other kind is an error that names `go_type`.
@@ -1537,73 +1525,6 @@ pub fn quote_rune(b: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 // Struct helpers (for hand-written and generated arshalers)
 // ---------------------------------------------------------------------------
-
-/// Go v2 struct marshal: `{`.
-pub fn write_object_start(enc: &mut String) {
-    enc.push('{');
-}
-
-/// Go v2 struct marshal: `}`.
-pub fn write_object_end(enc: &mut String) {
-    enc.push('}');
-}
-
-/// Writes one struct field (`"name":value`), with a comma before every
-/// field but the first. The body is `marshal_field_dyn`: the marshaler of
-/// `T` is one function that every struct shares, not a copy inlined into
-/// each struct.
-#[inline(always)]
-pub fn marshal_field<T: MarshalerTo>(
-    enc: &mut String,
-    first: &mut bool,
-    name: &str,
-    value: &T,
-) -> Result<(), JsonError> {
-    marshal_field_dyn(enc, first, name, value)
-}
-
-/// `marshal_field` of a value whose type is erased: one copy for all types.
-#[inline(never)]
-pub fn marshal_field_dyn(
-    enc: &mut String,
-    first: &mut bool,
-    name: &str,
-    value: &dyn MarshalerTo,
-) -> Result<(), JsonError> {
-    if !*first {
-        enc.push(',');
-    }
-    *first = false;
-    name.marshal_json_to(enc)?;
-    enc.push(':');
-    value.marshal_json_to(enc)
-}
-
-/// A field with Go `omitzero`: skipped when the value is zero.
-pub fn marshal_field_omitzero<T: MarshalerTo + IsZero>(
-    enc: &mut String,
-    first: &mut bool,
-    name: &str,
-    value: &T,
-) -> Result<(), JsonError> {
-    if value.is_zero() {
-        return Ok(());
-    }
-    marshal_field_dyn(enc, first, name, value)
-}
-
-/// An optional field (Go `*T` with `omitzero`): skipped when `None`.
-pub fn marshal_opt_field<T: MarshalerTo>(
-    enc: &mut String,
-    first: &mut bool,
-    name: &str,
-    value: &Option<T>,
-) -> Result<(), JsonError> {
-    match value {
-        None => Ok(()),
-        Some(v) => marshal_field_dyn(enc, first, name, v),
-    }
-}
 
 /// Go v2 default struct unmarshal (arshal_default.go:1283
 /// makeStructArshaler) without reflection. `null` returns `Ok(false)` and

@@ -1004,18 +1004,14 @@ impl Printer {
     pub(crate) fn emit_helpers(&mut self, node: Node) -> bool {
         let mut helpers_emitted = false;
         let source_file = self.current_source_file;
-        let should_skip = self.options.no_emit_helpers
-            || (source_file != Node::NIL
-                && self.emit_context.has_recorded_external_helpers(source_file));
+        let should_skip = source_file != Node::NIL
+            && self.emit_context.has_recorded_external_helpers(source_file);
         let mut helpers = self.emit_context.get_emit_helpers(node).to_vec();
         if !helpers.is_empty() {
             // Go: printer/printer.go:4634 slices.SortStableFunc(helpers, compareEmitHelpers)
             crate::gostd::slices::sort_stable_func(&mut helpers, |x, y| compare_emit_helpers(x, y));
             for helper in &helpers {
                 if !helper.scoped {
-                    // Skip the helper if it can be skipped and the noEmitHelpers compiler
-                    // option is set, or if it can be imported and the importHelpers compiler
-                    // option is set.
                     if should_skip {
                         continue;
                     }

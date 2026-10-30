@@ -1260,55 +1260,8 @@ impl Checker {
     pub fn check_class_expression(&mut self, node: Node) -> TypeId {
         self.check_class_like_declaration(node);
         self.check_node_deferred(node);
-        self.check_class_expression_external_helpers(node);
         let symbol = self.get_symbol_of_declaration(node);
         self.get_type_of_symbol(symbol)
-    }
-
-    // Go: checker/checker.go:10276 getFirstTransformableStaticClassElement
-    pub fn get_first_transformable_static_class_element(&mut self, node: Node) -> Node {
-        let will_transform_private_elements_or_class_static_blocks = self.language_version
-            < LANGUAGE_FEATURE_MINIMUM_TARGET.private_names_and_class_static_blocks
-            || self.language_version
-                < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators;
-        let will_transform_initializers = !self.emit_standard_class_fields;
-        if will_transform_private_elements_or_class_static_blocks {
-            for member in node.members() {
-                if is_class_static_block_declaration(member) {
-                    return member;
-                } else if is_static(member)
-                    && (is_private_identifier_class_element_declaration(member)
-                        || will_transform_initializers && is_initialized_property(member))
-                {
-                    return member;
-                }
-            }
-        }
-        Node::NIL
-    }
-
-    // Go: checker/checker.go:10303 checkClassExpressionExternalHelpers
-    pub fn check_class_expression_external_helpers(&mut self, node: Node) {
-        if node.name().is_some() {
-            return;
-        }
-        let parent = walk_up_outer_expressions(node);
-        if !is_named_evaluation_source(parent) {
-            return;
-        }
-
-        let location = self.get_first_transformable_static_class_element(node);
-
-        if location.is_some() {
-            self.check_external_emit_helpers(location, ExternalEmitHelpers::SET_FUNCTION_NAME);
-            if (is_property_assignment(parent)
-                || is_property_declaration(parent)
-                || is_binding_element(parent))
-                && is_computed_property_name(parent.name())
-            {
-                self.check_external_emit_helpers(location, ExternalEmitHelpers::PROP_KEY);
-            }
-        }
     }
 
     // Go: checker/checker.go:10331 checkClassExpressionDeferred

@@ -359,22 +359,6 @@ impl Checker {
                     get_verbatim_module_syntax_error_message(node),
                     args![],
                 );
-            } else if self.module_kind == ModuleKind::PRESERVE
-                && !is_import_equals_declaration(node)
-                && !is_variable_declaration(node)
-                && !is_binding_element(node)
-                && get_emit_module_format_of_file(get_source_file_of_node(node))
-                    == ModuleKind::COMMON_JS
-            {
-                // In `--module preserve`, ESM input syntax emits ESM output syntax, but there will be times
-                // when we look at the `impliedNodeFormat` of this file and decide it's CommonJS (i.e., currently,
-                // only if the file extension is .cjs/.cts). To avoid that inconsistency, we disallow ESM syntax
-                // in files that are unambiguously CommonJS in this mode.
-                self.error(
-                    node,
-                    diag::ECMAScript_module_syntax_is_not_allowed_in_a_CommonJS_module_when_module_is_set_to_preserve,
-                    args![],
-                );
             }
             if self.compiler_options.verbatim_module_syntax.is_true()
                 && !is_type_only_import_or_export_declaration(node)

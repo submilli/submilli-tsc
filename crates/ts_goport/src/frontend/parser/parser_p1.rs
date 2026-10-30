@@ -283,12 +283,6 @@ pub fn parse_source_file(
     p.store = new_file_store(file_name, source_text.clone());
     p.skip_go_string_marker_scans();
     let result = p.parse_into_store();
-    // PORT: only the tsconfig parser reads this table, and it parses no
-    // file of the parse cache. A freeable parse (an edited source file)
-    // does not add to it, so an edit leaks no entry (lsshells M3c).
-    if !freeable {
-        set_source_file_diagnostics(result.root, result.diagnostics.clone());
-    }
     result
 }
 
@@ -304,10 +298,6 @@ pub struct DetachedParse {
     /// The text of each `file.imports` node. The nodes cannot be read after
     /// the store leaves the worker thread.
     pub import_specifiers: Vec<String>,
-    /// True for a freeable parse (`crate::ast::is_freeable_parse` on the
-    /// worker): it interned the file name and its store owns its nodes when
-    /// owned nodes are on, as `parse_source_file` does in that scope.
-    pub freeable: bool,
 }
 
 /// `parse_source_file` on a parse worker thread. The nodes go into the
@@ -362,7 +352,6 @@ pub fn parse_source_file_detached_reading<R>(
         store: take_detached_file_store().expect("the detached store of the parse"),
         read_module_indicator_options: module_indicator_options_read(),
         import_specifiers,
-        freeable,
     };
     (parse, read)
 }
@@ -377,20 +366,13 @@ pub fn adopt_detached_parse(
     opts: &SourceFileParseOptions,
 ) -> ParsedSourceFile {
     let DetachedParse {
-        mut file,
-        store,
-        freeable,
-        ..
+        mut file, store, ..
     } = parse;
     let remap = adopt_detached_store(store);
     file.remap_store(remap);
     file.parse_options = opts.clone();
     if file.has_lazy_js_doc {
         set_file_store_lazy_js_doc(file.store, &file.parse_options, file.script_kind);
-    }
-    // As in `parse_source_file`: a freeable parse leaks no table entry.
-    if !freeable {
-        set_source_file_diagnostics(file.root, file.diagnostics.clone());
     }
     file
 }

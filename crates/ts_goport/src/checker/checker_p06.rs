@@ -932,32 +932,20 @@ impl Checker {
         }
         if self.check_external_import_or_export_declaration(node) {
             let attributes = get_import_attributes(node);
-            let mut resolved_module = SymbolId::NIL;
             let import_clause = node.import_clause();
             let module_specifier = node.module_specifier();
             if import_clause.is_some() && !self.check_grammar_import_clause(import_clause) {
                 if import_clause.name().is_some() {
                     self.check_import_binding(import_clause);
                 }
-                let mut needs_import_star = false;
                 let named_bindings = import_clause.named_bindings();
                 if named_bindings.is_some() {
                     if is_namespace_import(named_bindings) {
                         self.check_import_binding(named_bindings);
-                        if get_emit_module_format_of_file(get_source_file_of_node(node))
-                            == ModuleKind::COMMON_JS
-                        {
-                            // import * as ns from "foo";
-                            needs_import_star = true;
-                            self.check_external_emit_helpers(
-                                node,
-                                ExternalEmitHelpers::IMPORT_STAR,
-                            );
-                        }
                     } else {
                         let import_attributes_type =
                             self.get_type_from_import_attributes(attributes);
-                        resolved_module = self.resolve_external_module_name(
+                        let resolved_module = self.resolve_external_module_name(
                             node,
                             node.module_specifier(),
                             false,
@@ -969,36 +957,6 @@ impl Checker {
                             }
                         }
                     }
-                }
-                if import_clause.name().is_some()
-                    && !needs_import_star
-                    && get_emit_module_format_of_file(get_source_file_of_node(node))
-                        == ModuleKind::COMMON_JS
-                {
-                    // import d from "foo";
-                    self.check_external_emit_helpers(node, ExternalEmitHelpers::IMPORT_DEFAULT);
-                }
-
-                if !import_clause.is_type_only()
-                    && ModuleKind::NODE18 <= self.module_kind
-                    && self.module_kind <= ModuleKind::NODE_NEXT
-                    && {
-                        let import_attributes_type =
-                            self.get_type_from_import_attributes(attributes);
-                        self.is_only_importable_as_default(
-                            module_specifier,
-                            resolved_module,
-                            import_attributes_type,
-                        )
-                    }
-                    && !has_type_json_import_attribute(node)
-                {
-                    let module_kind = self.module_kind.string();
-                    self.error(
-                        module_specifier,
-                        diag::Importing_a_JSON_file_into_an_ECMAScript_module_requires_a_type_Colon_json_import_attribute_when_module_is_set_to_0,
-                        args![module_kind],
-                    );
                 }
             } else if self
                 .compiler_options
@@ -1088,12 +1046,6 @@ impl Checker {
         self.check_alias_symbol(node);
         if is_import_specifier(node) {
             self.check_module_export_name(node.property_name(), true /*allowStringLiteral*/);
-            if module_export_name_is_default(node.property_name_or_name())
-                && get_emit_module_format_of_file(get_source_file_of_node(node))
-                    == ModuleKind::COMMON_JS
-            {
-                self.check_external_emit_helpers(node, ExternalEmitHelpers::IMPORT_DEFAULT);
-            }
         }
     }
 
@@ -1104,33 +1056,8 @@ impl Checker {
         }
         if !allow_string_literal {
             self.grammar_error_on_node(name, diag::Identifier_expected, args![]);
-        } else if self.module_kind == ModuleKind::ES2015 || self.module_kind == ModuleKind::ES2020 {
-            if !with_source_file_info(get_source_file_of_node(name), |info| {
-                info.is_declaration_file
-            }) {
-                self.grammar_error_on_node(
-                    name,
-                    diag::String_literal_import_and_export_names_are_not_supported_when_the_module_flag_is_set_to_es2015_or_es2020,
-                    args![],
-                );
-            }
         }
     }
-}
-
-// Go: checker/checker.go:5548 hasTypeJsonImportAttribute
-pub fn has_type_json_import_attribute(node: Node) -> bool {
-    // PORT: Go reads `node.AsImportDeclaration().Attributes`; for the
-    // ImportDeclaration kinds this is exactly `ast.GetImportAttributes(node)`.
-    let attributes = get_import_attributes(node);
-    attributes.is_some()
-        && import_attributes_list_p06(attributes)
-            .into_iter()
-            .any(|attr| {
-                attr.name().text() == "type"
-                    && is_string_literal_like(attr.value())
-                    && attr.value().text() == "json"
-            })
 }
 
 impl Checker {
@@ -1151,15 +1078,6 @@ impl Checker {
         let override_ = self.get_resolution_mode_override(node, is_type_only);
         if is_type_only {
             return; // Other grammar checks do not apply to type-only imports with import attributes
-        }
-
-        if !self.module_kind.supports_import_attributes() {
-            self.grammar_error_on_node(
-                node,
-                diag::Import_attributes_are_only_supported_when_the_module_option_is_set_to_esnext_node18_node20_nodenext_or_preserve,
-                args![],
-            );
-            return;
         }
 
         let module_specifier = get_external_module_name(declaration);
@@ -1309,11 +1227,7 @@ impl Checker {
                     );
                 }
             } else {
-                if ModuleKind::ES2015 <= self.module_kind
-                    && self.module_kind <= ModuleKind::ES_NEXT
-                    && !node.is_type_only()
-                    && !node.flags().intersects(NodeFlags::AMBIENT)
-                {
+                if !node.is_type_only() && !node.flags().intersects(NodeFlags::AMBIENT) {
                     // Import equals declaration cannot be emitted as ESM
                     self.grammar_error_on_node(
                         node,
@@ -1391,17 +1305,6 @@ impl Checker {
                         true, /*allowStringLiteral*/
                     );
                 }
-                if get_emit_module_format_of_file(get_source_file_of_node(node))
-                    == ModuleKind::COMMON_JS
-                {
-                    if node.export_clause().is_some() {
-                        // export * as ns from "foo";
-                        self.check_external_emit_helpers(node, ExternalEmitHelpers::IMPORT_STAR);
-                    } else {
-                        // export * from "foo"
-                        self.check_external_emit_helpers(node, ExternalEmitHelpers::EXPORT_STAR);
-                    }
-                }
             }
         }
         self.check_import_attributes(node);
@@ -1470,11 +1373,6 @@ impl Checker {
                     TypeId::NIL,   /*parentType*/
                 );
             }
-        } else if get_emit_module_format_of_file(get_source_file_of_node(node))
-            == ModuleKind::COMMON_JS
-            && module_export_name_is_default(node.property_name_or_name())
-        {
-            self.check_external_emit_helpers(node, ExternalEmitHelpers::IMPORT_DEFAULT);
         }
     }
 }
@@ -1667,28 +1565,17 @@ impl Checker {
         }
         if is_export_equals {
             // Forbid export= in esm implementation files, and esm mode declaration files
-            if self.module_kind >= ModuleKind::ES2015
-                && self.module_kind != ModuleKind::PRESERVE
-                && ((node.flags().intersects(NodeFlags::AMBIENT)
+            if (node.flags().intersects(NodeFlags::AMBIENT)
+                && get_implied_node_format_for_emit(get_source_file_of_node(node))
+                    == ModuleKind::ES_NEXT)
+                || (!node.flags().intersects(NodeFlags::AMBIENT)
                     && get_implied_node_format_for_emit(get_source_file_of_node(node))
-                        == ModuleKind::ES_NEXT)
-                    || (!node.flags().intersects(NodeFlags::AMBIENT)
-                        && get_implied_node_format_for_emit(get_source_file_of_node(node))
-                            != ModuleKind::COMMON_JS))
+                        != ModuleKind::COMMON_JS)
             {
                 // export assignment is not supported in es6 modules
                 self.grammar_error_on_node(
                     node,
                     diag::Export_assignment_cannot_be_used_when_targeting_ECMAScript_modules_Consider_using_export_default_or_another_module_format_instead,
-                    args![],
-                );
-            } else if self.module_kind == ModuleKind::SYSTEM
-                && !node.flags().intersects(NodeFlags::AMBIENT)
-            {
-                // system modules does not support export assignment
-                self.grammar_error_on_node(
-                    node,
-                    diag::Export_assignment_is_not_supported_when_module_flag_is_system,
                     args![],
                 );
             }

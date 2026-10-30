@@ -399,28 +399,6 @@ impl Checker {
         );
     }
 
-    // Go: checker/grammarchecks.go:2087 checkGrammarBigIntLiteral
-    pub fn check_grammar_big_int_literal(&mut self, node: Node) -> bool {
-        let literal_type = is_literal_type_node(node.parent())
-            || is_prefix_unary_expression(node.parent())
-                && is_literal_type_node(node.parent().parent());
-        if !literal_type {
-            // Don't error on BigInt literals in ambient contexts
-            if !node.flags().intersects(NodeFlags::AMBIENT)
-                && self.language_version < ScriptTarget::ES2020
-            {
-                if self.grammar_error_on_node(
-                    node,
-                    diag::BigInt_literals_are_not_available_when_targeting_lower_than_ES2020,
-                    args![],
-                ) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     // Go: checker/grammarchecks.go:2100 checkGrammarImportClause
     pub fn check_grammar_import_clause(&mut self, node: Node) -> bool {
         match node.phase_modifier() {
@@ -466,14 +444,7 @@ impl Checker {
                     );
                 }
                 // ts#63915, Go N' grammarchecks.go:2119
-                if module_kind_supports_deferred_imports(self.module_kind) {
-                    return false;
-                }
-                return self.grammar_error_on_node(
-                    node,
-                    diag::Deferred_imports_are_only_supported_when_the_module_flag_is_set_to_esnext_or_preserve,
-                    args![],
-                );
+                return false;
             }
             // ts#63915, Go N' grammarchecks.go:2123
             SyntaxKind::SourceKeyword => {
@@ -491,24 +462,17 @@ impl Checker {
                         args![],
                     );
                 }
-                if module_kind_supports_source_phase_imports(self.module_kind) {
-                    let module_specifier = get_module_specifier_from_node(node.parent());
-                    if self.get_emit_syntax_for_module_specifier_expression(module_specifier)
-                        == ModuleKind::COMMON_JS
-                    {
-                        return self.grammar_error_on_node(
-                            node,
-                            diag::Source_phase_imports_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls,
-                            args![],
-                        );
-                    }
-                    return false;
+                let module_specifier = get_module_specifier_from_node(node.parent());
+                if self.get_emit_syntax_for_module_specifier_expression(module_specifier)
+                    == ModuleKind::COMMON_JS
+                {
+                    return self.grammar_error_on_node(
+                        node,
+                        diag::Source_phase_imports_are_not_allowed_on_statements_that_compile_to_CommonJS_require_calls,
+                        args![],
+                    );
                 }
-                return self.grammar_error_on_node(
-                    node,
-                    diag::Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve,
-                    args![],
-                );
+                return false;
             }
             _ => {}
         }
@@ -542,41 +506,6 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:2176 checkGrammarImportCallExpression
     pub fn check_grammar_import_call_expression(&mut self, node: Node) -> bool {
-        if self.compiler_options.verbatim_module_syntax == Tristate::True
-            && self.module_kind == ModuleKind::COMMON_JS
-        {
-            return self.grammar_error_on_node(
-                node,
-                get_verbatim_module_syntax_error_message(node),
-                args![],
-            );
-        }
-
-        // ts#63915, Go N' grammarchecks.go:2181
-        if is_import_source_meta_property(node.expression()) {
-            if !module_kind_supports_source_phase_imports(self.module_kind) {
-                return self.grammar_error_on_node(
-                    node,
-                    diag::Source_phase_imports_are_only_supported_when_the_module_option_is_set_to_esnext_nodenext_or_preserve,
-                    args![],
-                );
-            }
-        } else if is_import_defer_meta_property(node.expression()) {
-            if !module_kind_supports_deferred_imports(self.module_kind) {
-                return self.grammar_error_on_node(
-                    node,
-                    diag::Deferred_imports_are_only_supported_when_the_module_flag_is_set_to_esnext_or_preserve,
-                    args![],
-                );
-            }
-        } else if self.module_kind == ModuleKind::ES2015 {
-            return self.grammar_error_on_node(
-                node,
-                diag::Dynamic_imports_are_only_supported_when_the_module_flag_is_set_to_es2020_es2022_esnext_commonjs_amd_system_umd_node16_node18_node20_or_nodenext,
-                args![],
-            );
-        }
-
         // ts#63915, Go N' grammarchecks.go:2197
         if is_source_phase_import_call(node) && node.question_dot_token().is_some() {
             return self.grammar_error_on_node(
@@ -598,25 +527,6 @@ impl Checker {
 
         let node_arguments = node.argument_list();
         let argument_nodes = node_arguments.nodes();
-        if !(ModuleKind::NODE16 <= self.module_kind && self.module_kind <= ModuleKind::NODE_NEXT)
-            && self.module_kind != ModuleKind::ES_NEXT
-            && self.module_kind != ModuleKind::PRESERVE
-        {
-            // We are allowed trailing comma after proposal-import-assertions.
-            self.check_grammar_for_disallowed_trailing_comma(
-                node_arguments,
-                diag::Trailing_comma_not_allowed,
-            );
-
-            if argument_nodes.len() > 1 {
-                let import_attributes_argument = argument_nodes.get(1);
-                return self.grammar_error_on_node(
-                    import_attributes_argument,
-                    diag::Dynamic_imports_only_support_a_second_argument_when_the_module_option_is_set_to_esnext_node16_node18_node20_nodenext_or_preserve,
-                    args![],
-                );
-            }
-        }
 
         if argument_nodes.len() == 0 || argument_nodes.len() > 2 {
             return self.grammar_error_on_node(
@@ -641,20 +551,4 @@ impl Checker {
         }
         false
     }
-}
-
-// Go: core/compileroptions.go:217 ModuleKind.SupportsDeferredImports (ts#63915)
-// PORT: Go's method is in `core`; the port of `core/compileroptions.go`
-// (`src/options.rs`) belongs to the program lane. This local copy is used
-// until that lane adds the method.
-fn module_kind_supports_deferred_imports(module_kind: ModuleKind) -> bool {
-    module_kind == ModuleKind::ES_NEXT || module_kind == ModuleKind::PRESERVE
-}
-
-// Go: core/compileroptions.go:221 ModuleKind.SupportsSourcePhaseImports (ts#63915)
-// PORT: see `module_kind_supports_deferred_imports`.
-fn module_kind_supports_source_phase_imports(module_kind: ModuleKind) -> bool {
-    module_kind == ModuleKind::ES_NEXT
-        || module_kind == ModuleKind::NODE_NEXT
-        || module_kind == ModuleKind::PRESERVE
 }

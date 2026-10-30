@@ -6,7 +6,6 @@ use crate::prelude::*;
 
 use crate::frontend::vfs::osvfs_fs;
 
-use super::deps::OutputPathsHost;
 use super::packagejson::{self, InfoCacheEntry, PackageJson};
 use super::symlinks::KnownSymlinks;
 use super::tspath;
@@ -291,20 +290,6 @@ fn get_package_scope_for_path(directory: &str) -> Option<Arc<InfoCacheEntry>> {
     )
 }
 
-impl OutputPathsHost for ProgramHost {
-    fn common_source_directory(&self) -> String {
-        crate::program::common_source_directory().to_string()
-    }
-
-    fn get_current_directory(&self) -> String {
-        crate::program::get_current_directory().to_string()
-    }
-
-    fn use_case_sensitive_file_names(&self) -> bool {
-        crate::program::use_case_sensitive_file_names()
-    }
-}
-
 impl ModuleSpecifierGenerationHost for ProgramHost {
     // Go: compiler/program.go:2343 GetSymlinkCache
     fn get_symlink_cache(&self) -> Option<Rc<KnownSymlinks>> {
@@ -315,10 +300,6 @@ impl ModuleSpecifierGenerationHost for ProgramHost {
         let known_symlinks = Rc::new((*go).clone());
         with_program_caches(|c| c.known_symlinks = Some(known_symlinks.clone()));
         Some(known_symlinks)
-    }
-
-    fn common_source_directory(&self) -> String {
-        crate::program::common_source_directory().to_string()
     }
 
     // Go: compiler/program.go:164 GetGlobalTypingsCacheLocation
@@ -392,10 +373,6 @@ impl ModuleSpecifierGenerationHost for ProgramHost {
     fn get_mode_for_usage_location(&self, file: Node, module_specifier: Node) -> ResolutionMode {
         crate::program::get_mode_for_usage_location(file, module_specifier)
     }
-
-    fn as_output_paths_host(&self) -> &dyn OutputPathsHost {
-        self
-    }
 }
 
 #[cfg(test)]
@@ -430,8 +407,10 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let dir = dir.to_string_lossy().replace('\\', "/");
-        let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let _scope = crate::core::enter_program(Some(program));
         let pkg = format!("{dir}/node_modules/pkg");
         let thread_pkg = pkg.clone();
@@ -488,8 +467,10 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let dir = dir.to_string_lossy().replace('\\', "/");
-        let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let _scope = crate::core::enter_program(Some(program));
         std::fs::write(format!("{dir}/package.json"), r#"{"name":"imp"}"#).unwrap();
         let package_json = format!("{dir}/package.json");

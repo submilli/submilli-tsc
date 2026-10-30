@@ -111,7 +111,6 @@ pub static EXPORT_EQUALS_NAME: std::sync::LazyLock<Name> =
     std::sync::LazyLock::new(|| Name::from(INTERNAL_SYMBOL_NAME_EXPORT_EQUALS));
 pub const INTERNAL_SYMBOL_NAME_DEFAULT: &str = "default"; // Default export symbol (technically not wholly internal, but included here for usability)
 pub const INTERNAL_SYMBOL_NAME_THIS: &str = "this";
-pub const INTERNAL_SYMBOL_NAME_MODULE_EXPORTS: &str = "module.exports";
 
 // Go: ast/symbol.go:195 SymbolName
 #[must_use]
@@ -195,7 +194,6 @@ pub fn escape_symbol_name(name: &str) -> String {
 pub struct RepopulateDiagnosticKind(pub i32);
 
 impl RepopulateDiagnosticKind {
-    pub const MODE_MISMATCH: Self = Self(1); // RepopulateModeMismatch
     pub const MODULE_NOT_FOUND: Self = Self(2); // RepopulateModuleNotFound
 }
 
@@ -306,12 +304,6 @@ impl Diagnostic {
         self.reports_deprecated
     }
 
-    // Go: ast/diagnostic.go:73 SkippedOnNoEmit
-    #[must_use]
-    pub fn skipped_on_no_emit(&self) -> bool {
-        self.skipped_on_no_emit
-    }
-
     // Go: ast/diagnostic.go:74 RepopulateInfo
     #[must_use]
     pub fn repopulate_info(&self) -> Option<std::sync::Arc<RepopulateDiagnosticInfo>> {
@@ -332,11 +324,6 @@ impl Diagnostic {
     // Go: ast/diagnostic.go:78 SetCategory
     pub fn set_category(&mut self, category: crate::diagnostics::Category) {
         self.category = category;
-    }
-
-    // Go: ast/diagnostic.go:79 SetSkippedOnNoEmit
-    pub fn set_skipped_on_no_emit(&mut self) {
-        self.skipped_on_no_emit = true;
     }
 
     // Go: ast/diagnostic.go:80 SetRepopulateInfo
@@ -516,7 +503,6 @@ pub fn new_diagnostic_from_serialized(
     related_information: Vec<Diagnostic>,
     reports_unnecessary: bool,
     reports_deprecated: bool,
-    skipped_on_no_emit: bool,
 ) -> Diagnostic {
     // Go `Localize` resolves the key with the generated `keyToMessage`, which
     // also knows the messages that are local to this crate.
@@ -539,7 +525,6 @@ pub fn new_diagnostic_from_serialized(
         related_information,
         reports_unnecessary,
         reports_deprecated,
-        skipped_on_no_emit,
         repopulate_info: None,
     }
 }
@@ -579,7 +564,6 @@ pub fn new_diagnostic_from_text(
         related_information,
         reports_unnecessary,
         reports_deprecated,
-        skipped_on_no_emit: false,
         repopulate_info: None,
     }
 }
@@ -635,7 +619,6 @@ pub fn new_diagnostic(
         related_information: Vec::new(),
         reports_unnecessary: message.reports_unnecessary(),
         reports_deprecated: message.reports_deprecated(),
-        skipped_on_no_emit: false,
         repopulate_info: None,
     }
 }
@@ -698,7 +681,6 @@ pub fn new_external_diagnostic(
         related_information: Vec::new(),
         reports_unnecessary: false,
         reports_deprecated: false,
-        skipped_on_no_emit: false,
         repopulate_info: None,
     }
 }

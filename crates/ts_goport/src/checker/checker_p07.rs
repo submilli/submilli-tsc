@@ -73,15 +73,6 @@ impl Checker {
 
     // Go: checker/checker.go:5956 checkVariableDeclarationList
     pub fn check_variable_declaration_list(&mut self, node: Node) {
-        let block_scope_kind = get_combined_node_flags(node) & NodeFlags::BLOCK_SCOPED;
-        if (block_scope_kind == NodeFlags::USING || block_scope_kind == NodeFlags::AWAIT_USING)
-            && self.language_version < LANGUAGE_FEATURE_MINIMUM_TARGET.using_and_await_using
-        {
-            self.check_external_emit_helpers(
-                node,
-                ExternalEmitHelpers::ADD_DISPOSABLE_RESOURCE_AND_DISPOSE_RESOURCES,
-            );
-        }
         self.check_source_elements(node.declarations().nodes());
     }
 
@@ -135,12 +126,6 @@ impl Checker {
                 // so we forbid it even if noUnusedLocals is not enabled
                 self.renamed_binding_elements_in_types.push(node);
                 return;
-            }
-            if is_object_binding_pattern(node.parent())
-                && has_dot_dot_dot_token(node)
-                && self.language_version < LANGUAGE_FEATURE_MINIMUM_TARGET.object_spread_rest
-            {
-                self.check_external_emit_helpers(node, ExternalEmitHelpers::REST);
             }
             // check computed properties inside property names of binding elements
             if prop_name.is_some() && is_computed_property_name(prop_name) {

@@ -380,3 +380,90 @@ fn check_does_not_load_an_imported_tsx_file() {
     assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// DEL-011 (D-049): the compiler reads no configuration file. A `tsconfig.json`
+// beside the root that would turn `strict` off, or that is not even JSON,
+// changes nothing.
+#[test]
+fn check_reads_no_configuration_file() {
+    for config in ["{\"compilerOptions\":{\"strict\":false}}\n", "not json\n"] {
+        let dir = project(&[
+            ("a.ts", "export function f(x) { return x; }\n"),
+            ("tsconfig.json", config),
+        ]);
+        let output = run(&dir, &["check", "a.ts"]);
+        assert_eq!(
+            text(&output.stdout),
+            "a.ts(1,19): error TS7006: Parameter 'x' implicitly has an 'any' type.\n"
+        );
+        assert_eq!(output.status.code(), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// DEL-011 (D-025): the checker runs at the newest language level, so no
+// syntax here needs a target; each line is an error below some target.
+#[test]
+fn check_runs_at_the_newest_language_level() {
+    let dir = project(&[(
+        "a.ts",
+        "export const big = 2n ** 3n;\nexport const set = /[a]/v;\nexport const dup = /(?<y>a)|(?<y>b)/;\nexport const mod = /(?i:a)/;\nexport class A { static name = \"a\"; }\nexport const n = await Promise.resolve(1);\n",
+    )]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(output.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-011 (D-025): `useDefineForClassFields` follows the language level, so a
+// property initializer cannot read a parameter property.
+#[test]
+fn check_defines_class_fields() {
+    let dir = project(&[(
+        "a.ts",
+        "export class A {\n  x = this.y;\n  constructor(public y: number) {}\n}\n",
+    )]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(2,12): error TS2729: Property 'y' is used before its initialization.\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-011 (D-049): `module` is ESNext, so the CommonJS forms are the pin's
+// errors for an ES module target, while a `.cts` file still has the CommonJS
+// format.
+#[test]
+fn check_treats_modules_as_es_modules() {
+    let dir = project(&[
+        ("b.ts", "export const b = 1;\n"),
+        ("a.ts", "import b = require(\"./b\");\nexport = b;\n"),
+        ("c.cts", "import b = require(\"./b\");\nexport = b;\n"),
+    ]);
+    let output = run(&dir, &["check", "a.ts", "c.cts"]);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("a.ts(1,1): error TS1202:"), "{stdout}");
+    assert!(stdout.contains("a.ts(2,1): error TS1203:"), "{stdout}");
+    assert!(!stdout.contains("c.cts(2,1): error TS1203:"), "{stdout}");
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-011 (D-049): a lib reference still finds its file by name, and an
+// unknown name is still TS2727, with the pin's suggestion.
+#[test]
+fn check_keeps_lib_references() {
+    let dir = project(&[(
+        "a.ts",
+        "/// <reference lib=\"es2015.core\" />\n/// <reference lib=\"es2015.cor\" />\nexport {};\n",
+    )]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(2,21): error TS2727: Cannot find lib definition for 'es2015.cor'. Did you mean 'es2015.core'?\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}

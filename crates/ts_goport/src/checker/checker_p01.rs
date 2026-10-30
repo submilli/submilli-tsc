@@ -855,7 +855,7 @@ impl FlatKey for TypeId {
 pub struct Checker {
     pub id: u32,
     pub program: &'static GoProgram,
-    pub compiler_options: &'static CompilerOptions,
+    pub compiler_options: std::sync::Arc<CompilerOptions>,
     pub files: Vec<Node>,
     pub file_index_map: FxHashMap<Node, i32>,
     pub compare_symbols: CompareSymbolsFn,
@@ -878,9 +878,6 @@ pub struct Checker {
     pub serialization_level: i32,
     pub current_node: Node,
     pub variance_type_parameter: TypeId,
-    pub language_version: ScriptTarget,
-    pub module_kind: ModuleKind,
-    pub module_resolution_kind: ModuleResolutionKind,
     pub is_inference_partially_blocked: bool,
     pub emit_standard_class_fields: bool,
     pub strict_null_checks: bool,
@@ -1370,7 +1367,7 @@ impl Checker {
         let mut c = Checker {
             id: u32::try_from(checker_index + 1).expect("checker id overflow"),
             program,
-            compiler_options,
+            compiler_options: std::sync::Arc::clone(compiler_options),
             files,
             file_index_map,
             compare_symbols: nil_compare_symbols_fn(),
@@ -1389,11 +1386,8 @@ impl Checker {
             serialization_level: 0,
             current_node: Node::NIL,
             variance_type_parameter: TypeId::NIL,
-            language_version: compiler_options.get_emit_script_target(),
-            module_kind: compiler_options.get_emit_module_kind(),
-            module_resolution_kind: compiler_options.get_module_resolution_kind(),
             is_inference_partially_blocked: false,
-            emit_standard_class_fields: compiler_options.get_emit_standard_class_fields(),
+            emit_standard_class_fields: compiler_options.get_use_define_for_class_fields(),
             strict_null_checks: compiler_options
                 .get_strict_option_value(compiler_options.strict_null_checks),
             strict_function_types: compiler_options

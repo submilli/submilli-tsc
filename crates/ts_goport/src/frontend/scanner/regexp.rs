@@ -54,40 +54,6 @@ pub fn char_code_to_reg_exp_flag(ch: i32) -> Option<RegularExpressionFlags> {
     }
 }
 
-// Go: scanner/regexp.go:45 regExpFlagToFirstAvailableLanguageVersion
-// PORT: Go map lookup as `Option`.
-pub fn reg_exp_flag_to_first_available_language_version(
-    flag: RegularExpressionFlags,
-) -> Option<ScriptTarget> {
-    match flag {
-        RegularExpressionFlags::HAS_INDICES => Some(ScriptTarget::ES2022),
-        RegularExpressionFlags::DOT_ALL => Some(ScriptTarget::ES2018),
-        RegularExpressionFlags::UNICODE_SETS => Some(ScriptTarget::ES2024),
-        _ => None,
-    }
-}
-
-impl<'a> Scanner<'a> {
-    // Go: scanner/regexp.go:51 checkRegularExpressionFlagAvailability
-    pub fn check_regular_expression_flag_availability(
-        &mut self,
-        flag: RegularExpressionFlags,
-        pos: i32,
-        size: i32,
-    ) {
-        if let Some(available_from) = reg_exp_flag_to_first_available_language_version(flag) {
-            if self.language_version() < available_from {
-                self.error_at(
-                    diag::This_regular_expression_flag_is_only_available_when_targeting_0_or_later,
-                    pos,
-                    size,
-                    args![available_from.string().to_lowercase()],
-                );
-            }
-        }
-    }
-}
-
 go_enum!(ClassSetExpressionType, i32 {
     UNKNOWN = 0; // classSetExpressionTypeUnknown
     CLASS_UNION = 1; // classSetExpressionTypeClassUnion
@@ -360,7 +326,6 @@ impl<'a, 't> RegExpParser<'a, 't> {
                                     !self.any_unicode_mode_or_non_annex_b;
                             }
                             Some('<') => {
-                                let group_name_start = self.pos();
                                 self.inc_pos(1);
                                 match rune(self.char()) {
                                     Some('=' | '!') => {
@@ -370,15 +335,6 @@ impl<'a, 't> RegExpParser<'a, 't> {
                                     _ => {
                                         self.scan_group_name(false /*isReference*/);
                                         self.scan_expected_char('>' as i32);
-                                        if self.scanner.language_version() < ScriptTarget::ES2018 {
-                                            let len = self.pos() - group_name_start;
-                                            self.error(
-                                                diag::Named_capturing_groups_are_only_available_when_targeting_ES2018_or_later,
-                                                group_name_start,
-                                                len,
-                                                vec![],
-                                            );
-                                        }
                                         self.number_of_capturing_groups += 1;
                                         is_previous_term_quantifiable = true;
                                     }
@@ -400,18 +356,6 @@ impl<'a, 't> RegExpParser<'a, 't> {
                                             vec![],
                                         );
                                     }
-                                }
-                                // Modifier characters were consumed, so this is `(?flags:` rather than a plain `(?:` group.
-                                if self.pos() != flags_start
-                                    && self.scanner.language_version() < ScriptTarget::ES2025
-                                {
-                                    let len = self.pos() - flags_start;
-                                    self.error(
-                                        diag::Regular_expression_pattern_modifiers_are_only_available_when_targeting_0_or_later,
-                                        flags_start,
-                                        len,
-                                        args![ScriptTarget::ES2025.string().to_lowercase()],
-                                    );
                                 }
                                 self.scan_expected_char(':' as i32);
                                 is_previous_term_quantifiable = true;
@@ -765,23 +709,6 @@ impl<'a, 't> RegExpParser<'a, 't> {
             );
         } else {
             // A previous definition can only have come from a mutually exclusive alternative.
-            // Below ES2018 the group itself is already reported, so don't stack a second error on it.
-            if self
-                .group_specifiers
-                .get(self.scanner.token_value())
-                .copied()
-                .unwrap_or(false)
-                && self.scanner.language_version() >= ScriptTarget::ES2018
-                && self.scanner.language_version() < ScriptTarget::ES2025
-            {
-                let len = self.pos() - token_start;
-                self.error(
-                    diag::Duplicate_named_capturing_groups_are_only_available_when_targeting_0_or_later,
-                    token_start,
-                    len,
-                    args![ScriptTarget::ES2025.string().to_lowercase()],
-                );
-            }
             let name = self.scanner.token_value().to_string();
             if let Some(last) = self.named_capturing_groups.last_mut() {
                 last.insert(name.clone(), true);

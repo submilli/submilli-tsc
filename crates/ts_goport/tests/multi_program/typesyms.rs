@@ -203,7 +203,9 @@ struct Unit {
 }
 
 fn run(project: &str, out_dir: &str) -> i32 {
-    let program = match catch_unwind(AssertUnwindSafe(|| try_load_version(project, |_| {}))) {
+    let program = match catch_unwind(AssertUnwindSafe(|| {
+        try_load_version(super::report::project_input(project))
+    })) {
         Ok(Ok(program)) => program,
         Ok(Err(message)) => {
             // Go: the dumper prints the count of config read errors, and

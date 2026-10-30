@@ -9,26 +9,6 @@
 
 use crate::frontend::prelude::*;
 
-// Go: stringutil/compare.go:9 EquateStringCaseInsensitive
-pub fn equate_string_case_insensitive(a: &str, b: &str) -> bool {
-    // !!!
-    // return a == b || strings.ToUpper(a) == strings.ToUpper(b)
-    equal_fold(a.as_bytes(), b.as_bytes())
-}
-
-// Go: stringutil/compare.go:15 EquateStringCaseSensitive
-pub fn equate_string_case_sensitive(a: &str, b: &str) -> bool {
-    a == b
-}
-
-// Go: stringutil/compare.go:19 GetStringEqualityComparer
-pub fn get_string_equality_comparer(ignore_case: bool) -> fn(&str, &str) -> bool {
-    if ignore_case {
-        return equate_string_case_insensitive;
-    }
-    equate_string_case_sensitive
-}
-
 // Go: stringutil/compare.go:26 Comparison
 pub type Comparison = i32;
 

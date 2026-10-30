@@ -303,25 +303,3 @@ pub fn change_full_extension(path: &str, new_extension: &str) -> String {
     }
     change_extension(path, new_extension)
 }
-
-// Go: tspath/extension.go:202 GetPossibleOriginalInputExtensionForExtension
-pub fn get_possible_original_input_extension_for_extension(path: &str) -> Vec<String> {
-    if file_extension_is_one_of(path, &[EXTENSION_DMTS, EXTENSION_MJS, EXTENSION_MTS]) {
-        return vec![EXTENSION_MTS.to_string(), EXTENSION_MJS.to_string()];
-    }
-    if file_extension_is_one_of(path, &[EXTENSION_DCTS, EXTENSION_CJS, EXTENSION_CTS]) {
-        return vec![EXTENSION_CTS.to_string(), EXTENSION_CJS.to_string()];
-    }
-    // Handle any custom .d.x.ts extension (e.g., .d.json.ts -> .json, .d.css.ts -> .css)
-    let ext = get_declaration_file_extension(path);
-    if !ext.is_empty() && ext != EXTENSION_DTS {
-        let inner = &ext[".d.".len()..ext.len() - ".ts".len()];
-        return vec![format!(".{inner}")];
-    }
-    vec![
-        EXTENSION_TSX.to_string(),
-        EXTENSION_TS.to_string(),
-        EXTENSION_JSX.to_string(),
-        EXTENSION_JS.to_string(),
-    ]
-}

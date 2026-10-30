@@ -32,14 +32,6 @@ impl Checker {
             return self.silent_never_type;
         }
         if is_private_identifier(left) {
-            if self.language_version
-                < LANGUAGE_FEATURE_MINIMUM_TARGET.private_names_and_class_static_blocks
-                || self.language_version
-                    < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators
-                || !self.compiler_options.get_use_define_for_class_fields()
-            {
-                self.check_external_emit_helpers(left, ExternalEmitHelpers::CLASS_PRIVATE_FIELD_IN);
-            }
             // Unlike in 'checkPrivateIdentifierExpression' we now have access to the RHS type
             // which provides us with the opportunity to emit more detailed errors
             if self.symbol_node_links.get(left).resolved_symbol.is_nil()

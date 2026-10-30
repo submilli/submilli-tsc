@@ -248,14 +248,10 @@ pub fn parsed_source_file(file: Node) -> Option<Rc<ParsedSourceFile>> {
         return super::go_frontend::unpublished_parsed_source_file(file.file_index())
             .filter(|parsed| parsed.root == file);
     }
-    program_parsed_source_file(file)
-        // PORT: bump B 2c config hand-off (api ext battery,
-        // `getConfigSourceFile` event 3): the root config that the project
-        // system parsed (Go `tsoptions.NewTsconfigSourceFileFromFilePath`).
-        .or_else(|| {
-            super::go_frontend::published_outside_parsed_source_file(file.file_index())
-                .filter(|parsed| parsed.root == file)
-        })
+    program_parsed_source_file(file).or_else(|| {
+        super::go_frontend::published_outside_parsed_source_file(file.file_index())
+            .filter(|parsed| parsed.root == file)
+    })
 }
 
 /// `parsed_source_file` for a file of a program made here that is not

@@ -475,16 +475,6 @@ impl Checker {
                                 left_type, operator, right_type, error_node, None,
                             );
                         }
-                        SyntaxKind::AsteriskAsteriskToken
-                        | SyntaxKind::AsteriskAsteriskEqualsToken => {
-                            if self.language_version < ScriptTarget::ES2016 {
-                                self.error(
-                                    error_node,
-                                    diag::Exponentiation_cannot_be_performed_on_bigint_values_unless_the_target_option_is_set_to_es2016_or_later,
-                                    args![],
-                                );
-                            }
-                        }
                         _ => {}
                     }
                     result_type = self.bigint_type;
@@ -906,9 +896,6 @@ impl Checker {
                     args![],
                 );
                 return TypeId::NIL;
-            }
-            if self.language_version < LANGUAGE_FEATURE_MINIMUM_TARGET.object_spread_rest {
-                self.check_external_emit_helpers(property, ExternalEmitHelpers::REST);
             }
             let mut non_rest_names: Vec<Node> = Vec::new();
             if !all_properties.is_nil() {
@@ -1967,8 +1954,10 @@ mod binary_chain_tests {
         .unwrap();
         let config = dir.join("tsconfig.json").to_string_lossy().into_owned();
         let run = move || {
-            let program = crate::program::try_load_version(&config, |_| {})
-                .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
+            let program = crate::program::try_load_version(
+                crate::frontend::compiler::test_config::input_of(&config),
+            )
+            .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
             let scope = crate::core::enter_program(Some(program));
             let file = program
                 .source_files()

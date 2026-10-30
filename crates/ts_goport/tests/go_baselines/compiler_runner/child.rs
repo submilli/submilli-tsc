@@ -441,9 +441,7 @@ pub fn run_compiler_tests(is_submodule: bool) {
         eprintln!("TestSubmodule: skipped: the merged layout has no TestSubmodule");
         return;
     }
-    if is_submodule
-        && crate::tsoptions::tsoptionstest::skip_if_no_type_script_submodule("TestSubmodule")
-    {
+    if is_submodule && crate::support::testutil::skip_if_no_type_script_submodule("TestSubmodule") {
         return;
     }
 

@@ -14,26 +14,6 @@ use crate::diagnostics::Message;
 use crate::prelude::*;
 
 impl Checker {
-    // Go: checker/checker.go:14274 errorSkippedOnNoEmit
-    // PORT: Go sets the flag on the diagnostic that `c.error` returns: the stored
-    // one (#4825: it can be an equal one added before). `c.error` is inlined so
-    // the flag goes on the stored diagnostic. The result is a clone of it.
-    pub fn error_skipped_on_no_emit(
-        &mut self,
-        location: Node,
-        message: &'static Message,
-        args: Vec<String>,
-    ) -> Diagnostic {
-        let mut diagnostic = new_diagnostic_for_node(location, message, args);
-        if self.serialization_level < MAX_SERIALIZATION_LEVEL {
-            let stored = self.diagnostics.add(diagnostic);
-            stored.set_skipped_on_no_emit();
-            return stored.clone();
-        }
-        diagnostic.set_skipped_on_no_emit();
-        diagnostic
-    }
-
     // Go: checker/checker.go:14280 errorOrSuggestion
     pub fn error_or_suggestion(
         &mut self,
@@ -745,20 +725,6 @@ impl Checker {
             );
             let resolved =
                 self.resolve_external_module_symbol(immediate, true /*dontResolveAlias*/);
-            if resolved.is_some()
-                && ModuleKind::NODE20 <= self.module_kind
-                && self.module_kind <= ModuleKind::NODE_NEXT
-            {
-                let module_exports = self.get_export_of_module(
-                    resolved,
-                    INTERNAL_SYMBOL_NAME_MODULE_EXPORTS,
-                    node,
-                    true, /*dontResolveAlias*/
-                );
-                if module_exports.is_some() {
-                    return module_exports;
-                }
-            }
             self.mark_symbol_of_alias_declaration_if_type_only(node, Node::NIL);
             return resolved;
         }
@@ -928,42 +894,12 @@ impl Checker {
             .find(|&d| is_source_file(d))
             .unwrap_or(Node::NIL);
         let specifier = self.get_module_specifier_for_import_or_export(node);
-        let mut export_default_symbol: SymbolId;
-        let mut export_module_dot_exports_symbol = SymbolId::NIL;
-        if self.is_shorthand_ambient_module_symbol(module_symbol) {
-            // !!! exportDefaultSymbol = moduleSymbol
-            // Does nothing?
-        } else if file.is_some()
-            && specifier.is_some()
-            && ModuleKind::NODE20 <= self.module_kind
-            && self.module_kind <= ModuleKind::NODE_NEXT
-            && self.get_emit_syntax_for_module_specifier_expression(specifier)
-                == ModuleKind::COMMON_JS
-            && get_implied_node_format_for_emit(file) == ModuleKind::ES_NEXT
-        {
-            export_module_dot_exports_symbol = self.resolve_export_by_name(
-                module_symbol,
-                INTERNAL_SYMBOL_NAME_MODULE_EXPORTS,
-                node,
-                dont_resolve_alias,
-            );
-        }
-        if export_module_dot_exports_symbol.is_some() {
-            // We have a transpiled default import where the `require` resolves to an ES module with a `module.exports` named
-            // export. With `esModuleInterop` (always enabled), this will work:
-            //
-            // const dep_1 = __importDefault(require("./dep.mjs")); // wraps like { default: require("./dep.mjs") }
-            // dep_1.default; // require("./dep.mjs") -> the `module.exports` export value
-            self.mark_symbol_of_alias_declaration_if_type_only(node, Node::NIL);
-            return export_module_dot_exports_symbol;
-        } else {
-            export_default_symbol = self.resolve_export_by_name(
-                module_symbol,
-                INTERNAL_SYMBOL_NAME_DEFAULT,
-                node,
-                dont_resolve_alias,
-            );
-        }
+        let export_default_symbol = self.resolve_export_by_name(
+            module_symbol,
+            INTERNAL_SYMBOL_NAME_DEFAULT,
+            node,
+            dont_resolve_alias,
+        );
         if specifier.is_nil() {
             return export_default_symbol;
         }
@@ -976,12 +912,12 @@ impl Checker {
         } else if is_export_specifier(node) {
             attributes = get_import_attributes(node.parent().parent());
         }
-        let import_attributes_type = self.get_type_from_import_attributes(attributes);
-        let has_default_only =
-            self.is_only_importable_as_default(specifier, module_symbol, import_attributes_type);
+        // The attributes' type is checked here first, as Go's call for
+        // `isOnlyImportableAsDefault` does.
+        self.get_type_from_import_attributes(attributes);
         let has_synthetic_default =
             self.can_have_synthetic_default(file, module_symbol, dont_resolve_alias, specifier);
-        if export_default_symbol.is_nil() && !has_synthetic_default && !has_default_only {
+        if export_default_symbol.is_nil() && !has_synthetic_default {
             if is_import_clause(node) {
                 self.report_non_default_export(module_symbol, node);
             } else {
@@ -992,7 +928,7 @@ impl Checker {
                 };
                 self.error_no_module_member_symbol(module_symbol, module_symbol, node, name);
             }
-        } else if has_synthetic_default || has_default_only {
+        } else if has_synthetic_default {
             // per emit behavior, a synthetic default overrides a "real" .default member if `__esModule` is not present
             let mut resolved =
                 self.resolve_external_module_symbol(module_symbol, dont_resolve_alias);
@@ -1253,11 +1189,7 @@ impl Checker {
                         .copied()
                         .find(|&d| is_source_file(d))
                         .unwrap_or(Node::NIL);
-                    if self.is_only_importable_as_default(
-                        module_specifier,
-                        module_symbol,
-                        import_attributes_type,
-                    ) || self.can_have_synthetic_default(
+                    if self.can_have_synthetic_default(
                         file,
                         module_symbol,
                         dont_resolve_alias,
@@ -1281,21 +1213,7 @@ impl Checker {
                         );
                     }
                 }
-                if is_import_or_export_specifier(specifier)
-                    && self.is_only_importable_as_default(
-                        module_specifier,
-                        module_symbol,
-                        import_attributes_type,
-                    )
-                    && name_text != INTERNAL_SYMBOL_NAME_DEFAULT
-                {
-                    let module_kind_string = self.module_kind.string();
-                    self.error(
-                        name,
-                        diag::Named_imports_from_a_JSON_file_into_an_ECMAScript_module_are_not_allowed_when_module_is_set_to_0,
-                        args![module_kind_string],
-                    );
-                } else if symbol.is_nil() {
+                if symbol.is_nil() {
                     self.error_no_module_member_symbol(module_symbol, target_symbol, node, name);
                 }
                 return symbol;
@@ -1416,39 +1334,6 @@ impl Checker {
         SymbolId::NIL
     }
 
-    // Go: checker/checker.go:15099 isOnlyImportableAsDefault
-    pub fn is_only_importable_as_default(
-        &mut self,
-        usage: Node,
-        mut resolved_module: SymbolId,
-        import_attributes_type: TypeId,
-    ) -> bool {
-        // In Node.js, JSON modules don't get named exports
-        if ModuleKind::NODE16 <= self.module_kind && self.module_kind <= ModuleKind::NODE_NEXT {
-            let usage_mode = self.get_emit_syntax_for_module_specifier_expression(usage);
-            if usage_mode == ModuleKind::ES_NEXT {
-                if resolved_module.is_nil() {
-                    resolved_module = self.resolve_external_module_name(
-                        usage,
-                        usage,
-                        true, /*ignoreErrors*/
-                        import_attributes_type,
-                    );
-                }
-                let mut target_file = Node::NIL;
-                if resolved_module.is_some() {
-                    target_file = get_source_file_of_module(&self.symbols, resolved_module);
-                }
-                return target_file.is_some()
-                    && (is_json_source_file(target_file)
-                        || tspath_get_declaration_file_extension(source_file_file_name(
-                            target_file,
-                        )) == ".d.json.ts");
-            }
-        }
-        false
-    }
-
     // Go: checker/checker.go:15117 canHaveSyntheticDefault
     pub fn can_have_synthetic_default(
         &mut self,
@@ -1463,14 +1348,6 @@ impl Checker {
         }
         if file.is_some() && usage_mode != ModuleKind::NONE {
             let target_mode = get_implied_node_format_for_emit(file);
-            if usage_mode == ModuleKind::ES_NEXT
-                && target_mode == ModuleKind::COMMON_JS
-                && ModuleKind::NODE16 <= self.module_kind
-                && self.module_kind <= ModuleKind::NODE_NEXT
-            {
-                // In Node.js, CommonJS modules always have a synthetic default when imported into ESM
-                return true;
-            }
             if usage_mode == ModuleKind::ES_NEXT && target_mode == ModuleKind::ES_NEXT {
                 // No matter what the `module` setting is, if we're confident that both files
                 // are ESM, there cannot be a synthetic default.
@@ -1607,44 +1484,6 @@ impl Checker {
                 );
             }
         }
-    }
-}
-
-// PORT: Go `tspath.GetDeclarationFileExtension`. The tspath package is not
-// ported as a shared module (options.rs keeps a private copy), so this file
-// keeps its own private copy with the same logic.
-// Go: tspath/extension.go:121 GetDeclarationFileExtension
-// PERF: namekeys1. Returns a slice of `file_name` or a constant, as Go does,
-// not a `String`. The ".d." search finds each '.' with `memchr`: `str::find`
-// built a `StrSearcher` on every call (about 70 M cycles of VS Code check,
-// one call per ES import through `is_only_importable_as_default`).
-fn tspath_get_declaration_file_extension(file_name: &str) -> &str {
-    let base = tspath_get_base_file_name(file_name);
-    // Go: tspath.SupportedDeclarationExtensions
-    for ext in [".d.ts", ".d.cts", ".d.mts"] {
-        if base.ends_with(ext) {
-            return ext;
-        }
-    }
-    if base.ends_with(".ts") {
-        let bytes = base.as_bytes();
-        // Go: strings.Index(base, ".d.")
-        if let Some(index) =
-            memchr::memchr_iter(b'.', bytes).find(|&i| bytes[i + 1..].starts_with(b"d."))
-        {
-            return &base[index..];
-        }
-    }
-    ""
-}
-
-// PORT: Go `tspath.GetBaseFileName` for the absolute, normalized file names
-// the program stores: the text after the last `/`, ignoring a trailing `/`.
-fn tspath_get_base_file_name(path: &str) -> &str {
-    let trimmed = path.strip_suffix('/').unwrap_or(path);
-    match trimmed.rfind('/') {
-        Some(i) => &trimmed[i + 1..],
-        None => trimmed,
     }
 }
 

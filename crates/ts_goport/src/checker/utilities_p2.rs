@@ -1426,59 +1426,6 @@ pub fn create_module_not_found_chain_with<M: std::borrow::Borrow<FxHashMap<Strin
     }
 }
 
-// Go: checker/utilities.go:1954 CreateModeMismatchDetails
-// CreateModeMismatchDetails computes the diagnostic message and arguments for a mode-mismatch
-// error chain entry. This is shared between the checker (initial diagnostic creation) and the
-// incremental builder (repopulation of cached diagnostics).
-// Mirrors createModeMismatchDetails in the TypeScript compiler's utilities.ts.
-// PORT: `program` is unused for the same reason as in
-// `create_module_not_found_chain`.
-pub fn create_mode_mismatch_details(_program: &GoProgram, file: Node) -> DiagnosticDetails {
-    let ext = tspath_up2::try_get_extension_from_path(source_file_file_name(file));
-    let target_ext = if ext == tspath_up2::EXTENSION_TS {
-        tspath_up2::EXTENSION_MTS
-    } else if ext == tspath_up2::EXTENSION_JS {
-        tspath_up2::EXTENSION_MJS
-    } else {
-        ""
-    };
-    let meta = get_source_file_meta_data(&source_file_info(file).path);
-    let package_json_type = &meta.package_json_type;
-    let package_json_directory = &meta.package_json_directory;
-
-    if !package_json_directory.is_empty() && package_json_type.is_empty() {
-        if !target_ext.is_empty() {
-            return DiagnosticDetails {
-                message: diag::To_convert_this_file_to_an_ECMAScript_module_change_its_file_extension_to_0_or_add_the_field_type_Colon_module_to_1,
-                args: vec![target_ext.to_string(), crate::frontend::tspath::combine_paths(package_json_directory, &["package.json"])],
-            };
-        }
-        return DiagnosticDetails {
-            message: diag::To_convert_this_file_to_an_ECMAScript_module_add_the_field_type_Colon_module_to_0,
-            args: vec![crate::frontend::tspath::combine_paths(package_json_directory, &["package.json"])],
-        };
-    }
-    if !target_ext.is_empty() {
-        return DiagnosticDetails {
-            message: diag::To_convert_this_file_to_an_ECMAScript_module_change_its_file_extension_to_0_or_create_a_local_package_json_file_with_type_Colon_module,
-            args: vec![target_ext.to_string()],
-        };
-    }
-    DiagnosticDetails {
-        message: diag::To_convert_this_file_to_an_ECMAScript_module_create_a_local_package_json_file_with_type_Colon_module,
-        args: Vec::new(),
-    }
-}
-
-// Go: checker/utilities.go:1985 walkUpOuterExpressions
-pub fn walk_up_outer_expressions(node: Node) -> Node {
-    let mut parent = node.parent();
-    while parent.is_some() && is_outer_expression(parent, OuterExpressionKinds::OEK_ALL) {
-        parent = parent.parent();
-    }
-    parent
-}
-
 // Go: checker/utilities.go:1993 GetSetAccessorValueParameter
 pub fn get_set_accessor_value_parameter(accessor: Node) -> Node {
     let parameters = accessor.parameters();
@@ -1489,55 +1436,9 @@ pub fn get_set_accessor_value_parameter(accessor: Node) -> Node {
     Node::NIL
 }
 
-// PORT: private ports of the Go `tspath` extension helpers and the
-// `module.MangleScopedPackageName` / `module.GetTypesPackageName` helpers
-// used above. No shared Rust port of them exists in this crate.
+// PORT: private ports of the Go `module.MangleScopedPackageName` /
+// `module.GetTypesPackageName` helpers used above. No shared Rust port of them exists in this crate.
 mod tspath_up2 {
-    // Go: tspath/extension.go:9
-    pub const EXTENSION_TS: &str = ".ts";
-    pub const EXTENSION_TSX: &str = ".tsx";
-    pub const EXTENSION_DTS: &str = ".d.ts";
-    pub const EXTENSION_JS: &str = ".js";
-    pub const EXTENSION_JSX: &str = ".jsx";
-    pub const EXTENSION_JSON: &str = ".json";
-    pub const EXTENSION_MJS: &str = ".mjs";
-    pub const EXTENSION_MTS: &str = ".mts";
-    pub const EXTENSION_DMTS: &str = ".d.mts";
-    pub const EXTENSION_CJS: &str = ".cjs";
-    pub const EXTENSION_CTS: &str = ".cts";
-    pub const EXTENSION_DCTS: &str = ".d.cts";
-
-    // Go: tspath/extension.go:43 extensionsToRemove
-    const EXTENSIONS_TO_REMOVE: [&str; 12] = [
-        EXTENSION_DTS,
-        EXTENSION_DMTS,
-        EXTENSION_DCTS,
-        EXTENSION_MJS,
-        EXTENSION_MTS,
-        EXTENSION_CJS,
-        EXTENSION_CTS,
-        EXTENSION_TS,
-        EXTENSION_JS,
-        EXTENSION_TSX,
-        EXTENSION_JSX,
-        EXTENSION_JSON,
-    ];
-
-    // Go: tspath/path.go:1142 FileExtensionIs
-    fn file_extension_is(path: &str, extension: &str) -> bool {
-        path.len() > extension.len() && path.ends_with(extension)
-    }
-
-    // Go: tspath/extension.go:66 TryGetExtensionFromPath
-    pub fn try_get_extension_from_path(p: &str) -> &'static str {
-        for ext in EXTENSIONS_TO_REMOVE {
-            if file_extension_is(p, ext) {
-                return ext;
-            }
-        }
-        ""
-    }
-
     // Go: module/util.go:65 MangleScopedPackageName
     pub fn mangle_scoped_package_name(package_name: &str) -> String {
         if package_name.as_bytes().first() == Some(&b'@') {

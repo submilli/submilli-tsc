@@ -1264,11 +1264,14 @@ fn match_files(
 
 // Go: vfs/vfsmatch/vfsmatch.go:676 SpecMatcher
 /// Wraps multiple glob patterns for matching paths.
+// PORT: only the ported glob tests use it (`vfsmatch_tests.rs`).
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct SpecMatcher {
     patterns: Vec<GlobPattern>,
 }
 
+#[cfg(test)]
 impl SpecMatcher {
     // Go: vfs/vfsmatch/vfsmatch.go:681 (*SpecMatcher).MatchString
     /// Returns true if any pattern matches the path.
@@ -1292,6 +1295,7 @@ impl SpecMatcher {
 /// Creates a matcher for one or more glob specs.
 /// It returns a matcher that can test if paths match any of the patterns.
 /// PORT: Go returns a nil pointer for no patterns; that is `None`.
+#[cfg(test)]
 pub fn new_spec_matcher(
     specs: &[String],
     base_path: &str,

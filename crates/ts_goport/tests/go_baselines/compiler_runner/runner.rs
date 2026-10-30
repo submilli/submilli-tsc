@@ -13,20 +13,20 @@ use std::sync::OnceLock;
 
 use ts_goport::baseline::type_symbol::TestFile;
 use ts_goport::frontend::prelude::*;
-use ts_goport::frontend::tspath::to_rooted_path;
 use ts_goport::program as tsprogram;
 
 use super::go_regex;
 use super::harness::{
     CompilationResult, HarnessOptions, NamedTestConfiguration, SkipPayload, TestConfiguration,
     UnsupportedCompilerOptions, compile_files, enumerate_files, get_file_based_test_configurations,
-    set_options_from_test_config, skip_unsupported_compiler_options,
+    options_of_config, skip_unsupported_compiler_options, to_rooted_path,
 };
 use super::test_case_parser::{
     RawCompilerSettings, TestCaseContent, TestUnit, extract_compiler_settings, make_units_from_test,
 };
 use super::tsbaseline;
 use crate::support::baseline::{self, Options};
+use crate::support::directives::TestOptions;
 
 // Go: compiler_runner.go:35 srcFolder
 // Posix-style path to sources under test
@@ -283,7 +283,6 @@ pub struct CompilerTest {
     pub options: CompilerOptions,
     pub harness_options: HarnessOptions,
     pub result: CompilationResult,
-    pub ts_config_files: Vec<TestFile>,
     pub to_be_compiled: Vec<TestFile>, // equivalent to the files that will be passed on the command line
     pub other_files: Vec<TestFile>, // equivalent to other files on the file system not directly passed to the compiler (ie things that are referenced by other files)
 }
@@ -307,8 +306,6 @@ pub fn configured_name(filename: &str, configuration_name: Option<&str>) -> Stri
 pub struct CompilerTestInputs {
     pub harness_config: Option<TestConfiguration>,
     pub current_directory: String,
-    pub ts_config: Option<std::rc::Rc<ParsedCommandLine>>,
-    pub ts_config_files: Vec<TestFile>,
     pub to_be_compiled: Vec<TestFile>,
     pub other_files: Vec<TestFile>,
     pub symlinks: BTreeMap<String, String>,
@@ -334,105 +331,52 @@ pub fn new_compiler_test_inputs(
     let units = &test_content.test_unit_data;
     let mut to_be_compiled = Vec::new();
     let mut other_files = Vec::new();
-    let mut ts_config_files = Vec::new();
-    if let Some(ts_config) = &test_content.ts_config {
-        ts_config_files.push(create_harness_test_file(
-            test_content
-                .ts_config_file_unit_data
-                .as_ref()
-                .expect("a tsconfig unit"),
-            &current_directory,
-        ));
-        for unit in units {
-            if ts_config
-                .parsed_config
-                .file_names
-                .contains(&to_rooted_path(&unit.name, &current_directory))
-            {
-                to_be_compiled.push(create_harness_test_file(unit, &current_directory));
-            } else {
-                other_files.push(create_harness_test_file(unit, &current_directory));
-            }
+    if let Some(config) = harness_config.as_mut()
+        && let Some(base_url) = config.get("baseurl").cloned()
+        && !is_rooted_disk_path(&base_url)
+    {
+        config.insert(
+            "baseurl".to_string(),
+            to_rooted_path(&base_url, &current_directory),
+        );
+    }
+
+    let last_unit = units.last().expect("a test has a unit");
+    // We need to assemble the list of input files for the compiler and other related files on the 'filesystem' (ie in a multi-file test)
+    // If the last file in a test uses require or a triple slash reference we'll assume all other files will be brought in via references,
+    // otherwise, assume all files are just meant to be in the same compilation session without explicit references to one another.
+
+    if harness_config
+        .as_ref()
+        .and_then(|config| config.get("noimplicitreferences"))
+        .is_some_and(|value| !value.is_empty())
+        || last_unit.content.contains(REQUIRE_STR)
+        || go_regex::contains_reference_path(&last_unit.content)
+    {
+        to_be_compiled.push(create_harness_test_file(last_unit, &current_directory));
+        for unit in &units[..units.len() - 1] {
+            other_files.push(create_harness_test_file(unit, &current_directory));
         }
     } else {
-        if let Some(config) = harness_config.as_mut()
-            && let Some(base_url) = config.get("baseurl").cloned()
-            && !is_rooted_disk_path(&base_url)
-        {
-            config.insert(
-                "baseurl".to_string(),
-                to_rooted_path(&base_url, &current_directory),
-            );
-        }
-
-        let last_unit = units.last().expect("a test has a unit");
-        // We need to assemble the list of input files for the compiler and other related files on the 'filesystem' (ie in a multi-file test)
-        // If the last file in a test uses require or a triple slash reference we'll assume all other files will be brought in via references,
-        // otherwise, assume all files are just meant to be in the same compilation session without explicit references to one another.
-
-        if harness_config
-            .as_ref()
-            .and_then(|config| config.get("noimplicitreferences"))
-            .is_some_and(|value| !value.is_empty())
-            || last_unit.content.contains(REQUIRE_STR)
-            || go_regex::contains_reference_path(&last_unit.content)
-        {
-            to_be_compiled.push(create_harness_test_file(last_unit, &current_directory));
-            for unit in &units[..units.len() - 1] {
-                other_files.push(create_harness_test_file(unit, &current_directory));
-            }
-        } else {
-            to_be_compiled = units
-                .iter()
-                .map(|unit| create_harness_test_file(unit, &current_directory))
-                .collect();
-        }
+        to_be_compiled = units
+            .iter()
+            .map(|unit| create_harness_test_file(unit, &current_directory))
+            .collect();
     }
 
     CompilerTestInputs {
         harness_config,
         current_directory,
-        ts_config: test_content.ts_config.clone(),
-        ts_config_files,
         to_be_compiled,
         other_files,
         symlinks: test_content.symlinks,
     }
 }
 
-/// The compiler options that `CompileFiles` gives the program, without
-/// compiling. `SkipUnsupportedCompilerOptions` reads only options that the
-/// program keeps as given, so a skipped configuration is known before its
-/// compilation.
-pub fn precompute_compiler_options(inputs: &CompilerTestInputs) -> CompilerOptions {
-    let mut compiler_options = match &inputs.ts_config {
-        Some(tsconfig) => (*tsconfig.parsed_config.compiler_options).clone(),
-        None => CompilerOptions::default(),
-    };
-    if compiler_options.new_line == NewLineKind::NONE {
-        compiler_options.new_line = NewLineKind::CRLF;
-    }
-    if compiler_options.skip_default_lib_check == Tristate::Unknown {
-        compiler_options.skip_default_lib_check = Tristate::True;
-    }
-    compiler_options.no_error_truncation = Tristate::True;
-    // The harness options of `CompileFiles`: a `@currentDirectory` roots
-    // against the current directory (ts#64159).
-    let mut harness_options = HarnessOptions {
-        use_case_sensitive_file_names: true,
-        current_directory: inputs.current_directory.clone(),
-        ..HarnessOptions::default()
-    };
-    if let Some(config) = &inputs.harness_config {
-        set_options_from_test_config(
-            config,
-            &mut compiler_options,
-            &mut harness_options,
-            &inputs.current_directory,
-            false,
-        );
-    }
-    compiler_options
+/// The options of `CompileFiles`, without compiling, so a skipped
+/// configuration is known before its compilation.
+pub fn precompute_options(inputs: &CompilerTestInputs) -> TestOptions {
+    options_of_config(inputs.harness_config.as_ref(), &inputs.current_directory).0
 }
 
 // Go: compiler_runner.go:229 newCompilerTest (CompileFiles and the result)
@@ -452,7 +396,6 @@ pub fn new_compiler_test(
         &inputs.to_be_compiled,
         &inputs.other_files,
         inputs.harness_config.as_ref(),
-        inputs.ts_config.as_deref(),
         &inputs.current_directory,
         &inputs.symlinks,
     );
@@ -472,7 +415,6 @@ pub fn new_compiler_test(
         options: result.options.clone(),
         harness_options: result.harness_options.clone(),
         result,
-        ts_config_files: inputs.ts_config_files,
         to_be_compiled,
         other_files,
     }
@@ -563,9 +505,8 @@ impl CompilerTest {
             || {
                 let _scope = self.result.enter();
                 let files: Vec<TestFile> = self
-                    .ts_config_files
+                    .to_be_compiled
                     .iter()
-                    .chain(&self.to_be_compiled)
                     .chain(&self.other_files)
                     .cloned()
                     .collect();
@@ -577,7 +518,7 @@ impl CompilerTest {
                     &self.configured_name,
                     &files,
                     &diagnostics,
-                    self.result.options.pretty.is_true(),
+                    self.result.pretty,
                     &Options {
                         subfolder: suite_name.to_string(),
                         is_submodule,
@@ -1001,9 +942,7 @@ pub fn run_single_config_test(case: &ConfigCase, report: Report<'_>) {
         // PORT: Go skips (or fails, ts#64122) after the compilation; the
         // options do not change there, so the check comes first and a skipped
         // or failed configuration is not compiled.
-        if let Some(unsupported) =
-            skip_unsupported_compiler_options(&precompute_compiler_options(&inputs))
-        {
+        if let Some(unsupported) = skip_unsupported_compiler_options(&precompute_options(&inputs)) {
             return Err(unsupported);
         }
         Ok(new_compiler_test(

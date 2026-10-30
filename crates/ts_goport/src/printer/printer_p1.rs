@@ -16,10 +16,6 @@ pub struct PrinterOptions {
     pub remove_comments: bool,
     pub new_line: NewLineKind,
     pub omit_trailing_semicolon: bool,
-    pub no_emit_helpers: bool,
-    // Module                        core.ModuleKind
-    // ModuleResolution              core.ModuleResolutionKind
-    pub target: ScriptTarget,
     // PORT: Go's source map options (`SourceMap`, `InlineSourceMap`,
     // `InlineSources`, `OmitBraceSourceMapPositions`) went with the source
     // map writer (DEL-003).
@@ -225,14 +221,13 @@ pub fn new_printer(
     };
     printer.name_generator.context = Some(Rc::clone(&emit_context));
     // PORT: the Go closures capture the Printer. The Rust closures capture the
-    // Printer state that the Go methods read: the emit context, the target,
+    // Printer state that the Go methods read: the emit context,
     // `HasGlobalName` and the current source file (through a shared cell).
     // `emitContext`, `Options` and `PrintHandlers` are not reassigned after
     // construction.
     {
         let source_file = Rc::clone(&printer.name_generator_source_file);
         let emit_context = Rc::clone(&emit_context);
-        let target = printer.options.target;
         printer.name_generator.get_text_of_node =
             Some(Rc::new(move |generator: &mut NameGenerator, node: Node| {
                 let current_source_file = source_file.get();
@@ -241,7 +236,6 @@ pub fn new_printer(
                     emit_context: &emit_context,
                     current_source_file,
                     current_original: emit_context.most_original(current_source_file),
-                    target,
                     skip_trivia_memo: &skip_trivia_memo,
                 };
                 get_text_of_node_worker(generator, state, node, false).into_owned()
@@ -354,7 +348,6 @@ impl Printer {
             emit_context: &self.emit_context,
             current_source_file: self.current_source_file,
             current_original,
-            target: self.options.target,
             skip_trivia_memo: &self.skip_trivia_memo,
         };
         (state, &mut self.name_generator)
@@ -441,7 +434,6 @@ struct NodeTextState<'a> {
     current_source_file: Node,
     /// `emit_context.most_original(current_source_file)`.
     current_original: Node,
-    target: ScriptTarget,
     skip_trivia_memo: &'a SkipTriviaMemo,
 }
 
@@ -515,9 +507,6 @@ fn get_literal_text_of_node_worker(
         .intersects(EmitFlags::NO_ASCII_ESCAPING)
     {
         flags |= GetLiteralTextFlags::NEVER_ASCII_ESCAPE;
-    }
-    if state.target >= ScriptTarget::ES2021 {
-        flags |= GetLiteralTextFlags::ALLOW_NUMERIC_SEPARATOR;
     }
     // Go: core.Coalesce(sourceFile, p.currentSourceFile)
     let source_file = if source_file.is_some() {
@@ -690,7 +679,7 @@ fn can_use_original_text(node: Node, flags: GetLiteralTextFlags) -> bool {
         // We also cannot use the original text if the literal contains numeric separators, but numeric separators
         // are not permitted
         if token_flags.intersects(TokenFlags::CONTAINS_SEPARATOR) {
-            return flags.intersects(GetLiteralTextFlags::ALLOW_NUMERIC_SEPARATOR);
+            return false;
         }
     }
 

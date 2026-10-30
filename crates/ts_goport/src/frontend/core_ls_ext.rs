@@ -1,7 +1,7 @@
 //! Go `internal/core` helpers that the language service needs:
 //! core/core.go `MapNonNil`, `FirstNonZero`, `MinAllFunc`, `DiffMaps`,
 //! `DiffMapsFunc`, `CopyMapInto`, `UnorderedEqual`, `CompareBooleans`;
-//! core/typeacquisition.go `TypeAcquisition.Equals`; and
+//! and
 //! collections/ordered_map.go `DiffOrderedMaps`, `DiffOrderedMapsFunc`.
 
 use crate::frontend::prelude::*;
@@ -281,32 +281,6 @@ pub fn compare_booleans(a: bool, b: bool) -> i32 {
         return -1;
     }
     0
-}
-
-impl crate::frontend::core_ext::TypeAcquisition {
-    // Go: core/typeacquisition.go:12 Equals
-    // PORT: Go has a nil-able pointer receiver and argument, so both are
-    // `Option` (as PORTING maps `(v *X) resolve()` to
-    // `X::resolve(v: Option<&X>)`). Call it as
-    // `TypeAcquisition::equals(a.as_ref(), b.as_ref())`.
-    pub fn equals(ta: Option<&Self>, other: Option<&Self>) -> bool {
-        // Go: if ta == other (pointer compare)
-        match (ta, other) {
-            (None, None) => return true,
-            (Some(a), Some(b)) if std::ptr::eq(a, b) => return true,
-            _ => {}
-        }
-        let (Some(ta), Some(other)) = (ta, other) else {
-            return false;
-        };
-
-        // Go: slices.Equal treats nil and empty slices as equal, as `Vec` `==` does.
-        ta.enable == other.enable
-            && ta.include == other.include
-            && ta.exclude == other.exclude
-            && ta.disable_filename_based_type_acquisition
-                == other.disable_filename_based_type_acquisition
-    }
 }
 
 // Go: collections/ordered_map.go:295 DiffOrderedMaps

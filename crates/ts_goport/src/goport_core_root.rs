@@ -35,8 +35,6 @@ pub mod frontend;
 pub use goport_util::jsnum;
 pub mod modulespecifiers;
 pub mod options;
-// The JSON form of `core.CompilerOptions` (moved out of `api` in bump B wave 3).
-pub mod options_json;
 pub mod prelude;
 pub mod printer;
 pub mod program;

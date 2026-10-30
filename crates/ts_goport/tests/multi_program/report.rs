@@ -3,7 +3,7 @@
 //! from library calls (DEL-004).
 //!
 //! Go `execute/tsc/emit.go` `EmitFilesAndReportErrors`: the diagnostics of
-//! `GetDiagnosticsOfAnyProgram`, then the emit's, sorted and deduplicated,
+//! `GetDiagnosticsOfAnyProgram`, sorted and deduplicated,
 //! each written as `--pretty false` writes it (Go
 //! `diagnosticwriter.WriteFormatDiagnostic`), then the `--listFiles` names;
 //! the exit status of `EmitAndReportStatistics`.
@@ -11,57 +11,59 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use ts_goport::frontend::bundled;
+use ts_goport::frontend::compiler::ProgramInput;
 use ts_goport::frontend::diagnosticwriter::{
     FormattingOptions, Writer, write_format_diagnostics_to,
 };
-use ts_goport::frontend::tspath::{ComparePathsOptions, normalize_path};
-use ts_goport::frontend::vfs::os_current_dir;
+use ts_goport::frontend::tspath::{ComparePathsOptions, combine_paths, normalize_path};
+use ts_goport::frontend::vfs::{os_current_dir, osvfs_fs};
 use ts_goport::prelude::*;
-use ts_goport::program::emit_result::{EmitOptions, EmitResult, emit};
 
-/// Go `ExitStatusDiagnosticsPresent_OutputsSkipped`.
-const DIAGNOSTICS_PRESENT_OUTPUTS_SKIPPED: i32 = 1;
+use super::test_project::test_project_input;
+
 /// Go `ExitStatusDiagnosticsPresent_OutputsGenerated`.
 const DIAGNOSTICS_PRESENT_OUTPUTS_GENERATED: i32 = 2;
 
-/// The `goport` command line edits: `--noEmit --pretty false`.
-pub fn goport_options(options: &mut CompilerOptions) {
-    options.no_emit = Tristate::True;
-    options.pretty = Tristate::False;
+/// The program input of the project `config`, a file or a directory
+/// relative to the current directory.
+pub fn project_input(config: &str) -> ProgramInput {
+    let cwd = normalize_path(&os_current_dir().expect("current directory"));
+    let fs = bundled::wrap_fs(osvfs_fs());
+    let mut config_path = combine_paths(&cwd, &[config]);
+    if fs.directory_exists(&config_path) {
+        config_path = combine_paths(&config_path, &["tsconfig.json"]);
+    }
+    test_project_input(fs.as_ref(), &config_path, &[])
 }
 
-/// A new program version of `config` with the `goport` options.
+/// A new program version of `config`.
 pub fn load(config: &str) -> &'static GoProgram {
-    try_load_version(config, goport_options).unwrap_or_else(|e| panic!("load {config}: {e}"))
+    try_load_version(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
 }
 
 /// `load` with the checks of `program::try_load_version_checked`.
 pub fn load_checked(config: &str) -> &'static GoProgram {
-    ts_goport::program::try_load_version_checked(config, goport_options)
+    ts_goport::program::try_load_version_checked(project_input(config))
         .unwrap_or_else(|e| panic!("load {config}: {e}"))
 }
 
 /// The report of `p`: the stdout text (port form bytes) and the exit code.
 /// Panics when any unported code was hit.
 pub fn report(p: &'static GoProgram) -> (Vec<u8>, i32) {
+    report_of(p, false)
+}
+
+/// `report`, then the `--listFiles` names when `list_files`.
+pub fn report_of(p: &'static GoProgram, list_files: bool) -> (Vec<u8>, i32) {
     let _scope = enter_program(Some(p));
-    let options = options();
-    let mut diagnostics = get_diagnostics_of_any_program(
+    let diagnostics = get_diagnostics_of_any_program(
         None,
         &mut get_bind_diagnostics,
         &mut get_semantic_diagnostics,
         &mut get_global_diagnostics,
         true,
     );
-    let emit_result = if options.list_files_only.is_true() {
-        EmitResult {
-            emit_skipped: true,
-            ..EmitResult::default()
-        }
-    } else {
-        emit(EmitOptions::default())
-    };
-    diagnostics.extend(emit_result.diagnostics.iter().cloned());
     let diagnostics = sort_and_deduplicate_diagnostics(diagnostics);
 
     let cwd = normalize_path(&os_current_dir().expect("current directory"));
@@ -79,7 +81,7 @@ pub fn report(p: &'static GoProgram) -> (Vec<u8>, i32) {
         },
     );
     // Go: execute/tsc/emit.go:144 listFiles.
-    if options.list_files.is_true() || options.list_files_only.is_true() {
+    if list_files {
         for file in source_files() {
             buffer
                 .borrow_mut()
@@ -95,8 +97,6 @@ pub fn report(p: &'static GoProgram) -> (Vec<u8>, i32) {
     );
     let status = if diagnostics.is_empty() {
         0
-    } else if emit_result.emit_skipped {
-        DIAGNOSTICS_PRESENT_OUTPUTS_SKIPPED
     } else {
         DIAGNOSTICS_PRESENT_OUTPUTS_GENERATED
     };

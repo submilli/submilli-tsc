@@ -286,11 +286,6 @@ impl Checker {
         if name.is_nil() {
             return;
         }
-        self.check_collision_with_require_exports_in_generated_code(node, name);
-        self.check_collision_with_global_object_in_generated_code(node, name);
-        self.check_collision_with_global_promise_in_generated_code(node, name);
-        self.record_potential_collision_with_weak_map_set_in_generated_code(node, name);
-        self.record_potential_collision_with_reflect_in_generated_code(node, name);
         if is_class_like(node) {
             self.check_type_name_is_reserved(name, diag::Class_name_cannot_be_0);
             if !node.flags().intersects(NodeFlags::AMBIENT) {
@@ -301,276 +296,16 @@ impl Checker {
         }
     }
 
-    // Go: checker/checker.go:10691 checkCollisionWithRequireExportsInGeneratedCode
-    pub fn check_collision_with_require_exports_in_generated_code(
-        &mut self,
-        node: Node,
-        name: Node,
-    ) {
-        // No need to check for require or exports for ES6 modules and later
-        if get_emit_module_format_of_file(get_source_file_of_node(node)) >= ModuleKind::ES2015 {
-            return;
-        }
-        if name.is_nil()
-            || !self.need_collision_check_for_identifier(node, name, "require")
-                && !self.need_collision_check_for_identifier(node, name, "exports")
-        {
-            return;
-        }
-        // Uninstantiated modules shouldnt do this check
-        if is_module_declaration(node)
-            && get_module_instance_state(node) != ModuleInstanceState::INSTANTIATED
-        {
-            return;
-        }
-        // In case of variable declaration, node.parent is variable statement so look at the variable statement's parent
-        let parent = get_declaration_container(node);
-        if is_source_file(parent) && is_external_module(parent) {
-            // If the declaration happens to be in external module, report error that require and exports are reserved keywords
-            self.error_skipped_on_no_emit(
-                name,
-                diag::Duplicate_identifier_0_Compiler_reserves_name_1_in_top_level_scope_of_a_module,
-                args![declaration_name_to_string(name), declaration_name_to_string(name)],
-            );
-        }
-    }
-
-    // Go: checker/checker.go:10711 checkCollisionWithGlobalObjectInGeneratedCode
-    pub fn check_collision_with_global_object_in_generated_code(&mut self, node: Node, name: Node) {
-        if name.is_nil()
-            || is_class_like(node)
-            || !self.need_collision_check_for_identifier(node, name, "Object")
-        {
-            return;
-        }
-        // Uninstantiated modules shouldn't do this check
-        if is_module_declaration(node)
-            && get_module_instance_state(node) != ModuleInstanceState::INSTANTIATED
-        {
-            return;
-        }
-        // In case of variable declaration, node.parent is variable statement so look at the variable statement's parent
-        let parent = get_declaration_container(node);
-        if is_source_file(parent)
-            && is_external_module(parent)
-            && get_emit_module_format_of_file(parent) == ModuleKind::COMMON_JS
-        {
-            // If the declaration happens to be in external module, report error that Object is a reserved identifier.
-            self.error_skipped_on_no_emit(
-                name,
-                diag::Duplicate_identifier_0_Compiler_reserves_name_1_in_top_level_scope_of_a_module,
-                args![declaration_name_to_string(name), declaration_name_to_string(name)],
-            );
-        }
-    }
-
-    // Go: checker/checker.go:10727 needCollisionCheckForIdentifier
-    pub fn need_collision_check_for_identifier(
-        &mut self,
-        node: Node,
-        identifier: Node,
-        name: &str,
-    ) -> bool {
-        if identifier.is_some() && identifier.text() != name {
-            return false;
-        }
-        match node.kind() {
-            SyntaxKind::PropertyDeclaration
-            | SyntaxKind::PropertySignature
-            | SyntaxKind::MethodDeclaration
-            | SyntaxKind::MethodSignature
-            | SyntaxKind::GetAccessor
-            | SyntaxKind::SetAccessor
-            | SyntaxKind::PropertyAssignment => {
-                // it is ok to have member named '_super', '_this', `Promise`, etc. - member access is always qualified
-                return false;
-            }
-            _ => {}
-        }
-        if node.flags().intersects(NodeFlags::AMBIENT) {
-            // ambient context - no codegen impact
-            return false;
-        }
-        if is_import_clause(node) || is_import_equals_declaration(node) || is_import_specifier(node)
-        {
-            // type-only imports do not require collision checks against runtime values.
-            if is_type_only_import_or_export_declaration(node) {
-                return false;
-            }
-        }
-        let root = get_root_declaration(node);
-        if is_parameter_declaration(root) && node_is_missing(root.parent().body()) {
-            // just an overload - no codegen impact
-            return false;
-        }
-        true
-    }
-
-    // Go: checker/checker.go:10755 setNodeLinksForPrivateIdentifierScope
-    pub fn set_node_links_for_private_identifier_scope(&mut self, node: Node) {
-        let name = node.name();
-        if is_private_identifier(name) {
-            if self.language_version
-                < LANGUAGE_FEATURE_MINIMUM_TARGET.private_names_and_class_static_blocks
-                || self.language_version
-                    < LANGUAGE_FEATURE_MINIMUM_TARGET.class_and_class_element_decorators
-                || !self.compiler_options.get_use_define_for_class_fields()
-            {
-                let mut lexical_scope = get_enclosing_block_scope_container(node);
-                while lexical_scope.is_some() {
-                    self.node_links.get(lexical_scope).flags |=
-                        NodeCheckFlags::CONTAINS_CLASS_WITH_PRIVATE_IDENTIFIERS;
-                    lexical_scope = get_enclosing_block_scope_container(lexical_scope);
-                }
-            }
-        }
-    }
-
-    // Go: checker/checker.go:10767 recordPotentialCollisionWithWeakMapSetInGeneratedCode
-    pub fn record_potential_collision_with_weak_map_set_in_generated_code(
-        &mut self,
-        node: Node,
-        name: Node,
-    ) {
-        if self.language_version <= ScriptTarget::ES2021
-            && (self.need_collision_check_for_identifier(node, name, "WeakMap")
-                || self.need_collision_check_for_identifier(node, name, "WeakSet"))
-        {
-            self.add_deferred_diagnostic(Rc::new(move |c: &mut Checker| {
-                c.check_weak_map_set_collision(node);
-            }));
-        }
-    }
-
-    // Go: checker/checker.go:10776 checkWeakMapSetCollision
-    pub fn check_weak_map_set_collision(&mut self, node: Node) {
-        let enclosing_block_scope = get_enclosing_block_scope_container(node);
-        if self
-            .node_links
-            .get(enclosing_block_scope)
-            .flags
-            .intersects(NodeCheckFlags::CONTAINS_CLASS_WITH_PRIVATE_IDENTIFIERS)
-        {
-            let name = node.name();
-            if name.is_some() && is_identifier(name) {
-                self.error_skipped_on_no_emit(
-                    node,
-                    diag::Compiler_reserves_name_0_when_emitting_private_identifier_downlevel,
-                    args![name.text()],
-                );
-            }
-        }
-    }
-
-    // Go: checker/checker.go:10786 checkCollisionWithGlobalPromiseInGeneratedCode
-    pub fn check_collision_with_global_promise_in_generated_code(
-        &mut self,
-        node: Node,
-        name: Node,
-    ) {
-        if name.is_nil()
-            || self.language_version >= ScriptTarget::ES2017
-            || !self.need_collision_check_for_identifier(node, name, "Promise")
-        {
-            return;
-        }
-        // Uninstantiated modules shouldn't do this check
-        if is_module_declaration(node)
-            && get_module_instance_state(node) != ModuleInstanceState::INSTANTIATED
-        {
-            return;
-        }
-        // In case of variable declaration, node.parent is variable statement so look at the variable statement's parent
-        let parent = get_declaration_container(node);
-        if is_source_file(parent)
-            && is_external_module(parent)
-            && parent.flags().intersects(NodeFlags::HAS_ASYNC_FUNCTIONS)
-        {
-            // If the declaration happens to be in external module, report error that Promise is a reserved identifier.
-            self.error_skipped_on_no_emit(
-                name,
-                diag::Duplicate_identifier_0_Compiler_reserves_name_1_in_top_level_scope_of_a_module_containing_async_functions,
-                args![declaration_name_to_string(name), declaration_name_to_string(name)],
-            );
-        }
-    }
-
-    // Go: checker/checker.go:10802 recordPotentialCollisionWithReflectInGeneratedCode
-    pub fn record_potential_collision_with_reflect_in_generated_code(
-        &mut self,
-        node: Node,
-        name: Node,
-    ) {
-        if name.is_some()
-            && self.language_version <= ScriptTarget::ES2021
-            && self.need_collision_check_for_identifier(node, name, "Reflect")
-        {
-            self.add_deferred_diagnostic(Rc::new(move |c: &mut Checker| {
-                c.check_reflect_collision(node);
-            }));
-        }
-    }
-
-    // Go: checker/checker.go:10810 checkReflectCollision
-    pub fn check_reflect_collision(&mut self, node: Node) {
-        let mut has_collision = false;
-        if is_class_expression(node) {
-            // ClassExpression names don't contribute to their containers, but do matter for any of their block-scoped members.
-            for member in node.members().iter() {
-                if self
-                    .node_links
-                    .get(member)
-                    .flags
-                    .intersects(NodeCheckFlags::CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER)
-                {
-                    has_collision = true;
-                    break;
-                }
-            }
-        } else if is_function_expression(node) {
-            // FunctionExpression names don't contribute to their containers, but do matter for their contents
-            if self
-                .node_links
-                .get(node)
-                .flags
-                .intersects(NodeCheckFlags::CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER)
-            {
-                has_collision = true;
-            }
-        } else {
-            let container = get_enclosing_block_scope_container(node);
-            if container.is_some()
-                && self
-                    .node_links
-                    .get(container)
-                    .flags
-                    .intersects(NodeCheckFlags::CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER)
-            {
-                has_collision = true;
-            }
-        }
-        if has_collision {
-            let name = node.name();
-            if name.is_some() && is_identifier(name) {
-                self.error_skipped_on_no_emit(
-                    node,
-                    diag::Duplicate_identifier_0_Compiler_reserves_name_1_when_emitting_super_references_in_static_initializers,
-                    args![declaration_name_to_string(name), "Reflect"],
-                );
-            }
-        }
-    }
-
     // Go: checker/checker.go:10839 checkClassNameCollisionWithObject
     pub fn check_class_name_collision_with_object(&mut self, name: Node) {
         if name.text() == "Object"
-            && get_emit_module_format_of_file(get_source_file_of_node(name)) < ModuleKind::ES2015
+            && get_emit_module_format_of_file(get_source_file_of_node(name))
+                == ModuleKind::COMMON_JS
         {
-            let module_kind = self.module_kind.string();
             self.error(
                 name,
                 diag::Class_name_cannot_be_Object_when_targeting_ES5_and_above_with_module_0,
-                args![module_kind],
+                args!["ESNext"],
             );
         }
     }
@@ -910,25 +645,6 @@ impl Checker {
 
     // Go: checker/checker.go:11015 checkImportMetaProperty
     pub fn check_import_meta_property(&mut self, node: Node) -> TypeId {
-        if ModuleKind::NODE16 <= self.module_kind && self.module_kind <= ModuleKind::NODE_NEXT {
-            // PORT: Go `ast.GetSourceFileOfNode(node).Path()` is the SourceFile
-            // `path` field, read through `source_file_info`.
-            let source_file_meta_data =
-                get_source_file_meta_data(&source_file_info(get_source_file_of_node(node)).path);
-            if source_file_meta_data.implied_node_format != ModuleKind::ES_NEXT {
-                self.error(
-                    node,
-                    diag::The_import_meta_meta_property_is_not_allowed_in_files_which_will_build_into_CommonJS_output,
-                    args![],
-                );
-            }
-        } else if self.module_kind < ModuleKind::ES2020 && self.module_kind != ModuleKind::SYSTEM {
-            self.error(
-                node,
-                diag::The_import_meta_meta_property_is_only_allowed_when_the_module_option_is_es2020_es2022_esnext_system_node16_node18_node20_or_nodenext,
-                args![],
-            );
-        }
         let file = get_source_file_of_node(node);
         debug_assert!(
             file.flags()
@@ -1232,17 +948,6 @@ impl Checker {
             return self.any_type;
         }
         let is_async = function_flags.intersects(FunctionFlags::ASYNC);
-        if node.asterisk_token().is_some() {
-            // Async generator functions prior to ES2018 require the __await, __asyncDelegator,
-            // and __asyncValues helpers
-            if is_async && self.language_version < LANGUAGE_FEATURE_MINIMUM_TARGET.async_generators
-            {
-                self.check_external_emit_helpers(
-                    node,
-                    ExternalEmitHelpers::ASYNC_DELEGATOR_INCLUDES,
-                );
-            }
-        }
         // There is no point in doing an assignability check if the function
         // has no explicit return type because the return type is directly computed
         // from the yield expressions.

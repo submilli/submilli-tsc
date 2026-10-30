@@ -12,15 +12,13 @@ pub use crate::frontend::packagejson::*;
 pub use crate::frontend::parser::*;
 pub use crate::frontend::scanner::*;
 pub use crate::frontend::semver::*;
-pub use crate::frontend::tsoptions::*;
 pub use crate::frontend::tspath::*;
 pub use crate::frontend::vfs::*;
 pub use crate::prelude::*;
 
 // Names that exist in both the crate prelude and the frontend.
-pub use crate::frontend::outputpaths::*;
 // Go `internal/symlinks` is ported in modulespecifiers.
-pub use crate::frontend::compiler::{get_source_files_to_emit, source_file_may_be_emitted};
+pub use crate::frontend::compiler::source_file_may_be_emitted;
 pub use crate::frontend::module::types;
 pub use crate::frontend::parser::jsdoc;
 pub use crate::frontend::parser::utilities;

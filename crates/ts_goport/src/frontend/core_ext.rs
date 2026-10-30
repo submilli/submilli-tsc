@@ -1,63 +1,6 @@
 //! Go `core` and `ast` pieces that only the frontend needs.
 
-use crate::frontend::json_ext::unmarshal_struct_fields;
 use crate::frontend::prelude::*;
-
-// Go: core/options_generated.go:853 TypeAcquisition (ts#64457 generates it)
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TypeAcquisition {
-    pub enable: Tristate,
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
-    pub disable_filename_based_type_acquisition: Tristate,
-}
-
-// Go: core/projectreference.go:5 ProjectReference
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProjectReference {
-    // Path is a normalized path on disk.
-    pub path: String,
-    // OriginalPath is the path as it was originally written.
-    pub original_path: String,
-    // Circular indicates that this reference is intended to form a circularity.
-    pub circular: bool,
-}
-
-// Go: core/projectreference.go:5 ProjectReference (JSON v2 struct marshaler)
-// PORT: Go marshals the struct by reflection in field order with the tags
-// `json:"path"`, `json:"originalPath,omitempty"` and
-// `json:"circular,omitempty"` (tsgo#4627, ts#64326). v2 `omitempty` drops an
-// empty string but writes `false`.
-impl MarshalerTo for ProjectReference {
-    fn marshal_json_to(&self, enc: &mut String) -> Result<(), JsonError> {
-        enc.push_str("{\"path\":");
-        self.path.marshal_json_to(enc)?;
-        // `path` is written, so each later member needs a comma.
-        let mut first = false;
-        crate::options_json::marshal_field_omitempty(
-            enc,
-            &mut first,
-            "originalPath",
-            &self.original_path,
-        )?;
-        crate::options_json::marshal_field_omitempty(enc, &mut first, "circular", &self.circular)?;
-        enc.push('}');
-        Ok(())
-    }
-}
-
-// Go: core/projectreference.go:14 ResolveProjectReferencePath
-pub fn resolve_project_reference_path(r: &ProjectReference) -> String {
-    resolve_config_file_name_of_project_reference(&r.path)
-}
-
-// Go: core/projectreference.go:18 ResolveConfigFileNameOfProjectReference
-pub fn resolve_config_file_name_of_project_reference(path: &str) -> String {
-    if file_extension_is(path, EXTENSION_JSON) {
-        return path.to_string();
-    }
-    combine_paths(path, &["tsconfig.json"])
-}
 
 /// Go interface `ast.HasFileName`.
 pub trait HasFileName {
@@ -116,25 +59,4 @@ pub fn ensure_script_kind_from_file_name(file_name: &str) -> ScriptKind {
         return kind;
     }
     ScriptKind::TS
-}
-
-// PORT: Go decodes `core.ProjectReference` by reflection (the fields
-// `path`, `originalPath` and `circular`); only the api decodes it. The
-// impl is here, with the type: the api is in the upper crate (orphan rule).
-impl UnmarshalerFrom for ProjectReference {
-    fn unmarshal_json_from(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
-        let is_object = unmarshal_struct_fields(dec, "core.ProjectReference", |name, dec| {
-            match name {
-                "path" => json_unmarshal_decode(dec, &mut self.path)?,
-                "originalPath" => json_unmarshal_decode(dec, &mut self.original_path)?,
-                "circular" => json_unmarshal_decode(dec, &mut self.circular)?,
-                _ => return Ok(false),
-            }
-            Ok(true)
-        })?;
-        if !is_object {
-            *self = ProjectReference::default();
-        }
-        Ok(())
-    }
 }

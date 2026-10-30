@@ -69,7 +69,7 @@ impl ProcessingDiagnostic {
                             .unwrap_or(without_prefix);
                         let suggestion = get_spelling_suggestion_for_strings(
                             unqualified_lib_name,
-                            LIBS.iter().cloned(),
+                            LIB_MAP.iter().map(|(name, _)| (*name).to_string()),
                         );
                         let message = if !suggestion.is_empty() {
                             diag::Cannot_find_lib_definition_for_0_Did_you_mean_1
@@ -122,10 +122,6 @@ impl ProcessingDiagnostic {
         let mut seen_reasons: FxHashSet<*const FileIncludeReason> = FxHashSet::default();
         if let Some(reason) = &diag.diagnostic_reason
             && reason.is_referenced_file()
-            && !program
-                .include_processor
-                .get_reference_location(reason, program)
-                .is_synthetic
         {
             preferred_location = Some(reason.clone());
         }
@@ -136,13 +132,7 @@ impl ProcessingDiagnostic {
             |include_reason: &Rc<FileIncludeReason>,
              preferred_location: &mut Option<Rc<FileIncludeReason>>,
              related_info: &mut Option<Vec<Diagnostic>>| {
-                if preferred_location.is_none()
-                    && include_reason.is_referenced_file()
-                    && !program
-                        .include_processor
-                        .get_reference_location(include_reason, program)
-                        .is_synthetic
-                {
+                if preferred_location.is_none() && include_reason.is_referenced_file() {
                     *preferred_location = Some(include_reason.clone());
                 } else if !preferred_location
                     .as_ref()

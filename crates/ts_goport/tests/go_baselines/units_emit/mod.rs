@@ -1,5 +1,5 @@
 //! Rust ports of the Go compiler and emit unit tests (sub-track S3): ast,
-//! scanner, parser, module, modulespecifiers, outputpaths, compiler,
+//! scanner, parser, module, modulespecifiers, compiler,
 //! checker and printer, with the Go test helpers testutil/parsetestutil and
 //! testutil/emittestutil. The sourcemap and transformers/tstransforms tests
 //! went with emit (DEL-003), the execute/build, execute/incremental,
@@ -25,7 +25,6 @@ mod checker_tests;
 mod childprog;
 mod emittestutil;
 mod module_tests;
-mod outputpaths_tests;
 mod parsetestutil;
 mod printer_emit;
 mod printer_misc;

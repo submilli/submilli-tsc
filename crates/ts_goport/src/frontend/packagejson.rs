@@ -576,7 +576,6 @@ pub struct HeaderFields {
 // Go: packagejson.go:14 PathFields
 #[derive(Clone, Debug, Default)]
 pub struct PathFields {
-    pub ts_config: Expected<String>,
     pub main: Expected<String>,
     pub types: Expected<String>,
     pub typings: Expected<String>,
@@ -770,7 +769,6 @@ impl Fields {
             "name" => json_unmarshal_decode(dec, &mut self.header_fields.name)?,
             "version" => json_unmarshal_decode(dec, &mut self.header_fields.version)?,
             "type" => json_unmarshal_decode(dec, &mut self.header_fields.type_)?,
-            "tsconfig" => json_unmarshal_decode(dec, &mut self.path_fields.ts_config)?,
             "main" => json_unmarshal_decode(dec, &mut self.path_fields.main)?,
             "types" => json_unmarshal_decode(dec, &mut self.path_fields.types)?,
             "typings" => json_unmarshal_decode(dec, &mut self.path_fields.typings)?,

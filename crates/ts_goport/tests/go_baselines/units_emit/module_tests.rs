@@ -20,7 +20,6 @@ use ts_goport::frontend::module::{
 };
 use ts_goport::frontend::tspath::{self, Path};
 use ts_goport::frontend::vfs::{Fs, Replacements, wrapvfs_wrap};
-use ts_goport::modulespecifiers::deps::OutputPathsHost;
 use ts_goport::modulespecifiers::packagejson::InfoCacheEntry;
 use ts_goport::modulespecifiers::symlinks::{KnownDirectoryLink, KnownSymlinks};
 use ts_goport::modulespecifiers::{
@@ -49,14 +48,9 @@ impl ResolutionHost for ResolutionHostStub {
 }
 
 /// Go `&core.CompilerOptions{ModuleResolution: Bundler, Module: ESNext,
-/// Target: ESNext}`.
+/// Target: ESNext}`, which are the fixed values now.
 fn bundler_options() -> Rc<CompilerOptions> {
-    Rc::new(CompilerOptions {
-        module_resolution: ModuleResolutionKind::BUNDLER,
-        module: ModuleKind::ES_NEXT,
-        target: ScriptTarget::ES_NEXT,
-        ..Default::default()
-    })
+    Rc::new(CompilerOptions::default())
 }
 
 /// Go `module.NewResolver(module.ResolverOptions{Host: host, CompilerOptions:
@@ -119,10 +113,7 @@ fn test_types_versions_need_the_package_file_in_the_package_like_go() {
         });
         let resolver = new_resolver(ResolverOptions {
             host: Some(host),
-            compiler_options: Some(Rc::new(CompilerOptions {
-                module_resolution: ModuleResolutionKind::NODE10,
-                ..Default::default()
-            })),
+            compiler_options: Some(Rc::new(CompilerOptions::default())),
             ..Default::default()
         });
         let (r, _, _) = resolver.resolve_module_name(name, "/p/main.ts", ModuleKind::COMMON_JS);
@@ -204,10 +195,7 @@ fn test_resolution_data_caches() {
     });
     let resolver = new_resolver(ResolverOptions {
         host: Some(old_host.clone()),
-        compiler_options: Some(Rc::new(CompilerOptions {
-            module: ModuleKind::NODE_NEXT,
-            ..Default::default()
-        })),
+        compiler_options: Some(Rc::new(CompilerOptions::default())),
         ..Default::default()
     });
     let (resolved, _, err) =
@@ -445,10 +433,7 @@ fn test_resolve_dynamic_dotted_directory() {
     const TARGET_FILE: &str = "^/~ts-uri~/custom/ts-nul-authority/src/~ts-uri-escape~7e74732d7572692d6573636170657e6469722e6a73~/index.ts";
     let resolver = new_dynamic_resolver(
         &[(SOURCE_FILE, ""), (TARGET_FILE, "export const value = 1;")],
-        CompilerOptions {
-            module: ModuleKind::COMMON_JS,
-            ..(*bundler_options()).clone()
-        },
+        (*bundler_options()).clone(),
     );
     let resolved = resolved_file(
         &resolver,
@@ -868,10 +853,7 @@ fn test_root_dirs_preserves_relative_directory_intent() {
                 ],
                 true,
                 "c:/",
-                CompilerOptions {
-                    module: ModuleKind::COMMON_JS,
-                    ..bundler_options_with_root_dirs(&[source_root, target_root])
-                },
+                bundler_options_with_root_dirs(&[source_root, target_root]),
             );
             let module_name =
                 if name.contains("empty suffix") || name == "literal empty segment to dynamic" {
@@ -1681,11 +1663,7 @@ fn test_static_resolver() {
     });
     let fallback: Rc<dyn Resolver> = Rc::new(new_resolver(ResolverOptions {
         host: Some(host),
-        compiler_options: Some(Rc::new(CompilerOptions {
-            module: ModuleKind::ES_NEXT,
-            module_resolution: ModuleResolutionKind::BUNDLER,
-            ..Default::default()
-        })),
+        compiler_options: Some(Rc::new(CompilerOptions::default())),
         ..Default::default()
     }));
     let esm = ResolutionMode::ESM;
@@ -1821,24 +1799,9 @@ struct MockModuleSpecifierGenerationHost {
     redirect_targets: Vec<String>,
 }
 
-impl OutputPathsHost for MockModuleSpecifierGenerationHost {
-    fn common_source_directory(&self) -> String {
-        self.current_dir.clone()
-    }
-    fn get_current_directory(&self) -> String {
-        self.current_dir.clone()
-    }
-    fn use_case_sensitive_file_names(&self) -> bool {
-        self.use_case_sensitive_file_names
-    }
-}
-
 impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
     fn get_symlink_cache(&self) -> Option<Rc<KnownSymlinks>> {
         self.symlink_cache.clone()
-    }
-    fn common_source_directory(&self) -> String {
-        self.current_dir.clone()
     }
     fn get_global_typings_cache_location(&self) -> String {
         self.global_typings_cache_location.clone()
@@ -1878,9 +1841,6 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
     }
     fn get_mode_for_usage_location(&self, _file: Node, _module_specifier: Node) -> ResolutionMode {
         ResolutionMode::NONE
-    }
-    fn as_output_paths_host(&self) -> &dyn OutputPathsHost {
-        self
     }
 }
 
@@ -2145,10 +2105,7 @@ fn get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
             let mut paths = IndexMap::new();
             paths.insert(key.to_string(), Some(vec!["./src/lib/*".to_string()]));
             let options = CompilerOptions {
-                module: ModuleKind::COMMON_JS,
-                target: ScriptTarget::ES2020,
                 paths: Some(paths),
-                paths_base_path: "/project".to_string(),
                 ..Default::default()
             };
             let got = get_module_specifier(

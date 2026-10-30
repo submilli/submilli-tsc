@@ -21,10 +21,8 @@ use std::path::Path;
 
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{ProgramOptions, new_cached_fs_compiler_host};
-use ts_goport::frontend::tsoptions::{ParseConfigHost, get_parsed_command_line_of_config_file};
-use ts_goport::frontend::tspath::{combine_paths, normalize_path};
-use ts_goport::frontend::vfs::{Fs, os_current_dir, osvfs_fs};
-use ts_goport::prelude::{CompilerOptions, Tristate};
+use ts_goport::frontend::tspath::normalize_path;
+use ts_goport::frontend::vfs::{os_current_dir, osvfs_fs};
 use ts_goport::program::install_new_program;
 use ts_goport::scanner_util::go_string_bytes;
 
@@ -128,22 +126,6 @@ pub fn child_entry() {
     std::process::exit(code);
 }
 
-/// The file system and current directory of the config parse.
-struct ConfigHost {
-    fs: std::rc::Rc<dyn Fs>,
-    current_directory: String,
-}
-
-impl ParseConfigHost for ConfigHost {
-    fn fs(&self) -> std::rc::Rc<dyn Fs> {
-        self.fs.clone()
-    }
-
-    fn get_current_directory(&self) -> String {
-        self.current_directory.clone()
-    }
-}
-
 /// The `fresh` driver: `goport -p <tsconfig> [--listFiles]`.
 fn fresh(args: &[String], stdout: &mut String) -> i32 {
     let (config, list_files) = match args {
@@ -155,38 +137,18 @@ fn fresh(args: &[String], stdout: &mut String) -> i32 {
     // system (`bundled.WrapFS(osvfs.FS())`, the bundled libs).
     let cwd = normalize_path(&os_current_dir().expect("current directory"));
     let fs = bundled::wrap_fs(osvfs_fs());
-    let mut config_path = combine_paths(&cwd, &[config.as_str()]);
-    if fs.directory_exists(&config_path) {
-        config_path = combine_paths(&config_path, &["tsconfig.json"]);
-    }
-    let mut command_line_options = CompilerOptions::default();
-    super::report::goport_options(&mut command_line_options);
-    if list_files {
-        command_line_options.list_files = Tristate::True;
-    }
-    let host = ConfigHost {
-        fs: fs.clone(),
-        current_directory: cwd.clone(),
-    };
-    let (parsed, errors) = get_parsed_command_line_of_config_file(
-        &config_path,
-        Some(&command_line_options),
-        None,
-        &host,
-        None,
-    );
-    assert!(errors.is_empty(), "config errors: {errors:?}");
+    let input = super::report::project_input(config);
     let compiler_host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
     let program = install_new_program(ProgramOptions {
         host: compiler_host,
-        config: std::rc::Rc::new(parsed.expect("a parsed config")),
+        config: std::rc::Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
         skip_module_resolution: false,
     })
     .unwrap_or_else(|e| panic!("load {config}: {e}"));
-    let (text, status) = super::report::report(program);
+    let (text, status) = super::report::report_of(program, list_files);
     stdout.push_str(&String::from_utf8(text).expect("port form text"));
     status
 }

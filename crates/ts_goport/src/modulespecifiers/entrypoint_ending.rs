@@ -20,7 +20,6 @@ use super::util::get_js_extension_for_declaration_file_extension;
 pub fn process_entrypoint_ending(
     entrypoint: &ResolvedEntrypoint,
     prefs: &UserPreferences,
-    host: &dyn ModuleSpecifierGenerationHost,
     options: &CompilerOptions,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
     allowed_endings: &[ModuleSpecifierEnding],
@@ -33,14 +32,8 @@ pub fn process_entrypoint_ending(
     let computed_endings: Vec<ModuleSpecifierEnding>;
     let mut allowed_endings = allowed_endings;
     if allowed_endings.is_empty() {
-        computed_endings = get_allowed_endings_in_preferred_order(
-            prefs,
-            host,
-            options,
-            importing_source_file,
-            "",
-            host.get_default_resolution_mode_for_file(importing_source_file.node()),
-        );
+        computed_endings =
+            get_allowed_endings_in_preferred_order(prefs, options, importing_source_file, "");
         allowed_endings = &computed_endings;
     }
 

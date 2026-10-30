@@ -56,23 +56,6 @@ impl Checker {
         }
         false
     }
-
-    // Go: checker/grammarchecks.go:47 grammarErrorOnNodeSkippedOnNoEmit
-    pub fn grammar_error_on_node_skipped_on_no_emit(
-        &mut self,
-        node: Node,
-        message: &'static Message,
-        args: Vec<String>,
-    ) -> bool {
-        let source_file = get_source_file_of_node(node);
-        if !self.has_parse_diagnostics(source_file) {
-            let mut d = new_diagnostic_for_node(node, message, args);
-            d.set_skipped_on_no_emit();
-            self.add_diagnostic(d);
-            return true;
-        }
-        false
-    }
 }
 
 impl Checker {
@@ -93,7 +76,6 @@ impl Checker {
                 Rc::new(RefCell::new(Vec::new()));
             let text = source_file_text(source_file);
             let mut reg_exp_scanner = crate::frontend::scanner::new_scanner();
-            reg_exp_scanner.set_script_target(self.language_version);
             let sink = reports.clone();
             reg_exp_scanner.set_on_error(Some(Box::new(
                 move |message: &'static Message, start: i32, length: i32, args: Vec<String>| {
@@ -1195,75 +1177,73 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:722 checkGrammarForUseStrictSimpleParameterList
     pub fn check_grammar_for_use_strict_simple_parameter_list(&mut self, node: Node) -> bool {
-        if self.language_version >= ScriptTarget::ES2016 {
-            let body = node.body();
-            let mut use_strict_directive = Node::NIL;
-            if body.is_some() && is_block(body) {
-                // PERF: portonly1 item 3. Go passes `body.Statements()`
-                // (grammarchecks.go:727) with no copy; the port read the
-                // statements into a new Vec for each function. This is Go
-                // binder.go:1360 `FindUseStrictPrologue` on the statements in
-                // place (`find_use_strict_prologue` takes a slice, and
-                // `binder_p2.rs` is a key source of the lib blobs).
-                let source_file = get_source_file_of_node(node);
-                for statement in body.statements() {
-                    if !is_prologue_directive(statement) {
-                        break;
-                    }
-                    if is_use_strict_prologue_directive(source_file, statement) {
-                        use_strict_directive = statement;
-                        break;
-                    }
+        let body = node.body();
+        let mut use_strict_directive = Node::NIL;
+        if body.is_some() && is_block(body) {
+            // PERF: portonly1 item 3. Go passes `body.Statements()`
+            // (grammarchecks.go:727) with no copy; the port read the
+            // statements into a new Vec for each function. This is Go
+            // binder.go:1360 `FindUseStrictPrologue` on the statements in
+            // place (`find_use_strict_prologue` takes a slice, and
+            // `binder_p2.rs` is a key source of the lib blobs).
+            let source_file = get_source_file_of_node(node);
+            for statement in body.statements() {
+                if !is_prologue_directive(statement) {
+                    break;
+                }
+                if is_use_strict_prologue_directive(source_file, statement) {
+                    use_strict_directive = statement;
+                    break;
                 }
             }
-            if use_strict_directive.is_some() {
-                let non_simple_parameters: Vec<Node> = node
-                    .parameters()
-                    .iter()
-                    .filter(|&parameter| {
-                        parameter.initializer().is_some()
-                            || is_binding_pattern(parameter.name())
-                            || is_rest_parameter(parameter)
-                    })
-                    .collect();
-                if !non_simple_parameters.is_empty() {
-                    for &parameter in &non_simple_parameters {
-                        // PORT: Go `c.error(...)` then mutates the stored
-                        // diagnostic; the related info is attached before the add.
-                        let mut err = new_diagnostic_for_node(
-                            parameter,
-                            diag::This_parameter_is_not_allowed_with_use_strict_directive,
-                            args![],
-                        );
-                        err.add_related_info(Some(create_diagnostic_for_node(
-                            use_strict_directive,
-                            diag::X_use_strict_directive_used_here,
-                            args![],
-                        )));
-                        self.add_diagnostic(err);
-                    }
-
+        }
+        if use_strict_directive.is_some() {
+            let non_simple_parameters: Vec<Node> = node
+                .parameters()
+                .iter()
+                .filter(|&parameter| {
+                    parameter.initializer().is_some()
+                        || is_binding_pattern(parameter.name())
+                        || is_rest_parameter(parameter)
+                })
+                .collect();
+            if !non_simple_parameters.is_empty() {
+                for &parameter in &non_simple_parameters {
+                    // PORT: Go `c.error(...)` then mutates the stored
+                    // diagnostic; the related info is attached before the add.
                     let mut err = new_diagnostic_for_node(
-                        use_strict_directive,
-                        diag::X_use_strict_directive_cannot_be_used_with_non_simple_parameter_list,
+                        parameter,
+                        diag::This_parameter_is_not_allowed_with_use_strict_directive,
                         args![],
                     );
-                    for (index, &parameter) in non_simple_parameters.iter().enumerate() {
-                        let related_message = if index == 0 {
-                            diag::Non_simple_parameter_declared_here
-                        } else {
-                            diag::X_and_here
-                        };
-                        err.add_related_info(Some(create_diagnostic_for_node(
-                            parameter,
-                            related_message,
-                            args![],
-                        )));
-                    }
+                    err.add_related_info(Some(create_diagnostic_for_node(
+                        use_strict_directive,
+                        diag::X_use_strict_directive_used_here,
+                        args![],
+                    )));
                     self.add_diagnostic(err);
-
-                    return true;
                 }
+
+                let mut err = new_diagnostic_for_node(
+                    use_strict_directive,
+                    diag::X_use_strict_directive_cannot_be_used_with_non_simple_parameter_list,
+                    args![],
+                );
+                for (index, &parameter) in non_simple_parameters.iter().enumerate() {
+                    let related_message = if index == 0 {
+                        diag::Non_simple_parameter_declared_here
+                    } else {
+                        diag::X_and_here
+                    };
+                    err.add_related_info(Some(create_diagnostic_for_node(
+                        parameter,
+                        related_message,
+                        args![],
+                    )));
+                }
+                self.add_diagnostic(err);
+
+                return true;
             }
         }
         false

@@ -6,13 +6,11 @@ use super::tspath;
 use super::types::*;
 
 // Go: modulespecifiers/preferences.go:14 shouldAllowImportingTsExtension
-// Program errors validate that `noEmit` or `emitDeclarationOnly` is also set,
-// so this function doesn't check them to avoid propagating errors.
 pub(crate) fn should_allow_importing_ts_extension(
     compiler_options: &CompilerOptions,
     from_file_name: &str,
 ) -> bool {
-    compiler_options.get_allow_importing_ts_extensions()
+    compiler_options.allow_importing_ts_extensions.is_true()
         || !from_file_name.is_empty() && tspath::is_declaration_file_name(from_file_name)
 }
 
@@ -34,9 +32,7 @@ fn uses_extensions_on_imports(file: &dyn SourceFileForSpecifierGeneration) -> bo
 
 // Go: modulespecifiers/preferences.go:28 inferPreference
 fn infer_preference(
-    resolution_mode: ResolutionMode,
     source_file: Option<&dyn SourceFileForSpecifierGeneration>,
-    module_resolution_is_node_next: bool,
 ) -> ModuleSpecifierEnding {
     let mut uses_js_extensions = false;
     let mut specifiers: Vec<Node> = Vec::new();
@@ -48,12 +44,6 @@ fn infer_preference(
         let path = specifier.text();
         if tspath::path_is_relative(path) {
             // !!! TODO: proper resolutionMode support
-            if module_resolution_is_node_next && resolution_mode == RESOLUTION_MODE_COMMON_JS
-            /* && getModeForUsageLocation(sourceFile!, specifier, compilerOptions) === ModuleKind.ESNext */
-            {
-                // We're trying to decide a preference for a CommonJS module specifier, but looking at an ESM import.
-                continue;
-            }
             if tspath::file_extension_is_one_of(
                 path,
                 tspath::EXTENSIONS_NOT_SUPPORTING_EXTENSIONLESS_RESOLUTION,
@@ -79,26 +69,17 @@ fn infer_preference(
 // Go: modulespecifiers/preferences.go:69 getModuleSpecifierEndingPreference
 fn get_module_specifier_ending_preference(
     pref: ImportModuleSpecifierEndingPreference,
-    resolution_mode: ResolutionMode,
     compiler_options: &CompilerOptions,
     source_file: Option<&dyn SourceFileForSpecifierGeneration>,
 ) -> ModuleSpecifierEnding {
-    let module_resolution = compiler_options.get_module_resolution_kind();
-    let module_resolution_is_node_next = ModuleResolutionKind::NODE16 <= module_resolution
-        && module_resolution <= ModuleResolutionKind::NODE_NEXT;
-
-    if pref == ImportModuleSpecifierEndingPreference::Js
-        || resolution_mode == RESOLUTION_MODE_ESM && module_resolution_is_node_next
-    {
+    if pref == ImportModuleSpecifierEndingPreference::Js {
         // Extensions are explicitly requested or required. Now choose between .js and .ts.
         if !should_allow_importing_ts_extension(compiler_options, "") {
             return ModuleSpecifierEnding::JsExtension;
         }
         // `allowImportingTsExtensions` is a strong signal, so use .ts unless the file
         // already uses .js extensions and no .ts extensions.
-        if infer_preference(resolution_mode, source_file, module_resolution_is_node_next)
-            != ModuleSpecifierEnding::JsExtension
-        {
+        if infer_preference(source_file) != ModuleSpecifierEnding::JsExtension {
             return ModuleSpecifierEnding::TsExtension;
         }
         return ModuleSpecifierEnding::JsExtension;
@@ -124,17 +105,15 @@ fn get_module_specifier_ending_preference(
         return ModuleSpecifierEnding::Minimal;
     }
 
-    infer_preference(resolution_mode, source_file, module_resolution_is_node_next)
+    infer_preference(source_file)
 }
 
 // Go: modulespecifiers/preferences.go:114 getPreferredEnding
 fn get_preferred_ending(
     prefs: &UserPreferences,
-    host: &dyn ModuleSpecifierGenerationHost,
     compiler_options: &CompilerOptions,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
     old_import_specifier: &str,
-    mut resolution_mode: ResolutionMode,
 ) -> ModuleSpecifierEnding {
     if !old_import_specifier.is_empty() {
         if tspath::has_js_file_extension(old_import_specifier) {
@@ -144,12 +123,8 @@ fn get_preferred_ending(
             return ModuleSpecifierEnding::Index;
         }
     }
-    if resolution_mode == RESOLUTION_MODE_NONE {
-        resolution_mode = host.get_default_resolution_mode_for_file(importing_source_file.node());
-    }
     get_module_specifier_ending_preference(
         prefs.import_module_specifier_ending,
-        resolution_mode,
         compiler_options,
         Some(importing_source_file),
     )
@@ -160,57 +135,26 @@ fn get_preferred_ending(
 // The Rust closure borrows them for `'a`.
 pub struct ModuleSpecifierPreferences<'a> {
     pub relative_preference: RelativePreferenceKind,
-    pub get_allowed_endings_in_preferred_order:
-        Box<dyn Fn(ResolutionMode) -> Vec<ModuleSpecifierEnding> + 'a>,
+    pub get_allowed_endings_in_preferred_order: Box<dyn Fn() -> Vec<ModuleSpecifierEnding> + 'a>,
     pub exclude_regexes: Vec<String>,
 }
 
 // Go: modulespecifiers/preferences.go:147 GetAllowedEndingsInPreferredOrder
 pub fn get_allowed_endings_in_preferred_order(
     prefs: &UserPreferences,
-    host: &dyn ModuleSpecifierGenerationHost,
     compiler_options: &CompilerOptions,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
     old_import_specifier: &str,
-    syntax_implied_node_format: ResolutionMode,
 ) -> Vec<ModuleSpecifierEnding> {
     use ModuleSpecifierEnding::*;
-    let mut preferred_ending = get_preferred_ending(
+    let preferred_ending = get_preferred_ending(
         prefs,
-        host,
         compiler_options,
         importing_source_file,
         old_import_specifier,
-        RESOLUTION_MODE_NONE,
     );
-    let resolution_mode = host.get_default_resolution_mode_for_file(importing_source_file.node());
-    if resolution_mode != syntax_implied_node_format {
-        preferred_ending = get_preferred_ending(
-            prefs,
-            host,
-            compiler_options,
-            importing_source_file,
-            old_import_specifier,
-            syntax_implied_node_format,
-        );
-    }
-    let module_resolution = compiler_options.get_module_resolution_kind();
-    let module_resolution_is_node_next = ModuleResolutionKind::NODE16 <= module_resolution
-        && module_resolution <= ModuleResolutionKind::NODE_NEXT;
     let allow_importing_ts_extension =
         should_allow_importing_ts_extension(compiler_options, &importing_source_file.file_name());
-    // TypeScript uses `(syntaxImpliedNodeFormat ?? impliedNodeFormat)` here - fall back to the
-    // file's default resolution mode when no syntax-implied mode is given.
-    let mut effective_syntax_mode = syntax_implied_node_format;
-    if effective_syntax_mode == RESOLUTION_MODE_NONE {
-        effective_syntax_mode = resolution_mode;
-    }
-    if effective_syntax_mode == RESOLUTION_MODE_ESM && module_resolution_is_node_next {
-        if allow_importing_ts_extension {
-            return vec![TsExtension, JsExtension];
-        }
-        return vec![JsExtension];
-    }
     match preferred_ending {
         JsExtension => {
             if allow_importing_ts_extension {
@@ -237,7 +181,6 @@ pub fn get_allowed_endings_in_preferred_order(
 // Go: modulespecifiers/preferences.go:213 getModuleSpecifierPreferences
 pub(crate) fn get_module_specifier_preferences<'a>(
     prefs: &'a UserPreferences,
-    host: &'a dyn ModuleSpecifierGenerationHost,
     compiler_options: &'a CompilerOptions,
     importing_source_file: &'a dyn SourceFileForSpecifierGeneration,
     old_import_specifier: &'a str,
@@ -266,17 +209,14 @@ pub(crate) fn get_module_specifier_preferences<'a>(
         }
     }
 
-    let get_allowed_endings_in_preferred_order =
-        move |syntax_implied_node_format: ResolutionMode| {
-            get_allowed_endings_in_preferred_order(
-                prefs,
-                host,
-                compiler_options,
-                importing_source_file,
-                old_import_specifier,
-                syntax_implied_node_format,
-            )
-        };
+    let get_allowed_endings_in_preferred_order = move || {
+        get_allowed_endings_in_preferred_order(
+            prefs,
+            compiler_options,
+            importing_source_file,
+            old_import_specifier,
+        )
+    };
 
     ModuleSpecifierPreferences {
         exclude_regexes: excludes,

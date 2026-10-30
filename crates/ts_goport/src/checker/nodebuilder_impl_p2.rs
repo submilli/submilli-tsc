@@ -495,7 +495,7 @@ impl Checker {
         let module_specifiers_result = {
             use crate::modulespecifiers as ms;
             let host = ms::ProgramHost;
-            let specifier_compiler_options = self.compiler_options;
+            let specifier_compiler_options = std::sync::Arc::clone(&self.compiler_options);
             let specifier_pref = ms::ImportModuleSpecifierPreference::ProjectRelative;
             let mut ending_pref = ms::ImportModuleSpecifierEndingPreference::None;
             if resolution_mode == ResolutionMode::ESM {
@@ -504,7 +504,7 @@ impl Checker {
             ms::get_module_specifiers(
                 symbol,
                 self,
-                specifier_compiler_options,
+                &specifier_compiler_options,
                 &context_file,
                 &host,
                 &ms::UserPreferences {

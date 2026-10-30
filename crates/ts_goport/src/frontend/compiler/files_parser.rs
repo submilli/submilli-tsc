@@ -2,7 +2,6 @@
 //! `getProcessedFiles`).
 
 use crate::frontend::prelude::*;
-use crate::gostd::slices::stable_sort_by;
 use rustc_hash::FxBuildHasher;
 use std::rc::Weak;
 use std::sync::Arc;
@@ -35,7 +34,6 @@ pub struct ParseTask {
     pub type_resolutions_trace: Vec<DiagAndArgs>,
     pub resolution_diagnostics: Vec<Diagnostic>,
     pub processing_diagnostics: Vec<Rc<ProcessingDiagnostic>>,
-    pub import_helpers_import_specifier: Node,
 
     pub increase_depth: bool,
 
@@ -150,11 +148,7 @@ impl ParseTask {
         if !compiler_options.no_resolve.is_true() && !loader.opts.skip_module_resolution {
             for (index, ref_) in file.referenced_files.iter().enumerate() {
                 let (resolved_ref, processing_diagnostic) = loader
-                    .resolve_tripleslash_path_reference(
-                        &ref_.file_name,
-                        &file.file_name(),
-                        index as i32,
-                    );
+                    .resolve_tripleslash_path_reference(&ref_.file_name, &file.file_name(), index);
                 if let Some(processing_diagnostic) = processing_diagnostic {
                     self.processing_diagnostics.push(processing_diagnostic);
                     continue;
@@ -168,19 +162,17 @@ impl ParseTask {
             loader.resolve_type_reference_directives(self);
         }
 
-        if compiler_options.no_lib != Tristate::True && !loader.opts.skip_module_resolution {
+        if loader.opts.config.library.is_some() && !loader.opts.skip_module_resolution {
             for (index, lib) in file.lib_reference_directives.iter().enumerate() {
                 let include_reason = new_file_include_reason(
                     FileIncludeKind::LIB_REFERENCE_DIRECTIVE,
                     FileIncludeData::ReferencedFile(ReferencedFileData {
                         file: self.path.clone(),
-                        index: index as i32,
-                        synthetic: Node::NIL,
+                        index,
                     }),
                 );
-                let (name, ok) = get_lib_file_name(&lib.file_name);
-                if ok {
-                    let lib_file = loader.path_for_lib_file(&name);
+                if let Some(name) = get_lib_file_name(&lib.file_name) {
+                    let lib_file = loader.path_for_lib_file(name);
                     self.add_sub_task(
                         ResolvedRef {
                             file_name: lib_file.path.clone(),
@@ -534,7 +526,6 @@ impl FilesParser {
             Path,
             ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>,
         > = FxHashMap::default();
-        let mut import_helpers_import_specifiers: Option<FxHashMap<Path, Node>> = None;
         let mut lib_files_map: FxHashMap<Path, Rc<LibFile>> =
             FxHashMap::with_capacity_and_hasher(lib_file_count, Default::default());
 
@@ -591,7 +582,6 @@ impl FilesParser {
             file_maps: &'a mut FileMaps,
             type_resolutions_in_file:
                 &'a mut FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
-            import_helpers_import_specifiers: &'a mut Option<FxHashMap<Path, Node>>,
             lib_files_map: &'a mut FxHashMap<Path, Rc<LibFile>>,
             redirect_targets_map: &'a mut Option<FxHashMap<Path, Vec<String>>>,
             redirect_files_by_path: &'a mut Option<FxHashMap<Path, RedirectsFile>>,
@@ -946,11 +936,6 @@ impl FilesParser {
                     );
                     let meta = std::mem::take(&mut t.metadata);
 
-                    if t.import_helpers_import_specifier.is_some() {
-                        self.import_helpers_import_specifiers
-                            .get_or_insert_with(FxHashMap::default)
-                            .insert(path.clone(), t.import_helpers_import_specifier);
-                    }
                     self.file_maps.add(FileMapEntry::File {
                         path,
                         resolutions,
@@ -982,7 +967,6 @@ impl FilesParser {
                 include_processor: &mut include_processor,
                 file_maps,
                 type_resolutions_in_file: &mut type_resolutions_in_file,
-                import_helpers_import_specifiers: &mut import_helpers_import_specifiers,
                 lib_files_map: &mut lib_files_map,
                 redirect_targets_map: &mut redirect_targets_map,
                 redirect_files_by_path: &mut redirect_files_by_path,
@@ -1004,37 +988,7 @@ impl FilesParser {
             }
         }
 
-        let mut keys: Vec<Path> = loader
-            .path_for_lib_file_resolutions
-            .borrow()
-            .keys()
-            .cloned()
-            .collect();
-        // PORT: Go sorts by the bytes of the paths (see `compare_go_bytes`).
-        stable_sort_by(&mut keys, |a, b| compare_go_bytes(a.as_str(), b.as_str()));
-        for key in keys {
-            let value = loader
-                .path_for_lib_file_resolutions
-                .borrow()
-                .get(&key)
-                .cloned()
-                .expect("key from the map");
-            let mut cache: ModeAwareCache<Arc<ResolvedModule>> = ModeAwareCache::default();
-            cache.insert(
-                ModeAwareCacheKey {
-                    name: value.library_name.clone(),
-                    mode: ModuleKind::COMMON_JS,
-                },
-                value.resolution.clone(),
-            );
-            resolved_modules.insert(key, cache);
-            for trace in &value.trace {
-                loader.host.trace(trace.message, trace.args.clone());
-            }
-        }
-
         ProcessedFiles {
-            synthetic_owner: Some(Rc::clone(&loader.synthetic_owner)),
             finished_processing: true,
             resolver: loader.resolver.clone(),
             files: all_files,
@@ -1043,7 +997,6 @@ impl FilesParser {
             resolved_modules: Arc::new(resolved_modules),
             type_resolutions_in_file: Rc::new(type_resolutions_in_file),
             source_file_meta_datas: Rc::new(source_file_meta_datas),
-            import_helpers_import_specifiers: import_helpers_import_specifiers.map(Rc::new),
             source_files_found_searching_node_modules: Rc::new(
                 source_files_found_searching_node_modules,
             ),

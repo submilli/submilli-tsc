@@ -22,7 +22,7 @@ use ts_goport::frontend::prelude::*;
 
 use super::go_regex;
 use crate::support::baseline::{self, NO_CONTENT, Options};
-use crate::tsoptions::tsoptionstest::{
+use crate::support::testutil::{
     capture_writer, format_diagnostics_with_color_and_context, write_format_diagnostics,
 };
 

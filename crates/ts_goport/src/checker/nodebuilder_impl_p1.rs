@@ -1120,73 +1120,27 @@ impl Checker {
             if type_parameter_nodes.is_nil() {
                 type_parameter_nodes = self.lookup_type_parameter_nodes(b, &chain, 0);
             }
-            let enclosing_declaration = b.borrow().ctx.borrow().enclosing_declaration;
-            let context_file = get_source_file_of_node(e.most_original(enclosing_declaration)); // TODO: Just use b.ctx.enclosingFile ? Or is the delayed lookup important for context moves?
-            let target_file = get_source_file_of_module(&self.symbols, chain[0]);
-            let mut specifier_result = ModuleSpecifierResult::default();
-            let mut import_mode_override = ResolutionMode::NONE;
-            let resolution_kind = self.compiler_options.get_module_resolution_kind();
-            if resolution_kind == ModuleResolutionKind::NODE16
-                || resolution_kind == ModuleResolutionKind::NODE_NEXT
-            {
-                // An `import` type directed at an esm format file is only going to resolve in esm mode - set the esm mode assertion
-                if target_file.is_some()
-                    && context_file.is_some()
-                    && get_emit_module_format_of_file(target_file) == ModuleKind::ES_NEXT
-                    && get_emit_module_format_of_file(target_file)
-                        != get_emit_module_format_of_file(context_file)
-                {
-                    specifier_result =
-                        self.get_specifier_for_module_symbol(b, chain[0], ModuleKind::ES_NEXT);
-                    import_mode_override = ModuleKind::ES_NEXT;
-                }
-            }
-            if specifier_result.specifier.is_empty() {
-                specifier_result =
-                    self.get_specifier_for_module_symbol(b, chain[0], ResolutionMode::NONE);
-            }
+            let specifier_result =
+                self.get_specifier_for_module_symbol(b, chain[0], ResolutionMode::NONE);
             if !p1_flags(b).intersects(NodeBuilderFlags::ALLOW_NODE_MODULES_RELATIVE_PATHS) /* && b.ch.compilerOptions.GetModuleResolutionKind() != core.ModuleResolutionKindClassic */
                 && specifier_result.specifier.contains("/node_modules/")
             {
-                let old_specifier_result = specifier_result.clone();
-
-                if resolution_kind == ModuleResolutionKind::NODE16
-                    || resolution_kind == ModuleResolutionKind::NODE_NEXT
-                {
-                    // We might be able to write a portable import type using a mode override; try specifier generation again, but with a different mode set
-                    let mut swapped_mode = ModuleKind::ES_NEXT;
-                    if get_emit_module_format_of_file(context_file) == ModuleKind::ES_NEXT {
-                        swapped_mode = ModuleKind::COMMON_JS;
-                    }
-                    specifier_result =
-                        self.get_specifier_for_module_symbol(b, chain[0], swapped_mode);
-
-                    if specifier_result.specifier.contains("/node_modules/") {
-                        // Still unreachable :(
-                        specifier_result = old_specifier_result.clone();
-                    } else {
-                        import_mode_override = swapped_mode;
-                    }
-                }
-
-                if import_mode_override == ResolutionMode::NONE {
-                    // If ultimately we can only name the symbol with a reference that dives into a `node_modules` folder, we should error
-                    // since declaration files with these kinds of references are liable to fail when published :(
-                    b.borrow().ctx.borrow_mut().encountered_error = true;
-                    let tracker = b.borrow().ctx.borrow().tracker.clone();
-                    let symbol_name = self.sym(symbol).name.clone();
-                    tracker.report_likely_unsafe_import_required_error(
-                        self,
-                        &old_specifier_result.specifier,
-                        &symbol_name,
-                    );
-                }
+                // If ultimately we can only name the symbol with a reference that dives into a `node_modules` folder, we should error
+                // since declaration files with these kinds of references are liable to fail when published :(
+                b.borrow().ctx.borrow_mut().encountered_error = true;
+                let tracker = b.borrow().ctx.borrow().tracker.clone();
+                let symbol_name = self.sym(symbol).name.clone();
+                tracker.report_likely_unsafe_import_required_error(
+                    self,
+                    &specifier_result.specifier,
+                    &symbol_name,
+                );
             }
 
             let attributes = self.create_import_attributes_for_module_specifier(
                 b,
                 &specifier_result,
-                import_mode_override,
+                ResolutionMode::NONE,
             );
             let lit =
                 f.new_literal_type_node(self.nb_new_string_literal(b, &specifier_result.specifier));

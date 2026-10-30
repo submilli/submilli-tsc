@@ -9,14 +9,13 @@
 
 use super::Subtests;
 use super::childprog::{
-    in_child, install_map_fs, new_program, new_program_with_config, source_file,
+    in_child, install_map_fs, new_program, new_program_of_project, new_program_without_library,
+    source_file,
 };
 use crate::support::vfstest::{MapFile, MapFs};
 use std::cell::{Cell, RefCell};
 use ts_goport::frontend::bundled;
-use ts_goport::frontend::compiler::{CompilerHost, new_compiler_host};
-use ts_goport::frontend::tsoptions::{ParseConfigHost, get_parsed_command_line_of_config_file};
-use ts_goport::frontend::vfs::{Fs, Replacements, wrapvfs_wrap};
+use ts_goport::frontend::vfs::{Replacements, wrapvfs_wrap};
 use ts_goport::prelude::*;
 use ts_goport::program::ls_program;
 
@@ -141,13 +140,9 @@ const ORDERED_FILES: &[&str] = &[
     "c:/dev/src/index.ts",
 ];
 
-/// Go `programTest`: (testName, files, target). Every Go case expects
-/// `esnextLibs` then `ORDERED_FILES`.
-type ProgramTest = (
-    &'static str,
-    &'static [(&'static str, &'static str)],
-    ScriptTarget,
-);
+/// Go `programTest`: (testName, files); the target is the checker's. Every
+/// Go case expects `esnextLibs` then `ORDERED_FILES`.
+type ProgramTest = (&'static str, &'static [(&'static str, &'static str)]);
 
 // Go: compiler/program_test.go:350 programTestCases
 #[rustfmt::skip]
@@ -167,7 +162,6 @@ const PROGRAM_TEST_CASES: &[ProgramTest] = &[
             ("c:/dev/src2/a/b/c/d/e/7.ts", "/// <reference path='f/6.ts' />"),
             ("c:/dev/src2/a/b/c/d/e/f/6.ts", "console.log('world!');"),
         ],
-        ScriptTarget::ES_NEXT,
     ),
     (
         "FileOrderingImports",
@@ -184,7 +178,6 @@ const PROGRAM_TEST_CASES: &[ProgramTest] = &[
             ("c:/dev/src2/a/b/c/d/e/7.ts", "import * as six from './f/6.ts';"),
             ("c:/dev/src2/a/b/c/d/e/f/6.ts", "console.log('world!');"),
         ],
-        ScriptTarget::ES_NEXT,
     ),
     (
         "FileOrderingCycles",
@@ -201,7 +194,6 @@ const PROGRAM_TEST_CASES: &[ProgramTest] = &[
             ("c:/dev/src2/a/b/c/d/e/7.ts", "import * as six from './f/6.ts';"),
             ("c:/dev/src2/a/b/c/d/e/f/6.ts", "console.log('world!');"),
         ],
-        ScriptTarget::ES_NEXT,
     ),
 ];
 
@@ -220,7 +212,7 @@ fn test_program() {
         install_map_fs(&map_fs, "c:/dev/src");
         let lib_prefix = format!("{}/", bundled::lib_path());
         let mut t = Subtests::new("TestProgram");
-        for &(test_name, files, target) in PROGRAM_TEST_CASES {
+        for &(test_name, files) in PROGRAM_TEST_CASES {
             t.run(test_name, || {
                 let fs = map_fs.fs();
                 for &(file_name, contents) in files {
@@ -231,10 +223,7 @@ fn test_program() {
                     map_fs.fs(),
                     "c:/dev/src",
                     &["c:/dev/src/index.ts"],
-                    CompilerOptions {
-                        target,
-                        ..Default::default()
-                    },
+                    CompilerOptions::default(),
                 );
 
                 let actual_files: Vec<String> = program
@@ -280,15 +269,7 @@ fn test_get_source_file_for_resolved_module_uses_resolved_path() {
             let _ = map_fs
                 .fs()
                 .write_file("/resolved.ts", "export const x = 1;\n");
-            let program = new_program(
-                map_fs.fs(),
-                "/",
-                &["/resolved.ts"],
-                CompilerOptions {
-                    no_lib: Tristate::True,
-                    ..Default::default()
-                },
-            );
+            let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
             let resolved = ts_goport::program::ResolvedModule {
                 resolved_file_name: "/different.ts".to_string(),
                 resolved_path: ts_goport::frontend::tspath::Path("/resolved.ts".to_string()),
@@ -322,15 +303,7 @@ fn test_get_source_file_for_resolved_module_empty_path_misses() {
             let _ = map_fs
                 .fs()
                 .write_file("/resolved.ts", "export const x = 1;\n");
-            let program = new_program(
-                map_fs.fs(),
-                "/",
-                &["/resolved.ts"],
-                CompilerOptions {
-                    no_lib: Tristate::True,
-                    ..Default::default()
-                },
-            );
+            let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
             let resolved = ts_goport::program::ResolvedModule {
                 resolved_file_name: "/resolved.ts".to_string(),
                 ..Default::default()
@@ -452,16 +425,7 @@ fn test_collect_package_names_looks_up_the_scope_of_the_file_directory() {
                     },
                 )
             };
-            let program = new_program(
-                fs,
-                "/src",
-                &["/src/index.ts"],
-                CompilerOptions {
-                    module: ModuleKind::ES_NEXT,
-                    module_resolution: ModuleResolutionKind::BUNDLER,
-                    ..Default::default()
-                },
-            );
+            let program = new_program(fs, "/src", &["/src/index.ts"], CompilerOptions::default());
 
             recording.set(true);
             assert!(program.resolved_package_names().contains("pkg"));
@@ -500,24 +464,8 @@ foo.bar;";
             false, /*useCaseSensitiveFileNames*/
         );
         install_map_fs(&map_fs, "/");
-        let fs = bundled::wrap_fs(map_fs.fs());
-
         let cd = "/";
-        let host = new_compiler_host(cd, fs, &bundled::lib_path(), None);
-
-        // PORT: Go passes the compiler host, which is also a
-        // `tsoptions.ParseConfigHost`; `HostAsParseConfigHost` forwards the
-        // two methods.
-        let (parsed, errors) = get_parsed_command_line_of_config_file(
-            "/tsconfig.json",
-            Some(&CompilerOptions::default()),
-            None,
-            &HostAsParseConfigHost(host),
-            None,
-        );
-        assert_eq!(errors.len(), 0, "Expected no errors in parsed command line");
-
-        let p = new_program_with_config(map_fs.fs(), cd, Rc::new(parsed.expect("parsed config")));
+        let p = new_program_of_project(map_fs.fs(), cd, "/tsconfig.json");
         let _current = ls_program::enter(&p);
         ls_program::bind_source_files(&p);
         let (c, done) = ls_program::get_type_checker(&p);
@@ -570,18 +518,7 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
                 false, /*useCaseSensitiveFileNames*/
             );
             install_map_fs(&map_fs, "/");
-            let fs = bundled::wrap_fs(map_fs.fs());
-            let host = new_compiler_host("/", fs, &bundled::lib_path(), None);
-            let (parsed, errors) = get_parsed_command_line_of_config_file(
-                "/tsconfig.json",
-                Some(&CompilerOptions::default()),
-                None,
-                &HostAsParseConfigHost(host),
-                None,
-            );
-            assert_eq!(errors.len(), 0, "Expected no errors in parsed command line");
-            let p =
-                new_program_with_config(map_fs.fs(), "/", Rc::new(parsed.expect("parsed config")));
+            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
             let _current = ls_program::enter(&p);
             let file = source_file(&p, "/a.ts").root;
             let codes: Vec<i32> = ls_program::get_semantic_diagnostics(&p, file)
@@ -686,18 +623,7 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
                 false, /*useCaseSensitiveFileNames*/
             );
             install_map_fs(&map_fs, "/");
-            let fs = bundled::wrap_fs(map_fs.fs());
-            let host = new_compiler_host("/", fs, &bundled::lib_path(), None);
-            let (parsed, errors) = get_parsed_command_line_of_config_file(
-                "/tsconfig.json",
-                Some(&CompilerOptions::default()),
-                None,
-                &HostAsParseConfigHost(host),
-                None,
-            );
-            assert_eq!(errors.len(), 0, "Expected no errors in parsed command line");
-            let p =
-                new_program_with_config(map_fs.fs(), "/", Rc::new(parsed.expect("parsed config")));
+            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
             let _current = ls_program::enter(&p);
             ls_program::bind_source_files(&p);
             let (checker, done) = ls_program::get_type_checker(&p);
@@ -782,23 +708,16 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
 /// `program::load` until DEL-004 deleted the command line's loader.
 fn install_like_tsc(config: &str) {
     let fs = bundled::wrap_fs(ts_goport::frontend::vfs::osvfs_fs());
+    let input = crate::support::test_project::test_project_input(fs.as_ref(), config, &[]);
     let host = ts_goport::frontend::compiler::new_cached_fs_compiler_host(
         "/",
         fs,
         &bundled::lib_path(),
         None,
     );
-    let (parsed, errors) = get_parsed_command_line_of_config_file(
-        config,
-        None,
-        None,
-        &HostAsParseConfigHost(host.clone()),
-        None,
-    );
-    assert!(errors.is_empty(), "config errors: {errors:?}");
     ts_goport::program::install_new_program(ts_goport::frontend::compiler::ProgramOptions {
         host,
-        config: Rc::new(parsed.expect("a parsed config")),
+        config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
@@ -807,84 +726,5 @@ fn install_like_tsc(config: &str) {
     .expect("install the program");
 }
 
-/// A compiler host used as a `tsoptions.ParseConfigHost`.
-struct HostAsParseConfigHost(Rc<dyn CompilerHost>);
-
-impl ParseConfigHost for HostAsParseConfigHost {
-    fn fs(&self) -> Rc<dyn Fs> {
-        self.0.fs()
-    }
-    fn get_current_directory(&self) -> String {
-        self.0.get_current_directory()
-    }
-}
-
 // PORT: Go checker/tracer_test.go (`TestTracerPushPreservesEndArgMutations`)
 // went with tracing (DEL-004).
-
-/// TS6059 for a dynamic file outside `rootDir` explains why the file is in
-/// the program. Go (program.go:1861) keys the include reason with
-/// `CaseSensitivity.PathKey`, which keeps the case of an encoded dynamic
-/// name. The answers are those of a followups79 probe of Go
-/// `GetProgramDiagnostics` at 3e9236361fa9, the same on both file systems.
-/// Each file system runs in a child process of its own: the map file system
-/// is installed once per process.
-// PORT: no Go counterpart.
-fn root_dir_diagnostic_of_dynamic_file(case_sensitive: bool) -> Vec<String> {
-    fn codes(diagnostic: &Diagnostic) -> String {
-        let chain: Vec<String> = diagnostic.message_chain.iter().map(codes).collect();
-        format!("{}[{}]", diagnostic.code, chain.join(","))
-    }
-    let map_fs = MapFs::from_map(Vec::<(String, MapFile)>::new(), case_sensitive);
-    install_map_fs(&map_fs, "/");
-    let _ = map_fs.fs().write_file("/src/a.ts", "export const y = 2;");
-    let _ = map_fs
-        .fs()
-        .write_file(ROOT_DIR_DYNAMIC_FILE, "export const z = 1;");
-    let program = new_program(
-        map_fs.fs(),
-        "/",
-        &["/src/a.ts", ROOT_DIR_DYNAMIC_FILE],
-        CompilerOptions {
-            skip_default_lib_check: Tristate::True,
-            root_dir: "/src".to_string(),
-            out_dir: "/out".to_string(),
-            ..Default::default()
-        },
-    );
-    ls_program::get_program_diagnostics(&program)
-        .iter()
-        .filter(|diagnostic| diagnostic.code == 6059)
-        .map(|diagnostic| format!("{} {}", codes(diagnostic), diagnostic.message_args[0]))
-        .collect()
-}
-
-const ROOT_DIR_DYNAMIC_FILE: &str = "^/~ts-uri~/custom/Authority/Src/A.ts";
-
-#[test]
-fn test_root_dir_diagnostic_of_dynamic_file_explains_include_case_insensitive() {
-    in_child(
-        module_path!(),
-        "test_root_dir_diagnostic_of_dynamic_file_explains_include_case_insensitive",
-        || {
-            assert_eq!(
-                root_dir_diagnostic_of_dynamic_file(false),
-                [format!("6059[1430[1427[]]] {ROOT_DIR_DYNAMIC_FILE}")]
-            );
-        },
-    );
-}
-
-#[test]
-fn test_root_dir_diagnostic_of_dynamic_file_explains_include_case_sensitive() {
-    in_child(
-        module_path!(),
-        "test_root_dir_diagnostic_of_dynamic_file_explains_include_case_sensitive",
-        || {
-            assert_eq!(
-                root_dir_diagnostic_of_dynamic_file(true),
-                [format!("6059[1430[1427[]]] {ROOT_DIR_DYNAMIC_FILE}")]
-            );
-        },
-    );
-}

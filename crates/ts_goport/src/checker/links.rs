@@ -199,8 +199,10 @@ mod tests {
             )
             .unwrap();
             let messages = std::thread::spawn(move || {
-                let program = crate::program::try_load_version(&config.to_string_lossy(), |_| {})
-                    .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+                let program = crate::program::try_load_version(
+                    crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                )
+                .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
                 let scope = crate::core::enter_program(Some(program));
                 let messages: Vec<String> = program
                     .source_files()

@@ -831,24 +831,6 @@ pub fn format_diagnostics_status_and_time(
     write_flattened_diagnostic_message(output, diag, &format_opts.new_line);
 }
 
-// Go: diagnosticwriter/diagnosticwriter.go:606 TryClearScreen
-pub fn try_clear_screen(output: &Writer, diag: &Diagnostic, options: &CompilerOptions) -> bool {
-    // Go: diagnosticwriter/diagnosticwriter.go:596 ScreenStartingCodes
-    let screen_starting_codes = [
-        diag::Starting_compilation_in_watch_mode.code() as i32,
-        diag::File_change_detected_Starting_incremental_compilation.code() as i32,
-    ];
-    if !options.preserve_watch_output.is_true()
-        && !options.extended_diagnostics.is_true()
-        && !options.diagnostics.is_true()
-        && screen_starting_codes.contains(&diag.code)
-    {
-        write_str(output, "\x1B[2J\x1B[3J\x1B[H"); // Clear screen and move cursor to home position
-        return true;
-    }
-    false
-}
-
 // ---------------------------------------------------------------------------
 // Go standard library helpers used above
 // ---------------------------------------------------------------------------

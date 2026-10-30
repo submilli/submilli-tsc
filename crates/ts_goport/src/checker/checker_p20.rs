@@ -429,12 +429,8 @@ impl Checker {
             rest_element = last_element;
         }
         if elements.is_empty() || elements.len() == 1 && rest_element.is_some() {
-            // TODO: remove ScriptTargetES2015
-            if self.language_version >= ScriptTarget::ES2015 {
-                let any_type = self.any_type;
-                return self.create_iterable_type(any_type);
-            }
-            return self.any_array_type;
+            let any_type = self.any_type;
+            return self.create_iterable_type(any_type);
         }
         // Go: core.FindLastIndex(...) + 1
         let mut min_length: usize = 0;

@@ -37,21 +37,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ts_goport::diagnostics::Category;
 use ts_goport::diagnostics::text::message_text;
 use ts_goport::frontend::bundled;
+use ts_goport::frontend::bundled::LIB_MAP;
 use ts_goport::frontend::compiler::{ProgramOptions, TraceFn, new_cached_fs_compiler_host};
 use ts_goport::frontend::diagnosticwriter::{
     FormattingOptions, Writer, write_format_diagnostics_to,
 };
-use ts_goport::frontend::tsoptions::{
-    CompilerOptionsValue, LIB_FILES_SET, LIB_MAP, ParseConfigHost,
-    get_parsed_command_line_of_config_file, parse_command_line, target_to_lib_map,
-};
 use ts_goport::frontend::tspath::{ComparePathsOptions, combine_paths, normalize_path};
 use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override, os_current_dir, osvfs_fs};
-use ts_goport::prelude::*;
-use ts_goport::program::emit_result::{EmitOptions, emit};
 use ts_goport::program::{self as tsprogram};
 
+use crate::support::directives::{Value, get_directive};
 use crate::support::stringtestutil::dedent;
+use crate::support::test_project::test_project_input;
 use crate::support::vfstest::{MapFile, MapFs};
 
 /// The test that runs one check (see main.rs).
@@ -99,10 +96,8 @@ declare const console: { log(msg: any): void; };
 
 // Go: sys.go:63 getTestLibPathFor
 pub fn get_test_lib_path_for(lib_name: &str) -> String {
-    let lib_file = match LIB_MAP.get(lib_name) {
-        Some(CompilerOptionsValue::String(value)) => value.clone(),
-        // Go `value.(string)` panics on another type.
-        Some(_) => panic!("interface conversion: LibMap value is not a string"),
+    let lib_file = match LIB_MAP.iter().find(|(name, _)| *name == lib_name) {
+        Some((_, file)) => (*file).to_string(),
         None => format!("lib.{lib_name}.d.ts"),
     };
     format!("{TSC_LIB_PATH}/{lib_file}")
@@ -129,8 +124,8 @@ pub struct CheckResult {
     pub diagnostics: u64,
     /// How many of them are errors.
     pub errors: u64,
-    /// The exit status `tsc` gave: 0 without diagnostics, else 1 when the
-    /// emit was skipped and 2 when not (Go `EmitAndReportStatistics`).
+    /// The exit status `tsc` gave: 0 without diagnostics, else 2 (Go
+    /// `EmitAndReportStatistics` with no skipped emit).
     pub status: u64,
     /// The `--extendedDiagnostics` counts.
     pub symbols: u64,
@@ -220,22 +215,6 @@ pub fn project_check_child_entry() {
         .unwrap_or_else(|err| panic!("{response:?}: {err}"));
 }
 
-/// The file system and current directory of a `ParseConfigHost`.
-struct Host {
-    fs: Rc<dyn Fs>,
-    current_directory: String,
-}
-
-impl ParseConfigHost for Host {
-    fn fs(&self) -> Rc<dyn Fs> {
-        self.fs.clone()
-    }
-
-    fn get_current_directory(&self) -> String {
-        self.current_directory.clone()
-    }
-}
-
 /// The check in this process (a child of its own).
 fn check_in_process(check: &ProjectCheck) -> CheckResult {
     let (fs, cwd, lib_path) = if check.disk {
@@ -262,9 +241,7 @@ fn map_fs_of(check: &ProjectCheck) -> Rc<dyn Fs> {
         .collect();
     // Go `newTestSys`: every default library file the test does not give
     // has the test library text.
-    let lib_names = std::iter::once("lib.d.ts".to_string())
-        .chain(target_to_lib_map().values().cloned())
-        .chain(LIB_FILES_SET.iter().map(ToString::to_string));
+    let lib_names = bundled::LIB_NAMES.iter().copied();
     let lib_text = tsc_default_lib_content();
     for name in lib_names {
         let path = format!("{TSC_LIB_PATH}/{name}");
@@ -281,43 +258,57 @@ fn map_fs_of(check: &ProjectCheck) -> Rc<dyn Fs> {
     map_fs.fs()
 }
 
+/// The command line of a check: `-p <config>`, and options for the config's.
+struct CommandLine {
+    project: String,
+    options: Vec<(&'static str, Value)>,
+    explain_files: bool,
+}
+
+/// Reads `-p <config> [--name [value]]...`.
+fn read_command_line(args: &[String]) -> CommandLine {
+    let mut command_line = CommandLine {
+        project: String::new(),
+        options: Vec::new(),
+        explain_files: false,
+    };
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        if arg == "-p" {
+            command_line.project = normalize_path(args.next().expect("a project"));
+            continue;
+        }
+        let name = arg.strip_prefix("--").expect("an option");
+        let value = args.next_if(|value| !value.starts_with('-'));
+        if name == "explainFiles" {
+            command_line.explain_files = true;
+            continue;
+        }
+        let directive = get_directive(name).unwrap_or_else(|| panic!("unknown option {name}"));
+        let value = match value.map(String::as_str) {
+            None | Some("true") => Value::Bool(true),
+            Some("false") => Value::Bool(false),
+            Some(value) => Value::String(value.to_string()),
+        };
+        command_line.options.push((directive.name, value));
+    }
+    command_line
+}
+
 /// The check of `check` on `fs` in `cwd`, with the default libraries in
 /// `lib_path`.
 fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) -> CheckResult {
-    let host = Host {
-        fs: fs.clone(),
-        current_directory: cwd.clone(),
-    };
-
     // Go: execute/tsc.go tscCompilation, for `-p <config>` and options.
-    let command_line = parse_command_line(&check.args, &host);
-    assert!(
-        command_line.errors.is_empty(),
-        "command line errors: {:?}",
-        command_line.errors
-    );
-    let project = normalize_path(&command_line.compiler_options().project);
-    let mut config_file_name = combine_paths(&cwd, &[project.as_str()]);
+    let command_line = read_command_line(&check.args);
+    let mut config_file_name = combine_paths(&cwd, &[command_line.project.as_str()]);
     if fs.directory_exists(&config_file_name) {
         config_file_name = combine_paths(&config_file_name, &["tsconfig.json"]);
     }
-    let mut raw = IndexMap::new();
-    if let CompilerOptionsValue::Map(options) = &command_line.raw {
-        raw.insert(
-            "compilerOptions".to_string(),
-            CompilerOptionsValue::Map(options.clone()),
-        );
-    }
-    let (config, errors) = get_parsed_command_line_of_config_file(
+    let config = Rc::new(test_project_input(
+        fs.as_ref(),
         &config_file_name,
-        Some(&**command_line.compiler_options()),
-        Some(&raw),
-        &host,
-        None,
-    );
-    assert!(errors.is_empty(), "config errors: {errors:?}");
-    let config = Rc::new(config.expect("a parsed config"));
-    let options = config.compiler_options().clone();
+        &command_line.options,
+    ));
 
     // Go: execute/tsc.go performCompilation: the host and the program. The
     // trace (Go `getTraceFromSys`) writes to the output, as `tsc` writes it
@@ -342,19 +333,13 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
     .unwrap_or_else(|message| panic!("cannot load the program: {message}"));
 
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors.
-    let mut diagnostics = tsprogram::get_diagnostics_of_any_program(
+    let diagnostics = tsprogram::get_diagnostics_of_any_program(
         None,
         &mut tsprogram::get_bind_diagnostics,
         &mut tsprogram::get_semantic_diagnostics,
         &mut tsprogram::get_global_diagnostics,
         true,
     );
-    let mut emit_skipped = true;
-    if !options.list_files_only.is_true() {
-        let result = emit(EmitOptions::default());
-        emit_skipped = result.emit_skipped;
-        diagnostics.extend(result.diagnostics);
-    }
     let diagnostics = tsprogram::sort_and_deduplicate_diagnostics(diagnostics);
 
     let writer: Writer = buffer.clone();
@@ -366,19 +351,13 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
         },
     };
     write_format_diagnostics_to(&writer, &diagnostics, &format_options);
-    if options.explain_files.is_true() {
+    if command_line.explain_files {
         tsprogram::explain_files_relative_to(&mut *writer.borrow_mut(), &cwd);
     }
     drop(writer);
     let output = String::from_utf8(buffer.take()).expect("the writer keeps port form text");
     let count = |value: i32| u64::try_from(value).unwrap_or_default();
-    let status = if diagnostics.is_empty() {
-        0
-    } else if emit_skipped {
-        1
-    } else {
-        2
-    };
+    let status = if diagnostics.is_empty() { 0 } else { 2 };
     CheckResult {
         output,
         status,
@@ -477,7 +456,6 @@ fn decode_request(bytes: &[u8]) -> ProjectCheck {
         cwd,
         args,
         disk,
-        ..ProjectCheck::default()
     }
 }
 

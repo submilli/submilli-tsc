@@ -103,7 +103,7 @@ impl NameResolverHost for Checker {
 /// `resolve(c, ...)` on it. The binder reference resolver builds one with no
 /// callbacks and calls it with the binder symbols.
 pub struct NameResolver {
-    pub compiler_options: &'static CompilerOptions,
+    pub compiler_options: std::sync::Arc<CompilerOptions>,
     pub get_symbol_of_declaration: Option<NameResolverGetSymbolOfDeclarationFn>,
     pub error: Option<NameResolverErrorFn>,
     pub globals: SymbolTable,
@@ -790,19 +790,19 @@ impl NameResolver {
             | SyntaxKind::PropertyAssignment => self.requires_scope_change_worker(node.name()),
             SyntaxKind::PropertyDeclaration => {
                 if has_static_modifier(node) {
-                    return !self.compiler_options.get_emit_standard_class_fields();
+                    return !self.compiler_options.get_use_define_for_class_fields();
                 }
                 self.requires_scope_change_worker(node.name())
             }
             _ => {
                 if is_nullish_coalesce(node) || is_optional_chain(node) {
-                    return self.compiler_options.get_emit_script_target() < ScriptTarget::ES2020;
+                    return false;
                 }
                 if is_binding_element(node)
                     && node.dot_dot_dot_token().is_some()
                     && is_object_binding_pattern(node.parent())
                 {
-                    return self.compiler_options.get_emit_script_target() < ScriptTarget::ES2017;
+                    return false;
                 }
                 if is_type_node(node) {
                     return false;

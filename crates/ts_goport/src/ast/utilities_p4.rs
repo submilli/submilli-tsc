@@ -450,11 +450,6 @@ pub fn property_name_text(name: Node) -> Cow<'static, str> {
     panic!("Unhandled case in getPropertyNameForPropertyNameNode")
 }
 
-// Go: ast/utilities.go:3307 IsPartOfTypeOnlyImportOrExportDeclaration
-pub fn is_part_of_type_only_import_or_export_declaration(node: Node) -> bool {
-    find_ancestor(node, &mut is_type_only_import_or_export_declaration).is_some()
-}
-
 // Go: ast/utilities.go:3311 IsEmittableImport
 pub fn is_emittable_import(node: Node) -> bool {
     match node.kind() {
@@ -465,59 +460,6 @@ pub fn is_emittable_import(node: Node) -> bool {
         SyntaxKind::CallExpression => is_import_call(node),
         _ => false,
     }
-}
-
-// Go: ast/utilities.go:3323 IsResolutionModeOverrideHost
-pub fn is_resolution_mode_override_host(node: Node) -> bool {
-    if node.is_nil() {
-        return false;
-    }
-    matches!(
-        node.kind(),
-        SyntaxKind::ImportType | SyntaxKind::ExportDeclaration | SyntaxKind::ImportDeclaration
-    )
-}
-
-// PORT: Go reads the `Attributes` field of ImportTypeNode, ImportDeclaration
-// and ExportDeclaration. In Rust `node.attributes()` is the Go `Node.Attributes()`
-// method (JSX only), and fields.rs does not generate a clashing field accessor.
-// The `Attributes` field is the only child of kind `ImportAttributes` on these
-// kinds, so we find it with `for_each_child`.
-fn import_attributes_field_p4(node: Node) -> Node {
-    let mut attributes = Node::NIL;
-    node.for_each_child(&mut |child: Node| {
-        if child.kind() == SyntaxKind::ImportAttributes {
-            attributes = child;
-            return true;
-        }
-        false
-    });
-    attributes
-}
-
-// Go: ast/utilities.go:3334 HasResolutionModeOverride
-pub fn has_resolution_mode_override(node: Node) -> bool {
-    if node.is_nil() {
-        return false;
-    }
-    let mut attributes = Node::NIL;
-    match node.kind() {
-        SyntaxKind::ImportType => {
-            attributes = import_attributes_field_p4(node);
-        }
-        SyntaxKind::ImportDeclaration => {
-            attributes = import_attributes_field_p4(node);
-        }
-        SyntaxKind::ExportDeclaration => {
-            attributes = import_attributes_field_p4(node);
-        }
-        _ => {}
-    }
-    if attributes.is_some() {
-        let (_, ok) = attributes.get_resolution_mode_override(None);
-        return ok;
-    }
-    false
 }
 
 // Go: ast/utilities.go:3354 IsStringTextContainingNode

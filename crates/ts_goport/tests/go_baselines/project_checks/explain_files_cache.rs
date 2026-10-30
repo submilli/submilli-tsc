@@ -24,7 +24,6 @@ fn explain_files_after_a_syntax_error_uses_relative_names() {
                 &format!("{PROJECT}/tsconfig.json"),
                 r#"{"compilerOptions":{"module":"nodenext","rootDir":"src/lib"}}"#,
             ),
-            // TS6059 (not under rootDir) explains src/a.ts.
             (&format!("{PROJECT}/src/a.ts"), "let = ;\n"),
             (&format!("{PROJECT}/src/lib/b.ts"), "export const b = 1;\n"),
             (&format!("{PROJECT}/package.json"), r#"{"type":"module"}"#),
@@ -35,6 +34,24 @@ fn explain_files_after_a_syntax_error_uses_relative_names() {
     // Go N exits 2.
     assert_eq!(result.status, 2, "{}", result.output);
     let output = result.output;
-    let want = "src/a.ts\n   Matched by default include pattern '**/*'\n   File is ECMAScript module because 'package.json' has field \"type\" with value \"module\"\nsrc/lib/b.ts\n";
+    let want = "src/a.ts\n   Root file specified for compilation\nsrc/lib/b.ts\n";
+    assert!(output.contains(want), "no {want:?} in:\n{output}");
+}
+
+// The pin at target ESNext; a program has no `lib` option (D-049).
+#[test]
+fn explain_files_names_the_target_of_the_default_library() {
+    let result = ProjectCheck::new(
+        PROJECT,
+        &[
+            (&format!("{PROJECT}/tsconfig.json"), "{}"),
+            (&format!("{PROJECT}/a.ts"), "export const a = 1;\n"),
+        ],
+        &["-p", ".", "--explainFiles", "--noEmit", "--pretty", "false"],
+    )
+    .run();
+    assert_eq!(result.status, 0, "{}", result.output);
+    let output = result.output;
+    let want = "   Default library for target 'ESNext'\n";
     assert!(output.contains(want), "no {want:?} in:\n{output}");
 }

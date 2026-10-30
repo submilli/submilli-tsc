@@ -11,7 +11,6 @@ go_flags!(GetLiteralTextFlags, i32 {
     NONE = 0; // getLiteralTextFlagsNone
     NEVER_ASCII_ESCAPE = 1 << 0; // getLiteralTextFlagsNeverAsciiEscape
     TERMINATE_UNTERMINATED_LITERALS = 1 << 2; // getLiteralTextFlagsTerminateUnterminatedLiterals
-    ALLOW_NUMERIC_SEPARATOR = 1 << 3; // getLiteralTextFlagsAllowNumericSeparator
 });
 
 // Go: printer/utilities.go:28 QuoteChar
@@ -256,7 +255,7 @@ fn can_use_original_text(node: Node, flags: GetLiteralTextFlags) -> bool {
         // We also cannot use the original text if the literal contains numeric separators, but numeric separators
         // are not permitted
         if token_flags.intersects(TokenFlags::CONTAINS_SEPARATOR) {
-            return flags.intersects(GetLiteralTextFlags::ALLOW_NUMERIC_SEPARATOR);
+            return false;
         }
     }
 

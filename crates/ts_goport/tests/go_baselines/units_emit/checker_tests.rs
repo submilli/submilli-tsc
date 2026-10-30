@@ -5,27 +5,9 @@
 //! Each test builds a program, so it runs in a child process of its own
 //! (see `childprog`).
 
-use super::childprog::{in_child, install_map_fs, new_program_with_config, source_file};
+use super::childprog::{in_child, install_map_fs, new_program_of_project, source_file};
 use crate::support::vfstest::MapFs;
-use ts_goport::frontend::bundled;
-use ts_goport::frontend::compiler::{CompilerHost, new_compiler_host};
-use ts_goport::frontend::tsoptions::{ParseConfigHost, get_parsed_command_line_of_config_file};
-use ts_goport::frontend::vfs::Fs;
-use ts_goport::prelude::*;
 use ts_goport::program::ls_program;
-
-/// Go passes the compiler host, which is also a `tsoptions.ParseConfigHost`.
-/// This forwards the two methods (as `program_tests.rs` does).
-struct HostAsParseConfigHost(Rc<dyn CompilerHost>);
-
-impl ParseConfigHost for HostAsParseConfigHost {
-    fn fs(&self) -> Rc<dyn Fs> {
-        self.0.fs()
-    }
-    fn get_current_directory(&self) -> String {
-        self.0.get_current_directory()
-    }
-}
 
 // Go: checker/checker_test.go:65 TestGetTypeAtLocationOfTypeOnlyImportClause
 #[test]
@@ -65,22 +47,8 @@ export type E = D;"#,
                 false, /*useCaseSensitiveFileNames*/
             );
             install_map_fs(&map_fs, "/");
-            let fs = bundled::wrap_fs(map_fs.fs());
-
             let cd = "/";
-            let host = new_compiler_host(cd, fs, &bundled::lib_path(), None);
-
-            let (parsed, errors) = get_parsed_command_line_of_config_file(
-                "/tsconfig.json",
-                Some(&CompilerOptions::default()),
-                None,
-                &HostAsParseConfigHost(host),
-                None,
-            );
-            assert_eq!(errors.len(), 0, "Expected no errors in parsed command line");
-
-            let p =
-                new_program_with_config(map_fs.fs(), cd, Rc::new(parsed.expect("parsed config")));
+            let p = new_program_of_project(map_fs.fs(), cd, "/tsconfig.json");
             let _current = ls_program::enter(&p);
             ls_program::bind_source_files(&p);
             let (c, done) = ls_program::get_type_checker(&p);

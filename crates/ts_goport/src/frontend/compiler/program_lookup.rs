@@ -203,10 +203,7 @@ impl NewProgram {
         &self,
         ref_: &FileReference,
     ) -> Option<Rc<ParsedSourceFile>> {
-        let (name, ok) = get_lib_file_name(&ref_.file_name);
-        if !ok {
-            return None;
-        }
+        let name = get_lib_file_name(&ref_.file_name)?;
         // ts#64159 (program.go:2187): the lib file of that name. N looked the
         // bare name ("lib.dom.d.ts") up as a path and found nothing.
         self.processed_files
@@ -273,24 +270,9 @@ impl NewProgram {
             .contains(file.path())
     }
 
-    // Go: program.go:2248 (*Program).GetImportHelpersImportSpecifier
-    // PORT: a Go nil map is `None`; a missing entry is `Node::NIL`.
-    pub fn get_import_helpers_import_specifier(&self, path: &Path) -> Node {
-        self.processed_files
-            .import_helpers_import_specifiers
-            .as_ref()
-            .and_then(|m| m.get(path).copied())
-            .unwrap_or(Node::NIL)
-    }
-
     // Go: program.go:2252 (*Program).SourceFileMayBeEmitted
-    pub fn source_file_may_be_emitted(
-        &self,
-        source_file: &ParsedSourceFile,
-        force_dts_emit: bool,
-    ) -> bool {
-        // #4699: Go passes `false` for the new `forceJsEmit`.
-        source_file_may_be_emitted(source_file, self, force_dts_emit, false)
+    pub fn source_file_may_be_emitted(&self, source_file: &ParsedSourceFile) -> bool {
+        source_file_may_be_emitted(source_file, self)
     }
 
     // Go: program.go:2256 (*Program).ResolvedPackageNames
@@ -492,7 +474,7 @@ impl NewProgram {
             }
             // PORT: Go passes a possibly nil file to `SourceFileMayBeEmitted`.
             let source_file = self.get_source_file_by_path(file_path);
-            if !source_file.is_some_and(|f| self.source_file_may_be_emitted(&f, false))
+            if !source_file.is_some_and(|f| self.source_file_may_be_emitted(&f))
                 || !seen_package_jsons.insert(self.to_path(&meta.package_json_directory))
             {
                 continue;
@@ -654,7 +636,6 @@ impl NewProgram {
     pub fn get_emit_module_format_of_file(&self, source_file: &dyn HasFileName) -> ModuleKind {
         get_emit_module_format_of_file_worker(
             &source_file.file_name(),
-            self.opts.config.compiler_options(),
             &self.get_source_file_meta_data(&source_file.path()),
         )
     }
@@ -669,7 +650,6 @@ impl NewProgram {
             &source_file.file_name(),
             &self.get_source_file_meta_data(&source_file.path()),
             location,
-            self.opts.config.compiler_options(),
         )
     }
 
@@ -680,7 +660,6 @@ impl NewProgram {
     ) -> ResolutionMode {
         get_implied_node_format_for_emit_worker(
             &source_file.file_name(),
-            self.opts.config.compiler_options().get_emit_module_kind(),
             &self.get_source_file_meta_data(&source_file.path()),
         )
     }
@@ -742,220 +721,25 @@ impl NewProgram {
     pub fn is_source_file_default_library(&self, path: &Path) -> bool {
         self.processed_files.lib_files.contains_key(path)
     }
-
-    // Go: program.go:1836 (*Program).CommonSourceDirectory
-    // PORT: Go `checkSourceFilesBelongToPath` adds processing diagnostics
-    // through the include processor, which uses interior mutability here.
-    pub fn common_source_directory(&self) -> String {
-        self.common_source_directory
-            .get_or_init(|| {
-                let files = || -> Vec<String> {
-                    self.processed_files
-                        .files
-                        .iter()
-                        .filter(|file| {
-                            // #4699: Go `sourceFileMayBeEmitted(file, p, false
-                            // /*forceDtsEmit*/, false /*forceJsEmit*/)`.
-                            source_file_may_be_emitted(file, self, false, false)
-                                && !file.is_declaration_file
-                        })
-                        .map(|file| file.file_name().to_string())
-                        .collect()
-                };
-                let mut check = |source_files: &[String], root_directory: &str| -> bool {
-                    self.check_source_files_belong_to_path(source_files, root_directory)
-                };
-                get_common_source_directory(
-                    self.options(),
-                    files,
-                    &self.get_current_directory(),
-                    self.use_case_sensitive_file_names(),
-                    Some(&mut check),
-                )
-            })
-            .clone()
-    }
-
-    // Go: program.go:904 (*Program).getSourceFilesToEmit
-    // PORT: Go nil `targetSourceFiles` is `None`; an empty slice is
-    // `Some(&[])` (#4699: a slice of targets and `forceJsEmit`).
-    pub fn get_source_files_to_emit(
-        &self,
-        target_source_files: Option<&[Rc<ParsedSourceFile>]>,
-        force_dts_emit: bool,
-        force_js_emit: bool,
-    ) -> Vec<Rc<ParsedSourceFile>> {
-        if target_source_files.is_none() && !force_dts_emit && !force_js_emit {
-            return self
-                .source_files_to_emit
-                .get_or_init(|| get_source_files_to_emit(self, None, false, false))
-                .clone();
-        }
-        get_source_files_to_emit(self, target_source_files, force_dts_emit, force_js_emit)
-    }
 }
 
 // Go: emitter.go:478 sourceFileMayBeEmitted
 // PORT: the Go host is `SourceFileMayBeEmittedHost`; the program is the only
-// host the frontend uses.
-pub fn source_file_may_be_emitted(
-    source_file: &ParsedSourceFile,
-    host: &NewProgram,
-    force_dts_emit: bool,
-    force_js_emit: bool,
-) -> bool {
-    // TODO: move this to outputpaths?
-
-    let options = host.options();
+// host the frontend uses. No emit is forced, and a JSON file needs an
+// `outDir`, which does not exist, to be emitted (D-049).
+pub fn source_file_may_be_emitted(source_file: &ParsedSourceFile, host: &NewProgram) -> bool {
     // Declaration files are not emitted
     if source_file.is_declaration_file {
         return false;
     }
-
-    // PORT: Go leaves a content-mapped file out of the emit set unless it
-    // can produce declarations (tsgo#4712); DEL-001 deleted the content
-    // mappers.
 
     // Source file from node_modules are not emitted
     if host.is_source_file_from_external_library(source_file) {
         return false;
     }
 
-    // forcing dts emit => file needs to be emitted
-    // #4699: a forced JS emit too.
-    if force_dts_emit || force_js_emit {
-        return true;
-    }
-
-    // Check other conditions for file emit
-    // PORT: Go does not emit the source files of referenced projects here;
-    // DEL-012 deleted project references.
-
     // Any non json file should be emitted
-    if source_file.script_kind != ScriptKind::JSON {
-        return true;
-    }
-
-    // Json file is not emitted if outDir is not specified
-    if options.out_dir.is_empty() {
-        return false;
-    }
-
-    // Otherwise, if rootDir is specified or a config file exists, we know the common source directory and can check if the file would be emitted in the same location
-    if !options.root_dir.is_empty() || !options.config_file_path.is_empty() {
-        let current_directory = host.get_current_directory();
-        let common_dir = get_normalized_absolute_path(
-            &get_common_source_directory(
-                options,
-                Vec::new,
-                &current_directory,
-                host.use_case_sensitive_file_names(),
-                None,
-            ),
-            &current_directory,
-        );
-        let output_path = get_source_file_path_in_new_dir_worker(
-            source_file.file_name(),
-            &options.out_dir,
-            &current_directory,
-            &common_dir,
-            host.use_case_sensitive_file_names(),
-        );
-        if compare_paths(
-            source_file.file_name(),
-            &output_path,
-            &ComparePathsOptions {
-                use_case_sensitive_file_names: host.use_case_sensitive_file_names(),
-                current_directory: current_directory,
-            },
-        ) == 0
-        {
-            return false;
-        }
-    }
-
-    true
-}
-
-// Go: emitter.go:540 getSourceFilesToEmit
-// PORT: Go nil `targetSourceFiles` is `None` (#4699: a slice of targets and
-// `forceJsEmit`).
-pub fn get_source_files_to_emit(
-    host: &NewProgram,
-    target_source_files: Option<&[Rc<ParsedSourceFile>]>,
-    force_dts_emit: bool,
-    force_js_emit: bool,
-) -> Vec<Rc<ParsedSourceFile>> {
-    let target_source_files: &[Rc<ParsedSourceFile>] = match target_source_files {
-        Some(target_source_files) => target_source_files,
-        None => &host.processed_files.files,
-    };
-    target_source_files
-        .iter()
-        .filter(|source_file| {
-            source_file_may_be_emitted(source_file, host, force_dts_emit, force_js_emit)
-        })
-        .cloned()
-        .collect()
-}
-
-// Go: `*Program` implements `outputpaths.OutputPathsHost`.
-impl OutputPathsHost for NewProgram {
-    fn common_source_directory(&self) -> String {
-        NewProgram::common_source_directory(self)
-    }
-    fn get_current_directory(&self) -> String {
-        NewProgram::get_current_directory(self)
-    }
-    fn use_case_sensitive_file_names(&self) -> bool {
-        NewProgram::use_case_sensitive_file_names(self)
-    }
-}
-
-impl NewProgram {
-    // Go: program.go:1854 (*Program).checkSourceFilesBelongToPath
-    // PERF: Go makes the path key of every file before the
-    // `ContainsPath` test, but only the diagnostic of a file outside
-    // `rootDirectory` reads it. It is a pure function of the file name, so
-    // it is made in that branch only (effect: 11 M cycles of serial loader
-    // work). Same result and diagnostics.
-    pub fn check_source_files_belong_to_path(
-        &self,
-        source_files: &[String],
-        root_directory: &str,
-    ) -> bool {
-        let mut all_files_belong_to_path = true;
-        // ts#64159 (program.go:1857): the file system's case sensitivity (N:
-        // the zero-value `comparePathsOptions`, case-insensitive), and Go's
-        // test on rooted paths (`CaseSensitivity.ContainsFilePath`): the
-        // root directory and the program file names are rooted and
-        // normalized.
-        let use_case_sensitive_file_names = self.use_case_sensitive_file_names();
-        for file in source_files {
-            if !contains_rooted_path(root_directory, file, use_case_sensitive_file_names) {
-                // Go program.go:1861 `CaseSensitivity.PathKey`: the key of an
-                // encoded dynamic name keeps its case.
-                let absolute_source_file_path = to_path(
-                    file,
-                    &self.get_current_directory(),
-                    use_case_sensitive_file_names,
-                )
-                .into_string();
-                self.include_processor.late_processing_diagnostics.borrow_mut().push(Rc::new(ProcessingDiagnostic {
-                    kind: ProcessingDiagnosticKind::EXPLAINING_FILE_INCLUDE,
-                    data: ProcessingDiagnosticData::IncludeExplaining(IncludeExplainingDiagnostic {
-                        file: Path(absolute_source_file_path),
-                        diagnostic_reason: None,
-                        message: diag::File_0_is_not_under_rootDir_1_rootDir_is_expected_to_contain_all_source_files,
-                        args: vec![file.clone(), root_directory.to_string()],
-                    }),
-                }));
-                all_files_belong_to_path = false;
-            }
-        }
-
-        all_files_belong_to_path
-    }
+    source_file.script_kind != ScriptKind::JSON
 }
 
 /// Go `GetSymlinkCache` (program.go:2330) up to its `ResolvePackageDirectory`

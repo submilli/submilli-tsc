@@ -53,8 +53,6 @@ pub struct IncludeProcessor {
     /// (`GoSharedState::get_include_processor_diagnostics`) through the
     /// program's shared state.
     pub(crate) diagnostics_read: Arc<AtomicBool>,
-    // PORT: Go nil `*ast.ObjectLiteralExpression` is `Node::NIL`.
-    pub(crate) compiler_options_syntax: OnceCell<Node>,
 }
 
 /// Go `fileIncludeReasons`: the include reasons of each file, by path.
@@ -232,24 +230,6 @@ impl IncludeProcessor {
             .entry(key)
             .or_insert(loc)
             .clone()
-    }
-
-    // Go: includeprocessor.go:100 (*includeProcessor).getCompilerOptionsObjectLiteralSyntax
-    pub fn get_compiler_options_object_literal_syntax(&self, program: &NewProgram) -> Node {
-        *self.compiler_options_syntax.get_or_init(|| {
-            if let Some(config_file) = &program.opts.config.config_file {
-                if let Some(compiler_options_property) =
-                    for_each_tsconfig_prop_array(config_file.source_file, "compilerOptions", Some)
-                    && compiler_options_property.initializer().is_some()
-                    && is_object_literal_expression(compiler_options_property.initializer())
-                {
-                    return compiler_options_property.initializer();
-                }
-                Node::NIL
-            } else {
-                Node::NIL
-            }
-        })
     }
 
     // Go: includeprocessor.go:116 (*includeProcessor).getRelatedInfo

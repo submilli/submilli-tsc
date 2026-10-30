@@ -1,5 +1,5 @@
-//! Go frontend port: scanner, parser, tspath, vfs, tsoptions, module
-//! resolution and the program loader.
+//! Go frontend port: scanner, parser, tspath, vfs, module resolution and the
+//! program loader.
 //!
 //! The modules that come from `goport_util` below are declared in
 //! `src/goport_util_root.rs`.
@@ -12,13 +12,11 @@ pub mod diagnosticwriter;
 pub use goport_util::frontend::json;
 pub mod module;
 pub use goport_util::frontend::{nativepath, osutil, syscall};
-pub mod outputpaths;
 pub mod packagejson;
 pub mod parser;
 pub mod prelude;
 pub mod scanner;
 pub use goport_util::frontend::semver;
-pub mod tsoptions;
 pub use goport_util::frontend::tspath;
 pub use goport_util::frontend::vfs;
 // Language-service support files. Not glob-exported in the frontend prelude.

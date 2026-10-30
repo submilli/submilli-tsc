@@ -16,8 +16,8 @@ Stages, in order:
   codegen      the generated AST files match tools/ts_ast_codegen
   clippy       cargo clippy --workspace --all-targets -D warnings
   test         cargo test --release --workspace
-  baselines    the go_baselines suites other than the corpus (tsoptions,
-               support, units_*, project_checks)
+  baselines    the go_baselines suites other than the corpus (support,
+               units_*, project_checks)
   ratchet      scripts/safety-ratchet.sh check (from SAF-001; skipped before)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)

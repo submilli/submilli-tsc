@@ -1,9 +1,8 @@
-//! The goport program loader: Go tsc config parsing
-//! (`tsoptions.GetParsedCommandLineOfConfigFile`), the Go program loader
-//! (`compiler.NewProgram`: scanner, parser, module resolution, file order)
-//! and the `GoProgram` built from its node stores.
+//! The goport program loader: the Go program loader (`compiler.NewProgram`:
+//! scanner, parser, module resolution, file order) and the `GoProgram` built
+//! from its node stores.
 //!
-//! Go: execute/tsc.go:219 (config), tsc.go:307 (host), tsc.go:321 (program).
+//! Go: execute/tsc.go:307 (host), tsc.go:321 (program).
 
 use super::*;
 use crate::ast::store::{
@@ -12,13 +11,10 @@ use crate::ast::store::{
 use crate::diagnostics::Message;
 use crate::frontend::bundled;
 use crate::frontend::compiler::{
-    NewProgram, ProgramOptions, TraceFn, new_cached_fs_compiler_host, new_program,
+    NewProgram, ProgramInput, ProgramOptions, TraceFn, new_cached_fs_compiler_host, new_program,
     with_loader_state_forgotten,
 };
 use crate::frontend::parser::{ParsedSourceFile, SourceFileParseOptions};
-use crate::frontend::tsoptions::{
-    ParseConfigHost, ParsedCommandLine, get_parsed_command_line_of_config_file,
-};
 use crate::frontend::tspath;
 use crate::frontend::tspath::Path as GoPath;
 use crate::frontend::vfs::{Fs, osvfs_fs};
@@ -37,8 +33,6 @@ pub(super) struct GoSharedState {
     // PERF: no copy. A lookup borrows the specifier text
     // (`ModeAwareKey`).
     resolved_modules: Arc<FrontendResolutions>,
-    /// Go `processedFiles.importHelpersImportSpecifiers`, by file path.
-    import_helpers_import_specifiers: FxHashMap<String, Node>,
     /// Go include processor diagnostics of each program file, by file index.
     /// Go builds them at the first read (`includeProcessor.getDiagnostics`).
     /// The loading thread builds them at such a read, or after the bind that
@@ -49,6 +43,8 @@ pub(super) struct GoSharedState {
     include_diagnostics_read: Arc<std::sync::atomic::AtomicBool>,
     /// Go `processedFiles.redirectTargetsMap`, by path.
     redirect_targets: FxHashMap<String, Vec<String>>,
+    /// `ProgramInput::library`.
+    library: Vec<String>,
     /// Go `GetSourceFileFromReference` of each preserved `/// <reference
     /// path>` of a program file, by file index and reference file name.
     references: FxHashMap<(usize, String), Node>,
@@ -59,11 +55,6 @@ pub(super) struct GoSharedState {
     /// Go `processedFiles.sourceFilesFoundSearchingNodeModules`, by path.
     /// Shared like `resolved_modules`.
     source_files_found_searching_node_modules: Arc<FxHashSet<String>>,
-    /// Go `Program.hasEmitBlockingDiagnostics`, by path.
-    has_emit_blocking_diagnostics: FxHashSet<String>,
-    /// Go `Program.toPath` inputs.
-    current_directory: String,
-    use_case_sensitive_file_names: bool,
     /// Not in Go: true when the tables of this version started from those
     /// of the version it was updated from (`reused_tables`), false when
     /// they were built from its files alone (`full_tables`). Tests read it
@@ -94,31 +85,15 @@ thread_local! {
     static OS_FS: Rc<dyn Fs> = bundled::wrap_fs(osvfs_fs());
 }
 
-/// Go `tsc.System` as `ParseConfigHost` (FS and current directory).
-struct System {
-    fs: Rc<dyn Fs>,
-    current_directory: String,
-}
-
-impl ParseConfigHost for System {
-    fn fs(&self) -> Rc<dyn Fs> {
-        self.fs.clone()
-    }
-    fn get_current_directory(&self) -> String {
-        self.current_directory.clone()
-    }
-}
-
 /// `try_load_version` (program.rs).
 pub(super) fn try_load_version(
-    config_path: &str,
-    edit_options: impl FnOnce(&mut CompilerOptions),
+    input: ProgramInput,
     check_tables: bool,
 ) -> Result<&'static GoProgram, String> {
     // A new version parses with no current program, like the first load.
     let _scope = crate::core::enter_program(None);
     let cwd = current_directory()?;
-    let opts = load_config(config_path, edit_options)?;
+    let opts = program_options_of(input, &cwd);
     let np = Rc::new(new_program(opts));
     Ok(build_program(&np, Entry::Version, cwd, None, check_tables))
 }
@@ -254,9 +229,6 @@ thread_local! {
     /// The parses of `PARSED_UNPUBLISHED` that a publish kept for good
     /// (`go_files_of_unpublished_stores`), by store id. A store here is
     /// published, so `unpublished_parsed_source_file` no longer finds it.
-    // PORT: bump B 2c config hand-off (api ext battery, `getConfigSourceFile`
-    // event 3): the project system parses the root config, and a program
-    // version publishes its store before the api request encodes it.
     static PUBLISHED_OUTSIDE: RefCell<FxHashMap<usize, &'static Rc<ParsedSourceFile>>> =
         RefCell::new(FxHashMap::default());
 }
@@ -359,8 +331,8 @@ pub(super) fn file_exists(path: &str) -> bool {
 
 /// The Go files of this thread's unpublished stores, in store id order
 /// (`publish_file_stores`). `parsed` holds the program files by store id.
-/// A store that is not a program file is a file that the language server
-/// parsed outside a program load (`PARSED_UNPUBLISHED`), or a config file.
+/// A store that is not a program file is a file parsed outside a program
+/// load (`PARSED_UNPUBLISHED`), or a parse that the load dropped.
 /// Each parse that gets its Go file here is kept for good, unless it is a
 /// freeable file version (see the PERF note below).
 fn go_files_of_unpublished_stores(
@@ -407,8 +379,8 @@ fn go_files_of_unpublished_stores(
             }
             None => other_store_info(store, cwd, use_case_sensitive_file_names),
         };
-        // PORT: a store that is not a parsed source file (a config file) is
-        // never bound or checked, so its root is not read.
+        // PORT: a store that is not a parsed source file is never bound or
+        // checked, so its root is not read.
         let root = file.map_or(Node::NIL, |file| file.root);
         files.push(GoFile {
             root,
@@ -430,62 +402,25 @@ fn current_directory() -> Result<String, String> {
     Ok(tspath::normalize_path(&cwd))
 }
 
-/// Go tsc config parsing and compiler host (tsc.go:213 and :293): the
-/// program options of a load.
-fn load_config(
-    config_path: &str,
-    edit_options: impl FnOnce(&mut CompilerOptions),
-) -> Result<ProgramOptions, String> {
-    let cwd = current_directory()?;
+/// The compiler host of a load (tsc.go:293): the program options of `input`.
+fn program_options_of(input: ProgramInput, cwd: &str) -> ProgramOptions {
     // Go: sys.FS() is bundled.WrapFS(osvfs.FS()).
     let fs = bundled::wrap_fs(osvfs_fs());
-    let mut config_abs = tspath::resolve_path(&cwd, &[config_path]);
-    // Go tsc `-p <dir>` reads `<dir>/tsconfig.json`.
-    if fs.directory_exists(&config_abs) {
-        config_abs = tspath::combine_paths(&config_abs, &["tsconfig.json"]);
-    }
-
-    // Go: tsc.go:219 GetParsedCommandLineOfConfigFilePath with the command line
-    // options. PORT: the command line raw map only marks explicit nulls,
-    // and the command line here has none, so it is nil.
-    let mut command_line_options = CompilerOptions::default();
-    edit_options(&mut command_line_options);
-    let sys = System {
-        fs: fs.clone(),
-        current_directory: cwd.clone(),
-    };
-    let (config, errors) = get_parsed_command_line_of_config_file(
-        &config_abs,
-        Some(&command_line_options),
-        None,
-        &sys,
-        None,
-    );
-    if !errors.is_empty() {
-        // Go reports these unrecoverable errors and exits.
-        let messages: Vec<String> = errors
-            .iter()
-            .map(|d| format!("error TS{}: {}", d.code, d.formatted_text()))
-            .collect();
-        return Err(messages.join("\n"));
-    }
-    let config = config.ok_or_else(|| format!("cannot parse {config_abs}"))?;
-
     // Go: tsc.go:307 NewCachedFSCompilerHost, tsc.go:321 NewProgram.
     // PORT: Go's last argument, the content mapper project (tsgo#4712), went
     // with the content mappers (DEL-001).
-    let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), Some(trace_from_sys()));
-    Ok(ProgramOptions {
+    let host = new_cached_fs_compiler_host(cwd, fs, &bundled::lib_path(), Some(trace_from_sys()));
+    ProgramOptions {
         host,
-        config: Rc::new(config),
+        config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
         skip_module_resolution: false,
-    })
+    }
 }
 
-/// Go `compiler.NewProgram` for a config that is already parsed. It builds
+/// Go `compiler.NewProgram` for the options `opts`. It builds
 /// the Go files and installs the program for the process. Call it once.
 pub(super) fn install_new_program(opts: ProgramOptions) -> Result<&'static GoProgram, String> {
     let cwd = current_directory()?;
@@ -526,7 +461,7 @@ fn build_program(
     check_tables: bool,
 ) -> &'static GoProgram {
     let use_case_sensitive_file_names = osvfs_fs().use_case_sensitive_file_names();
-    let options = crate::program::intern_compiler_options(np.options());
+    let options = Arc::new(np.options().clone());
     let files = np.source_files();
     let previous = previous.and_then(previous_version);
     let replaced = previous
@@ -617,28 +552,18 @@ fn build_program(
     let previous_shared = previous
         .as_ref()
         .and_then(|old| Some((&*old.np, old.tables.go.as_ref()?)));
-    let (mut tables, common_source_directory) = match (&previous, &replaced) {
+    let mut tables = match (&previous, &replaced) {
         (Some(old), Some(replaced)) => {
             let tables = reused_tables(np, old, replaced);
-            // Go computes it from the file names and the options, which a
-            // program that replaces files in place keeps.
-            let common_source_directory = old.common_source_directory;
             if check {
                 let full = full_tables(np, previous_shared);
                 assert_same_tables(&tables, &full);
-                assert_eq!(
-                    common_source_directory,
-                    common_source_directory_of(np),
-                    "common source directory"
-                );
             }
-            (tables, common_source_directory)
+            tables
         }
         _ => {
             let parts = parts.unwrap_or_else(|| TableParts::build(np, || ()));
-            let tables = full_tables_of(np, previous_shared, parts);
-            let common_source_directory = intern_program_str(&common_source_directory_of(np));
-            (tables, common_source_directory)
+            full_tables_of(np, previous_shared, parts)
         }
     };
     if let Some(go) = tables.go.as_mut() {
@@ -658,7 +583,6 @@ fn build_program(
     let program_state = ProgramState {
         cwd: intern_program_str(&cwd),
         use_case_sensitive_file_names,
-        common_source_directory: Some(common_source_directory),
         tables: TablesSlot::new(tables, one_program),
     };
     assert!(program.state.set(program_state).is_ok());
@@ -679,7 +603,6 @@ fn check_version_tables() -> bool {
 struct PreviousVersion {
     np: Rc<NewProgram>,
     tables: Arc<VersionTables>,
-    common_source_directory: &'static str,
 }
 
 /// `old` as a `PreviousVersion`, or None when it is not a Go frontend
@@ -695,11 +618,7 @@ fn previous_version(old: &'static GoProgram) -> Option<PreviousVersion> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()?;
     tables.go.as_ref()?;
-    Some(PreviousVersion {
-        np,
-        tables,
-        common_source_directory: state.common_source_directory?,
-    })
+    Some(PreviousVersion { np, tables })
 }
 
 /// A program file that a new program version put in the slot of a file of
@@ -988,33 +907,6 @@ fn assert_same_tables(tables: &VersionTables, full: &VersionTables) {
     go.assert_same(full_go);
 }
 
-// Go: compiler/program.go:1836 CommonSourceDirectory.
-// PORT: Go computes it on first use, and `checkSourceFilesBelongToPath`
-// then adds include diagnostics. Go uses it first either in
-// `verifyCompilerOptions`, which the frontend program has already run, or
-// during emit, after the program diagnostics are reported. So the value is
-// computed when the program is built, without the check, which adds
-// nothing.
-fn common_source_directory_of(p: &NewProgram) -> String {
-    let files = &p.processed_files;
-    crate::frontend::outputpaths::get_common_source_directory(
-        p.options(),
-        || {
-            files
-                .files
-                .iter()
-                .filter(|file| {
-                    p.source_file_may_be_emitted(file, false) && !file.is_declaration_file
-                })
-                .map(|file| file.file_name().to_string())
-                .collect()
-        },
-        &p.get_current_directory(),
-        p.use_case_sensitive_file_names(),
-        None,
-    )
-}
-
 /// Go `getTraceFromSys` (tsc.go:280) with no testing hooks:
 /// `tsc.GetTraceWithWriterFromSys` (tsc/emit.go:20) writes each localized
 /// trace message and a newline to `sys.Writer()`, which is stdout.
@@ -1107,9 +999,8 @@ fn program_file_info(store: usize, file: &ParsedSourceFile, lists: KeptLists) ->
     }
 }
 
-/// `SourceFileInfo` of a store that is not a program file (a tsconfig or
-/// an extended config). Only the name and the text are read, for
-/// diagnostic locations.
+/// `SourceFileInfo` of a store that is not a program file. Only the name and
+/// the text are read, for diagnostic locations.
 fn other_store_info(
     store: usize,
     cwd: &str,
@@ -1166,12 +1057,6 @@ impl GoSharedState {
         let replaced = replaced.unwrap_or_default();
         let files = &p.processed_files;
         let resolved_modules = Arc::clone(&files.resolved_modules);
-        let import_helpers_import_specifiers = files
-            .import_helpers_import_specifiers
-            .iter()
-            .flat_map(|map| map.iter())
-            .map(|(path, &specifier)| (path.0.clone(), specifier))
-            .collect();
         let redirect_targets = files
             .redirect_targets_map
             .iter()
@@ -1242,21 +1127,12 @@ impl GoSharedState {
                     .collect(),
             ),
         };
-        let has_emit_blocking_diagnostics = p
-            .has_emit_blocking_diagnostics
-            .iter()
-            .map(|path| path.0.clone())
-            .collect();
         Self {
-            has_emit_blocking_diagnostics,
-            // The directory of the program's path keys (`NewProgram::to_path`).
-            current_directory: p.host().get_current_directory(),
-            use_case_sensitive_file_names: p.use_case_sensitive_file_names(),
             resolved_modules,
-            import_helpers_import_specifiers,
             include_diagnostics: OnceLock::new(),
             include_diagnostics_read: Arc::clone(&p.include_processor.diagnostics_read),
             redirect_targets,
+            library: p.opts.config.library.clone().unwrap_or_default(),
             references,
             known_symlinks,
             source_files_found_searching_node_modules,
@@ -1315,28 +1191,10 @@ impl GoSharedState {
             .map(|resolved| &**resolved)
     }
 
-    // Go: compiler/program.go:1427 IsEmitBlocked
-    pub(super) fn is_emit_blocked(&self, emit_file_name: &str) -> bool {
-        let path = crate::frontend::tspath::to_path(
-            emit_file_name,
-            &self.current_directory,
-            self.use_case_sensitive_file_names,
-        );
-        self.has_emit_blocking_diagnostics.contains(&path.0)
-    }
-
     // Go: compiler/program.go:2237 IsSourceFileFromExternalLibrary
     pub(super) fn is_source_file_from_external_library(&self, path: &str) -> bool {
         self.source_files_found_searching_node_modules
             .contains(path)
-    }
-
-    // Go: compiler/program.go:2248 GetImportHelpersImportSpecifier
-    pub(super) fn get_import_helpers_import_specifier(&self, path: &str) -> Node {
-        self.import_helpers_import_specifiers
-            .get(path)
-            .copied()
-            .unwrap_or(Node::NIL)
     }
 
     // Go: compiler/program.go:869 GetIncludeProcessorDiagnostics (the
@@ -1365,6 +1223,11 @@ impl GoSharedState {
     #[cfg(test)]
     pub(super) fn include_diagnostics_built(&self) -> bool {
         self.include_diagnostics.get().is_some()
+    }
+
+    /// `program::library_includes`.
+    pub(super) fn library_includes(&self, file_name: &str) -> bool {
+        self.library.iter().any(|name| name == file_name)
     }
 
     /// Builds the include processor diagnostics of `p`, the frontend
@@ -1482,10 +1345,7 @@ pub(super) mod tests {
             module_resolution_error: np.module_resolution_error.clone(),
             processed_files,
             uses_uri_style_node_core_modules: np.uses_uri_style_node_core_modules,
-            common_source_directory: std::cell::OnceCell::new(),
             program_diagnostics: Vec::new(),
-            has_emit_blocking_diagnostics: FxHashSet::default(),
-            source_files_to_emit: std::cell::OnceCell::new(),
             unresolved_imports: Default::default(),
             known_symlinks: Default::default(),
             package_names: Default::default(),
@@ -1541,7 +1401,10 @@ pub(super) mod tests {
             std::fs::write(path, text).unwrap();
         }
         let config = format!("{}/tsconfig.json", dir.to_string_lossy().replace('\\', "/"));
-        let opts = load_config(&config, |_| {}).unwrap();
+        let opts = program_options_of(
+            crate::frontend::compiler::test_config::input_of(&config),
+            &current_directory().unwrap(),
+        );
         let np = new_program(opts);
         let _ = std::fs::remove_dir_all(&dir);
         np
@@ -1640,8 +1503,10 @@ pub(super) mod tests {
     #[test]
     fn symlink_cache_is_built_on_first_use() {
         let dir = symlinked_package_project("goport-lazy-symlinks");
-        let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let frontend = frontend_of(program);
         assert!(
             frontend.known_symlinks.get().is_none(),
@@ -1697,8 +1562,10 @@ pub(super) mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink("../real/dep", format!("{dir}/node_modules/dep")).unwrap();
-        let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let frontend = frontend_of(program);
         let cache = {
             let _scope = crate::core::enter_program(Some(program));
@@ -1732,8 +1599,10 @@ pub(super) mod tests {
     fn reused_program_shares_a_built_symlink_cache() {
         let dir = symlinked_package_project("goport-reused-symlinks");
         let index = format!("{dir}/index.ts");
-        let v1 = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
+        let v1 = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let body_edit = |old, digit: &str| {
             std::fs::write(
                 &index,
@@ -1837,8 +1706,10 @@ pub(super) mod tests {
                 ("index.ts", "export const x = 1;\n"),
             ],
         );
-        let program = crate::program::try_load_version(&format!("{dir}/tsconfig.json"), |_| {})
-            .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
+        let program = crate::program::try_load_version(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
+        )
+        .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let probe = |path: String| {
             std::thread::spawn(move || {
                 crate::core::set_thread_program(Some(program));
@@ -1911,8 +1782,11 @@ pub(super) mod tests {
             let config = config_of(name, single_threaded);
             let messages = std::thread::spawn(move || {
                 let built = || with_go(GoSharedState::include_diagnostics_built);
-                let program = try_load_version(&config, |_| {}, false)
-                    .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
+                let program = try_load_version(
+                    crate::frontend::compiler::test_config::input_of(&config),
+                    false,
+                )
+                .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
                 let scope = crate::core::enter_program(Some(program));
                 assert!(!built(), "{config}: the load built them");
                 let messages: Vec<String> = program
@@ -1935,7 +1809,10 @@ pub(super) mod tests {
         // LSP: `bind_source_files` builds them after its bind.
         let config = config_of("lsp", false);
         std::thread::spawn(move || {
-            let opts = load_config(&config, |_| {}).unwrap();
+            let opts = program_options_of(
+                crate::frontend::compiler::test_config::input_of(&config),
+                &current_directory().unwrap(),
+            );
             let p = super::super::ls_program::new_program(opts);
             let version = super::super::ls_program::program_version(&p);
             let built = || {

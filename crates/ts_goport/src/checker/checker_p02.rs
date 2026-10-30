@@ -839,7 +839,7 @@ impl Checker {
             },
         );
         NameResolver {
-            compiler_options: self.compiler_options,
+            compiler_options: std::sync::Arc::clone(&self.compiler_options),
             get_symbol_of_declaration: Some(get_symbol_of_declaration),
             error: Some(error),
             globals: self.globals,
@@ -889,7 +889,7 @@ impl Checker {
                 c.get_requires_scope_change_cache(node)
             });
         NameResolver {
-            compiler_options: self.compiler_options,
+            compiler_options: std::sync::Arc::clone(&self.compiler_options),
             get_symbol_of_declaration: Some(get_symbol_of_declaration),
             error: Some(error),
             globals: self.globals,
@@ -930,7 +930,7 @@ impl Checker {
         property_with_invalid_initializer: Node,
         result: SymbolId,
     ) -> bool {
-        if !self.compiler_options.get_emit_standard_class_fields() {
+        if !self.compiler_options.get_use_define_for_class_fields() {
             if error_location.is_some()
                 && result.is_nil()
                 && self.check_and_report_error_for_missing_prefix(error_location, name)

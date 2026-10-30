@@ -1,6 +1,6 @@
 //! Port of internal/printer/namegenerator_test.go.
 
-use super::childprog::{in_child, install_map_fs, new_program, source_file};
+use super::childprog::{in_child, install_map_fs, new_program_without_library, source_file};
 use crate::support::vfstest::MapFs;
 use ts_goport::prelude::*;
 use ts_goport::program::ls_program;
@@ -34,15 +34,7 @@ fn with_bound_file(
     in_child(module_path, name, move || {
         let map_fs = MapFs::from_map([("/main.ts", text)], true);
         install_map_fs(&map_fs, "/");
-        let p = new_program(
-            map_fs.fs(),
-            "/",
-            &["/main.ts"],
-            CompilerOptions {
-                no_lib: Tristate::True,
-                ..Default::default()
-            },
-        );
+        let p = new_program_without_library(map_fs.fs(), "/", &["/main.ts"]);
         let _current = ls_program::enter(&p);
         ls_program::bind_source_files(&p);
         body(source_file(&p, "/main.ts").root);

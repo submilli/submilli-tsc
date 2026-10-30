@@ -15,7 +15,6 @@ pub const EXTENSION_DTS: &str = ".d.ts";
 pub const EXTENSION_JS: &str = ".js";
 pub const EXTENSION_JSX: &str = ".jsx";
 pub const EXTENSION_JSON: &str = ".json";
-pub const EXTENSION_TS_BUILD_INFO: &str = ".tsbuildinfo";
 pub const EXTENSION_MJS: &str = ".mjs";
 pub const EXTENSION_MTS: &str = ".mts";
 pub const EXTENSION_DMTS: &str = ".d.mts";
@@ -304,26 +303,4 @@ pub fn change_full_extension(path: &str, new_extension: &str) -> String {
         return format!("{}{ext}", &path[..path.len() - declaration_extension.len()]);
     }
     change_extension(path, new_extension)
-}
-
-// Go: tspath/extension.go:202 GetPossibleOriginalInputExtensionForExtension
-pub fn get_possible_original_input_extension_for_extension(path: &str) -> Vec<String> {
-    if file_extension_is_one_of(path, &[EXTENSION_DMTS, EXTENSION_MJS, EXTENSION_MTS]) {
-        return vec![EXTENSION_MTS.to_string(), EXTENSION_MJS.to_string()];
-    }
-    if file_extension_is_one_of(path, &[EXTENSION_DCTS, EXTENSION_CJS, EXTENSION_CTS]) {
-        return vec![EXTENSION_CTS.to_string(), EXTENSION_CJS.to_string()];
-    }
-    // Handle any custom .d.x.ts extension (e.g., .d.json.ts -> .json, .d.css.ts -> .css)
-    let ext = get_declaration_file_extension(path);
-    if !ext.is_empty() && ext != EXTENSION_DTS {
-        let inner = &ext[".d.".len()..ext.len() - ".ts".len()];
-        return vec![format!(".{inner}")];
-    }
-    vec![
-        EXTENSION_TSX.to_string(),
-        EXTENSION_TS.to_string(),
-        EXTENSION_JSX.to_string(),
-        EXTENSION_JS.to_string(),
-    ]
 }

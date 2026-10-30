@@ -231,8 +231,6 @@ crate::flags_macros::go_flags!(NodeResolutionFeatures, i32 {
 
     NONE = 0; // NodeResolutionFeaturesNone
     ALL = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4); // NodeResolutionFeaturesAll
-    NODE16_DEFAULT = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3); // NodeResolutionFeaturesNode16Default
-    NODE_NEXT_DEFAULT = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4); // NodeResolutionFeaturesNodeNextDefault
     BUNDLER_DEFAULT = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4); // NodeResolutionFeaturesBundlerDefault
 });
 

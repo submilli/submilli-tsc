@@ -17,3 +17,6 @@ pub use processing_diagnostic::*;
 pub use program_lookup::*;
 pub use program_new::*;
 pub use verify::*;
+
+#[cfg(test)]
+pub(crate) mod test_config;

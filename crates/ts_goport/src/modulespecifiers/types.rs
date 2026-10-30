@@ -100,7 +100,6 @@ pub trait ModuleSpecifierGenerationHost {
     // GetModuleResolutionCache() any // !!! TODO: adapt new resolution cache model
     fn get_symlink_cache(&self) -> Option<Rc<KnownSymlinks>>;
     // GetFileIncludeReasons() any // !!! TODO: adapt new resolution cache model
-    fn common_source_directory(&self) -> String;
     fn get_global_typings_cache_location(&self) -> String;
     fn use_case_sensitive_file_names(&self) -> bool;
     fn get_current_directory(&self) -> String;
@@ -131,11 +130,6 @@ pub trait ModuleSpecifierGenerationHost {
         module_specifier: Node,
     ) -> Option<ResolvedModule>;
     fn get_mode_for_usage_location(&self, file: Node, module_specifier: Node) -> ResolutionMode;
-
-    // PORT: Go passes the same host value as an `outputpaths.OutputPathsHost`.
-    // A Rust trait object cannot convert to an unrelated trait, so the host
-    // returns itself through this method.
-    fn as_output_paths_host(&self) -> &dyn super::deps::OutputPathsHost;
 }
 
 // Go: modulespecifiers/types.go:72 ImportModuleSpecifierPreference

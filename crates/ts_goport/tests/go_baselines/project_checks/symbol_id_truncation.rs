@@ -353,8 +353,7 @@ fn import_attribute_symbols_get_ids_before_their_values() {
     let site = "import { k } from \"./z\" with { type: u };\n";
     assert_eq!(
         check_site(decl, site, Some("export const k = 1;\n"), "u", 3, 11),
-        "a.ts(4,25): error TS2823: Import attributes are only supported when the '--module' option is set to 'esnext', 'node18', 'node20', 'nodenext', or 'preserve'.
-a.ts(4,38): error TS2858: Import attribute values must be string literal expressions.
+        "a.ts(4,38): error TS2858: Import attribute values must be string literal expressions.
 "
         .to_string()
             + &site_error(6, "u", 11)

@@ -63,7 +63,6 @@ impl FileIncludeKind {
 pub enum FileIncludeData {
     #[default]
     None,
-    Index(i32),
     ReferencedFile(ReferencedFileData),
     AutomaticTypeDirectiveFile(AutomaticTypeDirectiveFileData),
 }
@@ -91,12 +90,11 @@ pub fn new_file_include_reason(
 }
 
 // Go: fileInclude.go:38 referencedFileData
-// PORT: `synthetic` is `Node::NIL` for the Go nil.
+// PORT: Go's `synthetic` import went with `importHelpers` (D-049).
 #[derive(Clone, Debug, Default)]
 pub struct ReferencedFileData {
     pub file: Path,
-    pub index: i32,
-    pub synthetic: Node,
+    pub index: usize,
 }
 
 // Go: fileInclude.go:44 referenceFileLocation
@@ -107,7 +105,6 @@ pub struct ReferenceFileLocation {
     pub node: Node,
     pub ref_: Option<FileReference>,
     pub package_id: PackageId,
-    pub is_synthetic: bool,
 }
 
 impl ReferenceFileLocation {
@@ -136,7 +133,15 @@ impl ReferenceFileLocation {
     #[must_use]
     pub fn diagnostic_at(&self, message: &'static Message, args: Vec<String>) -> Diagnostic {
         if !self.node.is_nil() {
-            create_diagnostic_for_node_in_source_file(self.file.root, self.node, message, args)
+            new_diagnostic(
+                self.file.root,
+                TextRange::new(
+                    skip_trivia(&source_file_text(self.file.root), self.node.loc().pos()),
+                    self.node.end(),
+                ),
+                message,
+                args,
+            )
         } else {
             let range = self
                 .ref_
@@ -156,25 +161,6 @@ pub struct AutomaticTypeDirectiveFileData {
 }
 
 impl FileIncludeReason {
-    // Go: fileInclude.go:77 (*FileIncludeReason).asIndex
-    // PORT: a Go failed type assertion panics.
-    #[must_use]
-    pub fn as_index(&self) -> i32 {
-        match &self.data {
-            FileIncludeData::Index(index) => *index,
-            _ => panic!("interface conversion: FileIncludeReason data is not int"),
-        }
-    }
-
-    // Go: fileInclude.go:81 (*FileIncludeReason).asLibFileIndex
-    #[must_use]
-    pub fn as_lib_file_index(&self) -> (i32, bool) {
-        match &self.data {
-            FileIncludeData::Index(index) => (*index, true),
-            _ => (0, false),
-        }
-    }
-
     // Go: fileInclude.go:85 (*FileIncludeReason).isReferencedFile
     // PORT: the Go nil receiver check is on the caller (`Option`).
     #[must_use]
@@ -214,21 +200,17 @@ impl FileIncludeReason {
         match self.kind {
             FileIncludeKind::IMPORT => {
                 let mut specifier = Node::NIL;
-                let mut is_synthetic = false;
-                if !ref_.synthetic.is_nil() {
-                    specifier = ref_.synthetic;
-                    is_synthetic = true;
-                } else if (ref_.index as usize) < file.imports.len() {
-                    specifier = file.imports[ref_.index as usize];
+                if let Some(import) = file.imports.get(ref_.index) {
+                    specifier = *import;
                 } else {
-                    let mut aug_index = file.imports.len() as i32;
+                    let mut aug_index = file.imports.len();
                     for imp in &file.module_augmentations {
                         if imp.kind() == SyntaxKind::StringLiteral {
                             if aug_index == ref_.index {
                                 specifier = *imp;
                                 break;
                             }
-                            aug_index += 1;
+                            aug_index = aug_index.saturating_add(1);
                         }
                     }
                 }
@@ -240,37 +222,33 @@ impl FileIncludeReason {
                     node: specifier,
                     ref_: None,
                     package_id: resolution.package_id.clone(),
-                    is_synthetic,
                 }
             }
             FileIncludeKind::REFERENCE_FILE => {
-                let r = file.referenced_files[ref_.index as usize].clone();
+                let r = file.referenced_files[ref_.index].clone();
                 ReferenceFileLocation {
                     file,
                     node: Node::NIL,
                     ref_: Some(r),
                     package_id: PackageId::default(),
-                    is_synthetic: false,
                 }
             }
             FileIncludeKind::TYPE_REFERENCE_DIRECTIVE => {
-                let r = file.type_reference_directives[ref_.index as usize].clone();
+                let r = file.type_reference_directives[ref_.index].clone();
                 ReferenceFileLocation {
                     file,
                     node: Node::NIL,
                     ref_: Some(r),
                     package_id: PackageId::default(),
-                    is_synthetic: false,
                 }
             }
             FileIncludeKind::LIB_REFERENCE_DIRECTIVE => {
-                let r = file.lib_reference_directives[ref_.index as usize].clone();
+                let r = file.lib_reference_directives[ref_.index].clone();
                 ReferenceFileLocation {
                     file,
                     node: Node::NIL,
                     ref_: Some(r),
                     package_id: PackageId::default(),
-                    is_synthetic: false,
                 }
             }
             _ => panic!("unknown reason: {}", self.kind.0),
@@ -327,38 +305,7 @@ impl FileIncludeReason {
         }
         match self.kind {
             FileIncludeKind::ROOT_FILE => {
-                if program.opts.config.config_file.is_some() {
-                    let config = &program.opts.config;
-                    // ts#64159 (fileInclude.go:173): the name as listed, which
-                    // config parsing made absolute (N normalized it again).
-                    let file_name = config.file_names()[self.as_index() as usize].clone();
-                    let matched_file_spec = config.get_matched_file_spec(&file_name);
-                    if !matched_file_spec.is_empty() {
-                        return new_compiler_diagnostic(
-                            diag::Part_of_files_list_in_tsconfig_json,
-                            args![matched_file_spec, to_file_name(&file_name)],
-                        );
-                    }
-                    let (matched_include_spec, is_default_include_spec) =
-                        config.get_matched_include_spec(&file_name);
-                    if !matched_include_spec.is_empty() {
-                        if is_default_include_spec {
-                            new_compiler_diagnostic(
-                                diag::Matched_by_default_include_pattern_Asterisk_Asterisk_Slash_Asterisk,
-                                args![],
-                            )
-                        } else {
-                            new_compiler_diagnostic(
-                                diag::Matched_by_include_pattern_0_in_1,
-                                args![matched_include_spec, to_file_name(&config.config_name())],
-                            )
-                        }
-                    } else {
-                        new_compiler_diagnostic(diag::Root_file_specified_for_compilation, args![])
-                    }
-                } else {
-                    new_compiler_diagnostic(diag::Root_file_specified_for_compilation, args![])
-                }
+                new_compiler_diagnostic(diag::Root_file_specified_for_compilation, args![])
             }
             FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE => {
                 let data = self.as_automatic_type_directive_file_data();
@@ -386,27 +333,10 @@ impl FileIncludeReason {
                     )
                 }
             }
+            // PORT: the language level is ESNext, and the caller names the
+            // library, so there is no `lib` option to report (D-049).
             FileIncludeKind::LIB_FILE => {
-                let (index, ok) = self.as_lib_file_index();
-                if ok {
-                    return new_compiler_diagnostic(
-                        diag::Library_0_specified_in_compilerOptions,
-                        args![
-                            program
-                                .options()
-                                .lib
-                                .as_ref()
-                                .expect("lib is set for an indexed lib file")
-                                [index as usize]
-                        ],
-                    );
-                }
-                let target = program.options().get_emit_script_target().string();
-                if !target.is_empty() {
-                    new_compiler_diagnostic(diag::Default_library_for_target_0, args![target])
-                } else {
-                    new_compiler_diagnostic(diag::Default_library, args![])
-                }
+                new_compiler_diagnostic(diag::Default_library_for_target_0, args!["ESNext"])
             }
             _ => panic!("unknown reason: {}", self.kind.0),
         }
@@ -428,32 +358,18 @@ impl FileIncludeReason {
         let has_package_id = !reference_location.package_id.name.is_empty();
         match self.kind {
             FileIncludeKind::IMPORT => {
-                if !reference_location.is_synthetic {
-                    if has_package_id {
-                        new_compiler_diagnostic(
-                            diag::Imported_via_0_from_file_1_with_packageId_2,
-                            args![
-                                reference_text,
-                                file_name,
-                                reference_location.package_id.string()
-                            ],
-                        )
-                    } else {
-                        new_compiler_diagnostic(
-                            diag::Imported_via_0_from_file_1,
-                            args![reference_text, file_name],
-                        )
-                    }
-                } else if has_package_id {
-                    // The one synthetic import left is the `importHelpers`
-                    // import: the JSX runtime import is deleted (R-11).
+                if has_package_id {
                     new_compiler_diagnostic(
-                        diag::Imported_via_0_from_file_1_with_packageId_2_to_import_importHelpers_as_specified_in_compilerOptions,
-                        args![reference_text, file_name, reference_location.package_id.string()],
+                        diag::Imported_via_0_from_file_1_with_packageId_2,
+                        args![
+                            reference_text,
+                            file_name,
+                            reference_location.package_id.string()
+                        ],
                     )
                 } else {
                     new_compiler_diagnostic(
-                        diag::Imported_via_0_from_file_1_to_import_importHelpers_as_specified_in_compilerOptions,
+                        diag::Imported_via_0_from_file_1,
                         args![reference_text, file_name],
                     )
                 }
@@ -488,125 +404,14 @@ impl FileIncludeReason {
     }
 
     // Go: fileInclude.go:258 (*FileIncludeReason).toRelatedInfo
-    // PORT: Go nil is `None`. The tsoptions syntax helpers return
-    // `Node::NIL` for the Go nil.
+    // PORT: Go nil is `None`.
     #[must_use]
     pub fn to_related_info(&self, program: &NewProgram) -> Option<Diagnostic> {
         if self.is_referenced_file() {
             return self.compute_reference_file_related_info(program);
         }
-        let config = &program.opts.config;
-        let config_file = config.config_file.as_ref()?;
-        let config_source_file = config_file.source_file;
-        match self.kind {
-            FileIncludeKind::ROOT_FILE => {
-                // ts#64159 (fileInclude.go:268): the name as listed.
-                let file_name = config.file_names()[self.as_index() as usize].clone();
-                let matched_file_spec = config.get_matched_file_spec(&file_name);
-                if !matched_file_spec.is_empty() {
-                    let files_node = get_tsconfig_prop_array_element_value(
-                        config_source_file,
-                        "files",
-                        &matched_file_spec,
-                    );
-                    if !files_node.is_nil() {
-                        return Some(create_diagnostic_for_node_in_source_file(
-                            config_source_file,
-                            files_node,
-                            diag::File_is_matched_by_files_list_specified_here,
-                            args![],
-                        ));
-                    }
-                } else {
-                    let (matched_include_spec, is_default_include_spec) =
-                        config.get_matched_include_spec(&file_name);
-                    if !matched_include_spec.is_empty() && !is_default_include_spec {
-                        let include_node = get_tsconfig_prop_array_element_value(
-                            config_source_file,
-                            "include",
-                            &matched_include_spec,
-                        );
-                        if !include_node.is_nil() {
-                            return Some(create_diagnostic_for_node_in_source_file(
-                                config_source_file,
-                                include_node,
-                                diag::File_is_matched_by_include_pattern_specified_here,
-                                args![],
-                            ));
-                        }
-                    }
-                }
-            }
-            FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE => {
-                if !program.options().uses_wildcard_types() {
-                    let data = self.as_automatic_type_directive_file_data();
-                    let types_syntax = get_options_syntax_by_array_element_value(
-                        program
-                            .processed_files
-                            .include_processor
-                            .get_compiler_options_object_literal_syntax(program),
-                        "types",
-                        &data.type_reference,
-                    );
-                    if !types_syntax.is_nil() {
-                        return Some(create_diagnostic_for_node_in_source_file(
-                            config_source_file,
-                            types_syntax,
-                            diag::File_is_entry_point_of_type_library_specified_here,
-                            args![],
-                        ));
-                    }
-                }
-            }
-            FileIncludeKind::LIB_FILE => {
-                let (index, ok) = self.as_lib_file_index();
-                if ok {
-                    let lib_syntax = get_options_syntax_by_array_element_value(
-                        program
-                            .processed_files
-                            .include_processor
-                            .get_compiler_options_object_literal_syntax(program),
-                        "lib",
-                        &program
-                            .options()
-                            .lib
-                            .as_ref()
-                            .expect("lib is set for an indexed lib file")
-                            [index as usize],
-                    );
-                    if !lib_syntax.is_nil() {
-                        return Some(create_diagnostic_for_node_in_source_file(
-                            config_source_file,
-                            lib_syntax,
-                            diag::File_is_library_specified_here,
-                            args![],
-                        ));
-                    }
-                } else {
-                    let target = program.options().get_emit_script_target().string();
-                    if !target.is_empty() {
-                        let target_value_syntax = for_each_property_assignment(
-                            program
-                                .processed_files
-                                .include_processor
-                                .get_compiler_options_object_literal_syntax(program),
-                            "target",
-                            get_callback_for_finding_property_assignment_by_value(&target),
-                            &[],
-                        );
-                        if let Some(target_value_syntax) = target_value_syntax {
-                            return Some(create_diagnostic_for_node_in_source_file(
-                                config_source_file,
-                                target_value_syntax,
-                                diag::File_is_default_library_for_target_specified_here,
-                                args![],
-                            ));
-                        }
-                    }
-                }
-            }
-            _ => panic!("unknown reason: {}", self.kind.0),
-        }
+        // PORT: Go's other reasons point into the configuration file; there
+        // is none (D-049).
         None
     }
 
@@ -617,9 +422,6 @@ impl FileIncludeReason {
             .processed_files
             .include_processor
             .get_reference_location(self, program);
-        if reference_location.is_synthetic {
-            return None;
-        }
         Some(match self.kind {
             FileIncludeKind::IMPORT => {
                 reference_location.diagnostic_at(diag::File_is_included_via_import_here, args![])

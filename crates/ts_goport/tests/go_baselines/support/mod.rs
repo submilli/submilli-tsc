@@ -1,5 +1,6 @@
 pub mod baseline;
 pub mod child;
+pub mod directives;
 pub mod harnessutil;
 pub mod iovfs;
 pub mod jstest;
@@ -7,6 +8,8 @@ pub mod patience;
 pub mod project_check;
 pub mod stringtestutil;
 pub mod subtests;
+pub mod test_project;
+pub mod testutil;
 pub mod vfstest;
 mod vfstest_test;
 

@@ -1,8 +1,7 @@
 //! Go: internal/testutil/harnessutil/harnessutil.go (the parts the compiler
 //! runner uses that `support::harnessutil` does not have: `CompileFiles`,
 //! the option setup, `CompilationResult`, the file based test
-//! configurations, `SkipUnsupportedCompilerOptions`, `EnumerateFiles`) and
-//! recorderfs.go.
+//! configurations, `SkipUnsupportedCompilerOptions`, `EnumerateFiles`).
 //!
 //! PORT: the program is process state in the port. Each compilation is a
 //! program version (`program::new_program_version`) that a caller reads
@@ -18,26 +17,28 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
-// PORT: Go `tspath.ToRootedPath` (rooted_path.go:29) and its typed forms
-// are the port's `to_rooted_path` until tspath has the ts#64159 rooted path
-// types.
 use ts_goport::baseline::type_symbol::TestFile;
 use ts_goport::core::{ProgramScope, enter_program};
 use ts_goport::frontend::bundled;
-use ts_goport::frontend::compiler::{CompilerHost, ProgramOptions, new_compiler_host};
+use ts_goport::frontend::compiler::{
+    CompilerHost, ProgramInput, ProgramOptions, new_compiler_host,
+};
 use ts_goport::frontend::diagnosticwriter::Writer;
 use ts_goport::frontend::prelude::*;
-use ts_goport::frontend::tspath::to_rooted_path;
+use ts_goport::frontend::tspath::{
+    get_encoded_root_length, get_normalized_absolute_path, get_root_length, has_rooted_url_suffix,
+    has_trailing_directory_separator, has_url_root,
+};
 use ts_goport::frontend::vfs::{OsOverride, install_os_override};
 use ts_goport::program as tsprogram;
-use ts_goport::program::emit_result::{EmitOptions, EmitResult, WriteFile, WriteFileData, emit};
 
 use crate::support::baseline::{is_merged_layout, test_data_path};
+use crate::support::directives::{Directive, Kind, TestOptions, Value, get_directive, parse_list};
 use crate::support::harnessutil::TracerForBaselining;
+use crate::support::testutil::type_script_submodule_path;
 use crate::support::vfstest::{self, MapFile, MapFs};
-use crate::tsoptions::tsoptionstest::type_script_submodule_path;
 
 // Go: harnessutil.go:41 testLibFolder
 // Posix-style path to additional test libraries
@@ -95,61 +96,35 @@ pub fn skip(message: String) -> ! {
     std::panic::panic_any(SkipPayload(message));
 }
 
-/// The part of a Go `*tsoptions.ParsedCommandLine` that `CompileFilesEx`
-/// reads: `ConfigFile`, `Errors` and `BaseDirectory()` (ts#64159). Go's
-/// `ParsedConfig.ContentMappers` (tsgo#4712) went with the content mappers
-/// (DEL-001).
-#[derive(Clone, Default)]
-pub struct TsConfigPart {
-    pub config_file: Option<Rc<TsConfigSourceFile>>,
-    /// Go `BaseDirectory()`: the config file's directory. The Rust
-    /// `ParsedCommandLine` keeps it in `compare_paths_options`.
-    pub base_directory: String,
-    pub errors: Vec<Diagnostic>,
-}
-
-impl TsConfigPart {
-    fn new(tsconfig: &ParsedCommandLine) -> TsConfigPart {
-        TsConfigPart {
-            config_file: tsconfig.config_file.clone(),
-            base_directory: tsconfig.compare_paths_options.current_directory.clone(),
-            errors: tsconfig.errors.clone(),
-        }
-    }
-}
-
-/// Go `defer f()`: runs `f` when the scope ends, also on a panic.
-struct Defer<F: FnOnce()>(Option<F>);
-
-impl<F: FnOnce()> Drop for Defer<F> {
-    fn drop(&mut self) {
-        if let Some(f) = self.0.take() {
-            f();
-        }
-    }
-}
-
 // Go: harnessutil.go:81 CompileFiles
 pub fn compile_files(
     input_files: &[TestFile],
     other_files: &[TestFile],
     test_config: Option<&TestConfiguration>,
-    tsconfig: Option<&ParsedCommandLine>,
     current_directory: &str,
     symlinks: &BTreeMap<String, String>,
 ) -> CompilationResult {
-    let mut compiler_options = match tsconfig {
-        Some(tsconfig) => (*tsconfig.parsed_config.compiler_options).clone(),
-        None => CompilerOptions::default(),
-    };
+    let (options, harness_options) = options_of_config(test_config, current_directory);
+    compile_files_ex(
+        input_files,
+        other_files,
+        &harness_options,
+        &options,
+        current_directory,
+        symlinks,
+    )
+}
+
+/// The options that Go `CompileFiles` sets up: the test defaults, then the
+/// harness and compiler options of the test configuration.
+pub fn options_of_config(
+    test_config: Option<&TestConfiguration>,
+    current_directory: &str,
+) -> (TestOptions, HarnessOptions) {
+    let mut options = TestOptions::default();
     // Set default options for tests
-    if compiler_options.new_line == NewLineKind::NONE {
-        compiler_options.new_line = NewLineKind::CRLF;
-    }
-    if compiler_options.skip_default_lib_check == Tristate::Unknown {
-        compiler_options.skip_default_lib_check = Tristate::True;
-    }
-    compiler_options.no_error_truncation = Tristate::True;
+    options.compiler.skip_default_lib_check = Tristate::True;
+    options.compiler.no_error_truncation = Tristate::True;
     let mut harness_options = HarnessOptions {
         use_case_sensitive_file_names: true,
         current_directory: current_directory.to_string(),
@@ -160,23 +135,13 @@ pub fn compile_files(
     if let Some(test_config) = test_config {
         set_options_from_test_config(
             test_config,
-            &mut compiler_options,
+            &mut options,
             &mut harness_options,
             current_directory,
             false, /*allowUnknownOptions*/
         );
     }
-
-    let tsconfig_part = tsconfig.map(TsConfigPart::new);
-    compile_files_ex(
-        input_files,
-        other_files,
-        &harness_options,
-        &compiler_options,
-        current_directory,
-        symlinks,
-        tsconfig_part.as_ref(),
-    )
+    (options, harness_options)
 }
 
 // Go: harnessutil.go:115 CompileFilesEx
@@ -184,10 +149,9 @@ pub fn compile_files_ex(
     input_files: &[TestFile],
     other_files: &[TestFile],
     harness_options: &HarnessOptions,
-    compiler_options: &CompilerOptions,
+    options: &TestOptions,
     current_directory: &str,
     symlinks: &BTreeMap<String, String>,
-    tsconfig: Option<&TsConfigPart>,
 ) -> CompilationResult {
     let mut program_file_names = Vec::new();
     for file in input_files {
@@ -213,7 +177,7 @@ pub fn compile_files_ex(
 
     // Files from testdata\lib that are requested by "@libFiles"
     for lib_file in &harness_options.lib_files {
-        if lib_file == "lib.d.ts" && compiler_options.no_lib != Tristate::True {
+        if lib_file == "lib.d.ts" && !options.no_lib.is_true() {
             // We used to override lib with a custom lib.d.ts for some reason. Skip this unless it becomes necessary.
             continue;
         }
@@ -232,10 +196,6 @@ pub fn compile_files_ex(
     {
         skip("TypeScript submodule does not exist".to_string());
     }
-
-    // ts#64159 removes the N block that made the path options absolute
-    // (`convertToOptionsWithAbsolutePaths`, harnessutil.go:162 at
-    // 673a5f17d713): `getOptionValue` and the tsconfig parse root them.
 
     // Create fake FS for testing
     let mut testfs: BTreeMap<String, MapFile> = BTreeMap::new();
@@ -265,32 +225,15 @@ pub fn compile_files_ex(
         current_directory,
         harness_options.use_case_sensitive_file_names,
     );
-    let recorder = OutputRecorder::default();
 
-    // PORT: Go serves the trusted content mappers in process here
-    // (tsgo#4712); DEL-001 deleted the content mappers.
-
-    // ts#64159 (harnessutil.go:208): the base directory is the config's,
-    // else the current directory. The program resolves against it (R1), so
-    // include specs match as in the config (`GetMatchedIncludeSpec`).
-    let base_directory = match tsconfig {
-        Some(tsconfig) if !tsconfig.base_directory.is_empty() => tsconfig.base_directory.clone(),
-        _ => current_directory.to_string(),
-    };
-    let mut config = new_parsed_command_line(
-        Rc::new(compiler_options.clone()),
+    // ts#64159 (harnessutil.go:208): the base directory is the current
+    // directory: the harness has no config file.
+    let config = Rc::new(ProgramInput::new(
+        Rc::new(options.compiler_options()),
         program_file_names,
-        None,
-        ComparePathsOptions {
-            use_case_sensitive_file_names: harness_options.use_case_sensitive_file_names,
-            current_directory: base_directory,
-        },
-    );
-    config.config_file = tsconfig.and_then(|tsconfig| tsconfig.config_file.clone());
-    config.errors = tsconfig
-        .map(|tsconfig| tsconfig.errors.clone())
-        .unwrap_or_default();
-    let config = Rc::new(config);
+        options.library(),
+        current_directory.to_string(),
+    ));
     let tracer_bytes: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
     let tracer_writer: Writer = tracer_bytes.clone();
     let tracer = Rc::new(RefCell::new(TracerForBaselining::new(
@@ -302,7 +245,7 @@ pub fn compile_files_ex(
         Some(tracer_bytes),
     )));
     let host = create_compiler_host(current_directory, tracer.clone());
-    let mut result = compile_files_with_host(host, config, harness_options, &recorder);
+    let mut result = compile_files_with_host(host, config, harness_options, options);
     result.symlinks = symlinks.clone();
     result.trace = tracer.borrow().string();
     result
@@ -352,7 +295,7 @@ fn test_lib_folder_map() -> &'static BTreeMap<String, MapFile> {
 // Go: harnessutil.go:263 SetOptionsFromTestConfig
 pub fn set_options_from_test_config(
     test_config: &TestConfiguration,
-    compiler_options: &mut CompilerOptions,
+    options: &mut TestOptions,
     harness_options: &mut HarnessOptions,
     current_directory: &str,
     allow_unknown_options: bool,
@@ -362,11 +305,11 @@ pub fn set_options_from_test_config(
             continue;
         }
 
-        if let Some(command_line_option) = get_command_line_option(name) {
-            let parsed_value = get_option_value(command_line_option, value, current_directory);
+        if let Some(directive) = get_directive(name) {
+            let parsed_value = get_option_value(directive, value, current_directory);
             // ts#64457 (harnessutil.go:271): Go `ParseCompilerOptions` returns
             // no errors, so there is no "Error parsing value" failure.
-            parse_compiler_options(command_line_option.name, parsed_value, compiler_options);
+            options.set(directive.name, &parsed_value);
             continue;
         }
         if let Some(harness_option) = get_harness_option(name) {
@@ -380,82 +323,80 @@ pub fn set_options_from_test_config(
     }
 }
 
-/// Leaks a declaration so it has the Go pointer lifetime.
-fn leak_option(name: &'static str, kind: CommandLineOptionKind) -> &'static CommandLineOption {
-    Box::leak(Box::new(CommandLineOption {
-        name,
-        kind,
-        ..CommandLineOption::default()
-    }))
-}
-
-// Go: harnessutil.go:287 compilerOptions
-fn compiler_options_declarations() -> &'static [&'static CommandLineOption] {
-    static DECLS: OnceLock<Vec<&'static CommandLineOption>> = OnceLock::new();
-    DECLS.get_or_init(|| {
-        let mut decls: Vec<&'static CommandLineOption> = OPTIONS_DECLARATIONS.clone();
-        decls.push(leak_option(
-            "allowNonTsExtensions",
-            CommandLineOptionKind::BOOLEAN,
-        ));
-        decls.push(leak_option(
-            "noErrorTruncation",
-            CommandLineOptionKind::BOOLEAN,
-        ));
-        decls.push(leak_option(
-            "suppressOutputPathCheck",
-            CommandLineOptionKind::BOOLEAN,
-        ));
-        decls.push(leak_option("noCheck", CommandLineOptionKind::BOOLEAN));
-        decls
-    })
-}
-
 // Go: harnessutil.go:309 harnessCommandLineOptions
-fn harness_command_line_options() -> &'static [&'static CommandLineOption] {
-    static DECLS: OnceLock<Vec<&'static CommandLineOption>> = OnceLock::new();
-    DECLS.get_or_init(|| {
-        vec![
-            leak_option("useCaseSensitiveFileNames", CommandLineOptionKind::BOOLEAN),
-            leak_option("baselineFile", CommandLineOptionKind::STRING),
-            leak_option("includeBuiltFile", CommandLineOptionKind::STRING),
-            leak_option("fileName", CommandLineOptionKind::STRING),
-            leak_option("libFiles", CommandLineOptionKind::LIST),
-            leak_option("noImplicitReferences", CommandLineOptionKind::BOOLEAN),
-            leak_option("currentDirectory", CommandLineOptionKind::STRING),
-            leak_option("symlink", CommandLineOptionKind::STRING),
-            leak_option("link", CommandLineOptionKind::STRING),
-            leak_option("noTypesAndSymbols", CommandLineOptionKind::BOOLEAN),
-            // Emitted js baseline will print full paths for every output file
-            leak_option("fullEmitPaths", CommandLineOptionKind::BOOLEAN),
-            // used to enable error collection in `transpile` baselines
-            leak_option("reportDiagnostics", CommandLineOptionKind::BOOLEAN),
-            // Adds suggestion diagnostics to error baselines
-            leak_option("captureSuggestions", CommandLineOptionKind::BOOLEAN),
-        ]
-    })
-}
+static HARNESS_DIRECTIVES: &[Directive] = &[
+    Directive {
+        name: "useCaseSensitiveFileNames",
+        kind: Kind::Boolean,
+    },
+    Directive {
+        name: "baselineFile",
+        kind: Kind::String,
+    },
+    Directive {
+        name: "includeBuiltFile",
+        kind: Kind::String,
+    },
+    Directive {
+        name: "fileName",
+        kind: Kind::String,
+    },
+    Directive {
+        name: "libFiles",
+        kind: Kind::StringList,
+    },
+    Directive {
+        name: "noImplicitReferences",
+        kind: Kind::Boolean,
+    },
+    Directive {
+        name: "currentDirectory",
+        kind: Kind::String,
+    },
+    Directive {
+        name: "symlink",
+        kind: Kind::String,
+    },
+    Directive {
+        name: "link",
+        kind: Kind::String,
+    },
+    Directive {
+        name: "noTypesAndSymbols",
+        kind: Kind::Boolean,
+    },
+    // Emitted js baseline will print full paths for every output file
+    Directive {
+        name: "fullEmitPaths",
+        kind: Kind::Boolean,
+    },
+    // used to enable error collection in `transpile` baselines
+    Directive {
+        name: "reportDiagnostics",
+        kind: Kind::Boolean,
+    },
+    // Adds suggestion diagnostics to error baselines
+    Directive {
+        name: "captureSuggestions",
+        kind: Kind::Boolean,
+    },
+];
 
 // Go: harnessutil.go:367 getHarnessOption
-fn get_harness_option(name: &str) -> Option<&'static CommandLineOption> {
-    harness_command_line_options()
+fn get_harness_option(name: &str) -> Option<&'static Directive> {
+    HARNESS_DIRECTIVES
         .iter()
-        .copied()
         .find(|option| option.name.eq_ignore_ascii_case(name))
 }
 
 // Go: harnessutil.go:373 parseHarnessOption
-fn parse_harness_option(
-    key: &str,
-    value: CompilerOptionsValue,
-    harness_options: &mut HarnessOptions,
-) {
-    let as_bool = |value: &CompilerOptionsValue| match value {
-        CompilerOptionsValue::Bool(b) => *b,
+fn parse_harness_option(key: &str, value: Value, harness_options: &mut HarnessOptions) {
+    let as_bool = |value: &Value| match value {
+        Value::Bool(b) => *b,
         _ => panic!("interface conversion: interface {{}} is not bool"),
     };
-    let as_string = |value: &CompilerOptionsValue| match value {
-        CompilerOptionsValue::String(s) => s.clone(),
+    let as_string = |value: &Value| match value {
+        Value::String(s) => s.clone(),
         _ => panic!("interface conversion: interface {{}} is not string"),
     };
     match key {
@@ -466,10 +407,11 @@ fn parse_harness_option(
         "includeBuiltFile" => harness_options.include_built_file = as_string(&value),
         "fileName" => harness_options.file_name = as_string(&value),
         "libFiles" => {
-            let Some(list) = value.as_any_slice() else {
-                panic!("interface conversion: interface {{}} is not []interface {{}}");
+            harness_options.lib_files = match value {
+                Value::List(list) => list,
+                Value::NilList => Vec::new(),
+                _ => panic!("interface conversion: interface {{}} is not []interface {{}}"),
             };
-            harness_options.lib_files = list.iter().map(as_string).collect();
         }
         "noImplicitReferences" => harness_options.no_implicit_references = as_bool(&value),
         // ts#64159 (harnessutil.go:395): rooted against the current one.
@@ -489,78 +431,63 @@ fn parse_harness_option(
 }
 
 // Go: harnessutil.go:415 getOptionValue
-fn get_option_value(
-    option: &'static CommandLineOption,
-    value: &str,
-    cwd: &str,
-) -> CompilerOptionsValue {
-    match option.kind {
-        CommandLineOptionKind::STRING => {
-            if option.is_file_path {
-                return CompilerOptionsValue::String(get_normalized_absolute_path(value, cwd));
-            }
-            CompilerOptionsValue::String(value.to_string())
-        }
-        CommandLineOptionKind::NUMBER => match go_atoi(value) {
-            Some(num) => CompilerOptionsValue::Int(num),
+fn get_option_value(directive: &'static Directive, value: &str, cwd: &str) -> Value {
+    match directive.kind {
+        Kind::String => Value::String(value.to_string()),
+        Kind::FilePath => Value::String(get_normalized_absolute_path(value, cwd)),
+        Kind::Number => match go_atoi(value) {
+            Some(num) => Value::Int(num),
             None => fatal(format!(
                 "Value for option '{}' must be a number, got: {value}",
-                option.name
+                directive.name
             )),
         },
-        CommandLineOptionKind::BOOLEAN => match value.to_lowercase().as_str() {
-            "true" => CompilerOptionsValue::Bool(true),
-            "false" => CompilerOptionsValue::Bool(false),
+        Kind::Boolean => match value.to_lowercase().as_str() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
             _ => fatal(format!(
                 "Value for option '{}' must be a boolean, got: {value}",
-                option.name
+                directive.name
             )),
         },
-        CommandLineOptionKind::ENUM => {
-            let enum_map = option.enum_map().expect("enum option has a map");
-            match enum_map.get(&value.to_lowercase()) {
-                Some(enum_val) => enum_val.clone(),
+        Kind::Enum(values) => {
+            let key = value.to_lowercase();
+            match values.iter().find(|(name, _)| *name == key) {
+                Some((_, number)) => Value::Int(*number),
                 None => fatal(format!(
                     "Value for option '{}' must be one of {}, got: {value}",
-                    option.name,
-                    enum_map.keys().cloned().collect::<Vec<_>>().join(",")
+                    directive.name,
+                    values
+                        .iter()
+                        .map(|(name, _)| *name)
+                        .collect::<Vec<_>>()
+                        .join(",")
                 )),
             }
         }
-        CommandLineOptionKind::LIST | CommandLineOptionKind::LIST_OR_ELEMENT => {
-            let (list_val, errors) = parse_list_type_option(option, value);
-            if option
-                .elements()
-                .is_some_and(|elements| elements.is_file_path)
-            {
-                // Go `core.Map` keeps a nil list nil.
-                let CompilerOptionsValue::List(list) = list_val else {
-                    return list_val;
-                };
-                return CompilerOptionsValue::List(
-                    list.into_iter()
-                        .map(|item| {
-                            let CompilerOptionsValue::String(item) = item else {
-                                panic!("interface conversion: interface {{}} is not string");
-                            };
-                            CompilerOptionsValue::String(get_normalized_absolute_path(&item, cwd))
-                        })
-                        .collect(),
-                );
-            }
-            if !errors.is_empty() {
+        Kind::FilePathList => match parse_list(directive, value).0 {
+            // Go `core.Map` keeps a nil list nil.
+            Value::List(list) => Value::List(
+                list.into_iter()
+                    .map(|item| get_normalized_absolute_path(&item, cwd))
+                    .collect(),
+            ),
+            list => list,
+        },
+        Kind::StringList | Kind::LibList | Kind::ObjectList => {
+            let (list, has_errors) = parse_list(directive, value);
+            if has_errors {
                 fatal(format!(
                     "Unknown value '{value}' for compiler option '{}'",
-                    option.name
+                    directive.name
                 ));
             }
-            list_val
+            list
         }
-        CommandLineOptionKind::OBJECT => fatal(format!(
+        Kind::Object => fatal(format!(
             "Object type options like '{}' are not supported",
-            option.name
+            directive.name
         )),
-        _ => CompilerOptionsValue::Nil,
     }
 }
 
@@ -584,9 +511,8 @@ fn go_atoi(value: &str) -> Option<i64> {
 
 // Go: harnessutil.go:590 createCompilerHost
 // PORT: Go wraps the map file system in `bundled.WrapFS` and the output
-// recorder. Here the host reads the shared map through bundled, and emit
-// writes go through the recorder's `WriteFile` callback (see
-// `OutputRecorder`).
+// recorder. Here the host reads the shared map through bundled; nothing is
+// emitted, so there is nothing to record.
 fn create_compiler_host(
     current_directory: &str,
     tracer: Rc<RefCell<TracerForBaselining>>,
@@ -605,9 +531,9 @@ fn create_compiler_host(
 // Go: harnessutil.go:602 compileFilesWithHost
 fn compile_files_with_host(
     host: Rc<dyn CompilerHost>,
-    config: Rc<ParsedCommandLine>,
+    config: Rc<ProgramInput>,
     harness_options: &HarnessOptions,
-    recorder: &OutputRecorder,
+    options: &TestOptions,
 ) -> CompilationResult {
     // !!!
     // if (compilerOptions.project || !rootFiles || rootFiles.length === 0) { ... readProject ... }
@@ -616,31 +542,20 @@ fn compile_files_with_host(
 
     let mut pre_compiler_options = (**config.compiler_options()).clone();
     pre_compiler_options.trace_resolution = Tristate::False;
-    // ts#64159 (harnessutil.go:627): the pre-emit command line keeps the
-    // project references, base directory and case sensitivity of `config`.
-    let mut pre_config = new_parsed_command_line(
+    let pre_config = Rc::new(ProgramInput::new(
         Rc::new(pre_compiler_options),
         config.file_names().to_vec(),
-        config.parsed_config.project_references.clone(),
-        config.compare_paths_options.clone(),
-    );
-    pre_config.config_file = config.config_file.clone();
-    pre_config.errors = config.errors.clone();
-    let pre_config = Rc::new(pre_config);
+        config.library.clone(),
+        config.base_directory.clone(),
+    ));
     let pre_program = create_program(host.clone(), pre_config);
     let pre_errors = {
         let _scope = enter_program(Some(pre_program));
         tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(harness_options))
     };
 
-    let post_program = create_program(host, config.clone());
+    let post_program = create_program(host, config);
     let _scope = enter_program(Some(post_program));
-    let emit_options = EmitOptions {
-        write_file: Some(recorder.write_file()),
-    };
-    // PORT: DEL-003 deleted emit: after Go's `HandleNoEmitOptions` gate
-    // the program emits nothing (`emit_result::emit`).
-    let emit_result = emit(emit_options);
     let post_errors =
         tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(harness_options));
 
@@ -679,10 +594,9 @@ fn compile_files_with_host(
         harness_options.current_directory.clone(),
         use_case_sensitive_file_names,
         post_program,
-        config,
-        emit_result,
         errors,
         harness_options,
+        options,
     )
 }
 
@@ -697,7 +611,6 @@ fn compile_files_with_host(
 fn get_program_like_diagnostics(harness_options: &HarnessOptions) -> Vec<Diagnostic> {
     let capture_suggestions = harness_options.capture_suggestions;
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    diagnostics.extend(tsprogram::get_config_file_parsing_diagnostics());
     diagnostics.extend(tsprogram::get_program_diagnostics());
     diagnostics.extend(tsprogram::get_syntactic_diagnostics(Node::NIL));
     diagnostics.extend(tsprogram::get_semantic_diagnostics(Node::NIL));
@@ -744,9 +657,10 @@ fn new_ad_hoc_compiler_diagnostic(message: String) -> Diagnostic {
 // (DEL-003).
 pub struct CompilationResult {
     pub diagnostics: Vec<Diagnostic>,
-    pub result: EmitResult,
     pub program: &'static GoProgram,
     pub options: CompilerOptions,
+    /// The configuration's `@pretty`.
+    pub pretty: bool,
     pub harness_options: HarnessOptions,
     pub symlinks: BTreeMap<String, String>,
     inputs: Vec<TestFile>,
@@ -756,37 +670,30 @@ pub struct CompilationResult {
     pub current_directory: String,
     /// Go `Host.FS().CaseSensitivity()`.
     pub use_case_sensitive_file_names: bool,
-    /// Go `Program.Program().CommandLine()`.
-    pub command_line: Rc<ParsedCommandLine>,
-    /// The files of the compilation's file system after emit.
+    /// The files of the compilation's file system.
     fs_state: crate::support::vfstest::MapFsState,
 }
 
 // Go: harnessutil.go:724 newCompilationResult
-#[allow(clippy::too_many_arguments)]
 fn new_compilation_result(
     current_directory: String,
     use_case_sensitive_file_names: bool,
     program: &'static GoProgram,
-    command_line: Rc<ParsedCommandLine>,
-    result: EmitResult,
     diagnostics: Vec<Diagnostic>,
     harness_options: &HarnessOptions,
+    options: &TestOptions,
 ) -> CompilationResult {
-    let options = program.options.clone();
-
     let mut c = CompilationResult {
         diagnostics,
-        result,
         program,
-        options,
+        options: (*program.options).clone(),
+        pretty: options.pretty.is_true(),
         harness_options: harness_options.clone(),
         symlinks: BTreeMap::new(),
         inputs: Vec::new(),
         trace: String::new(),
         current_directory,
         use_case_sensitive_file_names,
-        command_line,
         fs_state: global_fs().export_state(),
     };
 
@@ -820,12 +727,6 @@ impl CompilationResult {
         enter_program(Some(self.program))
     }
 
-    /// Go `Program.CommonSourceDirectory()`.
-    pub fn common_source_directory(&self) -> String {
-        let _scope = self.enter_program_only();
-        tsprogram::common_source_directory().to_string()
-    }
-
     /// Go `Program.GetSourceFile(fileName).FileName()`, or `None`.
     pub fn source_file_name(&self, file_name: &str) -> Option<String> {
         let _scope = self.enter_program_only();
@@ -857,7 +758,7 @@ impl CompilationResult {
 // configuration through the plain program. No result changes: every corpus
 // entry, the `incremental` configurations included, equals the base's
 // (D-038 C).
-fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ParsedCommandLine>) -> &'static GoProgram {
+fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ProgramInput>) -> &'static GoProgram {
     // PORT: Go passes `SingleThreaded: testutil.TestProgramIsSingleThreaded()`
     // (true unless TS_TEST_PROGRAM_SINGLE_THREADED says otherwise or the
     // race detector runs). Every program is single-threaded here (D-005),
@@ -1018,8 +919,8 @@ fn split_option_values(value: &str, option: &str) -> Vec<String> {
     }
 
     // Dedupe the variations by their normalized values
-    let mut variations: Vec<(CompilerOptionsValue, String)> = Vec::new();
-    let mut add = |value: CompilerOptionsValue, include: &str| {
+    let mut variations: Vec<(Value, String)> = Vec::new();
+    let mut add = |value: Value, include: &str| {
         if !variations.iter().any(|(v, _)| *v == value) {
             variations.push((value, include.to_string()));
         }
@@ -1057,7 +958,7 @@ fn split_option_values(value: &str, option: &str) -> Vec<String> {
 }
 
 // Go: harnessutil.go:1146 getValueOfOptionString
-fn get_value_of_option_string(option: &str, value: &str) -> CompilerOptionsValue {
+fn get_value_of_option_string(option: &str, value: &str) -> Value {
     match try_get_value_of_option_string(option, value) {
         Some(result) => result,
         None => fatal(format!("Unknown value '{value}' for option '{option}'")),
@@ -1065,41 +966,33 @@ fn get_value_of_option_string(option: &str, value: &str) -> CompilerOptionsValue
 }
 
 // Go: harnessutil.go:1154 tryGetValueOfOptionString
-fn try_get_value_of_option_string(option: &str, value: &str) -> Option<CompilerOptionsValue> {
-    let option_decl = get_command_line_option(option)?;
-    match option_decl.kind {
-        CommandLineOptionKind::ENUM => option_decl
-            .enum_map()
-            .and_then(|enum_map| enum_map.get(&value.to_lowercase()))
-            .cloned(),
-        CommandLineOptionKind::BOOLEAN => match value.to_lowercase().as_str() {
-            "true" => Some(CompilerOptionsValue::Bool(true)),
-            "false" => Some(CompilerOptionsValue::Bool(false)),
+fn try_get_value_of_option_string(option: &str, value: &str) -> Option<Value> {
+    let directive = get_directive(option)?;
+    match directive.kind {
+        Kind::Enum(values) => {
+            let key = value.to_lowercase();
+            values
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, number)| Value::Int(*number))
+        }
+        Kind::Boolean => match value.to_lowercase().as_str() {
+            "true" => Some(Value::Bool(true)),
+            "false" => Some(Value::Bool(false)),
             _ => None,
         },
-        _ => Some(CompilerOptionsValue::String(value.to_string())),
+        _ => Some(Value::String(value.to_string())),
     }
-}
-
-// Go: harnessutil.go:1178 getCommandLineOption
-fn get_command_line_option(option: &str) -> Option<&'static CommandLineOption> {
-    compiler_options_declarations()
-        .iter()
-        .copied()
-        .find(|option_decl| option_decl.name.eq_ignore_ascii_case(option))
 }
 
 // Go: harnessutil.go:1184 getAllValuesForOption
 fn get_all_values_for_option(option: &str) -> Vec<String> {
-    let Some(option_decl) = get_command_line_option(option) else {
+    let Some(directive) = get_directive(option) else {
         return Vec::new();
     };
-    match option_decl.kind {
-        CommandLineOptionKind::ENUM => option_decl
-            .enum_map()
-            .map(|enum_map| enum_map.keys().cloned().collect())
-            .unwrap_or_default(),
-        CommandLineOptionKind::BOOLEAN => vec!["true".to_string(), "false".to_string()],
+    match directive.kind {
+        Kind::Enum(values) => values.iter().map(|(name, _)| (*name).to_string()).collect(),
+        Kind::Boolean => vec!["true".to_string(), "false".to_string()],
         _ => Vec::new(),
     }
 }
@@ -1145,15 +1038,6 @@ fn compute_file_based_test_configuration_variations_worker(
     }
 }
 
-// Go: harnessutil.go:1224 GetConfigNameFromFileName
-pub fn get_config_name_from_file_name(filename: &str) -> String {
-    let basename_lower = get_base_file_name(filename).to_lowercase();
-    if basename_lower == "tsconfig.json" || basename_lower == "jsconfig.json" {
-        return basename_lower;
-    }
-    String::new()
-}
-
 /// A configuration that Go `SkipUnsupportedCompilerOptions` does not
 /// accept, with the Go message.
 pub enum UnsupportedCompilerOptions {
@@ -1163,26 +1047,70 @@ pub enum UnsupportedCompilerOptions {
     Skip(String),
 }
 
+// Go: tspath/rooted_path.go:29 ToRootedPath (ts#64159)
+// ToRootedPath resolves path against currentDirectory and normalizes it.
+// Go `ToRootedFilePath` (:120) and `ToRootedDirectoryPath` (:154) are this
+// function with a typed result.
+// PORT: only this runner uses it. Go normalizes with
+// `getNormalizedAbsolutePathFromDirectory` (path.go:409), which gives the
+// text of `get_normalized_absolute_path` for a rooted current directory.
+pub fn to_rooted_path(path: &str, current_directory: &str) -> String {
+    if path.is_empty() {
+        go_panic("path must not be empty".to_string());
+    }
+    if has_rooted_url_suffix(path) {
+        go_panic("path must not contain a URL query or fragment".to_string());
+    }
+    if get_encoded_root_length(path) == 0
+        && has_url_root(current_directory)
+        && path.contains(['?', '#'])
+    {
+        go_panic("relative URL path must not contain a query or fragment".to_string());
+    }
+    let mut normalized = get_normalized_absolute_path(path, current_directory);
+    if get_encoded_root_length(&normalized) == 0 || has_rooted_url_suffix(&normalized) {
+        go_panic("path must be rooted".to_string());
+    }
+    // Go: tspath/rooted_path.go:65 ensureRootedPathRootSeparator
+    if get_root_length(&normalized) == normalized.len()
+        && !has_trailing_directory_separator(&normalized)
+    {
+        normalized.push('/');
+    }
+    normalized
+}
+
+/// `target` and `ModuleKind` values the runner tests (the pin's `core`).
+const TARGET_ES5: i64 = 1;
+const MODULE_AMD: i64 = 2;
+const MODULE_UMD: i64 = 3;
+const MODULE_SYSTEM: i64 = 4;
+/// `ModuleResolutionKind` values the runner tests.
+const RESOLUTION_CLASSIC: i64 = 1;
+const RESOLUTION_NODE10: i64 = 2;
+
 // Go: harnessutil.go:1232 SkipUnsupportedCompilerOptions
 // PORT: returns the Go `t.Fatalf` or `t.Skipf` message instead of failing
-// or skipping.
+// or skipping. It reads the directives, which the compiler no longer has.
 pub fn skip_unsupported_compiler_options(
-    options: &CompilerOptions,
+    options: &TestOptions,
 ) -> Option<UnsupportedCompilerOptions> {
     if let Some(message) = fail_on_unsupported_compiler_options(options) {
         return Some(UnsupportedCompilerOptions::Fail(message));
     }
     let skip = |message: String| Some(UnsupportedCompilerOptions::Skip(message));
-    if matches!(options.module, ModuleKind::UMD | ModuleKind::SYSTEM) {
-        return skip(format!("unsupported module kind {}", options.module));
+    if options.module == MODULE_UMD {
+        return skip("unsupported module kind UMD".to_string());
     }
-    if matches!(
-        options.module_resolution,
-        ModuleResolutionKind::NODE10 | ModuleResolutionKind::CLASSIC
-    ) {
+    if options.module == MODULE_SYSTEM {
+        return skip("unsupported module kind System".to_string());
+    }
+    if options.module_resolution == RESOLUTION_NODE10
+        || options.module_resolution == RESOLUTION_CLASSIC
+    {
         return skip(format!(
             "unsupported module resolution kind {}",
-            options.module_resolution.0
+            options.module_resolution
         ));
     }
     if options.es_module_interop.is_false() {
@@ -1194,8 +1122,8 @@ pub fn skip_unsupported_compiler_options(
     if !options.base_url.is_empty() {
         return skip(format!("unsupported baseUrl {}", options.base_url));
     }
-    if options.target == ScriptTarget::ES5 {
-        return skip(format!("unsupported target {}", options.target.string()));
+    if options.target == TARGET_ES5 {
+        return skip("unsupported target ES5".to_string());
     }
     if options.always_strict.is_false() {
         return skip("alwaysStrict=false is unsupported".to_string());
@@ -1204,9 +1132,9 @@ pub fn skip_unsupported_compiler_options(
 }
 
 // Go: harnessutil.go:1261 failOnUnsupportedCompilerOptions (ts#64122)
-fn fail_on_unsupported_compiler_options(options: &CompilerOptions) -> Option<String> {
-    if options.module == ModuleKind::AMD {
-        return Some(format!("unsupported module kind {}", options.module));
+fn fail_on_unsupported_compiler_options(options: &TestOptions) -> Option<String> {
+    if options.module == MODULE_AMD {
+        return Some("unsupported module kind AMD".to_string());
     }
     if !options.out_file.is_empty() {
         return Some(format!("unsupported outFile {}", options.out_file));
@@ -1215,7 +1143,7 @@ fn fail_on_unsupported_compiler_options(options: &CompilerOptions) -> Option<Str
 }
 
 // ---------------------------------------------------------------------------
-// The shared file system and the output recorder
+// The shared file system
 // ---------------------------------------------------------------------------
 
 static GLOBAL_FS: OnceLock<MapFs> = OnceLock::new();
@@ -1250,58 +1178,4 @@ fn install_global_fs(fs: &MapFs, current_directory: &str, use_case_sensitive_fil
         "compiler runner: one test process has one current directory and case sensitivity"
     );
     global_fs().import_state(fs.export_state());
-}
-
-// Go: recorderfs.go:11 OutputRecorderFS
-// PORT: emit writes through the `WriteFile` callback (see
-// `create_compiler_host`). The callback writes through `osvfs_fs()`, which
-// the override makes a view of `GLOBAL_FS`.
-#[derive(Clone, Default)]
-pub struct OutputRecorder {
-    inner: Arc<Mutex<RecordedOutputs>>,
-}
-
-#[derive(Default)]
-struct RecordedOutputs {
-    outputs_map: BTreeMap<String, usize>,
-    outputs: Vec<TestFile>,
-}
-
-impl OutputRecorder {
-    // Go: recorderfs.go:27 WriteFile
-    fn write_file(&self) -> WriteFile {
-        let inner = self.inner.clone();
-        Arc::new(
-            move |path: &str, data: &str, _data: &mut WriteFileData| -> Result<(), String> {
-                let fs = osvfs_fs();
-                fs.write_file(path, data)
-                    .map_err(|err| crate::support::iovfs::fs_error_text(&err))?;
-                let path = fs.realpath(path);
-                let mut recorded = inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let file = TestFile {
-                    unit_name: path.clone(),
-                    content: data.to_string(),
-                };
-                if let Some(&index) = recorded.outputs_map.get(&path) {
-                    recorded.outputs[index] = file;
-                } else {
-                    let index = recorded.outputs.len();
-                    recorded.outputs_map.insert(path, index);
-                    recorded.outputs.push(file);
-                }
-                Ok(())
-            },
-        )
-    }
-
-    // Go: recorderfs.go:41 Outputs (at 673a5f17d713; ts#64159 makes it recordedOutputs, recorderfs.go:48)
-    fn outputs(&self) -> Vec<TestFile> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .outputs
-            .clone()
-    }
 }

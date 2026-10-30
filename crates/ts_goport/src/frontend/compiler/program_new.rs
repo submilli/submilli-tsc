@@ -7,6 +7,54 @@ use crate::frontend::prelude::*;
 use crate::gostd::GoError;
 use std::cell::OnceCell;
 
+/// What a program compiles (Go `tsoptions.ParsedCommandLine` without the
+/// configuration file): the checking options, the root files and the
+/// library. A library is ordinary declaration files that the caller names:
+/// the program has no target to choose them by (D-025).
+#[derive(Clone, Debug, Default)]
+pub struct ProgramInput {
+    pub compiler_options: Rc<CompilerOptions>,
+    pub root_files: Vec<String>,
+    /// The file names (`lib.es5.d.ts`) of the library's root files in the
+    /// host's default library directory. `None` is no library at all: a
+    /// `/// <reference lib="..."/>` is then ignored, as under the pin's
+    /// `noLib`.
+    pub library: Option<Vec<String>>,
+    /// The directory that the program's paths resolve against.
+    pub base_directory: String,
+}
+
+impl ProgramInput {
+    /// `options`, with the library's root files, in the current directory
+    /// `base_directory`.
+    #[must_use]
+    pub fn new(
+        compiler_options: Rc<CompilerOptions>,
+        root_files: Vec<String>,
+        library: Option<Vec<String>>,
+        base_directory: String,
+    ) -> ProgramInput {
+        ProgramInput {
+            compiler_options,
+            root_files,
+            library,
+            base_directory,
+        }
+    }
+
+    // Go: tsoptions/parsedcommandline.go:713 (*ParsedCommandLine).CompilerOptions
+    #[must_use]
+    pub fn compiler_options(&self) -> &Rc<CompilerOptions> {
+        &self.compiler_options
+    }
+
+    // Go: tsoptions/parsedcommandline.go:729 (*ParsedCommandLine).FileNames
+    #[must_use]
+    pub fn file_names(&self) -> &[String] {
+        &self.root_files
+    }
+}
+
 /// Go `compiler.ProgramOptions`.
 // Go: program.go:38 ProgramOptions (ts#64519: it embeds ProgramConfig,
 // ProgramHosts and ProgramFactories)
@@ -22,7 +70,7 @@ use std::cell::OnceCell;
 #[derive(Clone)]
 pub struct ProgramOptions {
     pub host: Rc<dyn CompilerHost>,
-    pub config: Rc<ParsedCommandLine>,
+    pub config: Rc<ProgramInput>,
     pub typings_location: String,
     pub project_name: String,
     // ts#64299. PORT: a nil Go func is `None`.
@@ -61,7 +109,7 @@ impl ProgramOptions {
 // `ProgramOptions`).
 #[derive(Clone)]
 pub struct ProgramConfig {
-    pub config: Rc<ParsedCommandLine>,
+    pub config: Rc<ProgramInput>,
     pub typings_location: String,
     pub project_name: String,
     // SkipModuleResolution avoids all module and type reference resolution while
@@ -154,18 +202,10 @@ pub struct NewProgram {
     pub hosts: ProgramHosts,
     // ts#64299, ts#64519
     pub module_resolution_error: Option<GoError>,
-    // Go `caseSensitivity` (program.go:110, ts#64159) has no field here:
-    // `case_sensitivity()` reads the host file system's. It replaces the N
-    // zero-value `comparePathsOptions` (case-insensitive compares).
     pub processed_files: ProcessedFiles,
     // Go never sets this field in `NewProgram`; it keeps the zero value.
     pub uses_uri_style_node_core_modules: Tristate,
-    // Go `commonSourceDirectory` plus `commonSourceDirectoryOnce`.
-    pub common_source_directory: OnceCell<String>,
     pub program_diagnostics: Vec<Diagnostic>,
-    pub has_emit_blocking_diagnostics: FxHashSet<Path>,
-    // Go `sourceFilesToEmit` plus `sourceFilesToEmitOnce`.
-    pub source_files_to_emit: OnceCell<Vec<Rc<ParsedSourceFile>>>,
     // Cached unresolved imports for ATA
     pub unresolved_imports: LazyValue<FxHashSet<String>>,
     pub known_symlinks: LazyValue<Rc<KnownSymlinks>>,
@@ -202,19 +242,16 @@ impl NewProgram {
     }
 
     // Go: program.go:151 (*Program).BaseDirectory (ts#64159, rule R1)
-    /// The directory that the program's paths resolve against: the config
-    /// file's directory, or the current directory without a config file
-    /// (`ParsedCommandLine.BaseDirectory()`, which is
-    /// `ParsedCommandLine::get_current_directory` here).
-    // PORT: a hand-built `ParsedCommandLine` with no current directory (the
-    // compiler test harness until its ts#64159 part, harnessutil.go:208)
-    // gives the host's current directory, as N did.
+    /// The directory that the program's paths resolve against
+    /// (`ProgramInput::base_directory`).
+    // PORT: an input with no base directory gives the host's current
+    // directory, as N did.
     pub fn base_directory(&self) -> String {
-        let base_directory = self.opts.config.get_current_directory();
+        let base_directory = &self.opts.config.base_directory;
         if base_directory.is_empty() {
             return self.host().get_current_directory();
         }
-        base_directory.to_string()
+        base_directory.clone()
     }
 
     // Go: program.go:155 (*Program).GetCurrentDirectory (ts#64159)
@@ -282,17 +319,6 @@ impl NewProgram {
     // `GetResolvedProjectReferences` and the `RangeResolvedProjectReference`
     // pair (program.go:207 to 258) went with project references (DEL-012).
 
-    // Go: program.go:261 (*Program).CaseSensitivity (ts#64159)
-    // PORT: the Rust tspath helpers take `ComparePathsOptions` for Go
-    // `CaseSensitivity`. The current directory is empty, as in the N zero
-    // value: the Go callers pass rooted paths.
-    pub fn case_sensitivity(&self) -> ComparePathsOptions {
-        ComparePathsOptions {
-            use_case_sensitive_file_names: self.use_case_sensitive_file_names(),
-            current_directory: String::new(),
-        }
-    }
-
     // Go: program.go:265 (*Program).UseCaseSensitiveFileNames
     pub fn use_case_sensitive_file_names(&self) -> bool {
         self.host().fs().use_case_sensitive_file_names()
@@ -323,12 +349,8 @@ impl NewProgram {
             &get_directory_path(origin.file_name()),
             &[&r.file_name],
         );
-        // The empty list is Go's content mapper extensions (DEL-001).
-        let supported_extensions_base = get_supported_extensions(&[]);
-        let supported_extensions = get_supported_extensions_with_json_if_resolve_json_module(
-            Some(self.options()),
-            supported_extensions_base,
-        );
+        let supported_extensions =
+            get_supported_extensions_with_json_if_resolve_json_module(self.options());
         let allow_non_ts_extensions = self.options().allow_non_ts_extensions.is_true();
         if has_extension(&file_name) {
             if !allow_non_ts_extensions {
@@ -392,10 +414,7 @@ fn new_program_of_parts(
         module_resolution_error,
         processed_files,
         uses_uri_style_node_core_modules: Tristate::default(),
-        common_source_directory: OnceCell::new(),
         program_diagnostics: Vec::new(),
-        has_emit_blocking_diagnostics: FxHashSet::default(),
-        source_files_to_emit: OnceCell::new(),
         unresolved_imports: LazyValue::default(),
         known_symlinks: LazyValue::default(),
         package_names: LazyValue::default(),
@@ -495,14 +514,6 @@ impl NewProgram {
             return (None, new_file, false);
         }
         let new_file = new_file.expect("checked by can_replace_file_in_program");
-        // Cloning does not recompute synthetic helper import bookkeeping. Fall back to a full
-        // build whenever either version requires those imports.
-        // tsgo#4712
-        if self.has_import_helpers_import_specifier(old_file.path())
-            || self.needs_import_helpers_import_specifier(&new_file)
-        {
-            return (None, Some(new_file), false);
-        }
         // TODO: reverify compiler options when config has changed?
         // PORT: Go copies the `processedFiles` struct and shares its maps.
         // Rust clones it.
@@ -514,10 +525,7 @@ impl NewProgram {
             module_resolution_error: None,
             processed_files: self.processed_files.clone(),
             uses_uri_style_node_core_modules: self.uses_uri_style_node_core_modules,
-            common_source_directory: OnceCell::new(),
             program_diagnostics: self.program_diagnostics.clone(),
-            has_emit_blocking_diagnostics: self.has_emit_blocking_diagnostics.clone(),
-            source_files_to_emit: OnceCell::new(),
             unresolved_imports: LazyValue::default(),
             known_symlinks: LazyValue::default(),
             package_names: LazyValue::default(),
@@ -612,34 +620,6 @@ fn slices_equal_func<T>(s1: &[T], s2: &[T], eq: impl Fn(&T, &T) -> bool) -> bool
     s1.len() == s2.len() && s1.iter().zip(s2).all(|(v1, v2)| eq(v1, v2))
 }
 
-impl NewProgram {
-    // Go: program.go:494 (*Program).needsImportHelpersImportSpecifier
-    pub fn needs_import_helpers_import_specifier(&self, file: &ParsedSourceFile) -> bool {
-        let options_for_file = self.opts.config.compiler_options();
-        if !options_for_file.import_helpers.is_true() {
-            return false;
-        }
-        // PORT: Go `ast.IsExternalModule` takes the
-        // source file. `prog()` is not set during program construction, so
-        // this reads the `ParsedSourceFile` fields.
-        let is_external_module_file = file.external_module_indicator.is_some();
-        if file.is_declaration_file
-            || (!options_for_file.get_isolated_modules() && !is_external_module_file)
-        {
-            return false;
-        }
-        true
-    }
-
-    /// Go `p.importHelpersImportSpecifiers[path] != nil`.
-    fn has_import_helpers_import_specifier(&self, path: &Path) -> bool {
-        self.import_helpers_import_specifiers
-            .as_ref()
-            .and_then(|specifiers| specifiers.get(path))
-            .is_some_and(|specifier| specifier.is_some())
-    }
-}
-
 // Go: program.go:517 equalModuleSpecifiers
 pub fn equal_module_specifiers(n1: Node, n2: Node) -> bool {
     n1.kind() == n2.kind() && (!is_string_literal(n1) || n1.text() == n2.text())
@@ -685,11 +665,6 @@ impl NewProgram {
         self.opts.config.compiler_options()
     }
 
-    // Go: program.go:555 (*Program).CommandLine
-    pub fn command_line(&self) -> &Rc<ParsedCommandLine> {
-        &self.opts.config
-    }
-
     // Go: program.go:556 (*Program).Host
     pub fn host(&self) -> &Rc<dyn CompilerHost> {
         &self.hosts.host
@@ -705,14 +680,6 @@ impl NewProgram {
         if let Some(resolver) = &self.resolver {
             resolver.release_caches();
         }
-    }
-
-    // Go: program.go:558 (*Program).GetConfigFileParsingDiagnostics
-    pub fn get_config_file_parsing_diagnostics(&self) -> Vec<Diagnostic> {
-        self.opts
-            .config
-            .get_config_file_parsing_diagnostics()
-            .to_vec()
     }
 
     // Go: program.go:564 (*Program).GetUnresolvedImports

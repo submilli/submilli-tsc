@@ -26,7 +26,7 @@ fn tsc_reports_only_the_program_diagnostics_of_a_no_check_or_missing_file_progra
     let missing = concat!(
         "error TS6053: File '{root}/src/missing.ts' not found.\n",
         "  The file is in the program because:\n",
-        "    Part of 'files' list in tsconfig.json\n"
+        "    Root file specified for compilation\n"
     );
     for (options, files, expected) in [
         (r#", "noCheck": true"#, r#""include": ["src"]"#, None),

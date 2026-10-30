@@ -436,7 +436,6 @@ go_enum!(CachedTypeKind, i32 {
     WIDENED = 13; // CachedTypeKindWidened
     REGULAR_OBJECT_LITERAL = 14; // CachedTypeKindRegularObjectLiteral
     PROMISED_TYPE_OF_PROMISE = 15; // CachedTypeKindPromisedTypeOfPromise
-    DEFAULT_ONLY_TYPE = 16; // CachedTypeKindDefaultOnlyType
     SYNTHETIC_TYPE = 17; // CachedTypeKindSyntheticType
 });
 
@@ -708,31 +707,6 @@ go_flags!(SymbolFormatFlags, u32 {
     DO_NOT_INCLUDE_SYMBOL_CHAIN = 0x20; // SymbolFormatFlagsDoNotIncludeSymbolChain
 });
 
-go_flags!(ExternalEmitHelpers, u32 {
-    REST = 1; // ExternalEmitHelpersRest
-    AWAITER = 0x10; // ExternalEmitHelpersAwaiter
-    AWAIT = 0x20; // ExternalEmitHelpersAwait
-    ASYNC_GENERATOR = 0x40; // ExternalEmitHelpersAsyncGenerator
-    ASYNC_DELEGATOR = 0x80; // ExternalEmitHelpersAsyncDelegator
-    ASYNC_VALUES = 0x100; // ExternalEmitHelpersAsyncValues
-    EXPORT_STAR = 0x200; // ExternalEmitHelpersExportStar
-    IMPORT_STAR = 0x400; // ExternalEmitHelpersImportStar
-    IMPORT_DEFAULT = 0x800; // ExternalEmitHelpersImportDefault
-    MAKE_TEMPLATE_OBJECT = 0x1000; // ExternalEmitHelpersMakeTemplateObject
-    CLASS_PRIVATE_FIELD_GET = 0x2000; // ExternalEmitHelpersClassPrivateFieldGet
-    CLASS_PRIVATE_FIELD_SET = 0x4000; // ExternalEmitHelpersClassPrivateFieldSet
-    CLASS_PRIVATE_FIELD_IN = 0x8000; // ExternalEmitHelpersClassPrivateFieldIn
-    SET_FUNCTION_NAME = 0x10000; // ExternalEmitHelpersSetFunctionName
-    PROP_KEY = 0x20000; // ExternalEmitHelpersPropKey
-    ADD_DISPOSABLE_RESOURCE_AND_DISPOSE_RESOURCES = 0x40000; // ExternalEmitHelpersAddDisposableResourceAndDisposeResources
-    REWRITE_RELATIVE_IMPORT_EXTENSION = 0x80000; // ExternalEmitHelpersRewriteRelativeImportExtension
-    FIRST_EMIT_HELPER = 1; // ExternalEmitHelpersFirstEmitHelper
-    LAST_EMIT_HELPER = 0x80000; // ExternalEmitHelpersLastEmitHelper
-    FOR_AWAIT_OF_INCLUDES = 0x100; // ExternalEmitHelpersForAwaitOfIncludes
-    ASYNC_GENERATOR_INCLUDES = 0x60; // ExternalEmitHelpersAsyncGeneratorIncludes
-    ASYNC_DELEGATOR_INCLUDES = 0x1a0; // ExternalEmitHelpersAsyncDelegatorIncludes
-});
-
 go_enum!(MembersOrExportsResolutionKind, i64 {
     RESOLVED_EXPORTS = 0; // MembersOrExportsResolutionKindResolvedExports
     RESOLVED_MEMBERS = 1; // MembersOrExportsResolutionKindResolvedMembers
@@ -770,8 +744,6 @@ go_flags!(NodeCheckFlags, u32 {
     CONTEXT_CHECKED = 0x40; // NodeCheckFlagsContextChecked
     ENUM_VALUES_COMPUTED = 0x400; // NodeCheckFlagsEnumValuesComputed
     ASSIGNMENTS_MARKED = 0x20000; // NodeCheckFlagsAssignmentsMarked
-    CONTAINS_CLASS_WITH_PRIVATE_IDENTIFIERS = 0x100000; // NodeCheckFlagsContainsClassWithPrivateIdentifiers
-    CONTAINS_SUPER_PROPERTY_IN_STATIC_INITIALIZER = 0x200000; // NodeCheckFlagsContainsSuperPropertyInStaticInitializer
     IN_CHECK_IDENTIFIER = 0x400000; // NodeCheckFlagsInCheckIdentifier
     INITIALIZER_IS_UNDEFINED = 0x1000000; // NodeCheckFlagsInitializerIsUndefined
     INITIALIZER_IS_UNDEFINED_COMPUTED = 0x2000000; // NodeCheckFlagsInitializerIsUndefinedComputed
@@ -1021,57 +993,19 @@ go_enum!(ModuleDetectionKind, i32 {
     FORCE = 3; // ModuleDetectionKindForce
 });
 
+// Go `core.ModuleKind` as the format of one file (`ResolutionMode`): the
+// module kind itself is ESNext (D-025), and a `.cts` file or a CommonJS
+// package scope still has the CommonJS format.
 go_enum!(ModuleKind, i32 {
     NONE = 0; // ModuleKindNone
     COMMON_JS = 1; // ModuleKindCommonJS
-    AMD = 2; // ModuleKindAMD
-    UMD = 3; // ModuleKindUMD
-    SYSTEM = 4; // ModuleKindSystem
-    ES2015 = 5; // ModuleKindES2015
-    ES2020 = 6; // ModuleKindES2020
-    ES2022 = 7; // ModuleKindES2022
     ES_NEXT = 99; // ModuleKindESNext
-    NODE16 = 100; // ModuleKindNode16
-    NODE18 = 101; // ModuleKindNode18
-    NODE20 = 102; // ModuleKindNode20
-    NODE_NEXT = 199; // ModuleKindNodeNext
-    PRESERVE = 200; // ModuleKindPreserve
-});
-
-go_enum!(ModuleResolutionKind, i32 {
-    UNKNOWN = 0; // ModuleResolutionKindUnknown
-    CLASSIC = 1; // ModuleResolutionKindClassic
-    NODE10 = 2; // ModuleResolutionKindNode10
-    NODE16 = 3; // ModuleResolutionKindNode16
-    NODE_NEXT = 99; // ModuleResolutionKindNodeNext
-    BUNDLER = 100; // ModuleResolutionKindBundler
 });
 
 go_enum!(NewLineKind, i32 {
     NONE = 0; // NewLineKindNone
     CRLF = 1; // NewLineKindCRLF
     LF = 2; // NewLineKindLF
-});
-
-go_enum!(ScriptTarget, i32 {
-    NONE = 0; // ScriptTargetNone
-    ES5 = 1; // ScriptTargetES5
-    ES2015 = 2; // ScriptTargetES2015
-    ES2016 = 3; // ScriptTargetES2016
-    ES2017 = 4; // ScriptTargetES2017
-    ES2018 = 5; // ScriptTargetES2018
-    ES2019 = 6; // ScriptTargetES2019
-    ES2020 = 7; // ScriptTargetES2020
-    ES2021 = 8; // ScriptTargetES2021
-    ES2022 = 9; // ScriptTargetES2022
-    ES2023 = 10; // ScriptTargetES2023
-    ES2024 = 11; // ScriptTargetES2024
-    ES2025 = 12; // ScriptTargetES2025
-    ES2026 = 13; // ScriptTargetES2026
-    ES_NEXT = 99; // ScriptTargetESNext
-    JSON = 100; // ScriptTargetJSON
-    LATEST = 99; // ScriptTargetLatest
-    LATEST_STANDARD = 13; // ScriptTargetLatestStandard
 });
 
 go_enum!(LanguageVariant, i32 {

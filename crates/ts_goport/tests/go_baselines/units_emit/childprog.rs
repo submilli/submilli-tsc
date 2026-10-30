@@ -8,12 +8,12 @@
 //! map file system there.
 
 use crate::support::child::run_test_in_child;
+use crate::support::test_project::test_project_input;
 use crate::support::vfstest::MapFs;
 use std::sync::Arc;
 use ts_goport::frontend::bundled;
-use ts_goport::frontend::compiler::{NewProgram, ProgramOptions, new_compiler_host};
+use ts_goport::frontend::compiler::{NewProgram, ProgramInput, ProgramOptions, new_compiler_host};
 use ts_goport::frontend::parser::ParsedSourceFile;
-use ts_goport::frontend::tsoptions::{ParsedCommandLine, ParsedOptions};
 use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override};
 use ts_goport::prelude::*;
 use ts_goport::program::ls_program;
@@ -36,6 +36,10 @@ pub(crate) fn install_map_fs(map_fs: &MapFs, cwd: &str) {
     });
 }
 
+/// The library of `new_program`: the bundled one at the checker's language
+/// level.
+const DEFAULT_LIBRARY: &str = "lib.esnext.full.d.ts";
+
 /// Go `compiler.NewProgram(compiler.ProgramOptions{Config:
 /// &tsoptions.ParsedCommandLine{ParsedConfig: &core.ParsedOptions{FileNames:
 /// fileNames, CompilerOptions: options}}, Host: compiler.NewCompilerHost(cwd,
@@ -46,22 +50,50 @@ pub(crate) fn new_program(
     file_names: &[&str],
     options: CompilerOptions,
 ) -> Rc<NewProgram> {
-    let config = ParsedCommandLine {
-        parsed_config: ParsedOptions {
-            compiler_options: Rc::new(options),
-            file_names: file_names.iter().map(|name| name.to_string()).collect(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let library = Some(vec![DEFAULT_LIBRARY.to_string()]);
+    new_program_with_library(fs, cwd, file_names, options, library)
+}
+
+/// `new_program` of a program with no library.
+pub(crate) fn new_program_without_library(
+    fs: Rc<dyn Fs>,
+    cwd: &str,
+    file_names: &[&str],
+) -> Rc<NewProgram> {
+    new_program_with_library(fs, cwd, file_names, CompilerOptions::default(), None)
+}
+
+fn new_program_with_library(
+    fs: Rc<dyn Fs>,
+    cwd: &str,
+    file_names: &[&str],
+    options: CompilerOptions,
+    library: Option<Vec<String>>,
+) -> Rc<NewProgram> {
+    let config = ProgramInput::new(
+        Rc::new(options),
+        file_names.iter().map(|name| name.to_string()).collect(),
+        library,
+        String::new(),
+    );
     new_program_with_config(fs, cwd, Rc::new(config))
 }
 
-/// `new_program` with a parsed config.
+/// `new_program` of the project of the test's `config_file`.
+pub(crate) fn new_program_of_project(
+    fs: Rc<dyn Fs>,
+    cwd: &str,
+    config_file: &str,
+) -> Rc<NewProgram> {
+    let config = test_project_input(fs.as_ref(), config_file, &[]);
+    new_program_with_config(fs, cwd, Rc::new(config))
+}
+
+/// `new_program` with its input.
 pub(crate) fn new_program_with_config(
     fs: Rc<dyn Fs>,
     cwd: &str,
-    config: Rc<ParsedCommandLine>,
+    config: Rc<ProgramInput>,
 ) -> Rc<NewProgram> {
     let host = new_compiler_host(cwd, bundled::wrap_fs(fs), &bundled::lib_path(), None);
     ls_program::new_program(ProgramOptions {

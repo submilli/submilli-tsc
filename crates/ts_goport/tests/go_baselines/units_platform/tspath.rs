@@ -1,6 +1,4 @@
-//! Go: `internal/tspath/{path,ignoredpaths,startsWithDirectory,untitled,extensionrewrite}_test.go`
-//! (of `extensionrewrite_test.go` only the cases without a content mapper
-//! rewrite, which DEL-001 deleted with the content mappers).
+//! Go: `internal/tspath/{path,ignoredpaths,startsWithDirectory,untitled}_test.go`.
 //!
 //! Blocked: `TestReducePathComponents` (Go `reducePathComponents`; the Rust
 //! `reduce_path_components` in `src/frontend/tspath/path.rs` is private).
@@ -1332,30 +1330,6 @@ fn test_untitled_path_edge_cases() {
             &format!("IsRootedDiskPath {path}"),
             tspath::is_rooted_disk_path(path),
             *is_rooted,
-        );
-    }
-    failures.finish();
-}
-
-// Go: extensionrewrite_test.go:61 TestModuleSpecifierShouldRewriteExtension (ts#64581)
-// PORT: the cases that need no content mapper rewrite (`.astro` -> `.js`):
-// DEL-001 deleted the content mappers and the rewrite list.
-#[test]
-fn test_module_specifier_should_rewrite_extension() {
-    let cases: &[(&str, bool)] = &[
-        ("./file.ts", true),
-        ("./file.d.ts", false),
-        ("./file.d.astro.ts", false),
-        ("./file.js", false),
-        ("package.astro", false),
-        ("/Card.astro", false),
-    ];
-    let mut failures = Failures::new("TestModuleSpecifierShouldRewriteExtension");
-    for (specifier, expected) in cases {
-        failures.check_eq(
-            &format!("ShouldRewriteExtension {specifier}"),
-            tspath::should_rewrite_module_specifier_extension(specifier),
-            *expected,
         );
     }
     failures.finish();

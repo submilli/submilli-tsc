@@ -76,8 +76,7 @@ pub fn get_conditions(
     options: &CompilerOptions,
     mut resolution_mode: ResolutionMode,
 ) -> Vec<String> {
-    let module_resolution = options.get_module_resolution_kind();
-    if resolution_mode == ModuleKind::NONE && module_resolution == ModuleResolutionKind::BUNDLER {
+    if resolution_mode == ModuleKind::NONE {
         resolution_mode = ModuleKind::ES_NEXT;
     }
     let custom_conditions = options.custom_conditions.as_deref().unwrap_or_default();
@@ -88,12 +87,7 @@ pub fn get_conditions(
         conditions.push("require".to_string());
     }
 
-    if options.no_dts_resolution != Tristate::True {
-        conditions.push("types".to_string());
-    }
-    if module_resolution != ModuleResolutionKind::BUNDLER {
-        conditions.push("node".to_string());
-    }
+    conditions.push("types".to_string());
     conditions.extend(custom_conditions.iter().cloned());
     conditions
 }
@@ -270,41 +264,15 @@ pub fn has_prefix_and_suffix_without_overlap(
     has_prefix(s, prefix, case_sensitive) && has_suffix(s, suffix, case_sensitive)
 }
 
-// Go: outputpaths/outputpaths.go:9 OutputPathsHost
-pub trait OutputPathsHost {
-    fn common_source_directory(&self) -> String;
-    fn get_current_directory(&self) -> String;
-    fn use_case_sensitive_file_names(&self) -> bool;
-}
-
 // Go: outputpaths/outputpaths.go:122 GetOutputJSFileNameWorker
-pub fn get_output_js_file_name_worker(
-    input_file_name: &str,
-    options: &CompilerOptions,
-    host: &dyn OutputPathsHost,
-) -> String {
-    tspath::change_extension(
-        &get_output_path_without_changing_extension(input_file_name, &options.out_dir, host),
-        get_output_extension(input_file_name),
-    )
+pub fn get_output_js_file_name_worker(input_file_name: &str) -> String {
+    tspath::change_extension(input_file_name, get_output_extension(input_file_name))
 }
 
 // Go: outputpaths/outputpaths.go:127 GetOutputDeclarationFileNameWorker
-pub fn get_output_declaration_file_name_worker(
-    input_file_name: &str,
-    options: &CompilerOptions,
-    host: &dyn OutputPathsHost,
-) -> String {
-    let mut dir = options.declaration_dir.as_str();
-    if dir.is_empty() {
-        dir = options.out_dir.as_str();
-    }
+pub fn get_output_declaration_file_name_worker(input_file_name: &str) -> String {
     // #4712: Go `ChangeToDeclarationExtension`, not `ChangeExtension`.
-    change_to_declaration_extension(&get_output_path_without_changing_extension(
-        input_file_name,
-        dir,
-        host,
-    ))
+    change_to_declaration_extension(input_file_name)
 }
 
 // Go: outputpaths/outputpaths.go:186 ChangeToDeclarationExtension (#4712, ts#64581)
@@ -354,25 +322,4 @@ pub fn get_output_extension(file_name: &str) -> &'static str {
     } else {
         tspath::EXTENSION_JS
     }
-}
-
-// Go: outputpaths/outputpaths.go:165 getOutputPathWithoutChangingExtension (at 673a5f17d713;
-// ts#64159 renames it getOutputFileNameWithoutChangingExtension, outputpaths/outputpaths.go:206)
-fn get_output_path_without_changing_extension(
-    input_file_name: &str,
-    output_directory: &str,
-    host: &dyn OutputPathsHost,
-) -> String {
-    if !output_directory.is_empty() {
-        let relative = tspath::get_relative_path_from_directory(
-            &host.common_source_directory(),
-            input_file_name,
-            &tspath::ComparePathsOptions {
-                use_case_sensitive_file_names: host.use_case_sensitive_file_names(),
-                current_directory: host.get_current_directory(),
-            },
-        );
-        return tspath::resolve_path(output_directory, &[&relative]);
-    }
-    input_file_name.to_string()
 }

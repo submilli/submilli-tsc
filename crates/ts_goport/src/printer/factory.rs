@@ -1240,11 +1240,7 @@ impl NodeFactory {
 
     // Go: printer/factory.go:822 NewAssignHelper
     /// Chains a sequence of expressions using the __assign helper or Object.assign if available in the target
-    pub fn new_assign_helper(
-        &self,
-        attributes_segments: &[Node],
-        _script_target: ScriptTarget,
-    ) -> Node {
+    pub fn new_assign_helper(&self, attributes_segments: &[Node]) -> Node {
         self.new_call_expression(
             self.new_property_access_expression(
                 self.new_identifier("Object"),

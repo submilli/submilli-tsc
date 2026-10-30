@@ -102,21 +102,6 @@ pub fn is_right_side_of_qualified_name_or_property_access_of(node: Node, parent:
     false
 }
 
-// Go: ast/utilities.go:3828 ShouldTransformImportCall
-pub fn should_transform_import_call(
-    file_name: &str,
-    options: &CompilerOptions,
-    implied_node_format_for_emit: ModuleKind,
-) -> bool {
-    let module_kind = options.get_emit_module_kind();
-    if ModuleKind::NODE16 <= module_kind && module_kind <= ModuleKind::NODE_NEXT
-        || module_kind == ModuleKind::PRESERVE
-    {
-        return false;
-    }
-    implied_node_format_for_emit < ModuleKind::ES2015
-}
-
 // Go: ast/utilities.go:3836 HasQuestionToken
 pub fn has_question_token(node: Node) -> bool {
     is_question_token(node.question_token())
@@ -174,12 +159,6 @@ pub fn is_unterminated_literal(node: Node) -> bool {
     is_literal_kind(node.kind()) && node.token_flags().intersects(TokenFlags::UNTERMINATED)
         || is_template_literal_kind(node.kind())
             && node.template_flags().intersects(TokenFlags::UNTERMINATED)
-}
-
-// Gets a value indicating whether a class element is either a static or an instance property declaration with an initializer.
-// Go: ast/utilities.go:3881 IsInitializedProperty
-pub fn is_initialized_property(member: Node) -> bool {
-    member.kind() == SyntaxKind::PropertyDeclaration && member.initializer().is_some()
 }
 
 // Go: ast/utilities.go:3886 IsTrivia
@@ -816,50 +795,6 @@ pub fn is_argument_of_element_access_expression(node: Node) -> bool {
 pub fn is_super_property(node: Node) -> bool {
     (is_property_access_expression(node) || is_element_access_expression(node))
         && node.expression().kind() == SyntaxKind::SuperKeyword
-}
-
-// Indicates whether a node is a potential source of an assigned name for a class, function, or arrow function.
-// Go: ast/utilities.go:4675 IsNamedEvaluationSource
-pub fn is_named_evaluation_source(node: Node) -> bool {
-    match node.kind() {
-        SyntaxKind::PropertyAssignment => return !is_proto_setter(node.name()),
-        SyntaxKind::ShorthandPropertyAssignment => {
-            return node.object_assignment_initializer().is_some();
-        }
-        SyntaxKind::VariableDeclaration => {
-            return is_identifier(node.name()) && node.initializer().is_some();
-        }
-        SyntaxKind::Parameter => {
-            return is_identifier(node.name())
-                && node.initializer().is_some()
-                && node.dot_dot_dot_token().is_nil();
-        }
-        SyntaxKind::BindingElement => {
-            return is_identifier(node.name())
-                && node.initializer().is_some()
-                && node.dot_dot_dot_token().is_nil();
-        }
-        SyntaxKind::PropertyDeclaration => return node.initializer().is_some(),
-        SyntaxKind::BinaryExpression => match node.operator_token().kind() {
-            SyntaxKind::EqualsToken
-            | SyntaxKind::AmpersandAmpersandEqualsToken
-            | SyntaxKind::BarBarEqualsToken
-            | SyntaxKind::QuestionQuestionEqualsToken => return is_identifier(node.left()),
-            _ => {}
-        },
-        SyntaxKind::ExportAssignment => return true,
-        _ => {}
-    }
-    false
-}
-
-// Indicates whether a property name is the special `__proto__` property.
-// Per the ECMA-262 spec, this only matters for property assignments whose name is
-// the Identifier `__proto__`, or the string literal `"__proto__"`, but not for
-// computed property names.
-// Go: ast/utilities.go:4704 IsProtoSetter
-pub fn is_proto_setter(node: Node) -> bool {
-    (is_identifier(node) || is_string_literal(node)) && node.text() == "__proto__"
 }
 
 // Go: ast/utilities.go:4708 IsStringLiteralLikeType (ts#63931)

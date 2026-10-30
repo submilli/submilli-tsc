@@ -272,9 +272,7 @@ pub struct ResolutionState<'a> {
     // request fields
     pub name: String,
     pub containing_directory: String,
-    pub is_config_lookup: bool,
     pub features: NodeResolutionFeatures,
-    pub esm_mode: bool,
     pub conditions: Vec<String>,
     pub extensions: Extensions,
     pub compiler_options: Rc<CompilerOptions>,
@@ -302,9 +300,7 @@ impl<'a> ResolutionState<'a> {
             tracer: None,
             name: String::new(),
             containing_directory: String::new(),
-            is_config_lookup: false,
             features: NodeResolutionFeatures::NONE,
-            esm_mode: false,
             conditions: Vec::new(),
             extensions: Extensions::default(),
             compiler_options,
@@ -337,8 +333,6 @@ pub fn new_resolution_state<'a>(
 
     if is_type_reference_directive {
         state.extensions = Extensions::DECLARATION;
-    } else if compiler_options.no_dts_resolution == Tristate::True {
-        state.extensions = Extensions::IMPLEMENTATION_FILES;
     } else {
         state.extensions =
             Extensions::TYPE_SCRIPT | Extensions::JAVA_SCRIPT | Extensions::DECLARATION;
@@ -348,19 +342,8 @@ pub fn new_resolution_state<'a>(
         state.extensions |= Extensions::JSON;
     }
 
-    let module_resolution = compiler_options.get_module_resolution_kind();
-    if module_resolution == ModuleResolutionKind::NODE16 {
-        state.features = NodeResolutionFeatures::NODE16_DEFAULT;
-        state.esm_mode = resolution_mode == ModuleKind::ES_NEXT;
-        state.conditions = get_conditions(compiler_options, resolution_mode);
-    } else if module_resolution == ModuleResolutionKind::NODE_NEXT {
-        state.features = NodeResolutionFeatures::NODE_NEXT_DEFAULT;
-        state.esm_mode = resolution_mode == ModuleKind::ES_NEXT;
-        state.conditions = get_conditions(compiler_options, resolution_mode);
-    } else if module_resolution == ModuleResolutionKind::BUNDLER {
-        state.features = get_node_resolution_features(compiler_options);
-        state.conditions = get_conditions(compiler_options, resolution_mode);
-    }
+    state.features = get_node_resolution_features(compiler_options);
+    state.conditions = get_conditions(compiler_options, resolution_mode);
     state
 }
 
@@ -601,25 +584,14 @@ impl DefaultResolver {
             );
         }
 
-        let module_resolution = compiler_options.get_module_resolution_kind();
-        if compiler_options.module_resolution != module_resolution {
-            if let Some(trace_builder) = &trace_builder {
-                trace_builder.borrow_mut().write(
-                    diag::Module_resolution_kind_is_not_specified_using_0,
-                    args![module_resolution.string()],
-                );
-            }
-        } else if let Some(trace_builder) = &trace_builder {
+        if let Some(trace_builder) = &trace_builder {
             trace_builder.borrow_mut().write(
-                diag::Explicitly_specified_module_resolution_kind_Colon_0,
-                args![module_resolution.string()],
+                diag::Module_resolution_kind_is_not_specified_using_0,
+                args!["Bundler"],
             );
         }
 
-        let result: ResolvedModule = if module_resolution == ModuleResolutionKind::NODE16
-            || module_resolution == ModuleResolutionKind::NODE_NEXT
-            || module_resolution == ModuleResolutionKind::BUNDLER
-        {
+        let result: ResolvedModule = {
             let mut state = new_resolution_state(
                 module_name,
                 containing_directory,
@@ -630,8 +602,6 @@ impl DefaultResolver {
                 trace_builder.clone(),
             );
             state.resolve_node_like()
-        } else {
-            panic!("Unexpected moduleResolution: {}", module_resolution.0);
         };
 
         if let Some(trace_builder) = &trace_builder {
@@ -745,23 +715,6 @@ impl DefaultResolver {
         resolution_diagnostics.append(&mut result.resolution_diagnostics);
         result.resolution_diagnostics = resolution_diagnostics;
         result
-    }
-
-    // Go: module/resolver.go:577 resolveConfig
-    pub fn resolve_config(&self, module_name: &str, containing_file: &str) -> ResolvedModule {
-        let containing_directory = get_directory_path(containing_file);
-        let mut state = new_resolution_state(
-            module_name,
-            &containing_directory,
-            false, /*isTypeReferenceDirective*/
-            ModuleKind::COMMON_JS,
-            &self.compiler_options,
-            self,
-            None,
-        );
-        state.is_config_lookup = true;
-        state.extensions = Extensions::JSON;
-        state.resolve_node_like()
     }
 }
 
@@ -992,25 +945,15 @@ impl ResolutionState<'_> {
                 .map(|c| format!("'{c}'"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            if self.esm_mode {
-                trace_write!(
-                    self,
-                    diag::Resolving_in_0_mode_with_conditions_1,
-                    "ESM",
-                    conditions
-                );
-            } else {
-                trace_write!(
-                    self,
-                    diag::Resolving_in_0_mode_with_conditions_1,
-                    "CJS",
-                    conditions
-                );
-            }
+            trace_write!(
+                self,
+                diag::Resolving_in_0_mode_with_conditions_1,
+                "CJS",
+                conditions
+            );
         }
         let mut result = self.resolve_node_like_worker();
         if self.resolved_package_directory
-            && !self.is_config_lookup
             && self.features.intersects(NodeResolutionFeatures::EXPORTS)
             && self
                 .extensions
@@ -1545,16 +1488,6 @@ impl ResolutionState<'_> {
                     has_trailing_directory_separator(&target_path),
                 );
                 let scope_info = Some(scope.clone());
-                let input_link = self.try_load_input_file_for_path(
-                    &final_path,
-                    subpath,
-                    &combine_paths(&scope.package_directory, &["package.json"]),
-                    is_imports,
-                );
-                if let Some(mut input_link) = input_link {
-                    input_link.package_id = self.get_package_id(&input_link.path, &scope_info);
-                    return Some(input_link);
-                }
                 let result = self.load_file_name_from_package_json_field(
                     extensions,
                     &final_path,
@@ -1653,155 +1586,13 @@ impl ResolutionState<'_> {
         continue_searching()
     }
 
-    // Go: module/resolver.go:1094 tryLoadInputFileForPath
-    pub fn try_load_input_file_for_path(
-        &mut self,
-        final_path: &str,
-        entry: &str,
-        package_path: &str,
-        is_imports: bool,
-    ) -> Option<Resolved> {
-        // ts#64159: a directory-only target is never a file.
-        if has_trailing_directory_separator(final_path) {
-            return continue_searching();
-        }
-        let options = self.compiler_options.clone();
-        let use_case_sensitive_file_names = self.resolver.host.fs().use_case_sensitive_file_names();
-        // Replace any references to outputs for files in the program with the input files to support package self-names used with outDir
-        // Go tests rooted paths (`CaseSensitivity.ContainsFilePath`, :1105):
-        // the package path and the config file path are rooted and normalized.
-        if !self.is_config_lookup
-            && (!options.declaration_dir.is_empty() || !options.out_dir.is_empty())
-            && !final_path.contains("/node_modules/")
-            && (options.config_file_path.is_empty()
-                || contains_rooted_path(
-                    &get_directory_path(package_path),
-                    &options.config_file_path,
-                    use_case_sensitive_file_names,
-                ))
-        {
-            // Note: this differs from Strada's tryLoadInputFileForPath in that it
-            // does not attempt to perform "guesses", instead requring a clear root indicator.
-
-            let root_dir: String = if !options.root_dir.is_empty() {
-                // A `rootDir` compiler option strongly indicates the root location
-                options.root_dir.clone()
-            } else if !options.config_file_path.is_empty() {
-                // When no explicit rootDir is set, treat the config file's directory as the project root, which establishes the common source directory, so no other locations need to be checked.
-                get_directory_path(&options.config_file_path)
-            } else {
-                let diagnostic = new_diagnostic(
-                    Node::NIL,
-                    TextRange::default(),
-                    if is_imports {
-                        diag::The_project_root_is_ambiguous_but_is_required_to_resolve_import_map_entry_0_in_file_1_Supply_the_rootDir_compiler_option_to_disambiguate
-                    } else {
-                        diag::The_project_root_is_ambiguous_but_is_required_to_resolve_export_map_entry_0_in_file_1_Supply_the_rootDir_compiler_option_to_disambiguate
-                    },
-                    // replace empty string with `.` - the reverse of the operation done when entries are built - so main entrypoint errors don't look weird
-                    args![if entry.is_empty() { "." } else { entry }, package_path],
-                );
-                self.diagnostics.push(diagnostic);
-                return unresolved();
-            };
-
-            let candidate_directories = self.get_output_directories_for_base_directory(&root_dir);
-            for candidate_dir in &candidate_directories {
-                // Go takes the rest of the path below the output directory
-                // (`CaseSensitivity.RelativeFilePathFromDirectory`, :1138):
-                // both are rooted and normalized.
-                if let Some(path_fragment) = relative_path_within_directory(
-                    candidate_dir,
-                    final_path,
-                    use_case_sensitive_file_names,
-                ) {
-                    // The matched export is looking up something in either the out declaration or js dir, now map the written path back into the source dir and source extension
-                    let possible_input_base = combine_paths(&root_dir, &[&path_fragment]);
-                    let js_and_dts_extensions = [
-                        EXTENSION_MJS,
-                        EXTENSION_CJS,
-                        EXTENSION_JS,
-                        EXTENSION_JSON,
-                        EXTENSION_DMTS,
-                        EXTENSION_DCTS,
-                        EXTENSION_DTS,
-                    ];
-                    for ext in js_and_dts_extensions {
-                        if file_extension_is(&possible_input_base, ext) {
-                            let input_exts = get_possible_original_input_extension_for_extension(
-                                &possible_input_base,
-                            );
-                            for possible_ext in &input_exts {
-                                if !extension_is_ok(self.extensions, possible_ext) {
-                                    continue;
-                                }
-                                let possible_input_with_input_extension =
-                                    change_extension(&possible_input_base, possible_ext);
-                                if self
-                                    .resolver
-                                    .host
-                                    .fs()
-                                    .file_exists(&possible_input_with_input_extension)
-                                {
-                                    let extensions = self.extensions;
-                                    let resolved = self.load_file_name_from_package_json_field(
-                                        extensions,
-                                        &possible_input_with_input_extension,
-                                        "",
-                                    );
-                                    if resolved.is_some() {
-                                        return resolved;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        continue_searching()
-    }
-
-    // Go: module/resolver.go:955 getOutputDirectoriesForBaseDirectory (at 673a5f17d713;
-    // ts#64159 makes it getOutputDirectories, module/resolver.go:1165)
-    #[must_use]
-    pub fn get_output_directories_for_base_directory(
-        &self,
-        common_source_dir_guess: &str,
-    ) -> Vec<String> {
-        // Config file output paths are processed to be relative to the host's current directory, while
-        // otherwise the paths are resolved relative to the common source dir the compiler puts together
-        let current_directory = self.resolver.host.get_current_directory();
-        let current_dir = if !self.compiler_options.config_file_path.is_empty() {
-            current_directory
-        } else {
-            common_source_dir_guess
-        };
-        let mut candidate_directories: Vec<String> = Vec::new();
-        if !self.compiler_options.declaration_dir.is_empty() {
-            candidate_directories.push(get_normalized_absolute_path(
-                &combine_paths(current_dir, &[&self.compiler_options.declaration_dir]),
-                current_directory,
-            ));
-        }
-        if !self.compiler_options.out_dir.is_empty()
-            && self.compiler_options.out_dir != self.compiler_options.declaration_dir
-        {
-            candidate_directories.push(get_normalized_absolute_path(
-                &combine_paths(current_dir, &[&self.compiler_options.out_dir]),
-                current_directory,
-            ));
-        }
-        candidate_directories
-    }
-
     // Go: module/resolver.go:1176 loadModuleFromNearestNodeModulesDirectory
     pub fn load_module_from_nearest_node_modules_directory(
         &mut self,
         types_scope_only: bool,
     ) -> Option<Resolved> {
         let mut mode = RESOLUTION_MODE_COMMON_JS;
-        if self.esm_mode || self.condition_matches("import") {
+        if self.condition_matches("import") {
             mode = RESOLUTION_MODE_ESM;
         }
         // Do (up to) two passes through node_modules:
@@ -2042,12 +1833,10 @@ impl ResolutionState<'_> {
         let mut loader =
             |state: &mut Self, extensions: Extensions, candidate: &str| -> Option<Resolved> {
                 let loader_candidate_directory = candidate_directory_path(candidate);
-                if !rest.is_empty() || !state.esm_mode {
-                    let from_file = state.load_module_from_file(extensions, candidate);
-                    if let Some(mut from_file) = from_file {
-                        from_file.package_id = state.get_package_id(&from_file.path, &package_info);
-                        return Some(from_file);
-                    }
+                let from_file = state.load_module_from_file(extensions, candidate);
+                if let Some(mut from_file) = from_file {
+                    from_file.package_id = state.get_package_id(&from_file.path, &package_info);
+                    return Some(from_file);
                 }
                 let from_directory = state.load_node_module_from_directory_worker(
                     extensions,
@@ -2058,37 +1847,6 @@ impl ResolutionState<'_> {
                     from_directory.package_id =
                         state.get_package_id(&from_directory.path, &package_info);
                     return Some(from_directory);
-                }
-                if rest.is_empty()
-                    && entry_exists(&package_info)
-                    && {
-                        let exports_type = package_info
-                            .as_ref()
-                            .unwrap()
-                            .contents
-                            .as_ref()
-                            .unwrap()
-                            .fields
-                            .path_fields
-                            .exports
-                            .json_value
-                            .type_;
-                        exports_type == JSONValueType::NOT_PRESENT
-                            || exports_type == JSONValueType::NULL
-                    }
-                    && state.esm_mode
-                {
-                    // EsmMode disables index lookup in `loadNodeModuleFromDirectoryWorker` generally, however non-relative package resolutions still assume
-                    // a default `index.js` entrypoint if no `main` or `exports` are present
-                    let index_result = state.load_module_from_file(
-                        extensions,
-                        &combine_paths(&loader_candidate_directory, &["index.js"]),
-                    );
-                    if let Some(mut index_result) = index_result {
-                        index_result.package_id =
-                            state.get_package_id(&index_result.path, &package_info);
-                        return Some(index_result);
-                    }
                 }
                 continue_searching()
             };
@@ -2259,119 +2017,5 @@ mod internal_tests {
             }
         }
         assert!(errors.is_empty(), "{}", errors.join("\n"));
-    }
-
-    // followups74 (R226 reviewer item 2): Go tryLoadInputFileForPath maps
-    // an output path back to its input only when the package directory
-    // holds the config file, by Go's rooted test
-    // (`CaseSensitivity.ContainsFilePath`, resolver.go:1105). On a
-    // case-insensitive file system Go folds case with ToLower, which keeps
-    // 'ſ' (EqualFold would match it to 's'): the package "ſ" does not hold
-    // "s/tsconfig.json", the package "S" does. Go answers from a probe at
-    // 3e9236361fa9 (target/continuation-r97-goport/after226/followups74/goprobe).
-    #[test]
-    fn input_file_for_output_needs_the_config_in_the_package_like_go() {
-        let dir = write_files("input_for_output_case", &[("s/index.ts", "export {};")]);
-        let fs = crate::frontend::vfs::wrapvfs_wrap(
-            osvfs_fs(),
-            crate::frontend::vfs::Replacements {
-                use_case_sensitive_file_names: Some(Box::new(|| false)),
-                ..Default::default()
-            },
-        );
-        let host: Rc<dyn ResolutionHost> = Rc::new(TestHost {
-            fs,
-            current_directory: dir.clone(),
-        });
-        let resolver = new_resolver(ResolverOptions {
-            host: Some(host),
-            compiler_options: Some(Rc::new(CompilerOptions {
-                out_dir: format!("{dir}/s/dist"),
-                config_file_path: format!("{dir}/s/tsconfig.json"),
-                ..Default::default()
-            })),
-            ..Default::default()
-        });
-        let mut state = ResolutionState::zero(&resolver, resolver.compiler_options.clone());
-        state.extensions = Extensions::TYPE_SCRIPT | Extensions::DECLARATION;
-        for (package, want) in [("\u{17f}", None), ("S", Some(format!("{dir}/s/index.ts")))] {
-            let got = state
-                .try_load_input_file_for_path(
-                    &format!("{dir}/s/dist/index.js"),
-                    "",
-                    &format!("{dir}/{package}/package.json"),
-                    false,
-                )
-                .map(|resolved| resolved.path);
-            assert_eq!(got, want, "package {package}");
-        }
-    }
-
-    // followups76 (R228 reviewer item 9): Go tryLoadInputFileForPath maps an
-    // output path back to its input only when an output directory holds it
-    // (`CaseSensitivity.RelativeFilePathFromDirectory`, resolver.go:1138). On
-    // a case-insensitive file system Go folds case with ToLower, which keeps
-    // 'ς' (EqualFold would match it to 'σ'): the outDir "p/ς" does not hold
-    // "p/σ/index.js"; "p/D" holds "p/d/index.js", which maps to "p/index.ts".
-    // Go answers from a probe at 3e9236361fa9 (`TestF76ModuleProbe`).
-    #[test]
-    fn input_file_for_output_needs_the_output_directory_like_go() {
-        let dir = write_files("input_for_output_dir_case", &[("p/index.ts", "export {};")]);
-        for (out, final_dir, want) in [
-            ("\u{3c2}", "\u{3c3}", None),
-            ("D", "d", Some(format!("{dir}/p/index.ts"))),
-        ] {
-            let fs = crate::frontend::vfs::wrapvfs_wrap(
-                osvfs_fs(),
-                crate::frontend::vfs::Replacements {
-                    use_case_sensitive_file_names: Some(Box::new(|| false)),
-                    ..Default::default()
-                },
-            );
-            let host: Rc<dyn ResolutionHost> = Rc::new(TestHost {
-                fs,
-                current_directory: dir.clone(),
-            });
-            let resolver = new_resolver(ResolverOptions {
-                host: Some(host),
-                compiler_options: Some(Rc::new(CompilerOptions {
-                    out_dir: format!("{dir}/p/{out}"),
-                    config_file_path: format!("{dir}/p/tsconfig.json"),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            });
-            let mut state = ResolutionState::zero(&resolver, resolver.compiler_options.clone());
-            state.extensions = Extensions::TYPE_SCRIPT | Extensions::DECLARATION;
-            let got = state
-                .try_load_input_file_for_path(
-                    &format!("{dir}/p/{final_dir}/index.js"),
-                    "",
-                    &format!("{dir}/p/package.json"),
-                    false,
-                )
-                .map(|resolved| resolved.path);
-            assert_eq!(got, want, "outDir {out}");
-        }
-    }
-
-    // Go: module/resolver_internal_test.go:132 TestOutputDirectoriesRemoveTrailingSeparators
-    // PORT: the port keeps N's `getOutputDirectoriesForBaseDirectory`; with
-    // rooted options the guess directory is not read.
-    #[test]
-    fn output_directories_remove_trailing_separators() {
-        let resolver = test_resolver(
-            "/",
-            CompilerOptions {
-                declaration_dir: "/project/types/".to_string(),
-                out_dir: "/project/dist/".to_string(),
-                ..Default::default()
-            },
-        );
-        let state = ResolutionState::zero(&resolver, resolver.compiler_options.clone());
-        assert_eq!(
-            state.get_output_directories_for_base_directory(""),
-            ["/project/types", "/project/dist"]
-        );
     }
 }

@@ -443,9 +443,6 @@ impl TypeFormatFlags {
     );
 }
 
-// Go: checker/types.go:166 externalHelpersModuleNameText
-pub const EXTERNAL_HELPERS_MODULE_NAME_TEXT: &str = "tslib";
-
 // Links for referenced symbols
 
 // Go: checker/types.go:177 SymbolReferenceLinks
@@ -725,8 +722,6 @@ pub struct AssertionLinks {
 pub struct SourceFileLinks {
     pub type_checked: bool,
     pub unused_checked: bool,
-    pub external_helpers_module: SymbolId,
-    pub requested_external_emit_helpers: ExternalEmitHelpers,
     pub deferred_nodes: IndexSet<Node>,
     pub identifier_check_nodes: Vec<Node>,
 }
@@ -2770,58 +2765,6 @@ impl std::ops::BitOrAssign for Ternary {
 // inference contexts, so it is an `Rc<dyn Fn>` that gets the checker first.
 // Go: checker/types.go:1727 TypeComparer
 pub type TypeComparer = Rc<dyn Fn(&mut Checker, TypeId, TypeId, bool) -> Ternary>;
-
-// Go: checker/types.go:1729 LanguageFeatureMinimumTargetMap
-#[derive(Clone, Copy, Debug)]
-pub struct LanguageFeatureMinimumTargetMap {
-    pub exponentiation: ScriptTarget,
-    pub async_functions: ScriptTarget,
-    pub for_await_of: ScriptTarget,
-    pub async_generators: ScriptTarget,
-    pub async_iteration: ScriptTarget,
-    pub object_spread_rest: ScriptTarget,
-    pub regular_expression_flags_dot_all: ScriptTarget,
-    pub bindingless_catch: ScriptTarget,
-    pub big_int: ScriptTarget,
-    pub nullish_coalesce: ScriptTarget,
-    pub optional_chaining: ScriptTarget,
-    pub logical_assignment: ScriptTarget,
-    pub top_level_await: ScriptTarget,
-    pub class_fields: ScriptTarget,
-    pub private_names_and_class_static_blocks: ScriptTarget,
-    pub regular_expression_flags_has_indices: ScriptTarget,
-    pub shebang_comments: ScriptTarget,
-    pub using_and_await_using: ScriptTarget,
-    pub class_and_class_element_decorators: ScriptTarget,
-    pub regular_expression_flags_unicode_sets: ScriptTarget,
-}
-
-// PORT: Go package var `LanguageFeatureMinimumTarget` is never mutated, so
-// it is a Rust const.
-// Go: checker/types.go:1752 LanguageFeatureMinimumTarget
-pub const LANGUAGE_FEATURE_MINIMUM_TARGET: LanguageFeatureMinimumTargetMap =
-    LanguageFeatureMinimumTargetMap {
-        exponentiation: ScriptTarget::ES2016,
-        async_functions: ScriptTarget::ES2017,
-        for_await_of: ScriptTarget::ES2018,
-        async_generators: ScriptTarget::ES2018,
-        async_iteration: ScriptTarget::ES2018,
-        object_spread_rest: ScriptTarget::ES2018,
-        regular_expression_flags_dot_all: ScriptTarget::ES2018,
-        bindingless_catch: ScriptTarget::ES2019,
-        big_int: ScriptTarget::ES2020,
-        nullish_coalesce: ScriptTarget::ES2020,
-        optional_chaining: ScriptTarget::ES2020,
-        logical_assignment: ScriptTarget::ES2021,
-        top_level_await: ScriptTarget::ES2022,
-        class_fields: ScriptTarget::ES2022,
-        private_names_and_class_static_blocks: ScriptTarget::ES2022,
-        regular_expression_flags_has_indices: ScriptTarget::ES2022,
-        shebang_comments: ScriptTarget::ES_NEXT,
-        using_and_await_using: ScriptTarget::ES_NEXT,
-        class_and_class_element_decorators: ScriptTarget::ES_NEXT,
-        regular_expression_flags_unicode_sets: ScriptTarget::ES_NEXT,
-    };
 
 // Aliases for types
 // Go: checker/types.go:1776 StringLiteralType
