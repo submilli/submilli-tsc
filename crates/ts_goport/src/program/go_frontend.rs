@@ -37,8 +37,6 @@ pub(super) struct GoSharedState {
     // PERF: no copy. A lookup borrows the specifier text
     // (`ModeAwareKey`).
     resolved_modules: Arc<FrontendResolutions>,
-    /// Go `processedFiles.jsxRuntimeImportSpecifiers`, by file path.
-    jsx_runtime_import_specifiers: FxHashMap<String, (String, Node)>,
     /// Go `processedFiles.importHelpersImportSpecifiers`, by file path.
     import_helpers_import_specifiers: FxHashMap<String, Node>,
     /// Go include processor diagnostics of each program file, by file index.
@@ -1109,7 +1107,6 @@ fn program_file_info(store: usize, file: &ParsedSourceFile, lists: KeptLists) ->
         file_name: file.file_name().to_string(),
         path: file.path().0.clone(),
         is_declaration_file: file.is_declaration_file,
-        language_variant: file.language_variant,
         script_kind: file.script_kind,
         pragmas: file.pragmas.clone(),
         check_js_directive: file.check_js_directive,
@@ -1140,7 +1137,6 @@ fn other_store_info(
         path: tspath::to_path(&file_name, cwd, use_case_sensitive_file_names).into_string(),
         file_name,
         is_declaration_file: false,
-        language_variant: LanguageVariant::STANDARD,
         script_kind: ScriptKind::JSON,
         pragmas: Vec::new(),
         check_js_directive: None,
@@ -1191,12 +1187,6 @@ impl GoSharedState {
         let replaced = replaced.unwrap_or_default();
         let files = &p.processed_files;
         let resolved_modules = Arc::clone(&files.resolved_modules);
-        let jsx_runtime_import_specifiers = files
-            .jsx_runtime_import_specifiers
-            .iter()
-            .flat_map(|map| map.iter())
-            .map(|(path, s)| (path.0.clone(), (s.module_reference.clone(), s.specifier)))
-            .collect();
         let import_helpers_import_specifiers = files
             .import_helpers_import_specifiers
             .iter()
@@ -1284,7 +1274,6 @@ impl GoSharedState {
             current_directory: p.host().get_current_directory(),
             use_case_sensitive_file_names: p.use_case_sensitive_file_names(),
             resolved_modules,
-            jsx_runtime_import_specifiers,
             import_helpers_import_specifiers,
             include_diagnostics: OnceLock::new(),
             include_diagnostics_read: Arc::clone(&p.include_processor.diagnostics_read),
@@ -1346,14 +1335,6 @@ impl GoSharedState {
             .values()
             .flat_map(|cache| cache.values())
             .map(|resolved| &**resolved)
-    }
-
-    // Go: compiler/program.go:2241 GetJSXRuntimeImportSpecifier
-    pub(super) fn get_jsx_runtime_import_specifier(&self, path: &str) -> (String, Node) {
-        self.jsx_runtime_import_specifiers
-            .get(path)
-            .cloned()
-            .unwrap_or((String::new(), Node::NIL))
     }
 
     // Go: compiler/program.go:1427 IsEmitBlocked

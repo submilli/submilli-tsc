@@ -53,8 +53,6 @@ fn command_line_parse_result() {
             "Parse invalid option of library flags",
             &["--lib", "es5,invalidOption", "0.ts"],
         ),
-        // 0.ts --jsx
-        SubScenarioInput::new("Parse empty options of --jsx", &["0.ts", "--jsx"]),
         // 0.ts --
         SubScenarioInput::new("Parse empty options of --module", &["0.ts", "--module"]),
         // 0.ts --newLine

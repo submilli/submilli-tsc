@@ -425,20 +425,6 @@ impl Checker {
         self.get_resolved_symbol(node)
     }
 
-    // Go: checker/exports.go:296 GetJsxNamespace
-    pub fn get_jsx_namespace_exported(&mut self, location: Node) -> String {
-        self.get_jsx_namespace(location)
-    }
-
-    // Go: checker/exports.go:300 GetJsxFragmentFactory
-    pub fn get_jsx_fragment_factory(&mut self, location: Node) -> String {
-        let entity = self.get_jsx_fragment_factory_entity(location);
-        if entity.is_some() {
-            return get_first_identifier(entity).text().to_string();
-        }
-        String::new()
-    }
-
     // Go: checker/exports.go:308 ResolveName
     // PORT: the unexported twin is the Go function field `resolveName`
     // (`fnfields.rs` `resolve_name`).

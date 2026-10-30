@@ -31,81 +31,6 @@ pub fn is_require_variable_statement(node: Node) -> bool {
     false
 }
 
-// Go: ast/utilities.go:2900 GetJSXImplicitImportBase
-pub fn get_jsx_implicit_import_base(compiler_options: &CompilerOptions, file: Node) -> String {
-    let jsx_import_source_pragma = get_pragma_from_source_file(file, "jsximportsource");
-    let jsx_runtime_pragma = get_pragma_from_source_file(file, "jsxruntime");
-    if get_pragma_argument(jsx_runtime_pragma.as_deref(), "factory") == "classic" {
-        return String::new();
-    }
-    if compiler_options.jsx == JsxEmit::REACT_JSX
-        || compiler_options.jsx == JsxEmit::REACT_JSX_DEV
-        || !compiler_options.jsx_import_source.is_empty()
-        || jsx_import_source_pragma.is_some()
-        || get_pragma_argument(jsx_runtime_pragma.as_deref(), "factory") == "automatic"
-    {
-        let mut result = get_pragma_argument(jsx_import_source_pragma.as_deref(), "factory");
-        if result.is_empty() {
-            result = compiler_options.jsx_import_source.clone();
-        }
-        if result.is_empty() {
-            result = "react".to_string();
-        }
-        return result;
-    }
-    String::new()
-}
-
-// Go: ast/utilities.go:2923 GetJSXRuntimeImport
-pub fn get_jsx_runtime_import(base: &str, options: &CompilerOptions) -> String {
-    if base.is_empty() {
-        return base.to_string();
-    }
-    format!(
-        "{}/{}",
-        base,
-        if options.jsx == JsxEmit::REACT_JSX_DEV {
-            "jsx-dev-runtime"
-        } else {
-            "jsx-runtime"
-        }
-    )
-}
-
-// Go: ast/utilities.go:2930 GetPragmaFromSourceFile
-// PORT: Go `*Pragma` (nil when absent) -> `Option<FileRef<Pragma>>`, a guard
-// on an entry of `source_file_info(file).pragmas`. Pass it to
-// `get_pragma_argument` with `as_deref()`.
-pub fn get_pragma_from_source_file(file: Node, name: &str) -> Option<FileRef<Pragma>> {
-    if file.is_nil() {
-        return None;
-    }
-    let info = source_file_info(file);
-    // Last one wins.
-    let index = info
-        .pragmas
-        .iter()
-        .rposition(|pragma| pragma.name == name)?;
-    Some(match info {
-        FileRef::Static(info) => FileRef::Static(&info.pragmas[index]),
-        FileRef::Pinned { version, .. } => FileRef::Pinned {
-            version,
-            key: index,
-            get: |version, index| &version.go_file().info.pragmas[index],
-        },
-    })
-}
-
-// Go: ast/utilities.go:2942 GetPragmaArgument
-pub fn get_pragma_argument(pragma: Option<&Pragma>, name: &str) -> String {
-    if let Some(pragma) = pragma {
-        if let Some(arg) = pragma.args.get(name) {
-            return arg.value.clone();
-        }
-    }
-    String::new()
-}
-
 // Go: ast/utilities.go:2954 IsVariableDeclarationInitializedToRequire
 // Of the form: `const x = require("x")` or `const { x } = require("x")` or with `var` or `let`
 // The variable must not be exported and must not have a type annotation, even a jsdoc one.
@@ -285,10 +210,7 @@ pub fn get_class_like_declaration_of_symbol(symbols: &SymbolArena, symbol: Symbo
 // Go: ast/utilities.go:3078 IsCallLikeExpression
 pub fn is_call_like_expression(node: Node) -> bool {
     match node.kind() {
-        SyntaxKind::JsxOpeningElement
-        | SyntaxKind::JsxSelfClosingElement
-        | SyntaxKind::JsxOpeningFragment
-        | SyntaxKind::CallExpression
+        SyntaxKind::CallExpression
         | SyntaxKind::NewExpression
         | SyntaxKind::TaggedTemplateExpression
         | SyntaxKind::Decorator => true,
@@ -297,16 +219,6 @@ pub fn is_call_like_expression(node: Node) -> bool {
         }
         _ => false,
     }
-}
-
-// Go: ast/utilities.go:3089 IsJsxCallLike
-pub fn is_jsx_call_like(node: Node) -> bool {
-    matches!(
-        node.kind(),
-        SyntaxKind::JsxOpeningElement
-            | SyntaxKind::JsxSelfClosingElement
-            | SyntaxKind::JsxOpeningFragment
-    )
 }
 
 // Go: ast/utilities.go:3097 IsCallLikeOrFunctionLikeExpression
@@ -390,8 +302,6 @@ pub fn has_type_arguments(node: Node) -> bool {
             | SyntaxKind::ExpressionWithTypeArguments
             | SyntaxKind::ImportType
             | SyntaxKind::TypeQuery
-            | SyntaxKind::JsxOpeningElement
-            | SyntaxKind::JsxSelfClosingElement
     )
 }
 
@@ -427,8 +337,7 @@ pub fn has_initializer(node: Node) -> bool {
         | SyntaxKind::EnumMember
         | SyntaxKind::ForStatement
         | SyntaxKind::ForInStatement
-        | SyntaxKind::ForOfStatement
-        | SyntaxKind::JsxAttribute => node.initializer().is_some(),
+        | SyntaxKind::ForOfStatement => node.initializer().is_some(),
         _ => false,
     }
 }
@@ -636,8 +545,7 @@ pub fn property_name_text(name: Node) -> Cow<'static, str> {
         | SyntaxKind::StringLiteral
         | SyntaxKind::NoSubstitutionTemplateLiteral
         | SyntaxKind::NumericLiteral
-        | SyntaxKind::BigIntLiteral
-        | SyntaxKind::JsxNamespacedName => {
+        | SyntaxKind::BigIntLiteral => {
             return Cow::Borrowed(name.text());
         }
         SyntaxKind::ComputedPropertyName => {
@@ -1196,14 +1104,6 @@ pub fn select_expression_of_call_or_new_expression_or_decorator(node: Node) -> N
 pub fn select_tag_of_tagged_template_expression(node: Node) -> Node {
     if is_tagged_template_expression(node) {
         return node.tag();
-    }
-    Node::NIL
-}
-
-// Go: ast/utilities.go:3762 selectTagNameOfJsxOpeningLikeElement
-pub fn select_tag_name_of_jsx_opening_like_element(node: Node) -> Node {
-    if is_jsx_opening_element(node) || is_jsx_self_closing_element(node) {
-        return node.tag_name();
     }
     Node::NIL
 }

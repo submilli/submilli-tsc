@@ -12,14 +12,16 @@ use ts_goport::program::{note_parsed_source_file, publish_parsed_files};
 /// Simplifies parsing an input string into a SourceFile for testing purposes.
 // PORT: the file is not published (see `parse_type_script_published`).
 // Its parse diagnostics, tokens and syntax can be read.
-pub(crate) fn parse_type_script(text: &str, jsx: bool) -> Node {
-    parse_type_script_file(text, jsx).root
+// PORT: no `jsx` parameter: JSX is deleted (R-11), so the file is always
+// `/main.ts` (Go `/main.tsx` for `jsx` true).
+pub(crate) fn parse_type_script(text: &str) -> Node {
+    parse_type_script_file(text).root
 }
 
 /// `parse_type_script` with the whole parse result (Go reads fields such as
 /// `ExternalModuleIndicator` from the returned `*ast.SourceFile`).
-pub(crate) fn parse_type_script_file(text: &str, jsx: bool) -> ParsedSourceFile {
-    let file_name = if jsx { "/main.tsx" } else { "/main.ts" };
+pub(crate) fn parse_type_script_file(text: &str) -> ParsedSourceFile {
+    let file_name = "/main.ts";
     parse_source_file(
         &SourceFileParseOptions {
             file_name: file_name.to_string(),
@@ -38,8 +40,8 @@ pub(crate) fn parse_type_script_file(text: &str, jsx: bool) -> ParsedSourceFile 
 // such step). Publishing is process-wide, and a store parsed on another
 // thread at the same time could get the same file id, so only a test in a
 // child process of its own (`childprog::in_child`) may call this.
-pub(crate) fn parse_type_script_published(text: &str, jsx: bool) -> Node {
-    let parsed = Rc::new(parse_type_script_file(text, jsx));
+pub(crate) fn parse_type_script_published(text: &str) -> Node {
+    let parsed = Rc::new(parse_type_script_file(text));
     note_parsed_source_file(&parsed);
     publish_parsed_files("/");
     parsed.root

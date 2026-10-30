@@ -1,16 +1,7 @@
 //! Port of internal/testutil/emittestutil/emittestutil.go.
 
 use super::parsetestutil::{check_diagnostics_message, parse_type_script};
-use ts_goport::ast::{is_synthetic_node, source_file_language_variant, with_synthetic_source_file};
 use ts_goport::prelude::*;
-
-/// Go `file.LanguageVariant` of a parsed or factory SourceFile.
-fn language_variant(file: Node) -> LanguageVariant {
-    if is_synthetic_node(file) {
-        return with_synthetic_source_file(file, |d| d.language_variant);
-    }
-    source_file_language_variant(file)
-}
 
 // Go: testutil/emittestutil/emittestutil.go:15 CheckEmit
 /// Checks that pretty-printing the given file matches the expected output.
@@ -34,6 +25,8 @@ pub(crate) fn check_emit(
             "assertion failed: expected != actual\n  expected: {expected:?}\n  actual:   {actual:?}"
         ));
     }
-    let file2 = parse_type_script(&text, language_variant(file) == LanguageVariant::JSX);
+    // PORT: Go reparses as JSX when `file.LanguageVariant` is JSX; JSX is
+    // deleted (R-11), so every file is the standard variant.
+    let file2 = parse_type_script(&text);
     check_diagnostics_message(file2, "error on reparse: ")
 }

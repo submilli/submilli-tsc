@@ -154,7 +154,6 @@ go_flags!(NodeFlags, u32 {
 
 go_flags!(SubtreeFacts, u32 {
     SUBTREE_CONTAINS_TYPE_SCRIPT = 1; // SubtreeContainsTypeScript
-    SUBTREE_CONTAINS_JSX = 2; // SubtreeContainsJsx
     SUBTREE_CONTAINS_ES_DECORATORS = 4; // SubtreeContainsESDecorators
     SUBTREE_CONTAINS_USING = 8; // SubtreeContainsUsing
     SUBTREE_CONTAINS_CLASS_STATIC_BLOCKS = 0x10; // SubtreeContainsClassStaticBlocks
@@ -528,7 +527,6 @@ go_enum!(ReferenceHint, i32 {
     IDENTIFIER = 1; // ReferenceHintIdentifier
     PROPERTY = 2; // ReferenceHintProperty
     EXPORT_ASSIGNMENT = 3; // ReferenceHintExportAssignment
-    JSX = 4; // ReferenceHintJsx
     EXPORT_IMPORT_EQUALS = 5; // ReferenceHintExportImportEquals
     EXPORT_SPECIFIER = 6; // ReferenceHintExportSpecifier
     DECORATOR = 7; // ReferenceHintDecorator
@@ -899,7 +897,6 @@ go_flags!(ObjectFlags, u32 {
     EVOLVING_ARRAY = 0x100; // ObjectFlagsEvolvingArray
     OBJECT_LITERAL_PATTERN_WITH_COMPUTED_PROPERTIES = 0x200; // ObjectFlagsObjectLiteralPatternWithComputedProperties
     REVERSE_MAPPED = 0x400; // ObjectFlagsReverseMapped
-    JSX_ATTRIBUTES = 0x800; // ObjectFlagsJsxAttributes
     JS_LITERAL = 0x1000; // ObjectFlagsJSLiteral
     FRESH_LITERAL = 0x2000; // ObjectFlagsFreshLiteral
     ARRAY_LITERAL = 0x4000; // ObjectFlagsArrayLiteral
@@ -1032,19 +1029,6 @@ go_flags!(RelationComparisonResult, u32 {
     OVERFLOW = 0x20; // RelationComparisonResultOverflow
 });
 
-go_flags!(JsxFlags, u32 {
-    NONE = 0; // JsxFlagsNone
-    INTRINSIC_NAMED_ELEMENT = 1; // JsxFlagsIntrinsicNamedElement
-    INTRINSIC_INDEXED_ELEMENT = 2; // JsxFlagsIntrinsicIndexedElement
-    INTRINSIC_ELEMENT = 3; // JsxFlagsIntrinsicElement
-});
-
-go_enum!(JsxReferenceKind, i32 {
-    COMPONENT = 0; // JsxReferenceKindComponent
-    FUNCTION = 1; // JsxReferenceKindFunction
-    MIXED = 2; // JsxReferenceKindMixed
-});
-
 go_enum!(TypeMapperKind, i32 {
     UNKNOWN = 0; // TypeMapperKindUnknown
     SIMPLE = 1; // TypeMapperKindSimple
@@ -1124,15 +1108,6 @@ go_enum!(ScriptTarget, i32 {
     LATEST_STANDARD = 13; // ScriptTargetLatestStandard
 });
 
-go_enum!(JsxEmit, i32 {
-    NONE = 0; // JsxEmitNone
-    PRESERVE = 1; // JsxEmitPreserve
-    REACT = 2; // JsxEmitReact
-    REACT_NATIVE = 3; // JsxEmitReactNative
-    REACT_JSX = 4; // JsxEmitReactJSX
-    REACT_JSX_DEV = 5; // JsxEmitReactJSXDev
-});
-
 go_enum!(LanguageVariant, i32 {
     STANDARD = 0; // LanguageVariantStandard
     JSX = 1; // LanguageVariantJSX
@@ -1143,7 +1118,7 @@ go_enum!(ScriptKind, i32 {
     JS = 1; // ScriptKindJS
     JSX = 2; // ScriptKindJSX
     TS = 3; // ScriptKindTS
-    TSX = 4; // ScriptKindTSX
+    // Value 4 was ScriptKindTSX (JSX input is deleted, R-11).
     // Value 5 is reserved (formerly ScriptKindExternal).
     JSON = 6; // ScriptKindJSON
     // Value 7 is reserved (formerly ScriptKindDeferred).

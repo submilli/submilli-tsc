@@ -495,16 +495,11 @@ impl NewProgram {
             return (None, new_file, false);
         }
         let new_file = new_file.expect("checked by can_replace_file_in_program");
-        // Cloning does not recompute synthetic helper or JSX-runtime import bookkeeping. Fall back to a full
+        // Cloning does not recompute synthetic helper import bookkeeping. Fall back to a full
         // build whenever either version requires those imports.
         // tsgo#4712
         if self.has_import_helpers_import_specifier(old_file.path())
             || self.needs_import_helpers_import_specifier(&new_file)
-        {
-            return (None, Some(new_file), false);
-        }
-        if self.has_jsx_runtime_import_specifier(old_file.path())
-            || !self.jsx_runtime_import_specifier(&new_file).is_empty()
         {
             return (None, Some(new_file), false);
         }
@@ -665,27 +660,6 @@ impl NewProgram {
             .as_ref()
             .and_then(|specifiers| specifiers.get(path))
             .is_some_and(|specifier| specifier.is_some())
-    }
-
-    /// Go `p.jsxRuntimeImportSpecifiers[path] != nil`.
-    fn has_jsx_runtime_import_specifier(&self, path: &Path) -> bool {
-        self.jsx_runtime_import_specifiers
-            .as_ref()
-            .is_some_and(|specifiers| specifiers.contains_key(path))
-    }
-
-    // Go: program.go:508 (*Program).jsxRuntimeImportSpecifier (tsgo#4712)
-    // PORT: as `needs_import_helpers_import_specifier`, this reads the
-    // `ParsedSourceFile` fields (`get_jsx_implicit_import_base_of_file`).
-    pub fn jsx_runtime_import_specifier(&self, file: &ParsedSourceFile) -> String {
-        if !file.is_js() && file.script_kind != ScriptKind::TSX {
-            return String::new();
-        }
-        let options_for_file = self.opts.config.compiler_options();
-        get_jsx_runtime_import(
-            &super::file_loader::get_jsx_implicit_import_base_of_file(options_for_file, file),
-            options_for_file,
-        )
     }
 }
 

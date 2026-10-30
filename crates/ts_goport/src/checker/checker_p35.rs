@@ -136,14 +136,6 @@ impl Checker {
             }
             let is_js_doc = is_js_doc_name_reference_context(name);
             if name_ref.kind() == SyntaxKind::Identifier {
-                if is_jsx_tag_name_of(name, name_ref.parent()) && is_jsx_intrinsic_tag_name(name) {
-                    let symbol = self.get_intrinsic_tag_symbol(name.parent());
-                    return if symbol == self.unknown_symbol {
-                        SymbolId::NIL
-                    } else {
-                        symbol
-                    };
-                }
                 let meaning = if is_js_doc {
                     SymbolFlags::VALUE | SymbolFlags::TYPE | SymbolFlags::NAMESPACE
                 } else {

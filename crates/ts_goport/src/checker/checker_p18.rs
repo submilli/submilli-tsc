@@ -1088,11 +1088,7 @@ impl Checker {
             // an dotted name expression, and if the location is not an assignment target, obtain the type
             // of the expression (which will reflect control flow analysis). If the expression indeed
             // resolved to the given symbol, return the narrowed type.
-            if (is_identifier(location) || is_private_identifier(location))
-                && !(is_jsx_tag_name(location)
-                    || is_jsx_attribute(location.parent())
-                    || is_jsx_namespaced_name(location.parent()))
-            {
+            if is_identifier(location) || is_private_identifier(location) {
                 if is_right_side_of_qualified_name_or_property_access(location) {
                     location = location.parent();
                 }
@@ -1358,7 +1354,6 @@ impl Checker {
             SyntaxKind::BinaryExpression | SyntaxKind::CallExpression => {
                 self.get_widened_type_for_assignment_declaration(symbol)
             }
-            SyntaxKind::JsxAttribute => self.check_jsx_attribute(declaration, CheckMode::NORMAL),
             SyntaxKind::EnumMember => self.get_type_of_enum_member(symbol),
             kind => panic!(
                 "Unhandled case in getTypeOfVariableOrParameterOrPropertyWorker: {:?}",
@@ -1581,11 +1576,6 @@ impl Checker {
                 }
                 return self.add_optionality_ex(t, true /*isProperty*/, is_optional);
             }
-        }
-        if is_jsx_attribute(declaration) {
-            // if JSX attribute doesn't have initializer, by default the attribute will have boolean value of true.
-            // I.e <Elem attr /> is sugar for <Elem attr={true} />
-            return self.true_type;
         }
         // If the declaration specifies a binding pattern and is not a parameter of a contextually
         // typed function, use the type implied by the binding pattern

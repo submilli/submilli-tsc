@@ -36,7 +36,6 @@ pub struct ParseTask {
     pub resolution_diagnostics: Vec<Diagnostic>,
     pub processing_diagnostics: Vec<Rc<ProcessingDiagnostic>>,
     pub import_helpers_import_specifier: Node,
-    pub jsx_runtime_import_specifier: Option<Rc<JsxRuntimeImportSpecifier>>,
 
     pub increase_depth: bool,
     pub elide_on_depth: bool,
@@ -85,7 +84,9 @@ impl ParseTask {
         if has_extension(&self.normalized_file_path) {
             let compiler_options = loader.opts.config.compiler_options();
             let allow_non_ts_extensions = compiler_options.allow_non_ts_extensions.is_true();
-            if !allow_non_ts_extensions {
+            // `allowNonTsExtensions` accepts any extension but `.tsx`: JSX
+            // input never enters a program (R-11, D-046).
+            if !allow_non_ts_extensions || is_tsx_file_name(&self.normalized_file_path) {
                 let canonical_file_name = get_canonical_file_name(
                     &self.normalized_file_path,
                     loader.host.fs().use_case_sensitive_file_names(),
@@ -537,9 +538,6 @@ impl FilesParser {
             Path,
             ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>,
         > = FxHashMap::default();
-        let mut jsx_runtime_import_specifiers: Option<
-            FxHashMap<Path, Rc<JsxRuntimeImportSpecifier>>,
-        > = None;
         let mut import_helpers_import_specifiers: Option<FxHashMap<Path, Node>> = None;
         let mut lib_files_map: FxHashMap<Path, Rc<LibFile>> =
             FxHashMap::with_capacity_and_hasher(lib_file_count, Default::default());
@@ -597,8 +595,6 @@ impl FilesParser {
             file_maps: &'a mut FileMaps,
             type_resolutions_in_file:
                 &'a mut FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
-            jsx_runtime_import_specifiers:
-                &'a mut Option<FxHashMap<Path, Rc<JsxRuntimeImportSpecifier>>>,
             import_helpers_import_specifiers: &'a mut Option<FxHashMap<Path, Node>>,
             lib_files_map: &'a mut FxHashMap<Path, Rc<LibFile>>,
             redirect_targets_map: &'a mut Option<FxHashMap<Path, Vec<String>>>,
@@ -954,11 +950,6 @@ impl FilesParser {
                     );
                     let meta = std::mem::take(&mut t.metadata);
 
-                    if let Some(jsx_runtime_import_specifier) = &t.jsx_runtime_import_specifier {
-                        self.jsx_runtime_import_specifiers
-                            .get_or_insert_with(FxHashMap::default)
-                            .insert(path.clone(), jsx_runtime_import_specifier.clone());
-                    }
                     if t.import_helpers_import_specifier.is_some() {
                         self.import_helpers_import_specifiers
                             .get_or_insert_with(FxHashMap::default)
@@ -995,7 +986,6 @@ impl FilesParser {
                 include_processor: &mut include_processor,
                 file_maps,
                 type_resolutions_in_file: &mut type_resolutions_in_file,
-                jsx_runtime_import_specifiers: &mut jsx_runtime_import_specifiers,
                 import_helpers_import_specifiers: &mut import_helpers_import_specifiers,
                 lib_files_map: &mut lib_files_map,
                 redirect_targets_map: &mut redirect_targets_map,
@@ -1057,7 +1047,6 @@ impl FilesParser {
             resolved_modules: Arc::new(resolved_modules),
             type_resolutions_in_file: Rc::new(type_resolutions_in_file),
             source_file_meta_datas: Rc::new(source_file_meta_datas),
-            jsx_runtime_import_specifiers: jsx_runtime_import_specifiers.map(Rc::new),
             import_helpers_import_specifiers: import_helpers_import_specifiers.map(Rc::new),
             source_files_found_searching_node_modules: Rc::new(
                 source_files_found_searching_node_modules,

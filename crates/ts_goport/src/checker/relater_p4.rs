@@ -149,14 +149,6 @@ impl Checker {
         prop_decl.is_some() && container_decl.is_some() && prop_decl.parent() == container_decl
     }
 
-    // Go: checker/relater.go:2860 isIgnoredJsxProperty
-    pub fn is_ignored_jsx_property(&self, source: TypeId, source_prop: SymbolId) -> bool {
-        self.ty(source)
-            .object_flags
-            .intersects(ObjectFlags::JSX_ATTRIBUTES)
-            && is_hyphenated_jsx_name(&self.sym(source_prop).name)
-    }
-
     // Go: checker/relater.go:2864 isTypeSubsetOf
     pub fn is_type_subset_of(&mut self, source: TypeId, target: TypeId) -> bool {
         source == target

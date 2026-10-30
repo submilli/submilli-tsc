@@ -54,16 +54,12 @@ pub fn mangle_scoped_package_name(package_name: &str) -> String {
 // Go: module/util.go:189 TryGetJSExtensionForFile
 // TryGetJSExtensionForFile maps TS/JS/DTS extensions to the output JS-side extension.
 // Returns an empty string if the extension is unsupported.
-pub fn try_get_js_extension_for_file(file_name: &str, options: &CompilerOptions) -> &'static str {
+pub fn try_get_js_extension_for_file(file_name: &str) -> &'static str {
     let ext = tspath::try_get_extension_from_path(file_name);
     match ext {
         tspath::EXTENSION_TS | tspath::EXTENSION_DTS => tspath::EXTENSION_JS,
-        tspath::EXTENSION_TSX => {
-            if options.jsx == JsxEmit::PRESERVE {
-                return tspath::EXTENSION_JSX;
-            }
-            tspath::EXTENSION_JS
-        }
+        // `.js`: the `jsx` option (`preserve` gave `.jsx`) is deleted (R-11).
+        tspath::EXTENSION_TSX => tspath::EXTENSION_JS,
         tspath::EXTENSION_JS | tspath::EXTENSION_JSX | tspath::EXTENSION_JSON => ext,
         tspath::EXTENSION_DMTS | tspath::EXTENSION_MTS | tspath::EXTENSION_MJS => {
             tspath::EXTENSION_MJS
@@ -289,7 +285,7 @@ pub fn get_output_js_file_name_worker(
 ) -> String {
     tspath::change_extension(
         &get_output_path_without_changing_extension(input_file_name, &options.out_dir, host),
-        get_output_extension(input_file_name, options.jsx),
+        get_output_extension(input_file_name),
     )
 }
 
@@ -340,16 +336,11 @@ fn change_to_declaration_extension_unexported(path: &str) -> String {
 }
 
 // Go: outputpaths/outputpaths.go:145 GetOutputExtension
-pub fn get_output_extension(file_name: &str, jsx: JsxEmit) -> &'static str {
+// PORT: no `jsx` parameter. The `jsx` option is deleted (R-11), and only
+// `jsx: preserve` gave `.jsx`.
+pub fn get_output_extension(file_name: &str) -> &'static str {
     if tspath::file_extension_is(file_name, tspath::EXTENSION_JSON) {
         tspath::EXTENSION_JSON
-    } else if jsx == JsxEmit::PRESERVE
-        && tspath::file_extension_is_one_of(
-            file_name,
-            &[tspath::EXTENSION_JSX, tspath::EXTENSION_TSX],
-        )
-    {
-        tspath::EXTENSION_JSX
     } else if tspath::file_extension_is_one_of(
         file_name,
         &[tspath::EXTENSION_MTS, tspath::EXTENSION_MJS],

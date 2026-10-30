@@ -2,7 +2,7 @@
 //! `core/languagevariant.go` and `core/scriptkind.go` (plus their stringers).
 //!
 //! The Go enum types (`ScriptTarget`, `ModuleKind`, `ModuleResolutionKind`,
-//! `ModuleDetectionKind`, `NewLineKind`, `JsxEmit`, `LanguageVariant`,
+//! `ModuleDetectionKind`, `NewLineKind`, `LanguageVariant`,
 //! `ScriptKind`) are defined in `crate::flags` with the Go values. Their Go
 //! methods are added here as inherent impls.
 
@@ -170,10 +170,6 @@ pub struct CompilerOptions {
     pub inline_sources: Tristate,
     pub init: Tristate,
     pub incremental: Tristate,
-    pub jsx: JsxEmit,
-    pub jsx_factory: String,
-    pub jsx_fragment_factory: String,
-    pub jsx_import_source: String,
     pub lib: Option<Vec<String>>,
     pub lib_replacement: Tristate,
     // PORT: Go's `Locale` went with localization (DEL-007, D-045).
@@ -213,7 +209,6 @@ pub struct CompilerOptions {
     pub resolve_package_json_imports: Tristate,
     pub remove_comments: Tristate,
     pub rewrite_relative_import_extensions: Tristate,
-    pub react_namespace: String,
     pub root_dir: String,
     pub root_dirs: Option<Vec<String>>,
     pub skip_lib_check: Tristate,
@@ -424,13 +419,6 @@ impl CompilerOptions {
             return self.allow_js == Tristate::True;
         }
         self.check_js == Tristate::True
-    }
-
-    // Go: core/compileroptions.go:293 GetJSXTransformEnabled
-    #[must_use]
-    pub fn get_jsx_transform_enabled(&self) -> bool {
-        let jsx = self.jsx;
-        jsx == JsxEmit::REACT || jsx == JsxEmit::REACT_JSX || jsx == JsxEmit::REACT_JSX_DEV
     }
 
     // Go: core/compileroptions.go:298 GetStrictOptionValue
@@ -701,28 +689,6 @@ impl std::fmt::Display for ScriptTarget {
     }
 }
 
-impl JsxEmit {
-    // Go: core/compileroptions.go:538 String
-    #[must_use]
-    pub fn string(self) -> String {
-        match self {
-            JsxEmit::NONE => panic!("should not use zero value of JsxEmit"),
-            JsxEmit::PRESERVE => "preserve".to_string(),
-            JsxEmit::REACT_NATIVE => "react-native".to_string(),
-            JsxEmit::REACT => "react".to_string(),
-            JsxEmit::REACT_JSX => "react-jsx".to_string(),
-            JsxEmit::REACT_JSX_DEV => "react-jsxdev".to_string(),
-            _ => panic!("unhandled case in JsxEmit.String"),
-        }
-    }
-}
-
-impl std::fmt::Display for JsxEmit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.string())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // core/languagevariant.go, core/scriptkind.go
 // ---------------------------------------------------------------------------
@@ -759,7 +725,6 @@ impl ScriptKind {
             ScriptKind::JS => "ScriptKindJS",
             ScriptKind::JSX => "ScriptKindJSX",
             ScriptKind::TS => "ScriptKindTS",
-            ScriptKind::TSX => "ScriptKindTSX",
             ScriptKind::JSON => "ScriptKindJSON",
             _ => return format!("ScriptKind({})", self.0),
         };

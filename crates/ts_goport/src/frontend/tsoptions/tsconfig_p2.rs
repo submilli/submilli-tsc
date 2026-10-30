@@ -1721,8 +1721,39 @@ fn owned_groups(groups: &[&[&str]]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Go `tspath.AllSupportedExtensions` without `.tsx`: a `.tsx` file never
+/// enters a program, as JSX is deleted (R-11, D-046). Module resolution
+/// keeps the tspath tables, so it still tries `.tsx` and reports a `.tsx`
+/// result with TS6142 (`get_resolution_diagnostic`).
+const ALL_SUPPORTED_SOURCE_EXTENSIONS: &[&[&str]] = &[
+    &[EXTENSION_TS, EXTENSION_DTS, EXTENSION_JS, EXTENSION_JSX],
+    &[EXTENSION_CTS, EXTENSION_DCTS, EXTENSION_CJS],
+    &[EXTENSION_MTS, EXTENSION_DMTS, EXTENSION_MJS],
+];
+/// Go `tspath.SupportedTSExtensions` without `.tsx` (see above).
+const SUPPORTED_TS_SOURCE_EXTENSIONS: &[&[&str]] = &[
+    &[EXTENSION_TS, EXTENSION_DTS],
+    &[EXTENSION_CTS, EXTENSION_DCTS],
+    &[EXTENSION_MTS, EXTENSION_DMTS],
+];
+/// Go `tspath.AllSupportedExtensionsWithJson` without `.tsx` (see above).
+const ALL_SUPPORTED_SOURCE_EXTENSIONS_WITH_JSON: &[&[&str]] = &[
+    &[EXTENSION_TS, EXTENSION_DTS, EXTENSION_JS, EXTENSION_JSX],
+    &[EXTENSION_CTS, EXTENSION_DCTS, EXTENSION_CJS],
+    &[EXTENSION_MTS, EXTENSION_DMTS, EXTENSION_MJS],
+    &[EXTENSION_JSON],
+];
+/// Go `tspath.SupportedTSExtensionsWithJson` without `.tsx` (see above).
+const SUPPORTED_TS_SOURCE_EXTENSIONS_WITH_JSON: &[&[&str]] = &[
+    &[EXTENSION_TS, EXTENSION_DTS],
+    &[EXTENSION_CTS, EXTENSION_DCTS],
+    &[EXTENSION_MTS, EXTENSION_DMTS],
+    &[EXTENSION_JSON],
+];
+
 // Go: tsoptions/tsconfigparsing.go:1946 GetSupportedExtensions
-// PORT: Go returns the shared tspath tables; this returns owned copies.
+// PORT: Go returns the shared tspath tables; this returns owned copies of
+// the tables without `.tsx` (D-046).
 // tsgo#4712: the extra extensions are plain extension strings.
 pub fn get_supported_extensions(
     compiler_options: &CompilerOptions,
@@ -1730,9 +1761,9 @@ pub fn get_supported_extensions(
 ) -> Vec<Vec<String>> {
     let need_js_extensions = compiler_options.get_allow_js();
     let builtins = if need_js_extensions {
-        owned_groups(ALL_SUPPORTED_EXTENSIONS)
+        owned_groups(ALL_SUPPORTED_SOURCE_EXTENSIONS)
     } else {
-        owned_groups(SUPPORTED_TS_EXTENSIONS)
+        owned_groups(SUPPORTED_TS_SOURCE_EXTENSIONS)
     };
     if extra_extensions.is_empty() {
         return builtins;
@@ -1766,11 +1797,11 @@ pub fn get_supported_extensions_with_json_if_resolve_json_module(
     if !compiler_options.get_resolve_json_module() {
         return supported_extensions;
     }
-    if supported_extensions == owned_groups(ALL_SUPPORTED_EXTENSIONS) {
-        return owned_groups(ALL_SUPPORTED_EXTENSIONS_WITH_JSON);
+    if supported_extensions == owned_groups(ALL_SUPPORTED_SOURCE_EXTENSIONS) {
+        return owned_groups(ALL_SUPPORTED_SOURCE_EXTENSIONS_WITH_JSON);
     }
-    if supported_extensions == owned_groups(SUPPORTED_TS_EXTENSIONS) {
-        return owned_groups(SUPPORTED_TS_EXTENSIONS_WITH_JSON);
+    if supported_extensions == owned_groups(SUPPORTED_TS_SOURCE_EXTENSIONS) {
+        return owned_groups(SUPPORTED_TS_SOURCE_EXTENSIONS_WITH_JSON);
     }
     let mut result = supported_extensions;
     result.push(vec![EXTENSION_JSON.to_string()]);
@@ -2221,5 +2252,114 @@ mod removed_locale_tests {
             [(5023, "Unknown compiler option 'locale'.".to_string(), 23)]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+// The JSX options are deleted with JSX (R-11, D-046): each is an unknown
+// option, on the command line and in a tsconfig file.
+#[cfg(test)]
+mod removed_jsx_option_tests {
+    use super::*;
+    use crate::frontend::vfs::osvfs_fs;
+
+    struct Host(String);
+
+    impl ParseConfigHost for Host {
+        fn fs(&self) -> Rc<dyn Fs> {
+            osvfs_fs()
+        }
+        fn get_current_directory(&self) -> String {
+            self.0.clone()
+        }
+    }
+
+    const OPTIONS: [&str; 5] = [
+        "jsx",
+        "jsxFactory",
+        "jsxFragmentFactory",
+        "jsxImportSource",
+        "reactNamespace",
+    ];
+
+    #[test]
+    fn jsx_options_are_unknown_command_line_options() {
+        for option in OPTIONS {
+            let args: Vec<String> = [
+                format!("--{option}"),
+                "react".to_string(),
+                "a.ts".to_string(),
+            ]
+            .to_vec();
+            let parsed = parse_command_line(&args, &Host("/p".to_string()));
+            let errors: Vec<(i32, String)> = parsed
+                .errors
+                .iter()
+                .map(|d| (d.code(), d.formatted_text()))
+                .collect();
+            assert_eq!(
+                errors,
+                [(5023, format!("Unknown compiler option '--{option}'."))]
+            );
+            assert_eq!(parsed.file_names(), ["/p/react", "/p/a.ts"]);
+        }
+    }
+
+    #[test]
+    fn jsx_options_are_unknown_tsconfig_options() {
+        for option in OPTIONS {
+            let dir = std::env::temp_dir().join(format!(
+                "goport_removed_jsx_{option}_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("tsconfig.json"),
+                format!(r#"{{ "compilerOptions": {{ "{option}": "react" }}, "files": ["a.ts"] }}"#),
+            )
+            .unwrap();
+            let host = Host(normalize_slashes(dir.to_str().unwrap()));
+            let (parsed, errors) =
+                get_parsed_command_line_of_config_file("tsconfig.json", None, None, &host, None);
+            assert!(errors.is_empty());
+            let errors: Vec<(i32, String, i32)> = parsed
+                .unwrap()
+                .errors
+                .iter()
+                .map(|d| (d.code(), d.formatted_text(), d.pos()))
+                .collect();
+            assert_eq!(
+                errors,
+                [(5023, format!("Unknown compiler option '{option}'."), 23)]
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn tsx_is_not_a_supported_source_extension() {
+        let options = CompilerOptions::default();
+        let flat: Vec<String> = get_supported_extensions(&options, &[])
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(flat, [".ts", ".d.ts", ".cts", ".d.cts", ".mts", ".d.mts"]);
+        let options = CompilerOptions {
+            allow_js: Tristate::True,
+            resolve_json_module: Tristate::True,
+            ..CompilerOptions::default()
+        };
+        let with_json = get_supported_extensions_with_json_if_resolve_json_module(
+            Some(&options),
+            get_supported_extensions(&options, &[]),
+        );
+        let flat: Vec<String> = with_json.into_iter().flatten().collect();
+        assert_eq!(
+            flat,
+            [
+                ".ts", ".d.ts", ".js", ".jsx", ".cts", ".d.cts", ".cjs", ".mts", ".d.mts", ".mjs",
+                ".json"
+            ]
+        );
     }
 }

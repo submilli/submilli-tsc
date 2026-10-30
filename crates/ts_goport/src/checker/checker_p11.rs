@@ -35,11 +35,6 @@ impl Checker {
         check_mode: CheckMode,
         context: InferenceContextId,
     ) -> SmallVec<[TypeId; 4]> {
-        if is_jsx_opening_like_element(node) {
-            return SmallVec::from_vec(
-                self.infer_jsx_type_arguments(node, signature, check_mode, context),
-            );
-        }
         // If a contextual type is available, infer from that type to the return type of the call expression. For
         // example, given a 'function wrap<T, U>(cb: (x: T) => U): (x: T) => U' and a call expression
         // 'let f: (x: string) => number = wrap(s => s.length)', we infer from the declared type of 'f' to the
@@ -625,7 +620,7 @@ impl Checker {
                 true, /*reportErrors*/
                 head_message,
             );
-        } else if !is_jsx_opening_fragment(node) {
+        } else {
             let mut signatures_with_correct_type_argument_arity: Vec<SignatureId> = Vec::new();
             for &sig in signatures {
                 if self.has_correct_type_argument_arity(sig, &s.type_arguments) {
@@ -1010,9 +1005,6 @@ impl Checker {
         match node.kind() {
             SyntaxKind::TaggedTemplateExpression => {
                 self.check_expression(node.template());
-            }
-            SyntaxKind::JsxOpeningElement | SyntaxKind::JsxSelfClosingElement => {
-                self.check_expression(node.attributes());
             }
             SyntaxKind::BinaryExpression => {
                 self.check_expression(node.left());

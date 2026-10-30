@@ -1066,11 +1066,8 @@ impl Checker {
             return ".cjs";
         }
         if exists(".tsx") {
-            return if self.compiler_options.jsx == JsxEmit::PRESERVE {
-                ".jsx"
-            } else {
-                ".js"
-            };
+            // `.js`: the `jsx` option (`preserve` gave `.jsx`) is deleted (R-11).
+            return ".js";
         }
         if exists(".jsx") {
             return ".jsx";
@@ -2110,13 +2107,6 @@ mod module_p17 {
         resolved_module: &ResolvedModule,
         file: Node,
     ) -> Option<&'static Message> {
-        let need_jsx = || -> Option<&'static Message> {
-            if options.jsx != JsxEmit::NONE {
-                return None;
-            }
-            Some(diag::Module_0_was_resolved_to_1_but_jsx_is_not_set)
-        };
-
         let need_allow_js = || -> Option<&'static Message> {
             if options.get_allow_js()
                 || !options
@@ -2160,13 +2150,10 @@ mod module_p17 {
         {
             // These are always allowed.
             None
-        } else if ext == EXTENSION_TSX {
-            need_jsx()
-        } else if ext == EXTENSION_JSX {
-            if let Some(message) = need_jsx() {
-                return Some(message);
-            }
-            need_allow_js()
+        } else if ext == EXTENSION_TSX || ext == EXTENSION_JSX {
+            // The `jsx` option is deleted (R-11), so this is the pin's result
+            // for an unset `jsx`.
+            Some(diag::Module_0_was_resolved_to_1_but_jsx_is_not_set)
         } else if ext == EXTENSION_JS || ext == EXTENSION_MJS || ext == EXTENSION_CJS {
             need_allow_js()
         } else if ext == EXTENSION_JSON {

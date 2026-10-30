@@ -1698,11 +1698,6 @@ impl<'a> Parser<'a> {
         token_is_identifier_or_keyword(self.next_token())
     }
 
-    // Go: parser/parser.go:4056 nextTokenIsIdentifierOrKeywordOrGreaterThan
-    pub fn next_token_is_identifier_or_keyword_or_greater_than(&mut self) -> bool {
-        token_is_identifier_or_keyword_or_greater_than(self.next_token())
-    }
-
     // Go: parser/parser.go:4060 nextTokenIsIdentifierOrKeywordOnSameLine
     pub fn next_token_is_identifier_or_keyword_on_same_line(&mut self) -> bool {
         self.next_token_is_identifier_or_keyword() && !self.has_preceding_line_break()

@@ -763,15 +763,6 @@ impl Checker {
             SyntaxKind::ExportAssignment => {
                 return self.try_get_type_from_type_node(parent);
             }
-            SyntaxKind::JsxExpression => {
-                return self.get_contextual_type_for_jsx_expression(parent, context_flags);
-            }
-            SyntaxKind::JsxAttribute | SyntaxKind::JsxSpreadAttribute => {
-                return self.get_contextual_type_for_jsx_attribute(parent, context_flags);
-            }
-            SyntaxKind::JsxOpeningElement | SyntaxKind::JsxSelfClosingElement => {
-                return self.get_contextual_jsx_element_attributes_type(parent, context_flags);
-            }
             SyntaxKind::ImportAttribute => {
                 return self.get_contextual_import_attribute_type(parent);
             }
@@ -1474,9 +1465,6 @@ impl Checker {
             signature = self.resolving_signature;
         } else {
             signature = self.get_resolved_signature(call_target, None, CheckMode::NORMAL);
-        }
-        if is_jsx_opening_like_element(call_target) && arg_index == 0 {
-            return self.get_effective_first_argument_for_jsx_signature(signature, call_target);
         }
         let rest_index = self.sig(signature).parameters.len() as i32 - 1;
         if self.signature_has_rest_parameter(signature) && arg_index >= rest_index {

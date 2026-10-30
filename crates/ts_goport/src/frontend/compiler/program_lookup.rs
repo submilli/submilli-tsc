@@ -273,20 +273,6 @@ impl NewProgram {
             .contains(file.path())
     }
 
-    // Go: program.go:2241 (*Program).GetJSXRuntimeImportSpecifier
-    // PORT: a Go nil map is `None`.
-    pub fn get_jsx_runtime_import_specifier(&self, path: &Path) -> (String, Node) {
-        if let Some(result) = self
-            .processed_files
-            .jsx_runtime_import_specifiers
-            .as_ref()
-            .and_then(|m| m.get(path))
-        {
-            return (result.module_reference.clone(), result.specifier);
-        }
-        (String::new(), Node::NIL)
-    }
-
     // Go: program.go:2248 (*Program).GetImportHelpersImportSpecifier
     // PORT: a Go nil map is `None`; a missing entry is `Node::NIL`.
     pub fn get_import_helpers_import_specifier(&self, path: &Path) -> Node {
@@ -644,10 +630,6 @@ pub fn plain_js_errors() -> &'static FxHashSet<i32> {
             diag::Duplicate_label_0.code() as i32,
             diag::Dynamic_imports_can_only_accept_a_module_specifier_and_an_optional_set_of_attributes_as_arguments.code() as i32,
             diag::X_for_await_loops_cannot_be_used_inside_a_class_static_block.code() as i32,
-            diag::JSX_attributes_must_only_be_assigned_a_non_empty_expression.code() as i32,
-            diag::JSX_elements_cannot_have_multiple_attributes_with_the_same_name.code() as i32,
-            diag::JSX_expressions_may_not_use_the_comma_operator_Did_you_mean_to_write_an_array.code() as i32,
-            diag::JSX_property_access_expressions_cannot_include_JSX_namespace_names.code() as i32,
             diag::Jump_target_cannot_cross_function_boundary.code() as i32,
             diag::Line_terminator_not_permitted_before_arrow.code() as i32,
             diag::Modifiers_cannot_appear_here.code() as i32,

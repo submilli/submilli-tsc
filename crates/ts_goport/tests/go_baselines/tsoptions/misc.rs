@@ -171,7 +171,6 @@ fn non_zero_value_like(zero: &CompilerOptionsValue) -> CompilerOptionsValue {
         | V::ModuleKind(_)
         | V::ModuleResolutionKind(_)
         | V::ModuleDetectionKind(_)
-        | V::JsxEmit(_)
         | V::NewLineKind(_) => V::Number(1.0),
         other => panic!("unexpected CompilerOptions field value {other:?}"),
     }

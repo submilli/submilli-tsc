@@ -103,9 +103,6 @@ impl Checker {
             let text = source_file_text(source_file);
             let mut reg_exp_scanner = crate::frontend::scanner::new_scanner();
             reg_exp_scanner.set_script_target(self.language_version);
-            reg_exp_scanner.set_language_variant(with_source_file_info(source_file, |info| {
-                info.language_variant
-            }));
             let sink = reports.clone();
             reg_exp_scanner.set_on_error(Some(Box::new(
                 move |message: &'static Message, start: i32, length: i32, args: Vec<String>| {
@@ -1350,8 +1347,8 @@ impl Checker {
             // `n.data.(*ParameterDeclaration)`. The fallback below keeps the
             // old reads (3 field accessors at once). Of these, only
             // `dot_dot_dot_token` panics (`field_panic`), for a kind other
-            // than Parameter, BindingElement, NamedTupleMember and
-            // JsxExpression; `question_token` and `initializer` return NIL.
+            // than Parameter, BindingElement and NamedTupleMember;
+            // `question_token` and `initializer` return NIL.
             // So the port panics for fewer kinds than Go here, but no such
             // kind can be in a parameter list.
             let parts = parameter_parts(parameter).unwrap_or_else(|| ParameterParts {

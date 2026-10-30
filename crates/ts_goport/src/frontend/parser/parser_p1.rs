@@ -35,8 +35,6 @@ pub enum ParsingContext {
     ArrayBindingElements,     // Binding elements in array binding list
     ArgumentExpressions,      // Expressions in argument list
     ObjectLiteralMembers,     // Members in object literal
-    JsxAttributes,            // Attributes in jsx element
-    JsxChildren,              // Things between opening and closing JSX tags
     ArrayLiteralMembers,      // Members in array literal
     Parameters,               // Parameters in parameter list
     JsDocParameters,          // JSDoc parameters in parameter list of JSDoc function type
@@ -68,8 +66,6 @@ impl ParsingContext {
         ParsingContext::ArrayBindingElements,
         ParsingContext::ArgumentExpressions,
         ParsingContext::ObjectLiteralMembers,
-        ParsingContext::JsxAttributes,
-        ParsingContext::JsxChildren,
         ParsingContext::ArrayLiteralMembers,
         ParsingContext::Parameters,
         ParsingContext::JsDocParameters,
@@ -155,7 +151,6 @@ pub struct Parser<'a> {
     pub source_text: &'a str,
 
     pub script_kind: ScriptKind,
-    pub language_variant: LanguageVariant,
     pub diagnostics: Rc<RefCell<ParseDiagnostics>>,
     pub js_diagnostics: Vec<Diagnostic>,
     pub jsdoc_diagnostics: Vec<Diagnostic>,
@@ -209,7 +204,6 @@ pub fn new_parser<'a>() -> Parser<'a> {
         opts: SourceFileParseOptions::default(),
         source_text: "",
         script_kind: ScriptKind::default(),
-        language_variant: LanguageVariant::default(),
         diagnostics: Rc::new(RefCell::new(ParseDiagnostics::default())),
         js_diagnostics: Vec::new(),
         jsdoc_diagnostics: Vec::new(),
@@ -619,7 +613,6 @@ impl<'a> Parser<'a> {
         self.opts = opts.clone();
         self.source_text = source_text;
         self.script_kind = script_kind;
-        self.language_variant = get_language_variant(self.script_kind);
         self.context_flags = match self.script_kind {
             ScriptKind::JS | ScriptKind::JSX => NodeFlags::JAVA_SCRIPT_FILE,
             ScriptKind::JSON => NodeFlags::JAVA_SCRIPT_FILE | NodeFlags::JSON_FILE,
@@ -632,7 +625,6 @@ impl<'a> Parser<'a> {
             scan_error(&diagnostics, message, pos, length, args);
         });
         self.scanner.set_on_error(Some(on_error));
-        self.scanner.set_language_variant(self.language_variant);
     }
 
     /// Scans the whole text once for `GO_STRING_MARKER` and tells the
@@ -871,7 +863,6 @@ impl<'a> Parser<'a> {
         result.jsdoc_diagnostics =
             attach_file_to_diagnostics(self.jsdoc_diagnostics.clone(), result.root);
         result.is_declaration_file = is_declaration_file;
-        result.language_variant = self.language_variant;
         result.script_kind = self.script_kind;
         set_node_flags(result.root, result.root.flags() | self.source_flags);
         result.node_count = self.factory.node_count();
@@ -879,7 +870,7 @@ impl<'a> Parser<'a> {
         result.identifier_count = self.identifier_count;
         result.jsdoc_cache = self.create_js_doc_cache();
         set_file_store_js_doc_cache(result.store, &result.jsdoc_cache);
-        set_file_store_parse_fields(result.store, result.language_variant, &result.diagnostics);
+        set_file_store_parse_fields(result.store, &result.diagnostics);
         // For non-JS files, enable lazy JSDoc parsing on demand
         if !self.is_javascript() {
             result.has_lazy_js_doc = true;
@@ -1334,7 +1325,7 @@ impl<'a> Parser<'a> {
                     self.parse_error_at_current_token(diag::Identifier_expected, args![]);
                 }
             }
-            PC::JsxAttributes | PC::JsxChildren | PC::JsDocComment => {
+            PC::JsDocComment => {
                 self.parse_error_at_current_token(diag::Identifier_expected, args![]);
             }
             PC::ImportAttributes => {
@@ -1455,11 +1446,6 @@ impl<'a> Parser<'a> {
                 }
                 token_is_identifier_or_keyword(self.token)
             }
-            PC::JsxAttributes => {
-                token_is_identifier_or_keyword(self.token)
-                    || self.token == SyntaxKind::OpenBraceToken
-            }
-            PC::JsxChildren => true,
             PC::JsDocComment => true,
             PC::Count => panic!("Unhandled case in isListElement"),
         }
@@ -1534,13 +1520,6 @@ impl<'a> Parser<'a> {
                 self.token == SyntaxKind::OpenBraceToken
                     || self.token == SyntaxKind::CloseBraceToken
             }
-            PC::JsxAttributes => {
-                self.token == SyntaxKind::GreaterThanToken || self.token == SyntaxKind::SlashToken
-            }
-            PC::JsxChildren => {
-                self.token == SyntaxKind::LessThanToken
-                    && self.look_ahead(Parser::next_token_is_slash)
-            }
             _ => false,
         }
     }
@@ -1598,11 +1577,6 @@ impl<'a> Parser<'a> {
     // Go: parser.go:997 parseExpected
     pub fn parse_expected(&mut self, kind: SyntaxKind) -> bool {
         self.parse_expected_with_diagnostic(kind, None, true)
-    }
-
-    // Go: parser.go:1001 parseExpectedWithoutAdvancing
-    pub fn parse_expected_without_advancing(&mut self, kind: SyntaxKind) -> bool {
-        self.parse_expected_with_diagnostic(kind, None, false)
     }
 
     // Go: parser.go:1005 parseExpectedWithDiagnostic
@@ -2232,22 +2206,6 @@ pub fn get_error_span_for_node(source_text: &str, node: Node) -> TextRange {
 #[must_use]
 pub fn is_double_quoted_string(node: Node) -> bool {
     is_string_literal(node) && !node.token_flags().intersects(TokenFlags::SINGLE_QUOTE)
-}
-
-// Go: parser.go:282 ParseIsolatedEntityName
-// PORT: the nodes use the synthetic factory of `new_parser`, as there is
-// no source file.
-#[must_use]
-pub fn parse_isolated_entity_name(text: &str) -> Node {
-    let mut p = new_parser();
-    p.initialize_state(&SourceFileParseOptions::default(), text, ScriptKind::JS);
-    p.next_token();
-    let entity_name = p.parse_entity_name(true, false, None);
-    if p.token == SyntaxKind::EndOfFile && p.diagnostics.borrow().diagnostics.is_empty() {
-        entity_name
-    } else {
-        Node::NIL
-    }
 }
 
 // Go: parser.go:341 ParserState

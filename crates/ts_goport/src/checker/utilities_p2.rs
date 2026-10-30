@@ -324,9 +324,7 @@ pub fn is_call_chain(node: Node) -> bool {
 impl Checker {
     // Go: checker/utilities.go:1211 callLikeExpressionMayHaveTypeArguments
     pub fn call_like_expression_may_have_type_arguments(&self, node: Node) -> bool {
-        is_call_or_new_expression(node)
-            || is_tagged_template_expression(node)
-            || is_jsx_opening_like_element(node)
+        is_call_or_new_expression(node) || is_tagged_template_expression(node)
     }
 }
 
@@ -373,12 +371,6 @@ pub fn is_in_right_side_of_import_or_export_assignment_ref(mut node: NodeRef) ->
         SyntaxKind::ExportAssignment => parent.expression() == node.node(),
         _ => false,
     }
-}
-
-// Go: checker/utilities.go:1238 isJsxIntrinsicTagName
-pub fn is_jsx_intrinsic_tag_name(tag_name: Node) -> bool {
-    is_identifier(tag_name) && is_intrinsic_jsx_name(&tag_name.text())
-        || is_jsx_namespaced_name(tag_name)
 }
 
 // Go: checker/utilities.go:1242 getContainingObjectLiteral
@@ -1215,8 +1207,6 @@ pub fn try_get_property_access_or_identifier_to_string(expr: Node) -> String {
         }
     } else if is_identifier(expr) {
         return expr.text().to_string();
-    } else if is_jsx_namespaced_name(expr) {
-        return crate::ast::entity_name_to_string(expr, Some(&get_text_of_node));
     }
     String::new()
 }

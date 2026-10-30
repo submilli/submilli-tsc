@@ -851,7 +851,7 @@ fn can_include_bind_and_check_diagnostics(p: &NewProgram, source_file: Node) -> 
     }
 
     // #4712: no ScriptKindExternal.
-    if info.script_kind == ScriptKind::TS || info.script_kind == ScriptKind::TSX {
+    if info.script_kind == ScriptKind::TS {
         return true;
     }
 

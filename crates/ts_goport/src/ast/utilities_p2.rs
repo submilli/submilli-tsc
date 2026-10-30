@@ -258,9 +258,6 @@ pub fn can_have_symbol(node: Node) -> bool {
             | SyntaxKind::IndexSignature
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::JsTypeAliasDeclaration
-            | SyntaxKind::JsxAttribute
-            | SyntaxKind::JsxAttributes
-            | SyntaxKind::JsxSpreadAttribute
             | SyntaxKind::MappedType
             | SyntaxKind::MethodDeclaration
             | SyntaxKind::MethodSignature
@@ -735,23 +732,6 @@ pub fn is_literal_import_type_node(node: Node) -> bool {
     is_import_type_node(node)
         && is_literal_type_node(node.argument())
         && is_string_literal(node.argument().literal())
-}
-
-// Go: ast/utilities.go:1391 IsJsxTagName
-pub fn is_jsx_tag_name(node: Node) -> bool {
-    is_jsx_tag_name_of(node, NodeRef::new(node).parent())
-}
-
-/// `is_jsx_tag_name(node)`, where `parent` is the view of the parent of
-/// `node`.
-#[inline]
-pub fn is_jsx_tag_name_of(node: Node, parent: NodeRef) -> bool {
-    match parent.kind() {
-        SyntaxKind::JsxOpeningElement
-        | SyntaxKind::JsxClosingElement
-        | SyntaxKind::JsxSelfClosingElement => parent.node().tag_name() == node,
-        _ => false,
-    }
 }
 
 // Go: ast/utilities.go:1400 IsImportOrExportSpecifier

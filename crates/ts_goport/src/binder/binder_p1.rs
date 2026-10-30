@@ -1077,16 +1077,15 @@ impl Binder {
                 return private_name;
             }
             // Go `ast.IsPropertyNameLiteral(name) || ast.IsJsxNamespacedName(name)`
-            // (binder.go:327), inline. Their kinds at pin fed0bf24149f:
+            // (binder.go:327), inline; the JSX kind is deleted (R-11). The
+            // kinds at pin fed0bf24149f:
             // Go: ast/utilities.go:309 IsPropertyNameLiteral
-            // Go: ast/ast_generated.go:6539 IsJsxNamespacedName
             if matches!(
                 name_kind,
                 SyntaxKind::Identifier
                     | SyntaxKind::StringLiteral
                     | SyntaxKind::NoSubstitutionTemplateLiteral
                     | SyntaxKind::NumericLiteral
-                    | SyntaxKind::JsxNamespacedName
             ) {
                 // PERF: U1 (a). An identifier name reads the name interned at
                 // parse (`Node::text_name`), with no text load and no intern.
@@ -1451,8 +1450,7 @@ impl Binder {
             }
             SyntaxKind::TypeLiteral
             | SyntaxKind::ObjectLiteralExpression
-            | SyntaxKind::InterfaceDeclaration
-            | SyntaxKind::JsxAttributes => {
+            | SyntaxKind::InterfaceDeclaration => {
                 let container_symbol = self.node_symbol(self.container);
                 let members = self.get_container_members(self.container, container_symbol);
                 return self.declare_symbol(
@@ -1970,16 +1968,6 @@ impl Binder {
             SyntaxKind::SourceFile => {
                 self.bind_source_file_if_external_module();
             }
-            SyntaxKind::JsxAttributes => {
-                self.bind_jsx_attributes(node);
-            }
-            SyntaxKind::JsxAttribute => {
-                self.bind_jsx_attribute(
-                    node,
-                    SymbolFlags::PROPERTY,
-                    SymbolFlags::PROPERTY_EXCLUDES,
-                );
-            }
             _ => {}
         }
         // Then we recurse into the children of the node to bind them as well. For certain
@@ -2279,25 +2267,6 @@ impl Binder {
         }
     }
 
-    // Go: binder/binder.go:880 bindJsxAttributes
-    pub fn bind_jsx_attributes(&mut self, node: Node) {
-        self.bind_anonymous_declaration(
-            node,
-            SymbolFlags::OBJECT_LITERAL,
-            INTERNAL_SYMBOL_NAME_JSX_ATTRIBUTES,
-        );
-    }
-
-    // Go: binder/binder.go:884 bindJsxAttribute
-    pub fn bind_jsx_attribute(
-        &mut self,
-        node: Node,
-        symbol_flags: SymbolFlags,
-        symbol_excludes: SymbolFlags,
-    ) {
-        self.declare_symbol_and_add_to_symbol_table(node, symbol_flags, symbol_excludes);
-    }
-
     // Go: binder/binder.go:888 setExportContextFlag
     pub fn set_export_context_flag(&mut self, node: Node) {
         // A declaration source file or ambient module declaration that contains no export declarations (but possibly regular
@@ -2344,9 +2313,7 @@ fn members_size_hint(container: Node) -> usize {
         | SyntaxKind::ClassExpression
         | SyntaxKind::InterfaceDeclaration
         | SyntaxKind::TypeLiteral => container.members().len(),
-        SyntaxKind::ObjectLiteralExpression | SyntaxKind::JsxAttributes => {
-            container.properties().len()
-        }
+        SyntaxKind::ObjectLiteralExpression => container.properties().len(),
         _ => 0,
     }
 }

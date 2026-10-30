@@ -263,18 +263,6 @@ pub static MODULE_DETECTION_OPTION_MAP: LazyLock<CommandLineOptionEnumMap> = Laz
     ])
 });
 
-// Go: tsoptions/declarations_generated.go:1341 jsxOptionMap
-pub static JSX_OPTION_MAP: LazyLock<CommandLineOptionEnumMap> = LazyLock::new(|| {
-    use CompilerOptionsValue::JsxEmit as V;
-    enum_map(vec![
-        ("preserve", V(JsxEmit::PRESERVE)),
-        ("react-native", V(JsxEmit::REACT_NATIVE)),
-        ("react-jsx", V(JsxEmit::REACT_JSX)),
-        ("react-jsxdev", V(JsxEmit::REACT_JSX_DEV)),
-        ("react", V(JsxEmit::REACT)),
-    ])
-});
-
 // Go: tsoptions/declarations_generated.go:1349 newLineOptionMap
 pub static NEW_LINE_OPTION_MAP: LazyLock<CommandLineOptionEnumMap> = LazyLock::new(|| {
     use CompilerOptionsValue::NewLineKind as V;

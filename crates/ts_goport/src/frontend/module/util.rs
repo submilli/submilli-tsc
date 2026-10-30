@@ -170,13 +170,6 @@ pub fn get_resolution_diagnostic(
     resolved_module: &ResolvedModule,
     file: &ParsedSourceFile,
 ) -> Option<&'static Message> {
-    let need_jsx = || -> Option<&'static Message> {
-        if options.jsx != JsxEmit::NONE {
-            return None;
-        }
-        Some(diag::Module_0_was_resolved_to_1_but_jsx_is_not_set)
-    };
-
     let need_allow_js = || -> Option<&'static Message> {
         if options.get_allow_js()
             || !options
@@ -219,13 +212,10 @@ pub fn get_resolution_diagnostic(
     {
         // These are always allowed.
         None
-    } else if ext == EXTENSION_TSX {
-        need_jsx()
-    } else if ext == EXTENSION_JSX {
-        if let Some(message) = need_jsx() {
-            return Some(message);
-        }
-        need_allow_js()
+    } else if ext == EXTENSION_TSX || ext == EXTENSION_JSX {
+        // The `jsx` option is deleted (R-11), so this is the pin's result
+        // for an unset `jsx`: a JSX file is not added to the program.
+        Some(diag::Module_0_was_resolved_to_1_but_jsx_is_not_set)
     } else if ext == EXTENSION_JS || ext == EXTENSION_MJS || ext == EXTENSION_CJS {
         need_allow_js()
     } else if ext == EXTENSION_JSON {
@@ -239,14 +229,12 @@ pub fn get_resolution_diagnostic(
 // TryGetJSExtensionForFile maps TS/JS/DTS extensions to the output JS-side extension.
 // Returns an empty string if the extension is unsupported.
 #[must_use]
-pub fn try_get_js_extension_for_file(file_name: &str, options: &CompilerOptions) -> &'static str {
+pub fn try_get_js_extension_for_file(file_name: &str) -> &'static str {
     let ext = try_get_extension_from_path(file_name);
     if ext == EXTENSION_TS || ext == EXTENSION_DTS {
         EXTENSION_JS
     } else if ext == EXTENSION_TSX {
-        if options.jsx == JsxEmit::PRESERVE {
-            return EXTENSION_JSX;
-        }
+        // `.js`: the `jsx` option (`preserve` gave `.jsx`) is deleted (R-11).
         EXTENSION_JS
     } else if ext == EXTENSION_JS || ext == EXTENSION_JSX || ext == EXTENSION_JSON {
         ext

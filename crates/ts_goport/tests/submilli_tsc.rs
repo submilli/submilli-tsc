@@ -192,3 +192,47 @@ fn a_command_line_it_cannot_read_exits_2_with_the_usage() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// DEL-008 (D-046): a `.tsx` file never enters a program. A `.tsx` root is
+// an unsupported extension (TS6054, whose list has no `.tsx`), and, as
+// with any program diagnostic, `check` then reports no semantic errors.
+// The base reported TS7026 and TS17004 for the JSX and TS2322 for `b.ts`.
+#[test]
+fn check_rejects_a_tsx_root_file() {
+    let dir = project(&[
+        ("a.tsx", "const x = <div />;\n"),
+        ("b.ts", "export const y: number = \"s\";\n"),
+    ]);
+    let output = run(&dir, &["check", "a.tsx", "b.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "error TS6054: File 'a.tsx' has an unsupported extension. The only supported extensions are '.ts', '.d.ts', '.cts', '.d.cts', '.mts', '.d.mts'.\n  The file is in the program because:\n    Root file specified for compilation\n"
+    );
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// DEL-008 (D-046): module resolution still finds `c.tsx`, which the
+// pin reports with TS6142 when `jsx` is unset, and does not add to the
+// program: its type error is not reported. The base printed the same.
+#[test]
+fn check_does_not_load_an_imported_tsx_file() {
+    let dir = project(&[
+        ("i.ts", "import { c } from \"./c\";\nexport const d = c;\n"),
+        ("c.tsx", "export const c: number = \"x\";\n"),
+    ]);
+    let output = run(&dir, &["check", "i.ts"]);
+    let stdout = text(&output.stdout);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(
+        stdout.starts_with("i.ts(1,19): error TS6142: Module './c' was resolved to '"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("/c.tsx', but '--jsx' is not set.\n"),
+        "{stdout}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}

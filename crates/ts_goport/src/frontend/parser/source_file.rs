@@ -34,7 +34,6 @@ pub struct ParsedSourceFile {
     pub diagnostics: Vec<Diagnostic>,
     pub js_diagnostics: Vec<Diagnostic>,
     pub jsdoc_diagnostics: Vec<Diagnostic>,
-    pub language_variant: LanguageVariant,
     pub script_kind: ScriptKind,
     pub is_declaration_file: bool,
     pub uses_uri_style_node_core_modules: Tristate,
@@ -89,7 +88,6 @@ impl ParsedSourceFile {
             diagnostics: Vec::new(),
             js_diagnostics: Vec::new(),
             jsdoc_diagnostics: Vec::new(),
-            language_variant: LanguageVariant::default(),
             script_kind: ScriptKind::default(),
             is_declaration_file: false,
             uses_uri_style_node_core_modules: Tristate::Unknown,
@@ -187,7 +185,7 @@ impl ParsedSourceFile {
     // Go: ast/ast.go:2788 IsJS (IsSourceFileJS, ast/utilities.go:1294)
     // Go tests the script kind, not the JAVA_SCRIPT_FILE flag: the parser
     // also sets that flag on JSON files (parser.go:309), and a JSON file
-    // must not get the implicit jsx-runtime and tslib imports.
+    // must not get the implicit tslib import.
     #[must_use]
     pub fn is_js(&self) -> bool {
         self.script_kind == ScriptKind::JS || self.script_kind == ScriptKind::JSX

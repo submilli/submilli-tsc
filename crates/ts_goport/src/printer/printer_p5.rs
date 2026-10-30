@@ -642,18 +642,6 @@ impl Printer {
             // Module references
             SyntaxKind::ExternalModuleReference => self.emit_external_module_reference(node),
 
-            // JSX (non-expression)
-            SyntaxKind::JsxText => self.emit_jsx_text(node),
-            SyntaxKind::JsxOpeningElement => self.emit_jsx_opening_element(node),
-            SyntaxKind::JsxOpeningFragment => self.emit_jsx_opening_fragment(node),
-            SyntaxKind::JsxClosingElement => self.emit_jsx_closing_element(node),
-            SyntaxKind::JsxClosingFragment => self.emit_jsx_closing_fragment(node),
-            SyntaxKind::JsxAttribute => self.emit_jsx_attribute(node),
-            SyntaxKind::JsxAttributes => self.emit_jsx_attributes(node),
-            SyntaxKind::JsxSpreadAttribute => self.emit_jsx_spread_attribute(node),
-            SyntaxKind::JsxExpression => self.emit_jsx_expression(node),
-            SyntaxKind::JsxNamespacedName => self.emit_jsx_namespaced_name(node),
-
             // Clauses
             SyntaxKind::CaseClause => self.emit_case_clause(node),
             SyntaxKind::DefaultClause => self.emit_default_clause(node),
@@ -827,15 +815,7 @@ impl Printer {
         }
 
         if context_node.end() != pos {
-            let is_jsx_expr_context = context_node.kind() == SyntaxKind::JsxExpression;
-            self.emit_trailing_comments(
-                pos,
-                if is_jsx_expr_context {
-                    CommentSeparator::NONE
-                } else {
-                    CommentSeparator::BEFORE
-                },
-            );
+            self.emit_trailing_comments(pos, CommentSeparator::BEFORE);
         }
     }
 
@@ -910,14 +890,10 @@ impl Printer {
 
         // Save current container state on the stack.
         if (!position_is_synthesized(pos) || !position_is_synthesized(end)) && pos != end {
-            // We have to explicitly check that the node is JsxText because if the compilerOptions.jsx is "preserve" we will not do any transformation.
-            // It is expensive to walk entire tree just to set one kind of node to have no comments.
             let skip_leading_comments = position_is_synthesized(pos)
-                || emit_flags.intersects(EmitFlags::NO_LEADING_COMMENTS)
-                || node.kind() == SyntaxKind::JsxText;
+                || emit_flags.intersects(EmitFlags::NO_LEADING_COMMENTS);
             let skip_trailing_comments = position_is_synthesized(end)
-                || emit_flags.intersects(EmitFlags::NO_TRAILING_COMMENTS)
-                || node.kind() == SyntaxKind::JsxText;
+                || emit_flags.intersects(EmitFlags::NO_TRAILING_COMMENTS);
 
             // Emit leading comments if the position is not synthesized and the node
             // has not opted out from emitting leading comments.
@@ -962,9 +938,8 @@ impl Printer {
     ) {
         let pos = comment_range.pos();
         let end = comment_range.end();
-        let skip_trailing_comments = end < 0
-            || emit_flags.intersects(EmitFlags::NO_TRAILING_COMMENTS)
-            || node.kind() == SyntaxKind::JsxText;
+        let skip_trailing_comments =
+            end < 0 || emit_flags.intersects(EmitFlags::NO_TRAILING_COMMENTS);
         if (!position_is_synthesized(pos) || !position_is_synthesized(end)) && pos != end {
             // Restore previous container state.
             self.container_pos = container_pos;
@@ -1770,8 +1745,6 @@ go_flags!(ListFormat, i32 {
     ENUM_MEMBERS = ListFormat::COMMA_DELIMITED.0 | ListFormat::INDENTED.0 | ListFormat::MULTI_LINE.0;
     CASE_BLOCK_CLAUSES = ListFormat::INDENTED.0 | ListFormat::MULTI_LINE.0;
     NAMED_IMPORTS_OR_EXPORTS_ELEMENTS = ListFormat::COMMA_DELIMITED.0 | ListFormat::SPACE_BETWEEN_SIBLINGS.0 | ListFormat::ALLOW_TRAILING_COMMA.0 | ListFormat::SINGLE_LINE.0 | ListFormat::SPACE_BETWEEN_BRACES.0 | ListFormat::NO_SPACE_IF_EMPTY.0;
-    JSX_ELEMENT_OR_FRAGMENT_CHILDREN = ListFormat::SINGLE_LINE.0 | ListFormat::NO_INTERVENING_COMMENTS.0;
-    JSX_ELEMENT_ATTRIBUTES = ListFormat::SINGLE_LINE.0 | ListFormat::SPACE_BETWEEN_SIBLINGS.0 | ListFormat::NO_INTERVENING_COMMENTS.0;
     CASE_OR_DEFAULT_CLAUSE_STATEMENTS = ListFormat::INDENTED.0 | ListFormat::MULTI_LINE.0 | ListFormat::NO_TRAILING_NEW_LINE.0 | ListFormat::OPTIONAL_IF_EMPTY.0;
     HERITAGE_CLAUSE_TYPES = ListFormat::COMMA_DELIMITED.0 | ListFormat::SPACE_BETWEEN_SIBLINGS.0 | ListFormat::SINGLE_LINE.0;
     SOURCE_FILE_STATEMENTS = ListFormat::MULTI_LINE.0 | ListFormat::NO_TRAILING_NEW_LINE.0;

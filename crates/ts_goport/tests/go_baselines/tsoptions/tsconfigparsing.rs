@@ -1417,40 +1417,6 @@ fn parse_json_config_file_tests() -> Vec<ParseJsonConfigTestCase> {
             }],
         },
         ParseJsonConfigTestCase {
-            title: "parses tsconfig with compilerOptions, files, include, and exclude",
-            include_compiler_options: true,
-            input: vec![TestConfig {
-                json_text: r#"{
-  "compilerOptions": {
-    "outDir": "./dist",
-    "strict": true,
-    "noImplicitAny": true,
-    "target": "ES2017",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "moduleDetection": "auto",
-    "jsx": "react",
-	"maxNodeModuleJsDepth": 1,
-	"paths": {
-      "jquery": ["./vendor/jquery/dist/jquery"]
-    }
-  },
-  "files": ["/apath/src/index.ts", "/apath/src/app.ts"],
-  "include": ["/apath/src/**/*"],
-  "exclude": ["/apath/node_modules", "/apath/dist"]
-}"#,
-                config_file_name: "/apath/tsconfig.json",
-                base_path: "/apath",
-                all_file_list: file_map(&[
-                    ("/apath/src/index.ts", ""),
-                    ("/apath/src/app.ts", ""),
-                    ("/apath/node_modules/module.ts", ""),
-                    ("/apath/dist/output.js", ""),
-                ]),
-                existing_options: None,
-            }],
-        },
-        ParseJsonConfigTestCase {
             title: "generates errors when commandline option is in tsconfig",
             include_compiler_options: false,
             input: vec![TestConfig {

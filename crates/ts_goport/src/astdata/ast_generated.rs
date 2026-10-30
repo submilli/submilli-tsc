@@ -943,80 +943,6 @@ pub struct JsDocVariadicTypeData {
 }
 
 #[derive(Clone, Debug)]
-pub struct JsxAttributeData {
-    pub initializer: Option<NodeId>,
-    pub name: NodeId,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxAttributesData {
-    pub properties: NodeList,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxClosingElementData {
-    pub tag_name: NodeId,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxClosingFragmentData;
-
-#[derive(Clone, Debug)]
-pub struct JsxElementData {
-    pub children: NodeList,
-    pub closing_element: NodeId,
-    pub opening_element: NodeId,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxExpressionData {
-    pub dot_dot_dot_token: Option<NodeId>,
-    pub expression: Option<NodeId>,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxFragmentData {
-    pub children: NodeList,
-    pub closing_fragment: NodeId,
-    pub opening_fragment: NodeId,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxNamespacedNameData {
-    pub namespace: NodeId,
-    pub name: NodeId,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxOpeningElementData {
-    pub attributes: NodeId,
-    pub tag_name: NodeId,
-    pub type_arguments: Option<NodeList>,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxOpeningFragmentData;
-
-#[derive(Clone, Debug)]
-pub struct JsxSelfClosingElementData {
-    pub attributes: NodeId,
-    pub tag_name: NodeId,
-    pub type_arguments: Option<NodeList>,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxSpreadAttributeData {
-    pub expression: NodeId,
-}
-
-#[derive(Clone, Debug)]
-pub struct JsxTextData {
-    pub contains_only_trivia_white_spaces: bool,
-    pub text: String,
-    pub token_flags: TokenFlags,
-}
-
-#[derive(Clone, Debug)]
 pub struct KeywordExpressionData;
 
 #[derive(Clone, Debug)]
@@ -1634,19 +1560,6 @@ pub enum BoxedData {
     JsDocTypedefTag(Box<JsDocTypedefTagData>),
     JsDocUnknownTag(Box<JsDocUnknownTagData>),
     JsDocVariadicType(Box<JsDocVariadicTypeData>),
-    JsxAttribute(Box<JsxAttributeData>),
-    JsxAttributes(Box<JsxAttributesData>),
-    JsxClosingElement(Box<JsxClosingElementData>),
-    JsxClosingFragment(Box<JsxClosingFragmentData>),
-    JsxElement(Box<JsxElementData>),
-    JsxExpression(Box<JsxExpressionData>),
-    JsxFragment(Box<JsxFragmentData>),
-    JsxNamespacedName(Box<JsxNamespacedNameData>),
-    JsxOpeningElement(Box<JsxOpeningElementData>),
-    JsxOpeningFragment(Box<JsxOpeningFragmentData>),
-    JsxSelfClosingElement(Box<JsxSelfClosingElementData>),
-    JsxSpreadAttribute(Box<JsxSpreadAttributeData>),
-    JsxText(Box<JsxTextData>),
     KeywordExpression(Box<KeywordExpressionData>),
     KeywordTypeNode(Box<KeywordTypeNodeData>),
     LabeledStatement(Box<LabeledStatementData>),
@@ -1833,19 +1746,6 @@ pub enum NodeData<'a> {
     JsDocTypedefTag(&'a JsDocTypedefTagData),
     JsDocUnknownTag(&'a JsDocUnknownTagData),
     JsDocVariadicType(&'a JsDocVariadicTypeData),
-    JsxAttribute(&'a JsxAttributeData),
-    JsxAttributes(&'a JsxAttributesData),
-    JsxClosingElement(&'a JsxClosingElementData),
-    JsxClosingFragment(&'a JsxClosingFragmentData),
-    JsxElement(&'a JsxElementData),
-    JsxExpression(&'a JsxExpressionData),
-    JsxFragment(&'a JsxFragmentData),
-    JsxNamespacedName(&'a JsxNamespacedNameData),
-    JsxOpeningElement(&'a JsxOpeningElementData),
-    JsxOpeningFragment(&'a JsxOpeningFragmentData),
-    JsxSelfClosingElement(&'a JsxSelfClosingElementData),
-    JsxSpreadAttribute(&'a JsxSpreadAttributeData),
-    JsxText(&'a JsxTextData),
     KeywordExpression(&'a KeywordExpressionData),
     KeywordTypeNode(&'a KeywordTypeNodeData),
     LabeledStatement(&'a LabeledStatementData),
@@ -2034,19 +1934,6 @@ impl BoxedData {
             Self::JsDocTypedefTag(d) => NodeData::JsDocTypedefTag(d),
             Self::JsDocUnknownTag(d) => NodeData::JsDocUnknownTag(d),
             Self::JsDocVariadicType(d) => NodeData::JsDocVariadicType(d),
-            Self::JsxAttribute(d) => NodeData::JsxAttribute(d),
-            Self::JsxAttributes(d) => NodeData::JsxAttributes(d),
-            Self::JsxClosingElement(d) => NodeData::JsxClosingElement(d),
-            Self::JsxClosingFragment(d) => NodeData::JsxClosingFragment(d),
-            Self::JsxElement(d) => NodeData::JsxElement(d),
-            Self::JsxExpression(d) => NodeData::JsxExpression(d),
-            Self::JsxFragment(d) => NodeData::JsxFragment(d),
-            Self::JsxNamespacedName(d) => NodeData::JsxNamespacedName(d),
-            Self::JsxOpeningElement(d) => NodeData::JsxOpeningElement(d),
-            Self::JsxOpeningFragment(d) => NodeData::JsxOpeningFragment(d),
-            Self::JsxSelfClosingElement(d) => NodeData::JsxSelfClosingElement(d),
-            Self::JsxSpreadAttribute(d) => NodeData::JsxSpreadAttribute(d),
-            Self::JsxText(d) => NodeData::JsxText(d),
             Self::KeywordExpression(d) => NodeData::KeywordExpression(d),
             Self::KeywordTypeNode(d) => NodeData::KeywordTypeNode(d),
             Self::LabeledStatement(d) => NodeData::LabeledStatement(d),
@@ -2135,10 +2022,10 @@ impl BoxedData {
 }
 
 impl<'a> NodeData<'a> {
-    pub const SCHEMA_NODE_COUNT: usize = 192;
+    pub const SCHEMA_NODE_COUNT: usize = 179;
     pub const SCHEMA_BASE_COUNT: usize = 35;
-    pub const SCHEMA_NODE_ALIAS_COUNT: usize = 72;
-    pub const SCHEMA_LIST_ALIAS_COUNT: usize = 23;
+    pub const SCHEMA_NODE_ALIAS_COUNT: usize = 66;
+    pub const SCHEMA_LIST_ALIAS_COUNT: usize = 21;
 
     #[must_use]
     #[allow(clippy::too_many_lines)]
@@ -2240,19 +2127,6 @@ impl<'a> NodeData<'a> {
             Self::JsDocTypedefTag(..) => "JSDocTypedefTag",
             Self::JsDocUnknownTag(..) => "JSDocUnknownTag",
             Self::JsDocVariadicType(..) => "JSDocVariadicType",
-            Self::JsxAttribute(..) => "JsxAttribute",
-            Self::JsxAttributes(..) => "JsxAttributes",
-            Self::JsxClosingElement(..) => "JsxClosingElement",
-            Self::JsxClosingFragment(..) => "JsxClosingFragment",
-            Self::JsxElement(..) => "JsxElement",
-            Self::JsxExpression(..) => "JsxExpression",
-            Self::JsxFragment(..) => "JsxFragment",
-            Self::JsxNamespacedName(..) => "JsxNamespacedName",
-            Self::JsxOpeningElement(..) => "JsxOpeningElement",
-            Self::JsxOpeningFragment(..) => "JsxOpeningFragment",
-            Self::JsxSelfClosingElement(..) => "JsxSelfClosingElement",
-            Self::JsxSpreadAttribute(..) => "JsxSpreadAttribute",
-            Self::JsxText(..) => "JsxText",
             Self::KeywordExpression(..) => "KeywordExpression",
             Self::KeywordTypeNode(..) => "KeywordTypeNode",
             Self::LabeledStatement(..) => "LabeledStatement",
@@ -2730,44 +2604,6 @@ impl<'a> NodeData<'a> {
                 visit_optional_node_list(visitor, node.comment)
             }
             Self::JsDocVariadicType(node) => visitor(Child::Node(node.type_)),
-            Self::JsxAttribute(node) => {
-                visitor(Child::Node(node.name))?;
-                visit_optional_child(visitor, node.initializer)
-            }
-            Self::JsxAttributes(node) => visitor(Child::List(node.properties)),
-            Self::JsxClosingElement(node) => visitor(Child::Node(node.tag_name)),
-            Self::JsxClosingFragment(..) => std::ops::ControlFlow::Continue(()),
-            Self::JsxElement(node) => {
-                visitor(Child::Node(node.opening_element))?;
-                visitor(Child::List(node.children))?;
-                visitor(Child::Node(node.closing_element))
-            }
-            Self::JsxExpression(node) => {
-                visit_optional_child(visitor, node.dot_dot_dot_token)?;
-                visit_optional_child(visitor, node.expression)
-            }
-            Self::JsxFragment(node) => {
-                visitor(Child::Node(node.opening_fragment))?;
-                visitor(Child::List(node.children))?;
-                visitor(Child::Node(node.closing_fragment))
-            }
-            Self::JsxNamespacedName(node) => {
-                visitor(Child::Node(node.namespace))?;
-                visitor(Child::Node(node.name))
-            }
-            Self::JsxOpeningElement(node) => {
-                visitor(Child::Node(node.tag_name))?;
-                visit_optional_node_list(visitor, node.type_arguments)?;
-                visitor(Child::Node(node.attributes))
-            }
-            Self::JsxOpeningFragment(..) => std::ops::ControlFlow::Continue(()),
-            Self::JsxSelfClosingElement(node) => {
-                visitor(Child::Node(node.tag_name))?;
-                visit_optional_node_list(visitor, node.type_arguments)?;
-                visitor(Child::Node(node.attributes))
-            }
-            Self::JsxSpreadAttribute(node) => visitor(Child::Node(node.expression)),
-            Self::JsxText(..) => std::ops::ControlFlow::Continue(()),
             Self::KeywordExpression(..) => std::ops::ControlFlow::Continue(()),
             Self::KeywordTypeNode(..) => std::ops::ControlFlow::Continue(()),
             Self::LabeledStatement(node) => {
@@ -3155,11 +2991,6 @@ impl<'a> NodeData<'a> {
             Self::JsDocTypeTag(node) => visit(node.comment),
             Self::JsDocTypedefTag(node) => visit(node.comment),
             Self::JsDocUnknownTag(node) => visit(node.comment),
-            Self::JsxAttributes(node) => visit(Some(node.properties)),
-            Self::JsxElement(node) => visit(Some(node.children)),
-            Self::JsxFragment(node) => visit(Some(node.children)),
-            Self::JsxOpeningElement(node) => visit(node.type_arguments),
-            Self::JsxSelfClosingElement(node) => visit(node.type_arguments),
             Self::MappedTypeNode(node) => visit(node.members),
             Self::MethodDeclaration(node) => {
                 visit(Some(node.parameters));
@@ -3337,19 +3168,6 @@ impl<'a> NodeData<'a> {
             Self::JsDocTypedefTag(d) => BoxedData::JsDocTypedefTag(Box::new(d.clone())),
             Self::JsDocUnknownTag(d) => BoxedData::JsDocUnknownTag(Box::new(d.clone())),
             Self::JsDocVariadicType(d) => BoxedData::JsDocVariadicType(Box::new(d.clone())),
-            Self::JsxAttribute(d) => BoxedData::JsxAttribute(Box::new(d.clone())),
-            Self::JsxAttributes(d) => BoxedData::JsxAttributes(Box::new(d.clone())),
-            Self::JsxClosingElement(d) => BoxedData::JsxClosingElement(Box::new(d.clone())),
-            Self::JsxClosingFragment(d) => BoxedData::JsxClosingFragment(Box::new(d.clone())),
-            Self::JsxElement(d) => BoxedData::JsxElement(Box::new(d.clone())),
-            Self::JsxExpression(d) => BoxedData::JsxExpression(Box::new(d.clone())),
-            Self::JsxFragment(d) => BoxedData::JsxFragment(Box::new(d.clone())),
-            Self::JsxNamespacedName(d) => BoxedData::JsxNamespacedName(Box::new(d.clone())),
-            Self::JsxOpeningElement(d) => BoxedData::JsxOpeningElement(Box::new(d.clone())),
-            Self::JsxOpeningFragment(d) => BoxedData::JsxOpeningFragment(Box::new(d.clone())),
-            Self::JsxSelfClosingElement(d) => BoxedData::JsxSelfClosingElement(Box::new(d.clone())),
-            Self::JsxSpreadAttribute(d) => BoxedData::JsxSpreadAttribute(Box::new(d.clone())),
-            Self::JsxText(d) => BoxedData::JsxText(Box::new(d.clone())),
             Self::KeywordExpression(d) => BoxedData::KeywordExpression(Box::new(d.clone())),
             Self::KeywordTypeNode(d) => BoxedData::KeywordTypeNode(Box::new(d.clone())),
             Self::LabeledStatement(d) => BoxedData::LabeledStatement(Box::new(d.clone())),
@@ -3574,19 +3392,6 @@ impl<'a> NodeData<'a> {
             Self::JsDocTypedefTag(d) => std::ptr::from_ref(d).cast(),
             Self::JsDocUnknownTag(d) => std::ptr::from_ref(d).cast(),
             Self::JsDocVariadicType(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxAttribute(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxAttributes(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxClosingElement(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxClosingFragment(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxElement(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxExpression(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxFragment(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxNamespacedName(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxOpeningElement(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxOpeningFragment(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxSelfClosingElement(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxSpreadAttribute(d) => std::ptr::from_ref(d).cast(),
-            Self::JsxText(d) => std::ptr::from_ref(d).cast(),
             Self::KeywordExpression(d) => std::ptr::from_ref(d).cast(),
             Self::KeywordTypeNode(d) => std::ptr::from_ref(d).cast(),
             Self::LabeledStatement(d) => std::ptr::from_ref(d).cast(),
@@ -3802,19 +3607,6 @@ ast_data! {
     JsDocTypedefTag(JsDocTypedefTagData),
     JsDocUnknownTag(JsDocUnknownTagData),
     JsDocVariadicType(JsDocVariadicTypeData),
-    JsxAttribute(JsxAttributeData),
-    JsxAttributes(JsxAttributesData),
-    JsxClosingElement(JsxClosingElementData),
-    JsxClosingFragment(JsxClosingFragmentData),
-    JsxElement(JsxElementData),
-    JsxExpression(JsxExpressionData),
-    JsxFragment(JsxFragmentData),
-    JsxNamespacedName(JsxNamespacedNameData),
-    JsxOpeningElement(JsxOpeningElementData),
-    JsxOpeningFragment(JsxOpeningFragmentData),
-    JsxSelfClosingElement(JsxSelfClosingElementData),
-    JsxSpreadAttribute(JsxSpreadAttributeData),
-    JsxText(JsxTextData),
     KeywordExpression(KeywordExpressionData),
     KeywordTypeNode(KeywordTypeNodeData),
     LabeledStatement(LabeledStatementData),
@@ -4075,19 +3867,6 @@ pub type JsDocTypeTagNode = NodeId;
 pub type JsDocTypedefTagNode = NodeId;
 pub type JsDocUnknownTagNode = NodeId;
 pub type JsDocVariadicTypeNode = NodeId;
-pub type JsxAttributeNode = NodeId;
-pub type JsxAttributesNode = NodeId;
-pub type JsxClosingElementNode = NodeId;
-pub type JsxClosingFragmentNode = NodeId;
-pub type JsxElementNode = NodeId;
-pub type JsxExpressionNode = NodeId;
-pub type JsxFragmentNode = NodeId;
-pub type JsxNamespacedNameNode = NodeId;
-pub type JsxOpeningElementNode = NodeId;
-pub type JsxOpeningFragmentNode = NodeId;
-pub type JsxSelfClosingElementNode = NodeId;
-pub type JsxSpreadAttributeNode = NodeId;
-pub type JsxTextNode = NodeId;
 pub type KeywordExpressionNode = NodeId;
 pub type KeywordTypeNodeNode = NodeId;
 pub type LabeledStatementNode = NodeId;
@@ -4200,12 +3979,6 @@ pub type IncrementExpression = NodeId;
 pub type JsDocComment = NodeId;
 pub type JsDocFullName = NodeId;
 pub type JsDocTag = NodeId;
-pub type JsxAttributeLike = NodeId;
-pub type JsxAttributeName = NodeId;
-pub type JsxAttributeValue = NodeId;
-pub type JsxChild = NodeId;
-pub type JsxOpeningLikeElement = NodeId;
-pub type JsxTagNameExpression = NodeId;
 pub type LeftHandSideExpression = NodeId;
 pub type LiteralExpression = NodeId;
 pub type LiteralLikeNode = NodeId;
@@ -4254,8 +4027,6 @@ pub type ExpressionWithTypeArgumentsList = NodeList;
 pub type HeritageClauseList = NodeList;
 pub type ImportAttributeList = NodeList;
 pub type ImportSpecifierList = NodeList;
-pub type JsxAttributeList = NodeList;
-pub type JsxChildList = NodeList;
 pub type ParameterList = NodeList;
 pub type PropertyDefinitionList = NodeList;
 pub type StatementList = NodeList;

@@ -14,7 +14,7 @@ use crate::prelude::*;
 pub enum EffectiveArgs {
     /// The call's arguments, with no spread (`node.arguments()`).
     Slice(NodeSlice),
-    /// Synthetic arguments: spreads of tuple types, tagged templates, JSX,
+    /// Synthetic arguments: spreads of tuple types, tagged templates,
     /// decorators and `instanceof`.
     Owned(Vec<Node>),
 }
@@ -280,16 +280,7 @@ impl Checker {
     // read each. Here each test was a store read, so the kind is read once.
     pub fn get_effective_call_arguments(&mut self, node: Node) -> EffectiveArgs {
         let kind = node.kind();
-        if kind == SyntaxKind::JsxOpeningFragment {
-            // This attributes Type does not include a children property yet, the same way a fragment created with <React.Fragment> does not at this stage
-            let empty_fresh_jsx_object_type = self.empty_fresh_jsx_object_type;
-            return EffectiveArgs::Owned(vec![self.create_synthetic_expression(
-                node,
-                empty_fresh_jsx_object_type,
-                false,
-                Node::NIL,
-            )]);
-        } else if kind == SyntaxKind::TaggedTemplateExpression {
+        if kind == SyntaxKind::TaggedTemplateExpression {
             let template = node.template();
             let get_global_template_strings_array_type =
                 self.get_global_template_strings_array_type.clone();
@@ -315,17 +306,6 @@ impl Checker {
         } else if kind == SyntaxKind::BinaryExpression {
             // Handles instanceof operator
             return EffectiveArgs::Owned(vec![node.left()]);
-        } else if matches!(
-            kind,
-            SyntaxKind::JsxOpeningElement | SyntaxKind::JsxSelfClosingElement
-        ) {
-            if node.attributes().properties().len() != 0
-                || (kind == SyntaxKind::JsxOpeningElement
-                    && node.parent().children().nodes().len() != 0)
-            {
-                return EffectiveArgs::Owned(vec![node.attributes()]);
-            }
-            return EffectiveArgs::Owned(Vec::new());
         }
         // PERF: callcopy1. Without a spread the result is the argument list
         // itself (`NodeSlice` is program data), like Go, which returns
@@ -1367,10 +1347,6 @@ impl Checker {
                 && is_object_literal_expression(node)
             {
                 return self.discriminate_contextual_type_by_object_members(node, apparent_type);
-            } else if self.ty(apparent_type).flags.intersects(TypeFlags::UNION)
-                && is_jsx_attributes(node)
-            {
-                return self.discriminate_contextual_type_by_jsx_attributes(node, apparent_type);
             } else {
                 return apparent_type;
             }
@@ -1409,12 +1385,14 @@ impl Discriminator for ObjectLiteralDiscriminator {
         let prop_type;
         if index < self.props.len() {
             let prop = self.props[index];
-            if is_property_assignment(prop) || is_jsx_attribute(prop) {
+            if is_property_assignment(prop) {
                 let initializer = prop.initializer();
                 if initializer.is_some() {
                     prop_type = c.get_context_free_type_of_expression(prop.initializer());
                 } else {
-                    prop_type = c.true_type; // JsxAttribute without initializer is always true
+                    // PORT: Go gives a JsxAttribute without an initializer
+                    // `true` here (JSX is deleted, R-11).
+                    prop_type = c.true_type;
                 }
             } else {
                 prop_type = c.get_context_free_type_of_expression(prop.name());
@@ -1537,10 +1515,6 @@ impl Checker {
             | SyntaxKind::UndefinedKeyword => return true,
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ParenthesizedExpression => {
                 return self.is_possibly_discriminant_value(node.expression());
-            }
-            SyntaxKind::JsxExpression => {
-                return node.expression().is_nil()
-                    || self.is_possibly_discriminant_value(node.expression());
             }
             _ => {}
         }

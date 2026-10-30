@@ -853,18 +853,11 @@ impl Checker {
                     .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
                     .to_vec();
             }
-            SyntaxKind::JsxSelfClosingElement | SyntaxKind::JsxOpeningElement => {
-                if is_jsx_intrinsic_tag_name(node.tag_name()) {
-                    return Vec::new();
-                }
-                let t = self.get_type_of_expression(node.tag_name());
-                return self.get_signatures_of_type(t, SignatureKind::CALL).to_vec();
-            }
             SyntaxKind::TaggedTemplateExpression => {
                 let t = self.get_type_of_expression(node.tag());
                 return self.get_signatures_of_type(t, SignatureKind::CALL).to_vec();
             }
-            SyntaxKind::BinaryExpression | SyntaxKind::JsxOpeningFragment => {
+            SyntaxKind::BinaryExpression => {
                 return Vec::new();
             }
             _ => {}
@@ -995,11 +988,7 @@ impl Checker {
             let mut name_type = TypeId::NIL;
             let property_name = property.name();
             if property_name.is_some() {
-                if is_jsx_namespaced_name(property_name) {
-                    name_type = self.get_string_literal_type(property_name.text());
-                } else {
-                    name_type = self.get_literal_type_from_property_name(property_name);
-                }
+                name_type = self.get_literal_type_from_property_name(property_name);
             }
             let mut name = String::new();
             if name_type.is_some() && self.is_type_usable_as_property_name(name_type) {
@@ -1043,23 +1032,6 @@ impl Checker {
     pub fn get_exports_of_module_as_array(&mut self, module_symbol: SymbolId) -> Vec<SymbolId> {
         let exports = self.get_exports_of_module(module_symbol);
         self.symbols_to_array(exports)
-    }
-
-    // Go: checker/services.go:857 GetJsxIntrinsicTagNamesAt
-    // Returns all the properties of the Jsx.IntrinsicElements interface.
-    // PORT: Go `JsxNames.IntrinsicElements` is the string "IntrinsicElements"
-    // (as in jsx_p2.rs).
-    pub fn get_jsx_intrinsic_tag_names_at(&mut self, location: Node) -> Vec<SymbolId> {
-        let intrinsics = self.get_jsx_type("IntrinsicElements", location);
-        if intrinsics.is_nil() {
-            return Vec::new();
-        }
-        self.get_properties_of_type_exported(intrinsics)
-    }
-
-    // Go: checker/services.go:865 GetContextualTypeForJsxAttribute
-    pub fn get_contextual_type_for_jsx_attribute_exported(&mut self, attribute: Node) -> TypeId {
-        self.get_contextual_type_for_jsx_attribute(attribute, ContextFlags::NONE)
     }
 
     // Go: checker/services.go:869 GetConstantValue
@@ -1288,7 +1260,7 @@ impl Checker {
             return Vec::new();
         }
         let mut filtered_types = self.ty(contextual_type).types().to_vec();
-        if is_object_literal_expression(node.parent()) || is_jsx_attributes(node.parent()) {
+        if is_object_literal_expression(node.parent()) {
             // core.Filter
             let mut kept = Vec::with_capacity(filtered_types.len());
             for t in filtered_types {

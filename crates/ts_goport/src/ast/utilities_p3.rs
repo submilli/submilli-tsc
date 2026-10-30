@@ -242,9 +242,6 @@ pub fn is_expression_node_ref(node: NodeRef) -> bool {
         | SyntaxKind::SpreadElement
         | SyntaxKind::TemplateExpression
         | SyntaxKind::OmittedExpression
-        | SyntaxKind::JsxElement
-        | SyntaxKind::JsxSelfClosingElement
-        | SyntaxKind::JsxFragment
         | SyntaxKind::YieldExpression
         | SyntaxKind::AwaitExpression => true,
         SyntaxKind::MetaProperty => {
@@ -266,7 +263,6 @@ pub fn is_expression_node_ref(node: NodeRef) -> bool {
             parent_kind == SyntaxKind::TypeQuery
                 || is_js_doc_link_like_kind(parent_kind)
                 || parent_kind == SyntaxKind::JsDocNameReference
-                || is_jsx_tag_name_of(node.node(), parent)
         }
         SyntaxKind::PrivateIdentifier => {
             let parent = node.parent();
@@ -280,7 +276,6 @@ pub fn is_expression_node_ref(node: NodeRef) -> bool {
             if parent_kind == SyntaxKind::TypeQuery
                 || is_js_doc_link_like_kind(parent_kind)
                 || parent_kind == SyntaxKind::JsDocNameReference
-                || is_jsx_tag_name_of(node.node(), parent)
             {
                 return true;
             }
@@ -338,10 +333,7 @@ pub fn is_in_expression_context_of(node: Node, parent: NodeRef) -> bool {
             initializer == node && initializer.kind() != SyntaxKind::VariableDeclarationList
                 || parent.expression() == node
         }
-        SyntaxKind::Decorator
-        | SyntaxKind::JsxExpression
-        | SyntaxKind::JsxSpreadAttribute
-        | SyntaxKind::SpreadAssignment => true,
+        SyntaxKind::Decorator | SyntaxKind::SpreadAssignment => true,
         SyntaxKind::ExpressionWithTypeArguments => {
             parent.expression() == node && !is_part_of_type_node(parent.node())
         }
@@ -611,11 +603,6 @@ pub fn entity_name_to_string(
                 + "."
                 + &entity_name_to_string(name.name(), get_text_of_node);
         }
-        SyntaxKind::JsxNamespacedName => {
-            return entity_name_to_string(name.namespace(), get_text_of_node)
-                + ":"
-                + &entity_name_to_string(name.name(), get_text_of_node);
-        }
         _ => {}
     }
     panic!("Unhandled case in EntityNameToString")
@@ -639,8 +626,7 @@ pub fn try_get_text_of_property_name(name: Node) -> (String, bool) {
 
 // Go: ast/utilities.go:2262 TryGetTextOfPropertyName
 // PORT: Go returns the node's string with no copy. This borrows the
-// `'static` node text in the same way. Only a JsxNamespacedName makes a
-// new string. `None` is Go's `"", false`.
+// `'static` node text in the same way. `None` is Go's `"", false`.
 // PERF: pathsdiag1. `for_each_property_assignment` reads the name of each
 // property it passes. An owned copy for each one was one malloc and free
 // per step of the O(N^2) `paths` diagnostics (Bun 0137).
@@ -654,9 +640,6 @@ pub fn try_get_property_name_text(name: Node) -> Option<std::borrow::Cow<'static
         | SyntaxKind::NoSubstitutionTemplateLiteral => Some(name.text().into()),
         SyntaxKind::ComputedPropertyName => is_string_or_numeric_literal_like(name.expression())
             .then(|| name.expression().text().into()),
-        SyntaxKind::JsxNamespacedName => {
-            Some(format!("{}:{}", name.namespace().text(), name.name().text()).into())
-        }
         _ => None,
     }
 }
@@ -669,12 +652,7 @@ pub fn is_js_doc_node(node: Node) -> bool {
 
 // Go: ast/utilities.go:2281 IsNonWhitespaceToken
 pub fn is_non_whitespace_token(node: Node) -> bool {
-    is_token_kind(node.kind()) && !is_whitespace_only_jsx_text(node)
-}
-
-// Go: ast/utilities.go:2285 IsWhitespaceOnlyJsxText
-pub fn is_whitespace_only_jsx_text(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxText && node.contains_only_trivia_white_spaces()
+    is_token_kind(node.kind())
 }
 
 // Go: ast/utilities.go:2289 GetNewTargetContainer
@@ -781,8 +759,7 @@ pub fn get_meaning_from_declaration(node: Node) -> SemanticMeaning {
         | SyntaxKind::FunctionDeclaration
         | SyntaxKind::FunctionExpression
         | SyntaxKind::ArrowFunction
-        | SyntaxKind::CatchClause
-        | SyntaxKind::JsxAttribute => {
+        | SyntaxKind::CatchClause => {
             return SemanticMeaning::VALUE;
         }
 
@@ -1828,11 +1805,13 @@ mod node_at_position_cursor_tests {
             ScriptKind::TS,
         ));
 
+        // DEL-008 (D-046): Go's `/a.tsx` input. JSX is deleted, so it is a
+        // `.ts` file now: the tags parse as type assertions and comparisons.
         check(parse(
-            "/a.tsx",
+            "/a.ts",
             "const x = <A b={import(\"b\")}>import require {require(\"c\")}</A>;\n\
              export const y = () => <></>; import(\"z\");",
-            ScriptKind::TSX,
+            ScriptKind::TS,
         ));
     }
 

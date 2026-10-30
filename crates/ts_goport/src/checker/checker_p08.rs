@@ -1570,11 +1570,8 @@ impl Checker {
     }
 
     // Go: checker/checker.go:7703 getContextNode
+    // PORT: Go also maps JSX attributes to their element (deleted, R-11).
     pub fn get_context_node(&self, node: Node) -> Node {
-        if is_jsx_attributes(node) && !is_jsx_self_closing_element(node.parent()) {
-            // Needs to be the root JsxElement, so it encompasses the attributes _and_ the children (which are essentially part of the attributes)
-            return node.parent().parent();
-        }
         node
     }
 

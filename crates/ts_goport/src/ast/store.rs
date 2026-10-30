@@ -221,12 +221,10 @@ struct FileStore {
     // `adopt_detached_store` (another thread) and `publish_file_stores`
     // drop them.
     lazy_jsdoc_cache: FxHashMap<Node, &'static [Node]>,
-    /// Go `file.LanguageVariant` and the parse `file.Diagnostics()`,
-    /// written by `finishSourceFile`. Reads of a file that is not published
-    /// use them (`ast::source_file_language_variant`,
-    /// `ast::source_file_diagnostics`), for example the format tests, which
+    /// The parse `file.Diagnostics()`, written by `finishSourceFile`. Reads
+    /// of a file that is not published use them
+    /// (`ast::source_file_diagnostics`), for example the format tests, which
     /// parse a file with no program.
-    language_variant: LanguageVariant,
     diagnostics: &'static [Diagnostic],
     /// The SourceFile node of this store, set by `publish_file_stores`.
     root: Node,
@@ -1626,11 +1624,11 @@ static KIND_OF_WORD: [SyntaxKind; 512] = {
     const ALL: [SyntaxKind; SyntaxKind::COUNT] = [
         K::Unknown, K::EndOfFile, K::SingleLineCommentTrivia, K::MultiLineCommentTrivia,
         K::NewLineTrivia, K::WhitespaceTrivia, K::ConflictMarkerTrivia, K::NonTextFileMarkerTrivia,
-        K::NumericLiteral, K::BigIntLiteral, K::StringLiteral, K::JsxText, K::JsxTextAllWhiteSpaces,
+        K::NumericLiteral, K::BigIntLiteral, K::StringLiteral,
         K::RegularExpressionLiteral, K::NoSubstitutionTemplateLiteral, K::TemplateHead,
         K::TemplateMiddle, K::TemplateTail, K::OpenBraceToken, K::CloseBraceToken, K::OpenParenToken,
         K::CloseParenToken, K::OpenBracketToken, K::CloseBracketToken, K::DotToken, K::DotDotDotToken,
-        K::SemicolonToken, K::CommaToken, K::QuestionDotToken, K::LessThanToken, K::LessThanSlashToken,
+        K::SemicolonToken, K::CommaToken, K::QuestionDotToken, K::LessThanToken,
         K::GreaterThanToken, K::LessThanEqualsToken, K::GreaterThanEqualsToken, K::EqualsEqualsToken,
         K::ExclamationEqualsToken, K::EqualsEqualsEqualsToken, K::ExclamationEqualsEqualsToken,
         K::EqualsGreaterThanToken, K::PlusToken, K::MinusToken, K::AsteriskToken,
@@ -1689,10 +1687,8 @@ static KIND_OF_WORD: [SyntaxKind; 512] = {
         K::ModuleBlock, K::CaseBlock, K::NamespaceExportDeclaration, K::ImportEqualsDeclaration,
         K::ImportDeclaration, K::ImportClause, K::NamespaceImport, K::NamedImports, K::ImportSpecifier,
         K::ExportAssignment, K::ExportDeclaration, K::NamedExports, K::NamespaceExport,
-        K::ExportSpecifier, K::MissingDeclaration, K::ExternalModuleReference, K::JsxElement,
-        K::JsxSelfClosingElement, K::JsxOpeningElement, K::JsxClosingElement, K::JsxFragment,
-        K::JsxOpeningFragment, K::JsxClosingFragment, K::JsxAttribute, K::JsxAttributes,
-        K::JsxSpreadAttribute, K::JsxExpression, K::JsxNamespacedName, K::CaseClause, K::DefaultClause,
+        K::ExportSpecifier, K::MissingDeclaration, K::ExternalModuleReference,
+        K::CaseClause, K::DefaultClause,
         K::HeritageClause, K::CatchClause, K::ImportAttributes, K::ImportAttribute,
         K::PropertyAssignment, K::ShorthandPropertyAssignment, K::SpreadAssignment, K::EnumMember,
         K::SourceFile, K::JsDocTypeExpression, K::JsDocNameReference, K::JsDocAllType,
@@ -4551,30 +4547,16 @@ pub fn set_file_store_js_doc_cache(file: usize, cache: &FxHashMap<Node, Vec<Node
     });
 }
 
-/// Go `result.LanguageVariant` and `result.diagnostics` in
-/// `finishSourceFile`.
+/// Go `result.diagnostics` in `finishSourceFile`.
 // PORT: the diagnostics are leaked so reads can return a `&'static` slice,
 // like `GoFile::info.diagnostics` after the publish. A parse without errors
 // leaks nothing. A store that owns its nodes (a freeable parse, lsshells
 // M3c) keeps them instead.
-pub fn set_file_store_parse_fields(
-    file: usize,
-    language_variant: LanguageVariant,
-    diagnostics: &[Diagnostic],
-) {
-    with_store_mut(file, |s| {
-        s.language_variant = language_variant;
-        match s.owned.as_deref_mut() {
-            Some(owned) => owned.diagnostics = diagnostics.into(),
-            None => s.diagnostics = Box::leak(diagnostics.to_vec().into_boxed_slice()),
-        }
+pub fn set_file_store_parse_fields(file: usize, diagnostics: &[Diagnostic]) {
+    with_store_mut(file, |s| match s.owned.as_deref_mut() {
+        Some(owned) => owned.diagnostics = diagnostics.into(),
+        None => s.diagnostics = Box::leak(diagnostics.to_vec().into_boxed_slice()),
     });
-}
-
-/// Go `file.LanguageVariant` of a store file.
-#[must_use]
-pub fn file_store_language_variant(file: usize) -> LanguageVariant {
-    with_store(file, |s| s.language_variant)
 }
 
 /// Go `file.Diagnostics()` (the parse diagnostics) of a store file.

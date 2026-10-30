@@ -457,23 +457,6 @@ pub static OPTIONS_FOR_COMPILER: LazyLock<Vec<&'static CommandLineOption>> = Laz
         ..OptionDecl::DEFAULT
     },
     OptionDecl {
-        name: "jsx",
-        kind: CommandLineOptionKind::ENUM, // jsxOptionMap,
-        affects_source_file: true,
-        affects_emit: true,
-        affects_build_info: true,
-        affects_module_resolution: true,
-        // The checker emits an error when it sees JSX but this option is not set in compilerOptions.
-        // This is effectively a semantic error, so mark this option as affecting semantic diagnostics
-        // so we know to refresh errors when this option is changed.
-        affects_semantic_diagnostics: true,
-        show_in_simplified_help_view: true,
-        category: Some(&diag::Language_and_Environment),
-        description: Some(&diag::Specify_what_JSX_code_is_generated),
-        default_value_description: DefaultValue::Tristate(Tristate::Unknown),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
         name: "outFile",
         kind: CommandLineOptionKind::STRING,
         affects_emit: true,
@@ -1062,35 +1045,6 @@ pub static OPTIONS_FOR_COMPILER: LazyLock<Vec<&'static CommandLineOption>> = Laz
 
     // Advanced
     OptionDecl {
-        name: "jsxFactory",
-        kind: CommandLineOptionKind::STRING,
-        category: Some(&diag::Language_and_Environment),
-        description: Some(&diag::Specify_the_JSX_factory_function_used_when_targeting_React_JSX_emit_e_g_React_createElement_or_h),
-        default_value_description: DefaultValue::String("`React.createElement`"),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
-        name: "jsxFragmentFactory",
-        kind: CommandLineOptionKind::STRING,
-        category: Some(&diag::Language_and_Environment),
-        description: Some(&diag::Specify_the_JSX_Fragment_reference_used_for_fragments_when_targeting_React_JSX_emit_e_g_React_Fragment_or_Fragment),
-        default_value_description: DefaultValue::String("React.Fragment"),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
-        name: "jsxImportSource",
-        kind: CommandLineOptionKind::STRING,
-        affects_semantic_diagnostics: true,
-        affects_emit: true,
-        affects_build_info: true,
-        affects_module_resolution: true,
-        affects_source_file: true,
-        category: Some(&diag::Language_and_Environment),
-        description: Some(&diag::Specify_module_specifier_used_to_import_the_JSX_factory_functions_when_using_jsx_Colon_react_jsx_Asterisk),
-        default_value_description: DefaultValue::String("react"),
-        ..OptionDecl::DEFAULT
-    },
-    OptionDecl {
         name: "resolveJsonModule",
         kind: CommandLineOptionKind::BOOLEAN,
         affects_module_resolution: true,
@@ -1109,16 +1063,6 @@ pub static OPTIONS_FOR_COMPILER: LazyLock<Vec<&'static CommandLineOption>> = Laz
         ..OptionDecl::DEFAULT
     },
 
-    OptionDecl {
-        name: "reactNamespace",
-        kind: CommandLineOptionKind::STRING,
-        affects_emit: true,
-        affects_build_info: true,
-        category: Some(&diag::Language_and_Environment),
-        description: Some(&diag::Specify_the_object_invoked_for_createElement_This_only_applies_when_targeting_react_JSX_emit),
-        default_value_description: DefaultValue::String("`React`"),
-        ..OptionDecl::DEFAULT
-    },
     OptionDecl {
         name: "skipDefaultLibCheck",
         kind: CommandLineOptionKind::BOOLEAN,
@@ -1458,13 +1402,6 @@ pub fn compiler_options_field_values(
         ("InlineSources", V::Tristate(o.inline_sources)),
         ("Init", V::Tristate(o.init)),
         ("Incremental", V::Tristate(o.incremental)),
-        ("Jsx", V::JsxEmit(o.jsx)),
-        ("JsxFactory", V::String(o.jsx_factory.clone())),
-        (
-            "JsxFragmentFactory",
-            V::String(o.jsx_fragment_factory.clone()),
-        ),
-        ("JsxImportSource", V::String(o.jsx_import_source.clone())),
         ("Lib", V::StringList(o.lib.clone().unwrap_or_default())),
         ("LibReplacement", V::Tristate(o.lib_replacement)),
         ("MapRoot", V::String(o.map_root.clone())),
@@ -1548,7 +1485,6 @@ pub fn compiler_options_field_values(
             "RewriteRelativeImportExtensions",
             V::Tristate(o.rewrite_relative_import_extensions),
         ),
-        ("ReactNamespace", V::String(o.react_namespace.clone())),
         ("RootDir", V::String(o.root_dir.clone())),
         (
             "RootDirs",

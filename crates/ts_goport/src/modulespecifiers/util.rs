@@ -196,7 +196,7 @@ pub(crate) fn get_js_extension_for_file(
     file_name: &str,
     options: &CompilerOptions,
 ) -> &'static str {
-    let result = deps::try_get_js_extension_for_file(file_name, options);
+    let result = deps::try_get_js_extension_for_file(file_name);
     if result.is_empty() {
         panic!(
             "Extension {} is unsupported:: FileName:: {}",

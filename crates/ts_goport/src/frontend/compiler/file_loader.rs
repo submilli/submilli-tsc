@@ -134,9 +134,8 @@ pub struct ProcessedFiles {
     pub type_resolutions_in_file:
         Rc<FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>>,
     pub source_file_meta_datas: Rc<FxHashMap<Path, SourceFileMetaData>>,
-    pub jsx_runtime_import_specifiers: Option<Rc<FxHashMap<Path, Rc<JsxRuntimeImportSpecifier>>>>,
     pub import_helpers_import_specifiers: Option<Rc<FxHashMap<Path, Node>>>,
-    /// Keeps the nodes of jsx_runtime_import_specifiers and import_helpers_import_specifiers alive.
+    /// Keeps the nodes of import_helpers_import_specifiers alive.
     /// A clone (update_program, program_new.rs:706; Go program.go:336 shares processedFiles) shares it.
     pub synthetic_owner: Option<Rc<crate::ast::LoadSyntheticOwner>>,
     pub lib_files: Rc<FxHashMap<Path, Rc<LibFile>>>,
@@ -185,13 +184,6 @@ impl ResolutionHost for CompilerResolutionHost {
     fn get_current_directory(&self) -> &str {
         &self.current_directory
     }
-}
-
-// Go: fileloader.go:162 jsxRuntimeImportSpecifier
-#[derive(Clone, Debug)]
-pub struct JsxRuntimeImportSpecifier {
-    pub module_reference: String,
-    pub specifier: Node,
 }
 
 // Go: fileloader.go:167 processAllProgramFiles
@@ -666,7 +658,11 @@ impl FileLoader {
             } else {
                 Cow::Owned(get_canonical_file_name(file_name, false))
             };
-            if !allow_non_ts_extensions && !self.is_supported_extension(&canonical_file_name) {
+            // `allowNonTsExtensions` accepts any extension but `.tsx`: JSX
+            // input never enters a program (R-11, D-046).
+            if (!allow_non_ts_extensions || is_tsx_file_name(file_name))
+                && !self.is_supported_extension(&canonical_file_name)
+            {
                 if has_js_file_extension(&canonical_file_name) {
                     return failed(SourceFileFromReferenceDiagnostic {
                         message: diag::File_0_is_a_JavaScript_file_Did_you_mean_to_enable_the_allowJs_option,
@@ -873,15 +869,6 @@ impl FileLoader {
             let specifier = self.create_synthetic_import(EXTERNAL_HELPERS_MODULE_NAME_TEXT, &file);
             module_names.push(specifier);
             t.import_helpers_import_specifier = specifier;
-        }
-
-        if !synthetic.jsx.is_empty() {
-            let specifier = self.create_synthetic_import(&synthetic.jsx, &file);
-            module_names.push(specifier);
-            t.jsx_runtime_import_specifier = Some(Rc::new(JsxRuntimeImportSpecifier {
-                module_reference: synthetic.jsx,
-                specifier,
-            }));
         }
 
         let imports_start = module_names.len() as i32;
@@ -1458,16 +1445,24 @@ fn emit_syntax_for_usage(
     ModuleKind::NONE
 }
 
+/// The file name ends in `.tsx`, in any case. A `.tsx` file never enters a
+/// program, not even under `allowNonTsExtensions`: JSX input is deleted
+/// (R-11, D-046).
+pub(crate) fn is_tsx_file_name(file_name: &str) -> bool {
+    file_name
+        .len()
+        .checked_sub(EXTENSION_TSX.len())
+        .and_then(|start| file_name.as_bytes().get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(EXTENSION_TSX.as_bytes()))
+}
+
 /// The synthetic imports of a file (Go `resolveImportsAndModuleAugmentations`,
-/// before its imports): `tslib` for `importHelpers`, then the JSX runtime
-/// import.
+/// before its imports): `tslib` for `importHelpers`.
 // Go: fileloader.go:835 to :858 (resolveImportsAndModuleAugmentations)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SyntheticImports {
     /// The file gets the `tslib` import (`EXTERNAL_HELPERS_MODULE_NAME_TEXT`).
     pub helpers: bool,
-    /// The JSX runtime import, or empty.
-    pub jsx: String,
 }
 
 impl SyntheticImports {
@@ -1484,51 +1479,8 @@ impl SyntheticImports {
             || (!file.is_declaration_file
                 && (options_for_file.get_isolated_modules() || is_external_module_file)))
             && options_for_file.import_helpers.is_true();
-        let jsx = if is_java_script_file || file.script_kind == ScriptKind::TSX {
-            get_jsx_runtime_import(
-                &get_jsx_implicit_import_base_of_file(options_for_file, file),
-                options_for_file,
-            )
-        } else {
-            String::new()
-        };
-        SyntheticImports { helpers, jsx }
+        SyntheticImports { helpers }
     }
-}
-
-/// Go `ast.GetJSXImplicitImportBase(options, file)` for a file that is still
-/// loading.
-// PORT: the crate `get_jsx_implicit_import_base` reads the pragmas through
-// `source_file_info`, which does not exist during load. This is the same Go
-// logic (ast/utilities.go GetJSXImplicitImportBase and
-// GetPragmaFromSourceFile) on the `ParsedSourceFile` pragmas.
-pub(crate) fn get_jsx_implicit_import_base_of_file(
-    compiler_options: &CompilerOptions,
-    file: &ParsedSourceFile,
-) -> String {
-    // Go: GetPragmaFromSourceFile, the last one wins.
-    let pragma = |name: &str| file.pragmas.iter().rev().find(|pragma| pragma.name == name);
-    let jsx_import_source_pragma = pragma("jsximportsource");
-    let jsx_runtime_pragma = pragma("jsxruntime");
-    if get_pragma_argument(jsx_runtime_pragma, "factory") == "classic" {
-        return String::new();
-    }
-    if compiler_options.jsx == JsxEmit::REACT_JSX
-        || compiler_options.jsx == JsxEmit::REACT_JSX_DEV
-        || !compiler_options.jsx_import_source.is_empty()
-        || jsx_import_source_pragma.is_some()
-        || get_pragma_argument(jsx_runtime_pragma, "factory") == "automatic"
-    {
-        let mut result = get_pragma_argument(jsx_import_source_pragma, "factory");
-        if result.is_empty() {
-            result = compiler_options.jsx_import_source.clone();
-        }
-        if result.is_empty() {
-            result = "react".to_string();
-        }
-        return result;
-    }
-    String::new()
 }
 
 #[cfg(test)]
@@ -1556,6 +1508,17 @@ mod tests {
     /// temp dir, loads the program and returns its file names in program
     /// order: paths relative to the dir, or the base name for a lib file.
     fn program_file_names(label: &str, tsconfig: &str, files: &[(&str, &str)]) -> Vec<String> {
+        program_file_names_with(label, tsconfig, files, |_| {})
+    }
+
+    /// `program_file_names` with the parsed options edited by `edit`, for an
+    /// internal option that a tsconfig file cannot set.
+    fn program_file_names_with(
+        label: &str,
+        tsconfig: &str,
+        files: &[(&str, &str)],
+        edit: impl FnOnce(&mut CompilerOptions),
+    ) -> Vec<String> {
         let dir = std::env::temp_dir().join(format!(
             "ts_goport_file_loader_{label}_{}",
             std::process::id()
@@ -1581,10 +1544,14 @@ mod tests {
             None,
         );
         assert!(errors.is_empty());
+        let mut config = config.unwrap();
+        let mut options = (**config.compiler_options()).clone();
+        edit(&mut options);
+        config.set_compiler_options(Rc::new(options));
         let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
         let processed = process_all_program_files_of(ProgramOptions {
             host,
-            config: Rc::new(config.unwrap()),
+            config: Rc::new(config),
             typings_location: String::new(),
             project_name: String::new(),
             create_module_resolver: None,
@@ -1623,6 +1590,45 @@ mod tests {
             .collect()
     }
 
+    // DEL-008 (D-046): `allowNonTsExtensions` admits a `.vue` root as in
+    // the pin, but not a `.tsx` root, in any case.
+    #[test]
+    fn allow_non_ts_extensions_does_not_admit_tsx() {
+        let names: Vec<String> = program_file_names_with(
+            "non_ts_tsx",
+            r#"{ "compilerOptions": { "types": [] },
+                 "files": ["a.tsx", "b.TSX", "c.vue", "d.ts"] }"#,
+            &[
+                ("a.tsx", "export const a = 1;\n"),
+                ("b.TSX", "export const b = 1;\n"),
+                ("c.vue", "export const c = 1;\n"),
+                ("d.ts", "export const d = 1;\n"),
+            ],
+            |options| options.allow_non_ts_extensions = Tristate::True,
+        )
+        .into_iter()
+        .filter(|name| !name.starts_with("lib."))
+        .collect();
+        assert_eq!(names, ["c.vue", "d.ts"]);
+    }
+
+    #[test]
+    fn tsx_file_names_in_any_case() {
+        for (name, tsx) in [
+            ("a.tsx", true),
+            ("A.TSX", true),
+            ("é.Tsx", true),
+            (".tsx", true),
+            ("a.ts", false),
+            ("a.d.ts", false),
+            ("tsx", false),
+            ("é", false),
+            ("", false),
+        ] {
+            assert_eq!(is_tsx_file_name(name), tsx, "{name}");
+        }
+    }
+
     // Go `compilerOptions.Lib == nil` loads the default lib. An explicit
     // empty list is not nil, so it loads no lib.
     #[test]
@@ -1642,6 +1648,8 @@ mod tests {
     // Go fileloader.go:830 adds the implicit jsx-runtime import only to a
     // JS or JSX file (IsSourceFileJS reads the script kind) or a TSX file.
     // A JSON file also has the JAVA_SCRIPT_FILE flag, but gets no import.
+    // DEL-008 (D-046) deletes the import and the `jsx` options (TS5023
+    // now), so no file gets it: `preact/jsx-runtime` stays out.
     #[test]
     fn json_file_gets_no_jsx_runtime_import() {
         let names = user_file_names(

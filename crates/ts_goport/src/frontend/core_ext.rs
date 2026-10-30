@@ -92,7 +92,6 @@ pub fn get_script_kind_from_file_name(file_name: &str) -> ScriptKind {
             EXTENSION_JS | EXTENSION_CJS | EXTENSION_MJS => return ScriptKind::JS,
             EXTENSION_JSX => return ScriptKind::JSX,
             EXTENSION_TS | EXTENSION_CTS | EXTENSION_MTS => return ScriptKind::TS,
-            EXTENSION_TSX => return ScriptKind::TSX,
             EXTENSION_JSON => return ScriptKind::JSON,
             _ => {}
         }
@@ -106,7 +105,6 @@ pub fn get_default_extension_for_script_kind(script_kind: ScriptKind) -> &'stati
     match script_kind {
         ScriptKind::JS => EXTENSION_JS,
         ScriptKind::JSX => EXTENSION_JSX,
-        ScriptKind::TSX => EXTENSION_TSX,
         ScriptKind::JSON => EXTENSION_JSON,
         _ => EXTENSION_TS,
     }

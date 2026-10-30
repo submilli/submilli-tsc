@@ -13,8 +13,6 @@
             "NumericLiteral",
             "BigIntLiteral",
             "StringLiteral",
-            "JsxText",
-            "JsxTextAllWhiteSpaces",
             "RegularExpressionLiteral",
             "NoSubstitutionTemplateLiteral",
             {
@@ -38,7 +36,6 @@
             "CommaToken",
             "QuestionDotToken",
             "LessThanToken",
-            "LessThanSlashToken",
             "GreaterThanToken",
             "LessThanEqualsToken",
             "GreaterThanEqualsToken",
@@ -349,21 +346,6 @@
             },
             "ExternalModuleReference",
             {
-                "comment": "JSX"
-            },
-            "JsxElement",
-            "JsxSelfClosingElement",
-            "JsxOpeningElement",
-            "JsxClosingElement",
-            "JsxFragment",
-            "JsxOpeningFragment",
-            "JsxClosingFragment",
-            "JsxAttribute",
-            "JsxAttributes",
-            "JsxSpreadAttribute",
-            "JsxExpression",
-            "JsxNamespacedName",
-            {
                 "comment": "Clauses"
             },
             "CaseClause",
@@ -662,15 +644,6 @@
                     "LastToken"
                 ]
             },
-            "JsxTokenSyntaxKind": [
-                "LessThanSlashToken",
-                "EndOfFile",
-                "ConflictMarkerTrivia",
-                "JsxText",
-                "JsxTextAllWhiteSpaces",
-                "OpenBraceToken",
-                "LessThanToken"
-            ],
             "JSDocNodeSyntaxKind": {
                 "range": [
                     "FirstJSDocNode",
@@ -4048,208 +4021,6 @@
                     }
                 ]
             },
-            "JsxElement": {
-                "extends": [
-                    "PrimaryExpressionBase",
-                    "CompositeBase"
-                ],
-                "members": [
-                    {
-                        "name": "OpeningElement",
-                        "type": "JsxOpeningElement"
-                    },
-                    {
-                        "name": "Children",
-                        "type": "JsxChild",
-                        "list": "NodeList"
-                    },
-                    {
-                        "name": "ClosingElement",
-                        "type": "JsxClosingElement"
-                    }
-                ]
-            },
-            "JsxAttributes": {
-                "extends": [
-                    "PrimaryExpressionBase",
-                    "DeclarationBase",
-                    "CompositeBase"
-                ],
-                "members": [
-                    {
-                        "name": "Properties",
-                        "type": "JsxAttributeLike",
-                        "list": "NodeList"
-                    }
-                ]
-            },
-            "JsxNamespacedName": {
-                "extends": [
-                    "ExpressionBase",
-                    "CompositeBase"
-                ],
-                "members": [
-                    {
-                        "name": "Namespace",
-                        "type": "Identifier"
-                    },
-                    {
-                        "name": "name",
-                        "type": "Identifier",
-                        "private": true
-                    }
-                ]
-            },
-            "JsxOpeningElement": {
-                "extends": [
-                    "ExpressionBase",
-                    "CompositeBase"
-                ],
-                "members": [
-                    {
-                        "name": "TagName",
-                        "type": "JsxTagNameExpression"
-                    },
-                    {
-                        "name": "TypeArguments",
-                        "type": "TypeNode",
-                        "optional": true,
-                        "list": "NodeList"
-                    },
-                    {
-                        "name": "Attributes",
-                        "type": "JsxAttributes"
-                    }
-                ]
-            },
-            "JsxSelfClosingElement": {
-                "extends": [
-                    "PrimaryExpressionBase",
-                    "CompositeBase"
-                ],
-                "members": [
-                    {
-                        "name": "TagName",
-                        "type": "JsxTagNameExpression"
-                    },
-                    {
-                        "name": "TypeArguments",
-                        "type": "TypeNode",
-                        "optional": true,
-                        "list": "NodeList"
-                    },
-                    {
-                        "name": "Attributes",
-                        "type": "JsxAttributes"
-                    }
-                ]
-            },
-            "JsxFragment": {
-                "extends": [
-                    "PrimaryExpressionBase",
-                    "CompositeBase"
-                ],
-                "members": [
-                    {
-                        "name": "OpeningFragment",
-                        "type": "JsxOpeningFragment"
-                    },
-                    {
-                        "name": "Children",
-                        "type": "JsxChild",
-                        "list": "NodeList"
-                    },
-                    {
-                        "name": "ClosingFragment",
-                        "type": "JsxClosingFragment"
-                    }
-                ]
-            },
-            "JsxOpeningFragment": {
-                "extends": [
-                    "ExpressionBase"
-                ]
-            },
-            "JsxClosingFragment": {
-                "extends": [
-                    "ExpressionBase"
-                ]
-            },
-            "JsxAttribute": {
-                "extends": [
-                    "NodeBase",
-                    "DeclarationBase",
-                    "CompositeBase"
-                ],
-                "members": [
-                    {
-                        "name": "name",
-                        "type": "JsxAttributeName",
-                        "private": true
-                    },
-                    {
-                        "name": "Initializer",
-                        "type": "JsxAttributeValue",
-                        "optional": true
-                    }
-                ]
-            },
-            "JsxSpreadAttribute": {
-                "extends": [
-                    "ObjectLiteralElementBase",
-                    "NodeBase"
-                ],
-                "members": [
-                    {
-                        "name": "Expression",
-                        "type": "Expression"
-                    }
-                ]
-            },
-            "JsxClosingElement": {
-                "extends": [
-                    "NodeBase"
-                ],
-                "members": [
-                    {
-                        "name": "TagName",
-                        "type": "JsxTagNameExpression"
-                    }
-                ]
-            },
-            "JsxExpression": {
-                "extends": [
-                    "ExpressionBase"
-                ],
-                "members": [
-                    {
-                        "name": "DotDotDotToken",
-                        "type": "DotDotDotToken",
-                        "optional": true
-                    },
-                    {
-                        "name": "Expression",
-                        "type": "Expression",
-                        "optional": true
-                    }
-                ]
-            },
-            "JsxText": {
-                "extends": [
-                    "ExpressionBase",
-                    "LiteralLikeNodeBase"
-                ],
-                "members": [
-                    {
-                        "name": "Text",
-                        "inherited": true
-                    },
-                    {
-                        "name": "ContainsOnlyTriviaWhiteSpaces",
-                        "type": "bool"
-                    }
-                ]
-            },
             "SyntaxList": {
                 "extends": [
                     "NodeBase"
@@ -5226,34 +4997,6 @@
                 "Modifier",
                 "Decorator"
             ],
-            "JsxChild": [
-                "JsxText",
-                "JsxExpression",
-                "JsxElement",
-                "JsxSelfClosingElement",
-                "JsxFragment"
-            ],
-            "JsxAttributeLike": [
-                "JsxAttribute",
-                "JsxSpreadAttribute"
-            ],
-            "JsxAttributeName": [
-                "Identifier",
-                "JsxNamespacedName"
-            ],
-            "JsxAttributeValue": [
-                "StringLiteral",
-                "JsxExpression",
-                "JsxElement",
-                "JsxSelfClosingElement",
-                "JsxFragment"
-            ],
-            "JsxTagNameExpression": [
-                "Identifier",
-                "KeywordExpression",
-                "PropertyAccessExpression",
-                "JsxNamespacedName"
-            ],
             "ClassLikeDeclaration": [
                 "ClassDeclaration",
                 "ClassExpression"
@@ -5267,8 +5010,7 @@
                 "NumericLiteral",
                 "BigIntLiteral",
                 "RegularExpressionLiteral",
-                "TemplateLiteralLikeNode",
-                "JsxText"
+                "TemplateLiteralLikeNode"
             ],
             "LiteralExpression": [
                 "StringLiteral",
@@ -5340,10 +5082,6 @@
                 "InterfaceDeclaration",
                 "TypeLiteralNode"
             ],
-            "JsxOpeningLikeElement": [
-                "JsxOpeningElement",
-                "JsxSelfClosingElement"
-            ],
             "NamedImportsOrExports": [
                 "NamedImports",
                 "NamedExports"
@@ -5357,7 +5095,6 @@
                 "NewExpression",
                 "TaggedTemplateExpression",
                 "Decorator",
-                "JsxOpeningLikeElement",
                 "BinaryExpression"
             ],
             "FunctionLikeDeclaration": [
@@ -5428,7 +5165,6 @@
                 "NumericLiteral",
                 "BigIntLiteral",
                 "StringLiteral",
-                "JsxText",
                 "RegularExpressionLiteral",
                 "NoSubstitutionTemplateLiteral"
             ],
@@ -5489,9 +5225,7 @@
             "PropertyDefinitionList": "ObjectLiteralElement",
             "TypeList": "TypeNode",
             "ImportAttributeList": "ImportAttribute",
-            "TemplateLiteralTypeSpanList": "TemplateLiteralTypeSpan",
-            "JsxChildList": "JsxChild",
-            "JsxAttributeList": "JsxAttributeLike"
+            "TemplateLiteralTypeSpanList": "TemplateLiteralTypeSpan"
         }
     }
 }

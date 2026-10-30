@@ -509,7 +509,7 @@ impl ResolutionState<'_> {
             );
         }
 
-        let js_extension = try_get_js_extension_for_file(file, &self.compiler_options);
+        let js_extension = try_get_js_extension_for_file(file);
         if !js_extension.is_empty() {
             let swapped = crate::frontend::tspath::change_full_extension(file, js_extension);
             if crate::frontend::stringutil_ls::has_prefix_and_suffix_without_overlap(

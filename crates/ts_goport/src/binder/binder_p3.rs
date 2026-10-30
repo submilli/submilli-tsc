@@ -1520,8 +1520,7 @@ pub fn get_container_flags_of_kind(node: Node, kind: SyntaxKind) -> ContainerFla
         | SyntaxKind::ClassDeclaration
         | SyntaxKind::EnumDeclaration
         | SyntaxKind::ObjectLiteralExpression
-        | SyntaxKind::TypeLiteral
-        | SyntaxKind::JsxAttributes => {
+        | SyntaxKind::TypeLiteral => {
             return ContainerFlags::IS_CONTAINER;
         }
         SyntaxKind::InterfaceDeclaration => {

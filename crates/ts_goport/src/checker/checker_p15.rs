@@ -512,7 +512,7 @@ impl Checker {
     }
 
     // Go: checker/checker.go:13597 checkContextualDeprecations
-    // Runs as a deferred check of an object literal or JSX attributes node, so
+    // Runs as a deferred check of an object literal node, so
     // each property is checked once and not on every inference pass.
     pub fn check_contextual_deprecations(&mut self, node: Node) {
         let contextual_type = self.get_apparent_type_of_contextual_type(node, ContextFlags::NONE);
@@ -1275,9 +1275,7 @@ impl Checker {
             SyntaxKind::PropertyDeclaration | SyntaxKind::ClassStaticBlockDeclaration => {
                 FindAncestorResult::FIND_ANCESTOR_TRUE
             }
-            SyntaxKind::TypeQuery | SyntaxKind::JsxClosingElement => {
-                FindAncestorResult::FIND_ANCESTOR_QUIT
-            }
+            SyntaxKind::TypeQuery => FindAncestorResult::FIND_ANCESTOR_QUIT,
             SyntaxKind::ArrowFunction => {
                 if ignore_arrow_functions {
                     FindAncestorResult::FIND_ANCESTOR_FALSE

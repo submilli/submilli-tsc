@@ -58,11 +58,6 @@ pub fn token_is_identifier_or_keyword(token: SyntaxKind) -> bool {
     (token as u16) >= (SyntaxKind::Identifier as u16)
 }
 
-// Go: checker/utilities.go:52 tokenIsIdentifierOrKeywordOrGreaterThan
-pub fn token_is_identifier_or_keyword_or_greater_than(token: SyntaxKind) -> bool {
-    token == SyntaxKind::GreaterThanToken || token_is_identifier_or_keyword(token)
-}
-
 // Go: checker/utilities.go:56 hasOverrideModifier
 pub fn has_override_modifier(node: Node) -> bool {
     has_syntactic_modifier(node, ModifierFlags::OVERRIDE)
@@ -401,7 +396,6 @@ pub fn has_dot_dot_dot_token(node: Node) -> bool {
         SyntaxKind::Parameter => node.dot_dot_dot_token().is_some(),
         SyntaxKind::BindingElement => node.dot_dot_dot_token().is_some(),
         SyntaxKind::NamedTupleMember => node.dot_dot_dot_token().is_some(),
-        SyntaxKind::JsxExpression => node.dot_dot_dot_token().is_some(),
         _ => false,
     }
 }

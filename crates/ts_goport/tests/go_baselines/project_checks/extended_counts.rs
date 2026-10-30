@@ -105,8 +105,10 @@ fn a_constraint_error_on_a_this_only_class_resolves_the_iterable_globals() {
         ),
         "{output}"
     );
-    // Go N': Types 114. The port made 94 before the correction.
-    assert_eq!(counts, [4628, 114, 0], "Symbols, Types, Instantiations");
+    // Go N': Types 114. The port made 94 before the correction. DEL-008
+    // (D-046): 2 fewer, as the checker no longer makes the two empty JSX
+    // object types when it starts.
+    assert_eq!(counts, [4628, 112, 0], "Symbols, Types, Instantiations");
 }
 
 #[test]
@@ -132,8 +134,10 @@ fn an_unreported_constraint_error_resolves_the_iterable_globals() {
         ],
     );
     assert!(!output.contains("error TS"), "{output}");
-    // Go N': Types 112. The port made 92 before the correction.
-    assert_eq!(counts, [4637, 112, 1], "Symbols, Types, Instantiations");
+    // Go N': Types 112. The port made 92 before the correction. DEL-008
+    // (D-046): 2 fewer, as the checker no longer makes the two empty JSX
+    // object types when it starts.
+    assert_eq!(counts, [4637, 110, 1], "Symbols, Types, Instantiations");
 }
 
 // PORT: the declaration diagnostics test went with declaration emit (DEL-003).

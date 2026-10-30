@@ -998,11 +998,7 @@ pub fn is_identifier_name(node: Node) -> bool {
         SyntaxKind::QualifiedName => parent.right() == node,
         SyntaxKind::BindingElement => parent.property_name() == node,
         SyntaxKind::ImportSpecifier => parent.property_name() == node,
-        SyntaxKind::ExportSpecifier
-        | SyntaxKind::JsxAttribute
-        | SyntaxKind::JsxSelfClosingElement
-        | SyntaxKind::JsxOpeningElement
-        | SyntaxKind::JsxClosingElement => true,
+        SyntaxKind::ExportSpecifier => true,
         _ => false,
     }
 }
@@ -1126,9 +1122,6 @@ fn is_left_hand_side_expression_kind(kind: SyntaxKind) -> bool {
             | SyntaxKind::ElementAccessExpression
             | SyntaxKind::NewExpression
             | SyntaxKind::CallExpression
-            | SyntaxKind::JsxElement
-            | SyntaxKind::JsxSelfClosingElement
-            | SyntaxKind::JsxFragment
             | SyntaxKind::TaggedTemplateExpression
             | SyntaxKind::ArrayLiteralExpression
             | SyntaxKind::ParenthesizedExpression
@@ -1209,17 +1202,6 @@ fn is_expression_kind(kind: SyntaxKind) -> bool {
 // Go: ast/utilities.go:500 IsExpression
 pub fn is_expression(node: Node) -> bool {
     is_expression_kind(skip_partially_emitted_expressions(node).kind())
-}
-
-// Go: ast/utilities.go:504 IsCommaExpression
-pub fn is_comma_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::BinaryExpression
-        && node.operator_token().kind() == SyntaxKind::CommaToken
-}
-
-// Go: ast/utilities.go:508 IsCommaSequence
-pub fn is_comma_sequence(node: Node) -> bool {
-    is_comma_expression(node)
 }
 
 // Go: ast/utilities.go:512 IsIterationStatement
@@ -1456,23 +1438,6 @@ pub fn is_parameter_property_declaration(node: Node, parent: Node) -> bool {
     is_parameter_declaration(node)
         && has_syntactic_modifier(node, ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
         && parent.kind() == SyntaxKind::Constructor
-}
-
-// Go: ast/utilities.go:661 IsJsxChild
-pub fn is_jsx_child(node: Node) -> bool {
-    matches!(
-        node.kind(),
-        SyntaxKind::JsxElement
-            | SyntaxKind::JsxExpression
-            | SyntaxKind::JsxSelfClosingElement
-            | SyntaxKind::JsxText
-            | SyntaxKind::JsxFragment
-    )
-}
-
-// Go: ast/utilities.go:673 IsJsxAttributeLike
-pub fn is_jsx_attribute_like(node: Node) -> bool {
-    is_jsx_attribute(node) || is_jsx_spread_attribute(node)
 }
 
 // The kinds of Go `isDeclarationStatementKind` (ast/utilities.go:628).

@@ -134,7 +134,6 @@ pub struct SourceFileInfo {
     pub file_name: String,
     pub path: String,
     pub is_declaration_file: bool,
-    pub language_variant: LanguageVariant,
     pub script_kind: ScriptKind,
     pub pragmas: Vec<Pragma>,
     pub check_js_directive: Option<CheckJsDirective>,
@@ -1690,14 +1689,6 @@ pub fn get_source_file_from_reference(origin: Node, r: &FileReference) -> Node {
     with_go(|go| go.get_source_file_from_reference(origin, r))
 }
 
-// Go: compiler/program.go:2241 GetJSXRuntimeImportSpecifier
-// Go: compiler/fileloader.go:853 jsxRuntimeImportSpecifier (the value the loader records)
-// PORT: the Go frontend loader records the value and its synthetic import
-// (Go `createSyntheticImport`).
-pub fn get_jsx_runtime_import_specifier(path: &str) -> (String, Node) {
-    with_go(|go| go.get_jsx_runtime_import_specifier(path))
-}
-
 // Go: compiler/program.go:2248 GetImportHelpersImportSpecifier
 // PORT: the Go frontend loader records the synthetic imports.
 pub fn get_import_helpers_import_specifier(path: &str) -> Node {
@@ -2047,7 +2038,7 @@ fn can_include_bind_and_check_diagnostics(source_file: Node) -> bool {
         return false;
     }
     // #4712: no ScriptKindExternal.
-    if info.script_kind == ScriptKind::TS || info.script_kind == ScriptKind::TSX {
+    if info.script_kind == ScriptKind::TS {
         return true;
     }
     let is_js = info.script_kind == ScriptKind::JS || info.script_kind == ScriptKind::JSX;
@@ -2563,7 +2554,7 @@ pub fn get_diagnostics_of_any_program(
 // PORT: built on each call from the generated message statics (a static set
 // cannot read them at compile time). It is only used for plain JS files.
 fn is_plain_js_error(code: i32) -> bool {
-    let messages: [&'static crate::diagnostics::Message; 98] = [
+    let messages: [&'static crate::diagnostics::Message; 94] = [
         // binder errors
         diag::Cannot_redeclare_block_scoped_variable_0,
         diag::A_module_cannot_have_multiple_default_exports,
@@ -2622,10 +2613,6 @@ fn is_plain_js_error(code: i32) -> bool {
         diag::Duplicate_label_0,
         diag::Dynamic_imports_can_only_accept_a_module_specifier_and_an_optional_set_of_attributes_as_arguments,
         diag::X_for_await_loops_cannot_be_used_inside_a_class_static_block,
-        diag::JSX_attributes_must_only_be_assigned_a_non_empty_expression,
-        diag::JSX_elements_cannot_have_multiple_attributes_with_the_same_name,
-        diag::JSX_expressions_may_not_use_the_comma_operator_Did_you_mean_to_write_an_array,
-        diag::JSX_property_access_expressions_cannot_include_JSX_namespace_names,
         diag::Jump_target_cannot_cross_function_boundary,
         diag::Line_terminator_not_permitted_before_arrow,
         diag::Modifiers_cannot_appear_here,

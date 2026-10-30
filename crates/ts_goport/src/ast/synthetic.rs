@@ -171,7 +171,6 @@ pub struct SyntheticSourceFileData {
     pub text: FileText,
 
     // Fields set by copyFrom (Go "fields set by parser") and later writes
-    pub language_variant: LanguageVariant,
     pub script_kind: ScriptKind,
     pub is_declaration_file: bool,
     pub uses_uri_style_node_core_modules: Tristate,
@@ -2701,7 +2700,6 @@ pub fn source_file_parser_fields(file: Node) -> SyntheticSourceFileData {
         file_name: source_file_file_name(file),
         path: info.path.clone(),
         text: source_file_text(file),
-        language_variant: info.language_variant,
         script_kind: info.script_kind,
         is_declaration_file: info.is_declaration_file,
         uses_uri_style_node_core_modules: info.uses_uri_style_node_core_modules,
@@ -2725,7 +2723,6 @@ pub fn source_file_copy_from(node: Node, other: Node) {
     // Do not copy fields set by NewSourceFile (Text, FileName, Path, or Statements)
     let o = source_file_parser_fields(other);
     update_synthetic_source_file(node, |d| {
-        d.language_variant = o.language_variant;
         d.script_kind = o.script_kind;
         d.is_declaration_file = o.is_declaration_file;
         d.uses_uri_style_node_core_modules = o.uses_uri_style_node_core_modules;

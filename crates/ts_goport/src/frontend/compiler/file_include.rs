@@ -444,32 +444,16 @@ impl FileIncludeReason {
                             args![reference_text, file_name],
                         )
                     }
-                } else if program
-                    .processed_files
-                    .import_helpers_import_specifiers
-                    .as_ref()
-                    .and_then(|m| m.get(reference_location.file.path()))
-                    .is_some_and(|specifier| *specifier == reference_location.node)
-                {
-                    if has_package_id {
-                        new_compiler_diagnostic(
-                            diag::Imported_via_0_from_file_1_with_packageId_2_to_import_importHelpers_as_specified_in_compilerOptions,
-                            args![reference_text, file_name, reference_location.package_id.string()],
-                        )
-                    } else {
-                        new_compiler_diagnostic(
-                            diag::Imported_via_0_from_file_1_to_import_importHelpers_as_specified_in_compilerOptions,
-                            args![reference_text, file_name],
-                        )
-                    }
                 } else if has_package_id {
+                    // The one synthetic import left is the `importHelpers`
+                    // import: the JSX runtime import is deleted (R-11).
                     new_compiler_diagnostic(
-                        diag::Imported_via_0_from_file_1_with_packageId_2_to_import_jsx_and_jsxs_factory_functions,
+                        diag::Imported_via_0_from_file_1_with_packageId_2_to_import_importHelpers_as_specified_in_compilerOptions,
                         args![reference_text, file_name, reference_location.package_id.string()],
                     )
                 } else {
                     new_compiler_diagnostic(
-                        diag::Imported_via_0_from_file_1_to_import_jsx_and_jsxs_factory_functions,
+                        diag::Imported_via_0_from_file_1_to_import_importHelpers_as_specified_in_compilerOptions,
                         args![reference_text, file_name],
                     )
                 }

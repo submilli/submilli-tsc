@@ -1108,11 +1108,6 @@ impl Printer {
                 // Missing declarations do not emit an expression.
             }
 
-            // JSX
-            SyntaxKind::JsxElement => self.emit_jsx_element(node),
-            SyntaxKind::JsxSelfClosingElement => self.emit_jsx_self_closing_element(node),
-            SyntaxKind::JsxFragment => self.emit_jsx_fragment(node),
-
             // Synthesized list
             SyntaxKind::SyntaxList => panic!("SyntaxList should not be printed"),
 

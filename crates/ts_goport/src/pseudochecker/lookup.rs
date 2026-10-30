@@ -951,13 +951,9 @@ fn is_contextually_typed(node: Node) -> bool {
         if is_satisfies_expression(n) {
             return true;
         }
-        if (is_variable_parameter_or_property(n) || is_assertion_expression(n))
+        (is_variable_parameter_or_property(n) || is_assertion_expression(n))
             && n.type_().is_some()
             && !is_const_assertion(n)
-        {
-            return true;
-        }
-        is_jsx_element(n) || is_jsx_expression(n)
     })
     .is_some()
 }

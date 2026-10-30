@@ -1641,7 +1641,7 @@ fn try_get_module_name_from_exports_or_imports(
                 extension_swapped_target = format!(
                     "{}{}",
                     tspath::remove_file_extension(target_file_path),
-                    deps::try_get_js_extension_for_file(target_file_path, options)
+                    deps::try_get_js_extension_for_file(target_file_path)
                 );
             }
             let can_try_ts_extension = prefer_ts_extension
@@ -1856,8 +1856,7 @@ fn try_get_module_name_from_exports_or_imports(
                             package_name,
                             &star_replacement(&declaration_file, leading_slice, trailing_slice),
                         );
-                        let js_extension =
-                            deps::try_get_js_extension_for_file(&declaration_file, options);
+                        let js_extension = deps::try_get_js_extension_for_file(&declaration_file);
                         if !js_extension.is_empty() {
                             return tspath::change_full_extension(&substituted, js_extension);
                         }

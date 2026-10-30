@@ -1197,9 +1197,7 @@ impl Checker {
             return true;
         }
         match node.kind() {
-            SyntaxKind::AsExpression
-            | SyntaxKind::JsxExpression
-            | SyntaxKind::ParenthesizedExpression => {
+            SyntaxKind::AsExpression | SyntaxKind::ParenthesizedExpression => {
                 // Go: `case KindAsExpression: if !IsConstAssertion(node) { break }; fallthrough`
                 if !(node.kind() == SyntaxKind::AsExpression && !is_const_assertion(node)) {
                     return self.elaborate_error(
@@ -1245,15 +1243,6 @@ impl Checker {
             }
             SyntaxKind::ArrowFunction => {
                 return self.elaborate_arrow_function(
-                    node,
-                    source,
-                    target,
-                    relation,
-                    diagnostic_output,
-                );
-            }
-            SyntaxKind::JsxAttributes => {
-                return self.elaborate_jsx_components(
                     node,
                     source,
                     target,
@@ -1380,7 +1369,6 @@ impl Checker {
                         Node::NIL,
                         name_type,
                         None,
-                        None,
                         diagnostic_output.as_deref_mut(),
                     ) || reported_error;
                 }
@@ -1398,7 +1386,6 @@ impl Checker {
                         prop.initializer(),
                         name_type,
                         message,
-                        None,
                         diagnostic_output.as_deref_mut(),
                     ) || reported_error;
                 }
@@ -1453,7 +1440,6 @@ impl Checker {
                 check_node,
                 name_type,
                 None,
-                None,
                 diagnostic_output.as_deref_mut(),
             ) || reported_error;
         }
@@ -1461,8 +1447,8 @@ impl Checker {
     }
 
     // Go: checker/relater.go:544 elaborateElement
-    // PORT: Go `diagnosticFactory func(prop *ast.Node) *ast.Diagnostic` (nil-able)
-    // is `Option<&mut dyn FnMut(&mut Checker, Node) -> Diagnostic>`.
+    // PORT: no `diagnosticFactory` parameter: only the JSX children
+    // elaboration passed one (JSX is deleted, R-11).
     pub fn elaborate_element(
         &mut self,
         source: TypeId,
@@ -1472,7 +1458,6 @@ impl Checker {
         next: Node,
         name_type: TypeId,
         error_message: Option<&'static Message>,
-        diagnostic_factory: Option<&mut dyn FnMut(&mut Checker, Node) -> Diagnostic>,
         mut diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> bool {
         let mut target_prop_type =
@@ -1524,10 +1509,7 @@ impl Checker {
             specific_source = self
                 .check_expression_for_mutable_location_with_contextual_type(next, source_prop_type);
         }
-        if let Some(diagnostic_factory) = diagnostic_factory {
-            // Use the custom diagnostic factory if provided (e.g., for JSX text children with dynamic error messages)
-            diags.push(diagnostic_factory(self, prop));
-        } else if self.exact_optional_property_types
+        if self.exact_optional_property_types
             && self.is_exact_optional_property_mismatch(specific_source, target_prop_type)
         {
             let specific_source_string = self.type_to_string(specific_source);
@@ -1838,15 +1820,11 @@ impl Checker {
     }
 
     // Go: checker/relater.go:695 hasCommonProperties
-    pub fn has_common_properties(
-        &mut self,
-        source: TypeId,
-        target: TypeId,
-        is_comparing_jsx_attributes: bool,
-    ) -> bool {
+    // PORT: no `isComparingJsxAttributes` parameter (JSX is deleted, R-11).
+    pub fn has_common_properties(&mut self, source: TypeId, target: TypeId) -> bool {
         for prop in self.get_properties_of_type(source) {
             let name = self.sym(prop).name.clone();
-            if self.is_known_property(target, &name, is_comparing_jsx_attributes) {
+            if self.is_known_property(target, &name) {
                 return true;
             }
         }
@@ -1865,16 +1843,11 @@ impl Checker {
      *    a property is considered known if it is known in any constituent type.
      * @param targetType a type to search a given name in
      * @param name a property name to search
-     * @param isComparingJsxAttributes a boolean flag indicating whether we are searching in JsxAttributesType
      */
+    // PORT: no `isComparingJsxAttributes` parameter (JSX is deleted, R-11).
     // PERF (jsxname1): `name` is the property symbol's `Name`, so the member
     // lookups compare name ids.
-    pub fn is_known_property(
-        &mut self,
-        target_type: TypeId,
-        name: &Name,
-        is_comparing_jsx_attributes: bool,
-    ) -> bool {
+    pub fn is_known_property(&mut self, target_type: TypeId, name: &Name) -> bool {
         if self.ty(target_type).flags.intersects(TypeFlags::OBJECT) {
             // For backwards compatibility a symbol-named property is satisfied by a string index signature. This
             // is incorrect and inconsistent with element access expressions, where it is an error, so eventually
@@ -1890,9 +1863,7 @@ impl Checker {
                     self.get_index_info_of_type(target_type, string_type)
                         .is_some()
                 }
-                || is_comparing_jsx_attributes && is_hyphenated_jsx_name(name)
             {
-                // For JSXAttributes, if the attribute has a hyphenated name, consider that the attribute to be known.
                 return true;
             }
         }
@@ -1902,7 +1873,7 @@ impl Checker {
             .intersects(TypeFlags::SUBSTITUTION)
         {
             let base_type = self.ty(target_type).as_substitution_type().base_type;
-            return self.is_known_property(base_type, name, is_comparing_jsx_attributes);
+            return self.is_known_property(base_type, name);
         }
         if self
             .ty(target_type)
@@ -1912,7 +1883,7 @@ impl Checker {
         {
             for i in 0..self.ty(target_type).types().len() {
                 let t = self.type_at(target_type, i);
-                if self.is_known_property(t, name, is_comparing_jsx_attributes) {
+                if self.is_known_property(t, name) {
                     return true;
                 }
             }
@@ -2291,11 +2262,6 @@ impl Checker {
         }
         TypeId::NIL
     }
-}
-
-// Go: checker/relater.go:743 isHyphenatedJsxName
-pub fn is_hyphenated_jsx_name(name: &str) -> bool {
-    name.contains('-')
 }
 
 #[cfg(test)]

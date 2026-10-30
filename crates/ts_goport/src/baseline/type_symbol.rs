@@ -389,7 +389,6 @@ fn write_type_or_symbol_with_checker(
             && !is_meta_property(node.parent())
             && !is_import_statement_name(node)
             && !is_export_statement_name(node)
-            && !is_intrinsic_jsx_tag(node, current_source_file)
         {
             type_string = file_checker
                 .ty(t)
@@ -561,23 +560,6 @@ pub fn is_export_statement_name(node: Node) -> bool {
         return true;
     }
     false
-}
-
-// Go: type_symbol_baseline.go:480 isIntrinsicJsxTag
-pub fn is_intrinsic_jsx_tag(node: Node, source_file: Node) -> bool {
-    let parent = node.parent();
-    if !(is_jsx_opening_element(parent)
-        || is_jsx_closing_element(parent)
-        || is_jsx_self_closing_element(parent))
-    {
-        return false;
-    }
-    if parent.tag_name() != node {
-        return false;
-    }
-    let text =
-        get_source_text_of_node_from_source_file(source_file, node, false /*includeTrivia*/);
-    is_intrinsic_jsx_name(&text)
 }
 
 #[cfg(test)]

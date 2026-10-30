@@ -109,30 +109,6 @@ impl Checker {
             SyntaxKind::ParenthesizedExpression => {
                 return self.is_context_sensitive(node.expression());
             }
-            SyntaxKind::JsxAttributes => {
-                return node
-                    .properties()
-                    .iter()
-                    .any(|p| self.is_context_sensitive(p))
-                    || is_jsx_opening_element(node.parent())
-                        && node
-                            .parent()
-                            .parent()
-                            .children()
-                            .nodes()
-                            .iter()
-                            .any(|ch| self.is_context_sensitive(ch));
-            }
-            SyntaxKind::JsxAttribute => {
-                // If there is no initializer, JSX attribute has a boolean value of true which is not context sensitive.
-                let initializer = node.initializer();
-                return initializer.is_some() && self.is_context_sensitive(initializer);
-            }
-            SyntaxKind::JsxExpression => {
-                // It is possible to that node.expression is undefined (e.g <div x={} />)
-                let expression = node.expression();
-                return expression.is_some() && self.is_context_sensitive(expression);
-            }
             SyntaxKind::YieldExpression => {
                 let expression = node.expression();
                 return expression.is_some() && self.is_context_sensitive(expression);
@@ -1160,16 +1136,12 @@ impl Checker {
         node: Node,
         check_mode: CheckMode,
     ) -> bool {
-        // Computing the contextual type for a child of a JSX element involves resolving the type of the
-        // element's tag name, so we exclude that here to avoid circularities.
         // If check mode has `CheckMode.RestBindingElement`, we skip binding pattern contextual types,
         // as we want the type of a rest element to be generic when possible.
-        if (is_identifier(node)
+        // PORT: Go also excludes a JSX tag name (JSX is deleted, R-11).
+        if is_identifier(node)
             || is_property_access_expression(node)
-            || is_element_access_expression(node))
-            && !((is_jsx_opening_element(node.parent())
-                || is_jsx_self_closing_element(node.parent()))
-                && node.parent().tag_name() == node)
+            || is_element_access_expression(node)
         {
             let context_flags = if check_mode.intersects(CheckMode::REST_BINDING_ELEMENT) {
                 ContextFlags::SKIP_BINDING_PATTERNS
@@ -1491,17 +1463,6 @@ impl Checker {
             SyntaxKind::MetaProperty => {
                 let t = self.check_expression(node);
                 self.ty(t).symbol
-            }
-            SyntaxKind::JsxNamespacedName => {
-                // PORT: Go `fallthrough` into default, which returns nil.
-                if is_jsx_tag_name(node) && is_jsx_intrinsic_tag_name(node) {
-                    let symbol = self.get_intrinsic_tag_symbol(node.parent());
-                    if symbol == self.unknown_symbol {
-                        return SymbolId::NIL;
-                    }
-                    return symbol;
-                }
-                SymbolId::NIL
             }
             _ => SymbolId::NIL,
         }

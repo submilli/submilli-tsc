@@ -10,7 +10,6 @@ use crate::printer::text_writer::get_default_indent_size;
 go_flags!(GetLiteralTextFlags, i32 {
     NONE = 0; // getLiteralTextFlagsNone
     NEVER_ASCII_ESCAPE = 1 << 0; // getLiteralTextFlagsNeverAsciiEscape
-    JSX_ATTRIBUTE_ESCAPE = 1 << 1; // getLiteralTextFlagsJsxAttributeEscape
     TERMINATE_UNTERMINATED_LITERALS = 1 << 2; // getLiteralTextFlagsTerminateUnterminatedLiterals
     ALLOW_NUMERIC_SEPARATOR = 1 << 3; // getLiteralTextFlagsAllowNumericSeparator
 });
@@ -24,16 +23,6 @@ impl QuoteChar {
     pub const SINGLE_QUOTE: Self = Self('\''); // QuoteCharSingleQuote
     pub const DOUBLE_QUOTE: Self = Self('"'); // QuoteCharDoubleQuote
     pub const BACKTICK: Self = Self('`'); // QuoteCharBacktick
-}
-
-// Go: printer/utilities.go:36 jsxEscapedCharsMap
-// PORT: the Go map becomes a match.
-fn jsx_escaped_chars_map(ch: char) -> Option<&'static str> {
-    match ch {
-        '"' => Some("&quot;"),
-        '\'' => Some("&apos;"),
-        _ => None,
-    }
 }
 
 // Go: printer/utilities.go:41 escapedCharsMap
@@ -56,14 +45,6 @@ fn escaped_chars_map(ch: char) -> Option<&'static str> {
         '\u{0085}' => "\\u0085", // nextLine
         _ => return None,
     })
-}
-
-// Go: printer/utilities.go:58 encodeJsxCharacterEntity
-fn encode_jsx_character_entity(b: &mut String, char_code: u32) {
-    let hex_char_code = format!("{char_code:X}");
-    b.push_str("&#x");
-    b.push_str(&hex_char_code);
-    b.push(';');
 }
 
 // Go: printer/utilities.go:65 encodeUtf16EscapeSequence
@@ -160,13 +141,11 @@ fn escape_string_worker_from(
         // This consists of the first 19 unprintable ASCII characters, canonical escapes, lineSeparator,
         // paragraphSeparator, and nextLine. The latter three are just desirable to suppress new lines in
         // the language service. These characters should be escaped when printing, and if any characters are added,
-        // `escapedCharsMap` and/or `jsxEscapedCharsMap` must be updated. Note that this *does not* include the 'delete'
+        // `escapedCharsMap` must be updated. Note that this *does not* include the 'delete'
         // character. There is no reason for this other than that JSON.stringify does not handle it either.
         // PORT: the Go switch becomes an if chain in the same case order.
         if ch == '\\' {
-            if !flags.intersects(GetLiteralTextFlags::JSX_ATTRIBUTE_ESCAPE) {
-                escape = true;
-            }
+            escape = true;
         } else if ch == '$' {
             if quote_char == QuoteChar::BACKTICK && i + 1 < s.len() && bytes[i + 1] == b'{' {
                 escape = true;
@@ -195,15 +174,7 @@ fn escape_string_worker_from(
                 b.push_str(&s[pos..i]);
             }
 
-            if flags.intersects(GetLiteralTextFlags::JSX_ATTRIBUTE_ESCAPE) {
-                if code == 0 {
-                    b.push_str("&#0;");
-                } else if let Some(m) = jsx_escaped_chars_map(ch) {
-                    b.push_str(m);
-                } else {
-                    encode_jsx_character_entity(b, code);
-                }
-            } else if ch == '\r'
+            if ch == '\r'
                 && quote_char == QuoteChar::BACKTICK
                 && i + 1 < s.len()
                 && bytes[i + 1] == b'\n'
@@ -260,18 +231,6 @@ pub fn escape_string(s: &str, quote_char: QuoteChar) -> String {
 pub(crate) fn escape_non_ascii_string(s: &str, quote_char: QuoteChar) -> String {
     let mut b = String::with_capacity(s.len() + 2);
     escape_string_worker(s, quote_char, GetLiteralTextFlags::NONE, &mut b);
-    b
-}
-
-// Go: printer/utilities.go:192 escapeJsxAttributeString
-pub(crate) fn escape_jsx_attribute_string(s: &str, quote_char: QuoteChar) -> String {
-    let mut b = String::with_capacity(s.len() + 2);
-    escape_string_worker(
-        s,
-        quote_char,
-        GetLiteralTextFlags::JSX_ATTRIBUTE_ESCAPE | GetLiteralTextFlags::NEVER_ASCII_ESCAPE,
-        &mut b,
-    );
     b
 }
 
@@ -697,7 +656,7 @@ pub(crate) fn get_containing_node_array(node: Node) -> NodeList {
         | SyntaxKind::TupleType
         | SyntaxKind::NamedImports
         | SyntaxKind::NamedExports => return parent.element_list(),
-        SyntaxKind::ObjectLiteralExpression | SyntaxKind::JsxAttributes => {
+        SyntaxKind::ObjectLiteralExpression => {
             return parent.property_list();
         }
         SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
@@ -707,16 +666,6 @@ pub(crate) fn get_containing_node_array(node: Node) -> NodeList {
                 return parent.type_argument_list();
             } else if node != parent.expression() {
                 return parent.argument_list();
-            }
-        }
-        SyntaxKind::JsxElement | SyntaxKind::JsxFragment => {
-            if is_jsx_child(node) {
-                return parent.children();
-            }
-        }
-        SyntaxKind::JsxOpeningElement | SyntaxKind::JsxSelfClosingElement => {
-            if is_type_node(node) {
-                return parent.type_argument_list();
             }
         }
         SyntaxKind::Block
@@ -1224,7 +1173,7 @@ mod tests {
         .expect_err("no panic");
         assert_eq!(
             payload.downcast_ref::<String>().map(String::as_str),
-            Some("Unexpected TypeParameter parent: 202")
+            Some("Unexpected TypeParameter parent: 199")
         );
     }
 
@@ -1242,8 +1191,6 @@ mod tests {
         let flag_sets = [
             GetLiteralTextFlags::NONE,
             GetLiteralTextFlags::NEVER_ASCII_ESCAPE,
-            GetLiteralTextFlags::JSX_ATTRIBUTE_ESCAPE,
-            GetLiteralTextFlags::JSX_ATTRIBUTE_ESCAPE | GetLiteralTextFlags::NEVER_ASCII_ESCAPE,
         ];
         let mut texts: Vec<String> = [
             "",

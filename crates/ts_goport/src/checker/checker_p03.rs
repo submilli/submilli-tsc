@@ -627,8 +627,7 @@ impl Checker {
             SyntaxKind::CallExpression
             | SyntaxKind::NewExpression
             | SyntaxKind::TaggedTemplateExpression
-            | SyntaxKind::Decorator
-            | SyntaxKind::JsxOpeningElement => {
+            | SyntaxKind::Decorator => {
                 // These node kinds are deferred checked when overload resolution fails. To save on work,
                 // we ensure the arguments are checked just once in a deferred way.
                 self.resolve_untyped_call(node);
@@ -648,12 +647,6 @@ impl Checker {
             SyntaxKind::TypeParameter => {
                 self.check_type_parameter_deferred(node);
             }
-            SyntaxKind::JsxSelfClosingElement => {
-                self.check_jsx_self_closing_element_deferred(node);
-            }
-            SyntaxKind::JsxElement => {
-                self.check_jsx_element_deferred(node);
-            }
             SyntaxKind::TypeAssertionExpression | SyntaxKind::AsExpression => {
                 self.check_assertion_deferred(node);
             }
@@ -665,7 +658,7 @@ impl Checker {
                     self.resolve_untyped_call(node);
                 }
             }
-            SyntaxKind::ObjectLiteralExpression | SyntaxKind::JsxAttributes => {
+            SyntaxKind::ObjectLiteralExpression => {
                 self.check_contextual_deprecations(node);
             }
             _ => {}

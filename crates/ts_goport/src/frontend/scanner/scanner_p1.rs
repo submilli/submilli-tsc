@@ -312,7 +312,6 @@ pub(crate) static TEXT_TO_PUNCTUATION: &[(&str, SyntaxKind)] = &[
     ("++", SyntaxKind::PlusPlusToken),
     ("--", SyntaxKind::MinusMinusToken),
     ("<<", SyntaxKind::LessThanLessThanToken),
-    ("</", SyntaxKind::LessThanSlashToken),
     (">>", SyntaxKind::GreaterThanGreaterThanToken),
     (">>>", SyntaxKind::GreaterThanGreaterThanGreaterThanToken),
     ("&", SyntaxKind::AmpersandToken),
@@ -551,7 +550,6 @@ impl Default for ScannerState<'_> {
 pub struct Scanner<'a> {
     pub(crate) text: &'a str,
     pub(crate) end: i32,
-    pub(crate) language_variant: LanguageVariant,
     pub(crate) script_target: ScriptTarget,
     pub(crate) on_error: Option<ErrorCallback>,
     pub(crate) skip_trivia: bool,
@@ -583,7 +581,6 @@ pub(crate) fn default_scanner<'a>() -> Scanner<'a> {
     Scanner {
         text: "",
         end: 0,
-        language_variant: LanguageVariant::STANDARD,
         script_target: ScriptTarget::NONE,
         on_error: None,
         skip_trivia: true,
@@ -856,11 +853,6 @@ impl<'a> Scanner<'a> {
         self.on_error = error_callback;
     }
 
-    // Go: scanner/scanner.go:406 SetLanguageVariant
-    pub fn set_language_variant(&mut self, language_variant: LanguageVariant) {
-        self.language_variant = language_variant;
-    }
-
     // Go: scanner/scanner.go:410 SetScriptTarget
     pub fn set_script_target(&mut self, script_target: ScriptTarget) {
         self.script_target = script_target;
@@ -1052,8 +1044,7 @@ impl<'a> Scanner<'a> {
                         }
                     }
                     Some(b'"' | b'\'') => {
-                        self.scanner_state.token_value =
-                            self.scan_string(false /*jsxAttributeString*/);
+                        self.scanner_state.token_value = self.scan_string();
                         self.scanner_state.token = SyntaxKind::StringLiteral;
                     }
                     Some(b'`') => {
@@ -1378,12 +1369,6 @@ impl<'a> Scanner<'a> {
                         } else if self.char_at(1) == i32::from(b'=') {
                             self.scanner_state.pos += 2;
                             self.scanner_state.token = SyntaxKind::LessThanEqualsToken;
-                        } else if self.language_variant == LanguageVariant::JSX
-                            && self.char_at(1) == i32::from(b'/')
-                            && self.char_at(2) != i32::from(b'*')
-                        {
-                            self.scanner_state.pos += 2;
-                            self.scanner_state.token = SyntaxKind::LessThanSlashToken;
                         } else {
                             self.scanner_state.pos += 1;
                             self.scanner_state.token = SyntaxKind::LessThanToken;

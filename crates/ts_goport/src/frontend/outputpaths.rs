@@ -80,12 +80,8 @@ pub fn get_output_paths_for_file(
     host: &dyn OutputPathsHost,
     force: ForceEmitPaths,
 ) -> OutputPaths {
-    let own_output_file_path = get_own_emit_output_file_path(
-        file_name,
-        options,
-        host,
-        get_output_extension(file_name, options.jsx),
-    );
+    let own_output_file_path =
+        get_own_emit_output_file_path(file_name, options, host, get_output_extension(file_name));
     let is_json_file = script_kind == ScriptKind::JSON;
     // If json file emits to the same location skip writing it, if emitDeclarationOnly skip writing it
     let is_json_emitted_to_same_location = is_json_file
@@ -187,7 +183,7 @@ pub fn get_output_js_file_name_worker(
 ) -> String {
     change_extension(
         &get_output_path_without_changing_extension(input_file_name, &options.out_dir, host),
-        get_output_extension(input_file_name, options.jsx),
+        get_output_extension(input_file_name),
     )
 }
 
@@ -210,13 +206,11 @@ pub fn get_output_declaration_file_name_worker(
 }
 
 // Go: outputpaths/outputpaths.go:145 GetOutputExtension
-pub fn get_output_extension(file_name: &str, jsx: JsxEmit) -> &'static str {
+// PORT: no `jsx` parameter. The `jsx` option is deleted (R-11), and only
+// `jsx: preserve` gave `.jsx`.
+pub fn get_output_extension(file_name: &str) -> &'static str {
     if file_extension_is(file_name, EXTENSION_JSON) {
         EXTENSION_JSON
-    } else if jsx == JsxEmit::PRESERVE
-        && file_extension_is_one_of(file_name, &[EXTENSION_JSX, EXTENSION_TSX])
-    {
-        EXTENSION_JSX
     } else if file_extension_is_one_of(file_name, &[EXTENSION_MTS, EXTENSION_MJS]) {
         EXTENSION_MJS
     } else if file_extension_is_one_of(file_name, &[EXTENSION_CTS, EXTENSION_CJS]) {

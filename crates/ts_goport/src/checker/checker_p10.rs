@@ -727,10 +727,6 @@ impl Checker {
         let kind = node.kind();
         let is_tagged_template = kind == SyntaxKind::TaggedTemplateExpression;
         let is_decorator = kind == SyntaxKind::Decorator;
-        let is_jsx_opening_or_self_closing_element = matches!(
-            kind,
-            SyntaxKind::JsxOpeningElement | SyntaxKind::JsxSelfClosingElement
-        );
         let is_instanceof = kind == SyntaxKind::BinaryExpression;
         let has_candidates_out_array = candidates_out_array.is_some();
         let report_errors = !self.is_inference_partially_blocked && !has_candidates_out_array;
@@ -743,7 +739,6 @@ impl Checker {
             && !is_instanceof
             && !(kind == SyntaxKind::CallExpression
                 && node.expression().kind() == SyntaxKind::SuperKeyword)
-            && kind != SyntaxKind::JsxOpeningFragment
         {
             // PERF: deferbody1. Go assigns the list and passes it on, with no
             // copy. Here the copy and the check of an empty list are skipped:
@@ -753,10 +748,7 @@ impl Checker {
             if !type_arguments.is_empty() {
                 s.type_arguments = type_arguments.iter().collect();
                 // We already perform checking on the type arguments on the class declaration itself.
-                if is_tagged_template
-                    || is_jsx_opening_or_self_closing_element
-                    || node.expression().kind() != SyntaxKind::SuperKeyword
-                {
+                if is_tagged_template || node.expression().kind() != SyntaxKind::SuperKeyword {
                     self.check_source_elements(type_arguments);
                 }
             }
@@ -1184,14 +1176,11 @@ impl Checker {
         signature: SignatureId,
         signature_help_trailing_comma: bool,
     ) -> bool {
-        if is_jsx_opening_fragment(node) {
-            return true;
-        }
         let arg_count: i32;
         let mut call_is_incomplete = false;
         // In incomplete call we want to be lenient when we have too few arguments
-        let mut effective_parameter_count = self.get_parameter_count(signature);
-        let mut effective_minimum_arguments = self.get_min_argument_count(signature);
+        let effective_parameter_count = self.get_parameter_count(signature);
+        let effective_minimum_arguments = self.get_min_argument_count(signature);
         if is_tagged_template_expression(node) {
             arg_count = args.len() as i32;
             let template = node.template();
@@ -1217,22 +1206,6 @@ impl Checker {
             arg_count = self.get_decorator_argument_count(node, signature);
         } else if is_binary_expression(node) {
             arg_count = 1;
-        } else if is_jsx_opening_like_element(node) {
-            call_is_incomplete = node.attributes().end() == node.end();
-            if call_is_incomplete {
-                return true;
-            }
-            arg_count = if effective_minimum_arguments == 0 {
-                args.len() as i32
-            } else {
-                1
-            };
-            effective_parameter_count = if args.is_empty() {
-                effective_parameter_count
-            } else {
-                1
-            }; // class may have argumentless ctor functions - still resolve ctor and compare vs props member type
-            effective_minimum_arguments = effective_minimum_arguments.min(1); // sfc may specify context argument - handled by framework and not typechecked
         } else if is_new_expression(node) && node.argument_list().is_nil() {
             // This only happens when we have something of the form: 'new C'
             return self.get_min_argument_count(signature) == 0;
@@ -1414,16 +1387,6 @@ impl Checker {
         report_errors: bool,
         mut diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> bool {
-        if is_jsx_call_like(node) {
-            return self.check_applicable_signature_for_jsx_call_like_element(
-                node,
-                signature,
-                relation,
-                check_mode,
-                report_errors,
-                diagnostic_output,
-            );
-        }
         let this_type = self.get_this_type_of_signature(signature);
         if this_type.is_some()
             && this_type != self.void_type

@@ -96,7 +96,6 @@ pub const INTERNAL_SYMBOL_NAME_GLOBAL: &str = "\u{FDD0}\u{10F7FE}global"; // Glo
 pub const INTERNAL_SYMBOL_NAME_MISSING: &str = "\u{FDD0}\u{10F7FE}missing"; // Indicates missing symbol
 pub const INTERNAL_SYMBOL_NAME_TYPE: &str = "\u{FDD0}\u{10F7FE}type"; // Anonymous type literal symbol
 pub const INTERNAL_SYMBOL_NAME_OBJECT: &str = "\u{FDD0}\u{10F7FE}object"; // Anonymous object literal declaration
-pub const INTERNAL_SYMBOL_NAME_JSX_ATTRIBUTES: &str = "\u{FDD0}\u{10F7FE}jsxAttributes"; // Anonymous JSX attributes object literal declaration
 pub const INTERNAL_SYMBOL_NAME_CLASS: &str = "\u{FDD0}\u{10F7FE}class"; // Unnamed class expression
 pub const INTERNAL_SYMBOL_NAME_FUNCTION: &str = "\u{FDD0}\u{10F7FE}function"; // Unnamed function expression
 pub const INTERNAL_SYMBOL_NAME_COMPUTED: &str = "\u{FDD0}\u{10F7FE}computed"; // Computed property name declaration with dynamic name
@@ -1395,9 +1394,6 @@ pub fn get_operator_precedence(
         | SyntaxKind::NoSubstitutionTemplateLiteral
         | SyntaxKind::TemplateExpression
         | SyntaxKind::OmittedExpression
-        | SyntaxKind::JsxElement
-        | SyntaxKind::JsxSelfClosingElement
-        | SyntaxKind::JsxFragment
         | SyntaxKind::MissingDeclaration => OperatorPrecedence::PRIMARY,
 
         // !!! By necessity, this differs from the old compiler to support emit. consider backporting

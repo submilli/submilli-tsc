@@ -539,11 +539,6 @@ impl Checker {
         false
     }
 
-    // Go: checker/checker.go:24118 isArrayOrTupleLikeType
-    pub fn is_array_or_tuple_like_type(&mut self, t: TypeId) -> bool {
-        self.is_array_like_type(t) || self.is_tuple_like_type(t)
-    }
-
     // Go: checker/checker.go:24122 isArrayOrTupleOrIntersection
     pub fn is_array_or_tuple_or_intersection(&self, t: TypeId) -> bool {
         let ty = self.ty(t);

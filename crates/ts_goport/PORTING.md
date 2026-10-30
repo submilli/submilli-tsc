@@ -1550,7 +1550,7 @@ each message and after each wake-up. Go `WaitForBackgroundTasks` runs
 
 - All code scans with the Go scanner `frontend::scanner::Scanner`.
 - Go `scanner.GetScannerForSourceFile(f, pos)` is
-  `scanner_ls::get_scanner_for_source_file(f, pos)` and
+  `scanner_ls::get_scanner_for_source_file(text, pos)` and
   `scanner.GetECMAPositionOfLineAndByteOffset` is
   `scanner_ls::get_ecma_position_of_line_and_byte_offset`. Other Go
   `scanner.X` free functions (`SkipTrivia`, `GetTokenPosOfNode`,

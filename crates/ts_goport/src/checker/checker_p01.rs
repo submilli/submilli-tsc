@@ -976,7 +976,6 @@ pub struct Checker {
     pub assertion_links: SparseLinkStore<Node, AssertionLinks>,
     pub array_literal_links: SparseLinkStore<Node, ArrayLiteralLinks>,
     pub switch_statement_links: SparseLinkStore<Node, Box<SwitchStatementLinks>>,
-    pub jsx_element_links: SparseLinkStore<Node, Box<JsxElementLinks>>,
     pub computed_name_links: SparseLinkStore<Node, Box<ComputedNameNodeLinks>>,
     pub symbol_reference_links: SparseLinkStore<SymbolId, SymbolReferenceLinks>,
     pub value_symbol_links: ValueSymbolLinkStore,
@@ -1045,8 +1044,6 @@ pub struct Checker {
     pub restrictive_mapper: MapperId,
     pub permissive_mapper: MapperId,
     pub empty_object_type: TypeId,
-    pub empty_jsx_object_type: TypeId,
-    pub empty_fresh_jsx_object_type: TypeId,
     pub empty_type_literal_type: TypeId,
     pub unknown_empty_object_type: TypeId,
     pub unknown_union_type: TypeId,
@@ -1208,8 +1205,6 @@ pub struct Checker {
     pub is_string_index_signature_only_type: TypeTestFn,
     pub mark_node_assignments: NodeTestFn,
     pub compare_types_assignable: TypeComparer,
-    pub _jsx_namespace: String,
-    pub _jsx_factory_entity: Node,
     pub skip_direct_inference_nodes: FxHashSet<Node>,
     pub packages_map: FxHashMap<String, bool>,
     pub active_mappers: Vec<MapperId>,
@@ -1501,7 +1496,6 @@ impl Checker {
             assertion_links: LinkStore::default(),
             array_literal_links: LinkStore::default(),
             switch_statement_links: LinkStore::default(),
-            jsx_element_links: LinkStore::default(),
             computed_name_links: LinkStore::default(),
             symbol_reference_links: LinkStore::default(),
             value_symbol_links: ValueSymbolLinkStore::default(),
@@ -1567,8 +1561,6 @@ impl Checker {
             restrictive_mapper: MapperId::NIL,
             permissive_mapper: MapperId::NIL,
             empty_object_type: TypeId::NIL,
-            empty_jsx_object_type: TypeId::NIL,
-            empty_fresh_jsx_object_type: TypeId::NIL,
             empty_type_literal_type: TypeId::NIL,
             unknown_empty_object_type: TypeId::NIL,
             unknown_union_type: TypeId::NIL,
@@ -1713,8 +1705,6 @@ impl Checker {
             is_string_index_signature_only_type: nil_type_test_fn(),
             mark_node_assignments: nil_node_test_fn(),
             compare_types_assignable: nil_type_comparer(),
-            _jsx_namespace: String::new(),
-            _jsx_factory_entity: Node::NIL,
             skip_direct_inference_nodes: FxHashSet::default(),
             packages_map: FxHashMap::default(),
             active_mappers: Vec::new(),
@@ -1922,20 +1912,6 @@ impl Checker {
                 c.permissive_mapper_worker(t)
             }));
         c.empty_object_type = c.new_anonymous_type(
-            SymbolId::NIL, /*symbol*/
-            SymbolTable::NIL,
-            &[],
-            &[],
-            &[],
-        );
-        c.empty_jsx_object_type = c.new_anonymous_type(
-            SymbolId::NIL, /*symbol*/
-            SymbolTable::NIL,
-            &[],
-            &[],
-            &[],
-        );
-        c.empty_fresh_jsx_object_type = c.new_anonymous_type(
             SymbolId::NIL, /*symbol*/
             SymbolTable::NIL,
             &[],

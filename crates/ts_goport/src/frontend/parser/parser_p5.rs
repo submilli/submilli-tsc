@@ -691,11 +691,6 @@ impl<'a> Parser<'a> {
         self.current_parent = Node::NIL;
     }
 
-    // Go: parser/parser.go:5980 nextTokenIsSlash
-    pub fn next_token_is_slash(&mut self) -> bool {
-        self.next_token() == SyntaxKind::SlashToken
-    }
-
     // Go: parser/parser.go:5984 scanTypeMemberStart
     pub fn scan_type_member_start(&mut self) -> bool {
         // Return true if we have the start of a signature member
@@ -1520,74 +1515,7 @@ pub fn extract_pragmas(comment_range: CommentRange, text: &str) -> Vec<Pragma> {
             return vec![new_pragma(comment_range, pragma_name, IndexMap::new())];
         }
     }
-    if comment_range.kind == SyntaxKind::MultiLineCommentTrivia {
-        let text = text.strip_suffix("*/").unwrap_or(text);
-        let mut pos: i32 = 2;
-        let mut pragmas = Vec::new();
-        loop {
-            pos = skip_to(text, pos, "@");
-            if pos < 0 {
-                break;
-            }
-            // Mirrors the /@(\S+)(\s+(?:\S.*)?)?$/gm pragma regex used by TypeScript: the '@'
-            // must be immediately followed by a non-whitespace pragma name, and the remainder
-            // of the line is consumed as that pragma's arguments. As a consequence, only the
-            // first '@'-token on a line is considered, so an unrelated '@token' earlier on the
-            // line (e.g. an email address) prevents a later '@jsx' on the same line from being
-            // treated as a pragma.
-            let name_pos = pos + 1;
-            let name_end = skip_non_blanks(text, name_pos);
-            if name_end == name_pos {
-                pos += 1;
-                continue;
-            }
-            let line_end = line_end_pos(text, pos);
-            let pragma_name = go_to_lower(&text[name_pos as usize..name_end as usize]);
-            if pragma_name == "jsx"
-                || pragma_name == "jsxfrag"
-                || pragma_name == "jsximportsource"
-                || pragma_name == "jsxruntime"
-            {
-                let start = skip_blanks(text, name_end);
-                let arg_end = skip_non_blanks(text, start);
-                if arg_end != start {
-                    let mut args: IndexMap<String, PragmaArgument> = IndexMap::with_capacity(1);
-                    args.insert(
-                        "factory".to_string(),
-                        PragmaArgument {
-                            name: "factory".to_string(),
-                            value: text[start as usize..arg_end as usize].to_string(),
-                            range: TextRange::new(
-                                comment_range.pos() + start,
-                                comment_range.pos() + arg_end,
-                            ),
-                        },
-                    );
-                    pragmas.push(new_pragma(comment_range, pragma_name, args));
-                }
-            }
-            pos = line_end;
-        }
-        return pragmas;
-    }
     Vec::new()
-}
-
-/// Go `strings.ToLower`.
-// PORT: Go maps each rune with `unicode.ToLower`, a one-rune mapping. Rust
-// `str::to_lowercase` uses multi-rune and context rules (U+0130, final
-// sigma). Map each char to its first lowercase char, and U+0130 to 'i' as Go
-// does.
-fn go_to_lower(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c == '\u{130}' {
-                'i'
-            } else {
-                c.to_lowercase().next().unwrap_or(c)
-            }
-        })
-        .collect()
 }
 
 // Go: parser/parser.go:6573 match
@@ -1604,40 +1532,6 @@ fn skip_blanks(text: &str, mut pos: i32) -> i32 {
         pos += 1;
     }
     pos
-}
-
-// Go: parser/parser.go:6584 skipNonBlanks
-fn skip_non_blanks(text: &str, mut pos: i32) -> i32 {
-    let bytes = text.as_bytes();
-    while (pos as usize) < bytes.len()
-        && !matches!(bytes[pos as usize], b' ' | b'\t' | b'\r' | b'\n')
-    {
-        pos += 1;
-    }
-    pos
-}
-
-// Go: parser/parser.go:6591 skipTo
-fn skip_to(text: &str, pos: i32, s: &str) -> i32 {
-    if pos as usize >= text.len() {
-        return -1;
-    }
-    match text[pos as usize..].find(s) {
-        Some(i) => pos + i as i32,
-        None => -1,
-    }
-}
-
-// Go: parser/parser.go:6602 lineEndPos
-fn line_end_pos(text: &str, mut pos: i32) -> i32 {
-    while (pos as usize) < text.len() {
-        let ch = text[pos as usize..].chars().next().unwrap_or('\0');
-        if is_line_break(ch) {
-            return pos;
-        }
-        pos += ch.len_utf8() as i32;
-    }
-    text.len() as i32
 }
 
 // Go: parser/parser.go:6613 extractName
@@ -1748,9 +1642,6 @@ impl<'a> Parser<'a> {
                             range: pragma.range,
                         });
                     }
-                }
-                "jsx" | "jsxfrag" | "jsximportsource" | "jsxruntime" => {
-                    // Nothing to do here
                 }
                 _ => panic!("Unhandled pragma kind: {}", pragma.name),
             }
@@ -2085,8 +1976,6 @@ impl<'a> Parser<'a> {
             SyntaxKind::CallExpression
             | SyntaxKind::NewExpression
             | SyntaxKind::ExpressionWithTypeArguments
-            | SyntaxKind::JsxSelfClosingElement
-            | SyntaxKind::JsxOpeningElement
             | SyntaxKind::TaggedTemplateExpression => {
                 let list = node.type_argument_list();
                 if !list.is_nil()

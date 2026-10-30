@@ -329,10 +329,6 @@ fn parse_compiler_options_worker(
         "inlineSourceMap" => all_options.inline_source_map = parse_tristate(value),
         "inlineSources" => all_options.inline_sources = parse_tristate(value),
         "isolatedDeclarations" => all_options.isolated_declarations = parse_tristate(value),
-        "jsx" => all_options.jsx = float_or_int32_to_flag(value, as_jsx_emit, JsxEmit),
-        "jsxFactory" => all_options.jsx_factory = parse_string(value),
-        "jsxFragmentFactory" => all_options.jsx_fragment_factory = parse_string(value),
-        "jsxImportSource" => all_options.jsx_import_source = parse_string(value),
         "lib" => {
             if let CompilerOptionsValue::StringList(lib) = value {
                 all_options.lib = Some(lib.clone());
@@ -425,7 +421,6 @@ fn parse_compiler_options_worker(
         "resolvePackageJsonImports" => {
             all_options.resolve_package_json_imports = parse_tristate(value)
         }
-        "reactNamespace" => all_options.react_namespace = parse_string(value),
         "rewriteRelativeImportExtensions" => {
             all_options.rewrite_relative_import_extensions = parse_tristate(value)
         }
@@ -493,13 +488,6 @@ fn parse_compiler_options_worker(
 
 // PORT: Go `value.(T)` for the enum types of `floatOrInt32ToFlag`. One
 // accessor per Go type argument.
-fn as_jsx_emit(value: &CompilerOptionsValue) -> Option<JsxEmit> {
-    if let CompilerOptionsValue::JsxEmit(v) = value {
-        Some(*v)
-    } else {
-        None
-    }
-}
 fn as_module_kind(value: &CompilerOptionsValue) -> Option<ModuleKind> {
     if let CompilerOptionsValue::ModuleKind(v) = value {
         Some(*v)
@@ -683,10 +671,6 @@ pub fn merge_compiler_options<'a>(
         inline_sources => "inlineSources",
         init => "init",
         incremental => "incremental",
-        jsx => "jsx",
-        jsx_factory => "jsxFactory",
-        jsx_fragment_factory => "jsxFragmentFactory",
-        jsx_import_source => "jsxImportSource",
         lib => "lib",
         lib_replacement => "libReplacement",
         map_root => "mapRoot",
@@ -723,7 +707,6 @@ pub fn merge_compiler_options<'a>(
         resolve_package_json_imports => "resolvePackageJsonImports",
         remove_comments => "removeComments",
         rewrite_relative_import_extensions => "rewriteRelativeImportExtensions",
-        react_namespace => "reactNamespace",
         root_dir => "rootDir",
         root_dirs => "rootDirs",
         skip_lib_check => "skipLibCheck",

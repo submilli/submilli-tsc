@@ -476,16 +476,6 @@ impl Checker {
             SyntaxKind::OmittedExpression => return self.undefined_widening_type,
             SyntaxKind::YieldExpression => return self.check_yield_expression(node),
             SyntaxKind::SyntheticExpression => return self.check_synthetic_expression(node),
-            SyntaxKind::JsxExpression => return self.check_jsx_expression(node, check_mode),
-            SyntaxKind::JsxElement => return self.check_jsx_element(node, check_mode),
-            SyntaxKind::JsxSelfClosingElement => {
-                return self.check_jsx_self_closing_element(node, check_mode);
-            }
-            SyntaxKind::JsxFragment => return self.check_jsx_fragment(node),
-            SyntaxKind::JsxAttributes => return self.check_jsx_attributes(node, check_mode),
-            SyntaxKind::JsxOpeningElement => {
-                panic!("Should never directly check a JsxOpeningElement")
-            }
             _ => {}
         }
         self.error_type
@@ -1589,15 +1579,6 @@ impl Checker {
             }
             SyntaxKind::Decorator => {
                 return self.resolve_decorator(node, candidates_out_array, check_mode);
-            }
-            SyntaxKind::JsxOpeningFragment
-            | SyntaxKind::JsxOpeningElement
-            | SyntaxKind::JsxSelfClosingElement => {
-                return self.resolve_jsx_opening_like_element(
-                    node,
-                    candidates_out_array,
-                    check_mode,
-                );
             }
             SyntaxKind::BinaryExpression => {
                 return self.resolve_instanceof_expression(node, candidates_out_array, check_mode);

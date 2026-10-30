@@ -1724,13 +1724,7 @@ impl Checker {
                     && self.is_weak_type(target)
                     && (self.get_properties_of_type_count(source) != 0
                         || self.type_has_call_or_construct_signatures(source));
-            let is_comparing_jsx_attributes = self
-                .ty(source)
-                .object_flags
-                .intersects(ObjectFlags::JSX_ATTRIBUTES);
-            if is_performing_common_property_checks
-                && !self.has_common_properties(source, target, is_comparing_jsx_attributes)
-            {
+            if is_performing_common_property_checks && !self.has_common_properties(source, target) {
                 if report_errors {
                     let source_string =
                         self.type_to_string_exported(if self.ty(original_source).alias.is_some() {
@@ -1842,14 +1836,10 @@ impl Checker {
             // Disable excess property checks on JS literals to simulate having an implicit "index signature" - but only outside of noImplicitAny
             return false;
         }
-        let is_comparing_jsx_attributes = self
-            .ty(source)
-            .object_flags
-            .intersects(ObjectFlags::JSX_ATTRIBUTES);
         let kind = r.borrow().kind;
         if (kind == RelationKind::Assignable || kind == RelationKind::Comparable)
             && (self.is_type_subset_of(self.global_object_type, target)
-                || (!is_comparing_jsx_attributes && self.is_empty_object_type(target)))
+                || self.is_empty_object_type(target))
         {
             return false;
         }
@@ -1869,15 +1859,9 @@ impl Checker {
         }
         let source_symbol = self.ty(source).symbol;
         for prop in self.get_properties_of_type(source) {
-            if self.should_check_as_excess_property(prop, source_symbol)
-                && !self.is_ignored_jsx_property(source, prop)
-            {
+            if self.should_check_as_excess_property(prop, source_symbol) {
                 let prop_symbol_name = self.sym(prop).name.clone();
-                if !self.is_known_property(
-                    reduced_target,
-                    &prop_symbol_name,
-                    is_comparing_jsx_attributes,
-                ) {
+                if !self.is_known_property(reduced_target, &prop_symbol_name) {
                     if report_errors {
                         // Report error in terms of object types in the target as those are the only ones
                         // we check in isKnownProperty.
@@ -1892,90 +1876,50 @@ impl Checker {
                         if error_node.is_nil() {
                             panic!("No errorNode in hasExcessProperties");
                         }
-                        if is_jsx_attributes(error_node)
-                            || is_jsx_opening_like_element(error_node)
-                            || is_jsx_opening_like_element(error_node.parent())
+                        // use the property's value declaration if the property is assigned inside the literal itself
+                        let mut object_literal_declaration = Node::NIL;
+                        if source_symbol.is_some() {
+                            object_literal_declaration = self
+                                .sym(source_symbol)
+                                .declarations
+                                .first()
+                                .copied()
+                                .unwrap_or(Node::NIL);
+                        }
+                        let mut suggestion = String::new();
+                        let value_declaration = self.sym(prop).value_declaration;
+                        if value_declaration.is_some()
+                            && is_object_literal_element(value_declaration)
+                            && find_ancestor(value_declaration, |d: Node| {
+                                d == object_literal_declaration
+                            })
+                            .is_some()
+                            && get_source_file_of_node(object_literal_declaration)
+                                == get_source_file_of_node(error_node)
                         {
-                            // JsxAttributes has an object-literal flag and undergo same type-assignablity check as normal object-literal.
-                            // However, using an object-literal error message will be very confusing to the users so we give different a message.
-                            let value_declaration = self.sym(prop).value_declaration;
-                            if value_declaration.is_some()
-                                && is_jsx_attribute(value_declaration)
-                                && get_source_file_of_node(error_node)
-                                    == get_source_file_of_node(value_declaration.name())
-                            {
-                                // Note that extraneous children (as in `<NoChild>extra</NoChild>`) don't pass this check,
-                                // since `children` is a Kind.PropertySignature instead of a Kind.JsxAttribute.
-                                r.borrow_mut().error_node = value_declaration.name();
-                            }
-                            let prop_name = self.symbol_to_string(prop);
-                            let suggestion_symbol = self
-                                .get_suggested_symbol_for_nonexistent_jsx_attribute(
-                                    &prop_name,
+                            let name = value_declaration.name();
+                            r.borrow_mut().error_node = name;
+                            if is_identifier(name) {
+                                suggestion = self.get_suggestion_for_nonexistent_property(
+                                    name.text(),
                                     error_target,
                                 );
-                            if suggestion_symbol.is_some() {
-                                let target_string = self.type_to_string_exported(error_target);
-                                let suggestion_string = self.symbol_to_string(suggestion_symbol);
-                                self.report_error(
-                                    r,
-                                    diag::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
-                                    args![prop_name, target_string, suggestion_string],
-                                );
-                            } else {
-                                let target_string = self.type_to_string_exported(error_target);
-                                self.report_error(
-                                    r,
-                                    diag::Property_0_does_not_exist_on_type_1,
-                                    args![prop_name, target_string],
-                                );
                             }
-                        } else {
-                            // use the property's value declaration if the property is assigned inside the literal itself
-                            let mut object_literal_declaration = Node::NIL;
-                            if source_symbol.is_some() {
-                                object_literal_declaration = self
-                                    .sym(source_symbol)
-                                    .declarations
-                                    .first()
-                                    .copied()
-                                    .unwrap_or(Node::NIL);
-                            }
-                            let mut suggestion = String::new();
-                            let value_declaration = self.sym(prop).value_declaration;
-                            if value_declaration.is_some()
-                                && is_object_literal_element(value_declaration)
-                                && find_ancestor(value_declaration, |d: Node| {
-                                    d == object_literal_declaration
-                                })
-                                .is_some()
-                                && get_source_file_of_node(object_literal_declaration)
-                                    == get_source_file_of_node(error_node)
-                            {
-                                let name = value_declaration.name();
-                                r.borrow_mut().error_node = name;
-                                if is_identifier(name) {
-                                    suggestion = self.get_suggestion_for_nonexistent_property(
-                                        name.text(),
-                                        error_target,
-                                    );
-                                }
-                            }
-                            let prop_string = self.symbol_to_string(prop);
-                            let target_string = self.type_to_string_exported(error_target);
-                            if !suggestion.is_empty() {
-                                self.report_error(
+                        }
+                        let prop_string = self.symbol_to_string(prop);
+                        let target_string = self.type_to_string_exported(error_target);
+                        if !suggestion.is_empty() {
+                            self.report_error(
                                     r,
                                     diag::Object_literal_may_only_specify_known_properties_but_0_does_not_exist_in_type_1_Did_you_mean_to_write_2,
                                     args![prop_string, target_string, suggestion],
                                 );
-                            } else {
-                                self.report_error(
+                        } else {
+                            self.report_error(
                                     r,
                                     diag::Object_literal_may_only_specify_known_properties_and_0_does_not_exist_in_type_1,
                                     args![prop_string, target_string],
                                 );
-                            }
                         }
                     }
                     return true;

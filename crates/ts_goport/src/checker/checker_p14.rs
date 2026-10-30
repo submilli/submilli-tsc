@@ -805,25 +805,14 @@ impl Checker {
                     && self.is_side_effect_free(left)
                     && !self.is_indirect_call(left.parent())
                 {
-                    let sf = get_source_file_of_node(left);
-                    let start = skip_trivia(&source_file_text(sf), left.pos());
-                    // PORT: Go `sf.Diagnostics()` is the parser diagnostics
-                    // field, read here from `source_file_info(sf).diagnostics`.
-                    let is_in_diag2657 = source_file_info(sf).diagnostics.iter().any(|d| {
-                        if d.code()
-                            != diag::JSX_expressions_must_have_one_parent_element.code() as i32
-                        {
-                            return false;
-                        }
-                        d.loc().contains(start)
-                    });
-                    if !is_in_diag2657 {
-                        self.error(
-                            left,
-                            diag::Left_side_of_comma_operator_is_unused_and_has_no_side_effects,
-                            args![],
-                        );
-                    }
+                    // PORT: Go skips a comma inside a TS2657 parse error ("JSX
+                    // expressions must have one parent element"); the JSX
+                    // parser that reported it is deleted (R-11).
+                    self.error(
+                        left,
+                        diag::Left_side_of_comma_operator_is_unused_and_has_no_side_effects,
+                        args![],
+                    );
                 }
                 right_type
             }
@@ -1518,8 +1507,6 @@ impl Checker {
             | SyntaxKind::BigIntLiteral
             | SyntaxKind::ClassExpression
             | SyntaxKind::FunctionExpression
-            | SyntaxKind::JsxElement
-            | SyntaxKind::JsxSelfClosingElement
             | SyntaxKind::ObjectLiteralExpression
             | SyntaxKind::RegularExpressionLiteral => {
                 return PredicateSemantics::ALWAYS;
@@ -1750,9 +1737,7 @@ impl Checker {
             | SyntaxKind::ArrayLiteralExpression
             | SyntaxKind::ObjectLiteralExpression
             | SyntaxKind::TypeOfExpression
-            | SyntaxKind::NonNullExpression
-            | SyntaxKind::JsxSelfClosingElement
-            | SyntaxKind::JsxElement => true,
+            | SyntaxKind::NonNullExpression => true,
             SyntaxKind::PrefixUnaryExpression => {
                 // Unary operators ~, !, +, and - have no side effects.
                 // The rest do.

@@ -28,24 +28,12 @@ pub(crate) fn parsed_kind_and_flags(node: Node) -> (SyntaxKind, NodeFlags) {
     }
 }
 
-// Go: parser/utilities.go:11 getLanguageVariant
-pub fn get_language_variant(script_kind: ScriptKind) -> LanguageVariant {
-    match script_kind {
-        // .tsx and .jsx files are treated as jsx language variant.
-        ScriptKind::TSX | ScriptKind::JSX | ScriptKind::JS | ScriptKind::JSON => {
-            LanguageVariant::JSX
-        }
-        _ => LanguageVariant::STANDARD,
-    }
-}
-
 // Go: parser/utilities.go:20 tokenIsIdentifierOrKeyword
-// Go: parser/utilities.go:24 tokenIsIdentifierOrKeywordOrGreaterThan
-// PORT: the same two functions from Go checker/utilities.go are already
-// public in `checker/utilities_p1.rs` (`token_is_identifier_or_keyword`,
-// `token_is_identifier_or_keyword_or_greater_than`) with the same bodies. A
-// second public copy would make the prelude glob ambiguous, so the parser
-// uses those.
+// PORT: the same function from Go checker/utilities.go is already public in
+// `checker/utilities_p1.rs` (`token_is_identifier_or_keyword`) with the same
+// body. A second public copy would make the prelude glob ambiguous, so the
+// parser uses that. Go `tokenIsIdentifierOrKeywordOrGreaterThan`
+// (parser/utilities.go:24) only served JSX parsing (deleted, R-11).
 
 // Go: parser/utilities.go:28 GetJSDocCommentRanges
 // PORT: Go appends to the `commentRanges` slice and filters it in place
@@ -114,7 +102,6 @@ pub struct SourceFileParseOptions {
 // Go: ast/parseoptions.go:14 ExternalModuleIndicatorOptions
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExternalModuleIndicatorOptions {
-    pub jsx: bool,
     pub force: bool,
 }
 
@@ -130,17 +117,12 @@ pub fn get_external_module_indicator_options(
 
     match options.get_emit_module_detection_kind() {
         // All non-declaration files are modules, declaration files still do the usual isFileProbablyExternalModule
-        ModuleDetectionKind::FORCE => ExternalModuleIndicatorOptions {
-            jsx: false,
-            force: true,
-        },
+        ModuleDetectionKind::FORCE => ExternalModuleIndicatorOptions { force: true },
         // Files are modules if they have imports, exports, or import.meta
         ModuleDetectionKind::LEGACY => ExternalModuleIndicatorOptions::default(),
         // If module is nodenext or node16, all esm format files are modules
-        // If jsx is react-jsx or react-jsxdev then jsx tags force module-ness
         // otherwise, the presence of import or export statments (or import.meta) implies module-ness
         ModuleDetectionKind::AUTO => ExternalModuleIndicatorOptions {
-            jsx: options.jsx == JsxEmit::REACT_JSX || options.jsx == JsxEmit::REACT_JSX_DEV,
             force: is_file_forced_to_be_module_by_format(file_name, options, metadata),
         },
         _ => ExternalModuleIndicatorOptions::default(),
@@ -208,13 +190,6 @@ fn get_external_module_indicator(
     }
 
     MODULE_INDICATOR_OPTIONS_READ.with(|read| read.set(true));
-    if opts.jsx {
-        let node = is_file_module_from_using_jsx_tag(file.root);
-        if node.is_some() {
-            return node;
-        }
-    }
-
     if opts.force {
         return file.root;
     }
@@ -309,35 +284,4 @@ fn find_child_node(root: Node, check: fn(Node) -> bool) -> Node {
     let mut result = Node::NIL;
     visit(root, check, &mut result);
     result
-}
-
-// Go: ast/parseoptions.go:122 isFileModuleFromUsingJSXTag
-fn is_file_module_from_using_jsx_tag(file: Node) -> Node {
-    walk_tree_for_jsx_tags(file)
-}
-
-// Go: ast/parseoptions.go:129 walkTreeForJSXTags
-// This is a somewhat unavoidable full tree walk to locate a JSX tag - `import.meta` requires the same,
-// but we avoid that walk (or parts of it) if at all possible using the `PossiblyContainsImportMeta` node flag.
-// Unfortunately, there's no `NodeFlag` space to do the same for JSX.
-fn walk_tree_for_jsx_tags(node: Node) -> Node {
-    fn visitor(node: Node, found: &mut Node) -> bool {
-        if found.is_some() {
-            return true;
-        }
-        if !node
-            .subtree_facts()
-            .intersects(SubtreeFacts::SUBTREE_CONTAINS_JSX)
-        {
-            return false;
-        }
-        if is_jsx_opening_like_element(node) || is_jsx_fragment(node) {
-            *found = node;
-            return true;
-        }
-        node.for_each_child(|child| visitor(child, found))
-    }
-    let mut found = Node::NIL;
-    visitor(node, &mut found);
-    found
 }

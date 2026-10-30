@@ -691,18 +691,6 @@ impl Node {
             NodeData::PartiallyEmittedExpression(_) => {
                 visit_each_child_partially_emitted_expression(node, v)
             }
-            NodeData::JsxElement(_) => visit_each_child_jsx_element(node, v),
-            NodeData::JsxAttributes(_) => visit_each_child_jsx_attributes(node, v),
-            NodeData::JsxNamespacedName(_) => visit_each_child_jsx_namespaced_name(node, v),
-            NodeData::JsxOpeningElement(_) => visit_each_child_jsx_opening_element(node, v),
-            NodeData::JsxSelfClosingElement(_) => {
-                visit_each_child_jsx_self_closing_element(node, v)
-            }
-            NodeData::JsxFragment(_) => visit_each_child_jsx_fragment(node, v),
-            NodeData::JsxAttribute(_) => visit_each_child_jsx_attribute(node, v),
-            NodeData::JsxSpreadAttribute(_) => visit_each_child_jsx_spread_attribute(node, v),
-            NodeData::JsxClosingElement(_) => visit_each_child_jsx_closing_element(node, v),
-            NodeData::JsxExpression(_) => visit_each_child_jsx_expression(node, v),
             NodeData::SyntaxList(_) => visit_each_child_syntax_list(node, v),
             NodeData::JsDoc(_) => visit_each_child_js_doc(node, v),
             NodeData::JsDocTypeExpression(_) => visit_each_child_js_doc_type_expression(node, v),
@@ -2000,86 +1988,6 @@ fn visit_each_child_partially_emitted_expression<V: ChildVisitor + ?Sized>(
     let expression = v.visit_node_hooked(node.expression());
     v.factory()
         .update_partially_emitted_expression(node, expression)
-}
-
-// Go: ast/ast_generated.go:6446 (node *JsxElement) VisitEachChild
-fn visit_each_child_jsx_element<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let opening_element = v.visit_node_hooked(node.opening_element());
-    let children = v.visit_nodes_hooked(node.children());
-    let closing_element = v.visit_node_hooked(node.closing_element());
-    v.factory()
-        .update_jsx_element(node, opening_element, children, closing_element)
-}
-
-// Go: ast/ast_generated.go:6486 (node *JsxAttributes) VisitEachChild
-fn visit_each_child_jsx_attributes<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let properties = v.visit_nodes_hooked(node.property_list());
-    v.factory().update_jsx_attributes(node, properties)
-}
-
-// Go: ast/ast_generated.go:6527 (node *JsxNamespacedName) VisitEachChild
-fn visit_each_child_jsx_namespaced_name<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let namespace = v.visit_node_hooked(node.namespace());
-    let name = v.visit_node_hooked(node.name());
-    v.factory()
-        .update_jsx_namespaced_name(node, namespace, name)
-}
-
-// Go: ast/ast_generated.go:6574 (node *JsxOpeningElement) VisitEachChild
-fn visit_each_child_jsx_opening_element<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let tag_name = v.visit_node_hooked(node.tag_name());
-    let type_arguments = v.visit_nodes_hooked(node.type_argument_list());
-    let attributes = v.visit_node_hooked(node.attributes());
-    v.factory()
-        .update_jsx_opening_element(node, tag_name, type_arguments, attributes)
-}
-
-// Go: ast/ast_generated.go:6617 (node *JsxSelfClosingElement) VisitEachChild
-fn visit_each_child_jsx_self_closing_element<V: ChildVisitor + ?Sized>(
-    node: Node,
-    v: &mut V,
-) -> Node {
-    let tag_name = v.visit_node_hooked(node.tag_name());
-    let type_arguments = v.visit_nodes_hooked(node.type_argument_list());
-    let attributes = v.visit_node_hooked(node.attributes());
-    v.factory()
-        .update_jsx_self_closing_element(node, tag_name, type_arguments, attributes)
-}
-
-// Go: ast/ast_generated.go:6660 (node *JsxFragment) VisitEachChild
-fn visit_each_child_jsx_fragment<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let opening_fragment = v.visit_node_hooked(node.opening_fragment());
-    let children = v.visit_nodes_hooked(node.children());
-    let closing_fragment = v.visit_node_hooked(node.closing_fragment());
-    v.factory()
-        .update_jsx_fragment(node, opening_fragment, children, closing_fragment)
-}
-
-// Go: ast/ast_generated.go:6744 (node *JsxAttribute) VisitEachChild
-fn visit_each_child_jsx_attribute<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let name = v.visit_node_hooked(node.name());
-    let initializer = v.visit_node_hooked(node.initializer());
-    v.factory().update_jsx_attribute(node, name, initializer)
-}
-
-// Go: ast/ast_generated.go:6788 (node *JsxSpreadAttribute) VisitEachChild
-fn visit_each_child_jsx_spread_attribute<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let expression = v.visit_node_hooked(node.expression());
-    v.factory().update_jsx_spread_attribute(node, expression)
-}
-
-// Go: ast/ast_generated.go:6826 (node *JsxClosingElement) VisitEachChild
-fn visit_each_child_jsx_closing_element<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let tag_name = v.visit_node_hooked(node.tag_name());
-    v.factory().update_jsx_closing_element(node, tag_name)
-}
-
-// Go: ast/ast_generated.go:6866 (node *JsxExpression) VisitEachChild
-fn visit_each_child_jsx_expression<V: ChildVisitor + ?Sized>(node: Node, v: &mut V) -> Node {
-    let dot_dot_dot_token = v.visit_node_hooked(node.dot_dot_dot_token());
-    let expression = v.visit_node_hooked(node.expression());
-    v.factory()
-        .update_jsx_expression(node, dot_dot_dot_token, expression)
 }
 
 // Go: ast/ast_generated.go:6930 (node *SyntaxList) VisitEachChild

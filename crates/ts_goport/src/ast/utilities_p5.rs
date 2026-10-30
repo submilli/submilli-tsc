@@ -62,21 +62,6 @@ pub fn is_decorator_target(
     )
 }
 
-// Go: ast/utilities.go:3789 IsJsxOpeningLikeElementTagName
-pub fn is_jsx_opening_like_element_tag_name(
-    node: Node,
-    include_element_access: bool,
-    skip_past_outer_expressions: bool,
-) -> bool {
-    is_callee_worker(
-        node,
-        is_jsx_opening_like_element,
-        select_tag_name_of_jsx_opening_like_element,
-        include_element_access,
-        skip_past_outer_expressions,
-    )
-}
-
 // Go: ast/utilities.go:3793 isCalleeWorker
 // PORT: Go func params become plain `fn` pointers; all callers pass package functions.
 pub fn is_callee_worker(
@@ -152,18 +137,11 @@ pub fn has_question_token(node: Node) -> bool {
     is_question_token(node.question_token())
 }
 
-// Go: ast/utilities.go:3840 IsJsxOpeningLikeElement
-pub fn is_jsx_opening_like_element(node: Node) -> bool {
-    is_jsx_opening_element(node) || is_jsx_self_closing_element(node)
-}
-
 // Go: ast/utilities.go:3844 GetInvokedExpression
 pub fn get_invoked_expression(node: Node) -> Node {
     match node.kind() {
         SyntaxKind::TaggedTemplateExpression => node.tag(),
-        SyntaxKind::JsxOpeningElement | SyntaxKind::JsxSelfClosingElement => node.tag_name(),
         SyntaxKind::BinaryExpression => node.right(),
-        SyntaxKind::JsxOpeningFragment => node,
         _ => node.expression(),
     }
 }
@@ -268,19 +246,6 @@ impl HasFileNameImpl {
     pub fn path(&self) -> String {
         self.path.clone()
     }
-}
-
-// Go: ast/utilities.go:3914 GetSemanticJsxChildren
-pub fn get_semantic_jsx_children(children: &[Node]) -> Vec<Node> {
-    children
-        .iter()
-        .copied()
-        .filter(|i| match i.kind() {
-            SyntaxKind::JsxExpression => i.expression().is_some(),
-            SyntaxKind::JsxText => !i.contains_only_trivia_white_spaces(),
-            _ => true,
-        })
-        .collect()
 }
 
 // Returns true if the node kind has a comment property.
@@ -1087,27 +1052,6 @@ pub fn get_rest_parameter_element_type(node: Node) -> Node {
         };
     }
     Node::NIL
-}
-
-// Go: ast/utilities.go:4586 TagNamesAreEquivalent
-pub fn tag_names_are_equivalent(lhs: Node, rhs: Node) -> bool {
-    if lhs.kind() != rhs.kind() {
-        return false;
-    }
-    match lhs.kind() {
-        SyntaxKind::Identifier => return lhs.text() == rhs.text(),
-        SyntaxKind::ThisKeyword => return true,
-        SyntaxKind::JsxNamespacedName => {
-            return lhs.namespace().text() == rhs.namespace().text()
-                && lhs.name().text() == rhs.name().text();
-        }
-        SyntaxKind::PropertyAccessExpression => {
-            return lhs.name().text() == rhs.name().text()
-                && tag_names_are_equivalent(lhs.expression(), rhs.expression());
-        }
-        _ => {}
-    }
-    panic!("Unhandled case in TagNamesAreEquivalent");
 }
 
 // Go: ast/utilities.go:4605 IsTagName

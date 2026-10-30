@@ -299,7 +299,6 @@ impl NodeFactory {
         match text_source_node.kind() {
             SyntaxKind::Identifier
             | SyntaxKind::PrivateIdentifier
-            | SyntaxKind::JsxNamespacedName
             | SyntaxKind::StringLiteral
             | SyntaxKind::NumericLiteral
             | SyntaxKind::BigIntLiteral

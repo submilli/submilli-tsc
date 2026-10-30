@@ -121,9 +121,6 @@ impl Checker {
             SyntaxKind::TaggedTemplateExpression => {
                 return self.get_deprecated_suggestion_node(node.tag());
             }
-            SyntaxKind::JsxOpeningElement | SyntaxKind::JsxSelfClosingElement => {
-                return self.get_deprecated_suggestion_node(node.tag_name());
-            }
             SyntaxKind::ElementAccessExpression => {
                 return node.argument_expression();
             }

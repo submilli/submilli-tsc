@@ -81,12 +81,6 @@ impl NodeData<'_> {
             Self::ConstructorTypeNode(_) => kind == SyntaxKind::ConstructorType,
             Self::TemplateLiteralTypeNode(_) => kind == SyntaxKind::TemplateLiteralType,
             Self::ImportTypeNode(_) => kind == SyntaxKind::ImportType,
-            Self::JsxText(_) => {
-                matches!(
-                    kind,
-                    SyntaxKind::JsxText | SyntaxKind::JsxTextAllWhiteSpaces
-                )
-            }
             _ => self.schema_name() == kind.as_str(),
         }
     }
@@ -227,10 +221,10 @@ mod tests {
 
     #[test]
     fn arena_assigns_stable_dense_node_ids() {
-        assert_eq!(NodeData::SCHEMA_NODE_COUNT, 192);
+        assert_eq!(NodeData::SCHEMA_NODE_COUNT, 179);
         assert_eq!(NodeData::SCHEMA_BASE_COUNT, 35);
-        assert_eq!(NodeData::SCHEMA_NODE_ALIAS_COUNT, 72);
-        assert_eq!(NodeData::SCHEMA_LIST_ALIAS_COUNT, 23);
+        assert_eq!(NodeData::SCHEMA_NODE_ALIAS_COUNT, 66);
+        assert_eq!(NodeData::SCHEMA_LIST_ALIAS_COUNT, 21);
 
         let mut arena = NodeArena::new();
         arena.set_source_text("const value = 1;");

@@ -105,7 +105,7 @@ impl Node {
     }
 
     // Go: ast/ast_generated.go:187 TokenFlags
-    /// Go `node.AsX().TokenFlags` for: StringLiteral, NumericLiteral, BigIntLiteral, RegularExpressionLiteral, NoSubstitutionTemplateLiteral, TemplateHead, TemplateMiddle, TemplateTail, JsxText.
+    /// Go `node.AsX().TokenFlags` for: StringLiteral, NumericLiteral, BigIntLiteral, RegularExpressionLiteral, NoSubstitutionTemplateLiteral, TemplateHead, TemplateMiddle, TemplateTail.
     #[must_use]
     pub fn token_flags(self) -> TokenFlags {
         with_data!(self, |d| match d {
@@ -117,7 +117,6 @@ impl Node {
             NodeData::TemplateHead(d) => TokenFlags(d.token_flags.0 as i32),
             NodeData::TemplateMiddle(d) => TokenFlags(d.token_flags.0 as i32),
             NodeData::TemplateTail(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::JsxText(d) => TokenFlags(d.token_flags.0 as i32),
             _ => field_panic(self, "TokenFlags"),
         })
     }
@@ -384,7 +383,7 @@ impl Node {
     }
 
     // Go: ast/ast_generated.go:1902 DotDotDotToken
-    /// Go `node.AsX().DotDotDotToken` for: ParameterDeclaration, BindingElement, NamedTupleMember, JsxExpression.
+    /// Go `node.AsX().DotDotDotToken` for: ParameterDeclaration, BindingElement, NamedTupleMember.
     #[must_use]
     pub fn dot_dot_dot_token(self) -> Node {
         with_child_ids!(self, |d, ids| match d {
@@ -395,7 +394,6 @@ impl Node {
                 Node::NIL
             }
             NodeData::NamedTupleMember(d) => ids.opt(d.dot_dot_dot_token),
-            NodeData::JsxExpression(d) => ids.opt(d.dot_dot_dot_token),
             _ => field_panic(self, "DotDotDotToken"),
         })
     }
@@ -771,66 +769,6 @@ impl Node {
         with_child_ids!(self, |d, ids| match d {
             NodeData::SyntheticExpression(d) => ids.opt(d.tuple_name_source),
             _ => field_panic(self, "TupleNameSource"),
-        })
-    }
-
-    // Go: ast/ast_generated.go:6422 OpeningElement
-    /// Go `node.AsX().OpeningElement` for: JsxElement.
-    #[must_use]
-    pub fn opening_element(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::JsxElement(d) => ids.node(d.opening_element),
-            _ => field_panic(self, "OpeningElement"),
-        })
-    }
-
-    // Go: ast/ast_generated.go:6424 ClosingElement
-    /// Go `node.AsX().ClosingElement` for: JsxElement.
-    #[must_use]
-    pub fn closing_element(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::JsxElement(d) => ids.node(d.closing_element),
-            _ => field_panic(self, "ClosingElement"),
-        })
-    }
-
-    // Go: ast/ast_generated.go:6505 Namespace
-    /// Go `node.AsX().Namespace` for: JsxNamespacedName.
-    #[must_use]
-    pub fn namespace(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::JsxNamespacedName(d) => ids.node(d.namespace),
-            _ => field_panic(self, "Namespace"),
-        })
-    }
-
-    // Go: ast/ast_generated.go:6636 OpeningFragment
-    /// Go `node.AsX().OpeningFragment` for: JsxFragment.
-    #[must_use]
-    pub fn opening_fragment(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::JsxFragment(d) => ids.node(d.opening_fragment),
-            _ => field_panic(self, "OpeningFragment"),
-        })
-    }
-
-    // Go: ast/ast_generated.go:6638 ClosingFragment
-    /// Go `node.AsX().ClosingFragment` for: JsxFragment.
-    #[must_use]
-    pub fn closing_fragment(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::JsxFragment(d) => ids.node(d.closing_fragment),
-            _ => field_panic(self, "ClosingFragment"),
-        })
-    }
-
-    // Go: ast/ast_generated.go:6885 ContainsOnlyTriviaWhiteSpaces
-    /// Go `node.AsX().ContainsOnlyTriviaWhiteSpaces` for: JsxText.
-    #[must_use]
-    pub fn contains_only_trivia_white_spaces(self) -> bool {
-        with_data!(self, |d| match d {
-            NodeData::JsxText(d) => d.contains_only_trivia_white_spaces,
-            _ => field_panic(self, "ContainsOnlyTriviaWhiteSpaces"),
         })
     }
 
@@ -2024,97 +1962,6 @@ pub fn is_partially_emitted_expression(node: Node) -> bool {
     node.kind() == SyntaxKind::PartiallyEmittedExpression
 }
 
-// Go: ast/ast_generated.go:6454 IsJsxElement
-#[inline]
-#[must_use]
-pub fn is_jsx_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxElement
-}
-
-// Go: ast/ast_generated.go:6494 IsJsxAttributes
-#[inline]
-#[must_use]
-pub fn is_jsx_attributes(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxAttributes
-}
-
-// Go: ast/ast_generated.go:6539 IsJsxNamespacedName
-#[inline]
-#[must_use]
-pub fn is_jsx_namespaced_name(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxNamespacedName
-}
-
-// Go: ast/ast_generated.go:6582 IsJsxOpeningElement
-#[inline]
-#[must_use]
-pub fn is_jsx_opening_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxOpeningElement
-}
-
-// Go: ast/ast_generated.go:6625 IsJsxSelfClosingElement
-#[inline]
-#[must_use]
-pub fn is_jsx_self_closing_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxSelfClosingElement
-}
-
-// Go: ast/ast_generated.go:6668 IsJsxFragment
-#[inline]
-#[must_use]
-pub fn is_jsx_fragment(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxFragment
-}
-
-// Go: ast/ast_generated.go:6689 IsJsxOpeningFragment
-#[inline]
-#[must_use]
-pub fn is_jsx_opening_fragment(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxOpeningFragment
-}
-
-// Go: ast/ast_generated.go:6710 IsJsxClosingFragment
-#[inline]
-#[must_use]
-pub fn is_jsx_closing_fragment(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxClosingFragment
-}
-
-// Go: ast/ast_generated.go:6756 IsJsxAttribute
-#[inline]
-#[must_use]
-pub fn is_jsx_attribute(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxAttribute
-}
-
-// Go: ast/ast_generated.go:6796 IsJsxSpreadAttribute
-#[inline]
-#[must_use]
-pub fn is_jsx_spread_attribute(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxSpreadAttribute
-}
-
-// Go: ast/ast_generated.go:6834 IsJsxClosingElement
-#[inline]
-#[must_use]
-pub fn is_jsx_closing_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxClosingElement
-}
-
-// Go: ast/ast_generated.go:6874 IsJsxExpression
-#[inline]
-#[must_use]
-pub fn is_jsx_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxExpression
-}
-
-// Go: ast/ast_generated.go:6900 IsJsxText
-#[inline]
-#[must_use]
-pub fn is_jsx_text(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsxText
-}
-
 // Go: ast/ast_generated.go:6939 IsSyntaxList
 #[inline]
 #[must_use]
@@ -2551,22 +2398,6 @@ pub fn is_keyword_expression_kind(kind: SyntaxKind) -> bool {
 pub fn is_token_kind(kind: SyntaxKind) -> bool {
     (kind as u16) >= (SyntaxKind::FIRST_TOKEN as u16)
         && (kind as u16) <= (SyntaxKind::LAST_TOKEN as u16)
-}
-
-// Go: ast/ast_generated.go:13593 IsJsxTokenKind
-#[inline]
-#[must_use]
-pub fn is_jsx_token_kind(kind: SyntaxKind) -> bool {
-    match kind {
-        SyntaxKind::LessThanSlashToken
-        | SyntaxKind::EndOfFile
-        | SyntaxKind::ConflictMarkerTrivia
-        | SyntaxKind::JsxText
-        | SyntaxKind::JsxTextAllWhiteSpaces
-        | SyntaxKind::OpenBraceToken
-        | SyntaxKind::LessThanToken => true,
-        _ => false,
-    }
 }
 
 // Go: ast/ast_generated.go:13601 IsJSDocNodeKind

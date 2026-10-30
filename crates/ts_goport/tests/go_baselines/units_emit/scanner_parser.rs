@@ -182,7 +182,7 @@ fn test_parse_static_source_phase_import() {
     let mut t = Subtests::new("TestParseStaticSourcePhaseImport");
     for &(name, source, phase_modifier, binding_name, has_attributes) in tests {
         t.run(name, || {
-            let file = parse_type_script(source, false);
+            let file = parse_type_script(source);
             check_diagnostics(file)?;
             let statements = file.statements();
             assert_eq!(statements.len(), 1);
@@ -206,7 +206,7 @@ fn test_parse_static_source_phase_import() {
 // Go: parser/parser_test.go:267 TestParseSourceAsImportEqualsBinding (ts#63915)
 #[test]
 fn test_parse_source_as_import_equals_binding() {
-    let file = parse_type_script(r#"import source = require("./module.js");"#, false);
+    let file = parse_type_script(r#"import source = require("./module.js");"#);
     must(check_diagnostics(file));
     let statements = file.statements();
     assert_eq!(statements.len(), 1);
@@ -229,7 +229,7 @@ fn test_parse_invalid_static_source_phase_imports() {
     ];
 
     for &(source, has_name, has_named_bindings) in tests {
-        let file = parse_type_script(source, false);
+        let file = parse_type_script(source);
         must(check_diagnostics(file));
         let statements = file.statements();
         assert_eq!(statements.len(), 1);
@@ -249,10 +249,8 @@ fn test_parse_invalid_static_source_phase_imports() {
 // Go: parser/parser_test.go:310 TestParseDynamicSourcePhaseImport (ts#63915)
 #[test]
 fn test_parse_dynamic_source_phase_import() {
-    let parsed = parse_type_script_file(
-        r#"import.source("./a.wasm", { with: { type: "webassembly" } });"#,
-        false,
-    );
+    let parsed =
+        parse_type_script_file(r#"import.source("./a.wasm", { with: { type: "webassembly" } });"#);
     let file = parsed.root;
     must(check_diagnostics(file));
     let statements = file.statements();
@@ -298,7 +296,7 @@ fn test_parse_escaped_dynamic_import_phase() {
     let mut t = Subtests::new("TestParseEscapedDynamicImportPhase");
     for &(source, phase_name) in tests {
         t.run(phase_name, || {
-            let file = parse_type_script(source, false);
+            let file = parse_type_script(source);
             let diagnostics = source_file_diagnostics(file);
             assert_eq!(diagnostics.len(), 1);
             assert_eq!(

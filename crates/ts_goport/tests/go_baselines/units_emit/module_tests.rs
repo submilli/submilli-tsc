@@ -2136,8 +2136,7 @@ fn get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
     let host = mock_host(KnownSymlinks::new("/project", true));
-    let file =
-        super::parsetestutil::parse_type_script_published("thingValue;\n", false /*jsx*/);
+    let file = super::parsetestutil::parse_type_script_published("thingValue;\n");
     // (paths key, expected specifier)
     let tests: &[(&str, &str)] = &[("..lib/*", "../../lib/thing"), ("@lib/*", "@lib/thing")];
     let mut t = Subtests::new("GetModuleSpecifierPathsKeyStartingWithDotDot");
@@ -2190,7 +2189,7 @@ fn process_ending_checks_rooted_file_path() {
     let mut host = mock_host(KnownSymlinks::new("/wrong", true));
     host.current_dir = "/wrong".to_string();
     host.existing_files = Some(vec!["/project/src/lib.ts".to_string()]);
-    let file = super::parsetestutil::parse_type_script_published("", false /*jsx*/);
+    let file = super::parsetestutil::parse_type_script_published("");
     let result = get_module_specifier(
         &CompilerOptions::default(),
         &host,
@@ -2225,7 +2224,7 @@ fn test_node_modules_search_root_contains_the_importing_directory() {
 fn node_modules_search_root_contains_the_importing_directory() {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
-    let file = super::parsetestutil::parse_type_script_published("", false /*jsx*/);
+    let file = super::parsetestutil::parse_type_script_published("");
     // (importing file, expected specifier)
     let tests: &[(&str, &str)] = &[
         ("/a/src/main.ts", "pkg"),
@@ -2276,7 +2275,7 @@ fn test_node_modules_search_root_tests_rooted_paths_like_go() {
 fn node_modules_search_root_tests_rooted_paths_like_go() {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
-    let file = super::parsetestutil::parse_type_script_published("", false /*jsx*/);
+    let file = super::parsetestutil::parse_type_script_published("");
     // (importing file, module file, global typings cache location, Go's specifier)
     let tests: &[(&str, &str, &str, &str)] = &[
         (

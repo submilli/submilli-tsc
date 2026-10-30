@@ -110,7 +110,7 @@ pub fn process_entrypoint_ending(
                 return specifier;
             }
             ModuleSpecifierEnding::JsExtension => {
-                let js_extension = deps::try_get_js_extension_for_file(&specifier, options);
+                let js_extension = deps::try_get_js_extension_for_file(&specifier);
                 if !js_extension.is_empty() {
                     return format!(
                         "{}{}",
@@ -132,7 +132,7 @@ pub fn process_entrypoint_ending(
                     return specifier;
                 }
                 // EndingExtensionChangeable - can only change extension, not remove it
-                let js_extension = deps::try_get_js_extension_for_file(&specifier, options);
+                let js_extension = deps::try_get_js_extension_for_file(&specifier);
                 if !js_extension.is_empty() {
                     return format!(
                         "{}{}",

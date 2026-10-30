@@ -326,7 +326,7 @@ impl Printer {
     }
 
     // Go: printer/printer.go:230 getTextOfNode
-    // `node` must be one of Identifier | PrivateIdentifier | LiteralExpression | JsxNamespacedName
+    // `node` must be one of Identifier | PrivateIdentifier | LiteralExpression
     pub(crate) fn get_text_of_node(&mut self, node: Node, include_trivia: bool) -> String {
         self.get_text_of_node_cow(node, include_trivia).into_owned()
     }
@@ -478,9 +478,7 @@ fn get_literal_text_of_node_worker(
                 SyntaxKind::NumericLiteral => {
                     text = Cow::Borrowed(text_source_node.text());
                 }
-                SyntaxKind::Identifier
-                | SyntaxKind::PrivateIdentifier
-                | SyntaxKind::JsxNamespacedName => {
+                SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier => {
                     text = get_text_of_node_worker(generator, state, text_source_node, false);
                 }
                 _ => {
@@ -494,12 +492,7 @@ fn get_literal_text_of_node_worker(
                 }
             }
 
-            if flags.intersects(GetLiteralTextFlags::JSX_ATTRIBUTE_ESCAPE) {
-                return Cow::Owned(format!(
-                    "\"{}\"",
-                    escape_jsx_attribute_string(&text, QuoteChar::DOUBLE_QUOTE)
-                ));
-            } else if flags.intersects(GetLiteralTextFlags::NEVER_ASCII_ESCAPE)
+            if flags.intersects(GetLiteralTextFlags::NEVER_ASCII_ESCAPE)
                 || emit_context
                     .emit_flags(node)
                     .intersects(EmitFlags::NO_ASCII_ESCAPING)
@@ -569,7 +562,7 @@ fn get_text_of_node_worker(
     let current_source_file = state.current_source_file;
 
     match kind {
-        SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier | SyntaxKind::JsxNamespacedName => {
+        SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier => {
             if !can_use_source_file(current_source_file, node)
                 || get_source_file_of_node(node) != state.current_original
             {
@@ -1042,10 +1035,6 @@ impl Printer {
                 // leading newline to start the modifiers.
                 return 0;
             }
-            if first_child.kind() == SyntaxKind::JsxText {
-                // JsxText will be written with its leading whitespace, so don't add more manually.
-                return 0;
-            }
             if self.current_source_file.is_some()
                 && parent_node.is_some()
                 && !position_is_synthesized(parent_node.pos())
@@ -1095,10 +1084,7 @@ impl Printer {
             if previous_node.is_nil() || next_node.is_nil() {
                 return 0;
             }
-            if next_node.kind() == SyntaxKind::JsxText {
-                // JsxText will be written with its leading whitespace, so don't add more manually.
-                return 0;
-            } else if self.current_source_file.is_some()
+            if self.current_source_file.is_some()
                 && !node_is_synthesized(previous_node)
                 && !node_is_synthesized(next_node)
             {
@@ -1489,26 +1475,6 @@ impl Printer {
         statements.is_empty()
             || !is_prologue_directive(statements.get(0))
             || node_is_synthesized(statements.get(0))
-    }
-
-    // Go: printer/printer.go:858 hasCommentsAtPosition
-    pub(crate) fn has_comments_at_position(&self, pos: i32) -> bool {
-        if self.current_source_file.is_nil() {
-            return false;
-        }
-
-        let factory = self.emit_context.factory().as_node_factory();
-        let text = self.current_source_file_text();
-        if !crate::frontend::scanner::get_trailing_comment_ranges(factory, &text, pos + 1)
-            .is_empty()
-        {
-            return true;
-        }
-        if !crate::frontend::scanner::get_leading_comment_ranges(factory, &text, pos + 1).is_empty()
-        {
-            return true;
-        }
-        false
     }
 
     // Go: printer/printer.go:872 shouldEmitIndirectCall

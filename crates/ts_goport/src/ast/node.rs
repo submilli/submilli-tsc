@@ -158,9 +158,6 @@ macro_rules! variant_has_kind {
             SyntaxKind::ImportDeclaration | SyntaxKind::JsImportDeclaration
         )
     };
-    (JsxText, $k:expr) => {
-        matches!($k, SyntaxKind::JsxText | SyntaxKind::JsxTextAllWhiteSpaces)
-    };
     (ParameterDeclaration, $k:expr) => {
         $k == SyntaxKind::Parameter
     };
@@ -711,8 +708,6 @@ macro_rules! name_arms {
                 InterfaceDeclaration,
                 JsDocNameReference,
                 JsDocParameterOrPropertyTag,
-                JsxAttribute,
-                JsxNamespacedName,
                 MetaProperty,
                 MethodDeclaration,
                 MethodSignatureDeclaration,
@@ -773,13 +768,11 @@ macro_rules! expression_arms {
                 ExternalModuleReference,
                 ExportAssignment,
                 Decorator,
-                JsxSpreadAttribute,
                 SyntheticReferenceExpression,
             ] => |f, d| $req(f, d.expression),
             [
                 YieldExpression,
                 ReturnStatement,
-                JsxExpression,
                 TypeParameterDeclaration,
             ] => |f, d| $opt(f, d.expression),
         }
@@ -894,7 +887,6 @@ macro_rules! initializer_arms {
                 PropertyDeclaration,
                 EnumMember,
                 ForStatement,
-                JsxAttribute,
             ] => |f, d| $opt(f, d.initializer),
             [
                 PropertySignatureDeclaration,
@@ -919,8 +911,6 @@ macro_rules! type_arguments_arms {
                 ExpressionWithTypeArguments,
                 ImportTypeNode,
                 TypeQueryNode,
-                JsxOpeningElement,
-                JsxSelfClosingElement,
             ] => |f, d| $list(f, &d.type_arguments),
         }
     };
@@ -2907,17 +2897,6 @@ fn published_source_file(file: Node) -> Node {
     file
 }
 
-/// Go `file.LanguageVariant`.
-// PORT: a file that is not published yet (a parse outside a program, as the
-// format tests make) has no `GoFile`; its store keeps the parser value.
-#[must_use]
-pub fn source_file_language_variant(file: Node) -> LanguageVariant {
-    if !is_synthetic_node(file) && is_file_store_before_program(file.file_index()) {
-        return file_store_language_variant(file.file_index());
-    }
-    with_source_file_info(file, |info| info.language_variant)
-}
-
 /// Go `file.AsSourceFile()` fields that the binder sets. The guard pins a
 /// freeable file version while it lives (see `ast::go_file`).
 #[must_use]
@@ -2981,8 +2960,7 @@ impl Node {
     }
 
     // Go: ast.go:247 Text
-    // PORT: also covers JsxText, whose Go `Text` field has no generated
-    // accessor. Other kinds give "" instead of a panic.
+    // PORT: other kinds give "" instead of a panic.
     #[must_use]
     pub fn text(self) -> &'static str {
         let Some(data) = static_ast_node(self) else {
@@ -2999,22 +2977,11 @@ impl Node {
             NodeData::TemplateHead(d) => &d.text,
             NodeData::TemplateMiddle(d) => &d.text,
             NodeData::TemplateTail(d) => &d.text,
-            NodeData::JsxNamespacedName(d) => {
-                let file = self.file_index();
-                joined_text(self, || {
-                    format!(
-                        "{}:{}",
-                        req(file, d.namespace).text(),
-                        req(file, d.name).text()
-                    )
-                })
-            }
             NodeData::RegularExpressionLiteral(d) => &d.text,
             NodeData::JsDocText(d) => joined_text(self, || d.text.concat()),
             NodeData::JsDocLink(d) => joined_text(self, || d.text.concat()),
             NodeData::JsDocLinkCode(d) => joined_text(self, || d.text.concat()),
             NodeData::JsDocLinkPlain(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsxText(d) => &d.text,
             _ => "",
         }
     }
@@ -3054,19 +3021,11 @@ impl Node {
             NodeData::TemplateHead(d) => interned(d.text.as_str()),
             NodeData::TemplateMiddle(d) => interned(d.text.as_str()),
             NodeData::TemplateTail(d) => interned(d.text.as_str()),
-            NodeData::JsxNamespacedName(d) => joined_text(self, || {
-                format!(
-                    "{}:{}",
-                    req(file, d.namespace).text(),
-                    req(file, d.name).text()
-                )
-            }),
             NodeData::RegularExpressionLiteral(d) => interned(d.text.as_str()),
             NodeData::JsDocText(d) => joined_text(self, || d.text.concat()),
             NodeData::JsDocLink(d) => joined_text(self, || d.text.concat()),
             NodeData::JsDocLinkCode(d) => joined_text(self, || d.text.concat()),
             NodeData::JsDocLinkPlain(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsxText(d) => interned(d.text.as_str()),
             _ => "",
         });
         // A published file does not change, so its text stays. A store that
@@ -3406,9 +3365,6 @@ impl Node {
             self,
             Node::NIL,
             [
-                JsxOpeningElement,
-                JsxClosingElement,
-                JsxSelfClosingElement,
                 JsDocUnknownTag,
                 JsDocAugmentsTag,
                 JsDocImplementsTag,
@@ -3528,7 +3484,6 @@ impl Node {
         by_child_ids!(
             self,
             Node::NIL,
-            [JsxOpeningElement, JsxSelfClosingElement] => |ids, d| ids.node(d.attributes),
             [
                 ModuleDeclaration,
                 ImportDeclaration,
@@ -3536,17 +3491,6 @@ impl Node {
                 ImportTypeNode,
                 JsDocImportTag,
             ] => |ids, d| ids.opt(d.attributes),
-        )
-    }
-
-    // Go: ast.go:952 Children
-    #[must_use]
-    pub fn children(self) -> NodeList {
-        list_by_data!(
-            self,
-            list_of,
-            NodeList::NIL,
-            [JsxElement, JsxFragment] => req children,
         )
     }
 
@@ -3596,7 +3540,7 @@ impl Node {
             self,
             list_of,
             NodeList::NIL,
-            [ObjectLiteralExpression, JsxAttributes] => req properties,
+            [ObjectLiteralExpression] => req properties,
         )
     }
 
@@ -4689,22 +4633,6 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
         NodeData::TemplateLiteralTypeSpan(d) => n!(d.type_) || n!(d.literal),
         NodeData::SyntheticExpression(d) => o!(d.tuple_name_source),
         NodeData::PartiallyEmittedExpression(d) => n!(d.expression),
-        NodeData::JsxElement(d) => n!(d.opening_element) || l!(d.children) || n!(d.closing_element),
-        NodeData::JsxAttributes(d) => l!(d.properties),
-        NodeData::JsxNamespacedName(d) => n!(d.namespace) || n!(d.name),
-        NodeData::JsxOpeningElement(d) => {
-            n!(d.tag_name) || ol!(d.type_arguments) || n!(d.attributes)
-        }
-        NodeData::JsxSelfClosingElement(d) => {
-            n!(d.tag_name) || ol!(d.type_arguments) || n!(d.attributes)
-        }
-        NodeData::JsxFragment(d) => {
-            n!(d.opening_fragment) || l!(d.children) || n!(d.closing_fragment)
-        }
-        NodeData::JsxAttribute(d) => n!(d.name) || o!(d.initializer),
-        NodeData::JsxSpreadAttribute(d) => n!(d.expression),
-        NodeData::JsxClosingElement(d) => n!(d.tag_name),
-        NodeData::JsxExpression(d) => o!(d.dot_dot_dot_token) || o!(d.expression),
         NodeData::SyntaxList(d) => w.ids(&d.children),
         NodeData::JsDoc(d) => l!(d.comment) || ol!(d.tags),
         NodeData::JsDocTypeExpression(d) => n!(d.type_),
@@ -4798,14 +4726,11 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
         | NodeData::TemplateHead(_)
         | NodeData::TemplateMiddle(_)
         | NodeData::TemplateTail(_)
-        | NodeData::JsxText(_)
         | NodeData::ThisTypeNode(_)
         | NodeData::OmittedExpression(_)
         | NodeData::SemicolonClassElement(_)
         | NodeData::EmptyStatement(_)
         | NodeData::DebuggerStatement(_)
-        | NodeData::JsxOpeningFragment(_)
-        | NodeData::JsxClosingFragment(_)
         | NodeData::JsDocAllType(_)
         | NodeData::JsDocText(_)
         | NodeData::NotEmittedStatement(_)
@@ -4828,8 +4753,6 @@ pub(crate) const fn has_no_child_fields(kind: SyntaxKind) -> bool {
                 | SyntaxKind::SemicolonClassElement
                 | SyntaxKind::EmptyStatement
                 | SyntaxKind::DebuggerStatement
-                | SyntaxKind::JsxOpeningFragment
-                | SyntaxKind::JsxClosingFragment
                 | SyntaxKind::JsDocAllType
                 | SyntaxKind::JsDocText
                 | SyntaxKind::NotEmittedStatement
@@ -4987,13 +4910,6 @@ fn is_composite_data(n: Node, d: NodeData<'_>) -> bool {
         | NodeData::ExpressionWithTypeArguments(_)
         | NodeData::ImportAttribute(_)
         | NodeData::ImportAttributes(_)
-        | NodeData::JsxElement(_)
-        | NodeData::JsxAttributes(_)
-        | NodeData::JsxNamespacedName(_)
-        | NodeData::JsxOpeningElement(_)
-        | NodeData::JsxSelfClosingElement(_)
-        | NodeData::JsxFragment(_)
-        | NodeData::JsxAttribute(_)
         | NodeData::ModuleDeclaration(_)
         | NodeData::ImportEqualsDeclaration(_)
         | NodeData::ExportDeclaration(_)
@@ -5208,7 +5124,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
     let ambient = |m: &Option<crate::astdata::ModifierList>| {
         in_place_modifier_flags(n, m).intersects(ModifierFlags::AMBIENT)
     };
-    let jsx = SubtreeFacts::SUBTREE_CONTAINS_JSX;
     match d {
         // Go: ast.go:1548 (*Token).computeSubtreeFacts
         NodeData::Token(_) => match n.kind() {
@@ -5685,36 +5600,6 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                 .intersects(TokenFlags::CONTAINS_INVALID_ESCAPE),
             SubtreeFacts::SUBTREE_CONTAINS_INVALID_TEMPLATE_ESCAPE,
         ),
-        // Go: ast.go:2204 (*JsxElement).computeSubtreeFacts
-        NodeData::JsxElement(d) => {
-            p!(d.opening_element) | pl!(d.children) | p!(d.closing_element) | jsx
-        }
-        // Go: ast.go:2211 (*JsxAttributes).computeSubtreeFacts
-        NodeData::JsxAttributes(d) => pl!(d.properties) | jsx,
-        // Go: ast.go:2216 (*JsxNamespacedName).computeSubtreeFacts
-        NodeData::JsxNamespacedName(d) => p!(d.namespace) | p!(d.name) | jsx,
-        // Go: ast.go:2222 (*JsxOpeningElement).computeSubtreeFacts
-        NodeData::JsxOpeningElement(d) => {
-            p!(d.tag_name) | el!(d.type_arguments) | p!(d.attributes) | jsx
-        }
-        // Go: ast.go:2229 (*JsxSelfClosingElement).computeSubtreeFacts
-        NodeData::JsxSelfClosingElement(d) => {
-            p!(d.tag_name) | el!(d.type_arguments) | p!(d.attributes) | jsx
-        }
-        // Go: ast.go:2236 (*JsxFragment).computeSubtreeFacts
-        NodeData::JsxFragment(d) => pl!(d.children) | jsx,
-        // Go: ast.go:2241 and ast.go:2245 Jsx fragment tokens
-        NodeData::JsxOpeningFragment(_) | NodeData::JsxClosingFragment(_) => jsx,
-        // Go: ast.go:2249 (*JsxAttribute).computeSubtreeFacts
-        NodeData::JsxAttribute(d) => p!(d.name) | po!(d.initializer) | jsx,
-        // Go: ast.go:2255 (*JsxSpreadAttribute).computeSubtreeFacts
-        NodeData::JsxSpreadAttribute(d) => p!(d.expression) | jsx,
-        // Go: ast.go:2259 (*JsxClosingElement).computeSubtreeFacts
-        NodeData::JsxClosingElement(d) => p!(d.tag_name) | jsx,
-        // Go: ast.go:2263 (*JsxExpression).computeSubtreeFacts
-        NodeData::JsxExpression(d) => po!(d.expression) | jsx,
-        // Go: ast.go:2267 (*JsxText).computeSubtreeFacts
-        NodeData::JsxText(_) => jsx,
         // Go: ast.go:2748 (*SourceFile).computeSubtreeFacts
         NodeData::SourceFile(d) => pl!(d.statements),
         // Go: ast_generated.go computeSubtreeFacts methods
@@ -5885,7 +5770,6 @@ fn declaration_is_write_access(decl: Node) -> bool {
         | SyntaxKind::InterfaceDeclaration
         | SyntaxKind::JsDocCallbackTag
         | SyntaxKind::JsDocTypedefTag
-        | SyntaxKind::JsxAttribute
         | SyntaxKind::ModuleDeclaration
         | SyntaxKind::NamespaceExportDeclaration
         | SyntaxKind::NamespaceImport
@@ -6093,9 +5977,6 @@ fn is_declaration_data(d: NodeData<'_>) -> bool {
             | NodeData::InterfaceDeclaration(_)
             | NodeData::JsDocSignature(_)
             | NodeData::JsDocTypeLiteral(_)
-            | NodeData::JsxAttribute(_)
-            | NodeData::JsxAttributes(_)
-            | NodeData::JsxSpreadAttribute(_)
             | NodeData::MappedTypeNode(_)
             | NodeData::MethodDeclaration(_)
             | NodeData::MethodSignatureDeclaration(_)
@@ -6458,8 +6339,8 @@ fn source_file_list(file: Node, list: DiagnosticList) -> FileRef<[Diagnostic]> {
 }
 
 // Go: ast.go:2640 (*SourceFile).Diagnostics
-// PORT: a file that is not published yet reads its store (see
-// `source_file_language_variant`).
+// PORT: a file that is not published yet (a parse outside a program, as the
+// format tests make) has no `GoFile`; it reads its store.
 #[must_use]
 pub fn source_file_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
     if !is_synthetic_node(file) && is_file_store_before_program(file.file_index()) {
@@ -6954,18 +6835,11 @@ mod tests {
                 text: s(),
                 token_flags: f,
             })),
-            BoxedData::JsxText(Box::new(a::JsxTextData {
-                contains_only_trivia_white_spaces: false,
-                text: s(),
-                token_flags: f,
-            })),
             BoxedData::ThisTypeNode(Box::new(a::ThisTypeNodeData)),
             BoxedData::OmittedExpression(Box::new(a::OmittedExpressionData)),
             BoxedData::SemicolonClassElement(Box::new(a::SemicolonClassElementData)),
             BoxedData::EmptyStatement(Box::new(a::EmptyStatementData)),
             BoxedData::DebuggerStatement(Box::new(a::DebuggerStatementData)),
-            BoxedData::JsxOpeningFragment(Box::new(a::JsxOpeningFragmentData)),
-            BoxedData::JsxClosingFragment(Box::new(a::JsxClosingFragmentData)),
             BoxedData::JsDocAllType(Box::new(a::JsDocAllTypeData)),
             BoxedData::JsDocText(Box::new(a::JsDocTextData { text: Vec::new() })),
             BoxedData::NotEmittedStatement(Box::new(a::NotEmittedStatementData)),

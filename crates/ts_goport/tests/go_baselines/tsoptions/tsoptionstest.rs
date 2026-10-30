@@ -572,10 +572,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
     ("InlineSources", "inlineSources"),
     ("Init", "init"),
     ("Incremental", "incremental"),
-    ("Jsx", "jsx"),
-    ("JsxFactory", "jsxFactory"),
-    ("JsxFragmentFactory", "jsxFragmentFactory"),
-    ("JsxImportSource", "jsxImportSource"),
     ("Lib", "lib"),
     ("LibReplacement", "libReplacement"),
     ("MapRoot", "mapRoot"),
@@ -621,7 +617,6 @@ pub const COMPILER_OPTIONS_JSON_FIELDS: &[(&str, &str)] = &[
         "RewriteRelativeImportExtensions",
         "rewriteRelativeImportExtensions",
     ),
-    ("ReactNamespace", "reactNamespace"),
     ("RootDir", "rootDir"),
     ("RootDirs", "rootDirs"),
     ("SkipLibCheck", "skipLibCheck"),
@@ -748,10 +743,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
         w.tristate("inlineSources", o.inline_sources)?;
         w.tristate("init", o.init)?;
         w.tristate("incremental", o.incremental)?;
-        w.int("jsx", i64::from(o.jsx.0))?;
-        w.string("jsxFactory", &o.jsx_factory)?;
-        w.string("jsxFragmentFactory", &o.jsx_fragment_factory)?;
-        w.string("jsxImportSource", &o.jsx_import_source)?;
         w.strings("lib", o.lib.as_deref())?;
         w.tristate("libReplacement", o.lib_replacement)?;
         w.string("mapRoot", &o.map_root)?;
@@ -800,7 +791,6 @@ impl MarshalerTo for CompilerOptionsJson<'_> {
             "rewriteRelativeImportExtensions",
             o.rewrite_relative_import_extensions,
         )?;
-        w.string("reactNamespace", &o.react_namespace)?;
         w.string("rootDir", &o.root_dir)?;
         w.strings("rootDirs", o.root_dirs.as_deref())?;
         w.tristate("skipLibCheck", o.skip_lib_check)?;
@@ -927,7 +917,6 @@ pub fn marshal_any(enc: &mut String, v: &CompilerOptionsValue) -> Result<(), Jso
         CompilerOptionsValue::ModuleKind(k) => marshal_int(enc, i64::from(k.0)),
         CompilerOptionsValue::ModuleResolutionKind(k) => marshal_int(enc, i64::from(k.0)),
         CompilerOptionsValue::ModuleDetectionKind(k) => marshal_int(enc, i64::from(k.0)),
-        CompilerOptionsValue::JsxEmit(k) => marshal_int(enc, i64::from(k.0)),
         CompilerOptionsValue::NewLineKind(k) => marshal_int(enc, i64::from(k.0)),
         CompilerOptionsValue::List(list) => {
             enc.push('[');

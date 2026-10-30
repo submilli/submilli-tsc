@@ -16,8 +16,11 @@ microsoft/TypeScript `3e9236361fa9` (the current Go pin) and at `fed0bf24149f`.
 property type slots), 0d68d93aa (the optional `ModuleDeclaration.Attributes` member of
 ts#63931) and the 4 hunks of ts#63915 (`SourceKeyword` after `DeferKeyword`, the new
 `LastKeyword`, `LastToken` and `LastContextualKeyword`, and `ImportPhaseModifierSyntaxKind`),
-equal to the Go `ast.json` change from `673a5f17d713` to `fed0bf24149f`. Its SHA-256 is now
-`07154141071ce39ea214755ecbdc490d8dc3449cf261786e154583047dde017c`.
+equal to the Go `ast.json` change from `673a5f17d713` to `fed0bf24149f`. DEL-008 (D-046)
+removed JSX: the `JsxText`, `JsxTextAllWhiteSpaces`, `LessThanSlashToken` and 12 JSX node
+kinds, the `JSX` comment, the `JsxTokenSyntaxKind` kind alias, the 13 `Jsx*` node
+definitions, the `Jsx*` node and list aliases, and the `Jsx*` members of the other aliases.
+Its SHA-256 is now `66698638f31261a3e3e3629aec8d727bdcfeb4e6d499da09c96adbc10cbb52f2`.
 
 The Go file at the current pin is `tools/scripts/tsc/ast.json` at microsoft/TypeScript
 `3e9236361fa9`, byte-equal to the file at `fed0bf24149f`. It is not a drop-in replacement:

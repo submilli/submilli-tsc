@@ -593,7 +593,7 @@ fn deep_clone_node_sanity_check() {
         t.run(&format!("Clone {title}"), || {
             let factory = NodeFactory::new();
             // PORT: Go parses with `jsx` false for every row, as here.
-            let file = parse_type_script_published(input, false);
+            let file = parse_type_script_published(input);
             let clone = factory.deep_clone_node(file);
 
             let mut work: Vec<NodeComparisonWorkItem> = vec![(file, clone)];

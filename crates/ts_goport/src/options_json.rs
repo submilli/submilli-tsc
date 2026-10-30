@@ -274,10 +274,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
         marshal_tristate_omitzero(enc, first, "inlineSources", o.inline_sources)?;
         marshal_tristate_omitzero(enc, first, "init", o.init)?;
         marshal_tristate_omitzero(enc, first, "incremental", o.incremental)?;
-        marshal_field_omitzero(enc, first, "jsx", &o.jsx.0)?;
-        marshal_field_omitzero(enc, first, "jsxFactory", &o.jsx_factory)?;
-        marshal_field_omitzero(enc, first, "jsxFragmentFactory", &o.jsx_fragment_factory)?;
-        marshal_field_omitzero(enc, first, "jsxImportSource", &o.jsx_import_source)?;
         marshal_opt_field(enc, first, "lib", &o.lib)?;
         marshal_tristate_omitzero(enc, first, "libReplacement", o.lib_replacement)?;
         marshal_field_omitzero(enc, first, "mapRoot", &o.map_root)?;
@@ -350,7 +346,6 @@ impl MarshalerTo for CompilerOptionsJSON<'_> {
             "rewriteRelativeImportExtensions",
             o.rewrite_relative_import_extensions,
         )?;
-        marshal_field_omitzero(enc, first, "reactNamespace", &o.react_namespace)?;
         marshal_field_omitzero(enc, first, "rootDir", &o.root_dir)?;
         marshal_opt_field(enc, first, "rootDirs", &o.root_dirs)?;
         marshal_tristate_omitzero(enc, first, "skipLibCheck", o.skip_lib_check)?;
@@ -519,10 +514,6 @@ impl UnmarshalerFrom for CompilerOptions {
                 "inlineSources" => unmarshal_tristate(dec, &mut o.inline_sources)?,
                 "init" => unmarshal_tristate(dec, &mut o.init)?,
                 "incremental" => unmarshal_tristate(dec, &mut o.incremental)?,
-                "jsx" => unmarshal_core_int(dec, &mut o.jsx.0, "core.JsxEmit")?,
-                "jsxFactory" => json_unmarshal_decode(dec, &mut o.jsx_factory)?,
-                "jsxFragmentFactory" => json_unmarshal_decode(dec, &mut o.jsx_fragment_factory)?,
-                "jsxImportSource" => json_unmarshal_decode(dec, &mut o.jsx_import_source)?,
                 "lib" => json_unmarshal_decode(dec, &mut o.lib)?,
                 "libReplacement" => unmarshal_tristate(dec, &mut o.lib_replacement)?,
                 "mapRoot" => json_unmarshal_decode(dec, &mut o.map_root)?,
@@ -580,7 +571,6 @@ impl UnmarshalerFrom for CompilerOptions {
                 "rewriteRelativeImportExtensions" => {
                     unmarshal_tristate(dec, &mut o.rewrite_relative_import_extensions)?
                 }
-                "reactNamespace" => json_unmarshal_decode(dec, &mut o.react_namespace)?,
                 "rootDir" => json_unmarshal_decode(dec, &mut o.root_dir)?,
                 "rootDirs" => json_unmarshal_decode(dec, &mut o.root_dirs)?,
                 "skipLibCheck" => unmarshal_tristate(dec, &mut o.skip_lib_check)?,

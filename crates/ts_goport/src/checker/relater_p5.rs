@@ -1493,10 +1493,8 @@ impl Checker {
             props = self.get_properties_of_object_type(source);
         }
         for &prop in &props {
-            // Skip over ignored JSX and symbol-named members
-            if self.is_ignored_jsx_property(source, prop) {
-                continue;
-            }
+            // Skip over symbol-named members (Go also skips ignored JSX
+            // members; JSX is deleted, R-11)
             let literal = self.get_literal_type_from_property(
                 prop,
                 TypeFlags::STRING_OR_NUMBER_LITERAL_OR_UNIQUE,
@@ -1671,26 +1669,6 @@ impl Checker {
             && self.global_object_type == source
         {
             self.report_error(r, diag::The_Object_type_is_assignable_to_very_few_other_types_Did_you_mean_to_use_the_any_type_instead, args![]);
-        } else if self
-            .ty(source)
-            .object_flags
-            .intersects(ObjectFlags::JSX_ATTRIBUTES)
-            && target_flags.intersects(TypeFlags::INTERSECTION)
-        {
-            let target_types = self.ty(target).types_list();
-            let error_node = r.borrow().error_node;
-            // PORT: Go `JsxNames.IntrinsicAttributes` and
-            // `JsxNames.IntrinsicClassAttributes` are these string constants.
-            let intrinsic_attributes = self.get_jsx_type("IntrinsicAttributes", error_node);
-            let intrinsic_class_attributes =
-                self.get_jsx_type("IntrinsicClassAttributes", error_node);
-            if !self.is_error_type(intrinsic_attributes)
-                && !self.is_error_type(intrinsic_class_attributes)
-                && (target_types.contains(&intrinsic_attributes)
-                    || target_types.contains(&intrinsic_class_attributes))
-            {
-                return;
-            }
         } else if self
             .ty(original_target)
             .flags
@@ -2077,9 +2055,6 @@ pub fn is_conversion_or_interface_implementation_message(message: &'static Messa
     std::ptr::eq(message, diag::Class_0_incorrectly_implements_interface_1)
         || std::ptr::eq(message, diag::Class_0_incorrectly_implements_class_1_Did_you_mean_to_extend_1_and_inherit_its_members_as_a_subclass)
         || std::ptr::eq(message, diag::Conversion_of_type_0_to_type_1_may_be_a_mistake_because_neither_type_sufficiently_overlaps_with_the_other_If_this_was_intentional_convert_the_expression_to_unknown_first)
-        || std::ptr::eq(message, diag::Its_instance_type_0_is_not_a_valid_JSX_element)
-        || std::ptr::eq(message, diag::Its_return_type_0_is_not_a_valid_JSX_element)
-        || std::ptr::eq(message, diag::Its_element_type_0_is_not_a_valid_JSX_element)
 }
 
 // Go: checker/relater.go:4977 chainDepth

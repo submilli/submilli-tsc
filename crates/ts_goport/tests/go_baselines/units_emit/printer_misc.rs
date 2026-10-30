@@ -3,9 +3,9 @@
 //! TestNoTrailingCommaAfterTransform, TestTrailingCommaAfterTransform,
 //! TestPartiallyEmittedExpression and TestOmitTrailingSemicolon.
 //!
-//! Not ported (blocked, see bugs/S3.md): TestEscapeNonAsciiString and
-//! TestEscapeJsxAttributeString (`escape_non_ascii_string` and
-//! `escape_jsx_attribute_string` are `pub(crate)`).
+//! Not ported (blocked, see bugs/S3.md): TestEscapeNonAsciiString
+//! (`escape_non_ascii_string` is `pub(crate)`). TestEscapeJsxAttributeString
+//! went with JSX (R-11, DEL-008).
 
 use super::childprog::in_child;
 use super::emittestutil::check_emit;
@@ -196,7 +196,7 @@ fn test_no_trailing_comma_after_transform() {
         module_path!(),
         "test_no_trailing_comma_after_transform",
         || {
-            let file = parse_type_script_published("[a!]", false /*jsx*/);
+            let file = parse_type_script_published("[a!]");
             let emit_context = new_emit_context();
             let file = strip_non_null(&emit_context, file);
 
@@ -212,7 +212,7 @@ fn test_trailing_comma_after_transform() {
         module_path!(),
         "test_trailing_comma_after_transform",
         || {
-            let file = parse_type_script_published("[a!,]", false /*jsx*/);
+            let file = parse_type_script_published("[a!,]");
             let emit_context = new_emit_context();
             let file = strip_non_null(&emit_context, file);
 
@@ -246,7 +246,7 @@ fn omit_trailing_semicolon() {
         factory.new_node_list(&[]),
         factory.new_keyword_type_node(SyntaxKind::VoidKeyword),
     );
-    let file = parse_type_script_published("interface I {}", false /*jsx*/);
+    let file = parse_type_script_published("interface I {}");
 
     let mut default_printer = new_printer(
         PrinterOptions {
@@ -271,7 +271,7 @@ fn omit_trailing_semicolon() {
     let got = omit_printer.emit(method_signature, file);
     assert_eq!(got, "m(): void", "omit Emit()");
 
-    let for_file = parse_type_script_published("for (;;) {}", false /*jsx*/);
+    let for_file = parse_type_script_published("for (;;) {}");
     let text = omit_printer.emit_source_file_exported(for_file);
     let got = text.strip_suffix('\n').unwrap_or(&text);
     assert_eq!(got, "for (;;) { }", "omit EmitSourceFile(for)");

@@ -1,4 +1,4 @@
-//! Port of `scanner/scanner.go` lines 1237 to 2226: JSX and JSDoc scans,
+//! Port of `scanner/scanner.go` lines 1237 to 2226: JSDoc scans,
 //! identifiers, escapes, numbers and strings. Unit U2. The `Scanner` struct,
 //! its state and the low-level character helpers (`char`, `char_at`,
 //! `char_and_size`, `scan_ascii_while`, `error`, `error_at`, `scan`) are in
@@ -229,14 +229,6 @@ impl NumberFragment {
 }
 
 impl<'a> Scanner<'a> {
-    // Go: scanner/scanner.go:1221 ReScanJsxToken
-    pub fn re_scan_jsx_token(&mut self, allow_multiline_jsx_text: bool) -> SyntaxKind {
-        self.scanner_state.pos = self.scanner_state.full_start_pos;
-        self.scanner_state.token_start = self.scanner_state.full_start_pos;
-        self.scanner_state.token = self.scan_jsx_token_ex(allow_multiline_jsx_text);
-        self.scanner_state.token
-    }
-
     // Go: scanner/scanner.go:1228 ReScanHashToken
     pub fn re_scan_hash_token(&mut self) -> SyntaxKind {
         if self.scanner_state.token == SyntaxKind::PrivateIdentifier {
@@ -254,142 +246,6 @@ impl<'a> Scanner<'a> {
         self.scanner_state.pos = self.scanner_state.token_start + 1;
         self.scanner_state.token = SyntaxKind::QuestionToken;
         self.scanner_state.token
-    }
-
-    // Go: scanner/scanner.go:1245 ScanJsxToken
-    pub fn scan_jsx_token(&mut self) -> SyntaxKind {
-        self.scan_jsx_token_ex(true /*allowMultilineJsxText*/)
-    }
-
-    // Go: scanner/scanner.go:1249 ScanJsxTokenEx
-    pub fn scan_jsx_token_ex(&mut self, allow_multiline_jsx_text: bool) -> SyntaxKind {
-        self.scanner_state.full_start_pos = self.scanner_state.pos;
-        self.scanner_state.token_start = self.scanner_state.pos;
-        let ch = self.char();
-        if ch < 0 {
-            self.scanner_state.token = SyntaxKind::EndOfFile;
-        } else if ch == '<' as i32 {
-            if self.char_at(1) == '/' as i32 {
-                self.scanner_state.pos += 2;
-                self.scanner_state.token = SyntaxKind::LessThanSlashToken;
-            } else {
-                self.scanner_state.pos += 1;
-                self.scanner_state.token = SyntaxKind::LessThanToken;
-            }
-        } else if ch == '{' as i32 {
-            self.scanner_state.pos += 1;
-            self.scanner_state.token = SyntaxKind::OpenBraceToken;
-        } else {
-            // First non-whitespace character on this line.
-            let mut first_non_whitespace: i32 = 0;
-            // These initial values are special because the first line is:
-            // firstNonWhitespace = 0 to indicate that we want leading whitespace
-            loop {
-                let (ch, size) = self.char_and_size();
-                let ch = rune_to_char(ch);
-                if size == 0 || ch == '{' {
-                    break;
-                }
-                if ch == '<' {
-                    if is_conflict_marker_trivia(&self.text, self.scanner_state.pos as usize) {
-                        self.scanner_state.pos = self.scan_conflict_marker_trivia_at_pos();
-                        self.scanner_state.token = SyntaxKind::ConflictMarkerTrivia;
-                        return self.scanner_state.token;
-                    }
-                    break;
-                }
-                if ch == '>' {
-                    self.error_at(
-                        diag::Unexpected_token_Did_you_mean_or_gt,
-                        self.scanner_state.pos,
-                        1,
-                        Vec::new(),
-                    );
-                } else if ch == '}' {
-                    self.error_at(
-                        diag::Unexpected_token_Did_you_mean_or_rbrace,
-                        self.scanner_state.pos,
-                        1,
-                        Vec::new(),
-                    );
-                }
-                // FirstNonWhitespace is 0, then we only see whitespaces so far. If we see a linebreak, we want to ignore that whitespaces.
-                // i.e (- : whitespace)
-                //      <div>----
-                //      </div> becomes <div></div>
-                //
-                //      <div>----</div> becomes <div>----</div>
-                if is_line_break(ch) && first_non_whitespace == 0 {
-                    first_non_whitespace = -1;
-                } else if !allow_multiline_jsx_text && is_line_break(ch) && first_non_whitespace > 0
-                {
-                    // Stop JsxText on each line during formatting. This allows the formatter to
-                    // indent each line correctly.
-                    break;
-                } else if !is_white_space_like(ch) {
-                    first_non_whitespace = self.scanner_state.pos;
-                }
-                self.scanner_state.pos += size;
-            }
-            self.scanner_state.token_value = self.text_token_value(
-                self.scanner_state.full_start_pos as usize,
-                self.scanner_state.pos as usize,
-            );
-            self.scanner_state.token = SyntaxKind::JsxText;
-            if first_non_whitespace == -1 {
-                self.scanner_state.token = SyntaxKind::JsxTextAllWhiteSpaces;
-            }
-        }
-        self.scanner_state.token
-    }
-
-    // Go: scanner/scanner.go:1317 ScanJsxIdentifier
-    // Scans a JSX identifier; these differ from normal identifiers in that they allow dashes
-    pub fn scan_jsx_identifier(&mut self) -> SyntaxKind {
-        // PORT: Go `tokenIsIdentifierOrKeyword` from scanner/utilities.go is
-        // private there; this uses the same pub function from the prelude
-        // (checker/utilities_p1.rs).
-        if token_is_identifier_or_keyword(self.scanner_state.token) {
-            // An identifier or keyword has already been parsed - check for a `-` or a single instance of `:` and then append it and
-            // everything after it to the token
-            // Do note that this means that `scanJsxIdentifier` effectively _mutates_ the visible token without advancing to a new token
-            // Any caller should be expecting this behavior and should only read the pos or token value after calling it.
-            // Here scanIdentifierParts is reused to ensure Unicode escapes are handled.
-            let parts = self.scan_identifier_parts(IdentifierVariant::JSX);
-            let value = format!("{}{}", self.scanner_state.token_value, parts);
-            self.set_token_value(&value);
-            self.scanner_state.token = get_identifier_token(self.scanner_state.token_value);
-        }
-        self.scanner_state.token
-    }
-
-    // Go: scanner/scanner.go:1330 ScanJsxAttributeValue
-    pub fn scan_jsx_attribute_value(&mut self) -> SyntaxKind {
-        self.scanner_state.full_start_pos = self.scanner_state.pos;
-        // Skip whitespace between '=' and the value so tokenStart lands on the
-        // opening quote, not on trivia.
-        let (mut ch, mut size) = self.char_and_size();
-        while size > 0 && is_white_space_like(rune_to_char(ch)) {
-            self.scanner_state.pos += size;
-            (ch, size) = self.char_and_size();
-        }
-        self.scanner_state.token_start = self.scanner_state.pos;
-        let c = self.char();
-        if c == '"' as i32 || c == '\'' as i32 {
-            self.scanner_state.token_value = self.scan_string(true /*jsxAttributeString*/);
-            self.scanner_state.token = SyntaxKind::StringLiteral;
-            self.scanner_state.token
-        } else {
-            // If this scans anything other than `{`, it's a parse error.
-            self.scan()
-        }
-    }
-
-    // Go: scanner/scanner.go:1349 ReScanJsxAttributeValue
-    pub fn re_scan_jsx_attribute_value(&mut self) -> SyntaxKind {
-        self.scanner_state.pos = self.scanner_state.full_start_pos;
-        self.scanner_state.token_start = self.scanner_state.full_start_pos;
-        self.scan_jsx_attribute_value()
     }
 
     // Go: scanner/scanner.go:1356 ScanJSDocCommentTextToken
@@ -746,7 +602,7 @@ impl<'a> Scanner<'a> {
     // `scanner_util::go_value`): Go joins the bytes of the parts around an
     // escape, so the invalid bytes before and after a line continuation can
     // form one char.
-    pub(crate) fn scan_string(&mut self, jsx_attribute_string: bool) -> &'a str {
+    pub(crate) fn scan_string(&mut self) -> &'a str {
         let quote = self.char();
         if quote == '\'' as i32 {
             self.scanner_state.token_flags |= TokenFlags::SINGLE_QUOTE;
@@ -766,9 +622,7 @@ impl<'a> Scanner<'a> {
         if str_len > 0 {
             let from = self.scanner_state.pos as usize;
             let to = from + str_len as usize;
-            if jsx_attribute_string
-                || memchr::memchr3(b'\\', b'\r', b'\n', &self.text.as_bytes()[from..to]).is_none()
-            {
+            if memchr::memchr3(b'\\', b'\r', b'\n', &self.text.as_bytes()[from..to]).is_none() {
                 self.scanner_state.pos += str_len + 1;
                 return self.string_token_value(from, to);
             }
@@ -788,7 +642,7 @@ impl<'a> Scanner<'a> {
                 self.scanner_state.pos += 1;
                 break;
             }
-            if ch == '\\' as i32 && !jsx_attribute_string {
+            if ch == '\\' as i32 {
                 sb.push_str(&self.text[start as usize..self.scanner_state.pos as usize]);
                 self.scan_escape_sequence_into(
                     EscapeSequenceScanningFlags::STRING
@@ -798,7 +652,7 @@ impl<'a> Scanner<'a> {
                 start = self.scanner_state.pos;
                 continue;
             }
-            if (ch == '\n' as i32 || ch == '\r' as i32) && !jsx_attribute_string {
+            if ch == '\n' as i32 || ch == '\r' as i32 {
                 sb.push_str(&self.text[start as usize..self.scanner_state.pos as usize]);
                 self.scanner_state.token_flags |= TokenFlags::UNTERMINATED;
                 self.error(diag::Unterminated_string_literal);

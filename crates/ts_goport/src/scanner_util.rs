@@ -898,7 +898,6 @@ static TEXT_TO_PUNCTUATION: &[(&str, SyntaxKind)] = &[
     ("++", SyntaxKind::PlusPlusToken),
     ("--", SyntaxKind::MinusMinusToken),
     ("<<", SyntaxKind::LessThanLessThanToken),
-    ("</", SyntaxKind::LessThanSlashToken),
     (">>", SyntaxKind::GreaterThanGreaterThanToken),
     (">>>", SyntaxKind::GreaterThanGreaterThanGreaterThanToken),
     ("&", SyntaxKind::AmpersandToken),
@@ -1271,14 +1270,14 @@ pub fn get_shebang(text: &str) -> String {
 // Go: scanner/scanner.go:2515 ScanTokenAtPosition
 pub fn scan_token_at_position(source_file: Node, pos: i32) -> SyntaxKind {
     let sf_text = source_file_text(source_file);
-    let s = get_scanner_for_source_file(source_file, &sf_text, pos);
+    let s = get_scanner_for_source_file(&sf_text, pos);
     s.token()
 }
 
 // Go: scanner/scanner.go:2520 GetRangeOfTokenAtPosition
 pub fn get_range_of_token_at_position(source_file: Node, pos: i32) -> TextRange {
     let sf_text = source_file_text(source_file);
-    let s = get_scanner_for_source_file(source_file, &sf_text, pos);
+    let s = get_scanner_for_source_file(&sf_text, pos);
     TextRange::new(s.token_start(), s.token_end())
 }
 
@@ -1289,8 +1288,7 @@ pub fn get_token_pos_of_node(node: Node, source_file: Node, include_js_doc: bool
     if node_is_missing(node) {
         return node.pos();
     }
-    if is_js_doc_node(node) || node.kind() == SyntaxKind::JsxText {
-        // JsxText cannot actually contain comments, even though the scanner will think it sees comments
+    if is_js_doc_node(node) {
         return skip_trivia_ex(
             &source_file_text(source_file),
             node.pos(),
@@ -1449,7 +1447,7 @@ pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
                 error_node = node;
             } else {
                 let sf_text = source_file_text(source_file);
-                let mut scanner = get_scanner_for_source_file(source_file, &sf_text, node.pos());
+                let mut scanner = get_scanner_for_source_file(&sf_text, node.pos());
                 let start = scanner.token_start();
                 while scanner.token() != SyntaxKind::ConstructorKeyword
                     && scanner.token() != SyntaxKind::StringLiteral
@@ -1471,7 +1469,7 @@ pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
         return get_range_of_token_at_position(source_file, node.pos());
     }
     let mut pos = error_node.pos();
-    if !node_is_missing(error_node) && !is_jsx_text(error_node) {
+    if !node_is_missing(error_node) {
         pos = skip_trivia(&source_file_text(source_file), pos);
     }
     TextRange::new(pos, error_node.end())
@@ -1846,12 +1844,6 @@ pub fn is_identifier_text(name: &str, language_variant: LanguageVariant) -> bool
         i += size;
     }
     true
-}
-
-// Go: scanner/utilities.go:144 IsIntrinsicJsxName
-pub fn is_intrinsic_jsx_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !name.is_empty() && (bytes[0] >= b'a' && bytes[0] <= b'z' || name.contains('-'))
 }
 
 // ---------------------------------------------------------------------------

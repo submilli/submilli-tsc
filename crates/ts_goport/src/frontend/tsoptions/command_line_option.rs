@@ -51,7 +51,6 @@ pub enum CompilerOptionsValue {
     ModuleKind(ModuleKind),
     ModuleResolutionKind(ModuleResolutionKind),
     ModuleDetectionKind(ModuleDetectionKind),
-    JsxEmit(JsxEmit),
     NewLineKind(NewLineKind),
     List(Vec<CompilerOptionsValue>),
     /// Go `[]any(nil)` in an `any`, which is not Go nil. It is a slice to
@@ -447,13 +446,12 @@ pub static COMMAND_LINE_OPTION_ELEMENTS: LazyLock<
 pub static COMMAND_LINE_OPTION_ENUM_MAP: LazyLock<
     FxHashMap<&'static str, &'static CommandLineOptionEnumMap>,
 > = LazyLock::new(|| {
-    let entries: [(&'static str, &'static CommandLineOptionEnumMap); 7] = [
+    let entries: [(&'static str, &'static CommandLineOptionEnumMap); 6] = [
         ("lib", &LIB_MAP),
         ("moduleResolution", &MODULE_RESOLUTION_OPTION_MAP),
         ("module", &MODULE_OPTION_MAP),
         ("target", &TARGET_OPTION_MAP),
         ("moduleDetection", &MODULE_DETECTION_OPTION_MAP),
-        ("jsx", &JSX_OPTION_MAP),
         ("newLine", &NEW_LINE_OPTION_MAP),
     ];
     entries.into_iter().collect()
