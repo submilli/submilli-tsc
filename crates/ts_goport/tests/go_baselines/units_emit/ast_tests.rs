@@ -15,8 +15,9 @@ use ts_goport::prelude::*;
 type NodeComparisonWorkItem = (Node, Node);
 
 // Go: ast/deepclone_test.go:16 getChildren
-fn get_children(node: Node) -> Vec<Node> {
+fn get_children(ast: &'static Ast, node: Node) -> Vec<Node> {
     let mut v = new_node_visitor(
+        ast,
         |node: Node, v: &mut NodeVisitor<'_, Vec<Node>>| {
             v.ctx.push(node);
             node
@@ -25,7 +26,7 @@ fn get_children(node: Node) -> Vec<Node> {
         NodeVisitorHooks::default(),
         Vec::new(),
     );
-    node.visit_each_child(&mut v);
+    node.visit_each_child(ast, &mut v);
     v.ctx
 }
 
@@ -580,20 +581,19 @@ const DEEP_CLONE: &[(&str, &str, bool)] = &[
 // published (see `parse_type_script_published`).
 #[test]
 fn test_deep_clone_node_sanity_check() {
-    in_child(
-        module_path!(),
-        "test_deep_clone_node_sanity_check",
-        deep_clone_node_sanity_check,
-    );
+    let ast = Ast::registry();
+    in_child(module_path!(), "test_deep_clone_node_sanity_check", || {
+        deep_clone_node_sanity_check(ast)
+    });
 }
 
-fn deep_clone_node_sanity_check() {
+fn deep_clone_node_sanity_check(ast: &'static Ast) {
     let mut t = Subtests::new("TestDeepCloneNodeSanityCheck");
     for &(title, input, _jsx) in DEEP_CLONE {
         t.run(&format!("Clone {title}"), || {
-            let factory = NodeFactory::new();
+            let factory = NodeFactory::new(ast);
             // PORT: Go parses with `jsx` false for every row, as here.
-            let file = parse_type_script_published(input);
+            let file = parse_type_script_published(ast, input);
             let clone = factory.deep_clone_node(file);
 
             let mut work: Vec<NodeComparisonWorkItem> = vec![(file, clone)];
@@ -602,16 +602,16 @@ fn deep_clone_node_sanity_check() {
                 let mut next_work = Vec::new();
                 for &(original, copy) in &work {
                     if original == copy {
-                        return Err(format!("assertion failed: item.original != item.copy ({:?})", original.kind()));
+                        return Err(format!("assertion failed: item.original != item.copy ({:?})", original.kind(ast)));
                     }
-                    let original_children = get_children(original);
-                    let copy_children = get_children(copy);
+                    let original_children = get_children(ast, original);
+                    let copy_children = get_children(ast, copy);
                     if original_children.len() != copy_children.len() {
                         return Err(format!(
                             "assertion failed: {} (len(originalChildren)) != {} (len(copyChildren)) under {:?}",
                             original_children.len(),
                             copy_children.len(),
-                            original.kind()
+                            original.kind(ast)
                         ));
                     }
                     for (i, &child) in original_children.iter().enumerate() {
@@ -632,6 +632,7 @@ fn deep_clone_node_sanity_check() {
 // between, and the other checks compare values.
 #[test]
 fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
+    let ast = Ast::registry();
     let new_diagnostic_with_related = |name: &str| {
         let mut diagnostic = new_compiler_diagnostic(diag::Cannot_find_name_0, args!["x"]);
         diagnostic.add_related_info(Some(new_compiler_diagnostic(
@@ -645,20 +646,20 @@ fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
     let second = new_diagnostic_with_related("first");
     let different = new_diagnostic_with_related("second");
 
-    let got = collection.add(first.clone());
+    let got = collection.add(ast, first.clone());
     assert!(
-        equal_diagnostics(got, &first),
+        equal_diagnostics(ast, got, &first),
         "first add() did not return first"
     );
     let first_address: *const Diagnostic = got;
-    let canonical: *const Diagnostic = collection.add(second);
+    let canonical: *const Diagnostic = collection.add(ast, second);
     assert!(
         std::ptr::eq(canonical, first_address),
         "second add() returned {canonical:p}, want canonical {first_address:p}"
     );
-    let got = collection.add(different.clone());
+    let got = collection.add(ast, different.clone());
     assert!(
-        equal_diagnostics(got, &different),
+        equal_diagnostics(ast, got, &different),
         "different add() did not return different"
     );
 
@@ -666,10 +667,10 @@ fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
     // across the `add` above, so `lookup` finds the stored first again.
     let third = new_compiler_diagnostic(diag::X_0_is_declared_here, args!["third"]);
     collection
-        .lookup(&first)
+        .lookup(ast, &first)
         .expect("first is stored")
         .add_related_info(Some(third.clone()));
-    let collected = collection.get_global_diagnostics();
+    let collected = collection.get_global_diagnostics(ast);
     assert_eq!(
         collected.len(),
         2,
@@ -681,7 +682,7 @@ fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
     let mut want = first;
     want.add_related_info(Some(third));
     let got = collection
-        .lookup(&want)
+        .lookup(ast, &want)
         .map(|d| d.related_information().len());
     assert_eq!(
         got,
@@ -712,13 +713,14 @@ fn new_ad_hoc_compiler_diagnostic(text: &'static str) -> Diagnostic {
 // Go: ast/diagnostic_test.go:44 TestDiagnosticsCollectionPreservesDistinctAdHocMessages
 #[test]
 fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
+    let ast = Ast::registry();
     let mut collection = DiagnosticsCollection::default();
     let first = new_ad_hoc_compiler_diagnostic("first");
     let second = new_ad_hoc_compiler_diagnostic("second");
 
-    collection.add(first);
-    collection.add(second);
-    let collected = collection.get_global_diagnostics();
+    collection.add(ast, first);
+    collection.add(ast, second);
+    let collected = collection.get_global_diagnostics(ast);
     assert_eq!(
         collected.len(),
         2,
@@ -733,8 +735,10 @@ fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
 // returned pointer; here the stored diagnostic must keep its own file.
 #[test]
 fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
+    let ast = Ast::registry();
     let parse = |file_name: &str| {
         parse_source_file(
+            ast,
             &SourceFileParseOptions {
                 file_name: file_name.to_string(),
                 path: Path(file_name.to_string()),
@@ -756,13 +760,13 @@ fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
     );
 
     let mut collection = DiagnosticsCollection::default();
-    collection.add(diagnostic.clone());
+    collection.add(ast, diagnostic.clone());
 
-    let collected = collection.get_diagnostics_for_file(requested_file);
+    let collected = collection.get_diagnostics_for_file(ast, requested_file);
     assert!(
         collected.len() == 1
             && collected[0].file() == diagnostic_file
-            && equal_diagnostics(&collected[0], &diagnostic),
+            && equal_diagnostics(ast, &collected[0], &diagnostic),
         "get_diagnostics_for_file() returned {collected:?}, want diagnostic for equivalent source file"
     );
 }
@@ -773,8 +777,10 @@ fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
 // pointer `first`; here `first` is the entry at index 0.
 #[test]
 fn test_external_diagnostic_identity() {
+    let ast = Ast::registry();
     let file_name = "/src/file.vue";
     let file = parse_source_file(
+        ast,
         &SourceFileParseOptions {
             file_name: file_name.to_string(),
             path: Path(file_name.to_string()),
@@ -803,11 +809,11 @@ fn test_external_diagnostic_identity() {
 
     let mut collection = DiagnosticsCollection::default();
     for (i, diagnostic) in diagnostics.iter().enumerate() {
-        assert!(!equal_diagnostics_no_related_info(&first, diagnostic) || i == 0);
-        assert!(compare_diagnostics(&first, diagnostic) != 0 || i == 0);
-        collection.add(diagnostic.clone());
+        assert!(!equal_diagnostics_no_related_info(ast, &first, diagnostic) || i == 0);
+        assert!(compare_diagnostics(ast, &first, diagnostic) != 0 || i == 0);
+        collection.add(ast, diagnostic.clone());
     }
-    assert_eq!(collection.get_diagnostics().len(), diagnostics.len());
+    assert_eq!(collection.get_diagnostics(ast).len(), diagnostics.len());
 }
 
 // Go: ast/positionmap_test.go:11 TestPositionMapASCII

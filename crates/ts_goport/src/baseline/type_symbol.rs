@@ -153,6 +153,7 @@ pub fn iterate_baseline(
 // `declarationTextCache` is only read in this pin (never written), so it is
 // left out; its lookup always misses.
 pub struct TypeWriterWalker {
+    pub(crate) ast: &'static Ast,
     pub had_error_baseline: bool,
     pub current_source_file: Node,
     /// Rust-only: when true, a panic in one node's checker work becomes a
@@ -164,8 +165,9 @@ pub struct TypeWriterWalker {
 }
 
 // Go: type_symbol_baseline.go:270 newTypeWriterWalker
-pub fn new_type_writer_walker(had_error_baseline: bool) -> TypeWriterWalker {
+pub fn new_type_writer_walker(ast: &'static Ast, had_error_baseline: bool) -> TypeWriterWalker {
     TypeWriterWalker {
+        ast,
         had_error_baseline,
         current_source_file: Node::NIL,
         catch_panics: false,
@@ -217,38 +219,38 @@ impl TypeWriterWalker {
         &self,
         f: impl FnOnce(&mut Checker) -> R + Send + 'static,
     ) -> R {
-        with_type_checker_for_file(self.current_source_file, f)
+        with_type_checker_for_file(self.ast, self.current_source_file, f)
     }
 
     // Go: type_symbol_baseline.go:292 getTypes
     pub fn get_types(&mut self, filename: &str) -> Vec<TypeWriterResult> {
-        let source_file = get_source_file(&program_file_name(filename));
+        let source_file = get_source_file(self.ast, &program_file_name(filename));
         self.current_source_file = source_file;
         self.visit_node(source_file, false /*isSymbolWalk*/)
     }
 
     // Go: type_symbol_baseline.go:298 getSymbols
     pub fn get_symbols(&mut self, filename: &str) -> Vec<TypeWriterResult> {
-        let source_file = get_source_file(&program_file_name(filename));
+        let source_file = get_source_file(self.ast, &program_file_name(filename));
         self.current_source_file = source_file;
         self.visit_node(source_file, true /*isSymbolWalk*/)
     }
 
     // Go: type_symbol_baseline.go:304 visitNode
     pub fn visit_node(&mut self, node: Node, is_symbol_walk: bool) -> Vec<TypeWriterResult> {
-        let nodes = for_each_ast_node(node);
+        let nodes = for_each_ast_node(self.ast, node);
         let mut results = Vec::new();
         for n in nodes {
             // tsgo#4797: a heritage clause type reference name (`A.B` in
             // `interface I extends A.B`) is a QualifiedName, not an
             // expression. The symbol walk writes each such name. The type
             // walk writes only the inner ones (parent is a QualifiedName).
-            if is_expression_node(n)
-                || n.kind() == SyntaxKind::Identifier
-                || is_declaration_name(n)
-                || (is_qualified_name(n)
-                    && is_name_of_heritage_clause_type_reference(n)
-                    && (is_symbol_walk || is_qualified_name(n.parent())))
+            if is_expression_node(self.ast, n)
+                || n.kind(self.ast) == SyntaxKind::Identifier
+                || is_declaration_name(self.ast, n)
+                || (is_qualified_name(self.ast, n)
+                    && is_name_of_heritage_clause_type_reference(self.ast, n)
+                    && (is_symbol_walk || is_qualified_name(self.ast, n.parent(self.ast))))
             {
                 let result = if self.catch_panics {
                     self.write_type_or_symbol_guarded(n, is_symbol_walk)
@@ -286,10 +288,11 @@ impl TypeWriterWalker {
                 self.panic_count += 1;
                 let file = self.current_source_file;
                 let (line, source_text) = catch_unwind(AssertUnwindSafe(|| {
-                    let actual_pos = skip_trivia(&source_file_text(file), node.pos());
+                    let actual_pos =
+                        skip_trivia(&source_file_text(self.ast, file), node.pos(self.ast));
                     (
-                        get_ecma_line_of_position(file, actual_pos),
-                        get_source_text_of_node_from_source_file(file, node, false),
+                        get_ecma_line_of_position(self.ast, file, actual_pos),
+                        get_source_text_of_node_from_source_file(self.ast, file, node, false),
                     )
                 }))
                 .ok()?;
@@ -311,10 +314,12 @@ impl TypeWriterWalker {
         node: Node,
         is_symbol_walk: bool,
     ) -> Option<TypeWriterResult> {
+        let ast = self.ast;
         let current_source_file = self.current_source_file;
-        let actual_pos = skip_trivia(&source_file_text(current_source_file), node.pos());
-        let line = get_ecma_line_of_position(current_source_file, actual_pos);
+        let actual_pos = skip_trivia(&source_file_text(ast, current_source_file), node.pos(ast));
+        let line = get_ecma_line_of_position(ast, current_source_file, actual_pos);
         let source_text = get_source_text_of_node_from_source_file(
+            ast,
             current_source_file,
             node,
             false, /*includeTrivia*/
@@ -324,8 +329,9 @@ impl TypeWriterWalker {
         self.with_type_checker_for_current_file(move |file_checker| {
             // ts#64649 (type_symbol_baseline.go:353): a new emit context per
             // call, not a pooled one that is reset before each node builder.
-            let ctx = new_emit_context();
+            let ctx = new_emit_context(ast);
             write_type_or_symbol_with_checker(
+                ast,
                 file_checker,
                 &ctx,
                 current_source_file,
@@ -343,6 +349,7 @@ impl TypeWriterWalker {
 /// are acquired.
 #[allow(clippy::too_many_arguments)]
 fn write_type_or_symbol_with_checker(
+    ast: &'static Ast,
     file_checker: &mut Checker,
     ctx: &Rc<EmitContext>,
     current_source_file: Node,
@@ -355,22 +362,24 @@ fn write_type_or_symbol_with_checker(
     if !is_symbol_walk {
         // Don't try to get the type of something that's already a type.
         // Exception for `T` in `type T = something` because that may evaluate to some interesting type.
-        if is_part_of_type_node(node)
-            || is_identifier(node)
-                && !get_meaning_from_declaration(node.parent()).intersects(SemanticMeaning::VALUE)
-                && !(is_type_alias_declaration(node.parent()) && node == node.parent().name())
+        if is_part_of_type_node(ast, node)
+            || is_identifier(ast, node)
+                && !get_meaning_from_declaration(ast, node.parent(ast))
+                    .intersects(SemanticMeaning::VALUE)
+                && !(is_type_alias_declaration(ast, node.parent(ast))
+                    && node == node.parent(ast).name(ast))
         {
             return None;
         }
 
-        if is_omitted_expression(node) {
+        if is_omitted_expression(ast, node) {
             return None;
         }
 
         let mut t = TypeId::NIL;
         // Workaround to ensure we output 'C' instead of 'typeof C' for base class expressions
-        if is_expression_with_type_arguments_in_class_extends_clause(node.parent()) {
-            t = file_checker.get_type_at_location(node.parent());
+        if is_expression_with_type_arguments_in_class_extends_clause(ast, node.parent(ast)) {
+            t = file_checker.get_type_at_location(node.parent(ast));
         }
         if t.is_nil() || file_checker.is_type_any(t) {
             t = file_checker.get_type_at_location(node);
@@ -378,13 +387,13 @@ fn write_type_or_symbol_with_checker(
         let type_string;
         if !had_error_baseline
             && file_checker.is_type_any(t)
-            && !is_binding_element(node.parent())
-            && !is_property_access_or_qualified_name(node.parent())
-            && !is_label_name(node)
-            && !is_global_scope_augmentation(node.parent())
-            && !is_meta_property(node.parent())
-            && !is_import_statement_name(node)
-            && !is_export_statement_name(node)
+            && !is_binding_element(ast, node.parent(ast))
+            && !is_property_access_or_qualified_name(ast, node.parent(ast))
+            && !is_label_name(ast, node)
+            && !is_global_scope_augmentation(ast, node.parent(ast))
+            && !is_meta_property(ast, node.parent(ast))
+            && !is_import_statement_name(ast, node)
+            && !is_export_statement_name(ast, node)
         {
             type_string = file_checker
                 .ty(t)
@@ -392,30 +401,34 @@ fn write_type_or_symbol_with_checker(
                 .intrinsic_name()
                 .to_string();
         } else {
-            let builder = Rc::new(RefCell::new(new_node_builder(file_checker, Rc::clone(ctx))));
+            let builder = Rc::new(RefCell::new(new_node_builder(
+                ast,
+                file_checker,
+                Rc::clone(ctx),
+            )));
             let type_format_flags = TypeFormatFlags::NO_TRUNCATION
                 | TypeFormatFlags::ALLOW_UNIQUE_ES_SYMBOL_TYPE
                 | TypeFormatFlags::GENERATE_NAMES_FOR_SHADOWED_TYPE_PARAMS;
             let mut type_node = file_checker.node_builder_type_to_type_node(
                 &builder,
                 t,
-                node.parent(),
+                node.parent(ast),
                 to_node_builder_flags(type_format_flags) | NodeBuilderFlags::IGNORE_ERRORS,
                 InternalNodeBuilderFlags::ALLOW_UNRESOLVED_NAMES,
                 None,
             );
-            if is_identifier(node)
-                && is_type_alias_declaration(node.parent())
-                && node.parent().name() == node
-                && is_identifier(type_node)
-                && type_node.text() == node.text()
+            if is_identifier(ast, node)
+                && is_type_alias_declaration(ast, node.parent(ast))
+                && node.parent(ast).name(ast) == node
+                && is_identifier(ast, type_node)
+                && type_node.text(ast) == node.text(ast)
             {
                 // for a complex type alias `type T = ...`, showing "T : T" isn't very helpful for type tests. When the type produced is the same as
                 // the name of the type alias, recreate the type string without reusing the alias name
                 type_node = file_checker.node_builder_type_to_type_node(
                     &builder,
                     t,
-                    node.parent(),
+                    node.parent(ast),
                     to_node_builder_flags(type_format_flags | TypeFormatFlags::IN_TYPE_ALIAS)
                         | NodeBuilderFlags::IGNORE_ERRORS,
                     InternalNodeBuilderFlags::ALLOW_UNRESOLVED_NAMES,
@@ -426,6 +439,7 @@ fn write_type_or_symbol_with_checker(
             // !!! TODO: port underline printer, memoize
             let writer = Rc::new(RefCell::new(new_text_writer("", 0)));
             let mut printer = new_printer(
+                ast,
                 PrinterOptions {
                     remove_comments: true,
                     ..Default::default()
@@ -455,7 +469,7 @@ fn write_type_or_symbol_with_checker(
     symbol_string.push_str(&escape_all_internal_symbol_names(
         &file_checker.symbol_to_string_ex(
             symbol,
-            node.parent(),
+            node.parent(ast),
             SymbolFlags::NONE,
             SymbolFormatFlags::ALLOW_ANY_NODE_KIND,
         ),
@@ -476,10 +490,13 @@ fn write_type_or_symbol_with_checker(
         // PORT: Go reads `declarationTextCache` here, but never writes it, so
         // the lookup always misses and is left out.
 
-        let decl_source_file = get_source_file_of_node(*declaration);
-        let (decl_line, decl_char) =
-            get_ecma_line_and_utf16_character_of_position(decl_source_file, declaration.pos());
-        let file_name = get_base_file_name(source_file_file_name(decl_source_file));
+        let decl_source_file = get_source_file_of_node(ast, *declaration);
+        let (decl_line, decl_char) = get_ecma_line_and_utf16_character_of_position(
+            ast,
+            decl_source_file,
+            declaration.pos(ast),
+        );
+        let file_name = get_base_file_name(source_file_file_name(ast, decl_source_file));
         symbol_string.push_str("Decl(");
         symbol_string.push_str(&file_name);
         symbol_string.push_str(", ");
@@ -499,16 +516,16 @@ fn write_type_or_symbol_with_checker(
 }
 
 // Go: type_symbol_baseline.go:319 forEachASTNode
-pub fn for_each_ast_node(node: Node) -> Vec<Node> {
+pub fn for_each_ast_node(ast: &Ast, node: Node) -> Vec<Node> {
     let mut result = Vec::new();
     let mut work = vec![node];
 
     let mut res_children: Vec<Node> = Vec::new();
 
     while let Some(elem) = work.pop() {
-        if !elem.flags().intersects(NodeFlags::REPARSED) {
+        if !elem.flags(ast).intersects(NodeFlags::REPARSED) {
             result.push(elem);
-            elem.for_each_child(|child| {
+            elem.for_each_child(ast, |child| {
                 res_children.push(child);
                 false
             });
@@ -520,27 +537,31 @@ pub fn for_each_ast_node(node: Node) -> Vec<Node> {
 }
 
 // Go: type_symbol_baseline.go:457 isImportStatementName
-pub fn is_import_statement_name(node: Node) -> bool {
-    let parent = node.parent();
-    if is_import_specifier(parent) && (node == parent.name() || node == parent.property_name()) {
+pub fn is_import_statement_name(ast: &Ast, node: Node) -> bool {
+    let parent = node.parent(ast);
+    if is_import_specifier(ast, parent)
+        && (node == parent.name(ast) || node == parent.property_name(ast))
+    {
         return true;
     }
-    if is_import_clause(parent) && node == parent.name() {
+    if is_import_clause(ast, parent) && node == parent.name(ast) {
         return true;
     }
-    if is_import_equals_declaration(parent) && node == parent.name() {
+    if is_import_equals_declaration(ast, parent) && node == parent.name(ast) {
         return true;
     }
     false
 }
 
 // Go: type_symbol_baseline.go:470 isExportStatementName
-pub fn is_export_statement_name(node: Node) -> bool {
-    let parent = node.parent();
-    if is_export_assignment(parent) && node == parent.expression() {
+pub fn is_export_statement_name(ast: &Ast, node: Node) -> bool {
+    let parent = node.parent(ast);
+    if is_export_assignment(ast, parent) && node == parent.expression(ast) {
         return true;
     }
-    if is_export_specifier(parent) && (node == parent.name() || node == parent.property_name()) {
+    if is_export_specifier(ast, parent)
+        && (node == parent.name(ast) || node == parent.property_name(ast))
+    {
         return true;
     }
     false

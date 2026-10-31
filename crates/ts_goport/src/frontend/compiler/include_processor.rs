@@ -112,7 +112,7 @@ pub struct IncludeReasonDiagnosticKey {
 
 impl IncludeProcessor {
     // Go: includeprocessor.go:37 (*includeProcessor).getDiagnostics
-    pub fn get_diagnostics(&self, p: &NewProgram) -> &RefCell<DiagnosticsCollection> {
+    pub fn get_diagnostics(&self, ast: &Ast, p: &NewProgram) -> &RefCell<DiagnosticsCollection> {
         self.computed_diagnostics.get_or_init(|| {
             let mut computed_diagnostics = DiagnosticsCollection::default();
             for d in self
@@ -120,20 +120,20 @@ impl IncludeProcessor {
                 .iter()
                 .chain(self.late_processing_diagnostics.borrow().iter())
             {
-                computed_diagnostics.add(d.to_diagnostic(p));
+                computed_diagnostics.add(ast, d.to_diagnostic(ast, p));
             }
             // PORT: Go map order is random here; the collection sorts later.
             for resolutions in p.resolved_modules.values() {
                 for resolved_module in resolutions.values() {
                     for diag in &resolved_module.resolution_diagnostics {
-                        computed_diagnostics.add(diag.clone());
+                        computed_diagnostics.add(ast, diag.clone());
                     }
                 }
             }
             for type_resolutions in p.type_resolutions_in_file.values() {
                 for resolved_type_ref in type_resolutions.values() {
                     for diag in &resolved_type_ref.resolution_diagnostics {
-                        computed_diagnostics.add(diag.clone());
+                        computed_diagnostics.add(ast, diag.clone());
                     }
                 }
             }
@@ -197,6 +197,7 @@ impl IncludeProcessor {
     // Go: includeprocessor.go:91 (*includeProcessor).getReferenceLocation
     pub fn get_reference_location(
         &self,
+        ast: &Ast,
         r: &FileIncludeReason,
         program: &NewProgram,
     ) -> Rc<ReferenceFileLocation> {
@@ -206,7 +207,7 @@ impl IncludeProcessor {
         }
 
         // PORT: the borrow is released while the location is computed.
-        let loc = Rc::new(r.get_referenced_location(program));
+        let loc = Rc::new(r.get_referenced_location(ast, program));
         self.reason_to_reference_location
             .borrow_mut()
             .entry(key)
@@ -217,6 +218,7 @@ impl IncludeProcessor {
     // Go: includeprocessor.go:116 (*includeProcessor).getRelatedInfo
     pub fn get_related_info(
         &self,
+        ast: &Ast,
         r: &FileIncludeReason,
         program: &NewProgram,
     ) -> Option<Diagnostic> {
@@ -226,7 +228,7 @@ impl IncludeProcessor {
         }
 
         // PORT: the borrow is released while the info is computed.
-        let related_info = r.to_related_info(program);
+        let related_info = r.to_related_info(ast, program);
         self.include_reason_to_related_info
             .borrow_mut()
             .entry(key)

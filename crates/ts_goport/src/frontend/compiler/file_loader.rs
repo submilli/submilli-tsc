@@ -32,6 +32,7 @@ pub struct SourceFileFromReferenceDiagnostic {
 // Go: fileloader.go:50 fileLoader (ts#64519: `opts ProgramConfig`, `host`,
 // `tracing`). PORT: `tracing` went with DEL-004.
 pub struct FileLoader {
+    pub(crate) ast: &'static Ast,
     pub opts: ProgramConfig,
     pub host: Rc<dyn CompilerHost>,
     pub resolver: Option<Rc<dyn Resolver>>,
@@ -172,6 +173,7 @@ impl ResolutionHost for CompilerResolutionHost {
 // ts#64519 is not ported, so the processed files keep the resolver and
 // this returns the files and the error.
 pub fn process_all_program_files(
+    ast: &'static Ast,
     opts: ProgramConfig,
     hosts: ProgramHosts,
     factories: ProgramFactories,
@@ -187,6 +189,7 @@ pub fn process_all_program_files(
         get_supported_extensions_with_json_if_resolve_json_module(&compiler_options);
     let current_directory = host.get_current_directory();
     let mut loader = FileLoader {
+        ast,
         default_library_path: get_normalized_absolute_path(
             &host.default_library_path(),
             &current_directory,
@@ -270,9 +273,9 @@ pub fn process_all_program_files(
 
 /// `process_all_program_files` of the flat options, for the tests.
 #[cfg(test)]
-fn process_all_program_files_of(opts: ProgramOptions) -> ProcessedFiles {
+fn process_all_program_files_of(ast: &'static Ast, opts: ProgramOptions) -> ProcessedFiles {
     let (config, hosts, factories) = opts.split();
-    process_all_program_files(config, hosts, factories).0
+    process_all_program_files(ast, config, hosts, factories).0
 }
 
 thread_local! {
@@ -534,7 +537,7 @@ impl FileLoader {
         };
         // PORT: Go parses a file with a content mapper extension through its
         // mapper here (tsgo#4712); DEL-001 deleted the content mappers.
-        self.host.get_source_file(&parse_options)
+        self.host.get_source_file(self.ast, &parse_options)
     }
 
     // Go: fileloader.go:679 (*fileLoader).isSupportedExtension
@@ -790,7 +793,7 @@ impl FileLoader {
 
         module_names.extend(file.imports.iter().copied());
         for imp in &file.module_augmentations {
-            if imp.kind() == SyntaxKind::StringLiteral {
+            if imp.kind(self.ast) == SyntaxKind::StringLiteral {
                 module_names.push(*imp);
             }
             // Do nothing if it's an Identifier; we don't need to do module resolution for `declare global`.
@@ -808,10 +811,12 @@ impl FileLoader {
             resolutions_in_file.reserve(module_names.len());
 
             for (index, entry) in module_names.iter().copied().enumerate() {
-                let (module_name, usage) = (entry.text(), import_usage(entry));
+                let (module_name, usage) = (entry.text(self.ast), import_usage(self.ast, entry));
                 // ts#63915: a source phase import is not resolved
                 // (fileloader.go:880).
-                if module_name.is_empty() || is_source_phase_import(entry.parent()) {
+                if module_name.is_empty()
+                    || is_source_phase_import(self.ast, entry.parent(self.ast))
+                {
                     continue;
                 }
 
@@ -894,7 +899,7 @@ impl FileLoader {
                     && file
                         .imports
                         .get(index)
-                        .is_some_and(|&import| import_adds_file(import));
+                        .is_some_and(|&import| import_adds_file(self.ast, import));
 
                 if should_add_file {
                     t.add_sub_task(
@@ -1040,12 +1045,19 @@ pub(crate) fn get_default_resolution_mode_for_file(
 // (Go program.go) with another shape. Go `options` can be nil (`None`). The
 // node reads are `import_usage`, and the rest is `mode_for_import_usage`.
 pub(crate) fn get_mode_for_usage_location(
+    ast: &Ast,
     file_name: &str,
     meta: &SourceFileMetaData,
     usage: Node,
     options: Option<&CompilerOptions>,
 ) -> ResolutionMode {
-    mode_for_import_usage(import_usage(usage), file_name, meta, options, &mut None)
+    mode_for_import_usage(
+        import_usage(ast, usage),
+        file_name,
+        meta,
+        options,
+        &mut None,
+    )
 }
 
 /// What Go `getModeForUsageLocation` reads of a module name node: a
@@ -1070,23 +1082,23 @@ pub(crate) enum ImportUsage {
 /// `usage`, in their order, and those of
 /// `getEmitSyntaxForUsageLocationWorker` (`emit_usage`).
 // Go: fileloader.go:1054 getModeForUsageLocation
-fn import_usage(usage: Node) -> ImportUsage {
-    let parent = usage.parent();
-    if is_import_declaration(parent)
-        || is_export_declaration(parent)
-        || is_js_doc_import_tag(parent)
+fn import_usage(ast: &Ast, usage: Node) -> ImportUsage {
+    let parent = usage.parent(ast);
+    if is_import_declaration(ast, parent)
+        || is_export_declaration(ast, parent)
+        || is_js_doc_import_tag(ast, parent)
     {
-        let is_type_only = is_exclusively_type_only_import_or_export(parent);
+        let is_type_only = is_exclusively_type_only_import_or_export(ast, parent);
         if is_type_only {
             // PORT: the Go switch on the parent kind reads `Attributes` of
             // the import declaration, export declaration or JSDoc import tag.
             // `Node::attributes` reads the field of each of these kinds.
-            let (override_, ok) = match parent.kind() {
+            let (override_, ok) = match parent.kind(ast) {
                 SyntaxKind::ImportDeclaration
                 | SyntaxKind::ExportDeclaration
-                | SyntaxKind::JsDocImportTag => {
-                    parent.attributes().get_resolution_mode_override(None)
-                }
+                | SyntaxKind::JsDocImportTag => parent
+                    .attributes(ast)
+                    .get_resolution_mode_override(ast, None),
                 _ => (RESOLUTION_MODE_NONE, false),
             };
             if ok {
@@ -1094,31 +1106,32 @@ fn import_usage(usage: Node) -> ImportUsage {
             }
         }
     }
-    if is_literal_type_node(parent) && is_import_type_node(parent.parent()) {
+    if is_literal_type_node(ast, parent) && is_import_type_node(ast, parent.parent(ast)) {
         let (override_, ok) = parent
-            .parent()
-            .attributes()
-            .get_resolution_mode_override(None);
+            .parent(ast)
+            .attributes(ast)
+            .get_resolution_mode_override(ast, None);
         if ok {
             return ImportUsage::Override(override_);
         }
     }
-    emit_usage(parent)
+    emit_usage(ast, parent)
 }
 
 /// The node reads of Go `getEmitSyntaxForUsageLocationWorker` for a module
 /// name whose parent is `parent`.
 // Go: fileloader.go:1092 getEmitSyntaxForUsageLocationWorker
-fn emit_usage(parent: Node) -> ImportUsage {
-    if is_require_call(parent, false /*requireStringLiteralLikeArgument*/)
-        || is_external_module_reference(parent) && is_import_equals_declaration(parent.parent())
+fn emit_usage(ast: &Ast, parent: Node) -> ImportUsage {
+    if is_require_call(ast, parent, false /*requireStringLiteralLikeArgument*/)
+        || is_external_module_reference(ast, parent)
+            && is_import_equals_declaration(ast, parent.parent(ast))
     {
         return ImportUsage::Require;
     }
-    let call = walk_up_parenthesized_expressions(parent);
-    if is_import_call(call) {
+    let call = walk_up_parenthesized_expressions(ast, parent);
+    if is_import_call(ast, call) {
         // ts#63915
-        if is_source_phase_import_call(call) {
+        if is_source_phase_import_call(ast, call) {
             return ImportUsage::SourcePhaseImportCall;
         }
         return ImportUsage::ImportCall;
@@ -1153,8 +1166,8 @@ pub(crate) fn mode_for_import_usage(
 /// file adds no file).
 // Go: fileloader.go (*fileLoader).resolveImportsAndModuleAugmentations, the
 // importIndex condition (fileloader.go:934)
-fn import_adds_file(import: Node) -> bool {
-    !import.flags().intersects(NodeFlags::JS_DOC)
+fn import_adds_file(ast: &Ast, import: Node) -> bool {
+    !import.flags(ast).intersects(NodeFlags::JS_DOC)
 }
 
 // Go: fileloader.go:1086 importSyntaxAffectsModuleResolution
@@ -1164,11 +1177,17 @@ fn import_syntax_affects_module_resolution(options: &CompilerOptions) -> bool {
 
 // Go: fileloader.go:1092 getEmitSyntaxForUsageLocationWorker
 pub(crate) fn get_emit_syntax_for_usage_location_worker(
+    ast: &Ast,
     file_name: &str,
     meta: &SourceFileMetaData,
     usage: Node,
 ) -> ResolutionMode {
-    emit_syntax_for_usage(emit_usage(usage.parent()), file_name, meta, &mut None)
+    emit_syntax_for_usage(
+        emit_usage(ast, usage.parent(ast)),
+        file_name,
+        meta,
+        &mut None,
+    )
 }
 
 /// Go `getEmitSyntaxForUsageLocationWorker` for a module name of `usage`
@@ -1262,13 +1281,19 @@ mod tests {
     /// Writes `files` (path, text) and a tsconfig.json with `tsconfig` to a
     /// temp dir, loads the program and returns its file names in program
     /// order: paths relative to the dir, or the base name for a lib file.
-    fn program_file_names(label: &str, tsconfig: &str, files: &[(&str, &str)]) -> Vec<String> {
-        program_file_names_with(label, tsconfig, files, |_| {})
+    fn program_file_names(
+        ast: &'static Ast,
+        label: &str,
+        tsconfig: &str,
+        files: &[(&str, &str)],
+    ) -> Vec<String> {
+        program_file_names_with(ast, label, tsconfig, files, |_| {})
     }
 
     /// `program_file_names` with the read options edited by `edit`, for an
     /// internal option that a test project does not set.
     fn program_file_names_with(
+        ast: &'static Ast,
         label: &str,
         tsconfig: &str,
         files: &[(&str, &str)],
@@ -1292,14 +1317,17 @@ mod tests {
         edit(&mut options);
         config.compiler_options = Rc::new(options);
         let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
-        let processed = process_all_program_files_of(ProgramOptions {
-            host,
-            config: Rc::new(config),
-            typings_location: String::new(),
-            project_name: String::new(),
-            create_module_resolver: None,
-            skip_module_resolution: false,
-        });
+        let processed = process_all_program_files_of(
+            ast,
+            ProgramOptions {
+                host,
+                config: Rc::new(config),
+                typings_location: String::new(),
+                project_name: String::new(),
+                create_module_resolver: None,
+                skip_module_resolution: false,
+            },
+        );
         let _ = std::fs::remove_dir_all(&dir);
         let prefix = format!("{cwd}/");
         processed
@@ -1314,8 +1342,9 @@ mod tests {
 
     /// Loads a one-file project with `compilerOptions` and returns the base
     /// names of the lib files in the program.
-    fn lib_file_names(label: &str, compiler_options: &str) -> Vec<String> {
+    fn lib_file_names(ast: &'static Ast, label: &str, compiler_options: &str) -> Vec<String> {
         program_file_names(
+            ast,
             label,
             &format!(r#"{{ "compilerOptions": {compiler_options}, "files": ["a.ts"] }}"#),
             &[("a.ts", "export const a = 1;\n")],
@@ -1329,7 +1358,9 @@ mod tests {
     // the pin, but not a `.tsx` root, in any case.
     #[test]
     fn allow_non_ts_extensions_does_not_admit_tsx_or_js() {
+        let ast = Ast::registry();
         let names: Vec<String> = program_file_names_with(
+            ast,
             "non_ts_tsx",
             r#"{ "compilerOptions": { "types": [] },
                  "files": ["a.tsx", "b.TSX", "c.vue", "d.ts",
@@ -1393,8 +1424,9 @@ mod tests {
     // empty list is not nil, so it loads no lib.
     #[test]
     fn empty_lib_list_loads_no_lib() {
+        let ast = Ast::registry();
         assert_eq!(
-            lib_file_names("empty", r#"{ "lib": [] }"#),
+            lib_file_names(ast, "empty", r#"{ "lib": [] }"#),
             Vec::<String>::new()
         );
     }
@@ -1404,6 +1436,7 @@ mod tests {
     // as under the pin's `noLib`.
     #[test]
     fn a_program_without_a_library_loads_no_lib_file() {
+        let ast = Ast::registry();
         let files = [(
             "a.ts",
             "/// <reference lib=\"es2015.core\" />\nexport const a = 1;\n",
@@ -1411,12 +1444,12 @@ mod tests {
         let no_library =
             r#"{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["a.ts"] }"#;
         assert_eq!(
-            program_file_names("no_library", no_library, &files),
+            program_file_names(ast, "no_library", no_library, &files),
             ["a.ts"]
         );
         let library =
             r#"{ "compilerOptions": { "lib": ["es5"], "types": [] }, "files": ["a.ts"] }"#;
-        let names = program_file_names("library", library, &files);
+        let names = program_file_names(ast, "library", library, &files);
         assert!(names.iter().any(|name| name == "lib.es5.d.ts"), "{names:?}");
         assert!(
             names.iter().any(|name| name == "lib.es2015.core.d.ts"),
@@ -1543,14 +1576,15 @@ mod tests {
     // reads them.
     #[test]
     fn include_reason_diagnostics_are_program_local() {
+        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "reasons",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
             &[("index.ts", "export const a = 1;")],
         );
         let _scope = crate::core::enter_program(None);
-        let old = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
-        let new = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let old = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+        let new = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
         let path = old
             .get_source_file(&format!("{cwd}/index.ts"))
             .unwrap()
@@ -1558,7 +1592,7 @@ mod tests {
             .clone();
         let reason = old.get_include_reasons()[&path][0].clone();
         for relative in [false, true] {
-            let old_diagnostic = reason.to_diagnostic(&old, relative, "");
+            let old_diagnostic = reason.to_diagnostic(ast, &old, relative, "");
             assert_eq!(
                 old.include_processor.reason_diagnostics.borrow().len(),
                 usize::from(relative) + 1
@@ -1567,7 +1601,7 @@ mod tests {
                 new.include_processor.reason_diagnostics.borrow().len(),
                 usize::from(relative)
             );
-            let new_diagnostic = reason.to_diagnostic(&new, relative, "");
+            let new_diagnostic = reason.to_diagnostic(ast, &new, relative, "");
             assert_eq!(
                 new.include_processor.reason_diagnostics.borrow().len(),
                 usize::from(relative) + 1
@@ -1582,6 +1616,7 @@ mod tests {
     // reuse that the error blocks in Go went with program updates, ARC-009.)
     #[test]
     fn module_resolver_error_is_kept_on_the_program() {
+        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "resolver_error",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
@@ -1598,10 +1633,13 @@ mod tests {
             let resolver: Rc<dyn Resolver> = Rc::new(FailingResolver(new_resolver(options)));
             resolver
         });
-        let p = new_program(ts64519_options(ts64519_host(&cwd), &config, Some(failing)));
+        let p = new_program(
+            ast,
+            ts64519_options(ts64519_host(&cwd), &config, Some(failing)),
+        );
         assert!(p.module_resolution_error().is_some());
         // The default resolver resolves the import.
-        let p = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let p = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
         assert!(p.module_resolution_error().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1612,6 +1650,7 @@ mod tests {
     // (ARC-009).
     #[test]
     fn a_load_calls_its_resolver_factory_once() {
+        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "factories",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
@@ -1633,7 +1672,10 @@ mod tests {
                 resolver
             })
         };
-        let _p = new_program(ts64519_options(ts64519_host(&cwd), &config, Some(counting)));
+        let _p = new_program(
+            ast,
+            ts64519_options(ts64519_host(&cwd), &config, Some(counting)),
+        );
         assert_eq!(resolvers.get(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1641,6 +1683,7 @@ mod tests {
     // Go: compiler/program_test.go:483 TestImportSourceProgram (ts#63915)
     #[test]
     fn import_source_program() {
+        let ast = Ast::registry();
         for (name, source, evaluation) in [
             (
                 "static",
@@ -1663,7 +1706,7 @@ mod tests {
             let _scope = crate::core::enter_program(None);
             let index = format!("{cwd}/index.ts");
             let a = format!("{cwd}/a.ts");
-            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
             let file = program.get_source_file(&index).unwrap();
             assert!(program.get_source_file(&a).is_none(), "{name}");
             assert!(
@@ -1674,14 +1717,14 @@ mod tests {
                 "{name}"
             );
             assert!(program.get_unresolved_imports().is_empty(), "{name}");
-            assert!(program.unresolved_package_names().is_empty(), "{name}");
+            assert!(program.unresolved_package_names(ast).is_empty(), "{name}");
             let assert_resolutions = |program: &NewProgram, file: &ParsedSourceFile| {
                 for &specifier in &file.imports {
                     let resolved =
-                        program.get_resolved_module_from_module_specifier(file, specifier);
+                        program.get_resolved_module_from_module_specifier(ast, file, specifier);
                     assert_eq!(
                         resolved.is_some_and(|resolved| resolved.is_resolved()),
-                        !is_source_phase_import(specifier.parent()),
+                        !is_source_phase_import(ast, specifier.parent(ast)),
                         "{name}"
                     );
                 }
@@ -1689,16 +1732,16 @@ mod tests {
 
             let edited = format!("{evaluation}{}", content.strip_prefix(source).unwrap());
             std::fs::write(dir.join("index.ts"), &edited).unwrap();
-            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
             assert!(program.get_source_file(&a).is_some(), "{name}");
             assert_resolutions(&program, &program.get_source_file(&index).unwrap());
 
             std::fs::write(dir.join("index.ts"), &content).unwrap();
-            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
             assert!(program.get_source_file(&a).is_none(), "{name}");
 
             std::fs::write(dir.join("index.ts"), format!("{evaluation}{content}")).unwrap();
-            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
             let file = program.get_source_file(&index).unwrap();
             assert_resolutions(&program, &file);
             let _ = std::fs::remove_dir_all(&dir);
@@ -1711,6 +1754,7 @@ mod tests {
     // another spelling that does not exist stays "not found".
     #[test]
     fn triple_slash_self_reference_is_checked_after_resolution() {
+        let ast = Ast::registry();
         let (dir, _cwd, config) = ts64519_project(
             "self_reference",
             r#"{"compilerOptions":{"noLib":true},"files":["a.ts","b.ts","c.ts"]}"#,
@@ -1731,14 +1775,14 @@ mod tests {
         );
         let _scope = crate::core::enter_program(None);
         let cwd = _cwd;
-        let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
         let codes = |name: &str| {
             let file = program.get_source_file(&format!("{cwd}/{name}")).unwrap();
             program
                 .include_processor
-                .get_diagnostics(&program)
+                .get_diagnostics(ast, &program)
                 .borrow_mut()
-                .get_diagnostics_for_file(file.root)
+                .get_diagnostics_for_file(ast, file.root)
                 .iter()
                 .map(Diagnostic::code)
                 .collect::<Vec<_>>()
@@ -1758,6 +1802,7 @@ mod tests {
     // TS6231 and TS6054 here.
     #[test]
     fn triple_slash_reference_drops_a_trailing_separator() {
+        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "trailing_separator",
             r#"{"compilerOptions":{"noLib":true},"files":["main.ts","h.ts"]}"#,
@@ -1785,14 +1830,14 @@ mod tests {
             ],
         );
         let _scope = crate::core::enter_program(None);
-        let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
         let codes = |name: &str| {
             let file = program.get_source_file(&format!("{cwd}/{name}")).unwrap();
             program
                 .include_processor
-                .get_diagnostics(&program)
+                .get_diagnostics(ast, &program)
                 .borrow_mut()
-                .get_diagnostics_for_file(file.root)
+                .get_diagnostics_for_file(ast, file.root)
                 .iter()
                 .map(Diagnostic::code)
                 .collect::<Vec<_>>()

@@ -50,13 +50,13 @@ impl SeenPropertyNames {
 impl Checker {
     // Go: checker/grammarchecks.go:935 checkGrammarInterfaceDeclaration
     pub fn check_grammar_interface_declaration(&mut self, node: Node) -> bool {
-        let heritage_clauses = node.heritage_clauses();
+        let heritage_clauses = node.heritage_clauses(self.ast);
         if !heritage_clauses.is_nil() {
             let mut seen_extends_clause = false;
-            for heritage_clause_node in heritage_clauses.nodes().iter() {
+            for heritage_clause_node in heritage_clauses.nodes(self.ast).iter() {
                 let heritage_clause = heritage_clause_node;
 
-                match heritage_clause.token() {
+                match heritage_clause.token(self.ast) {
                     SyntaxKind::ExtendsKeyword => {
                         if seen_extends_clause {
                             return self.grammar_error_on_first_token(
@@ -88,13 +88,13 @@ impl Checker {
     // Go: checker/grammarchecks.go:961 checkGrammarComputedPropertyName
     pub fn check_grammar_computed_property_name(&mut self, node: Node) -> bool {
         // If node is not a computedPropertyName, just skip the grammar checking
-        if node.kind() != SyntaxKind::ComputedPropertyName {
+        if node.kind(self.ast) != SyntaxKind::ComputedPropertyName {
             return false;
         }
 
-        let expression = node.expression();
-        if expression.kind() == SyntaxKind::BinaryExpression
-            && expression.operator_token().kind() == SyntaxKind::CommaToken
+        let expression = node.expression(self.ast);
+        if expression.kind(self.ast) == SyntaxKind::BinaryExpression
+            && expression.operator_token(self.ast).kind(self.ast) == SyntaxKind::CommaToken
         {
             return self.grammar_error_on_node(
                 expression,
@@ -111,7 +111,7 @@ impl Checker {
         // `BodyBase` (directly or through `FunctionLikeWithBodyBase`). The body
         // data fields are read through the per-field accessors.
         let has_body_data = matches!(
-            node.kind(),
+            node.kind(self.ast),
             SyntaxKind::FunctionDeclaration
                 | SyntaxKind::Constructor
                 | SyntaxKind::GetAccessor
@@ -121,22 +121,22 @@ impl Checker {
                 | SyntaxKind::FunctionExpression
                 | SyntaxKind::ModuleDeclaration
         );
-        if has_body_data && node.asterisk_token().is_some() {
-            let asterisk_token = node.asterisk_token();
-            if node.kind() != SyntaxKind::FunctionDeclaration
-                && node.kind() != SyntaxKind::FunctionExpression
-                && node.kind() != SyntaxKind::MethodDeclaration
+        if has_body_data && node.asterisk_token(self.ast).is_some() {
+            let asterisk_token = node.asterisk_token(self.ast);
+            if node.kind(self.ast) != SyntaxKind::FunctionDeclaration
+                && node.kind(self.ast) != SyntaxKind::FunctionExpression
+                && node.kind(self.ast) != SyntaxKind::MethodDeclaration
             {
-                panic!("Unexpected node kind {:?}", node.kind());
+                panic!("Unexpected node kind {:?}", node.kind(self.ast));
             }
-            if node.flags().intersects(NodeFlags::AMBIENT) {
+            if node.flags(self.ast).intersects(NodeFlags::AMBIENT) {
                 return self.grammar_error_on_node(
                     asterisk_token,
                     diag::Generators_are_not_allowed_in_an_ambient_context,
                     args![],
                 );
             }
-            if node.body().is_nil() {
+            if node.body(self.ast).is_nil() {
                 return self.grammar_error_on_node(
                     asterisk_token,
                     diag::An_overload_signature_cannot_be_declared_as_a_generator,
@@ -155,7 +155,7 @@ impl Checker {
         message: &'static Message,
     ) -> bool {
         postfix_token.is_some()
-            && postfix_token.kind() == SyntaxKind::QuestionToken
+            && postfix_token.kind(self.ast) == SyntaxKind::QuestionToken
             && self.grammar_error_on_node(postfix_token, message, args![])
     }
 
@@ -166,7 +166,7 @@ impl Checker {
         message: &'static Message,
     ) -> bool {
         postfix_token.is_some()
-            && postfix_token.kind() == SyntaxKind::ExclamationToken
+            && postfix_token.kind(self.ast) == SyntaxKind::ExclamationToken
             && self.grammar_error_on_node(postfix_token, message, args![])
     }
 
@@ -180,18 +180,18 @@ impl Checker {
 
         // PORT: Go reads `node.Properties.Nodes` with a nil check; `properties()`
         // is empty for a nil list.
-        let properties = node.properties();
+        let properties = node.properties(self.ast);
         for prop in properties {
             // PERF: deferbody1. Go reads `prop.Kind` as a field in each test;
             // here it is read once.
-            let prop_kind = prop.kind();
+            let prop_kind = prop.kind(self.ast);
             if prop_kind == SyntaxKind::SpreadAssignment {
-                let spread_expression = prop.expression();
+                let spread_expression = prop.expression(self.ast);
                 if in_destructuring {
                     // a rest property cannot be destructured any further
-                    let expression = skip_parentheses(spread_expression);
-                    if is_array_literal_expression(expression)
-                        || is_object_literal_expression(expression)
+                    let expression = skip_parentheses(self.ast, spread_expression);
+                    if is_array_literal_expression(self.ast, expression)
+                        || is_object_literal_expression(self.ast, expression)
                     {
                         return self.grammar_error_on_node(
                             spread_expression,
@@ -202,14 +202,14 @@ impl Checker {
                 }
                 continue;
             }
-            let name = prop.name();
-            if name.kind() == SyntaxKind::ComputedPropertyName {
+            let name = prop.name(self.ast);
+            if name.kind(self.ast) == SyntaxKind::ComputedPropertyName {
                 // If the name is not a ComputedPropertyName, the grammar checking will skip it
                 self.check_grammar_computed_property_name(name);
             }
 
             if prop_kind == SyntaxKind::ShorthandPropertyAssignment && !in_destructuring {
-                let object_assignment_initializer = prop.object_assignment_initializer();
+                let object_assignment_initializer = prop.object_assignment_initializer(self.ast);
                 if object_assignment_initializer.is_some() {
                     // having objectAssignmentInitializer is only valid in an ObjectAssignmentPattern.
                     // Outside of destructuring, it is a syntax error.
@@ -217,7 +217,7 @@ impl Checker {
                     // Try to grab the last node prior to the initializer,
                     // then error on the first token following (which should be the `=` token).
                     let mut last_node_before_initializer = Node::NIL;
-                    prop.for_each_child(&mut |child: Node| -> bool {
+                    prop.for_each_child(self.ast, &mut |child: Node| -> bool {
                         if child != object_assignment_initializer {
                             last_node_before_initializer = child;
                             return false;
@@ -233,7 +233,7 @@ impl Checker {
                 }
             }
 
-            if name.kind() == SyntaxKind::PrivateIdentifier {
+            if name.kind(self.ast) == SyntaxKind::PrivateIdentifier {
                 self.grammar_error_on_node(
                     name,
                     diag::Private_identifiers_are_not_allowed_outside_class_bodies,
@@ -249,33 +249,37 @@ impl Checker {
             // nodes, and each modifier and decorator kind has a flag. The
             // fast path relies on that in every build; the debug_assert only
             // checks it in debug builds (as there).
-            let modifiers = if frozen_store_modifier_flags(prop) == Some(ModifierFlags::NONE) {
-                debug_assert!(prop.modifiers().is_nil(), "modifier bits without a list");
-                NodeSlice::default()
-            } else {
-                prop.modifier_nodes()
-            };
+            let modifiers =
+                if frozen_store_modifier_flags(self.ast, prop) == Some(ModifierFlags::NONE) {
+                    debug_assert!(
+                        prop.modifiers(self.ast).is_nil(),
+                        "modifier bits without a list"
+                    );
+                    NodeSlice::default()
+                } else {
+                    prop.modifier_nodes(self.ast)
+                };
             if modifiers.len() != 0 {
-                if can_have_modifiers(prop) {
+                if can_have_modifiers(self.ast, prop) {
                     for m in modifiers.iter() {
-                        if is_modifier(m)
-                            && (m.kind() != SyntaxKind::AsyncKeyword
+                        if is_modifier(self.ast, m)
+                            && (m.kind(self.ast) != SyntaxKind::AsyncKeyword
                                 || prop_kind != SyntaxKind::MethodDeclaration)
                         {
                             self.grammar_error_on_node(
                                 m,
                                 diag::X_0_modifier_cannot_be_used_here,
-                                args![get_text_of_node(m)],
+                                args![get_text_of_node(self.ast, m)],
                             );
                         }
                     }
-                } else if can_have_illegal_modifiers(prop) {
+                } else if can_have_illegal_modifiers(self.ast, prop) {
                     for m in modifiers.iter() {
-                        if is_modifier(m) {
+                        if is_modifier(self.ast, m) {
                             self.grammar_error_on_node(
                                 m,
                                 diag::X_0_modifier_cannot_be_used_here,
-                                args![get_text_of_node(m)],
+                                args![get_text_of_node(self.ast, m)],
                             );
                         }
                     }
@@ -297,7 +301,7 @@ impl Checker {
                     // node; `postfix_token()` (Go `Node.PostfixToken()`) reads the same
                     // field for both kinds. Go also calls `prop.ClassLikeData()` and
                     // drops the result; that call has no effect and is omitted.
-                    let postfix_token = prop.postfix_token();
+                    let postfix_token = prop.postfix_token(self.ast);
 
                     // Grammar checking for computedPropertyName and shorthandPropertyAssignment
                     self.check_grammar_for_invalid_exclamation_token(
@@ -309,14 +313,15 @@ impl Checker {
                         diag::An_object_member_cannot_be_declared_optional,
                     );
 
-                    if name.kind() == SyntaxKind::NumericLiteral {
+                    if name.kind(self.ast) == SyntaxKind::NumericLiteral {
                         self.check_grammar_numeric_literal(name);
                     }
 
-                    if name.kind() == SyntaxKind::BigIntLiteral {
+                    if name.kind(self.ast) == SyntaxKind::BigIntLiteral {
                         self.add_error_or_suggestion(
                             true,
                             create_diagnostic_for_node(
+                                self.ast,
                                 name,
                                 diag::A_bigint_literal_cannot_be_used_as_a_property_name,
                                 args![],
@@ -352,7 +357,7 @@ impl Checker {
                     self.grammar_error_on_node(
                         name,
                         diag::Duplicate_identifier_0,
-                        args![get_text_of_node(name)],
+                        args![get_text_of_node(self.ast, name)],
                     );
                 } else if current_kind.intersects(DeclarationMeaning::PROPERTY_ASSIGNMENT)
                     && existing_kind.intersects(DeclarationMeaning::PROPERTY_ASSIGNMENT)
@@ -360,7 +365,7 @@ impl Checker {
                     self.grammar_error_on_node(
                         name,
                         diag::An_object_literal_cannot_have_multiple_properties_with_the_same_name,
-                        args![get_text_of_node(name)],
+                        args![get_text_of_node(self.ast, name)],
                     );
                 } else if current_kind.intersects(DeclarationMeaning::GET_OR_SET_ACCESSOR)
                     && existing_kind.intersects(DeclarationMeaning::GET_OR_SET_ACCESSOR)
@@ -399,19 +404,19 @@ impl Checker {
             return true;
         }
 
-        if for_in_or_of_statement.kind() == SyntaxKind::ForOfStatement
-            && for_in_or_of_statement.await_modifier().is_some()
+        if for_in_or_of_statement.kind(self.ast) == SyntaxKind::ForOfStatement
+            && for_in_or_of_statement.await_modifier(self.ast).is_some()
         {
-            let await_modifier = for_in_or_of_statement.await_modifier();
+            let await_modifier = for_in_or_of_statement.await_modifier(self.ast);
             if !for_in_or_of_statement
-                .flags()
+                .flags(self.ast)
                 .intersects(NodeFlags::AWAIT_CONTEXT)
             {
-                let source_file = get_source_file_of_node(as_node);
-                if is_in_top_level_context(as_node) {
+                let source_file = get_source_file_of_node(self.ast, as_node);
+                if is_in_top_level_context(self.ast, as_node) {
                     if !self.has_parse_diagnostics(source_file) {
-                        if !is_external_module(source_file) {
-                            self.add_diagnostic(create_diagnostic_for_node(
+                        if !is_external_module(self.ast, source_file) {
+                            self.add_diagnostic(create_diagnostic_for_node(self.ast,
                                 await_modifier,
                                 diag::X_for_await_loops_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module,
                                 args![],
@@ -421,21 +426,23 @@ impl Checker {
                 } else {
                     // use of 'for-await-of' in non-async function
                     if !self.has_parse_diagnostics(source_file) {
-                        let mut diagnostic = create_diagnostic_for_node(
+                        let mut diagnostic = create_diagnostic_for_node(self.ast,
                             await_modifier,
                             diag::X_for_await_loops_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules,
                             args![],
                         );
-                        let containing_func = get_containing_function(for_in_or_of_statement);
+                        let containing_func =
+                            get_containing_function(self.ast, for_in_or_of_statement);
                         if containing_func.is_some()
-                            && containing_func.kind() != SyntaxKind::Constructor
+                            && containing_func.kind(self.ast) != SyntaxKind::Constructor
                         {
                             go_assert!(
-                                !get_function_flags(containing_func)
+                                !get_function_flags(self.ast, containing_func)
                                     .intersects(FunctionFlags::ASYNC),
                                 "Enclosing function should never be an async function."
                             );
                             let related_info = create_diagnostic_for_node(
+                                self.ast,
                                 containing_func,
                                 diag::Did_you_mean_to_mark_this_function_as_async,
                                 args![],
@@ -449,13 +456,13 @@ impl Checker {
             }
         }
 
-        let initializer = for_in_or_of_statement.initializer();
-        if is_for_of_statement(as_node)
+        let initializer = for_in_or_of_statement.initializer(self.ast);
+        if is_for_of_statement(self.ast, as_node)
             && !for_in_or_of_statement
-                .flags()
+                .flags(self.ast)
                 .intersects(NodeFlags::AWAIT_CONTEXT)
-            && is_identifier(initializer)
-            && initializer.text() == "async"
+            && is_identifier(self.ast, initializer)
+            && initializer.text(self.ast) == "async"
         {
             self.grammar_error_on_node(
                 initializer,
@@ -465,10 +472,10 @@ impl Checker {
             return false;
         }
 
-        if initializer.kind() == SyntaxKind::VariableDeclarationList {
+        if initializer.kind(self.ast) == SyntaxKind::VariableDeclarationList {
             let variable_list = initializer;
             if !self.check_grammar_variable_declaration_list(variable_list) {
-                let declarations = variable_list.declarations().nodes();
+                let declarations = variable_list.declarations(self.ast).nodes(self.ast);
 
                 // declarations.length can be zero if there is an error in variable declaration in for-of or for-in
                 // See http://www.ecma-international.org/ecma-262/6.0/#sec-for-in-and-for-of-statements for details
@@ -482,7 +489,8 @@ impl Checker {
                 }
 
                 if declarations.len() > 1 {
-                    let diagnostic = if for_in_or_of_statement.kind() == SyntaxKind::ForInStatement
+                    let diagnostic = if for_in_or_of_statement.kind(self.ast)
+                        == SyntaxKind::ForInStatement
                     {
                         diag::Only_a_single_variable_declaration_is_allowed_in_a_for_in_statement
                     } else {
@@ -496,21 +504,23 @@ impl Checker {
                 }
 
                 let first_variable_declaration = declarations.get(0);
-                if first_variable_declaration.initializer().is_some() {
-                    let diagnostic = if for_in_or_of_statement.kind() == SyntaxKind::ForInStatement
+                if first_variable_declaration.initializer(self.ast).is_some() {
+                    let diagnostic = if for_in_or_of_statement.kind(self.ast)
+                        == SyntaxKind::ForInStatement
                     {
                         diag::The_variable_declaration_of_a_for_in_statement_cannot_have_an_initializer
                     } else {
                         diag::The_variable_declaration_of_a_for_of_statement_cannot_have_an_initializer
                     };
                     return self.grammar_error_on_node(
-                        first_variable_declaration.name(),
+                        first_variable_declaration.name(self.ast),
                         diagnostic,
                         args![],
                     );
                 }
-                if first_variable_declaration.type_().is_some() {
-                    let diagnostic = if for_in_or_of_statement.kind() == SyntaxKind::ForInStatement
+                if first_variable_declaration.type_(self.ast).is_some() {
+                    let diagnostic = if for_in_or_of_statement.kind(self.ast)
+                        == SyntaxKind::ForInStatement
                     {
                         diag::The_left_hand_side_of_a_for_in_statement_cannot_use_a_type_annotation
                     } else {
@@ -530,15 +540,16 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:1289 checkGrammarAccessor
     pub fn check_grammar_accessor(&mut self, accessor: Node) -> bool {
-        let body = accessor.body();
-        if !accessor.flags().intersects(NodeFlags::AMBIENT)
-            && (accessor.parent().kind() != SyntaxKind::TypeLiteral)
-            && (accessor.parent().kind() != SyntaxKind::InterfaceDeclaration)
+        let body = accessor.body(self.ast);
+        if !accessor.flags(self.ast).intersects(NodeFlags::AMBIENT)
+            && (accessor.parent(self.ast).kind(self.ast) != SyntaxKind::TypeLiteral)
+            && (accessor.parent(self.ast).kind(self.ast) != SyntaxKind::InterfaceDeclaration)
         {
-            if body.is_nil() && !has_syntactic_modifier(accessor, ModifierFlags::ABSTRACT) {
+            if body.is_nil() && !has_syntactic_modifier(self.ast, accessor, ModifierFlags::ABSTRACT)
+            {
                 return self.grammar_error_at_pos(
                     accessor,
-                    accessor.end() - 1,
+                    accessor.end(self.ast) - 1,
                     ";".len() as i32,
                     diag::X_0_expected,
                     args!["{"],
@@ -546,15 +557,15 @@ impl Checker {
             }
         }
         if body.is_some() {
-            if has_syntactic_modifier(accessor, ModifierFlags::ABSTRACT) {
+            if has_syntactic_modifier(self.ast, accessor, ModifierFlags::ABSTRACT) {
                 return self.grammar_error_on_node(
                     accessor,
                     diag::An_abstract_accessor_cannot_have_an_implementation,
                     args![],
                 );
             }
-            if accessor.parent().kind() == SyntaxKind::TypeLiteral
-                || accessor.parent().kind() == SyntaxKind::InterfaceDeclaration
+            if accessor.parent(self.ast).kind(self.ast) == SyntaxKind::TypeLiteral
+                || accessor.parent(self.ast).kind(self.ast) == SyntaxKind::InterfaceDeclaration
             {
                 return self.grammar_error_on_node(
                     body,
@@ -567,19 +578,19 @@ impl Checker {
         // PORT: Go reads `accessor.FunctionLikeData().TypeParameters`; accessors
         // always have function-like data, and `type_parameter_list()` (Go
         // `Node.TypeParameterList()`) returns that same list.
-        let type_parameters = accessor.type_parameter_list();
+        let type_parameters = accessor.type_parameter_list(self.ast);
 
         if !type_parameters.is_nil() {
             return self.grammar_error_on_node(
-                accessor.name(),
+                accessor.name(self.ast),
                 diag::An_accessor_cannot_have_type_parameters,
                 args![],
             );
         }
         if !self.does_accessor_have_correct_parameter_count(accessor) {
             return self.grammar_error_on_node(
-                accessor.name(),
-                if accessor.kind() == SyntaxKind::GetAccessor {
+                accessor.name(self.ast),
+                if accessor.kind(self.ast) == SyntaxKind::GetAccessor {
                     diag::A_get_accessor_cannot_have_parameters
                 } else {
                     diag::A_set_accessor_must_have_exactly_one_parameter
@@ -587,38 +598,38 @@ impl Checker {
                 args![],
             );
         }
-        if accessor.kind() == SyntaxKind::SetAccessor {
+        if accessor.kind(self.ast) == SyntaxKind::SetAccessor {
             // PORT: Go `funcData.Type` is the accessor's `Type` field (`type_()`).
-            if accessor.type_().is_some() {
+            if accessor.type_(self.ast).is_some() {
                 return self.grammar_error_on_node(
-                    accessor.name(),
+                    accessor.name(self.ast),
                     diag::A_set_accessor_cannot_have_a_return_type_annotation,
                     args![],
                 );
             }
 
-            let parameter_node = get_set_accessor_value_parameter(accessor);
+            let parameter_node = get_set_accessor_value_parameter(self.ast, accessor);
             if parameter_node.is_nil() {
                 panic!("Return value does not match parameter count assertion.");
             }
             let parameter = parameter_node;
-            if parameter.dot_dot_dot_token().is_some() {
+            if parameter.dot_dot_dot_token(self.ast).is_some() {
                 return self.grammar_error_on_node(
-                    parameter.dot_dot_dot_token(),
+                    parameter.dot_dot_dot_token(self.ast),
                     diag::A_set_accessor_cannot_have_rest_parameter,
                     args![],
                 );
             }
-            if parameter.question_token().is_some() {
+            if parameter.question_token(self.ast).is_some() {
                 return self.grammar_error_on_node(
-                    parameter.question_token(),
+                    parameter.question_token(self.ast),
                     diag::A_set_accessor_cannot_have_an_optional_parameter,
                     args![],
                 );
             }
-            if parameter.initializer().is_some() {
+            if parameter.initializer(self.ast).is_some() {
                 return self.grammar_error_on_node(
-                    accessor.name(),
+                    accessor.name(self.ast),
                     diag::A_set_accessor_parameter_cannot_have_an_initializer,
                     args![],
                 );
@@ -637,8 +648,8 @@ impl Checker {
         // `getAccessorThisParameter` returns `nil` if the accessor's arity is incorrect,
         // even if there is a `this` parameter declared.
         self.get_accessor_this_parameter(accessor).is_some()
-            || accessor.parameters().len()
-                == if accessor.kind() == SyntaxKind::GetAccessor {
+            || accessor.parameters(self.ast).len()
+                == if accessor.kind(self.ast) == SyntaxKind::GetAccessor {
                     0
                 } else {
                     1
@@ -647,54 +658,58 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:1351 checkGrammarTypeOperatorNode
     pub fn check_grammar_type_operator_node(&mut self, node: Node) -> bool {
-        if node.operator() == SyntaxKind::UniqueKeyword {
-            let inner_type = node.type_();
-            if inner_type.kind() != SyntaxKind::SymbolKeyword {
+        if node.operator(self.ast) == SyntaxKind::UniqueKeyword {
+            let inner_type = node.type_(self.ast);
+            if inner_type.kind(self.ast) != SyntaxKind::SymbolKeyword {
                 return self.grammar_error_on_node(
                     inner_type,
                     diag::X_0_expected,
                     args![token_to_string(SyntaxKind::SymbolKeyword)],
                 );
             }
-            let parent = walk_up_parenthesized_types(node.parent());
-            match parent.kind() {
+            let parent = walk_up_parenthesized_types(self.ast, node.parent(self.ast));
+            match parent.kind(self.ast) {
                 SyntaxKind::VariableDeclaration => {
                     let decl = parent;
-                    if decl.name().kind() != SyntaxKind::Identifier {
+                    if decl.name(self.ast).kind(self.ast) != SyntaxKind::Identifier {
                         return self.grammar_error_on_node(
                             node,
                             diag::X_unique_symbol_types_may_not_be_used_on_a_variable_declaration_with_a_binding_name,
                             args![],
                         );
                     }
-                    if !is_variable_declaration_in_variable_statement(decl) {
+                    if !is_variable_declaration_in_variable_statement(self.ast, decl) {
                         return self.grammar_error_on_node(
                             node,
                             diag::X_unique_symbol_types_are_only_allowed_on_variables_in_a_variable_statement,
                             args![],
                         );
                     }
-                    if !decl.parent().flags().intersects(NodeFlags::CONST) {
+                    if !decl
+                        .parent(self.ast)
+                        .flags(self.ast)
+                        .intersects(NodeFlags::CONST)
+                    {
                         return self.grammar_error_on_node(
-                            parent.name(),
+                            parent.name(self.ast),
                             diag::A_variable_whose_type_is_a_unique_symbol_type_must_be_const,
                             args![],
                         );
                     }
                 }
                 SyntaxKind::PropertyDeclaration => {
-                    if !is_static(parent) || !has_readonly_modifier(parent) {
+                    if !is_static(self.ast, parent) || !has_readonly_modifier(self.ast, parent) {
                         return self.grammar_error_on_node(
-                            parent.name(),
+                            parent.name(self.ast),
                             diag::A_property_of_a_class_whose_type_is_a_unique_symbol_type_must_be_both_static_and_readonly,
                             args![],
                         );
                     }
                 }
                 SyntaxKind::PropertySignature => {
-                    if !has_syntactic_modifier(parent, ModifierFlags::READONLY) {
+                    if !has_syntactic_modifier(self.ast, parent, ModifierFlags::READONLY) {
                         return self.grammar_error_on_node(
-                            parent.name(),
+                            parent.name(self.ast),
                             diag::A_property_of_an_interface_or_type_literal_whose_type_is_a_unique_symbol_type_must_be_readonly,
                             args![],
                         );
@@ -708,10 +723,10 @@ impl Checker {
                     );
                 }
             }
-        } else if node.operator() == SyntaxKind::ReadonlyKeyword {
-            let inner_type = node.type_();
-            if inner_type.kind() != SyntaxKind::ArrayType
-                && inner_type.kind() != SyntaxKind::TupleType
+        } else if node.operator(self.ast) == SyntaxKind::ReadonlyKeyword {
+            let inner_type = node.type_(self.ast);
+            if inner_type.kind(self.ast) != SyntaxKind::ArrayType
+                && inner_type.kind(self.ast) != SyntaxKind::TupleType
             {
                 return self.grammar_error_on_first_token(
                     node,
@@ -733,13 +748,13 @@ impl Checker {
         if !self.is_non_bindable_dynamic_name(node) {
             return false;
         }
-        let expression = if is_element_access_expression(node) {
-            skip_parentheses(node.argument_expression())
+        let expression = if is_element_access_expression(self.ast, node) {
+            skip_parentheses(self.ast, node.argument_expression(self.ast))
         } else {
-            node.expression()
+            node.expression(self.ast)
         };
 
-        if !is_entity_name_expression(expression) {
+        if !is_entity_name_expression(self.ast, expression) {
             return self.grammar_error_on_node(node, message, args![]);
         }
 
@@ -749,7 +764,7 @@ impl Checker {
     // Go: checker/grammarchecks.go:1410 isNonBindableDynamicName
     // Indicates whether a declaration name is a dynamic name that cannot be late-bound.
     pub fn is_non_bindable_dynamic_name(&mut self, node: Node) -> bool {
-        is_dynamic_name(node) && !self.is_late_bindable_name(node)
+        is_dynamic_name(self.ast, node) && !self.is_late_bindable_name(node)
     }
 
     // Go: checker/grammarchecks.go:1414 checkGrammarMethod
@@ -761,13 +776,14 @@ impl Checker {
             return true;
         }
 
-        if node.kind() == SyntaxKind::MethodDeclaration {
-            if node.parent().kind() == SyntaxKind::ObjectLiteralExpression {
+        if node.kind(self.ast) == SyntaxKind::MethodDeclaration {
+            if node.parent(self.ast).kind(self.ast) == SyntaxKind::ObjectLiteralExpression {
                 // We only disallow modifier on a method declaration if it is a property of object-literal-expression
-                let modifiers = node.modifiers();
+                let modifiers = node.modifiers(self.ast);
                 if !modifiers.is_nil()
-                    && !(modifiers.nodes().len() == 1
-                        && modifiers.nodes().get(0).kind() == SyntaxKind::AsyncKeyword)
+                    && !(modifiers.nodes(self.ast).len() == 1
+                        && modifiers.nodes(self.ast).get(0).kind(self.ast)
+                            == SyntaxKind::AsyncKeyword)
                 {
                     return self.grammar_error_on_first_token(
                         node,
@@ -776,7 +792,7 @@ impl Checker {
                     );
                 }
 
-                let postfix_token = node.postfix_token();
+                let postfix_token = node.postfix_token(self.ast);
                 if self.check_grammar_for_invalid_question_mark(
                     postfix_token,
                     diag::An_object_member_cannot_be_declared_optional,
@@ -789,10 +805,10 @@ impl Checker {
                 ) {
                     return true;
                 }
-                if node.body().is_nil() {
+                if node.body(self.ast).is_nil() {
                     return self.grammar_error_at_pos(
                         node,
-                        node.end() - 1,
+                        node.end(self.ast) - 1,
                         ";".len() as i32,
                         diag::X_0_expected,
                         args!["{"],
@@ -804,31 +820,33 @@ impl Checker {
             }
         }
 
-        if is_class_like(node.parent()) {
+        if is_class_like(self.ast, node.parent(self.ast)) {
             // Technically, computed properties in ambient contexts is disallowed
             // for property declarations and accessors too, not just methods.
             // However, property declarations disallow computed names in general,
             // and accessors are not allowed in ambient contexts in general,
             // so this error only really matters for methods.
-            if node.flags().intersects(NodeFlags::AMBIENT) {
+            if node.flags(self.ast).intersects(NodeFlags::AMBIENT) {
                 return self.check_grammar_for_invalid_dynamic_name(
-                    node.name(),
+                    node.name(self.ast),
                     diag::A_computed_property_name_in_an_ambient_context_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type,
                 );
-            } else if node.kind() == SyntaxKind::MethodDeclaration && node.body().is_nil() {
+            } else if node.kind(self.ast) == SyntaxKind::MethodDeclaration
+                && node.body(self.ast).is_nil()
+            {
                 return self.check_grammar_for_invalid_dynamic_name(
-                    node.name(),
+                    node.name(self.ast),
                     diag::A_computed_property_name_in_a_method_overload_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type,
                 );
             }
-        } else if node.parent().kind() == SyntaxKind::InterfaceDeclaration {
+        } else if node.parent(self.ast).kind(self.ast) == SyntaxKind::InterfaceDeclaration {
             return self.check_grammar_for_invalid_dynamic_name(
-                node.name(),
+                node.name(self.ast),
                 diag::A_computed_property_name_in_an_interface_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type,
             );
-        } else if node.parent().kind() == SyntaxKind::TypeLiteral {
+        } else if node.parent(self.ast).kind(self.ast) == SyntaxKind::TypeLiteral {
             return self.check_grammar_for_invalid_dynamic_name(
-                node.name(),
+                node.name(self.ast),
                 diag::A_computed_property_name_in_a_type_literal_must_refer_to_an_expression_whose_type_is_a_literal_type_or_a_unique_symbol_type,
             );
         }
@@ -838,10 +856,10 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:1462 checkGrammarBreakOrContinueStatement
     pub fn check_grammar_break_or_continue_statement(&mut self, node: Node) -> bool {
-        let target_label = node.label();
+        let target_label = node.label(self.ast);
         let mut current = node;
         while current.is_some() {
-            if is_function_like_or_class_static_block_declaration(current) {
+            if is_function_like_or_class_static_block_declaration(self.ast, current) {
                 return self.grammar_error_on_node(
                     node,
                     diag::Jump_target_cannot_cross_function_boundary,
@@ -849,15 +867,18 @@ impl Checker {
                 );
             }
 
-            match current.kind() {
+            match current.kind(self.ast) {
                 SyntaxKind::LabeledStatement => {
-                    if target_label.is_some() && current.label().text() == target_label.text() {
+                    if target_label.is_some()
+                        && current.label(self.ast).text(self.ast) == target_label.text(self.ast)
+                    {
                         // found matching label - verify that label usage is correct
                         // continue can only target labels that are on iteration statements
-                        let is_misplaced_continue_label = node.kind()
+                        let is_misplaced_continue_label = node.kind(self.ast)
                             == SyntaxKind::ContinueStatement
                             && !is_iteration_statement(
-                                current.statement(),
+                                self.ast,
+                                current.statement(self.ast),
                                 true, /*lookInLabeledStatements*/
                             );
 
@@ -873,14 +894,15 @@ impl Checker {
                     }
                 }
                 SyntaxKind::SwitchStatement => {
-                    if node.kind() == SyntaxKind::BreakStatement && target_label.is_nil() {
+                    if node.kind(self.ast) == SyntaxKind::BreakStatement && target_label.is_nil() {
                         // unlabeled break within switch statement - ok
                         return false;
                     }
                 }
                 _ => {
-                    if is_iteration_statement(current, false /*lookInLabeledStatements*/)
-                        && target_label.is_nil()
+                    if is_iteration_statement(
+                        self.ast, current, false, /*lookInLabeledStatements*/
+                    ) && target_label.is_nil()
                     {
                         // unlabeled break or continue within iteration statement - ok
                         return false;
@@ -888,11 +910,11 @@ impl Checker {
                 }
             }
 
-            current = current.parent();
+            current = current.parent(self.ast);
         }
 
         if target_label.is_some() {
-            let message = if node.kind() == SyntaxKind::BreakStatement {
+            let message = if node.kind(self.ast) == SyntaxKind::BreakStatement {
                 diag::A_break_statement_can_only_jump_to_a_label_of_an_enclosing_statement
             } else {
                 diag::A_continue_statement_can_only_jump_to_a_label_of_an_enclosing_iteration_statement
@@ -900,7 +922,7 @@ impl Checker {
 
             self.grammar_error_on_node(node, message, args![])
         } else {
-            let message = if node.kind() == SyntaxKind::BreakStatement {
+            let message = if node.kind(self.ast) == SyntaxKind::BreakStatement {
                 diag::A_break_statement_can_only_be_used_within_an_enclosing_iteration_or_switch_statement
             } else {
                 diag::A_continue_statement_can_only_be_used_within_an_enclosing_iteration_statement
@@ -911,10 +933,10 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:1518 checkGrammarBindingElement
     pub fn check_grammar_binding_element(&mut self, node: Node) -> bool {
-        if node.dot_dot_dot_token().is_some() {
-            let elements = node.parent().element_list();
+        if node.dot_dot_dot_token(self.ast).is_some() {
+            let elements = node.parent(self.ast).element_list(self.ast);
             // PORT: Go `core.LastOrNil(elements.Nodes)`.
-            let element_nodes = elements.nodes();
+            let element_nodes = elements.nodes(self.ast);
             let last = if element_nodes.is_empty() {
                 Node::NIL
             } else {
@@ -932,20 +954,20 @@ impl Checker {
                 diag::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma,
             );
 
-            if node.property_name().is_some() {
+            if node.property_name(self.ast).is_some() {
                 return self.grammar_error_on_node(
-                    node.name(),
+                    node.name(self.ast),
                     diag::A_rest_element_cannot_have_a_property_name,
                     args![],
                 );
             }
         }
 
-        if node.dot_dot_dot_token().is_some() && node.initializer().is_some() {
+        if node.dot_dot_dot_token(self.ast).is_some() && node.initializer(self.ast).is_some() {
             // Error on equals token which immediately precedes the initializer
             return self.grammar_error_at_pos(
                 node,
-                node.initializer().pos() - 1,
+                node.initializer(self.ast).pos(self.ast) - 1,
                 1,
                 diag::A_rest_element_cannot_have_an_initializer,
                 args![],
@@ -959,7 +981,7 @@ impl Checker {
     pub fn check_grammar_variable_declaration(&mut self, node: Node) -> bool {
         let node_flags = self.get_combined_node_flags_cached(node);
         let block_scope_kind = node_flags & NodeFlags::BLOCK_SCOPED;
-        if is_binding_pattern(node.name()) {
+        if is_binding_pattern(self.ast, node.name(self.ast)) {
             if block_scope_kind == NodeFlags::AWAIT_USING {
                 return self.grammar_error_on_node(
                     node,
@@ -975,13 +997,15 @@ impl Checker {
             }
         }
 
-        if node.parent().parent().kind() != SyntaxKind::ForInStatement
-            && node.parent().parent().kind() != SyntaxKind::ForOfStatement
+        if node.parent(self.ast).parent(self.ast).kind(self.ast) != SyntaxKind::ForInStatement
+            && node.parent(self.ast).parent(self.ast).kind(self.ast) != SyntaxKind::ForOfStatement
         {
             if node_flags.intersects(NodeFlags::AMBIENT) {
                 self.check_ambient_initializer(node);
-            } else if node.initializer().is_nil() {
-                if is_binding_pattern(node.name()) && !is_binding_pattern(node.parent()) {
+            } else if node.initializer(self.ast).is_nil() {
+                if is_binding_pattern(self.ast, node.name(self.ast))
+                    && !is_binding_pattern(self.ast, node.parent(self.ast))
+                {
                     return self.grammar_error_on_node(
                         node,
                         diag::A_destructuring_declaration_must_have_an_initializer,
@@ -1010,16 +1034,17 @@ impl Checker {
             }
         }
 
-        let exclamation_token = node.exclamation_token();
+        let exclamation_token = node.exclamation_token(self.ast);
         if exclamation_token.is_some()
-            && (node.parent().parent().kind() != SyntaxKind::VariableStatement
-                || node.type_().is_nil()
-                || node.initializer().is_some()
+            && (node.parent(self.ast).parent(self.ast).kind(self.ast)
+                != SyntaxKind::VariableStatement
+                || node.type_(self.ast).is_nil()
+                || node.initializer(self.ast).is_some()
                 || node_flags.intersects(NodeFlags::AMBIENT))
         {
-            let message = if node.initializer().is_some() {
+            let message = if node.initializer(self.ast).is_some() {
                 diag::Declarations_with_initializers_cannot_also_have_definite_assignment_assertions
-            } else if node.type_().is_nil() {
+            } else if node.type_(self.ast).is_nil() {
                 diag::Declarations_with_definite_assignment_assertions_must_also_have_type_annotations
             } else {
                 diag::A_definite_assignment_assertion_is_not_permitted_in_this_context
@@ -1035,7 +1060,7 @@ impl Checker {
         // It is a SyntaxError if a VariableDeclaration or VariableDeclarationNoIn occurs within strict code
         // and its Identifier is eval or arguments
         !block_scope_kind.is_empty()
-            && self.check_grammar_name_in_let_or_const_declarations(node.name())
+            && self.check_grammar_name_in_let_or_const_declarations(node.name(self.ast))
     }
 
     // Go: checker/grammarchecks.go:1611 checkGrammarNameInLetOrConstDeclarations
@@ -1043,8 +1068,8 @@ impl Checker {
         &mut self,
         name: Node, /*Union[Identifier, BindingPattern]*/
     ) -> bool {
-        if name.kind() == SyntaxKind::Identifier {
-            if name.text() == "let" {
+        if name.kind(self.ast) == SyntaxKind::Identifier {
+            if name.text(self.ast) == "let" {
                 return self.grammar_error_on_node(
                     name,
                     diag::X_let_is_not_allowed_to_be_used_as_a_name_in_let_or_const_declarations,
@@ -1052,11 +1077,13 @@ impl Checker {
                 );
             }
         } else {
-            let elements = name.elements();
+            let elements = name.elements(self.ast);
             for element in elements.iter() {
                 let binding_element = element;
-                if binding_element.name().is_some() {
-                    self.check_grammar_name_in_let_or_const_declarations(binding_element.name());
+                if binding_element.name(self.ast).is_some() {
+                    self.check_grammar_name_in_let_or_const_declarations(
+                        binding_element.name(self.ast),
+                    );
                 }
             }
         }
@@ -1065,7 +1092,7 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:1628 checkGrammarVariableDeclarationList
     pub fn check_grammar_variable_declaration_list(&mut self, declaration_list: Node) -> bool {
-        let declarations = declaration_list.declarations();
+        let declarations = declaration_list.declarations(self.ast);
         if self.check_grammar_for_disallowed_trailing_comma(
             declarations,
             diag::Trailing_comma_not_allowed,
@@ -1073,19 +1100,19 @@ impl Checker {
             return true;
         }
 
-        if declarations.nodes().len() == 0 {
+        if declarations.nodes(self.ast).len() == 0 {
             return self.grammar_error_at_pos(
                 declaration_list,
-                declarations.pos(),
-                declarations.end() - declarations.pos(),
+                declarations.pos(self.ast),
+                declarations.end(self.ast) - declarations.pos(self.ast),
                 diag::Variable_declaration_list_cannot_be_empty,
                 args![],
             );
         }
 
-        let block_scope_flags = declaration_list.flags() & NodeFlags::BLOCK_SCOPED;
+        let block_scope_flags = declaration_list.flags(self.ast) & NodeFlags::BLOCK_SCOPED;
         if block_scope_flags == NodeFlags::USING || block_scope_flags == NodeFlags::AWAIT_USING {
-            if is_for_in_statement(declaration_list.parent()) {
+            if is_for_in_statement(self.ast, declaration_list.parent(self.ast)) {
                 return self.grammar_error_on_node(
                     declaration_list,
                     if block_scope_flags == NodeFlags::USING {
@@ -1096,7 +1123,10 @@ impl Checker {
                     args![],
                 );
             }
-            if declaration_list.flags().intersects(NodeFlags::AMBIENT) {
+            if declaration_list
+                .flags(self.ast)
+                .intersects(NodeFlags::AMBIENT)
+            {
                 return self.grammar_error_on_node(
                     declaration_list,
                     if block_scope_flags == NodeFlags::USING {
@@ -1107,9 +1137,12 @@ impl Checker {
                     args![],
                 );
             }
-            if is_variable_statement(declaration_list.parent())
-                && (is_case_clause(declaration_list.parent().parent())
-                    || is_default_clause(declaration_list.parent().parent()))
+            if is_variable_statement(self.ast, declaration_list.parent(self.ast))
+                && (is_case_clause(self.ast, declaration_list.parent(self.ast).parent(self.ast))
+                    || is_default_clause(
+                        self.ast,
+                        declaration_list.parent(self.ast).parent(self.ast),
+                    ))
             {
                 return self.grammar_error_on_node(
                     declaration_list,
@@ -1134,23 +1167,27 @@ impl Checker {
     pub fn check_grammar_await_or_await_using(&mut self, node: Node) -> bool {
         // Grammar checking
         let mut has_error = false;
-        let container = get_containing_function_or_class_static_block(node);
-        if container.is_some() && is_class_static_block_declaration(container) {
+        let container = get_containing_function_or_class_static_block(self.ast, node);
+        if container.is_some() && is_class_static_block_declaration(self.ast, container) {
             // NOTE: We report this regardless as to whether there are parse diagnostics.
-            let message = if is_await_expression(node) {
+            let message = if is_await_expression(self.ast, node) {
                 diag::X_await_expression_cannot_be_used_inside_a_class_static_block
             } else {
                 diag::X_await_using_statements_cannot_be_used_inside_a_class_static_block
             };
             self.error(node, message, args![]);
             has_error = true;
-        } else if !node.flags().intersects(NodeFlags::AWAIT_CONTEXT) {
-            if is_in_top_level_context(node) {
-                let source_file = get_source_file_of_node(node);
+        } else if !node.flags(self.ast).intersects(NodeFlags::AWAIT_CONTEXT) {
+            if is_in_top_level_context(self.ast, node) {
+                let source_file = get_source_file_of_node(self.ast, node);
                 if !self.has_parse_diagnostics(source_file) {
-                    if !is_external_module(source_file) {
-                        let span = get_range_of_token_at_position(source_file, node.pos());
-                        let message = if is_await_expression(node) {
+                    if !is_external_module(self.ast, source_file) {
+                        let span = get_range_of_token_at_position(
+                            self.ast,
+                            source_file,
+                            node.pos(self.ast),
+                        );
+                        let message = if is_await_expression(self.ast, node) {
                             diag::X_await_expressions_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module
                         } else {
                             diag::X_await_using_statements_are_only_allowed_at_the_top_level_of_a_file_when_that_file_is_a_module_but_this_file_has_no_imports_or_exports_Consider_adding_an_empty_export_to_make_this_file_a_module
@@ -1162,20 +1199,22 @@ impl Checker {
                 }
             } else {
                 // use of 'await' in non-async function
-                let source_file = get_source_file_of_node(node);
+                let source_file = get_source_file_of_node(self.ast, node);
                 if !self.has_parse_diagnostics(source_file) {
-                    let span = get_range_of_token_at_position(source_file, node.pos());
-                    let message = if is_await_expression(node) {
+                    let span =
+                        get_range_of_token_at_position(self.ast, source_file, node.pos(self.ast));
+                    let message = if is_await_expression(self.ast, node) {
                         diag::X_await_expressions_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules
                     } else {
                         diag::X_await_using_statements_are_only_allowed_within_async_functions_and_at_the_top_levels_of_modules
                     };
                     let mut diagnostic = new_diagnostic(source_file, span, message, args![]);
                     if container.is_some()
-                        && container.kind() != SyntaxKind::Constructor
-                        && !has_async_modifier(container)
+                        && container.kind(self.ast) != SyntaxKind::Constructor
+                        && !has_async_modifier(self.ast, container)
                     {
                         let related_info = new_diagnostic_for_node(
+                            self.ast,
                             container,
                             diag::Did_you_mean_to_mark_this_function_as_async,
                             args![],
@@ -1188,7 +1227,7 @@ impl Checker {
             }
         }
 
-        if is_await_expression(node)
+        if is_await_expression(self.ast, node)
             && self.is_in_parameter_initializer_before_containing_function(node)
         {
             // NOTE: We report this regardless as to whether there are parse diagnostics.
@@ -1206,7 +1245,7 @@ impl Checker {
     // Go: checker/grammarchecks.go:1759 checkGrammarYieldExpression
     pub fn check_grammar_yield_expression(&mut self, node: Node) -> bool {
         let mut has_error = false;
-        if !node.flags().intersects(NodeFlags::YIELD_CONTEXT) {
+        if !node.flags(self.ast).intersects(NodeFlags::YIELD_CONTEXT) {
             self.grammar_error_on_first_token(
                 node,
                 diag::A_yield_expression_is_only_allowed_in_a_generator_body,
@@ -1230,8 +1269,9 @@ impl Checker {
         &mut self,
         node: Node,
     ) -> bool {
-        if !self.container_allows_block_scoped_variable(node.parent()) {
-            let block_scope_kind = self.get_combined_node_flags_cached(node.declaration_list())
+        if !self.container_allows_block_scoped_variable(node.parent(self.ast)) {
+            let block_scope_kind = self
+                .get_combined_node_flags_cached(node.declaration_list(self.ast))
                 & NodeFlags::BLOCK_SCOPED;
             if !block_scope_kind.is_empty() {
                 let keyword = if block_scope_kind == NodeFlags::LET {
@@ -1258,7 +1298,7 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:1796 containerAllowsBlockScopedVariable
     pub fn container_allows_block_scoped_variable(&self, parent: Node) -> bool {
-        match parent.kind() {
+        match parent.kind(self.ast) {
             SyntaxKind::IfStatement
             | SyntaxKind::DoStatement
             | SyntaxKind::WhileStatement
@@ -1267,7 +1307,7 @@ impl Checker {
             | SyntaxKind::ForInStatement
             | SyntaxKind::ForOfStatement => return false,
             SyntaxKind::LabeledStatement => {
-                return self.container_allows_block_scoped_variable(parent.parent());
+                return self.container_allows_block_scoped_variable(parent.parent(self.ast));
             }
             _ => {}
         }
@@ -1277,29 +1317,33 @@ impl Checker {
 
     // Go: checker/grammarchecks.go:1813 checkGrammarMetaProperty
     pub fn check_grammar_meta_property(&mut self, node: Node) -> bool {
-        let node_name = node.name();
-        let name_text = node_name.text().to_string();
+        let node_name = node.name(self.ast);
+        let name_text = node_name.text(self.ast).to_string();
 
-        match node.keyword_token() {
+        match node.keyword_token(self.ast) {
             SyntaxKind::NewKeyword => {
                 if name_text != "target" {
                     return self.grammar_error_on_node(
                         node_name,
                         diag::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2,
-                        args![name_text, token_to_string(node.keyword_token()), "target"],
+                        args![
+                            name_text,
+                            token_to_string(node.keyword_token(self.ast)),
+                            "target"
+                        ],
                     );
                 }
             }
             SyntaxKind::ImportKeyword => {
                 if name_text != "meta" {
-                    let is_callee =
-                        is_call_expression(node.parent()) && node.parent().expression() == node;
+                    let is_callee = is_call_expression(self.ast, node.parent(self.ast))
+                        && node.parent(self.ast).expression(self.ast) == node;
                     // ts#63915, Go N' grammarchecks.go:1825: `defer` and `source`
-                    if is_import_phase_meta_property(node) {
+                    if is_import_phase_meta_property(self.ast, node) {
                         if !is_callee {
                             return self.grammar_error_at_pos(
                                 node,
-                                node.end(),
+                                node.end(self.ast),
                                 0,
                                 diag::X_0_expected,
                                 args!["("],
@@ -1316,7 +1360,11 @@ impl Checker {
                         return self.grammar_error_on_node(
                             node_name,
                             diag::X_0_is_not_a_valid_meta_property_for_keyword_1_Did_you_mean_2,
-                            args![name_text, token_to_string(node.keyword_token()), "meta"],
+                            args![
+                                name_text,
+                                token_to_string(node.keyword_token(self.ast)),
+                                "meta"
+                            ],
                         );
                     }
                 }

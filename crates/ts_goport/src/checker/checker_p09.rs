@@ -71,13 +71,15 @@ impl Checker {
         // - 'left' in property access
         // - 'object' in indexed access
         // - target in rhs of import statement
-        let parent = node.parent();
-        let ok = is_property_access_expression(parent) && parent.expression() == node
-            || is_element_access_expression(parent) && parent.expression() == node
-            || ((is_identifier(node) || is_qualified_name(node))
-                && is_in_right_side_of_import_or_export_assignment(node)
-                || is_type_query_node(parent) && parent.expr_name() == node)
-            || is_export_specifier(parent); // We allow reexporting const enums
+        let parent = node.parent(self.ast);
+        let ok = is_property_access_expression(self.ast, parent)
+            && parent.expression(self.ast) == node
+            || is_element_access_expression(self.ast, parent)
+                && parent.expression(self.ast) == node
+            || ((is_identifier(self.ast, node) || is_qualified_name(self.ast, node))
+                && is_in_right_side_of_import_or_export_assignment(self.ast, node)
+                || is_type_query_node(self.ast, parent) && parent.expr_name(self.ast) == node)
+            || is_export_specifier(self.ast, parent); // We allow reexporting const enums
         if !ok {
             self.error(
                 node,
@@ -94,7 +96,7 @@ impl Checker {
                 && self
                     .resolve_name(
                         node,
-                        get_first_identifier(node).text(),
+                        get_first_identifier(self.ast, node).text(self.ast),
                         SymbolFlags::ALIAS,
                         None,
                         false,
@@ -110,9 +112,9 @@ impl Checker {
             // (`GetProjectReferenceFromOutputDts`); DEL-012 deleted project
             // references.
             if const_enum_declaration
-                .flags()
+                .flags(self.ast)
                 .intersects(NodeFlags::AMBIENT)
-                && !is_valid_type_only_alias_use_site(node)
+                && !is_valid_type_only_alias_use_site(self.ast, node)
             {
                 let flag_name = self.get_isolated_modules_like_flag_name();
                 self.error(
@@ -390,7 +392,7 @@ impl Checker {
 
     // Go: checker/checker.go:7929 checkExpressionWorker
     pub fn check_expression_worker(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::Identifier => return self.check_identifier(node, check_mode),
             SyntaxKind::PrivateIdentifier => return self.check_private_identifier_expression(node),
             SyntaxKind::ThisKeyword => return self.check_this_expression(node),
@@ -400,17 +402,18 @@ impl Checker {
                 if self.is_skip_direct_inference_node(node) {
                     return self.blocked_string_type;
                 }
-                let t = self.get_string_literal_type(node.text());
+                let t = self.get_string_literal_type(node.text(self.ast));
                 return self.get_fresh_type_of_literal_type(t);
             }
             SyntaxKind::NumericLiteral => {
                 self.check_grammar_numeric_literal(node);
-                let t = self.get_number_literal_type(crate::jsnum::from_string(node.text()));
+                let t =
+                    self.get_number_literal_type(crate::jsnum::from_string(node.text(self.ast)));
                 return self.get_fresh_type_of_literal_type(t);
             }
             SyntaxKind::BigIntLiteral => {
                 let t = self.get_big_int_literal_type(crate::jsnum::PseudoBigInt::new(
-                    &crate::jsnum::parse_pseudo_big_int(node.text()),
+                    &crate::jsnum::parse_pseudo_big_int(node.text(self.ast)),
                     false, /*negative*/
                 ));
                 return self.get_fresh_type_of_literal_type(t);
@@ -436,7 +439,7 @@ impl Checker {
                 return self.check_indexed_access(node, check_mode);
             }
             SyntaxKind::CallExpression => {
-                if is_import_call(node) {
+                if is_import_call(self.ast, node) {
                     return self.check_import_call_expression(node);
                 }
                 return self.check_call_expression(node, check_mode);
@@ -497,7 +500,8 @@ impl Checker {
     // Go: checker/checker.go:8044 getSymbolForPrivateIdentifierExpression
     pub fn get_symbol_for_private_identifier_expression(&mut self, node: Node) -> SymbolId {
         if self.symbol_node_links.get(node).resolved_symbol.is_nil() {
-            let resolved = self.lookup_symbol_for_private_identifier_declaration(node.text(), node);
+            let resolved =
+                self.lookup_symbol_for_private_identifier_declaration(node.text(self.ast), node);
             self.symbol_node_links.get(node).resolved_symbol = resolved;
         }
         self.symbol_node_links.get(node).resolved_symbol
@@ -505,15 +509,16 @@ impl Checker {
 
     // Go: checker/checker.go:8052 checkSuperExpression
     pub fn check_super_expression(&mut self, node: Node) -> TypeId {
-        let is_call_expression =
-            is_call_expression(node.parent()) && node.parent().expression() == node;
-        let immediate_container = get_super_container(node, true /*stopOnFunctions*/);
+        let is_call_expression = is_call_expression(self.ast, node.parent(self.ast))
+            && node.parent(self.ast).expression(self.ast) == node;
+        let immediate_container =
+            get_super_container(self.ast, node, true /*stopOnFunctions*/);
         let mut container = immediate_container;
 
         // adjust the container reference in case if super is used inside arrow functions with arbitrarily deep nesting
         if !is_call_expression {
-            while container.is_some() && is_arrow_function(container) {
-                container = get_super_container(container, true /*stopOnFunctions*/);
+            while container.is_some() && is_arrow_function(self.ast, container) {
+                container = get_super_container(self.ast, container, true /*stopOnFunctions*/);
             }
         }
 
@@ -521,7 +526,7 @@ impl Checker {
             if is_call_expression {
                 // TS 1.0 SPEC (April 2014): 4.8.1
                 // Super calls are only permitted in constructors of derived classes
-                return is_constructor_declaration(container);
+                return is_constructor_declaration(self.ast, container);
             }
             // TS 1.0 SPEC (April 2014)
             // 'super' property access is allowed
@@ -529,10 +534,12 @@ impl Checker {
             // - In a static member function or static member accessor
 
             // topmost container must be something that is directly nested in the class declaration\object literal expression
-            if is_class_like(container.parent()) || is_object_literal_expression(container.parent())
+            if is_class_like(self.ast, container.parent(self.ast))
+                || is_object_literal_expression(self.ast, container.parent(self.ast))
             {
-                if is_static(container) {
+                if is_static(self.ast, container) {
                     return node_kind_is(
+                        self.ast,
                         container,
                         &[
                             SyntaxKind::MethodDeclaration,
@@ -545,6 +552,7 @@ impl Checker {
                     );
                 }
                 return node_kind_is(
+                    self.ast,
                     container,
                     &[
                         SyntaxKind::MethodDeclaration,
@@ -566,16 +574,16 @@ impl Checker {
             // class B {
             //     [super.foo()]() {}
             // }
-            let current = find_ancestor_or_quit(node, |n: Node| {
+            let current = find_ancestor_or_quit(self.ast, node, |n: Node| {
                 if n == container {
                     return FindAncestorResult::FIND_ANCESTOR_QUIT;
                 }
-                if is_computed_property_name(n) {
+                if is_computed_property_name(self.ast, n) {
                     return FindAncestorResult::FIND_ANCESTOR_TRUE;
                 }
                 FindAncestorResult::FIND_ANCESTOR_FALSE
             });
-            if current.is_some() && is_computed_property_name(current) {
+            if current.is_some() && is_computed_property_name(self.ast, current) {
                 self.error(
                     node,
                     diag::X_super_cannot_be_referenced_in_a_computed_property_name,
@@ -588,9 +596,9 @@ impl Checker {
                     args![],
                 );
             } else if container.is_nil()
-                || container.parent().is_nil()
-                || !(is_class_like(container.parent())
-                    || is_object_literal_expression(container.parent()))
+                || container.parent(self.ast).is_nil()
+                || !(is_class_like(self.ast, container.parent(self.ast))
+                    || is_object_literal_expression(self.ast, container.parent(self.ast)))
             {
                 self.error(
                     node,
@@ -606,20 +614,20 @@ impl Checker {
             }
             return self.error_type;
         }
-        if !is_call_expression && is_constructor_declaration(immediate_container) {
+        if !is_call_expression && is_constructor_declaration(self.ast, immediate_container) {
             self.check_this_before_super(
                 node,
                 container,
                 diag::X_super_must_be_called_before_accessing_a_property_of_super_in_the_constructor_of_a_derived_class,
             );
         }
-        if container.parent().kind() == SyntaxKind::ObjectLiteralExpression {
+        if container.parent(self.ast).kind(self.ast) == SyntaxKind::ObjectLiteralExpression {
             // for object literal assume that type of 'super' is 'any'
             return self.any_type;
         }
         // at this point the only legal case for parent is ClassLikeDeclaration
-        let class_like_declaration = container.parent();
-        if get_class_extends_heritage_element(class_like_declaration).is_nil() {
+        let class_like_declaration = container.parent(self.ast);
+        if get_class_extends_heritage_element(self.ast, class_like_declaration).is_nil() {
             self.error(
                 node,
                 diag::X_super_can_only_be_referenced_in_a_derived_class,
@@ -643,7 +651,7 @@ impl Checker {
         if base_class_type.is_nil() {
             return self.error_type;
         }
-        if is_constructor_declaration(container)
+        if is_constructor_declaration(self.ast, container)
             && self.is_in_constructor_argument_initializer(node, container)
         {
             // issue custom error message for super property access in constructor arguments (to be aligned with old compiler)
@@ -654,7 +662,7 @@ impl Checker {
             );
             return self.error_type;
         }
-        if is_static(container) || is_call_expression {
+        if is_static(self.ast, container) || is_call_expression {
             return self.get_base_constructor_type_of_class(class_type);
         }
         let this_type = self.ty(class_type).as_interface_type().this_type;
@@ -667,11 +675,11 @@ impl Checker {
         node: Node,
         constructor_decl: Node,
     ) -> bool {
-        find_ancestor_or_quit(node, |n: Node| {
-            if is_function_like_declaration(n) {
+        find_ancestor_or_quit(self.ast, node, |n: Node| {
+            if is_function_like_declaration(self.ast, n) {
                 return FindAncestorResult::FIND_ANCESTOR_QUIT;
             }
-            if is_parameter_declaration(n) && n.parent() == constructor_decl {
+            if is_parameter_declaration(self.ast, n) && n.parent(self.ast) == constructor_decl {
                 return FindAncestorResult::FIND_ANCESTOR_TRUE;
             }
             FindAncestorResult::FIND_ANCESTOR_FALSE
@@ -681,21 +689,21 @@ impl Checker {
 
     // Go: checker/checker.go:8174 checkTemplateExpression
     pub fn check_template_expression(&mut self, node: Node) -> TypeId {
-        let template_spans = node.template_spans().nodes().to_vec();
+        let template_spans = node.template_spans(self.ast).nodes(self.ast).to_vec();
         let length = template_spans.len();
         let mut texts: Vec<String> = vec![String::new(); length + 1];
         let mut types: Vec<TypeId> = vec![TypeId::NIL; length];
-        texts[0] = node.head().text().to_string();
+        texts[0] = node.head(self.ast).text(self.ast).to_string();
         for (i, &span) in template_spans.iter().enumerate() {
-            let t = self.check_expression(span.expression());
+            let t = self.check_expression(span.expression(self.ast));
             if self.maybe_type_of_kind_considering_base_constraint(t, TypeFlags::ES_SYMBOL_LIKE) {
                 self.error(
-                    span.expression(),
+                    span.expression(self.ast),
                     diag::Implicit_conversion_of_a_symbol_to_a_string_will_fail_at_runtime_Consider_wrapping_this_expression_in_String,
                     args![],
                 );
             }
-            texts[i + 1] = span.literal().text().to_string();
+            texts[i + 1] = span.literal(self.ast).text(self.ast).to_string();
             types[i] = if self.is_type_assignable_to(t, self.template_constraint_type) {
                 t
             } else {
@@ -703,7 +711,7 @@ impl Checker {
             };
         }
         let mut evaluated: Option<LiteralValue> = None;
-        if !is_tagged_template_expression(node.parent()) {
+        if !is_tagged_template_expression(self.ast, node.parent(self.ast)) {
             let ev = self.evaluate.clone();
             evaluated = ev(self, node, node).value;
         }
@@ -734,9 +742,10 @@ impl Checker {
 
     // Go: checker/checker.go:8201 isTemplateLiteralContext
     pub fn is_template_literal_context(&mut self, node: Node) -> bool {
-        let parent = node.parent();
-        is_parenthesized_expression(parent) && self.is_template_literal_context(parent)
-            || is_element_access_expression(parent) && parent.argument_expression() == node
+        let parent = node.parent(self.ast);
+        is_parenthesized_expression(self.ast, parent) && self.is_template_literal_context(parent)
+            || is_element_access_expression(self.ast, parent)
+                && parent.argument_expression(self.ast) == node
     }
 
     // Go: checker/checker.go:8206 isTemplateLiteralContextualType
@@ -770,15 +779,15 @@ impl Checker {
 
     // Go: checker/checker.go:8219 checkArrayLiteral
     pub fn check_array_literal(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        let elements = node.elements();
+        let elements = node.elements(self.ast);
         let mut element_types: Vec<TypeId> = vec![TypeId::NIL; elements.len()];
         let mut element_infos: Vec<TupleElementInfo> =
             vec![TupleElementInfo::default(); elements.len()];
         self.push_cached_contextual_type(node);
-        let in_destructuring_pattern = is_assignment_target(node);
+        let in_destructuring_pattern = is_assignment_target(self.ast, node);
         let in_const_context = self.is_const_context(node);
         let contextual_type = self.get_apparent_type_of_contextual_type(node, ContextFlags::NONE);
-        let in_tuple_context = is_spread_into_call_or_new(node)
+        let in_tuple_context = is_spread_into_call_or_new(self.ast, node)
             || contextual_type.is_some()
                 && self.some_type(contextual_type, &mut |c: &mut Checker, t: TypeId| {
                     c.is_tuple_like_type(t)
@@ -792,8 +801,8 @@ impl Checker {
                 });
         let mut has_omitted_expression = false;
         for (i, e) in elements.iter().enumerate() {
-            if is_spread_element(e) {
-                let spread_type = self.check_expression_ex(e.expression(), check_mode);
+            if is_spread_element(self.ast, e) {
+                let spread_type = self.check_expression_ex(e.expression(self.ast), check_mode);
                 if self.is_array_like_type(spread_type) {
                     element_types[i] = spread_type;
                     element_infos[i] = TupleElementInfo {
@@ -837,14 +846,14 @@ impl Checker {
                         IterationUse::SPREAD,
                         spread_type,
                         self.undefined_type,
-                        e.expression(),
+                        e.expression(self.ast),
                     );
                     element_infos[i] = TupleElementInfo {
                         flags: ElementFlags::REST,
                         ..Default::default()
                     };
                 }
-            } else if self.exact_optional_property_types && is_omitted_expression(e) {
+            } else if self.exact_optional_property_types && is_omitted_expression(self.ast, e) {
                 has_omitted_expression = true;
                 element_types[i] = self.undefined_or_missing_type;
                 element_infos[i] = TupleElementInfo {
@@ -944,17 +953,17 @@ impl Checker {
 }
 
 // Go: checker/checker.go:8315 isSpreadIntoCallOrNew
-pub fn is_spread_into_call_or_new(node: Node) -> bool {
-    let parent = walk_up_parenthesized_expressions(node.parent());
-    is_spread_element(parent) && is_call_or_new_expression(parent.parent())
+pub fn is_spread_into_call_or_new(ast: &Ast, node: Node) -> bool {
+    let parent = walk_up_parenthesized_expressions(ast, node.parent(ast));
+    is_spread_element(ast, parent) && is_call_or_new_expression(ast, parent.parent(ast))
 }
 
 impl Checker {
     // Go: checker/checker.go:8320 checkQualifiedName
     pub fn check_qualified_name(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        let left = node.left();
+        let left = node.left(self.ast);
         let left_type;
-        if is_part_of_type_query(node) && is_this_identifier(left) {
+        if is_part_of_type_query(self.ast, node) && is_this_identifier(self.ast, left) {
             let this_type = self.check_this_expression(left);
             left_type = self.check_non_null_type(this_type, left);
         } else {
@@ -964,7 +973,7 @@ impl Checker {
             node,
             left,
             left_type,
-            node.right(),
+            node.right(self.ast),
             check_mode,
             false,
         )
@@ -972,18 +981,19 @@ impl Checker {
 
     // Go: checker/checker.go:8331 checkIndexedAccess
     pub fn check_indexed_access(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        if node.flags().intersects(NodeFlags::OPTIONAL_CHAIN) {
+        if node.flags(self.ast).intersects(NodeFlags::OPTIONAL_CHAIN) {
             return self.check_element_access_chain(node, check_mode);
         }
-        let expr_type = self.check_non_null_expression(node.expression());
+        let expr_type = self.check_non_null_expression(node.expression(self.ast));
         self.check_element_access_expression(node, expr_type, check_mode)
     }
 
     // Go: checker/checker.go:8338 checkElementAccessChain
     pub fn check_element_access_chain(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        let expr_type = self.check_expression(node.expression());
-        let non_optional_type = self.get_optional_expression_type(expr_type, node.expression());
-        let non_null_type = self.check_non_null_type(non_optional_type, node.expression());
+        let expr_type = self.check_expression(node.expression(self.ast));
+        let non_optional_type =
+            self.get_optional_expression_type(expr_type, node.expression(self.ast));
+        let non_null_type = self.check_non_null_type(non_optional_type, node.expression(self.ast));
         let access_type = self.check_element_access_expression(node, non_null_type, check_mode);
         self.propagate_optional_type_marker(access_type, node, non_optional_type != expr_type)
     }
@@ -996,17 +1006,18 @@ impl Checker {
         check_mode: CheckMode,
     ) -> TypeId {
         let mut object_type = expr_type;
-        if get_assignment_target_kind(node) != AssignmentKind::NONE
+        if get_assignment_target_kind(self.ast, node) != AssignmentKind::NONE
             || self.is_method_access_for_call(node)
         {
             object_type = self.get_widened_type(object_type);
         }
-        let index_expression = node.argument_expression();
+        let index_expression = node.argument_expression(self.ast);
         let index_type = self.check_expression(index_expression);
         if self.is_error_type(object_type) || object_type == self.silent_never_type {
             return object_type;
         }
-        if self.is_const_enum_object_type(object_type) && !is_string_literal_like(index_expression)
+        if self.is_const_enum_object_type(object_type)
+            && !is_string_literal_like(self.ast, index_expression)
         {
             self.error(
                 index_expression,
@@ -1019,7 +1030,7 @@ impl Checker {
         if self.is_for_in_variable_for_numeric_property_names(index_expression) {
             effective_index_type = self.number_type;
         }
-        let assignment_target_kind = get_assignment_target_kind(node);
+        let assignment_target_kind = get_assignment_target_kind(self.ast, node);
         let access_flags;
         if assignment_target_kind == AssignmentKind::NONE {
             access_flags = AccessFlags::EXPRESSION_POSITION;
@@ -1061,25 +1072,25 @@ impl Checker {
     // that references a for-in variable for an object with numeric property names.
     // Go: checker/checker.go:8377 isForInVariableForNumericPropertyNames
     pub fn is_for_in_variable_for_numeric_property_names(&mut self, expr: Node) -> bool {
-        let e = skip_parentheses(expr);
-        if is_identifier(e) {
+        let e = skip_parentheses(self.ast, expr);
+        if is_identifier(self.ast, e) {
             let symbol = self.get_resolved_symbol(e);
             if self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE) {
                 let mut child = expr;
-                let mut node = expr.parent();
+                let mut node = expr.parent(self.ast);
                 while node.is_some() {
-                    if is_for_in_statement(node)
-                        && child == node.statement()
+                    if is_for_in_statement(self.ast, node)
+                        && child == node.statement(self.ast)
                         && self.get_for_in_variable_symbol(node) == symbol
                         && {
-                            let t = self.get_type_of_expression(node.expression());
+                            let t = self.get_type_of_expression(node.expression(self.ast));
                             self.has_numeric_property_names(t)
                         }
                     {
                         return true;
                     }
                     child = node;
-                    node = node.parent();
+                    node = node.parent(self.ast);
                 }
             }
         }
@@ -1089,16 +1100,16 @@ impl Checker {
     // Return the symbol of the for-in variable declared or referenced by the given for-in statement.
     // Go: checker/checker.go:8397 getForInVariableSymbol
     pub fn get_for_in_variable_symbol(&mut self, node: Node) -> SymbolId {
-        let initializer = node.initializer();
-        if is_variable_declaration_list(initializer) {
-            let declarations = initializer.declarations().nodes();
+        let initializer = node.initializer(self.ast);
+        if is_variable_declaration_list(self.ast, initializer) {
+            let declarations = initializer.declarations(self.ast).nodes(self.ast);
             if declarations.len() > 0 {
                 let variable = declarations.get(0);
-                if !variable.is_nil() && !is_binding_pattern(variable.name()) {
+                if !variable.is_nil() && !is_binding_pattern(self.ast, variable.name(self.ast)) {
                     return self.get_symbol_of_declaration(variable);
                 }
             }
-        } else if is_identifier(initializer) {
+        } else if is_identifier(self.ast, initializer) {
             return self.get_resolved_symbol(initializer);
         }
         SymbolId::NIL
@@ -1127,8 +1138,8 @@ impl Checker {
             c.is_type_assignable_to(t, object_index_type)
                 || has_number_index_info && c.is_applicable_index_type(t, c.number_type)
         }) {
-            if access_node.kind() == SyntaxKind::ElementAccessExpression
-                && is_assignment_target(access_node)
+            if access_node.kind(self.ast) == SyntaxKind::ElementAccessExpression
+                && is_assignment_target(self.ast, access_node)
                 && self
                     .ty(object_type)
                     .object_flags
@@ -1195,7 +1206,7 @@ impl Checker {
     pub fn check_import_call_expression(&mut self, node: Node) -> TypeId {
         // Check grammar of dynamic import
         self.check_grammar_import_call_expression(node);
-        let args = node.arguments().to_vec();
+        let args = node.arguments(self.ast).to_vec();
         if args.is_empty() {
             // No call arguments exist, so there are no child expressions to check.
             return self.create_promise_return_type(node, self.any_type);
@@ -1231,14 +1242,14 @@ impl Checker {
                     self.get_nullable_type(import_call_options_type, TypeFlags::UNDEFINED);
                 self.check_type_assignable_to(options_type, nullable, args[1], None);
             }
-            if is_object_literal_expression(args[1]) {
-                for prop in args[1].properties() {
-                    if is_property_assignment(prop)
-                        && is_identifier(prop.name())
-                        && prop.name().text() == "assert"
+            if is_object_literal_expression(self.ast, args[1]) {
+                for prop in args[1].properties(self.ast) {
+                    if is_property_assignment(self.ast, prop)
+                        && is_identifier(self.ast, prop.name(self.ast))
+                        && prop.name(self.ast).text(self.ast) == "assert"
                     {
                         self.error(
-                            prop.name(),
+                            prop.name(self.ast),
                             diag::Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert,
                             args![],
                         );
@@ -1249,7 +1260,7 @@ impl Checker {
             import_attributes_type = self.get_type_of_property_of_type(options_type, "with");
         }
         // ts#63915 (checker.go:8498)
-        if is_source_phase_import_call(node) {
+        if is_source_phase_import_call(self.ast, node) {
             let abstract_module_source_type = self.get_global_abstract_module_source_type();
             return self.create_promise_return_type(node, abstract_module_source_type);
         }
@@ -1284,7 +1295,7 @@ impl Checker {
      */
     // Go: checker/checker.go:8521 checkCallExpression
     pub fn check_call_expression(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        self.check_grammar_type_arguments(node, node.type_argument_list());
+        self.check_grammar_type_arguments(node, node.type_argument_list(self.ast));
         let signature =
             self.get_resolved_signature(node, None /*candidatesOutArray*/, check_mode);
         if signature == self.resolving_signature {
@@ -1293,15 +1304,15 @@ impl Checker {
             return self.silent_never_type;
         }
         self.check_deprecated_signature(signature, node);
-        if node.expression().kind() == SyntaxKind::SuperKeyword {
+        if node.expression(self.ast).kind(self.ast) == SyntaxKind::SuperKeyword {
             return self.void_type;
         }
-        if is_new_expression(node) {
+        if is_new_expression(self.ast, node) {
             let declaration = self.sig(signature).declaration;
             if declaration.is_some()
-                && !is_constructor_declaration(declaration)
-                && !is_construct_signature_declaration(declaration)
-                && !is_constructor_type_node(declaration)
+                && !is_constructor_declaration(self.ast, declaration)
+                && !is_construct_signature_declaration(self.ast, declaration)
+                && !is_constructor_type_node(self.ast, declaration)
             {
                 // When resolved signature is a call signature (and not a construct signature) the result type is any
                 if self.no_implicit_any {
@@ -1324,18 +1335,19 @@ impl Checker {
             && self.is_symbol_or_symbol_for_call(node)
         {
             return self.get_es_symbol_like_type_for_node(walk_up_parenthesized_expressions(
-                node.parent(),
+                self.ast,
+                node.parent(self.ast),
             ));
         }
-        if is_call_expression(node)
-            && node.question_dot_token().is_nil()
-            && is_expression_statement(node.parent())
+        if is_call_expression(self.ast, node)
+            && node.question_dot_token(self.ast).is_nil()
+            && is_expression_statement(self.ast, node.parent(self.ast))
             && self.ty(return_type).flags.intersects(TypeFlags::VOID)
             && self.get_type_predicate_of_signature(signature).is_some()
         {
-            if !is_dotted_name(node.expression()) {
+            if !is_dotted_name(self.ast, node.expression(self.ast)) {
                 self.error(
-                    node.expression(),
+                    node.expression(self.ast),
                     diag::Assertions_require_the_call_target_to_be_an_identifier_or_qualified_name,
                     args![],
                 );
@@ -1347,9 +1359,9 @@ impl Checker {
                 // and it goes on the stored diagnostic after the add. The add still
                 // compares the diagnostic without this info, as in Go.
                 let mut related_info = Vec::new();
-                self.get_type_of_dotted_name(node.expression(), Some(&mut related_info));
-                let diagnostic = new_diagnostic_for_node(
-                    node.expression(),
+                self.get_type_of_dotted_name(node.expression(self.ast), Some(&mut related_info));
+                let diagnostic = new_diagnostic_for_node(self.ast,
+                    node.expression(self.ast),
                     diag::Assertions_require_every_name_in_the_call_target_to_be_declared_with_an_explicit_type_annotation,
                     args![],
                 );
@@ -1375,8 +1387,10 @@ impl Checker {
         let declaration = self.sig(sig).declaration;
         if declaration.is_some() && self.is_deprecated_declaration(declaration) {
             let suggestion_node = self.get_deprecated_suggestion_node(node);
-            let name =
-                try_get_property_access_or_identifier_to_string(get_invoked_expression(node));
+            let name = try_get_property_access_or_identifier_to_string(
+                self.ast,
+                get_invoked_expression(self.ast, node),
+            );
             let signature_string = self.signature_to_string(sig);
             self.add_deprecated_suggestion_with_signature(
                 suggestion_node,
@@ -1401,6 +1415,7 @@ impl Checker {
             diag::X_0_is_deprecated
         };
         let diagnostic = new_diagnostic_for_node(
+            self.ast,
             location,
             message,
             args![signature_string, deprecated_entity],
@@ -1410,14 +1425,16 @@ impl Checker {
 
     // Go: checker/checker.go:8585 isSymbolOrSymbolForCall
     pub fn is_symbol_or_symbol_for_call(&mut self, node: Node) -> bool {
-        if !is_call_expression(node) {
+        if !is_call_expression(self.ast, node) {
             return false;
         }
-        let mut left = node.expression();
-        if is_property_access_expression(left) && left.name().text() == "for" {
-            left = left.expression();
+        let mut left = node.expression(self.ast);
+        if is_property_access_expression(self.ast, left)
+            && left.name(self.ast).text(self.ast) == "for"
+        {
+            left = left.expression(self.ast);
         }
-        if !is_identifier(left) || left.text() != "Symbol" {
+        if !is_identifier(self.ast, left) || left.text(self.ast) != "Symbol" {
             return false;
         }
         // make sure `Symbol` is the global symbol
@@ -1504,7 +1521,7 @@ impl Checker {
         candidates_out_array: Option<&mut Vec<SignatureId>>,
         check_mode: CheckMode,
     ) -> SignatureId {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::CallExpression => {
                 return self.resolve_call_expression(node, candidates_out_array, check_mode);
             }

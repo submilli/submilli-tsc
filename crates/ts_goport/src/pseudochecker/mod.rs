@@ -31,18 +31,21 @@ pub use types::*;
 // Here symbols live in an arena, so each method that can reach a symbol read
 // takes `symbols: &SymbolArena` (the checker's arena) as its first
 // parameter. The struct holds only the two Go flags, so it is `Copy`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct PseudoChecker {
+    pub(crate) ast: &'static Ast,
     pub strict_null_checks: bool,
     pub exact_optional_property_types: bool,
 }
 
 // Go: pseudochecker/checker.go:19 NewPseudoChecker
 pub fn new_pseudo_checker(
+    ast: &'static Ast,
     strict_null_checks: bool,
     exact_optional_property_types: bool,
 ) -> PseudoChecker {
     PseudoChecker {
+        ast,
         strict_null_checks,
         exact_optional_property_types,
     }

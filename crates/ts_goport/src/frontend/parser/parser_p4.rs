@@ -225,7 +225,7 @@ impl<'a> Parser<'a> {
         let pos = self.node_pos();
         let jsdoc = self.jsdoc_scanner_info();
         let modifiers = self.parse_modifiers_for_arrow_function();
-        let is_async = modifier_list_has_async(modifiers);
+        let is_async = modifier_list_has_async(self.ast, modifiers);
         let signature_flags = if is_async {
             ParseFlags::AWAIT
         } else {
@@ -264,7 +264,7 @@ impl<'a> Parser<'a> {
         let return_type = self.parse_return_type(SyntaxKind::ColonToken, false /*isType*/);
         if return_type.is_some()
             && !allow_ambiguity
-            && type_has_arrow_function_blocking_parse_error(return_type)
+            && type_has_arrow_function_blocking_parse_error(self.ast, return_type)
         {
             return Node::NIL;
         }
@@ -280,8 +280,10 @@ impl<'a> Parser<'a> {
         // So we need just a bit of lookahead to ensure that it can only be a signature.
         // PORT: Go computes unwrappedType and never reads it. Kept for parity.
         let mut unwrapped_type = return_type;
-        while unwrapped_type.is_some() && unwrapped_type.kind() == SyntaxKind::ParenthesizedType {
-            unwrapped_type = unwrapped_type.type_(); // Skip parens if need be
+        while unwrapped_type.is_some()
+            && unwrapped_type.kind(self.ast) == SyntaxKind::ParenthesizedType
+        {
+            unwrapped_type = unwrapped_type.type_(self.ast); // Skip parens if need be
         }
         let _ = unwrapped_type;
         if !allow_ambiguity
@@ -349,7 +351,7 @@ impl<'a> Parser<'a> {
             let modifier = self.factory.new_modifier(SyntaxKind::AsyncKeyword);
             let modifier = self.finish_node(modifier, pos);
             // PORT: Go allocates the one-element slice from nodeSliceArena.
-            return self.new_modifier_list(modifier.loc(), &[modifier]);
+            return self.new_modifier_list(modifier.loc(self.ast), &[modifier]);
         }
         ModifierList::NIL
     }
@@ -506,8 +508,8 @@ impl<'a> Parser<'a> {
             Node::NIL, /*typeNode*/
             Node::NIL, /*initializer*/
         );
-        let parameter = self.finish_node(parameter, identifier.pos());
-        let parameters = self.new_node_list(parameter.loc(), &[parameter]);
+        let parameter = self.finish_node(parameter, identifier.pos(self.ast));
+        let parameters = self.new_node_list(parameter.loc(self.ast), &[parameter]);
         let equals_greater_than_token =
             self.parse_expected_token(SyntaxKind::EqualsGreaterThanToken);
         let body = self.parse_arrow_function_expression_body(
@@ -570,7 +572,7 @@ impl<'a> Parser<'a> {
         );
         self.context_flags = save_context_flags;
         let colon_token = self.parse_expected_token(SyntaxKind::ColonToken);
-        let false_expression = if node_is_present(colon_token) {
+        let false_expression = if node_is_present(self.ast, colon_token) {
             self.parse_assignment_expression_or_higher_worker(allow_return_type_in_arrow_function)
         } else {
             self.create_missing_identifier()
@@ -646,9 +648,10 @@ impl<'a> Parser<'a> {
                     // are binary operators, we want to stop parsing when $$ would bind before ## after erasing the
                     // assertion. See https://github.com/microsoft/TypeScript/issues/63527.
                     let mut last_precedence = OperatorPrecedence::HIGHEST;
-                    if is_binary_expression(last_operand) {
-                        last_precedence =
-                            get_binary_operator_precedence(last_operand.operator_token().kind());
+                    if is_binary_expression(self.ast, last_operand) {
+                        last_precedence = get_binary_operator_precedence(
+                            last_operand.operator_token(self.ast).kind(self.ast),
+                        );
                     }
                     if operator == SyntaxKind::SatisfiesKeyword {
                         let type_node = self.parse_type();
@@ -682,13 +685,13 @@ impl<'a> Parser<'a> {
     // Go: parser.go:4713 makeSatisfiesExpression
     pub fn make_satisfies_expression(&mut self, expression: Node, type_node: Node) -> Node {
         let node = self.factory.new_satisfies_expression(expression, type_node);
-        self.finish_node(node, expression.pos())
+        self.finish_node(node, expression.pos(self.ast))
     }
 
     // Go: parser.go:4717 makeAsExpression
     pub fn make_as_expression(&mut self, left: Node, right: Node) -> Node {
         let node = self.factory.new_as_expression(left, right);
-        self.finish_node(node, left.pos())
+        self.finish_node(node, left.pos(self.ast))
     }
 
     // Go: parser.go:4721 makeBinaryExpression
@@ -737,9 +740,9 @@ impl<'a> Parser<'a> {
         let unary_operator = self.token;
         let simple_unary_expression = self.parse_simple_unary_expression();
         if self.token == SyntaxKind::AsteriskAsteriskToken {
-            let pos = skip_trivia(self.source_text, simple_unary_expression.pos());
-            let end = simple_unary_expression.end();
-            if simple_unary_expression.kind() == SyntaxKind::TypeAssertionExpression {
+            let pos = skip_trivia(self.source_text, simple_unary_expression.pos(self.ast));
+            let end = simple_unary_expression.end(self.ast);
+            if simple_unary_expression.kind(self.ast) == SyntaxKind::TypeAssertionExpression {
                 self.parse_error_at(
                     pos,
                     end,
@@ -944,7 +947,7 @@ impl<'a> Parser<'a> {
                     .factory
                     .new_meta_property(SyntaxKind::ImportKeyword, name);
                 expression = self.finish_node(node, pos);
-                if is_import_phase_meta_property(expression) {
+                if is_import_phase_meta_property(self.ast, expression) {
                     if self.token == SyntaxKind::OpenParenToken
                         || self.token == SyntaxKind::LessThanToken
                     {
@@ -1202,9 +1205,11 @@ impl<'a> Parser<'a> {
             }
             if self.is_template_start_of_tagged_template() {
                 // Absorb type arguments into TemplateExpression when preceding expression is ExpressionWithTypeArguments
-                if question_dot_token.is_nil() && is_expression_with_type_arguments(expression) {
-                    let original_expression = expression.expression();
-                    let original_type_arguments = expression.type_argument_list();
+                if question_dot_token.is_nil()
+                    && is_expression_with_type_arguments(self.ast, expression)
+                {
+                    let original_expression = expression.expression(self.ast);
+                    let original_type_arguments = expression.type_argument_list(self.ast);
                     expression = self.parse_tagged_template_rest(
                         pos,
                         original_expression,
@@ -1278,7 +1283,7 @@ impl<'a> Parser<'a> {
         // PERF: parsefast2. One store read for the Go reads of
         // `expression.Flags` and `expression.Kind` below. The kind of a node
         // does not change.
-        let (expression_kind, expression_flags) = parsed_kind_and_flags(expression);
+        let (expression_kind, expression_flags) = parsed_kind_and_flags(self.ast, expression);
         let is_optional_chain = question_dot_token.is_some()
             || self.try_reparse_optional_chain_of(expression, expression_kind, expression_flags);
         let property_access = self.factory.new_property_access_expression(
@@ -1291,8 +1296,8 @@ impl<'a> Parser<'a> {
                 NodeFlags::NONE
             },
         );
-        if is_optional_chain && is_private_identifier(name) {
-            let loc = self.skip_range_trivia(name.loc());
+        if is_optional_chain && is_private_identifier(self.ast, name) {
+            let loc = self.skip_range_trivia(name.loc(self.ast));
             self.parse_error_at_range(
                 loc,
                 diag::An_optional_chain_cannot_contain_private_identifiers,
@@ -1300,11 +1305,11 @@ impl<'a> Parser<'a> {
             );
         }
         if expression_kind == SyntaxKind::ExpressionWithTypeArguments {
-            let type_arguments = expression.type_argument_list();
+            let type_arguments = expression.type_argument_list(self.ast);
             if type_arguments.is_some() {
                 let loc = TextRange::new(
-                    type_arguments.pos() - 1,
-                    skip_trivia(self.source_text, type_arguments.end()) + 1,
+                    type_arguments.pos(self.ast) - 1,
+                    skip_trivia(self.source_text, type_arguments.end(self.ast)) + 1,
                 );
                 self.parse_error_at_range(
                     loc,
@@ -1318,7 +1323,7 @@ impl<'a> Parser<'a> {
 
     // Go: parser.go:5473 tryReparseOptionalChain
     pub fn try_reparse_optional_chain(&mut self, node: Node) -> bool {
-        let (kind, flags) = parsed_kind_and_flags(node);
+        let (kind, flags) = parsed_kind_and_flags(self.ast, node);
         self.try_reparse_optional_chain_of(node, kind, flags)
     }
 
@@ -1337,17 +1342,21 @@ impl<'a> Parser<'a> {
         }
         // check for an optional chain in a non-null expression
         if kind == SyntaxKind::NonNullExpression {
-            let mut expr = node.expression();
-            while is_non_null_expression(expr)
-                && !expr.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
+            let mut expr = node.expression(self.ast);
+            while is_non_null_expression(self.ast, expr)
+                && !expr.flags(self.ast).intersects(NodeFlags::OPTIONAL_CHAIN)
             {
-                expr = expr.expression();
+                expr = expr.expression(self.ast);
             }
-            if expr.flags().intersects(NodeFlags::OPTIONAL_CHAIN) {
+            if expr.flags(self.ast).intersects(NodeFlags::OPTIONAL_CHAIN) {
                 // this is part of an optional chain. Walk down from `node` to `expression` and set the flag.
-                while is_non_null_expression(node) {
-                    set_node_flags(node, node.flags() | NodeFlags::OPTIONAL_CHAIN);
-                    node = node.expression();
+                while is_non_null_expression(self.ast, node) {
+                    set_node_flags(
+                        self.ast,
+                        node,
+                        node.flags(self.ast) | NodeFlags::OPTIONAL_CHAIN,
+                    );
+                    node = node.expression(self.ast);
                 }
                 return true;
             }
@@ -1414,16 +1423,16 @@ impl<'a> Parser<'a> {
                 // `expression.Kind` here and `expression.Flags` in
                 // tryReparseOptionalChain. The argument list does not change
                 // the flags of `expression`.
-                let (mut kind, mut flags) = parsed_kind_and_flags(expression);
+                let (mut kind, mut flags) = parsed_kind_and_flags(self.ast, expression);
                 // Absorb type arguments into CallExpression when preceding expression is ExpressionWithTypeArguments
                 if question_dot_token.is_nil() && kind == SyntaxKind::ExpressionWithTypeArguments {
-                    type_arguments = expression.type_argument_list();
-                    expression = expression.expression();
-                    (kind, flags) = parsed_kind_and_flags(expression);
+                    type_arguments = expression.type_argument_list(self.ast);
+                    expression = expression.expression(self.ast);
+                    (kind, flags) = parsed_kind_and_flags(self.ast, expression);
                 }
                 let inner = expression;
                 let argument_list = self.parse_argument_list();
-                debug_assert_eq!(flags, expression.flags());
+                debug_assert_eq!(flags, expression.flags(self.ast));
                 let is_optional_chain = question_dot_token.is_some()
                     || self.try_reparse_optional_chain_of(expression, kind, flags);
                 let node = self.factory.new_call_expression(
@@ -1444,12 +1453,12 @@ impl<'a> Parser<'a> {
                 // already set their parents to it, and the Go writes keep
                 // them. Each write is a store access here, so it is skipped.
                 debug_assert!(
-                    inner.parent() == expression
+                    inner.parent(self.ast) == expression
                         && (type_arguments.is_nil()
                             || type_arguments
-                                .nodes()
+                                .nodes(self.ast)
                                 .iter()
-                                .all(|a| a.parent() == expression))
+                                .all(|a| a.parent(self.ast) == expression))
                 );
                 continue;
             }
@@ -1527,8 +1536,8 @@ impl<'a> Parser<'a> {
         } else {
             template = self.parse_template_expression(true /*isTaggedTemplate*/);
         }
-        let is_optional_chain =
-            question_dot_token.is_some() || tag.flags().intersects(NodeFlags::OPTIONAL_CHAIN);
+        let is_optional_chain = question_dot_token.is_some()
+            || tag.flags(self.ast).intersects(NodeFlags::OPTIONAL_CHAIN);
         let node = self.factory.new_tagged_template_expression(
             tag,
             question_dot_token,
@@ -1546,14 +1555,16 @@ impl<'a> Parser<'a> {
 
 // Go: parser.go:4503 typeHasArrowFunctionBlockingParseError
 // If true, we should abort parsing an error function.
-pub fn type_has_arrow_function_blocking_parse_error(node: Node) -> bool {
-    match node.kind() {
-        SyntaxKind::TypeReference => node_is_missing(node.type_name()),
+pub fn type_has_arrow_function_blocking_parse_error(ast: &Ast, node: Node) -> bool {
+    match node.kind(ast) {
+        SyntaxKind::TypeReference => node_is_missing(ast, node.type_name(ast)),
         SyntaxKind::FunctionType | SyntaxKind::ConstructorType => {
-            is_missing_node_list(node.parameter_list())
-                || type_has_arrow_function_blocking_parse_error(node.type_())
+            is_missing_node_list(ast, node.parameter_list(ast))
+                || type_has_arrow_function_blocking_parse_error(ast, node.type_(ast))
         }
-        SyntaxKind::ParenthesizedType => type_has_arrow_function_blocking_parse_error(node.type_()),
+        SyntaxKind::ParenthesizedType => {
+            type_has_arrow_function_blocking_parse_error(ast, node.type_(ast))
+        }
         _ => false,
     }
 }

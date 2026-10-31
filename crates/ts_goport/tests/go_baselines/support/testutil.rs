@@ -39,12 +39,13 @@ pub fn capture_writer(f: impl FnOnce(&Writer)) -> String {
 // Go: diagnosticwriter/diagnosticwriter.go:461 WriteFormatDiagnostics
 // (with `FromASTDiagnostics`, which adds nothing in the port).
 pub fn write_format_diagnostics(
+    ast: &Ast,
     output: &mut String,
     diagnostics: &[Diagnostic],
     format_opts: &FormattingOptions,
 ) {
     output.push_str(&capture_writer(|w| {
-        write_format_diagnostics_to(w, diagnostics, format_opts);
+        write_format_diagnostics_to(ast, w, diagnostics, format_opts);
     }));
 }
 
@@ -52,6 +53,7 @@ pub fn write_format_diagnostics(
 // PORT: the production port has only the singular writer; this is the Go
 // loop over it.
 pub fn format_diagnostics_with_color_and_context(
+    ast: &Ast,
     output: &mut String,
     diags: &[Diagnostic],
     format_opts: &FormattingOptions,
@@ -64,7 +66,7 @@ pub fn format_diagnostics_with_color_and_context(
             if i > 0 {
                 write_str(w, &format_opts.new_line);
             }
-            format_diagnostic_with_color_and_context(w, diagnostic, format_opts);
+            format_diagnostic_with_color_and_context(ast, w, diagnostic, format_opts);
         }
     }));
 }

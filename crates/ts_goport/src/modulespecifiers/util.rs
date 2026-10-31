@@ -416,6 +416,7 @@ pub fn get_node_module_path_parts(full_path: &str) -> Option<NodeModulePathParts
 
 // Go: modulespecifiers/util.go:353 GetNodeModulesPackageName
 pub fn get_node_modules_package_name(
+    ast: &'static Ast,
     compiler_options: &CompilerOptions,
     importing_source_file: Node, // !!! | FutureSourceFile
     node_modules_file_name: &str,
@@ -423,7 +424,7 @@ pub fn get_node_modules_package_name(
     preferences: &UserPreferences,
     options: ModuleSpecifierOptions,
 ) -> String {
-    let info = get_info(&importing_source_file.file_name(), host);
+    let info = get_info(&importing_source_file.file_name(ast), host);
     let module_paths = get_all_module_paths(
         &info,
         node_modules_file_name,
@@ -434,6 +435,7 @@ pub fn get_node_modules_package_name(
     );
     for module_path in &module_paths {
         let result = try_get_module_name_as_node_module(
+            ast,
             module_path,
             &info,
             &importing_source_file,

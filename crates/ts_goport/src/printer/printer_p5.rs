@@ -25,7 +25,7 @@ use crate::printer::*;
 thread_local! {
     /// Go `p.emitContext.Factory.AsNodeFactory()` for the comment range
     /// scanner. The scanner only uses it to build `CommentRange` values.
-    static COMMENT_RANGE_FACTORY: NodeFactory = NodeFactory::default();
+    static COMMENT_RANGE_FACTORY: NodeFactory = NodeFactory::new(Ast::registry());
 }
 
 // Go: scanner/scanner.go:2799 GetLeadingCommentRanges
@@ -98,7 +98,7 @@ impl Printer {
 
         let mut length: i32 = 0;
         if !is_nil {
-            length = children.nodes().len() as i32;
+            length = children.nodes(self.ast).len() as i32;
         }
 
         if start < 0 {
@@ -127,7 +127,7 @@ impl Printer {
         if format.intersects(ListFormat::BRACKETS_MASK) {
             self.write_punctuation(get_opening_bracket(format));
             if is_empty && !is_nil {
-                self.emit_trailing_comments(children.pos(), CommentSeparator::BEFORE); // Emit comments within empty lists
+                self.emit_trailing_comments(children.pos(self.ast), CommentSeparator::BEFORE); // Emit comments within empty lists
             }
         }
 
@@ -142,7 +142,8 @@ impl Printer {
                     && (parent_node.is_nil()
                         || self.current_source_file.is_some()
                             && range_is_on_single_line(
-                                parent_node.loc(),
+                                self.ast,
+                                parent_node.loc(self.ast),
                                 self.current_source_file,
                             )))
             {
@@ -159,14 +160,14 @@ impl Printer {
             // `children.Loc`. A factory list gives its nodes and its range
             // in one arena read, not one read per node.
             let (nodes, children_loc) = match children.synthetic_list() {
-                Some(list) => crate::ast::synthetic::synthetic_list_nodes_and_loc(list),
-                None => (children.nodes().to_vec(), children.loc()),
+                Some(list) => crate::ast::synthetic::synthetic_list_nodes_and_loc(self.ast, list),
+                None => (children.nodes(self.ast).to_vec(), children.loc(self.ast)),
             };
             // Go `children.HasTrailingComma()` (ast.go:139) from the nodes
             // and range read above.
             let list_has_trailing_comma = nodes
                 .last()
-                .is_some_and(|last| last.end() < children_loc.end());
+                .is_some_and(|last| last.end(self.ast) < children_loc.end());
             let has_trailing_comma =
                 self.has_trailing_comma(parent_node, children, list_has_trailing_comma);
             self.emit_list_items(
@@ -185,7 +186,7 @@ impl Printer {
 
         if format.intersects(ListFormat::BRACKETS_MASK) {
             if is_empty && !is_nil {
-                self.emit_leading_comments(children.end(), false /*elided*/); // Emit comments within empty lists
+                self.emit_leading_comments(children.end(self.ast), false /*elided*/); // Emit comments within empty lists
             }
             self.write_punctuation(get_closing_bracket(format));
         }
@@ -214,25 +215,25 @@ impl Printer {
             return true;
         }
 
-        if original_parent.kind() != parent_node.kind() {
+        if original_parent.kind(self.ast) != parent_node.kind(self.ast) {
             // if the original node is some other kind of node, we cannot correlate the list
             return false;
         }
 
         // find the respective node list on the original parent
         let mut original_list = children;
-        match original_parent.kind() {
+        match original_parent.kind(self.ast) {
             SyntaxKind::ObjectLiteralExpression => {
-                original_list = original_parent.property_list();
+                original_list = original_parent.property_list(self.ast);
             }
             SyntaxKind::ArrayLiteralExpression => {
-                original_list = original_parent.element_list();
+                original_list = original_parent.element_list(self.ast);
             }
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
-                if children == parent_node.type_argument_list() {
-                    original_list = original_parent.type_argument_list();
-                } else if children == parent_node.argument_list() {
-                    original_list = original_parent.argument_list();
+                if children == parent_node.type_argument_list(self.ast) {
+                    original_list = original_parent.type_argument_list(self.ast);
+                } else if children == parent_node.argument_list(self.ast) {
+                    original_list = original_parent.argument_list(self.ast);
                 }
             }
             SyntaxKind::Constructor
@@ -246,39 +247,39 @@ impl Printer {
             | SyntaxKind::ConstructorType
             | SyntaxKind::CallSignature
             | SyntaxKind::ConstructSignature => {
-                if children == parent_node.type_parameter_list() {
-                    original_list = original_parent.type_parameter_list();
-                } else if children == parent_node.parameter_list() {
-                    original_list = original_parent.parameter_list();
+                if children == parent_node.type_parameter_list(self.ast) {
+                    original_list = original_parent.type_parameter_list(self.ast);
+                } else if children == parent_node.parameter_list(self.ast) {
+                    original_list = original_parent.parameter_list(self.ast);
                 }
             }
             SyntaxKind::ClassDeclaration
             | SyntaxKind::ClassExpression
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration => {
-                if children == parent_node.type_parameter_list() {
-                    original_list = original_parent.type_parameter_list();
+                if children == parent_node.type_parameter_list(self.ast) {
+                    original_list = original_parent.type_parameter_list(self.ast);
                 }
             }
             SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
-                if children == parent_node.element_list() {
-                    original_list = original_parent.element_list();
+                if children == parent_node.element_list(self.ast) {
+                    original_list = original_parent.element_list(self.ast);
                 }
             }
             SyntaxKind::NamedImports | SyntaxKind::NamedExports => {
-                original_list = original_parent.element_list();
+                original_list = original_parent.element_list(self.ast);
             }
             SyntaxKind::ImportAttributes => {
                 // PORT: Go `AsImportAttributes().Attributes`. The accessor name
                 // matches the one printer_p2 and printer_p4 use.
-                original_list = original_parent.attribute_list();
+                original_list = original_parent.attribute_list(self.ast);
             }
             _ => {}
         }
 
         // if we have the original list, we can use it's result.
         if original_list.is_some() {
-            return original_list.has_trailing_comma();
+            return original_list.has_trailing_comma(self.ast);
         }
 
         false
@@ -340,7 +341,7 @@ impl Printer {
             self.increase_indent();
         }
 
-        let parent_end = greatest_end(-1, &[&parent_node]);
+        let parent_end = greatest_end(self.ast, -1, &[&parent_node]);
 
         // Emit each child.
         let mut previous_sibling = Node::NIL;
@@ -388,7 +389,7 @@ impl Printer {
 
                     if should_emit_intervening_comments
                         && format.intersects(ListFormat::DELIMITERS_MASK)
-                        && !position_is_synthesized(child.pos())
+                        && !position_is_synthesized(child.pos(self.ast))
                         && self.should_emit_leading_comments(child)
                     {
                         let comment_range = self.emit_context.comment_range(child);
@@ -421,11 +422,11 @@ impl Printer {
                 should_emit_intervening_comments = may_emit_intervening_comments;
             }
 
-            let child_loc = child.loc();
+            let child_loc = child.loc(self.ast);
             self.next_list_element_pos = child_loc.pos();
             emit(self, child);
             debug_assert_eq!(
-                child.end(),
+                child.end(self.ast),
                 child_loc.end(),
                 "the emit of a list child moved its end"
             );
@@ -577,7 +578,7 @@ impl Printer {
         // PORT: Go grows the writer buffer to the source text length when the
         // writer supports it. That only reserves capacity, so it is skipped.
 
-        match node.kind() {
+        match node.kind(self.ast) {
             // Pseudo-literals
             SyntaxKind::TemplateHead => self.emit_template_head(node),
             SyntaxKind::TemplateMiddle => self.emit_template_middle(node),
@@ -664,20 +665,20 @@ impl Printer {
             SyntaxKind::NotEmittedTypeElement => self.emit_not_emitted_type_element(node),
 
             _ => {
-                if is_type_node(node) {
+                if is_type_node(self.ast, node) {
                     self.emit_type_node_outside_extends(node);
-                } else if is_statement(node) {
+                } else if is_statement(self.ast, node) {
                     self.emit_statement(node);
-                } else if is_expression(node) {
+                } else if is_expression(self.ast, node) {
                     self.emit_expression(node, OperatorPrecedence::LOWEST);
-                } else if is_keyword_kind(node.kind()) {
+                } else if is_keyword_kind(node.kind(self.ast)) {
                     self.emit_keyword_node(node);
-                } else if is_punctuation_kind(node.kind()) {
+                } else if is_punctuation_kind(node.kind(self.ast)) {
                     self.emit_punctuation_node(node);
-                } else if is_js_doc_kind(node.kind()) {
+                } else if is_js_doc_kind(node.kind(self.ast)) {
                     self.emit_js_doc_node(node);
                 } else {
-                    panic!("unhandled Node: {}", kind_string(node.kind()));
+                    panic!("unhandled Node: {}", kind_string(node.kind(self.ast)));
                 }
             }
         }
@@ -752,7 +753,7 @@ impl Printer {
             self.emit_trailing_comments_of_node(
                 node,
                 emit_flags,
-                type_node.loc(),
+                type_node.loc(self.ast),
                 container_pos,
                 container_end,
                 declaration_list_container_end,
@@ -783,16 +784,16 @@ impl Printer {
         }
 
         let node = self.emit_context.parse_node(context_node);
-        let is_similar_node = node.is_some() && node.kind() == context_node.kind();
+        let is_similar_node = node.is_some() && node.kind(self.ast) == context_node.kind(self.ast);
         if !is_similar_node {
             return (None, pos);
         }
 
-        if context_node.pos() != start_pos {
+        if context_node.pos(self.ast) != start_pos {
             let indent_leading = flags.intersects(TokenEmitFlags::INDENT_LEADING_COMMENTS);
             let needs_indent = indent_leading
                 && self.current_source_file.is_some()
-                && !positions_are_on_same_line(start_pos, pos, self.current_source_file);
+                && !positions_are_on_same_line(self.ast, start_pos, pos, self.current_source_file);
             self.increase_indent_if(needs_indent);
             self.emit_leading_comments(start_pos, false /*elided*/);
             self.decrease_indent_if(needs_indent);
@@ -813,7 +814,7 @@ impl Printer {
             return;
         }
 
-        if context_node.end() != pos {
+        if context_node.end(self.ast) != pos {
             self.emit_trailing_comments(pos, CommentSeparator::BEFORE);
         }
     }
@@ -899,7 +900,7 @@ impl Printer {
             if !skip_leading_comments {
                 self.emit_leading_comments(
                     pos,
-                    node.kind() == SyntaxKind::NotEmittedStatement, /*elided*/
+                    node.kind(self.ast) == SyntaxKind::NotEmittedStatement, /*elided*/
                 );
             }
 
@@ -918,7 +919,7 @@ impl Printer {
 
                 // To avoid invalid comment emit in a down-level binding pattern, we
                 // keep track of the last declaration list container's end
-                if node.kind() == SyntaxKind::VariableDeclarationList {
+                if node.kind(self.ast) == SyntaxKind::VariableDeclarationList {
                     self.declaration_list_container_end = end;
                 }
             }
@@ -947,7 +948,7 @@ impl Printer {
 
             // Emit trailing comments if the position is not synthesized and the node
             // has not opted out from emitting leading comments and is an emitted node.
-            if !skip_trailing_comments && node.kind() != SyntaxKind::NotEmittedStatement {
+            if !skip_trailing_comments && node.kind(self.ast) != SyntaxKind::NotEmittedStatement {
                 self.emit_trailing_comments(end, CommentSeparator::BEFORE);
             }
         }
@@ -1037,7 +1038,7 @@ impl Printer {
         if !elided {
             if pos == 0
                 && self.current_source_file.is_some()
-                && source_file_is_declaration_file(self.current_source_file)
+                && source_file_is_declaration_file(self.ast, self.current_source_file)
             {
                 triple_slash = Tristate::False;
             }
@@ -1402,7 +1403,7 @@ impl Printer {
         if nodes.is_nil() {
             return;
         }
-        for node in nodes.nodes() {
+        for node in nodes.nodes(self.ast) {
             self.generate_names(node);
         }
     }
@@ -1413,80 +1414,80 @@ impl Printer {
             return;
         }
 
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::Block | SyntaxKind::CaseClause | SyntaxKind::DefaultClause => {
-                self.generate_all_names(node.statement_list());
+                self.generate_all_names(node.statement_list(self.ast));
             }
             SyntaxKind::LabeledStatement
             | SyntaxKind::WithStatement
             | SyntaxKind::DoStatement
             | SyntaxKind::WhileStatement => {
-                self.generate_names(node.statement());
+                self.generate_names(node.statement(self.ast));
             }
             SyntaxKind::IfStatement => {
-                self.generate_names(node.then_statement());
-                self.generate_names(node.else_statement());
+                self.generate_names(node.then_statement(self.ast));
+                self.generate_names(node.else_statement(self.ast));
             }
             SyntaxKind::ForStatement | SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement => {
-                self.generate_names(node.initializer());
-                self.generate_names(node.statement());
+                self.generate_names(node.initializer(self.ast));
+                self.generate_names(node.statement(self.ast));
             }
             SyntaxKind::SwitchStatement => {
-                self.generate_names(node.case_block());
+                self.generate_names(node.case_block(self.ast));
             }
             SyntaxKind::CaseBlock => {
-                self.generate_all_names(node.clauses());
+                self.generate_all_names(node.clauses(self.ast));
             }
             SyntaxKind::TryStatement => {
-                self.generate_names(node.try_block());
-                self.generate_names(node.catch_clause());
-                self.generate_names(node.finally_block());
+                self.generate_names(node.try_block(self.ast));
+                self.generate_names(node.catch_clause(self.ast));
+                self.generate_names(node.finally_block(self.ast));
             }
             SyntaxKind::CatchClause => {
-                self.generate_names(node.variable_declaration());
-                self.generate_names(node.block());
+                self.generate_names(node.variable_declaration(self.ast));
+                self.generate_names(node.block(self.ast));
             }
             SyntaxKind::VariableStatement => {
-                self.generate_names(node.declaration_list());
+                self.generate_names(node.declaration_list(self.ast));
             }
             SyntaxKind::VariableDeclarationList => {
-                self.generate_all_names(node.declarations());
+                self.generate_all_names(node.declarations(self.ast));
             }
             SyntaxKind::VariableDeclaration
             | SyntaxKind::Parameter
             | SyntaxKind::BindingElement
             | SyntaxKind::ClassDeclaration => {
-                self.generate_name_if_needed(node.name());
+                self.generate_name_if_needed(node.name(self.ast));
             }
             SyntaxKind::FunctionDeclaration => {
-                self.generate_name_if_needed(node.name());
+                self.generate_name_if_needed(node.name(self.ast));
                 if self.should_reuse_temp_variable_scope(node) {
-                    self.generate_all_names(node.parameter_list());
-                    self.generate_names(node.body());
+                    self.generate_all_names(node.parameter_list(self.ast));
+                    self.generate_names(node.body(self.ast));
                 }
             }
             SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
-                self.generate_all_names(node.element_list());
+                self.generate_all_names(node.element_list(self.ast));
             }
             SyntaxKind::ImportDeclaration => {
-                self.generate_names(node.import_clause());
+                self.generate_names(node.import_clause(self.ast));
             }
             SyntaxKind::ImportClause => {
-                self.generate_name_if_needed(node.name());
-                self.generate_names(node.named_bindings());
+                self.generate_name_if_needed(node.name(self.ast));
+                self.generate_names(node.named_bindings(self.ast));
             }
             SyntaxKind::NamespaceImport | SyntaxKind::NamespaceExport => {
-                self.generate_name_if_needed(node.name());
+                self.generate_name_if_needed(node.name(self.ast));
             }
             SyntaxKind::NamedImports => {
-                self.generate_all_names(node.element_list());
+                self.generate_all_names(node.element_list(self.ast));
             }
             SyntaxKind::ImportSpecifier => {
-                let property_name = node.property_name();
+                let property_name = node.property_name(self.ast);
                 if property_name.is_some() {
                     self.generate_name_if_needed(property_name);
                 } else {
-                    self.generate_name_if_needed(node.name());
+                    self.generate_name_if_needed(node.name(self.ast));
                 }
             }
             _ => {}
@@ -1505,7 +1506,7 @@ impl Printer {
         if !self.emit_context.has_any_auto_generate_info() {
             return;
         }
-        for node in nodes.nodes() {
+        for node in nodes.nodes(self.ast) {
             self.generate_member_names(node);
         }
     }
@@ -1515,7 +1516,7 @@ impl Printer {
         if node.is_nil() {
             return;
         }
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::PropertyAssignment
             | SyntaxKind::ShorthandPropertyAssignment
             | SyntaxKind::PropertyDeclaration
@@ -1524,7 +1525,7 @@ impl Printer {
             | SyntaxKind::MethodSignature
             | SyntaxKind::GetAccessor
             | SyntaxKind::SetAccessor => {
-                self.generate_name_if_needed(node.name());
+                self.generate_name_if_needed(node.name(self.ast));
             }
             _ => {}
         }
@@ -1533,9 +1534,9 @@ impl Printer {
     // Go: printer/printer.go:6127 generateNameIfNeeded
     pub(crate) fn generate_name_if_needed(&mut self, name: Node) {
         if name.is_some() {
-            if is_member_name(name) {
+            if is_member_name(self.ast, name) {
                 self.generate_name(name);
-            } else if is_binding_pattern(name) {
+            } else if is_binding_pattern(self.ast, name) {
                 self.generate_names(name);
             }
         }

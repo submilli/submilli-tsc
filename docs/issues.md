@@ -136,3 +136,20 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-012, which makes call resolution free of panics; INT-004 if a
   recording point calls one of these first. `submilli` mode rejects decorators
   before a host sees the program (PRF-001).
+
+## I-010 — Deep nesting overflows the compile stack
+
+- Repro: `type T = {a:{a:...string}}` nested n levels in one file, checked with
+  `submilli-tsc check` (found by the ARC-010 review, 2026-10-31). At the base of
+  ARC-010, n = 453,046 passes and 453,593 aborts: "thread 'submilli-tsc' has
+  overflowed its stack" on the 1 GiB `COMPILE_STACK_BYTES`. After ARC-010, n = 435,546
+  passes and 436,093 aborts, because the frames grew. At n = 445,000 (1.8 MB) the base accepts the
+  file and ARC-010 aborts.
+- Observed: unbounded recursion through `check_source_element`,
+  `check_type_literal`, `check_property_signature`, `check_variable_like`; the other
+  shapes of the depth table in `docs/work-items/ARC-010.md` overflow the same way,
+  in their own recursions, at about 435,000 to 2,400,000 levels.
+- Pin behavior: Go grows its stack and has no such limit at this depth; not run.
+- Owner: SAF-003, whose nesting limit keeps source below these depths (its
+  acceptance has 20,000-deep type literals), with the checker's own bound in SAF-013.
+  Both choose limits from frame sizes measured after ARC-010.

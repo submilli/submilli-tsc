@@ -33,9 +33,9 @@ impl Printer {
         self.emit_list(
             Printer::emit_array_literal_expression_element,
             node,
-            node.element_list(),
+            node.element_list(self.ast),
             ListFormat::ARRAY_LITERAL_EXPRESSION_ELEMENTS
-                | if node.multi_line() {
+                | if node.multi_line(self.ast) {
                     ListFormat::PREFER_NEW_LINE
                 } else {
                     ListFormat::NONE
@@ -50,14 +50,14 @@ impl Printer {
         let indented = self.should_emit_indented(node);
         self.increase_indent_if(indented);
         self.push_name_generation_scope(node);
-        self.generate_all_member_names(node.property_list());
+        self.generate_all_member_names(node.property_list(self.ast));
         let format = ListFormat::OBJECT_LITERAL_EXPRESSION_PROPERTIES
-            | if node.multi_line() {
+            | if node.multi_line(self.ast) {
                 ListFormat::PREFER_NEW_LINE
             } else {
                 ListFormat::NONE
             }
-            | if self.should_allow_trailing_comma(node, node.property_list()) {
+            | if self.should_allow_trailing_comma(node, node.property_list(self.ast)) {
                 ListFormat::ALLOW_TRAILING_COMMA
             } else {
                 ListFormat::NONE
@@ -65,7 +65,7 @@ impl Printer {
         self.emit_list(
             Printer::emit_object_literal_element,
             node,
-            node.property_list(),
+            node.property_list(self.ast),
             format,
         );
         self.pop_name_generation_scope(node);
@@ -77,8 +77,8 @@ impl Printer {
     // Also emit a dot if expression is a integer const enum value - it will appear in generated code as numeric literal
     // Go: printer/printer.go:2505 mayNeedDotDotForPropertyAccess
     pub(crate) fn may_need_dot_dot_for_property_access(&mut self, expression: Node) -> bool {
-        let expression = skip_partially_emitted_expressions(expression);
-        if is_numeric_literal(expression) {
+        let expression = skip_partially_emitted_expressions(self.ast, expression);
+        if is_numeric_literal(self.ast, expression) {
             // check if numeric literal is a decimal literal that was originally written with a dot
             let text = self.get_literal_text_of_node(
                 expression,
@@ -88,7 +88,7 @@ impl Printer {
             // If the number will be printed verbatim and it doesn't already contain a dot or an exponent indicator, add one
             // if the expression doesn't have any comments that will be emitted.
             return !expression
-                .token_flags()
+                .token_flags(self.ast)
                 .intersects(TokenFlags::WITH_SPECIFIER)
                 && !text.contains(token_to_string(SyntaxKind::DotToken))
                 && !text.contains('E')
@@ -101,47 +101,51 @@ impl Printer {
     pub(crate) fn emit_property_access_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
         self.emit_expression(
-            node.expression(),
-            if is_optional_chain(node) {
+            node.expression(self.ast),
+            if is_optional_chain(self.ast, node) {
                 OperatorPrecedence::OPTIONAL_CHAIN
             } else {
                 OperatorPrecedence::MEMBER
             },
         );
-        let mut token = node.question_dot_token();
+        let mut token = node.question_dot_token(self.ast);
         if token.is_nil() {
             token = self.emit_context.factory.new_token(SyntaxKind::DotToken);
             set_node_loc(
+                self.ast,
                 token,
-                TextRange::new(node.expression().end(), node.name().pos()),
+                TextRange::new(
+                    node.expression(self.ast).end(self.ast),
+                    node.name(self.ast).pos(self.ast),
+                ),
             );
             self.emit_context
                 .add_emit_flags(token, EmitFlags::NO_SOURCE_MAP);
         }
-        let lines_before_dot = self.get_lines_between_nodes(node, node.expression(), token);
+        let lines_before_dot = self.get_lines_between_nodes(node, node.expression(self.ast), token);
         self.write_line_repeat(lines_before_dot);
         self.increase_indent_if(lines_before_dot > 0);
-        let should_emit_dot_dot = token.kind() != SyntaxKind::QuestionDotToken
-            && self.may_need_dot_dot_for_property_access(node.expression())
+        let should_emit_dot_dot = token.kind(self.ast) != SyntaxKind::QuestionDotToken
+            && self.may_need_dot_dot_for_property_access(node.expression(self.ast))
             && !self.writer().has_trailing_comment()
             && !self.writer().has_trailing_whitespace();
         if should_emit_dot_dot {
             self.write_punctuation(".");
         }
-        if node.question_dot_token().is_some() {
+        if node.question_dot_token(self.ast).is_some() {
             self.emit_token_node(token);
         } else {
             self.emit_token(
                 SyntaxKind::DotToken,
-                node.expression().end(),
+                node.expression(self.ast).end(self.ast),
                 WriteKind::PUNCTUATION,
                 node,
             );
         }
-        let lines_after_dot = self.get_lines_between_nodes(node, token, node.name());
+        let lines_after_dot = self.get_lines_between_nodes(node, token, node.name(self.ast));
         self.write_line_repeat(lines_after_dot);
         self.increase_indent_if(lines_after_dot > 0);
-        self.emit_member_name(node.name());
+        self.emit_member_name(node.name(self.ast));
         self.decrease_indent_if(lines_after_dot > 0);
         self.decrease_indent_if(lines_before_dot > 0);
         self.exit_node(node, state);
@@ -151,24 +155,34 @@ impl Printer {
     pub(crate) fn emit_element_access_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
         self.emit_expression(
-            node.expression(),
-            if is_optional_chain(node) {
+            node.expression(self.ast),
+            if is_optional_chain(self.ast, node) {
                 OperatorPrecedence::OPTIONAL_CHAIN
             } else {
                 OperatorPrecedence::MEMBER
             },
         );
-        self.emit_token_node(node.question_dot_token());
+        self.emit_token_node(node.question_dot_token(self.ast));
         self.emit_token(
             SyntaxKind::OpenBracketToken,
-            greatest_end(-1, &[&node.expression(), &node.question_dot_token()]),
+            greatest_end(
+                self.ast,
+                -1,
+                &[
+                    &node.expression(self.ast),
+                    &node.question_dot_token(self.ast),
+                ],
+            ),
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_expression(node.argument_expression(), OperatorPrecedence::COMMA);
+        self.emit_expression(
+            node.argument_expression(self.ast),
+            OperatorPrecedence::COMMA,
+        );
         self.emit_token(
             SyntaxKind::CloseBracketToken,
-            node.argument_expression().end(),
+            node.argument_expression(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
@@ -189,15 +203,18 @@ impl Printer {
             self.write_space();
             self.emit_expression(callee, OperatorPrecedence::COMMA);
             self.write_punctuation(")");
-        } else if parent_node.kind() == SyntaxKind::CallExpression
-            && is_new_expression_without_arguments(skip_partially_emitted_expressions(callee))
+        } else if parent_node.kind(self.ast) == SyntaxKind::CallExpression
+            && is_new_expression_without_arguments(
+                self.ast,
+                skip_partially_emitted_expressions(self.ast, callee),
+            )
         {
             // Parenthesize `new C` inside of a CallExpression so it is treated as `(new C)()` and not `new C()`
             self.emit_expression(callee, OperatorPrecedence::PARENTHESES);
         } else {
             self.emit_expression(
                 callee,
-                if is_optional_chain(parent_node) {
+                if is_optional_chain(self.ast, parent_node) {
                     OperatorPrecedence::OPTIONAL_CHAIN
                 } else {
                     OperatorPrecedence::MEMBER
@@ -209,13 +226,13 @@ impl Printer {
     // Go: printer/printer.go:2583 emitCallExpression
     pub(crate) fn emit_call_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_callee(node.expression(), node);
-        self.emit_token_node(node.question_dot_token());
-        self.emit_type_arguments(node, node.type_argument_list());
+        self.emit_callee(node.expression(self.ast), node);
+        self.emit_token_node(node.question_dot_token(self.ast));
+        self.emit_type_arguments(node, node.type_argument_list(self.ast));
         self.emit_list(
             Printer::emit_argument,
             node,
-            node.argument_list(),
+            node.argument_list(self.ast),
             ListFormat::CALL_EXPRESSION_ARGUMENTS,
         );
         self.exit_node(node, state);
@@ -224,21 +241,26 @@ impl Printer {
     // Go: printer/printer.go:2592 emitNewExpression
     pub(crate) fn emit_new_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_token(SyntaxKind::NewKeyword, node.pos(), WriteKind::KEYWORD, node);
+        self.emit_token(
+            SyntaxKind::NewKeyword,
+            node.pos(self.ast),
+            WriteKind::KEYWORD,
+            node,
+        );
         self.write_space();
-        if skip_partially_emitted_expressions(node.expression()).kind()
+        if skip_partially_emitted_expressions(self.ast, node.expression(self.ast)).kind(self.ast)
             == SyntaxKind::CallExpression
         {
             // Parenthesize `C()` inside of a NewExpression so it is treated as `new (C())` and not `new C()`
-            self.emit_expression(node.expression(), OperatorPrecedence::PARENTHESES);
+            self.emit_expression(node.expression(self.ast), OperatorPrecedence::PARENTHESES);
         } else {
-            self.emit_expression(node.expression(), OperatorPrecedence::MEMBER);
+            self.emit_expression(node.expression(self.ast), OperatorPrecedence::MEMBER);
         }
-        self.emit_type_arguments(node, node.type_argument_list());
+        self.emit_type_arguments(node, node.type_argument_list(self.ast));
         self.emit_list(
             Printer::emit_argument,
             node,
-            node.argument_list(),
+            node.argument_list(self.ast),
             ListFormat::NEW_EXPRESSION_ARGUMENTS,
         );
         self.exit_node(node, state);
@@ -246,22 +268,25 @@ impl Printer {
 
     // Go: printer/printer.go:2607 emitTemplateLiteral
     pub(crate) fn emit_template_literal(&mut self, node: Node) {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::NoSubstitutionTemplateLiteral => {
                 self.emit_no_substitution_template_literal(node)
             }
             SyntaxKind::TemplateExpression => self.emit_template_expression(node),
-            _ => panic!("unhandled TemplateLiteral: {}", kind_string(node.kind())),
+            _ => panic!(
+                "unhandled TemplateLiteral: {}",
+                kind_string(node.kind(self.ast))
+            ),
         }
     }
 
     // Go: printer/printer.go:2618 emitTaggedTemplateExpression
     pub(crate) fn emit_tagged_template_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_callee(node.tag(), node);
-        self.emit_type_arguments(node, node.type_argument_list());
+        self.emit_callee(node.tag(self.ast), node);
+        self.emit_type_arguments(node, node.type_argument_list(self.ast));
         self.write_space();
-        self.emit_template_literal(node.template());
+        self.emit_template_literal(node.template(self.ast));
         self.exit_node(node, state);
     }
 
@@ -269,9 +294,9 @@ impl Printer {
     pub(crate) fn emit_type_assertion_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
         self.write_punctuation("<");
-        self.emit_type_node_outside_extends(node.type_());
+        self.emit_type_node_outside_extends(node.type_(self.ast));
         self.write_punctuation(">");
-        self.emit_expression(node.expression(), OperatorPrecedence::UPDATE);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::UPDATE);
         self.exit_node(node, state);
     }
 
@@ -280,17 +305,18 @@ impl Printer {
         let state = self.enter_node(node);
         let open_paren_pos = self.emit_token(
             SyntaxKind::OpenParenToken,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
-        let indented = self.write_line_separators_and_indent_before(node.expression(), node);
-        self.emit_expression(node.expression(), OperatorPrecedence::COMMA);
-        self.write_line_separators_after(node.expression(), node);
+        let indented =
+            self.write_line_separators_and_indent_before(node.expression(self.ast), node);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::COMMA);
+        self.write_line_separators_after(node.expression(self.ast), node);
         self.decrease_indent_if(indented);
         let mut close_paren_pos = open_paren_pos;
-        if node.expression().is_some() {
-            close_paren_pos = node.expression().end();
+        if node.expression(self.ast).is_some() {
+            close_paren_pos = node.expression(self.ast).end(self.ast);
         }
         self.emit_token(
             SyntaxKind::CloseParenToken,
@@ -304,17 +330,21 @@ impl Printer {
     // Go: printer/printer.go:2651 emitFunctionExpression
     pub(crate) fn emit_function_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.generate_name_if_needed(node.name());
-        self.emit_modifier_list(node, node.modifiers(), false /*allowDecorators*/);
+        self.generate_name_if_needed(node.name(self.ast));
+        self.emit_modifier_list(
+            node,
+            node.modifiers(self.ast),
+            false, /*allowDecorators*/
+        );
         self.write_keyword("function");
-        self.emit_token_node(node.asterisk_token());
+        self.emit_token_node(node.asterisk_token(self.ast));
         self.write_space();
-        self.emit_identifier_name_node(node.name());
+        self.emit_identifier_name_node(node.name(self.ast));
         let indented = self.should_emit_indented(node);
         self.increase_indent_if(indented);
         self.push_name_generation_scope(node);
         self.emit_signature(node);
-        self.emit_function_body_node(node.body());
+        self.emit_function_body_node(node.body(self.ast));
         self.pop_name_generation_scope(node);
         self.decrease_indent_if(indented);
         self.exit_node(node, state);
@@ -322,38 +352,46 @@ impl Printer {
 
     // Go: printer/printer.go:2669 emitConciseBody
     pub(crate) fn emit_concise_body(&mut self, node: Node) {
-        if is_block(node) {
+        if is_block(self.ast, node) {
             self.emit_function_body(node);
-        } else if is_object_literal_expression(get_leftmost_expression(
-            node, false, /*stopAtCallExpressions*/
-        )) {
+        } else if is_object_literal_expression(
+            self.ast,
+            get_leftmost_expression(self.ast, node, false /*stopAtCallExpressions*/),
+        ) {
             // Wrap in ParenthesizedExpression to ensure parens are emitted after any leading
             // PartiallyEmittedExpression comments, matching TypeScript's factory-time wrapping
             // via parenthesizeConciseBodyOfArrowFunction.
             let paren = self.emit_context.factory.new_parenthesized_expression(node);
-            set_node_loc(paren, node.loc());
+            set_node_loc(self.ast, paren, node.loc(self.ast));
             self.emit_expression(paren, OperatorPrecedence::LOWEST);
-        } else if is_expression(node) {
+        } else if is_expression(self.ast, node) {
             self.emit_expression(node, OperatorPrecedence::YIELD);
         } else {
-            panic!("unexpected ConciseBody: {}", kind_string(node.kind()));
+            panic!(
+                "unexpected ConciseBody: {}",
+                kind_string(node.kind(self.ast))
+            );
         }
     }
 
     // Go: printer/printer.go:2687 emitArrowFunction
     pub(crate) fn emit_arrow_function(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_modifier_list(node, node.modifiers(), false /*allowDecorators*/);
+        self.emit_modifier_list(
+            node,
+            node.modifiers(self.ast),
+            false, /*allowDecorators*/
+        );
         let indented = self.should_emit_indented(node);
         self.increase_indent_if(indented);
         self.push_name_generation_scope(node);
-        self.emit_type_parameters(node, node.type_parameter_list());
-        self.emit_parameters_for_arrow(node, node.parameter_list());
-        self.emit_type_annotation(node.type_());
+        self.emit_type_parameters(node, node.type_parameter_list(self.ast));
+        self.emit_parameters_for_arrow(node, node.parameter_list(self.ast));
+        self.emit_type_annotation(node.type_(self.ast));
         self.write_space();
-        self.emit_token_node(node.equals_greater_than_token());
+        self.emit_token_node(node.equals_greater_than_token(self.ast));
         self.write_space();
-        self.emit_concise_body(node.body());
+        self.emit_concise_body(node.body(self.ast));
         self.pop_name_generation_scope(node);
         self.decrease_indent_if(indented);
         self.exit_node(node, state);
@@ -364,12 +402,12 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::DeleteKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
         self.write_space();
-        self.emit_expression(node.expression(), OperatorPrecedence::UNARY);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::UNARY);
         self.exit_node(node, state);
     }
 
@@ -378,12 +416,12 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::TypeOfKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
         self.write_space();
-        self.emit_expression(node.expression(), OperatorPrecedence::UNARY);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::UNARY);
         self.exit_node(node, state);
     }
 
@@ -392,12 +430,12 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::VoidKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
         self.write_space();
-        self.emit_expression(node.expression(), OperatorPrecedence::UNARY);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::UNARY);
         self.exit_node(node, state);
     }
 
@@ -406,21 +444,21 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::AwaitKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
         self.write_space();
-        self.emit_expression(node.expression(), OperatorPrecedence::UNARY);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::UNARY);
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:2737 emitPrefixUnaryExpression
     pub(crate) fn emit_prefix_unary_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        let operator = node.operator();
-        let operand = node.operand();
-        self.emit_token(operator, node.pos(), WriteKind::OPERATOR, node);
+        let operator = node.operator(self.ast);
+        let operand = node.operand(self.ast);
+        self.emit_token(operator, node.pos(self.ast), WriteKind::OPERATOR, node);
 
         // In some cases, we need to emit a space between the operator and the operand. One obvious case
         // is when the operator is an identifier, like delete or typeof. We also need to do this for plus
@@ -434,8 +472,8 @@ impl Printer {
         // the resulting expression a prefix increment operation. And in the second, it will make the resulting
         // expression a prefix increment whose operand is a plus expression - (++(+x))
         // The same is true of minus of course.
-        if operand.kind() == SyntaxKind::PrefixUnaryExpression {
-            let inner = operand.operator();
+        if operand.kind(self.ast) == SyntaxKind::PrefixUnaryExpression {
+            let inner = operand.operator(self.ast);
             if (operator == SyntaxKind::PlusToken
                 && (inner == SyntaxKind::PlusToken || inner == SyntaxKind::PlusPlusToken))
                 || (operator == SyntaxKind::MinusToken
@@ -445,17 +483,17 @@ impl Printer {
             }
         }
 
-        self.emit_expression(node.operand(), OperatorPrecedence::UNARY);
+        self.emit_expression(node.operand(self.ast), OperatorPrecedence::UNARY);
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:2767 emitPostfixUnaryExpression
     pub(crate) fn emit_postfix_unary_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_expression(node.operand(), OperatorPrecedence::LEFT_HAND_SIDE);
+        self.emit_expression(node.operand(self.ast), OperatorPrecedence::LEFT_HAND_SIDE);
         self.emit_token(
-            node.operator(),
-            node.operand().end(),
+            node.operator(self.ast),
+            node.operand(self.ast).end(self.ast),
             WriteKind::OPERATOR,
             node,
         );
@@ -468,20 +506,20 @@ impl Printer {
     // emitted without parentheses.
     // Go: printer/printer.go:2778 getLiteralKindOfBinaryPlusOperand
     pub(crate) fn get_literal_kind_of_binary_plus_operand(&mut self, node: Node) -> SyntaxKind {
-        let node = skip_partially_emitted_expressions(node);
+        let node = skip_partially_emitted_expressions(self.ast, node);
 
-        if is_literal_kind(node.kind()) {
-            return node.kind();
+        if is_literal_kind(node.kind(self.ast)) {
+            return node.kind(self.ast);
         }
 
-        if node.kind() == SyntaxKind::BinaryExpression
-            && node.operator_token().kind() == SyntaxKind::PlusToken
+        if node.kind(self.ast) == SyntaxKind::BinaryExpression
+            && node.operator_token(self.ast).kind(self.ast) == SyntaxKind::PlusToken
         {
             // !!! Determine if caching this is worthwhile over recomputing
-            let left_kind = self.get_literal_kind_of_binary_plus_operand(node.left());
+            let left_kind = self.get_literal_kind_of_binary_plus_operand(node.left(self.ast));
             let mut literal_kind = SyntaxKind::Unknown;
             if is_literal_kind(left_kind)
-                && left_kind == self.get_literal_kind_of_binary_plus_operand(node.right())
+                && left_kind == self.get_literal_kind_of_binary_plus_operand(node.right(self.ast))
             {
                 literal_kind = left_kind;
             }
@@ -496,7 +534,7 @@ impl Printer {
         &mut self,
         node: Node,
     ) -> (OperatorPrecedence, OperatorPrecedence) {
-        let precedence = get_expression_precedence(node);
+        let precedence = get_expression_precedence(self.ast, node);
         let mut left_prec = precedence;
         let mut right_prec = precedence;
         match precedence {
@@ -533,12 +571,14 @@ impl Printer {
             OperatorPrecedence::ADDITIVE => {
                 // PORT: Go `break` out of the switch skips the final assignment.
                 let mut skip = false;
-                if node.operator_token().kind() == SyntaxKind::PlusToken
-                    && is_binary_operation(node.right(), SyntaxKind::PlusToken)
+                if node.operator_token(self.ast).kind(self.ast) == SyntaxKind::PlusToken
+                    && is_binary_operation(self.ast, node.right(self.ast), SyntaxKind::PlusToken)
                 {
-                    let left_kind = self.get_literal_kind_of_binary_plus_operand(node.left());
+                    let left_kind =
+                        self.get_literal_kind_of_binary_plus_operand(node.left(self.ast));
                     if is_literal_kind(left_kind)
-                        && left_kind == self.get_literal_kind_of_binary_plus_operand(node.right())
+                        && left_kind
+                            == self.get_literal_kind_of_binary_plus_operand(node.right(self.ast))
                     {
                         // No need to parenthesize the right operand when the binary operator
                         // is plus (+) if both the left and right operands consist solely of either
@@ -554,8 +594,12 @@ impl Printer {
                 }
             }
             OperatorPrecedence::MULTIPLICATIVE => {
-                if node.operator_token().kind() == SyntaxKind::AsteriskToken
-                    && is_binary_operation(node.right(), SyntaxKind::AsteriskToken)
+                if node.operator_token(self.ast).kind(self.ast) == SyntaxKind::AsteriskToken
+                    && is_binary_operation(
+                        self.ast,
+                        node.right(self.ast),
+                        SyntaxKind::AsteriskToken,
+                    )
                 {
                     // No need to parenthesize the right operand when the binary operator and
                     // operand are both * due to the associative property of mathematics:
@@ -578,39 +622,42 @@ impl Printer {
     // Go: printer/printer.go:2872 emitBinaryExpression
     pub(crate) fn emit_binary_expression(&mut self, node: Node) {
         let (mut left_prec, mut right_prec) = self.get_binary_expression_precedence(node);
-        let emitted_left = skip_partially_emitted_expressions(node.left());
-        if node_is_synthesized(emitted_left)
-            && emitted_left.kind() == SyntaxKind::BinaryExpression
+        let emitted_left = skip_partially_emitted_expressions(self.ast, node.left(self.ast));
+        if node_is_synthesized(self.ast, emitted_left)
+            && emitted_left.kind(self.ast) == SyntaxKind::BinaryExpression
             && mixing_binary_operators_requires_parentheses(
-                node.operator_token().kind(),
-                emitted_left.operator_token().kind(),
+                node.operator_token(self.ast).kind(self.ast),
+                emitted_left.operator_token(self.ast).kind(self.ast),
             )
         {
             left_prec = OperatorPrecedence::HIGHEST;
         }
-        let emitted_right = skip_partially_emitted_expressions(node.right());
-        if node_is_synthesized(emitted_right)
-            && emitted_right.kind() == SyntaxKind::BinaryExpression
+        let emitted_right = skip_partially_emitted_expressions(self.ast, node.right(self.ast));
+        if node_is_synthesized(self.ast, emitted_right)
+            && emitted_right.kind(self.ast) == SyntaxKind::BinaryExpression
             && mixing_binary_operators_requires_parentheses(
-                node.operator_token().kind(),
-                emitted_right.operator_token().kind(),
+                node.operator_token(self.ast).kind(self.ast),
+                emitted_right.operator_token(self.ast).kind(self.ast),
             )
         {
             right_prec = OperatorPrecedence::HIGHEST;
         }
         let state = self.enter_node(node);
-        self.emit_expression(node.left(), left_prec);
+        self.emit_expression(node.left(self.ast), left_prec);
         let lines_before_operator =
-            self.get_lines_between_nodes(node, node.left(), node.operator_token());
+            self.get_lines_between_nodes(node, node.left(self.ast), node.operator_token(self.ast));
         let lines_after_operator =
-            self.get_lines_between_nodes(node, node.operator_token(), node.right());
+            self.get_lines_between_nodes(node, node.operator_token(self.ast), node.right(self.ast));
         self.write_lines_and_indent(
             lines_before_operator,
-            node.operator_token().kind() != SyntaxKind::CommaToken, /*writeSpaceIfNotIndenting*/
+            node.operator_token(self.ast).kind(self.ast) != SyntaxKind::CommaToken, /*writeSpaceIfNotIndenting*/
         );
-        self.emit_token_node_ex(node.operator_token(), TokenEmitFlags::NO_SOURCE_MAPS);
+        self.emit_token_node_ex(
+            node.operator_token(self.ast),
+            TokenEmitFlags::NO_SOURCE_MAPS,
+        );
         self.write_lines_and_indent(lines_after_operator, true /*writeSpaceIfNotIndenting*/); // Binary operators should have a space before the comment starts
-        self.emit_expression(node.right(), right_prec);
+        self.emit_expression(node.right(self.ast), right_prec);
         self.decrease_indent_if(lines_after_operator > 0);
         self.decrease_indent_if(lines_before_operator > 0);
         self.exit_node(node, state);
@@ -619,7 +666,8 @@ impl Printer {
     // Go: printer/printer.go:2893 emitShortCircuitExpression
     pub(crate) fn emit_short_circuit_expression(&mut self, node: Node) {
         if is_binary_operation(
-            skip_partially_emitted_expressions(node),
+            self.ast,
+            skip_partially_emitted_expressions(self.ast, node),
             SyntaxKind::QuestionQuestionToken,
         ) {
             self.emit_expression(node, OperatorPrecedence::COALESCE);
@@ -631,28 +679,40 @@ impl Printer {
     // Go: printer/printer.go:2901 emitConditionalExpression
     pub(crate) fn emit_conditional_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        let lines_before_question =
-            self.get_lines_between_nodes(node, node.condition(), node.question_token());
-        let lines_after_question =
-            self.get_lines_between_nodes(node, node.question_token(), node.when_true());
-        let lines_before_colon =
-            self.get_lines_between_nodes(node, node.when_true(), node.colon_token());
-        let lines_after_colon =
-            self.get_lines_between_nodes(node, node.colon_token(), node.when_false());
-        self.emit_short_circuit_expression(node.condition());
+        let lines_before_question = self.get_lines_between_nodes(
+            node,
+            node.condition(self.ast),
+            node.question_token(self.ast),
+        );
+        let lines_after_question = self.get_lines_between_nodes(
+            node,
+            node.question_token(self.ast),
+            node.when_true(self.ast),
+        );
+        let lines_before_colon = self.get_lines_between_nodes(
+            node,
+            node.when_true(self.ast),
+            node.colon_token(self.ast),
+        );
+        let lines_after_colon = self.get_lines_between_nodes(
+            node,
+            node.colon_token(self.ast),
+            node.when_false(self.ast),
+        );
+        self.emit_short_circuit_expression(node.condition(self.ast));
         self.write_lines_and_indent(
             lines_before_question,
             true, /*writeSpaceIfNotIndenting*/
         );
-        self.emit_punctuation_node(node.question_token());
+        self.emit_punctuation_node(node.question_token(self.ast));
         self.write_lines_and_indent(lines_after_question, true /*writeSpaceIfNotIndenting*/);
-        self.emit_expression(node.when_true(), OperatorPrecedence::YIELD);
+        self.emit_expression(node.when_true(self.ast), OperatorPrecedence::YIELD);
         self.decrease_indent_if(lines_after_question > 0);
         self.decrease_indent_if(lines_before_question > 0);
         self.write_lines_and_indent(lines_before_colon, true /*writeSpaceIfNotIndenting*/);
-        self.emit_punctuation_node(node.colon_token());
+        self.emit_punctuation_node(node.colon_token(self.ast));
         self.write_lines_and_indent(lines_after_colon, true /*writeSpaceIfNotIndenting*/);
-        self.emit_expression(node.when_false(), OperatorPrecedence::YIELD);
+        self.emit_expression(node.when_false(self.ast), OperatorPrecedence::YIELD);
         self.decrease_indent_if(lines_after_colon > 0);
         self.decrease_indent_if(lines_before_colon > 0);
         self.exit_node(node, state);
@@ -661,11 +721,11 @@ impl Printer {
     // Go: printer/printer.go:2923 emitTemplateExpression
     pub(crate) fn emit_template_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_template_head(node.head());
+        self.emit_template_head(node.head(self.ast));
         self.emit_list(
             Printer::emit_template_span_node,
             node,
-            node.template_spans(),
+            node.template_spans(self.ast),
             ListFormat::TEMPLATE_EXPRESSION_SPANS,
         );
         self.exit_node(node, state);
@@ -676,14 +736,17 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::YieldKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
-        self.emit_punctuation_node(node.asterisk_token());
-        if node.expression().is_some() {
+        self.emit_punctuation_node(node.asterisk_token(self.ast));
+        if node.expression(self.ast).is_some() {
             self.write_space();
-            self.emit_expression_no_asi(node.expression(), OperatorPrecedence::DISALLOW_COMMA);
+            self.emit_expression_no_asi(
+                node.expression(self.ast),
+                OperatorPrecedence::DISALLOW_COMMA,
+            );
         }
         self.exit_node(node, state);
     }
@@ -693,45 +756,52 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::DotDotDotToken,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_expression(node.expression(), OperatorPrecedence::DISALLOW_COMMA);
+        self.emit_expression(
+            node.expression(self.ast),
+            OperatorPrecedence::DISALLOW_COMMA,
+        );
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:2948 emitClassExpression
     pub(crate) fn emit_class_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.generate_name_if_needed(node.name());
+        self.generate_name_if_needed(node.name(self.ast));
 
-        let pos = self.emit_modifier_list(node, node.modifiers(), true /*allowDecorators*/);
+        let pos = self.emit_modifier_list(
+            node,
+            node.modifiers(self.ast),
+            true, /*allowDecorators*/
+        );
         self.emit_token(SyntaxKind::ClassKeyword, pos, WriteKind::KEYWORD, node);
 
-        if node.name().is_some() {
+        if node.name(self.ast).is_some() {
             self.write_space();
-            self.emit_identifier_name(node.name());
+            self.emit_identifier_name(node.name(self.ast));
         }
 
         let indented = self.should_emit_indented(node);
         self.increase_indent_if(indented);
 
-        self.emit_type_parameters(node, node.type_parameter_list());
+        self.emit_type_parameters(node, node.type_parameter_list(self.ast));
         self.emit_list(
             Printer::emit_heritage_clause_node,
             node,
-            node.heritage_clauses(),
+            node.heritage_clauses(self.ast),
             ListFormat::CLASS_HERITAGE_CLAUSES,
         );
         self.write_space();
         self.write_punctuation("{");
         self.push_name_generation_scope(node);
-        self.generate_all_member_names(node.member_list());
+        self.generate_all_member_names(node.member_list(self.ast));
         self.emit_list(
             Printer::emit_class_element,
             node,
-            node.member_list(),
+            node.member_list(self.ast),
             ListFormat::CLASS_MEMBERS,
         );
         self.pop_name_generation_scope(node);
@@ -750,37 +820,37 @@ impl Printer {
     // Go: printer/printer.go:2981 emitExpressionWithTypeArguments
     pub(crate) fn emit_expression_with_type_arguments(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_expression(node.expression(), OperatorPrecedence::MEMBER);
-        self.emit_type_arguments(node, node.type_argument_list());
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::MEMBER);
+        self.emit_type_arguments(node, node.type_argument_list(self.ast));
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:2988 emitAsExpression
     pub(crate) fn emit_as_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_expression(node.expression(), OperatorPrecedence::RELATIONAL);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::RELATIONAL);
         self.write_space();
         self.write_keyword("as");
         self.write_space();
-        self.emit_type_node_outside_extends(node.type_());
+        self.emit_type_node_outside_extends(node.type_(self.ast));
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:2998 emitSatisfiesExpression
     pub(crate) fn emit_satisfies_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_expression(node.expression(), OperatorPrecedence::RELATIONAL);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::RELATIONAL);
         self.write_space();
         self.write_keyword("satisfies");
         self.write_space();
-        self.emit_type_node_outside_extends(node.type_());
+        self.emit_type_node_outside_extends(node.type_(self.ast));
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:3008 emitNonNullExpression
     pub(crate) fn emit_non_null_expression(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_expression(node.expression(), OperatorPrecedence::MEMBER);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::MEMBER);
         self.write_operator("!");
         self.exit_node(node, state);
     }
@@ -789,13 +859,13 @@ impl Printer {
     pub(crate) fn emit_meta_property(&mut self, node: Node) {
         let state = self.enter_node(node);
         let pos = self.emit_token(
-            node.keyword_token(),
-            node.pos(),
+            node.keyword_token(self.ast),
+            node.pos(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
         self.emit_token(SyntaxKind::DotToken, pos, WriteKind::PUNCTUATION, node);
-        self.emit_identifier_name(node.name());
+        self.emit_identifier_name(node.name(self.ast));
         self.exit_node(node, state);
     }
 
@@ -808,30 +878,30 @@ impl Printer {
             let state = self.enter_node(node);
             let emit_flags = self.emit_context.emit_flags(node);
             if !emit_flags.intersects(EmitFlags::NO_LEADING_COMMENTS)
-                && node.pos() != node.expression().pos()
+                && node.pos(self.ast) != node.expression(self.ast).pos(self.ast)
             {
                 self.emit_trailing_comments_of_position(
-                    node.expression().pos(),
+                    node.expression(self.ast).pos(self.ast),
                     false, /*prefixSpace*/
                     false, /*forceNoNewline*/
                 );
             }
             stack.push((node, state));
-            if !is_partially_emitted_expression(node.expression()) {
+            if !is_partially_emitted_expression(self.ast, node.expression(self.ast)) {
                 break;
             }
-            node = node.expression();
+            node = node.expression(self.ast);
         }
 
-        self.emit_expression(node.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::LOWEST);
 
         // unwind stack
         while let Some((entry_node, entry_state)) = stack.pop() {
             let emit_flags = self.emit_context.emit_flags(node);
             if !emit_flags.intersects(EmitFlags::NO_TRAILING_COMMENTS)
-                && node.end() != node.expression().end()
+                && node.end(self.ast) != node.expression(self.ast).end(self.ast)
             {
-                self.emit_leading_comments_of_position(node.expression().end());
+                self.emit_leading_comments_of_position(node.expression(self.ast).end(self.ast));
             }
             self.exit_node(node, entry_state);
             node = entry_node;
@@ -862,7 +932,7 @@ impl Printer {
         for comment in crate::frontend::scanner::get_leading_comment_ranges(
             self.emit_context.factory().as_node_factory(),
             &text,
-            node.pos(),
+            node.pos(self.ast),
         ) {
             has_leading_comment_ranges = true;
             if self.comment_will_emit_new_line(&comment) {
@@ -871,7 +941,9 @@ impl Printer {
         }
         if has_leading_comment_ranges {
             let parse_node = self.emit_context.parse_node(node);
-            if parse_node.is_some() && is_parenthesized_expression(parse_node.parent()) {
+            if parse_node.is_some()
+                && is_parenthesized_expression(self.ast, parse_node.parent(self.ast))
+            {
                 return true;
             }
         }
@@ -886,13 +958,13 @@ impl Printer {
         {
             return true;
         }
-        if is_partially_emitted_expression(node) {
-            let expression = node.expression();
-            if node.pos() != expression.pos() {
+        if is_partially_emitted_expression(self.ast, node) {
+            let expression = node.expression(self.ast);
+            if node.pos(self.ast) != expression.pos(self.ast) {
                 for comment in crate::frontend::scanner::get_trailing_comment_ranges(
                     self.emit_context.factory().as_node_factory(),
                     &text,
-                    expression.pos(),
+                    expression.pos(self.ast),
                 ) {
                     if self.comment_will_emit_new_line(&comment) {
                         return true;
@@ -909,120 +981,129 @@ impl Printer {
     // Go: printer/printer.go:3105 parenthesizeExpressionForNoAsi
     pub(crate) fn parenthesize_expression_for_no_asi(&mut self, node: Node) -> Node {
         if !self.comments_disabled {
-            match node.kind() {
+            match node.kind(self.ast) {
                 SyntaxKind::PartiallyEmittedExpression => {
                     if self.will_emit_leading_new_line(node) {
                         let parse_node = self.emit_context.parse_node(node);
-                        if parse_node.is_some() && is_parenthesized_expression(parse_node) {
+                        if parse_node.is_some() && is_parenthesized_expression(self.ast, parse_node)
+                        {
                             // If the original node was a parenthesized expression, restore it to preserve comment and source map emit
                             let parens = self
                                 .emit_context
                                 .factory
-                                .new_parenthesized_expression(node.expression());
+                                .new_parenthesized_expression(node.expression(self.ast));
                             self.emit_context.set_original(parens, node);
-                            set_node_loc(parens, parse_node.loc());
+                            set_node_loc(self.ast, parens, parse_node.loc(self.ast));
                             return parens;
                         }
                         return self.emit_context.factory.new_parenthesized_expression(node);
                     }
-                    let expression = self.parenthesize_expression_for_no_asi(node.expression());
+                    let expression =
+                        self.parenthesize_expression_for_no_asi(node.expression(self.ast));
                     return self
                         .emit_context
                         .factory
                         .update_partially_emitted_expression(node, expression);
                 }
                 SyntaxKind::PropertyAccessExpression => {
-                    let expression = self.parenthesize_expression_for_no_asi(node.expression());
+                    let expression =
+                        self.parenthesize_expression_for_no_asi(node.expression(self.ast));
                     return self.emit_context.factory.update_property_access_expression(
                         node,
                         expression,
-                        node.question_dot_token(),
-                        node.name(),
-                        node.flags(),
+                        node.question_dot_token(self.ast),
+                        node.name(self.ast),
+                        node.flags(self.ast),
                     );
                 }
                 SyntaxKind::ElementAccessExpression => {
-                    let expression = self.parenthesize_expression_for_no_asi(node.expression());
+                    let expression =
+                        self.parenthesize_expression_for_no_asi(node.expression(self.ast));
                     return self.emit_context.factory.update_element_access_expression(
                         node,
                         expression,
-                        node.question_dot_token(),
-                        node.argument_expression(),
-                        node.flags(),
+                        node.question_dot_token(self.ast),
+                        node.argument_expression(self.ast),
+                        node.flags(self.ast),
                     );
                 }
                 SyntaxKind::CallExpression => {
-                    let expression = self.parenthesize_expression_for_no_asi(node.expression());
+                    let expression =
+                        self.parenthesize_expression_for_no_asi(node.expression(self.ast));
                     return self.emit_context.factory.update_call_expression(
                         node,
                         expression,
-                        node.question_dot_token(),
-                        node.type_argument_list(),
-                        node.argument_list(),
-                        node.flags(),
+                        node.question_dot_token(self.ast),
+                        node.type_argument_list(self.ast),
+                        node.argument_list(self.ast),
+                        node.flags(self.ast),
                     );
                 }
                 SyntaxKind::TaggedTemplateExpression => {
-                    let tag = self.parenthesize_expression_for_no_asi(node.tag());
+                    let tag = self.parenthesize_expression_for_no_asi(node.tag(self.ast));
                     return self.emit_context.factory.update_tagged_template_expression(
                         node,
                         tag,
-                        node.question_dot_token(),
-                        node.type_argument_list(),
-                        node.template(),
-                        node.flags(),
+                        node.question_dot_token(self.ast),
+                        node.type_argument_list(self.ast),
+                        node.template(self.ast),
+                        node.flags(self.ast),
                     );
                 }
                 SyntaxKind::PostfixUnaryExpression => {
-                    let operand = self.parenthesize_expression_for_no_asi(node.operand());
+                    let operand = self.parenthesize_expression_for_no_asi(node.operand(self.ast));
                     return self.emit_context.factory.update_postfix_unary_expression(
                         node,
                         operand,
-                        node.operator(),
+                        node.operator(self.ast),
                     );
                 }
                 SyntaxKind::BinaryExpression => {
-                    let left = self.parenthesize_expression_for_no_asi(node.left());
+                    let left = self.parenthesize_expression_for_no_asi(node.left(self.ast));
                     return self.emit_context.factory.update_binary_expression(
                         node,
                         left,
-                        node.operator_token(),
-                        node.right(),
+                        node.operator_token(self.ast),
+                        node.right(self.ast),
                     );
                 }
                 SyntaxKind::ConditionalExpression => {
-                    let condition = self.parenthesize_expression_for_no_asi(node.condition());
+                    let condition =
+                        self.parenthesize_expression_for_no_asi(node.condition(self.ast));
                     return self.emit_context.factory.update_conditional_expression(
                         node,
                         condition,
-                        node.question_token(),
-                        node.when_true(),
-                        node.colon_token(),
-                        node.when_false(),
+                        node.question_token(self.ast),
+                        node.when_true(self.ast),
+                        node.colon_token(self.ast),
+                        node.when_false(self.ast),
                     );
                 }
                 SyntaxKind::AsExpression => {
-                    let expression = self.parenthesize_expression_for_no_asi(node.expression());
+                    let expression =
+                        self.parenthesize_expression_for_no_asi(node.expression(self.ast));
                     return self.emit_context.factory.update_as_expression(
                         node,
                         expression,
-                        node.type_(),
+                        node.type_(self.ast),
                     );
                 }
                 SyntaxKind::SatisfiesExpression => {
-                    let expression = self.parenthesize_expression_for_no_asi(node.expression());
+                    let expression =
+                        self.parenthesize_expression_for_no_asi(node.expression(self.ast));
                     return self.emit_context.factory.update_satisfies_expression(
                         node,
                         expression,
-                        node.type_(),
+                        node.type_(self.ast),
                     );
                 }
                 SyntaxKind::NonNullExpression => {
-                    let expression = self.parenthesize_expression_for_no_asi(node.expression());
+                    let expression =
+                        self.parenthesize_expression_for_no_asi(node.expression(self.ast));
                     return self.emit_context.factory.update_non_null_expression(
                         node,
                         expression,
-                        node.flags(),
+                        node.flags(self.ast),
                     );
                 }
                 _ => {}
@@ -1040,12 +1121,13 @@ impl Printer {
     // Go: printer/printer.go:3222 emitExpression
     pub(crate) fn emit_expression(&mut self, node: Node, precedence: OperatorPrecedence) {
         let parens =
-            get_expression_precedence(skip_partially_emitted_expressions(node)) < precedence;
+            get_expression_precedence(self.ast, skip_partially_emitted_expressions(self.ast, node))
+                < precedence;
         if parens {
             self.write_punctuation("(");
         }
 
-        match node.kind() {
+        match node.kind(self.ast) {
             // Keywords
             SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword | SyntaxKind::NullKeyword => {
                 self.emit_token_node(node);
@@ -1116,7 +1198,10 @@ impl Printer {
                 panic!("SyntheticReferenceExpression should not be printed")
             }
 
-            _ => panic!("unexpected Expression: {}", kind_string(node.kind())),
+            _ => panic!(
+                "unexpected Expression: {}",
+                kind_string(node.kind(self.ast))
+            ),
         }
 
         if parens {
@@ -1133,8 +1218,8 @@ impl Printer {
     // Go: printer/printer.go:3350 emitTemplateSpan
     pub(crate) fn emit_template_span(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_expression(node.expression(), OperatorPrecedence::COMMA);
-        self.emit_template_middle_tail(node.literal());
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::COMMA);
+        self.emit_template_middle_tail(node.literal(self.ast));
         self.exit_node(node, state);
     }
 
@@ -1158,11 +1243,12 @@ impl Printer {
 impl Printer {
     // Go: printer/printer.go:3371 isEmptyBlock
     pub(crate) fn is_empty_block(&self, block: Node, statements: NodeList) -> bool {
-        statements.nodes().is_empty()
+        statements.nodes(self.ast).is_empty()
             && (self.current_source_file.is_nil()
                 || range_end_is_on_same_line_as_range_start(
-                    block.loc(),
-                    block.loc(),
+                    self.ast,
+                    block.loc(self.ast),
+                    block.loc(self.ast),
                     self.current_source_file,
                 ))
     }
@@ -1173,23 +1259,29 @@ impl Printer {
         self.generate_names(node);
         self.emit_token(
             SyntaxKind::OpenBraceToken,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
 
-        let format = if !node.multi_line() && self.is_empty_block(node, node.statement_list())
+        let format = if !node.multi_line(self.ast)
+            && self.is_empty_block(node, node.statement_list(self.ast))
             || self.should_emit_on_single_line(node)
         {
             ListFormat::SINGLE_LINE_BLOCK_STATEMENTS
         } else {
             ListFormat::MULTI_LINE_BLOCK_STATEMENTS
         };
-        self.emit_list(Printer::emit_statement, node, node.statement_list(), format);
+        self.emit_list(
+            Printer::emit_statement,
+            node,
+            node.statement_list(self.ast),
+            format,
+        );
 
         self.emit_token_ex(
             SyntaxKind::CloseBraceToken,
-            node.statement_list().end(),
+            node.statement_list(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
             if format.intersects(ListFormat::MULTI_LINE) {
@@ -1204,8 +1296,12 @@ impl Printer {
     // Go: printer/printer.go:3390 emitVariableStatement
     pub(crate) fn emit_variable_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_modifier_list(node, node.modifiers(), false /*allowDecorators*/);
-        self.emit_variable_declaration_list(node.declaration_list());
+        self.emit_modifier_list(
+            node,
+            node.modifiers(self.ast),
+            false, /*allowDecorators*/
+        );
+        self.emit_variable_declaration_list(node.declaration_list(self.ast));
         self.write_trailing_semicolon();
         self.exit_node(node, state);
     }
@@ -1229,30 +1325,41 @@ impl Printer {
         let state = self.enter_node(node);
 
         if self.current_source_file.is_some()
-            && source_file_script_kind(self.current_source_file) == ScriptKind::JSON
+            && source_file_script_kind(self.ast, self.current_source_file) == ScriptKind::JSON
         {
             // !!! In strada, this was handled by an undefined parenthesizerRule, so this is a hack.
-            self.emit_expression(node.expression(), OperatorPrecedence::COMMA);
-        } else if is_immediately_invoked_function_expression_or_arrow_function(node.expression()) {
+            self.emit_expression(node.expression(self.ast), OperatorPrecedence::COMMA);
+        } else if is_immediately_invoked_function_expression_or_arrow_function(
+            self.ast,
+            node.expression(self.ast),
+        ) {
             // For IIFEs, parenthesize just the callee (not the whole call), matching TypeScript's
             // parenthesizeExpressionOfExpressionStatement which wraps the function/arrow in parens:
             //   (function() { })()  -- not (function() { }())
-            self.emit_iife_with_parenthesized_callee(node.expression());
+            self.emit_iife_with_parenthesized_callee(node.expression(self.ast));
         } else {
-            match get_leftmost_expression(node.expression(), false /*stopAtCallExpression*/).kind()
+            match get_leftmost_expression(
+                self.ast,
+                node.expression(self.ast),
+                false, /*stopAtCallExpression*/
+            )
+            .kind(self.ast)
             {
                 SyntaxKind::FunctionExpression | SyntaxKind::ObjectLiteralExpression => {
-                    self.emit_expression(node.expression(), OperatorPrecedence::PARENTHESES);
+                    self.emit_expression(
+                        node.expression(self.ast),
+                        OperatorPrecedence::PARENTHESES,
+                    );
                 }
-                _ => self.emit_expression(node.expression(), OperatorPrecedence::COMMA),
+                _ => self.emit_expression(node.expression(self.ast), OperatorPrecedence::COMMA),
             }
         }
 
         // Emit semicolon in non json files
         // or if json file that created synthesized expression(eg.define expression statement when --out and amd code generation)
         if self.current_source_file.is_nil()
-            || source_file_script_kind(self.current_source_file) != ScriptKind::JSON
-            || node_is_synthesized(node.expression())
+            || source_file_script_kind(self.ast, self.current_source_file) != ScriptKind::JSON
+            || node_is_synthesized(self.ast, node.expression(self.ast))
         {
             self.write_trailing_semicolon();
         }
@@ -1272,20 +1379,20 @@ impl Printer {
     // Go: printer/printer.go:3451 emitIIFEWithParenthesizedCallee
     pub(crate) fn emit_iife_with_parenthesized_callee(&mut self, node: Node) {
         // Walk through PartiallyEmittedExpression wrappers to find the call
-        let call = skip_partially_emitted_expressions(node);
+        let call = skip_partially_emitted_expressions(self.ast, node);
         // PORT: Go `.AsCallExpression()` panics on other kinds.
-        debug_assert!(call.kind() == SyntaxKind::CallExpression);
+        debug_assert!(call.kind(self.ast) == SyntaxKind::CallExpression);
         let state = self.enter_node(call);
         // Emit the callee wrapped in parens
         self.write_punctuation("(");
-        self.emit_expression(call.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression(call.expression(self.ast), OperatorPrecedence::LOWEST);
         self.write_punctuation(")");
-        self.emit_token_node(call.question_dot_token());
-        self.emit_type_arguments(call, call.type_argument_list());
+        self.emit_token_node(call.question_dot_token(self.ast));
+        self.emit_type_arguments(call, call.type_argument_list(self.ast));
         self.emit_list(
             Printer::emit_argument,
             call,
-            call.argument_list(),
+            call.argument_list(self.ast),
             ListFormat::CALL_EXPRESSION_ARGUMENTS,
         );
         self.exit_node(call, state);
@@ -1294,7 +1401,12 @@ impl Printer {
     // Go: printer/printer.go:3465 emitIfStatement
     pub(crate) fn emit_if_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        let pos = self.emit_token(SyntaxKind::IfKeyword, node.pos(), WriteKind::KEYWORD, node);
+        let pos = self.emit_token(
+            SyntaxKind::IfKeyword,
+            node.pos(self.ast),
+            WriteKind::KEYWORD,
+            node,
+        );
         self.write_space();
         self.emit_token(
             SyntaxKind::OpenParenToken,
@@ -1302,27 +1414,31 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_expression(node.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::LOWEST);
         self.emit_token(
             SyntaxKind::CloseParenToken,
-            node.expression().end(),
+            node.expression(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_embedded_statement(node, node.then_statement());
-        if node.else_statement().is_some() {
-            self.write_line_or_space(node, node.then_statement(), node.else_statement());
+        self.emit_embedded_statement(node, node.then_statement(self.ast));
+        if node.else_statement(self.ast).is_some() {
+            self.write_line_or_space(
+                node,
+                node.then_statement(self.ast),
+                node.else_statement(self.ast),
+            );
             self.emit_token(
                 SyntaxKind::ElseKeyword,
-                node.then_statement().end(),
+                node.then_statement(self.ast).end(self.ast),
                 WriteKind::KEYWORD,
                 node,
             );
-            if node.else_statement().kind() == SyntaxKind::IfStatement {
+            if node.else_statement(self.ast).kind(self.ast) == SyntaxKind::IfStatement {
                 self.write_space();
-                self.emit_if_statement(node.else_statement());
+                self.emit_if_statement(node.else_statement(self.ast));
             } else {
-                self.emit_embedded_statement(node, node.else_statement());
+                self.emit_embedded_statement(node, node.else_statement(self.ast));
             }
         }
         self.exit_node(node, state);
@@ -1346,7 +1462,7 @@ impl Printer {
         self.emit_expression(expression, OperatorPrecedence::LOWEST);
         self.emit_token(
             SyntaxKind::CloseParenToken,
-            expression.end(),
+            expression.end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
@@ -1355,15 +1471,24 @@ impl Printer {
     // Go: printer/printer.go:3494 emitDoStatement
     pub(crate) fn emit_do_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_token(SyntaxKind::DoKeyword, node.pos(), WriteKind::KEYWORD, node);
-        self.emit_embedded_statement(node, node.statement());
-        if is_block(node.statement()) && !self.options.preserve_source_newlines {
+        self.emit_token(
+            SyntaxKind::DoKeyword,
+            node.pos(self.ast),
+            WriteKind::KEYWORD,
+            node,
+        );
+        self.emit_embedded_statement(node, node.statement(self.ast));
+        if is_block(self.ast, node.statement(self.ast)) && !self.options.preserve_source_newlines {
             self.write_space();
         } else {
-            self.write_line_or_space(node, node.statement(), node.expression());
+            self.write_line_or_space(node, node.statement(self.ast), node.expression(self.ast));
         }
 
-        self.emit_while_clause(node, node.expression(), node.statement().end());
+        self.emit_while_clause(
+            node,
+            node.expression(self.ast),
+            node.statement(self.ast).end(self.ast),
+        );
         self.write_trailing_semicolon();
         self.exit_node(node, state);
     }
@@ -1371,14 +1496,14 @@ impl Printer {
     // Go: printer/printer.go:3509 emitWhileStatement
     pub(crate) fn emit_while_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_while_clause(node, node.expression(), node.pos());
-        self.emit_embedded_statement(node, node.statement());
+        self.emit_while_clause(node, node.expression(self.ast), node.pos(self.ast));
+        self.emit_embedded_statement(node, node.statement(self.ast));
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:3516 emitForInitializer
     pub(crate) fn emit_for_initializer(&mut self, node: Node) {
-        if node.kind() == SyntaxKind::VariableDeclarationList {
+        if node.kind(self.ast) == SyntaxKind::VariableDeclarationList {
             self.emit_variable_declaration_list(node);
         } else {
             self.emit_expression(node, OperatorPrecedence::LOWEST);
@@ -1388,7 +1513,12 @@ impl Printer {
     // Go: printer/printer.go:3524 emitForStatement
     pub(crate) fn emit_for_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        let mut pos = self.emit_token(SyntaxKind::ForKeyword, node.pos(), WriteKind::KEYWORD, node);
+        let mut pos = self.emit_token(
+            SyntaxKind::ForKeyword,
+            node.pos(self.ast),
+            WriteKind::KEYWORD,
+            node,
+        );
         self.write_space();
         pos = self.emit_token(
             SyntaxKind::OpenParenToken,
@@ -1396,9 +1526,9 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        if node.initializer().is_some() {
-            self.emit_for_initializer(node.initializer());
-            pos = node.initializer().end();
+        if node.initializer(self.ast).is_some() {
+            self.emit_for_initializer(node.initializer(self.ast));
+            pos = node.initializer(self.ast).end(self.ast);
         }
         pos = self.emit_token(
             SyntaxKind::SemicolonToken,
@@ -1406,10 +1536,10 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        if node.condition().is_some() {
+        if node.condition(self.ast).is_some() {
             self.write_space();
-            self.emit_expression(node.condition(), OperatorPrecedence::LOWEST);
-            pos = node.condition().end();
+            self.emit_expression(node.condition(self.ast), OperatorPrecedence::LOWEST);
+            pos = node.condition(self.ast).end(self.ast);
         }
         pos = self.emit_token(
             SyntaxKind::SemicolonToken,
@@ -1417,10 +1547,10 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        if node.incrementor().is_some() {
+        if node.incrementor(self.ast).is_some() {
             self.write_space();
-            self.emit_expression(node.incrementor(), OperatorPrecedence::LOWEST);
-            pos = node.incrementor().end();
+            self.emit_expression(node.incrementor(self.ast), OperatorPrecedence::LOWEST);
+            pos = node.incrementor(self.ast).end(self.ast);
         }
         self.emit_token(
             SyntaxKind::CloseParenToken,
@@ -1428,14 +1558,19 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_embedded_statement(node, node.statement());
+        self.emit_embedded_statement(node, node.statement(self.ast));
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:3550 emitForInStatement
     pub(crate) fn emit_for_in_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        let pos = self.emit_token(SyntaxKind::ForKeyword, node.pos(), WriteKind::KEYWORD, node);
+        let pos = self.emit_token(
+            SyntaxKind::ForKeyword,
+            node.pos(self.ast),
+            WriteKind::KEYWORD,
+            node,
+        );
         self.write_space();
         self.emit_token(
             SyntaxKind::OpenParenToken,
@@ -1443,34 +1578,38 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_for_initializer(node.initializer());
+        self.emit_for_initializer(node.initializer(self.ast));
         self.write_space();
         self.emit_token(
             SyntaxKind::InKeyword,
-            node.initializer().end(),
+            node.initializer(self.ast).end(self.ast),
             WriteKind::KEYWORD,
             node,
         );
         self.write_space();
-        self.emit_expression(node.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::LOWEST);
         self.emit_token(
             SyntaxKind::CloseParenToken,
-            node.expression().end(),
+            node.expression(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_embedded_statement(node, node.statement());
+        self.emit_embedded_statement(node, node.statement(self.ast));
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:3565 emitForOfStatement
     pub(crate) fn emit_for_of_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        let open_paren_pos =
-            self.emit_token(SyntaxKind::ForKeyword, node.pos(), WriteKind::KEYWORD, node);
+        let open_paren_pos = self.emit_token(
+            SyntaxKind::ForKeyword,
+            node.pos(self.ast),
+            WriteKind::KEYWORD,
+            node,
+        );
         self.write_space();
-        if node.await_modifier().is_some() {
-            self.emit_keyword_node(node.await_modifier());
+        if node.await_modifier(self.ast).is_some() {
+            self.emit_keyword_node(node.await_modifier(self.ast));
             self.write_space();
         }
         self.emit_token(
@@ -1479,23 +1618,23 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_for_initializer(node.initializer());
+        self.emit_for_initializer(node.initializer(self.ast));
         self.write_space();
         self.emit_token(
             SyntaxKind::OfKeyword,
-            node.initializer().end(),
+            node.initializer(self.ast).end(self.ast),
             WriteKind::KEYWORD,
             node,
         );
         self.write_space();
-        self.emit_expression(node.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::LOWEST);
         self.emit_token(
             SyntaxKind::CloseParenToken,
-            node.expression().end(),
+            node.expression(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_embedded_statement(node, node.statement());
+        self.emit_embedded_statement(node, node.statement(self.ast));
         self.exit_node(node, state);
     }
 
@@ -1504,13 +1643,13 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::ContinueKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
-        if node.label().is_some() {
+        if node.label(self.ast).is_some() {
             self.write_space();
-            self.emit_label_identifier(node.label());
+            self.emit_label_identifier(node.label(self.ast));
         }
         self.write_trailing_semicolon();
         self.exit_node(node, state);
@@ -1521,13 +1660,13 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::BreakKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
-        if node.label().is_some() {
+        if node.label(self.ast).is_some() {
             self.write_space();
-            self.emit_label_identifier(node.label());
+            self.emit_label_identifier(node.label(self.ast));
         }
         self.write_trailing_semicolon();
         self.exit_node(node, state);
@@ -1538,13 +1677,13 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::ReturnKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
-        if node.expression().is_some() {
+        if node.expression(self.ast).is_some() {
             self.write_space();
-            self.emit_expression_no_asi(node.expression(), OperatorPrecedence::LOWEST);
+            self.emit_expression_no_asi(node.expression(self.ast), OperatorPrecedence::LOWEST);
         }
         self.write_trailing_semicolon();
         self.exit_node(node, state);
@@ -1555,7 +1694,7 @@ impl Printer {
         let state = self.enter_node(node);
         let pos = self.emit_token(
             SyntaxKind::WithKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
@@ -1566,14 +1705,14 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_expression(node.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::LOWEST);
         self.emit_token(
             SyntaxKind::CloseParenToken,
-            node.expression().end(),
+            node.expression(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_embedded_statement(node, node.statement());
+        self.emit_embedded_statement(node, node.statement(self.ast));
         self.exit_node(node, state);
     }
 
@@ -1582,7 +1721,7 @@ impl Printer {
         let state = self.enter_node(node);
         let pos = self.emit_token(
             SyntaxKind::SwitchKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
@@ -1593,25 +1732,25 @@ impl Printer {
             WriteKind::PUNCTUATION,
             node,
         );
-        self.emit_expression(node.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression(node.expression(self.ast), OperatorPrecedence::LOWEST);
         self.emit_token(
             SyntaxKind::CloseParenToken,
-            node.expression().end(),
+            node.expression(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
         self.write_space();
-        self.emit_case_block(node.case_block());
+        self.emit_case_block(node.case_block(self.ast));
         self.exit_node(node, state);
     }
 
     // Go: printer/printer.go:3640 emitLabeledStatement
     pub(crate) fn emit_labeled_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_label_identifier(node.label());
+        self.emit_label_identifier(node.label(self.ast));
         self.emit_token(
             SyntaxKind::ColonToken,
-            node.label().end(),
+            node.label(self.ast).end(self.ast),
             WriteKind::PUNCTUATION,
             node,
         );
@@ -1621,7 +1760,7 @@ impl Printer {
         //       diffs when testing the Strada migration.
 
         self.write_space();
-        self.emit_statement(node.statement());
+        self.emit_statement(node.statement(self.ast));
 
         self.exit_node(node, state);
     }
@@ -1631,12 +1770,12 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::ThrowKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );
         self.write_space();
-        self.emit_expression_no_asi(node.expression(), OperatorPrecedence::LOWEST);
+        self.emit_expression_no_asi(node.expression(self.ast), OperatorPrecedence::LOWEST);
         self.write_trailing_semicolon();
         self.exit_node(node, state);
     }
@@ -1644,29 +1783,34 @@ impl Printer {
     // Go: printer/printer.go:3665 emitTryStatement
     pub(crate) fn emit_try_statement(&mut self, node: Node) {
         let state = self.enter_node(node);
-        self.emit_token(SyntaxKind::TryKeyword, node.pos(), WriteKind::KEYWORD, node);
+        self.emit_token(
+            SyntaxKind::TryKeyword,
+            node.pos(self.ast),
+            WriteKind::KEYWORD,
+            node,
+        );
         self.write_space();
-        self.emit_block(node.try_block());
-        if node.catch_clause().is_some() {
-            self.write_line_or_space(node, node.try_block(), node.catch_clause());
-            self.emit_catch_clause(node.catch_clause());
+        self.emit_block(node.try_block(self.ast));
+        if node.catch_clause(self.ast).is_some() {
+            self.write_line_or_space(node, node.try_block(self.ast), node.catch_clause(self.ast));
+            self.emit_catch_clause(node.catch_clause(self.ast));
         }
-        if node.finally_block().is_some() {
+        if node.finally_block(self.ast).is_some() {
             // Go: core.Coalesce(node.CatchClause, node.TryBlock)
-            let prev = if node.catch_clause().is_some() {
-                node.catch_clause()
+            let prev = if node.catch_clause(self.ast).is_some() {
+                node.catch_clause(self.ast)
             } else {
-                node.try_block()
+                node.try_block(self.ast)
             };
-            self.write_line_or_space(node, prev, node.finally_block());
+            self.write_line_or_space(node, prev, node.finally_block(self.ast));
             self.emit_token(
                 SyntaxKind::FinallyKeyword,
-                prev.end(),
+                prev.end(self.ast),
                 WriteKind::KEYWORD,
                 node,
             );
             self.write_space();
-            self.emit_block(node.finally_block());
+            self.emit_block(node.finally_block(self.ast));
         }
         self.exit_node(node, state);
     }
@@ -1676,7 +1820,7 @@ impl Printer {
         let state = self.enter_node(node);
         self.emit_token(
             SyntaxKind::DebuggerKeyword,
-            node.pos(),
+            node.pos(self.ast),
             WriteKind::KEYWORD,
             node,
         );

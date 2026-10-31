@@ -19,7 +19,7 @@ impl Checker {
                 .intersects(ObjectFlags::CONTAINS_WIDENING_TYPE)
         {
             if widening_kind == WideningKind::NORMAL
-                || is_function_like_declaration(declaration)
+                || is_function_like_declaration(self.ast, declaration)
                     && self.should_report_errors_from_widening_with_contextual_signature(
                         declaration,
                         widening_kind,
@@ -44,7 +44,7 @@ impl Checker {
             return true;
         }
         let mut return_type = self.get_return_type_of_signature(signature);
-        let flags = get_function_flags(declaration);
+        let flags = get_function_flags(self.ast, declaration);
         if widening_kind == WideningKind::FUNCTION_RETURN {
             if flags.intersects(FunctionFlags::GENERATOR) {
                 let iteration_type = self.get_iteration_type_of_generator_function_return_type(
@@ -128,9 +128,10 @@ impl Checker {
                                 .iter()
                                 .copied()
                                 .find(|&d| {
-                                    let value_declaration = self.sym(d.symbol()).value_declaration;
+                                    let value_declaration =
+                                        self.sym(d.symbol(self.ast)).value_declaration;
                                     value_declaration.is_some()
-                                        && value_declaration.parent() == t_value_declaration
+                                        && value_declaration.parent(self.ast) == t_value_declaration
                                 })
                                 .unwrap_or(Node::NIL);
                             if value_declaration.is_some() {
@@ -154,30 +155,31 @@ impl Checker {
 
     // Go: checker/checker.go:20971 getTypePredicateFromBody
     pub fn get_type_predicate_from_body(&mut self, fn_: Node) -> TypePredicateId {
-        match fn_.kind() {
+        match fn_.kind(self.ast) {
             SyntaxKind::Constructor | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
                 return TypePredicateId::NIL;
             }
             _ => {}
         }
-        let function_flags = get_function_flags(fn_);
+        let function_flags = get_function_flags(self.ast, fn_);
         if function_flags != FunctionFlags::NORMAL {
             return TypePredicateId::NIL;
         }
         // Only attempt to infer a type predicate if there's exactly one return.
         let mut single_return = Node::NIL;
-        let body = fn_.body();
-        if body.is_some() && !is_block(body) {
+        let body = fn_.body(self.ast);
+        if body.is_some() && !is_block(self.ast, body) {
             // arrow function
             single_return = body;
         } else {
-            let bailed_early = for_each_return_statement(body, |return_statement: Node| {
-                if single_return.is_some() || return_statement.expression().is_nil() {
-                    return true;
-                }
-                single_return = return_statement.expression();
-                false
-            });
+            let bailed_early =
+                for_each_return_statement(self.ast, body, |return_statement: Node| {
+                    if single_return.is_some() || return_statement.expression(self.ast).is_nil() {
+                        return true;
+                    }
+                    single_return = return_statement.expression(self.ast);
+                    false
+                });
             if bailed_early || single_return.is_nil() || self.function_has_implicit_return(fn_) {
                 return TypePredicateId::NIL;
             }
@@ -191,18 +193,18 @@ impl Checker {
         fn_: Node,
         expr: Node,
     ) -> TypePredicateId {
-        let expr = skip_parentheses(expr);
+        let expr = skip_parentheses(self.ast, expr);
         let return_type = self.check_expression_cached(expr);
         if !self.ty(return_type).flags.intersects(TypeFlags::BOOLEAN) {
             return TypePredicateId::NIL;
         }
-        for (i, param) in fn_.parameters().iter().enumerate() {
-            let init_type = self.get_type_of_symbol(param.symbol());
+        for (i, param) in fn_.parameters(self.ast).iter().enumerate() {
+            let init_type = self.get_type_of_symbol(param.symbol(self.ast));
             if init_type.is_nil()
                 || self.ty(init_type).flags.intersects(TypeFlags::BOOLEAN)
-                || !is_identifier(param.name())
-                || self.is_symbol_assigned(param.symbol())
-                || is_rest_parameter(param)
+                || !is_identifier(self.ast, param.name(self.ast))
+                || self.is_symbol_assigned(param.symbol(self.ast))
+                || is_rest_parameter(self.ast, param)
             {
                 // Refining "x: boolean" to "x is true" or "x is false" isn't useful.
                 continue;
@@ -211,7 +213,7 @@ impl Checker {
             if true_type.is_some() {
                 return self.new_type_predicate(
                     TypePredicateKind::IDENTIFIER,
-                    param.name().text(),
+                    param.name(self.ast).text(self.ast),
                     i as i32,
                     true_type,
                 );
@@ -228,9 +230,9 @@ impl Checker {
         param: Node,
         init_type: TypeId,
     ) -> TypeId {
-        let mut antecedent = get_flow_node_of_node(expr);
-        if antecedent.is_nil() && is_return_statement(expr.parent()) {
-            antecedent = get_flow_node_of_node(expr.parent());
+        let mut antecedent = get_flow_node_of_node(self.ast, expr);
+        if antecedent.is_nil() && is_return_statement(self.ast, expr.parent(self.ast)) {
+            antecedent = get_flow_node_of_node(self.ast, expr.parent(self.ast));
         }
         // PORT: Go allocates synthetic `&ast.FlowNode{...}` values here. Binder
         // flow nodes are read-only `&'static` data, so the checker creates
@@ -241,7 +243,7 @@ impl Checker {
         let true_condition =
             self.new_synthetic_flow_node(FlowFlags::TRUE_CONDITION, expr, antecedent);
         let true_type = self.get_flow_type_of_reference_ex(
-            param.name(),
+            param.name(self.ast),
             init_type,
             init_type,
             fn_,
@@ -255,7 +257,7 @@ impl Checker {
         let false_condition =
             self.new_synthetic_flow_node(FlowFlags::FALSE_CONDITION, expr, antecedent);
         let false_flow_type = self.get_flow_type_of_reference_ex(
-            param.name(),
+            param.name(self.ast),
             init_type,
             true_type,
             fn_,
@@ -444,7 +446,9 @@ impl Checker {
                 if !p_flags.intersects(SymbolFlags::BLOCK_SCOPED)
                     && !(p_flags.intersects(SymbolFlags::VALUE_MODULE)
                         && !p_declarations.is_empty()
-                        && p_declarations.iter().all(|&d| is_ambient_module(d)))
+                        && p_declarations
+                            .iter()
+                            .all(|&d| is_ambient_module(self.ast, d)))
                 {
                     self.symbols.set(vars_only, p_name, p);
                 }
@@ -646,19 +650,19 @@ impl Checker {
         if declarations.len() == 1 {
             let declaration = declarations[0];
             if declaration.is_some() {
-                match declaration.kind() {
+                match declaration.kind(self.ast) {
                     SyntaxKind::Parameter => {
-                        return is_thisless_variable_like_declaration(declaration);
+                        return is_thisless_variable_like_declaration(self.ast, declaration);
                     }
                     SyntaxKind::PropertyDeclaration | SyntaxKind::PropertySignature => {
-                        return is_thisless_variable_like_declaration(declaration);
+                        return is_thisless_variable_like_declaration(self.ast, declaration);
                     }
                     SyntaxKind::MethodDeclaration
                     | SyntaxKind::MethodSignature
                     | SyntaxKind::Constructor
                     | SyntaxKind::GetAccessor
                     | SyntaxKind::SetAccessor => {
-                        return is_thisless_function_like_declaration(declaration);
+                        return is_thisless_function_like_declaration(self.ast, declaration);
                     }
                     _ => {}
                 }
@@ -704,20 +708,20 @@ pub(crate) fn instantiated_symbol_of(s: &Symbol) -> Symbol {
 // A variable-like declaration is free of this references if it has a type annotation
 // that is thisless, or if it has no type annotation and no initializer (and is thus of type any).
 // Go: checker/checker.go:21258 isThislessVariableLikeDeclaration
-pub fn is_thisless_variable_like_declaration(node: Node) -> bool {
-    let type_node = node.type_();
+pub fn is_thisless_variable_like_declaration(ast: &Ast, node: Node) -> bool {
+    let type_node = node.type_(ast);
     if type_node.is_some() {
-        return is_thisless_type(type_node);
+        return is_thisless_type(ast, type_node);
     }
-    node.initializer().is_nil()
+    node.initializer(ast).is_nil()
 }
 
 // A type is free of this references if it's the any, string, number, boolean, symbol, or void keyword, a string
 // literal type, an array with an element type that is free of this references, or a type reference that is
 // free of this references.
 // Go: checker/checker.go:21269 isThislessType
-pub fn is_thisless_type(node: Node) -> bool {
-    match node.kind() {
+pub fn is_thisless_type(ast: &Ast, node: Node) -> bool {
+    match node.kind(ast) {
         SyntaxKind::AnyKeyword
         | SyntaxKind::UnknownKeyword
         | SyntaxKind::StringKeyword
@@ -730,8 +734,11 @@ pub fn is_thisless_type(node: Node) -> bool {
         | SyntaxKind::UndefinedKeyword
         | SyntaxKind::NeverKeyword
         | SyntaxKind::LiteralType => true,
-        SyntaxKind::ArrayType => is_thisless_type(node.element_type()),
-        SyntaxKind::TypeReference => node.type_arguments().iter().all(is_thisless_type),
+        SyntaxKind::ArrayType => is_thisless_type(ast, node.element_type(ast)),
+        SyntaxKind::TypeReference => node
+            .type_arguments(ast)
+            .iter()
+            .all(|n| is_thisless_type(ast, n)),
         _ => false,
     }
 }
@@ -740,24 +747,25 @@ pub fn is_thisless_type(node: Node) -> bool {
 // annotation that is free of this references and if each parameter is thisless and if
 // each type parameter (if present) is thisless.
 // Go: checker/checker.go:21285 isThislessFunctionLikeDeclaration
-pub fn is_thisless_function_like_declaration(node: Node) -> bool {
-    let return_type = node.type_();
-    (is_constructor_declaration(node) || return_type.is_some() && is_thisless_type(return_type))
+pub fn is_thisless_function_like_declaration(ast: &Ast, node: Node) -> bool {
+    let return_type = node.type_(ast);
+    (is_constructor_declaration(ast, node)
+        || return_type.is_some() && is_thisless_type(ast, return_type))
         && node
-            .parameters()
+            .parameters(ast)
             .iter()
-            .all(is_thisless_variable_like_declaration)
+            .all(|n| is_thisless_variable_like_declaration(ast, n))
         && node
-            .type_parameters()
+            .type_parameters(ast)
             .iter()
-            .all(is_thisless_type_parameter)
+            .all(|n| is_thisless_type_parameter(ast, n))
 }
 
 // A type parameter is thisless if its constraint is thisless, or if it has no constraint. */
 // Go: checker/checker.go:21293 isThislessTypeParameter
-pub fn is_thisless_type_parameter(node: Node) -> bool {
-    let constraint = node.constraint();
-    constraint.is_nil() || is_thisless_type(constraint)
+pub fn is_thisless_type_parameter(ast: &Ast, node: Node) -> bool {
+    let constraint = node.constraint(ast);
+    constraint.is_nil() || is_thisless_type(ast, constraint)
 }
 
 impl Checker {
@@ -767,9 +775,10 @@ impl Checker {
         let base_signatures =
             self.get_signatures_of_type(base_constructor_type, SignatureKind::CONSTRUCT);
         let class_symbol = self.ty(class_type).symbol;
-        let declaration = get_class_like_declaration_of_symbol(&self.symbols, class_symbol);
-        let is_abstract =
-            declaration.is_some() && has_syntactic_modifier(declaration, ModifierFlags::ABSTRACT);
+        let declaration =
+            get_class_like_declaration_of_symbol(self.ast, &self.symbols, class_symbol);
+        let is_abstract = declaration.is_some()
+            && has_syntactic_modifier(self.ast, declaration, ModifierFlags::ABSTRACT);
         if base_signatures.is_empty() {
             let flags = if is_abstract {
                 SignatureFlags::CONSTRUCT | SignatureFlags::ABSTRACT

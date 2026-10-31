@@ -2290,9 +2290,9 @@ pub struct MappedType {
 impl MappedType {
     /// Sets Go `m.declaration` and keeps its `NameType`.
     #[inline]
-    pub fn set_declaration(&mut self, declaration: Node) {
+    pub fn set_declaration(&mut self, ast: &Ast, declaration: Node) {
         self.declaration = declaration;
-        self.declaration_name_type = declaration.name_type();
+        self.declaration_name_type = declaration.name_type(ast);
     }
 
     /// Go `m.declaration` (a `MappedTypeNode`).

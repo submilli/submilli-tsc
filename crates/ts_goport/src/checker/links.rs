@@ -181,7 +181,7 @@ mod tests {
 
     /// The TS2322 message texts of `a.ts` (`source`) with `options`, in a
     /// program loaded on a new thread, with and without `singleThreaded`.
-    fn messages(name: &str, options: &str, source: &str) -> [Vec<String>; 2] {
+    fn messages(ast: &'static Ast, name: &str, options: &str, source: &str) -> [Vec<String>; 2] {
         [false, true].map(|single_threaded| {
             let dir = std::env::temp_dir().join(format!(
                 "goport-link-ids-{name}-{single_threaded}-{}",
@@ -200,15 +200,16 @@ mod tests {
             .unwrap();
             let messages = std::thread::spawn(move || {
                 let program = crate::program::try_load_version(
+                    ast,
                     crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
                 )
                 .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
                 let scope = crate::core::enter_program(Some(program));
                 let messages: Vec<String> = program
-                    .source_files()
+                    .source_files(ast)
                     .filter(|file| file.info.file_name.ends_with("/a.ts"))
-                    .flat_map(|file| crate::program::get_semantic_diagnostics(file.root))
-                    .map(|d| crate::program::format_diagnostic(&d))
+                    .flat_map(|file| crate::program::get_semantic_diagnostics(ast, file.root))
+                    .map(|d| crate::program::format_diagnostic(ast, &d))
                     .collect();
                 drop(scope);
                 crate::program::release_program(program);
@@ -228,6 +229,7 @@ mod tests {
     /// ids (Go fed0bf24149f) it printed more members.
     #[test]
     fn late_bound_names_hold_block_ids() {
+        let ast = Ast::registry();
         let keys: Vec<String> = (1..=12).map(|i| format!("k{i}")).collect();
         let mut source: String = keys
             .iter()
@@ -239,7 +241,7 @@ mod tests {
             members.concat()
         );
         let lib = r#""target": "es2022", "lib": ["es2022"]"#;
-        for messages in messages("trunc", lib, &source) {
+        for messages in messages(ast, "trunc", lib, &source) {
             assert!(
                 messages.len() == 1
                     && messages[0].contains(
@@ -258,7 +260,7 @@ mod tests {
              {}}};\nconst x: string = o;\n",
             props.concat()
         );
-        for messages in messages("iter", lib, &source) {
+        for messages in messages(ast, "iter", lib, &source) {
             assert!(
                 messages.len() == 1
                     && messages[0].contains(
@@ -279,6 +281,7 @@ mod tests {
     /// Go fed0bf24149f printed 5 to 13, then 0 to 4.
     #[test]
     fn mapped_members_over_unique_symbols_keep_read_order() {
+        let ast = Ast::registry();
         let mut source = String::new();
         for global in [
             "Array<T>",
@@ -309,7 +312,7 @@ mod tests {
         let members: String = (0..14).map(|i| format!("[k]: {i}; ")).collect();
         let expected = format!("Type '{{ {members}}}' is not assignable to type 'string'.");
         let options = r#""noLib": true, "noErrorTruncation": true"#;
-        for messages in messages("mapord", options, &source) {
+        for messages in messages(ast, "mapord", options, &source) {
             assert!(
                 messages.len() == 1 && messages[0].contains(&expected),
                 "{messages:?}"

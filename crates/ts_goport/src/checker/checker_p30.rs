@@ -25,14 +25,14 @@ impl Checker {
         access_flags: AccessFlags,
     ) -> TypeId {
         let mut access_expression = Node::NIL;
-        if access_node.is_some() && is_element_access_expression(access_node) {
+        if access_node.is_some() && is_element_access_expression(self.ast, access_node) {
             access_expression = access_node;
         }
         // PERF: `prop_name` is an interned `Name`, so the property lookup
         // below compares ids; messages print its text.
         let mut prop_name = Name::default();
         let mut has_prop_name = false;
-        if !(access_node.is_some() && is_private_identifier(access_node)) {
+        if !(access_node.is_some() && is_private_identifier(self.ast, access_node)) {
             prop_name = self.get_property_name_from_index_as_name(index_type, access_node);
             has_prop_name = prop_name != INTERNAL_SYMBOL_NAME_MISSING;
         }
@@ -53,9 +53,9 @@ impl Checker {
                     && self.is_uncalled_function_reference(access_node, prop)
                 {
                     let deprecated_node = if access_expression.is_some() {
-                        access_expression.argument_expression()
-                    } else if is_indexed_access_type_node(access_node) {
-                        access_node.index_type()
+                        access_expression.argument_expression(self.ast)
+                    } else if is_indexed_access_type_node(self.ast, access_node) {
+                        access_node.index_type(self.ast)
                     } else {
                         access_node
                     };
@@ -64,17 +64,17 @@ impl Checker {
                 }
                 if access_expression.is_some() {
                     let object_symbol = self.ty(object_type).symbol;
-                    let is_self_type_access =
-                        self.is_self_type_access(access_expression.expression(), object_symbol);
+                    let is_self_type_access = self
+                        .is_self_type_access(access_expression.expression(self.ast), object_symbol);
                     self.mark_property_as_referenced(prop, access_expression, is_self_type_access);
                     if self.is_assignment_to_readonly_entity(
                         access_expression,
                         prop,
-                        get_assignment_target_kind(access_expression),
+                        get_assignment_target_kind(self.ast, access_expression),
                     ) {
                         let prop_string = self.symbol_to_string(prop);
                         self.error(
-                            access_expression.argument_expression(),
+                            access_expression.argument_expression(self.ast),
                             diag::Cannot_assign_to_0_because_it_is_a_read_only_property,
                             args![prop_string],
                         );
@@ -93,11 +93,12 @@ impl Checker {
                     self.get_type_of_symbol(prop)
                 };
                 if access_expression.is_some()
-                    && get_assignment_target_kind(access_expression) != AssignmentKind::DEFINITE
+                    && get_assignment_target_kind(self.ast, access_expression)
+                        != AssignmentKind::DEFINITE
                 {
                     return self.get_flow_type_of_reference(access_expression, prop_type);
                 } else if access_node.is_some()
-                    && is_indexed_access_type_node(access_node)
+                    && is_indexed_access_type_node(self.ast, access_node)
                     && self.contains_missing_type(prop_type)
                 {
                     let undefined_type = self.undefined_type;
@@ -119,7 +120,7 @@ impl Checker {
                     })
                     && !access_flags.intersects(AccessFlags::ALLOW_MISSING)
                 {
-                    let index_node = get_index_node_for_access_expression(access_node);
+                    let index_node = get_index_node_for_access_expression(self.ast, access_node);
                     if self.is_tuple_type(object_type) {
                         if index < Number(0.0) {
                             self.error(
@@ -220,7 +221,7 @@ impl Checker {
                         TypeFlags::STRING | TypeFlags::NUMBER,
                     )
                 {
-                    let index_node = get_index_node_for_access_expression(access_node);
+                    let index_node = get_index_node_for_access_expression(self.ast, access_node);
                     let index_string = self.type_to_string_exported(index_type);
                     self.error(
                         index_node,
@@ -272,6 +273,7 @@ impl Checker {
                         let value_string = self.ty(index_type).as_literal_type().value_arg();
                         let type_string = self.type_to_string_exported(object_type);
                         self.add_diagnostic(create_diagnostic_for_node(
+                            self.ast,
                             access_expression,
                             diag::Property_0_does_not_exist_on_type_1,
                             args![value_string, type_string],
@@ -311,7 +313,10 @@ impl Checker {
                         let suggestion = format!(
                             "{}[{}]",
                             type_name,
-                            get_text_of_node(access_expression.argument_expression())
+                            get_text_of_node(
+                                self.ast,
+                                access_expression.argument_expression(self.ast)
+                            )
                         );
                         self.error(
                             access_expression,
@@ -324,7 +329,7 @@ impl Checker {
                             .is_some()
                     } {
                         self.error(
-                            access_expression.argument_expression(),
+                            access_expression.argument_expression(self.ast),
                             diag::Element_implicitly_has_an_any_type_because_index_expression_is_not_of_type_number,
                             args![],
                         );
@@ -337,7 +342,7 @@ impl Checker {
                         if !suggestion.is_empty() {
                             let type_string = self.type_to_string_exported(object_type);
                             self.error(
-                                access_expression.argument_expression(),
+                                access_expression.argument_expression(self.ast),
                                 diag::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
                                 args![prop_name /* as string */, type_string, suggestion],
                             );
@@ -361,6 +366,7 @@ impl Checker {
                                     let index_string = self.type_to_string_exported(index_type);
                                     let type_string = self.type_to_string_exported(object_type);
                                     diagnostic = Some(new_diagnostic_for_node(
+                                        self.ast,
                                         access_expression,
                                         diag::Property_0_does_not_exist_on_type_1,
                                         args![format!("[{}]", index_string), type_string],
@@ -371,6 +377,7 @@ impl Checker {
                                         .get_fully_qualified_name(index_symbol, access_expression);
                                     let type_string = self.type_to_string_exported(object_type);
                                     diagnostic = Some(new_diagnostic_for_node(
+                                        self.ast,
                                         access_expression,
                                         diag::Property_0_does_not_exist_on_type_1,
                                         args![format!("[{}]", symbol_name), type_string],
@@ -380,6 +387,7 @@ impl Checker {
                                         self.ty(index_type).as_literal_type().value_arg();
                                     let type_string = self.type_to_string_exported(object_type);
                                     diagnostic = Some(new_diagnostic_for_node(
+                                        self.ast,
                                         access_expression,
                                         diag::Property_0_does_not_exist_on_type_1,
                                         args![value_string, type_string],
@@ -389,6 +397,7 @@ impl Checker {
                                         self.ty(index_type).as_literal_type().value_arg();
                                     let type_string = self.type_to_string_exported(object_type);
                                     diagnostic = Some(new_diagnostic_for_node(
+                                        self.ast,
                                         access_expression,
                                         diag::Property_0_does_not_exist_on_type_1,
                                         args![value_string, type_string],
@@ -398,7 +407,7 @@ impl Checker {
                                 {
                                     let index_string = self.type_to_string_exported(index_type);
                                     let type_string = self.type_to_string_exported(object_type);
-                                    diagnostic = Some(new_diagnostic_for_node(
+                                    diagnostic = Some(new_diagnostic_for_node(self.ast,
                                         access_expression,
                                         diag::No_index_signature_with_a_parameter_of_type_0_was_found_on_type_1,
                                         args![index_string, type_string],
@@ -407,7 +416,7 @@ impl Checker {
                                 let full_index_string =
                                     self.type_to_string_exported(full_index_type);
                                 let type_string = self.type_to_string_exported(object_type);
-                                self.add_diagnostic(new_diagnostic_chain_for_node(
+                                self.add_diagnostic(new_diagnostic_chain_for_node(self.ast,
                                     diagnostic,
                                     access_expression,
                                     diag::Element_implicitly_has_an_any_type_because_expression_of_type_0_can_t_be_used_to_index_type_1,
@@ -426,9 +435,9 @@ impl Checker {
             return self.undefined_type;
         }
         if access_node.is_some() {
-            let index_node = get_index_node_for_access_expression(access_node);
+            let index_node = get_index_node_for_access_expression(self.ast, access_node);
             let index_flags = self.ty(index_type).flags;
-            if index_node.kind() != SyntaxKind::BigIntLiteral
+            if index_node.kind(self.ast) != SyntaxKind::BigIntLiteral
                 && index_flags.intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL)
             {
                 let value_string = self.ty(index_type).as_literal_type().value_arg();
@@ -447,7 +456,7 @@ impl Checker {
                     args![type_string, index_string],
                 );
             } else {
-                let type_string = if index_node.kind() == SyntaxKind::BigIntLiteral {
+                let type_string = if index_node.kind(self.ast) == SyntaxKind::BigIntLiteral {
                     "bigint".to_string()
                 } else {
                     self.type_to_string_exported(index_type)
@@ -473,7 +482,7 @@ impl Checker {
             let prop = self.get_property_of_type(symbol_type, prop_name);
             return prop.is_some()
                 && self.sym(prop).value_declaration.is_some()
-                && is_static(self.sym(prop).value_declaration);
+                && is_static(self.ast, self.sym(prop).value_declaration);
         }
         false
     }
@@ -512,7 +521,7 @@ impl Checker {
             }
             false
         };
-        let suggested_method = if is_assignment_target(expr) {
+        let suggested_method = if is_assignment_target(self.ast, expr) {
             "set"
         } else {
             "get"
@@ -520,7 +529,8 @@ impl Checker {
         if !has_prop(self, suggested_method) {
             return String::new();
         }
-        let suggestion = try_get_property_access_or_identifier_to_string(expr.expression());
+        let suggestion =
+            try_get_property_access_or_identifier_to_string(self.ast, expr.expression(self.ast));
         if suggestion.is_empty() {
             return suggested_method.to_string();
         }
@@ -561,11 +571,11 @@ impl Checker {
 }
 
 // Go: checker/checker.go:27862 getIndexNodeForAccessExpression
-pub fn get_index_node_for_access_expression(access_node: Node) -> Node {
-    match access_node.kind() {
-        SyntaxKind::ElementAccessExpression => return access_node.argument_expression(),
-        SyntaxKind::IndexedAccessType => return access_node.index_type(),
-        SyntaxKind::ComputedPropertyName => return access_node.expression(),
+pub fn get_index_node_for_access_expression(ast: &Ast, access_node: Node) -> Node {
+    match access_node.kind(ast) {
+        SyntaxKind::ElementAccessExpression => return access_node.argument_expression(ast),
+        SyntaxKind::IndexedAccessType => return access_node.index_type(ast),
+        SyntaxKind::ComputedPropertyName => return access_node.expression(ast),
         _ => {}
     }
     access_node
@@ -582,7 +592,8 @@ impl Checker {
         if index_info.is_some()
             && self.index_info(index_info).is_readonly
             && access_expression.is_some()
-            && (is_assignment_target(access_expression) || is_delete_target(access_expression))
+            && (is_assignment_target(self.ast, access_expression)
+                || is_delete_target(self.ast, access_expression))
         {
             let type_string = self.type_to_string_exported(object_type);
             self.error(
@@ -595,10 +606,10 @@ impl Checker {
 
     // Go: checker/checker.go:27880 isSelfTypeAccess
     pub fn is_self_type_access(&mut self, name: Node, parent: SymbolId) -> bool {
-        name.kind() == SyntaxKind::ThisKeyword
+        name.kind(self.ast) == SyntaxKind::ThisKeyword
             || parent.is_some()
-                && is_entity_name_expression(name)
-                && parent == self.get_resolved_symbol(get_first_identifier(name))
+                && is_entity_name_expression(self.ast, name)
+                && parent == self.get_resolved_symbol(get_first_identifier(self.ast, name))
     }
 
     // Go: checker/checker.go:27884 isAssignmentToReadonlyEntity
@@ -612,31 +623,33 @@ impl Checker {
             // no assignment means it doesn't matter whether the entity is readonly
             return false;
         }
-        if is_access_expression(expr) {
-            let node = skip_parentheses(expr.expression());
-            if is_identifier(node) {
+        if is_access_expression(self.ast, expr) {
+            let node = skip_parentheses(self.ast, expr.expression(self.ast));
+            if is_identifier(self.ast, node) {
                 self.get_resolved_symbol(node);
             }
         }
         if self.is_readonly_symbol(symbol) {
             // Allow assignments to readonly properties within constructors of the same class declaration.
             if self.sym(symbol).flags.intersects(SymbolFlags::PROPERTY)
-                && is_access_expression(expr)
-                && expr.expression().kind() == SyntaxKind::ThisKeyword
+                && is_access_expression(self.ast, expr)
+                && expr.expression(self.ast).kind(self.ast) == SyntaxKind::ThisKeyword
             {
                 // Look for if this is the constructor for the class that `symbol` is a property of.
                 let ctor = self.get_control_flow_container(expr);
-                if ctor.is_nil() || !is_constructor_declaration(ctor) {
+                if ctor.is_nil() || !is_constructor_declaration(self.ast, ctor) {
                     return true;
                 }
                 let value_declaration = self.sym(symbol).value_declaration;
                 if value_declaration.is_some() {
-                    let is_assignment_declaration = is_binary_expression(value_declaration);
-                    let is_local_property_declaration = ctor.parent() == value_declaration.parent();
-                    let is_local_parameter_property = ctor == value_declaration.parent();
+                    let is_assignment_declaration =
+                        is_binary_expression(self.ast, value_declaration);
+                    let is_local_property_declaration =
+                        ctor.parent(self.ast) == value_declaration.parent(self.ast);
+                    let is_local_parameter_property = ctor == value_declaration.parent(self.ast);
                     let is_local_this_property_assignment = is_assignment_declaration && {
                         let parent = self.sym(symbol).parent;
-                        self.sym(parent).value_declaration == ctor.parent()
+                        self.sym(parent).value_declaration == ctor.parent(self.ast)
                     };
                     let is_local_this_property_assignment_constructor_function =
                         is_assignment_declaration && {
@@ -652,10 +665,10 @@ impl Checker {
             }
             return true;
         }
-        if is_access_expression(expr) {
+        if is_access_expression(self.ast, expr) {
             // references through namespace import should be readonly
-            let node = skip_parentheses(expr.expression());
-            if is_identifier(node) {
+            let node = skip_parentheses(self.ast, expr.expression(self.ast));
+            if is_identifier(self.ast, node) {
                 let expression_symbol = self.get_resolved_symbol(node);
                 if self
                     .sym(expression_symbol)
@@ -663,7 +676,7 @@ impl Checker {
                     .intersects(SymbolFlags::ALIAS)
                 {
                     let declaration = self.get_declaration_of_alias_symbol(expression_symbol);
-                    return declaration.is_some() && is_namespace_import(declaration);
+                    return declaration.is_some() && is_namespace_import(self.ast, declaration);
                 }
             }
         }
@@ -676,12 +689,12 @@ impl Checker {
     // walk (it only reads the tree) is not made.
     pub fn is_this_property_access_in_constructor(&mut self, node: Node, prop: SymbolId) -> bool {
         let mut constructor = Node::NIL;
-        if is_this_property(node) && self.is_auto_typed_property(prop) {
+        if is_this_property(self.ast, node) && self.is_auto_typed_property(prop) {
             constructor = self.get_declaring_constructor(prop);
         }
         constructor.is_some()
             && get_this_container(
-                node, true,  /*includeArrowFunctions*/
+                self.ast, node, true,  /*includeArrowFunctions*/
                 false, /*includeClassComputedPropertyName*/
             ) == constructor
     }
@@ -692,9 +705,9 @@ impl Checker {
         // noImplicitAny mode or a .js file.
         let declaration = self.sym(symbol).value_declaration;
         declaration.is_some()
-            && is_property_declaration(declaration)
-            && declaration.type_().is_nil()
-            && declaration.initializer().is_nil()
+            && is_property_declaration(self.ast, declaration)
+            && declaration.type_(self.ast).is_nil()
+            && declaration.initializer(self.ast).is_nil()
             && self.no_implicit_any
     }
 
@@ -703,11 +716,12 @@ impl Checker {
         let declarations = self.sym(symbol).declarations.clone();
         for &declaration in declarations.iter() {
             let container = get_this_container(
+                self.ast,
                 declaration,
                 false, /*includeArrowFunctions*/
                 false, /*includeClassComputedPropertyName*/
             );
-            if container.is_some() && is_constructor_declaration(container) {
+            if container.is_some() && is_constructor_declaration(self.ast, container) {
                 return container;
             }
         }
@@ -723,8 +737,8 @@ impl Checker {
         if self.is_type_usable_as_property_name(index_type) {
             return self.get_property_name_from_type(index_type);
         }
-        if access_node.is_some() && is_property_name(access_node) {
-            return get_property_name_for_property_name_node(access_node);
+        if access_node.is_some() && is_property_name(self.ast, access_node) {
+            return get_property_name_for_property_name_node(self.ast, access_node);
         }
         INTERNAL_SYMBOL_NAME_MISSING.to_string()
     }
@@ -739,8 +753,11 @@ impl Checker {
         if self.is_type_usable_as_property_name(index_type) {
             return self.get_property_name_from_type_as_name(index_type);
         }
-        if access_node.is_some() && is_property_name(access_node) {
-            return Name::from(get_property_name_for_property_name_node(access_node));
+        if access_node.is_some() && is_property_name(self.ast, access_node) {
+            return Name::from(get_property_name_for_property_name_node(
+                self.ast,
+                access_node,
+            ));
         }
         Name::from(INTERNAL_SYMBOL_NAME_MISSING)
     }
@@ -771,7 +788,7 @@ impl Checker {
         if self.is_generic_index_type(index_type) {
             return true;
         }
-        if access_node.is_some() && !is_indexed_access_type_node(access_node) {
+        if access_node.is_some() && !is_indexed_access_type_node(self.ast, access_node) {
             return self.is_generic_tuple_type(object_type) && {
                 let limit = get_total_fixed_element_count(self.target_tuple_type(object_type));
                 !self.index_type_less_than(index_type, limit)
@@ -918,6 +935,7 @@ impl Checker {
 
     // Go: checker/checker.go:28052 getResolvedBaseConstraint
     pub fn get_resolved_base_constraint(&mut self, t: TypeId, stack: &[RecursionId]) -> TypeId {
+        let ast = self.ast;
         let Some(constrained) = self.ty(t).data.as_constrained_type() else {
             return t;
         };
@@ -955,13 +973,14 @@ impl Checker {
                     let type_string = self.type_to_string_exported(t);
                     let current_node = self.current_node;
                     let add_related = current_node.is_some()
-                        && !is_node_descendant_of(error_node, current_node)
-                        && !is_node_descendant_of(current_node, error_node);
+                        && !is_node_descendant_of(ast, error_node, current_node)
+                        && !is_node_descendant_of(ast, current_node, error_node);
                     // Inlined `c.error`, so the related info goes on the stored
                     // diagnostic (#4825: it can be an equal one added before).
                     // When it is discarded, Go changes a diagnostic that is not
                     // stored, so nothing is done.
                     let diagnostic = new_diagnostic_for_node(
+                        ast,
                         error_node,
                         diag::Type_parameter_0_has_a_circular_constraint,
                         args![type_string],
@@ -970,6 +989,7 @@ impl Checker {
                         && add_related
                     {
                         diagnostic.add_related_info(Some(new_diagnostic_for_node(
+                            ast,
                             current_node,
                             diag::Circularity_originates_in_type_at_this_location,
                             args![],
@@ -1329,23 +1349,25 @@ impl Checker {
         if !prop_flags.intersects(SymbolFlags::CLASS_MEMBER) || value_declaration.is_nil() {
             return;
         }
-        let has_private_modifier = has_modifier(value_declaration, ModifierFlags::PRIVATE);
-        let has_private_identifier =
-            value_declaration.name().is_some() && is_private_identifier(value_declaration.name());
+        let has_private_modifier =
+            has_modifier(self.ast, value_declaration, ModifierFlags::PRIVATE);
+        let has_private_identifier = value_declaration.name(self.ast).is_some()
+            && is_private_identifier(self.ast, value_declaration.name(self.ast));
         if !has_private_modifier && !has_private_identifier {
             return;
         }
         if node_for_check_write_only.is_some()
-            && is_write_only_access(node_for_check_write_only)
+            && is_write_only_access(self.ast, node_for_check_write_only)
             && !prop_flags.intersects(SymbolFlags::SET_ACCESSOR)
         {
             return;
         }
         if is_self_type_access {
             // Find any FunctionLikeDeclaration because those create a new 'this' binding. But this should only matter for methods (or getters/setters).
-            let containing_method =
-                find_ancestor(node_for_check_write_only, is_function_like_declaration);
-            if containing_method.is_some() && containing_method.symbol() == prop {
+            let containing_method = find_ancestor(self.ast, node_for_check_write_only, |n| {
+                is_function_like_declaration(self.ast, n)
+            });
+            if containing_method.is_some() && containing_method.symbol(self.ast) == prop {
                 return;
             }
         }
@@ -1440,14 +1462,14 @@ impl Checker {
 }
 
 // Go: checker/checker.go:28392 hasRestParameter
-pub fn has_rest_parameter(signature: Node) -> bool {
-    let last = signature.parameters().last().unwrap_or(Node::NIL);
-    last.is_some() && is_rest_parameter(last)
+pub fn has_rest_parameter(ast: &Ast, signature: Node) -> bool {
+    let last = signature.parameters(ast).last().unwrap_or(Node::NIL);
+    last.is_some() && is_rest_parameter(ast, last)
 }
 
 // Go: checker/checker.go:28397 isRestParameter
-pub fn is_rest_parameter(param: Node) -> bool {
-    param.dot_dot_dot_token().is_some()
+pub fn is_rest_parameter(ast: &Ast, param: Node) -> bool {
+    param.dot_dot_dot_token(ast).is_some()
 }
 
 impl Checker {
@@ -1456,7 +1478,10 @@ impl Checker {
     pub fn get_name_from_index_info(&self, info: IndexInfoId) -> String {
         let declaration = self.index_info(info).declaration;
         if declaration.is_some() {
-            return declaration_name_to_string(declaration.parameters().to_vec()[0].name());
+            return declaration_name_to_string(
+                self.ast,
+                declaration.parameters(self.ast).to_vec()[0].name(self.ast),
+            );
         }
         "x".to_string()
     }

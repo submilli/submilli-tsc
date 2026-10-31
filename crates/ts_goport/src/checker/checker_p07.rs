@@ -55,14 +55,15 @@ impl Checker {
 }
 
 // Go: checker/checker.go:5939 isNotOverload
-pub fn is_not_overload(node: Node) -> bool {
-    !is_function_declaration(node) && !is_method_declaration(node) || node.body().is_some()
+pub fn is_not_overload(ast: &Ast, node: Node) -> bool {
+    !is_function_declaration(ast, node) && !is_method_declaration(ast, node)
+        || node.body(ast).is_some()
 }
 
 impl Checker {
     // Go: checker/checker.go:5947 checkVariableStatement
     pub fn check_variable_statement(&mut self, node: Node) {
-        let declaration_list = node.declaration_list();
+        let declaration_list = node.declaration_list(self.ast);
         if !self.check_grammar_modifiers(node)
             && !self.check_grammar_variable_declaration_list(declaration_list)
         {
@@ -73,7 +74,7 @@ impl Checker {
 
     // Go: checker/checker.go:5956 checkVariableDeclarationList
     pub fn check_variable_declaration_list(&mut self, node: Node) {
-        self.check_source_elements(node.declarations().nodes());
+        self.check_source_elements(node.declarations(self.ast).nodes(self.ast));
     }
 
     // Go: checker/checker.go:5964 checkVariableDeclaration
@@ -85,29 +86,29 @@ impl Checker {
     // Check variable, parameter, or property declaration
     // Go: checker/checker.go:5973 checkVariableLikeDeclaration
     pub fn check_variable_like_declaration(&mut self, node: Node) {
-        let name = node.name();
+        let name = node.name(self.ast);
         if name.is_nil() {
             return; // Missing array binding elements have no name
         }
-        let type_node = node.type_();
-        let initializer = node.initializer();
-        if !is_binding_element(node) {
+        let type_node = node.type_(self.ast);
+        let initializer = node.initializer(self.ast);
+        if !is_binding_element(self.ast, node) {
             self.check_source_element(type_node);
         }
         // For a computed property, just check the initializer and exit
         // Do not use hasDynamicName here, because that returns false for well known symbols.
         // We want to perform checkComputedPropertyName for all computed properties, including
         // well known symbols.
-        if is_computed_property_name(name) {
+        if is_computed_property_name(self.ast, name) {
             self.check_computed_property_name(name);
             if initializer.is_some() {
                 self.check_expression_cached(initializer);
             }
         }
-        if is_binding_element(node) {
-            let prop_name = node.property_name();
+        if is_binding_element(self.ast, node) {
+            let prop_name = node.property_name(self.ast);
 
-            if prop_name.is_some() && is_private_identifier(prop_name) {
+            if prop_name.is_some() && is_private_identifier(self.ast, prop_name) {
                 self.grammar_error_on_node(
                     prop_name,
                     diag::Private_identifiers_cannot_be_used_in_destructuring_patterns,
@@ -116,9 +117,12 @@ impl Checker {
             }
 
             if prop_name.is_some()
-                && is_identifier(node.name())
-                && is_part_of_parameter_declaration(node)
-                && node_is_missing(get_containing_function(node).body())
+                && is_identifier(self.ast, node.name(self.ast))
+                && is_part_of_parameter_declaration(self.ast, node)
+                && node_is_missing(
+                    self.ast,
+                    get_containing_function(self.ast, node).body(self.ast),
+                )
             {
                 // type F = ({a: string}) => void;
                 //               ^^^^^^
@@ -128,19 +132,19 @@ impl Checker {
                 return;
             }
             // check computed properties inside property names of binding elements
-            if prop_name.is_some() && is_computed_property_name(prop_name) {
+            if prop_name.is_some() && is_computed_property_name(self.ast, prop_name) {
                 self.check_computed_property_name(prop_name);
             }
             // check private/protected variable access
-            let parent = node.parent().parent();
-            let parent_check_mode = if has_dot_dot_dot_token(node) {
+            let parent = node.parent(self.ast).parent(self.ast);
+            let parent_check_mode = if has_dot_dot_dot_token(self.ast, node) {
                 CheckMode::REST_BINDING_ELEMENT
             } else {
                 CheckMode::NORMAL
             };
             let parent_type = self.get_type_for_binding_element_parent(parent, parent_check_mode);
-            let prop_name_name = node.property_name_or_name();
-            if parent_type.is_some() && !is_binding_pattern(prop_name_name) {
+            let prop_name_name = node.property_name_or_name(self.ast);
+            if parent_type.is_some() && !is_binding_pattern(self.ast, prop_name_name) {
                 let expr_type = self.get_literal_type_from_property_name(prop_name_name);
                 if self.is_type_usable_as_property_name(expr_type) {
                     let name_text = self.get_property_name_from_type(expr_type);
@@ -152,8 +156,9 @@ impl Checker {
                             false,     /*isSelfTypeAccess*/
                         );
                         // A destructuring is never a write-only reference.
-                        let is_super = parent.initializer().is_some()
-                            && parent.initializer().kind() == SyntaxKind::SuperKeyword;
+                        let is_super = parent.initializer(self.ast).is_some()
+                            && parent.initializer(self.ast).kind(self.ast)
+                                == SyntaxKind::SuperKeyword;
                         self.check_property_accessibility(
                             node,
                             is_super,
@@ -166,25 +171,32 @@ impl Checker {
             }
         }
         // For a binding pattern, check contained binding elements
-        if is_binding_pattern(name) {
-            self.check_source_elements(name.elements());
+        if is_binding_pattern(self.ast, name) {
+            self.check_source_elements(name.elements(self.ast));
         }
         // For a parameter declaration with an initializer, error and exit if the containing function doesn't have a body
         if initializer.is_some()
-            && is_part_of_parameter_declaration(node)
-            && node_is_missing(get_containing_function(node).body())
+            && is_part_of_parameter_declaration(self.ast, node)
+            && node_is_missing(
+                self.ast,
+                get_containing_function(self.ast, node).body(self.ast),
+            )
         {
             self.error(node, diag::A_parameter_initializer_is_only_allowed_in_a_function_or_constructor_implementation, vec![]);
             return;
         }
         // For a binding pattern, validate the initializer and exit
-        if is_binding_pattern(name) {
-            if is_in_ambient_or_type_node(node) {
+        if is_binding_pattern(self.ast, name) {
+            if is_in_ambient_or_type_node(self.ast, node) {
                 return;
             }
             let need_check_initializer = initializer.is_some()
-                && node.parent().parent().kind() != SyntaxKind::ForInStatement;
-            let need_check_widened_type = !name.elements().iter().any(|n| n.name().is_some());
+                && node.parent(self.ast).parent(self.ast).kind(self.ast)
+                    != SyntaxKind::ForInStatement;
+            let need_check_widened_type = !name
+                .elements(self.ast)
+                .iter()
+                .any(|n| n.name(self.ast).is_some());
             if need_check_initializer || need_check_widened_type {
                 // Don't validate for-in initializer as it is already an error
                 let widened_type = self.get_widened_type_for_variable_like_declaration(
@@ -209,7 +221,7 @@ impl Checker {
                 }
                 // check the binding pattern with empty elements
                 if need_check_widened_type {
-                    if is_array_binding_pattern(name) {
+                    if is_array_binding_pattern(self.ast, name) {
                         let undefined_type = self.undefined_type;
                         self.check_iterated_type_or_element_type(
                             IterationUse::DESTRUCTURING,
@@ -225,7 +237,7 @@ impl Checker {
             return;
         }
         let symbol = self.get_symbol_of_declaration(node);
-        if is_big_int_literal(name) {
+        if is_big_int_literal(self.ast, name) {
             self.error(
                 name,
                 diag::A_bigint_literal_cannot_be_used_as_a_property_name,
@@ -237,7 +249,9 @@ impl Checker {
         if node == self.sym(symbol).value_declaration {
             // Node is the primary declaration of the symbol, just validate the initializer
             // Don't validate for-in initializer as it is already an error
-            if initializer.is_some() && !is_for_in_statement(node.parent().parent()) {
+            if initializer.is_some()
+                && !is_for_in_statement(self.ast, node.parent(self.ast).parent(self.ast))
+            {
                 let initializer_type = self.check_expression_cached(initializer);
                 self.check_type_assignable_to_and_optionally_elaborate(
                     initializer_type,
@@ -332,7 +346,7 @@ impl Checker {
                 let mut some = false;
                 for &d in &declarations {
                     if d != node
-                        && is_variable_like(d)
+                        && is_variable_like(self.ast, d)
                         && !self.are_declaration_flags_identical(d, node)
                     {
                         some = true;
@@ -343,7 +357,7 @@ impl Checker {
                     self.error(
                         name,
                         diag::All_declarations_of_0_must_have_identical_modifiers,
-                        args![declaration_name_to_string(name)],
+                        args![declaration_name_to_string(self.ast, name)],
                     );
                 }
             }
@@ -383,17 +397,19 @@ impl Checker {
                 self.error(
                     name,
                     diag::All_declarations_of_0_must_have_identical_modifiers,
-                    args![declaration_name_to_string(name)],
+                    args![declaration_name_to_string(self.ast, name)],
                 );
             }
         }
-        if !is_property_declaration(node) && !is_property_signature_declaration(node) {
+        if !is_property_declaration(self.ast, node)
+            && !is_property_signature_declaration(self.ast, node)
+        {
             // We know we don't have a binding pattern or computed name here
             self.check_exports_on_merged_declarations(node);
-            if is_variable_declaration(node) || is_binding_element(node) {
+            if is_variable_declaration(self.ast, node) || is_binding_element(self.ast, node) {
                 self.check_var_declared_names_not_shadowed(node);
             }
-            self.check_collisions_for_declaration_name(node, node.name());
+            self.check_collisions_for_declaration_name(node, node.name(self.ast));
         }
     }
 
@@ -405,15 +421,15 @@ impl Checker {
         next_declaration: Node,
         next_type: TypeId,
     ) {
-        let next_declaration_name = get_name_of_declaration(next_declaration);
-        let message = if is_property_declaration(next_declaration)
-            || is_property_signature_declaration(next_declaration)
+        let next_declaration_name = get_name_of_declaration(self.ast, next_declaration);
+        let message = if is_property_declaration(self.ast, next_declaration)
+            || is_property_signature_declaration(self.ast, next_declaration)
         {
             diag::Subsequent_property_declarations_must_have_the_same_type_Property_0_must_be_of_type_1_but_here_has_type_2
         } else {
             diag::Subsequent_variable_declarations_must_have_the_same_type_Variable_0_must_be_of_type_1_but_here_has_type_2
         };
-        let decl_name = declaration_name_to_string(next_declaration_name);
+        let decl_name = declaration_name_to_string(self.ast, next_declaration_name);
         let first_type_string = self.type_to_string(first_type);
         let next_type_string = self.type_to_string(next_type);
         // PORT: Go calls `c.error` (which adds the diagnostic) and then mutates
@@ -422,12 +438,14 @@ impl Checker {
         // diagnostic is added afterwards. `c.error` is exactly
         // `NewDiagnosticForNode` + `addDiagnostic`, so the result is the same.
         let mut err = new_diagnostic_for_node(
+            self.ast,
             next_declaration_name,
             message,
             args![decl_name, first_type_string, next_type_string],
         );
         if first_declaration.is_some() {
             err.add_related_info(Some(create_diagnostic_for_node(
+                self.ast,
                 first_declaration,
                 diag::X_0_was_also_declared_here,
                 args![decl_name],
@@ -467,26 +485,26 @@ impl Checker {
         if self
             .get_combined_node_flags_cached(node)
             .intersects(NodeFlags::BLOCK_SCOPED)
-            || is_part_of_parameter_declaration(node)
+            || is_part_of_parameter_declaration(self.ast, node)
         {
             return;
         }
         // NOTE: in ES6 spec initializer is required in variable declarations where name is binding pattern
         // so we'll always treat binding elements as initialized
         let symbol = self.get_symbol_of_declaration(node);
-        let name = node.name();
+        let name = node.name(self.ast);
         if self
             .sym(symbol)
             .flags
             .intersects(SymbolFlags::FUNCTION_SCOPED_VARIABLE)
         {
-            if !is_identifier(name) {
+            if !is_identifier(self.ast, name) {
                 panic!("Identifier expected");
             }
             let local_declaration_symbol = (self.resolve_name.clone())(
                 self,
                 node,
-                name.text(),
+                name.text(self.ast),
                 SymbolFlags::VARIABLE,
                 None,  /*nameNotFoundMessage*/
                 false, /*isUse*/
@@ -504,22 +522,24 @@ impl Checker {
                     .intersects(NodeFlags::BLOCK_SCOPED)
                 {
                     let var_decl_list = find_ancestor_kind(
+                        self.ast,
                         self.sym(local_declaration_symbol).value_declaration,
                         SyntaxKind::VariableDeclarationList,
                     );
                     let mut container = Node::NIL;
-                    if is_variable_statement(var_decl_list.parent())
-                        && var_decl_list.parent().parent().is_some()
+                    if is_variable_statement(self.ast, var_decl_list.parent(self.ast))
+                        && var_decl_list.parent(self.ast).parent(self.ast).is_some()
                     {
-                        container = var_decl_list.parent().parent();
+                        container = var_decl_list.parent(self.ast).parent(self.ast);
                     }
                     // names of block-scoped and function scoped variables can collide only
                     // if block scoped variable is defined in the function\module\source file scope (because of variable hoisting)
                     let names_share_scope = container.is_some()
-                        && (is_block(container) && is_function_like(container.parent())
-                            || is_module_block(container)
-                            || is_module_declaration(container)
-                            || is_source_file(container));
+                        && (is_block(self.ast, container)
+                            && is_function_like(self.ast, container.parent(self.ast))
+                            || is_module_block(self.ast, container)
+                            || is_module_declaration(self.ast, container)
+                            || is_source_file(self.ast, container));
                     // here we know that function scoped variable is "shadowed" by block scoped one
                     // a var declaration can't hoist past a lexical declaration and it results in a SyntaxError at runtime
                     if !names_share_scope {
@@ -963,7 +983,7 @@ impl Checker {
         if self.serialization_level >= MAX_SERIALIZATION_LEVEL {
             return;
         }
-        if let Some(stored) = self.diagnostics.lookup(reported) {
+        if let Some(stored) = self.diagnostics.lookup(self.ast, reported) {
             for d in related {
                 stored.add_related_info(Some(d));
             }
@@ -1391,7 +1411,7 @@ impl Checker {
                     resolver.must_be_a_method_diagnostic
                 };
                 self.report_diagnostic(
-                    new_diagnostic_for_node(error_node, diagnostic, args![method_name]),
+                    new_diagnostic_for_node(self.ast, error_node, diagnostic, args![method_name]),
                     diagnostic_output,
                 );
             }
@@ -1505,6 +1525,7 @@ impl Checker {
             if error_node.is_some() {
                 self.report_diagnostic(
                     new_diagnostic_for_node(
+                        self.ast,
                         error_node,
                         resolver.must_have_a_value_diagnostic,
                         args![method_name],

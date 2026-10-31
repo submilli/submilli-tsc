@@ -330,20 +330,26 @@ impl ModuleSpecifierGenerationHost for ProgramHost {
         }
     }
 
-    fn get_default_resolution_mode_for_file(&self, file: Node) -> ResolutionMode {
-        crate::program::get_default_resolution_mode_for_file(file)
+    fn get_default_resolution_mode_for_file(&self, ast: &Ast, file: Node) -> ResolutionMode {
+        crate::program::get_default_resolution_mode_for_file(ast, file)
     }
 
     fn get_resolved_module_from_module_specifier(
         &self,
+        ast: &Ast,
         file: Node,
         module_specifier: Node,
     ) -> Option<ResolvedModule> {
-        crate::program::get_resolved_module_from_module_specifier(file, module_specifier)
+        crate::program::get_resolved_module_from_module_specifier(ast, file, module_specifier)
     }
 
-    fn get_mode_for_usage_location(&self, file: Node, module_specifier: Node) -> ResolutionMode {
-        crate::program::get_mode_for_usage_location(file, module_specifier)
+    fn get_mode_for_usage_location(
+        &self,
+        ast: &Ast,
+        file: Node,
+        module_specifier: Node,
+    ) -> ResolutionMode {
+        crate::program::get_mode_for_usage_location(ast, file, module_specifier)
     }
 }
 
@@ -361,6 +367,7 @@ mod tests {
     // first spelling.
     #[test]
     fn a_package_json_lookup_keeps_the_spelling_of_its_directory() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!(
             "goport-package-directory-spelling-{}",
             std::process::id()
@@ -380,6 +387,7 @@ mod tests {
         }
         let dir = dir.to_string_lossy().replace('\\', "/");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
         )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
@@ -418,6 +426,7 @@ mod tests {
     // the frontend resolver and reads the OS file system.
     #[test]
     fn a_loading_thread_lookup_reads_the_package_json_of_the_program() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!(
             "goport-package-json-program-read-{}",
             std::process::id()
@@ -440,6 +449,7 @@ mod tests {
         }
         let dir = dir.to_string_lossy().replace('\\', "/");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
         )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));

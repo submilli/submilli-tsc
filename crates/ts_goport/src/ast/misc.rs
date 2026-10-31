@@ -18,7 +18,7 @@ use crate::prelude::*;
 // symbol is passed in. The result is the SourceFile node (`Node::NIL` for
 // Go nil).
 #[must_use]
-pub fn get_source_file_of_symbol(symbols: &SymbolArena, symbol: SymbolId) -> Node {
+pub fn get_source_file_of_symbol(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> Node {
     go_assert!(symbol.is_some(), "Expected a symbol");
     let mut s = symbols.sym(symbol);
     if s.flags.intersects(SymbolFlags::TRANSIENT) {
@@ -44,7 +44,7 @@ pub fn get_source_file_of_symbol(symbols: &SymbolArena, symbol: SymbolId) -> Nod
             "Prototype parent has no declarations"
         );
     }
-    let file = get_source_file_of_node(s.declarations[0]);
+    let file = get_source_file_of_node(ast, s.declarations[0]);
     go_assert!(file.is_some(), "File-bound declaration has no source file");
     file
 }
@@ -58,11 +58,11 @@ impl Symbol {
 
     // Go: ast/symbol.go:150 IsStatic
     #[must_use]
-    pub fn is_static(&self) -> bool {
+    pub fn is_static(&self, ast: &Ast) -> bool {
         if self.value_declaration.is_nil() {
             return false;
         }
-        let modifier_flags = self.value_declaration.modifier_flags();
+        let modifier_flags = self.value_declaration.modifier_flags(ast);
         modifier_flags.intersects(ModifierFlags::STATIC)
     }
 
@@ -114,8 +114,8 @@ pub const INTERNAL_SYMBOL_NAME_THIS: &str = "this";
 
 // Go: ast/symbol.go:195 SymbolName
 #[must_use]
-pub fn symbol_name(symbols: &SymbolArena, symbol: SymbolId) -> String {
-    symbol_name_str(symbols, symbol).to_string()
+pub fn symbol_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> String {
+    symbol_name_str(ast, symbols, symbol).to_string()
 }
 
 /// `symbol_name` as the interned text, with no new String.
@@ -123,12 +123,12 @@ pub fn symbol_name(symbols: &SymbolArena, symbol: SymbolId) -> String {
 // only read the text (the node builder's `len(ast.SymbolName(...))`) use
 // this.
 #[must_use]
-pub fn symbol_name_str(symbols: &SymbolArena, symbol: SymbolId) -> &'static str {
+pub fn symbol_name_str(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> &'static str {
     let s = symbols.sym(symbol);
     if s.value_declaration.is_some()
-        && is_private_identifier_class_element_declaration(s.value_declaration)
+        && is_private_identifier_class_element_declaration(ast, s.value_declaration)
     {
-        return s.value_declaration.name().text();
+        return s.value_declaration.name(ast).text(ast);
     }
     s.name.as_str()
 }
@@ -764,9 +764,9 @@ impl DiagnosticsCollection {
     // Go: ast/diagnostic.go:269 Add
     // #4825: returns the stored diagnostic: an equal one that is already
     // stored, or `diagnostic`.
-    pub fn add(&mut self, diagnostic: Diagnostic) -> &mut Diagnostic {
-        let key = get_diagnostic_location_key(&diagnostic);
-        if let Some(existing) = self.find_equal(key, &diagnostic) {
+    pub fn add(&mut self, ast: &Ast, diagnostic: Diagnostic) -> &mut Diagnostic {
+        let key = get_diagnostic_location_key(ast, &diagnostic);
+        if let Some(existing) = self.find_equal(ast, key, &diagnostic) {
             return &mut self.diagnostics[existing];
         }
         let id = self.diagnostics.len();
@@ -791,7 +791,7 @@ impl DiagnosticsCollection {
             self.non_file_diagnostics_sorted = false;
         }
         if super::file_version::any_freeable_published() {
-            note_file_names(&mut self.stored_file_names, &diagnostic);
+            note_file_names(ast, &mut self.stored_file_names, &diagnostic);
         }
         self.diagnostics.push(diagnostic);
         &mut self.diagnostics[id]
@@ -800,8 +800,13 @@ impl DiagnosticsCollection {
     // The equal-diagnostic search at the start of Go `Add` (#4825).
     // PORT: split out so `add` can return the stored entry after the search
     // borrows end.
-    fn find_equal(&self, key: DiagnosticLocationKey, diagnostic: &Diagnostic) -> Option<usize> {
-        let path = |d: &Diagnostic| stored_diagnostic_path(&self.stored_file_names, d);
+    fn find_equal(
+        &self,
+        ast: &Ast,
+        key: DiagnosticLocationKey,
+        diagnostic: &Diagnostic,
+    ) -> Option<usize> {
+        let path = |d: &Diagnostic| stored_diagnostic_path(ast, &self.stored_file_names, d);
         let existing = *self.diagnostic_index.get(&key)?;
         if equal_diagnostics_by(&self.diagnostics[existing], diagnostic, &path) {
             return Some(existing);
@@ -819,16 +824,16 @@ impl DiagnosticsCollection {
     // PORT: returns the stored diagnostic (Go returns the pointer).
     // `diagnostic` can be a copy of a stored one, so its path is read as a
     // stored one's.
-    pub fn lookup(&mut self, diagnostic: &Diagnostic) -> Option<&mut Diagnostic> {
+    pub fn lookup(&mut self, ast: &Ast, diagnostic: &Diagnostic) -> Option<&mut Diagnostic> {
         let diagnostics = if diagnostic.file().is_some() {
-            self.get_diagnostics_for_file_locked(stored_diagnostic_path(
-                &self.stored_file_names,
-                diagnostic,
-            ))
+            self.get_diagnostics_for_file_locked(
+                ast,
+                stored_diagnostic_path(ast, &self.stored_file_names, diagnostic),
+            )
         } else {
-            self.get_global_diagnostics_locked()
+            self.get_global_diagnostics_locked(ast)
         };
-        let path = |d: &Diagnostic| stored_diagnostic_path(&self.stored_file_names, d);
+        let path = |d: &Diagnostic| stored_diagnostic_path(ast, &self.stored_file_names, d);
         // Go slices.BinarySearchFunc: the first index where cmp >= 0.
         let i = diagnostics.partition_point(|&d| {
             compare_diagnostics_by(&self.diagnostics[d], diagnostic, &path) < 0
@@ -842,17 +847,18 @@ impl DiagnosticsCollection {
     }
 
     // Go: ast/diagnostic.go:346 GetGlobalDiagnostics
-    pub fn get_global_diagnostics(&mut self) -> Vec<Diagnostic> {
-        let ids = self.get_global_diagnostics_locked();
+    pub fn get_global_diagnostics(&mut self, ast: &Ast) -> Vec<Diagnostic> {
+        let ids = self.get_global_diagnostics_locked(ast);
         ids.iter().map(|&id| self.diagnostics[id].clone()).collect()
     }
 
     // Go: ast/diagnostic.go:353 getGlobalDiagnosticsLocked
     // PORT: returns positions in `diagnostics` (Go returns the pointers).
-    fn get_global_diagnostics_locked(&mut self) -> Vec<usize> {
+    fn get_global_diagnostics_locked(&mut self, ast: &Ast) -> Vec<usize> {
         if !self.non_file_diagnostics_sorted {
             // Go: ast/diagnostic.go:355 slices.SortStableFunc(c.nonFileDiagnostics, CompareDiagnostics)
             sort_diagnostic_ids(
+                ast,
                 &mut self.non_file_diagnostics,
                 &self.diagnostics,
                 &self.stored_file_names,
@@ -864,14 +870,18 @@ impl DiagnosticsCollection {
 
     // Go: ast/diagnostic.go:361 GetDiagnosticsForFile
     // #4825: takes the source file, not its name.
-    pub fn get_diagnostics_for_file(&mut self, file: Node) -> Vec<Diagnostic> {
-        self.get_diagnostics_for_file_name(source_file_file_name(file))
+    pub fn get_diagnostics_for_file(&mut self, ast: &Ast, file: Node) -> Vec<Diagnostic> {
+        self.get_diagnostics_for_file_name(ast, source_file_file_name(ast, file))
     }
 
     /// `get_diagnostics_for_file` for the file named `name` (see
     /// `file_names`).
-    pub fn get_diagnostics_for_file_name(&mut self, name: &'static str) -> Vec<Diagnostic> {
-        let ids = self.get_diagnostics_for_file_locked(name);
+    pub fn get_diagnostics_for_file_name(
+        &mut self,
+        ast: &Ast,
+        name: &'static str,
+    ) -> Vec<Diagnostic> {
+        let ids = self.get_diagnostics_for_file_locked(ast, name);
         ids.iter().map(|&id| self.diagnostics[id].clone()).collect()
     }
 
@@ -884,11 +894,11 @@ impl DiagnosticsCollection {
     // Go: ast/diagnostic.go:368 getDiagnosticsForFileLocked
     // PORT: returns positions in `diagnostics` (Go returns the pointers).
     // Takes the file name, the key of the lists.
-    fn get_diagnostics_for_file_locked(&mut self, path: &'static str) -> Vec<usize> {
+    fn get_diagnostics_for_file_locked(&mut self, ast: &Ast, path: &'static str) -> Vec<usize> {
         if !self.file_diagnostics_sorted.contains(path) {
             if let Some(ids) = self.file_diagnostics.get_mut(path) {
                 // Go: ast/diagnostic.go:371 slices.SortStableFunc(c.fileDiagnostics[path], CompareDiagnostics)
-                sort_diagnostic_ids(ids, &self.diagnostics, &self.stored_file_names);
+                sort_diagnostic_ids(ast, ids, &self.diagnostics, &self.stored_file_names);
             }
             self.file_diagnostics_sorted.insert(path);
         }
@@ -897,7 +907,7 @@ impl DiagnosticsCollection {
 
     // Go: ast/diagnostic.go:377 GetDiagnostics
     #[must_use]
-    pub fn get_diagnostics(&self) -> Vec<Diagnostic> {
+    pub fn get_diagnostics(&self, ast: &Ast) -> Vec<Diagnostic> {
         let mut diagnostics: Vec<Diagnostic> = Vec::with_capacity(self.count as usize);
         let lists =
             std::iter::once(&self.non_file_diagnostics).chain(self.file_diagnostics.values());
@@ -905,7 +915,7 @@ impl DiagnosticsCollection {
             diagnostics.extend(ids.iter().map(|&id| self.diagnostics[id].clone()));
         }
         // Go: ast/diagnostic.go:386 slices.SortFunc(diagnostics, CompareDiagnostics)
-        let path = |d: &Diagnostic| stored_diagnostic_path(&self.stored_file_names, d);
+        let path = |d: &Diagnostic| stored_diagnostic_path(ast, &self.stored_file_names, d);
         crate::gostd::slices::sort_func(&mut diagnostics, |a, b| {
             compare_diagnostics_by(a, b, &path)
         });
@@ -917,11 +927,12 @@ impl DiagnosticsCollection {
 // positions in `diagnostics`, with the paths of `stored_file_names`
 // (`stored_diagnostic_path`).
 fn sort_diagnostic_ids(
+    ast: &Ast,
     ids: &mut [usize],
     diagnostics: &[Diagnostic],
     stored_file_names: &FxHashMap<Node, &'static str>,
 ) {
-    let path = |d: &Diagnostic| stored_diagnostic_path(stored_file_names, d);
+    let path = |d: &Diagnostic| stored_diagnostic_path(ast, stored_file_names, d);
     crate::gostd::slices::sort_stable_func(ids, |&a, &b| {
         compare_diagnostics_by(&diagnostics[a], &diagnostics[b], &path)
     });
@@ -932,15 +943,19 @@ fn sort_diagnostic_ids(
 /// `compare_diagnostics` read) to `stored_file_names`. Called when
 /// `diagnostic` is stored, while its files are alive. A factory-made
 /// source file is left out: its name is read from it, as before.
-fn note_file_names(stored_file_names: &mut FxHashMap<Node, &'static str>, diagnostic: &Diagnostic) {
+fn note_file_names(
+    ast: &Ast,
+    stored_file_names: &mut FxHashMap<Node, &'static str>,
+    diagnostic: &Diagnostic,
+) {
     let file = diagnostic.file();
     if file.is_some() && !super::is_synthetic_node(file) {
         stored_file_names
             .entry(file)
-            .or_insert_with(|| source_file_file_name(file));
+            .or_insert_with(|| source_file_file_name(ast, file));
     }
     for related in diagnostic.related_information() {
-        note_file_names(stored_file_names, related);
+        note_file_names(ast, stored_file_names, related);
     }
 }
 
@@ -949,6 +964,7 @@ fn note_file_names(stored_file_names: &mut FxHashMap<Node, &'static str>, diagno
 /// not read a file version that died after `add`. Else the name of the
 /// file.
 fn stored_diagnostic_path(
+    ast: &Ast,
     stored_file_names: &FxHashMap<Node, &'static str>,
     d: &Diagnostic,
 ) -> &'static str {
@@ -957,7 +973,7 @@ fn stored_diagnostic_path(
     {
         return name;
     }
-    get_diagnostic_path(d)
+    get_diagnostic_path(ast, d)
 }
 
 // Go: ast/diagnostic.go:312 diagnosticLocationKey (#4825)
@@ -974,9 +990,9 @@ struct DiagnosticLocationKey {
 // Go: ast/diagnostic.go:318 getDiagnosticLocationKey (#4825)
 // PORT: `get_diagnostic_path` is the Go path part: the file name, or "" when
 // there is no file.
-fn get_diagnostic_location_key(diagnostic: &Diagnostic) -> DiagnosticLocationKey {
+fn get_diagnostic_location_key(ast: &Ast, diagnostic: &Diagnostic) -> DiagnosticLocationKey {
     DiagnosticLocationKey {
-        path: get_diagnostic_path(diagnostic),
+        path: get_diagnostic_path(ast, diagnostic),
         pos: diagnostic.pos(),
         end: diagnostic.end(),
         code: diagnostic.code(),
@@ -986,17 +1002,17 @@ fn get_diagnostic_location_key(diagnostic: &Diagnostic) -> DiagnosticLocationKey
 // Go: ast/diagnostic.go:390 getDiagnosticPath
 // PORT: returns `&'static str` (file names live for the program).
 #[must_use]
-pub fn get_diagnostic_path(d: &Diagnostic) -> &'static str {
+pub fn get_diagnostic_path(ast: &Ast, d: &Diagnostic) -> &'static str {
     if d.file().is_some() {
-        return source_file_file_name(d.file());
+        return source_file_file_name(ast, d.file());
     }
     ""
 }
 
 // Go: ast/diagnostic.go:397 EqualDiagnostics
 #[must_use]
-pub fn equal_diagnostics(d1: &Diagnostic, d2: &Diagnostic) -> bool {
-    equal_diagnostics_by(d1, d2, &get_diagnostic_path)
+pub fn equal_diagnostics(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> bool {
+    equal_diagnostics_by(d1, d2, &|d| get_diagnostic_path(ast, d))
 }
 
 /// `equal_diagnostics` with Go `getDiagnosticPath` read by `path`
@@ -1020,8 +1036,8 @@ fn equal_diagnostics_by<P: Fn(&Diagnostic) -> &'static str>(
 
 // Go: ast/diagnostic.go:405 EqualDiagnosticsNoRelatedInfo
 #[must_use]
-pub fn equal_diagnostics_no_related_info(d1: &Diagnostic, d2: &Diagnostic) -> bool {
-    equal_diagnostics_no_related_info_by(d1, d2, &get_diagnostic_path)
+pub fn equal_diagnostics_no_related_info(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> bool {
+    equal_diagnostics_no_related_info_by(d1, d2, &|d| get_diagnostic_path(ast, d))
 }
 
 /// `equal_diagnostics_no_related_info` with Go `getDiagnosticPath` read by
@@ -1157,8 +1173,8 @@ fn compare_related_info<P: Fn(&Diagnostic) -> &'static str>(
 
 // Go: ast/diagnostic.go:482 CompareDiagnostics
 #[must_use]
-pub fn compare_diagnostics(d1: &Diagnostic, d2: &Diagnostic) -> i32 {
-    compare_diagnostics_by(d1, d2, &get_diagnostic_path)
+pub fn compare_diagnostics(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> i32 {
+    compare_diagnostics_by(d1, d2, &|d| get_diagnostic_path(ast, d))
 }
 
 /// `compare_diagnostics` with Go `getDiagnosticPath` read by `path`
@@ -1184,8 +1200,8 @@ fn compare_diagnostics_by<P: Fn(&Diagnostic) -> &'static str>(
 /// (`get_diagnostic_path`) compare equal: the compares after the path.
 /// `program::sort_and_deduplicate_diagnostics` ranks each file name once.
 #[must_use]
-pub fn compare_diagnostics_after_path(d1: &Diagnostic, d2: &Diagnostic) -> i32 {
-    compare_diagnostics_after_path_by(d1, d2, &get_diagnostic_path)
+pub fn compare_diagnostics_after_path(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> i32 {
+    compare_diagnostics_after_path_by(d1, d2, &|d| get_diagnostic_path(ast, d))
 }
 
 /// `compare_diagnostics_by` after the path compare.
@@ -1253,27 +1269,27 @@ fn compare_diagnostics_after_path_by<P: Fn(&Diagnostic) -> &'static str>(
 // ---------------------------------------------------------------------------
 
 // Go: ast/precedence.go:189 getOperator
-fn get_operator(expression: Node) -> SyntaxKind {
-    match expression.kind() {
-        SyntaxKind::BinaryExpression => expression.operator_token().kind(),
-        SyntaxKind::PrefixUnaryExpression => expression.operator(),
-        SyntaxKind::PostfixUnaryExpression => expression.operator(),
-        _ => expression.kind(),
+fn get_operator(ast: &Ast, expression: Node) -> SyntaxKind {
+    match expression.kind(ast) {
+        SyntaxKind::BinaryExpression => expression.operator_token(ast).kind(ast),
+        SyntaxKind::PrefixUnaryExpression => expression.operator(ast),
+        SyntaxKind::PostfixUnaryExpression => expression.operator(ast),
+        _ => expression.kind(ast),
     }
 }
 
 // Go: ast/precedence.go:203 GetExpressionPrecedence
 // Gets the precedence of an expression
 #[must_use]
-pub fn get_expression_precedence(expression: Node) -> OperatorPrecedence {
-    let operator = get_operator(expression);
+pub fn get_expression_precedence(ast: &Ast, expression: Node) -> OperatorPrecedence {
+    let operator = get_operator(ast, expression);
     let mut flags = OperatorPrecedenceFlags::NONE;
-    if expression.kind() == SyntaxKind::NewExpression && expression.argument_list().is_nil() {
+    if expression.kind(ast) == SyntaxKind::NewExpression && expression.argument_list(ast).is_nil() {
         flags = OperatorPrecedenceFlags::NEW_WITHOUT_ARGUMENTS;
-    } else if is_optional_chain(expression) {
+    } else if is_optional_chain(ast, expression) {
         flags = OperatorPrecedenceFlags::OPTIONAL_CHAIN;
     }
-    get_operator_precedence(expression.kind(), operator, flags)
+    get_operator_precedence(expression.kind(ast), operator, flags)
 }
 
 // Go: ast/precedence.go:223 GetOperatorPrecedence
@@ -1424,23 +1440,23 @@ pub fn get_binary_operator_precedence(operator_kind: SyntaxKind) -> OperatorPrec
 // Go: ast/precedence.go:370 GetLeftmostExpression
 // Gets the leftmost expression of an expression, e.g. `a` in `a.b`, `a[b]`, `a++`, `a+b`, `a?b:c`, `a as B`, etc.
 #[must_use]
-pub fn get_leftmost_expression(mut node: Node, stop_at_call_expressions: bool) -> Node {
+pub fn get_leftmost_expression(ast: &Ast, mut node: Node, stop_at_call_expressions: bool) -> Node {
     loop {
-        match node.kind() {
+        match node.kind(ast) {
             SyntaxKind::PostfixUnaryExpression => {
-                node = node.operand();
+                node = node.operand(ast);
                 continue;
             }
             SyntaxKind::BinaryExpression => {
-                node = node.left();
+                node = node.left(ast);
                 continue;
             }
             SyntaxKind::ConditionalExpression => {
-                node = node.condition();
+                node = node.condition(ast);
                 continue;
             }
             SyntaxKind::TaggedTemplateExpression => {
-                node = node.tag();
+                node = node.tag(ast);
                 continue;
             }
             SyntaxKind::CallExpression
@@ -1451,10 +1467,10 @@ pub fn get_leftmost_expression(mut node: Node, stop_at_call_expressions: bool) -
             | SyntaxKind::PartiallyEmittedExpression
             | SyntaxKind::SatisfiesExpression => {
                 // Go: `case KindCallExpression: if stopAtCallExpressions { return node }; fallthrough`
-                if node.kind() == SyntaxKind::CallExpression && stop_at_call_expressions {
+                if node.kind(ast) == SyntaxKind::CallExpression && stop_at_call_expressions {
                     return node;
                 }
-                node = node.expression();
+                node = node.expression(ast);
                 continue;
             }
             _ => {}
@@ -1466,16 +1482,16 @@ pub fn get_leftmost_expression(mut node: Node, stop_at_call_expressions: bool) -
 // Go: ast/precedence.go:655 GetTypeNodePrecedence
 // Gets the precedence of a TypeNode
 #[must_use]
-pub fn get_type_node_precedence(n: Node) -> TypePrecedence {
-    type_node_precedence_of_kind(n, n.kind())
+pub fn get_type_node_precedence(ast: &Ast, n: Node) -> TypePrecedence {
+    type_node_precedence_of_kind(ast, n, n.kind(ast))
 }
 
 /// `get_type_node_precedence` of `n`, whose kind `kind` the caller has read.
 // PERF: printfast1. A factory node reads its kind in the thread's arena;
 // `Printer::emit_type_node` reads it once for this and its switch.
 #[must_use]
-pub fn type_node_precedence_of_kind(n: Node, kind: SyntaxKind) -> TypePrecedence {
-    debug_assert_eq!(kind, n.kind());
+pub fn type_node_precedence_of_kind(ast: &Ast, n: Node, kind: SyntaxKind) -> TypePrecedence {
+    debug_assert_eq!(kind, n.kind(ast));
     match kind {
         SyntaxKind::ConditionalType => TypePrecedence::CONDITIONAL,
         SyntaxKind::JsDocOptionalType | SyntaxKind::JsDocVariadicType => TypePrecedence::JS_DOC,
@@ -1484,7 +1500,7 @@ pub fn type_node_precedence_of_kind(n: Node, kind: SyntaxKind) -> TypePrecedence
         SyntaxKind::IntersectionType => TypePrecedence::INTERSECTION,
         SyntaxKind::TypeOperator => TypePrecedence::TYPE_OPERATOR,
         SyntaxKind::InferType => {
-            if n.type_parameter().constraint().is_some() {
+            if n.type_parameter(ast).constraint(ast).is_some() {
                 // `infer T extends U` must be treated as FunctionTypeNode precedence as the `extends` clause eagerly consumes
                 // TypeNode
                 return TypePrecedence::FUNCTION;
@@ -1627,8 +1643,8 @@ pub struct ParameterParts {
 }
 
 /// Go `nil` for an optional child id of the node data of a node in `file`.
-fn child_node(file: usize, id: Option<crate::astdata::NodeId>) -> Node {
-    id.map_or(Node::NIL, |id| Node::new(file, id))
+fn child_node(ast: &Ast, file: usize, id: Option<crate::astdata::NodeId>) -> Node {
+    id.map_or(Node::NIL, |id| Node::new(ast, file, id))
 }
 
 // Go: ast_generated.go:11585 BodyData (read by ast/functionflags.go:13 GetFunctionFlags)
@@ -1639,18 +1655,18 @@ fn child_node(file: usize, id: Option<crate::astdata::NodeId>) -> Node {
 // and the body with one lookup each. Go reads one struct.
 // PORT: here, not in `node.rs`: `node.rs` is a key source of the lib blobs.
 #[must_use]
-pub fn body_data(node: Node) -> Option<BodyData> {
+pub fn body_data(ast: &Ast, node: Node) -> Option<BodyData> {
     use crate::ast::synthetic::with_data;
     use crate::astdata::NodeData;
     let file = node.file_index();
     let parts = |kind, asterisk, body| {
         Some(BodyData {
             kind,
-            asterisk_token: child_node(file, asterisk),
-            body: child_node(file, body),
+            asterisk_token: child_node(ast, file, asterisk),
+            body: child_node(ast, file, body),
         })
     };
-    let data = with_data!(node, |d| match d {
+    let data = with_data!(ast, node, |d| match d {
         NodeData::FunctionDeclaration(d) => {
             parts(SyntaxKind::FunctionDeclaration, d.asterisk_token, d.body)
         }
@@ -1682,9 +1698,9 @@ pub fn body_data(node: Node) -> Option<BodyData> {
         _ => None,
     });
     debug_assert!(
-        data.is_none_or(|d| d.kind == node.kind()
-            && d.body == node.body()
-            && d.asterisk_token == node.asterisk_token()),
+        data.is_none_or(|d| d.kind == node.kind(ast)
+            && d.body == node.body(ast)
+            && d.asterisk_token == node.asterisk_token(ast)),
         "body data"
     );
     data
@@ -1700,22 +1716,22 @@ pub fn body_data(node: Node) -> Option<BodyData> {
 // each. Go reads one struct.
 // PORT: here, not in `node.rs`: `node.rs` is a key source of the lib blobs.
 #[must_use]
-pub fn parameter_parts(node: Node) -> Option<ParameterParts> {
+pub fn parameter_parts(ast: &Ast, node: Node) -> Option<ParameterParts> {
     use crate::ast::synthetic::with_data;
     use crate::astdata::NodeData;
     let file = node.file_index();
-    let parts = with_data!(node, |d| match d {
+    let parts = with_data!(ast, node, |d| match d {
         NodeData::ParameterDeclaration(d) => Some(ParameterParts {
-            dot_dot_dot_token: child_node(file, d.dot_dot_dot_token),
-            question_token: child_node(file, d.question_token),
-            initializer: child_node(file, d.initializer),
+            dot_dot_dot_token: child_node(ast, file, d.dot_dot_dot_token),
+            question_token: child_node(ast, file, d.question_token),
+            initializer: child_node(ast, file, d.initializer),
         }),
         _ => None,
     });
     debug_assert!(
-        parts.is_none_or(|p| p.dot_dot_dot_token == node.dot_dot_dot_token()
-            && p.question_token == node.question_token()
-            && p.initializer == node.initializer()),
+        parts.is_none_or(|p| p.dot_dot_dot_token == node.dot_dot_dot_token(ast)
+            && p.question_token == node.question_token(ast)
+            && p.initializer == node.initializer(ast)),
         "parameter parts"
     );
     parts
@@ -1726,14 +1742,14 @@ pub fn parameter_parts(node: Node) -> Option<ParameterParts> {
 // and then its `AsteriskToken` and `Body` fields. `body_data` reads the kind,
 // the asterisk and the body with one node data load, not one lookup each.
 #[must_use]
-pub fn get_function_flags(node: Node) -> FunctionFlags {
+pub fn get_function_flags(ast: &Ast, node: Node) -> FunctionFlags {
     if node.is_nil() {
         return FunctionFlags::INVALID;
     }
     // Go `node.BodyData()` is non-nil exactly for the kinds that embed
     // `BodyBase` (FunctionDeclaration, MethodDeclaration, Constructor,
     // Get/SetAccessor, FunctionExpression, ArrowFunction, ModuleDeclaration).
-    let Some(data) = body_data(node) else {
+    let Some(data) = body_data(ast, node) else {
         return FunctionFlags::INVALID;
     };
     let mut flags = FunctionFlags::NORMAL;
@@ -1746,7 +1762,7 @@ pub fn get_function_flags(node: Node) -> FunctionFlags {
             if data.kind != SyntaxKind::ArrowFunction && data.asterisk_token.is_some() {
                 flags |= FunctionFlags::GENERATOR;
             }
-            if has_syntactic_modifier(node, ModifierFlags::ASYNC) {
+            if has_syntactic_modifier(ast, node, ModifierFlags::ASYNC) {
                 flags |= FunctionFlags::ASYNC;
             }
         }
@@ -1929,11 +1945,11 @@ impl PositionMap {
 #[cold]
 #[inline(never)]
 #[track_caller]
-pub fn go_node_as_panic(node: Node, go_type: &str) -> ! {
+pub fn go_node_as_panic(ast: &Ast, node: Node, go_type: &str) -> ! {
     if node.is_nil() {
         crate::core::go_nil_dereference();
     }
-    let have = crate::ast::synthetic::with_ast_data(node, |d| d.schema_name());
+    let have = crate::ast::synthetic::with_ast_data(ast, node, |d| d.schema_name());
     crate::core::go_panic(format!(
         "interface conversion: ast.nodeData is *ast.{have}, not *ast.{go_type}"
     ))
@@ -1957,10 +1973,11 @@ mod tests {
     // sends back in its internal error.
     #[test]
     fn go_node_as_panic_names_both_go_types() {
-        let f = NodeFactory::new();
+        let ast = Ast::registry();
+        let f = NodeFactory::new(ast);
         let block = f.new_block(f.new_node_list(&[]), false);
         let payload = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            go_node_as_panic(block, "VariableDeclarationList")
+            go_node_as_panic(ast, block, "VariableDeclarationList")
         }))
         .expect_err("no panic");
         assert_eq!(
@@ -1979,10 +1996,12 @@ mod tests {
     // r-typenode).
     #[test]
     fn unhandled_type_node_panic_names_the_go_kind() {
-        let f = NodeFactory::new();
+        let ast = Ast::registry();
+        let f = NodeFactory::new(ast);
         let name = f.new_identifier("x");
-        let payload = std::panic::catch_unwind(AssertUnwindSafe(|| get_type_node_precedence(name)))
-            .expect_err("no panic");
+        let payload =
+            std::panic::catch_unwind(AssertUnwindSafe(|| get_type_node_precedence(ast, name)))
+                .expect_err("no panic");
         assert_eq!(
             payload.downcast_ref::<String>().map(String::as_str),
             Some("unhandled TypeNode: KindIdentifier")

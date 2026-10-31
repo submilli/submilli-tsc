@@ -42,6 +42,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use ts_goport::ast::Ast;
 use ts_goport::diagnostics::Category;
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
@@ -84,6 +85,7 @@ struct Report {
 }
 
 fn main() -> ExitCode {
+    let ast = Ast::registry();
     // Port form strings (Go `osutil.Args`), as the program reads paths.
     let args = ts_goport::frontend::osutil::args();
     let check = match parse_args(args.get(1..).unwrap_or_default()) {
@@ -99,7 +101,7 @@ fn main() -> ExitCode {
     let worker = std::thread::Builder::new()
         .name("submilli-tsc".to_string())
         .stack_size(program::COMPILE_STACK_BYTES)
-        .spawn(move || run_check(&check));
+        .spawn(move || run_check(ast, &check));
     let report = match worker {
         Ok(handle) => handle.join(),
         Err(err) => {
@@ -162,7 +164,7 @@ fn parse_args(args: &[String]) -> Result<Check, String> {
 
 /// Loads the program of `check.paths`, checks it and renders its
 /// diagnostics. `Err` when the program cannot load.
-fn run_check(check: &Check) -> Result<Report, String> {
+fn run_check(ast: &'static Ast, check: &Check) -> Result<Report, String> {
     let current_directory = os_current_dir()
         .map(|dir| normalize_path(&dir))
         .map_err(|err| {
@@ -191,25 +193,31 @@ fn run_check(check: &Check) -> Result<Report, String> {
     // Go: execute/tsc.go:293 NewCachedFSCompilerHost and :321 NewProgram,
     // as `tsc` makes the program of a command line with file names.
     let host = new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None);
-    program::install_new_program(ProgramOptions {
-        host,
-        config: Rc::new(input),
-        typings_location: String::new(),
-        project_name: String::new(),
-        create_module_resolver: None,
-        skip_module_resolution: false,
-    })?;
+    program::install_new_program(
+        ast,
+        ProgramOptions {
+            host,
+            config: Rc::new(input),
+            typings_location: String::new(),
+            project_name: String::new(),
+            create_module_resolver: None,
+            skip_module_resolution: false,
+        },
+    )?;
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
     // the diagnostics of `GetDiagnosticsOfAnyProgram`, sorted and
     // deduplicated.
-    let diagnostics =
-        program::sort_and_deduplicate_diagnostics(program::get_diagnostics_of_any_program(
+    let diagnostics = program::sort_and_deduplicate_diagnostics(
+        ast,
+        program::get_diagnostics_of_any_program(
+            ast,
             None,
-            &mut program::get_bind_diagnostics,
-            &mut program::get_semantic_diagnostics,
-            &mut program::get_global_diagnostics,
+            &mut |file| program::get_bind_diagnostics(ast, file),
+            &mut |file| program::get_semantic_diagnostics(ast, file),
+            &mut || program::get_global_diagnostics(ast),
             true,
-        ));
+        ),
+    );
     let has_errors = diagnostics
         .iter()
         .any(|diagnostic| diagnostic.category() == Category::Error);
@@ -221,7 +229,7 @@ fn run_check(check: &Check) -> Result<Report, String> {
         Format::Text => {
             let buffer = Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
             let writer: Writer = buffer.clone();
-            write_format_diagnostics_to(&writer, &diagnostics, &format_options);
+            write_format_diagnostics_to(ast, &writer, &diagnostics, &format_options);
             drop(writer);
             let text = buffer.take();
             // The writer keeps the port form (`scanner_util::GO_STRING_MARKER`).
@@ -230,7 +238,7 @@ fn run_check(check: &Check) -> Result<Report, String> {
                 Err(err) => err.into_bytes(),
             }
         }
-        Format::Json => write_json(&diagnostics, &format_options).into_bytes(),
+        Format::Json => write_json(ast, &diagnostics, &format_options).into_bytes(),
     };
     Ok(Report { output, has_errors })
 }
@@ -246,7 +254,7 @@ fn run_check(check: &Check) -> Result<Report, String> {
 /// - `message`: the pin's message text;
 /// - `chain`: the pin's message chain, flattened depth first;
 /// - `related`: `[{"span", "line", "column", "message"}]`.
-fn write_json(diagnostics: &[Diagnostic], format_options: &FormattingOptions) -> String {
+fn write_json(ast: &Ast, diagnostics: &[Diagnostic], format_options: &FormattingOptions) -> String {
     let mut out = String::from("{\"diagnostics\":[");
     for (index, diagnostic) in diagnostics.iter().enumerate() {
         if index > 0 {
@@ -263,7 +271,7 @@ fn write_json(diagnostics: &[Diagnostic], format_options: &FormattingOptions) ->
         out.push_str(",\"severity\":");
         push_json_string(&mut out, &severity(diagnostic.category()));
         out.push(',');
-        push_location(&mut out, diagnostic, format_options);
+        push_location(ast, &mut out, diagnostic, format_options);
         out.push_str(",\"message\":");
         push_json_string(&mut out, &diagnostic.formatted_text());
         out.push_str(",\"chain\":[");
@@ -279,7 +287,7 @@ fn write_json(diagnostics: &[Diagnostic], format_options: &FormattingOptions) ->
                 out.push(',');
             }
             out.push('{');
-            push_location(&mut out, related, format_options);
+            push_location(ast, &mut out, related, format_options);
             out.push_str(",\"message\":");
             push_json_string(&mut out, &related.formatted_text());
             out.push('}');
@@ -303,15 +311,21 @@ fn severity(category: Category) -> String {
 }
 
 /// Appends `"span":...,"line":...,"column":...` for `diagnostic`.
-fn push_location(out: &mut String, diagnostic: &Diagnostic, format_options: &FormattingOptions) {
+fn push_location(
+    ast: &Ast,
+    out: &mut String,
+    diagnostic: &Diagnostic,
+    format_options: &FormattingOptions,
+) {
     let wrapped = AstDiagnostic(diagnostic);
-    let Some(file) = wrapped.file() else {
+    let Some(file) = wrapped.file(ast) else {
         out.push_str("\"span\":null,\"line\":null,\"column\":null");
         return;
     };
-    let (line, column) = get_ecma_line_and_utf16_character_of_file_position(&file, wrapped.pos());
+    let (line, column) =
+        get_ecma_line_and_utf16_character_of_file_position(ast, &file, wrapped.pos());
     let file_name =
-        convert_to_relative_path(file.file_name(), &format_options.compare_paths_options);
+        convert_to_relative_path(file.file_name(ast), &format_options.compare_paths_options);
     out.push_str("\"span\":{\"file\":");
     push_json_string(out, &file_name);
     let _ = write!(

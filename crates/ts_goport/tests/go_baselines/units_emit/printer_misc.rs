@@ -118,7 +118,8 @@ fn test_is_recognized_triple_slash_comment() {
 // Go: printer/printer_test.go:2433 TestNameGeneration
 #[test]
 fn test_name_generation() {
-    let ec = new_emit_context();
+    let ast = Ast::registry();
+    let ec = new_emit_context(ast);
     let f = ec.factory();
     let file = f.new_source_file(
         "/file.ts",
@@ -164,8 +165,9 @@ fn test_name_generation() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
+    mark_synthetic_recursive(ast, file);
     must(check_emit(
+        ast,
         Some(Rc::clone(&ec)),
         file,
         "var _a;\nfunction f() {\n    var _a;\n}",
@@ -174,11 +176,11 @@ fn test_name_generation() {
 
 /// The visitor of TestNoTrailingCommaAfterTransform and
 /// TestTrailingCommaAfterTransform: it drops each `!` (NonNullExpression).
-fn strip_non_null(emit_context: &Rc<EmitContext>, file: Node) -> Node {
+fn strip_non_null(ast: &Ast, emit_context: &Rc<EmitContext>, file: Node) -> Node {
     let mut visitor = emit_context.new_node_visitor(
-        |node: Node, v: &mut ts_goport::ast::NodeVisitor<'_, ()>| match node.kind() {
-            SyntaxKind::NonNullExpression => node.expression(),
-            _ => node.visit_each_child(v),
+        |node: Node, v: &mut ts_goport::ast::NodeVisitor<'_, ()>| match node.kind(ast) {
+            SyntaxKind::NonNullExpression => node.expression(ast),
+            _ => node.visit_each_child(ast, v),
         },
         (),
     );
@@ -191,15 +193,16 @@ fn strip_non_null(emit_context: &Rc<EmitContext>, file: Node) -> Node {
 // `parse_type_script_published`).
 #[test]
 fn test_no_trailing_comma_after_transform() {
+    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_no_trailing_comma_after_transform",
         || {
-            let file = parse_type_script_published("[a!]");
-            let emit_context = new_emit_context();
-            let file = strip_non_null(&emit_context, file);
+            let file = parse_type_script_published(ast, "[a!]");
+            let emit_context = new_emit_context(ast);
+            let file = strip_non_null(ast, &emit_context, file);
 
-            must(check_emit(Some(emit_context), file, "[a];"));
+            must(check_emit(ast, Some(emit_context), file, "[a];"));
         },
     );
 }
@@ -207,15 +210,16 @@ fn test_no_trailing_comma_after_transform() {
 // Go: printer/printer_test.go:2487 TestTrailingCommaAfterTransform
 #[test]
 fn test_trailing_comma_after_transform() {
+    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_trailing_comma_after_transform",
         || {
-            let file = parse_type_script_published("[a!,]");
-            let emit_context = new_emit_context();
-            let file = strip_non_null(&emit_context, file);
+            let file = parse_type_script_published(ast, "[a!,]");
+            let emit_context = new_emit_context(ast);
+            let file = strip_non_null(ast, &emit_context, file);
 
-            must(check_emit(Some(emit_context), file, "[a,];"));
+            must(check_emit(ast, Some(emit_context), file, "[a,];"));
         },
     );
 }
@@ -228,15 +232,14 @@ fn test_trailing_comma_after_transform() {
 // files published (see `parse_type_script_published`).
 #[test]
 fn test_omit_trailing_semicolon() {
-    in_child(
-        module_path!(),
-        "test_omit_trailing_semicolon",
-        omit_trailing_semicolon,
-    );
+    let ast = Ast::registry();
+    in_child(module_path!(), "test_omit_trailing_semicolon", || {
+        omit_trailing_semicolon(ast)
+    });
 }
 
-fn omit_trailing_semicolon() {
-    let factory = NodeFactory::new_with_hooks(NodeFactoryHooks::default());
+fn omit_trailing_semicolon(ast: &'static Ast) {
+    let factory = NodeFactory::new_with_hooks(ast, NodeFactoryHooks::default());
     let method_signature = factory.new_method_signature_declaration(
         nil(), /*modifiers*/
         factory.new_identifier("m"),
@@ -245,9 +248,10 @@ fn omit_trailing_semicolon() {
         factory.new_node_list(&[]),
         factory.new_keyword_type_node(SyntaxKind::VoidKeyword),
     );
-    let file = parse_type_script_published("interface I {}");
+    let file = parse_type_script_published(ast, "interface I {}");
 
     let mut default_printer = new_printer(
+        ast,
         PrinterOptions {
             new_line: NewLineKind::LF,
             ..Default::default()
@@ -259,6 +263,7 @@ fn omit_trailing_semicolon() {
     assert_eq!(got, "m(): void;", "default Emit()");
 
     let mut omit_printer = new_printer(
+        ast,
         PrinterOptions {
             new_line: NewLineKind::LF,
             omit_trailing_semicolon: true,
@@ -270,7 +275,7 @@ fn omit_trailing_semicolon() {
     let got = omit_printer.emit(method_signature, file);
     assert_eq!(got, "m(): void", "omit Emit()");
 
-    let for_file = parse_type_script_published("for (;;) {}");
+    let for_file = parse_type_script_published(ast, "for (;;) {}");
     let text = omit_printer.emit_source_file_exported(for_file);
     let got = text.strip_suffix('\n').unwrap_or(&text);
     assert_eq!(got, "for (;;) { }", "omit EmitSourceFile(for)");

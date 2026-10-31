@@ -27,9 +27,14 @@ pub fn get_scanner_for_source_file(text: &str, pos: i32) -> Scanner<'_> {
 /// Uses ECMAScript line separators.
 // PORT: Go `ast.SourceFileLike` is the source file `Node`.
 pub fn get_ecma_position_of_line_and_byte_offset(
+    ast: &Ast,
     source_file: Node,
     line: i32,
     byte_offset: i32,
 ) -> i32 {
-    compute_position_of_line_and_byte_offset(&get_ecma_line_starts(source_file), line, byte_offset)
+    compute_position_of_line_and_byte_offset(
+        &get_ecma_line_starts(ast, source_file),
+        line,
+        byte_offset,
+    )
 }

@@ -40,18 +40,18 @@ impl Checker {
         expr: Node,
         assume_true: bool,
     ) -> TypeId {
-        let target = self.get_reference_candidate(expr.right());
+        let target = self.get_reference_candidate(expr.right(self.ast));
         let reference = f.reference;
         if !self.is_matching_flow_reference(f, target) {
             return t;
         }
-        let symbol = self.get_symbol_for_private_identifier_expression(expr.left());
+        let symbol = self.get_symbol_for_private_identifier_expression(expr.left(self.ast));
         if symbol.is_nil() {
             return t;
         }
         let class_symbol = self.sym(symbol).parent;
         let value_declaration = self.sym(symbol).value_declaration;
-        let target_type = if has_static_modifier(value_declaration) {
+        let target_type = if has_static_modifier(self.ast, value_declaration) {
             self.get_type_of_symbol(class_symbol)
         } else {
             self.get_declared_type_of_symbol(class_symbol)
@@ -169,17 +169,17 @@ impl Checker {
         flow_node: &FlowNode,
     ) -> FlowType {
         let data = flow_node.as_flow_switch_clause_data();
-        let expr = skip_parentheses(data.switch_statement.expression());
+        let expr = skip_parentheses(self.ast, data.switch_statement.expression(self.ast));
         let flow_type = self.get_type_at_flow_node(f, flow_node.antecedent);
         let mut t = flow_type.t;
         let reference = f.reference;
         if self.is_matching_flow_reference(f, expr) {
             t = self.narrow_type_by_switch_on_discriminant(t, &data);
-        } else if expr.kind() == SyntaxKind::TypeOfExpression
-            && self.is_matching_flow_reference(f, expr.expression())
+        } else if expr.kind(self.ast) == SyntaxKind::TypeOfExpression
+            && self.is_matching_flow_reference(f, expr.expression(self.ast))
         {
             t = self.narrow_type_by_switch_on_type_of(t, &data);
-        } else if expr.kind() == SyntaxKind::TrueKeyword {
+        } else if expr.kind(self.ast) == SyntaxKind::TrueKeyword {
             t = self.narrow_type_by_switch_on_true(f, t, &data);
         } else {
             if self.strict_null_checks {
@@ -193,8 +193,8 @@ impl Checker {
                                 .intersects(TypeFlags::UNDEFINED | TypeFlags::NEVER)
                         },
                     );
-                } else if is_type_of_expression(expr)
-                    && self.optional_chain_contains_reference(expr.expression(), reference)
+                } else if is_type_of_expression(self.ast, expr)
+                    && self.optional_chain_contains_reference(expr.expression(self.ast), reference)
                 {
                     t = self.narrow_type_by_switch_optional_chain_containment(
                         t,
@@ -325,14 +325,14 @@ impl Checker {
         }
         let clauses = data
             .switch_statement
-            .case_block()
-            .clauses()
-            .nodes()
+            .case_block(self.ast)
+            .clauses(self.ast)
+            .nodes(self.ast)
             .to_vec();
         // Equal start and end denotes implicit fallthrough; undefined marks explicit default clause.
         let default_index = clauses
             .iter()
-            .position(|clause| clause.kind() == SyntaxKind::DefaultClause)
+            .position(|clause| clause.kind(self.ast) == SyntaxKind::DefaultClause)
             .map_or(-1, |i| i as i32);
         let clause_start = data.clause_start;
         let clause_end = data.clause_end;
@@ -369,13 +369,13 @@ impl Checker {
     ) -> TypeId {
         let clauses = data
             .switch_statement
-            .case_block()
-            .clauses()
-            .nodes()
+            .case_block(self.ast)
+            .clauses(self.ast)
+            .nodes(self.ast)
             .to_vec();
         let default_index = clauses
             .iter()
-            .position(|clause| clause.kind() == SyntaxKind::DefaultClause)
+            .position(|clause| clause.kind(self.ast) == SyntaxKind::DefaultClause)
             .map_or(-1, |i| i as i32);
         let clause_start = data.clause_start;
         let clause_end = data.clause_end;
@@ -384,8 +384,8 @@ impl Checker {
         // First, narrow away all of the cases that preceded this set of cases.
         for i in 0..clause_start as usize {
             let clause = clauses[i];
-            if clause.kind() == SyntaxKind::CaseClause {
-                t = self.narrow_type(f, t, clause.expression(), false /*assumeTrue*/);
+            if clause.kind(self.ast) == SyntaxKind::CaseClause {
+                t = self.narrow_type(f, t, clause.expression(self.ast), false /*assumeTrue*/);
             }
         }
         // If our current set has a default, then none the other cases were hit either.
@@ -394,8 +394,13 @@ impl Checker {
         if has_default_clause {
             for i in clause_end as usize..clauses.len() {
                 let clause = clauses[i];
-                if clause.kind() == SyntaxKind::CaseClause {
-                    t = self.narrow_type(f, t, clause.expression(), false /*assumeTrue*/);
+                if clause.kind(self.ast) == SyntaxKind::CaseClause {
+                    t = self.narrow_type(
+                        f,
+                        t,
+                        clause.expression(self.ast),
+                        false, /*assumeTrue*/
+                    );
                 }
             }
             return t;
@@ -403,8 +408,13 @@ impl Checker {
         // Now, narrow based on the cases in this set.
         let mut types = Vec::with_capacity((clause_end - clause_start) as usize);
         for &clause in &clauses[clause_start as usize..clause_end as usize] {
-            if clause.kind() == SyntaxKind::CaseClause {
-                types.push(self.narrow_type(f, t, clause.expression(), true /*assumeTrue*/));
+            if clause.kind(self.ast) == SyntaxKind::CaseClause {
+                types.push(self.narrow_type(
+                    f,
+                    t,
+                    clause.expression(self.ast),
+                    true, /*assumeTrue*/
+                ));
             } else {
                 types.push(self.never_type);
             }
@@ -746,10 +756,10 @@ impl Checker {
         let declared_type = f.declared_type;
         if declared_type == self.auto_type || declared_type == self.auto_array_type {
             let node = flow_node.node;
-            let expr = if is_call_expression(node) {
-                node.expression().expression()
+            let expr = if is_call_expression(self.ast, node) {
+                node.expression(self.ast).expression(self.ast)
             } else {
-                node.left().expression()
+                node.left(self.ast).expression(self.ast)
             };
             let reference = f.reference;
             let candidate = self.get_reference_candidate(expr);
@@ -761,17 +771,20 @@ impl Checker {
                     .intersects(ObjectFlags::EVOLVING_ARRAY)
                 {
                     let mut evolved_type = flow_type.t;
-                    if is_call_expression(node) {
-                        for arg in node.arguments() {
+                    if is_call_expression(self.ast, node) {
+                        for arg in node.arguments(self.ast) {
                             evolved_type = self.add_evolving_array_element_type(evolved_type, arg);
                         }
                     } else {
                         // We must get the context free expression type so as to not recur in an uncached fashion on the LHS (which causes exponential blowup in compile time)
-                        let index_type = self
-                            .get_context_free_type_of_expression(node.left().argument_expression());
+                        let index_type = self.get_context_free_type_of_expression(
+                            node.left(self.ast).argument_expression(self.ast),
+                        );
                         if self.is_type_assignable_to_kind(index_type, TypeFlags::NUMBER_LIKE) {
-                            evolved_type =
-                                self.add_evolving_array_element_type(evolved_type, node.right());
+                            evolved_type = self.add_evolving_array_element_type(
+                                evolved_type,
+                                node.right(self.ast),
+                            );
                         }
                     }
                     return self.new_flow_type(evolved_type, flow_type.incomplete);
@@ -835,48 +848,54 @@ impl Checker {
                 | SyntaxKind::FunctionExpression
                 | SyntaxKind::ArrowFunction
         ) || f.reference_kind == SyntaxKind::MethodDeclaration
-            && reference.parent().kind() == SyntaxKind::ObjectLiteralExpression
+            && reference.parent(self.ast).kind(self.ast) == SyntaxKind::ObjectLiteralExpression
         {
             // When the reference is a binding pattern or function or arrow expression, we are narrowing a pseudo-reference in
             // getNarrowedTypeOfSymbol. An identifier for a destructuring variable declared in the same binding pattern or
             // parameter declared in the same parameter list is a candidate.
-            if is_identifier(expr) {
+            if is_identifier(self.ast, expr) {
                 let symbol = self.get_resolved_symbol(expr);
                 let export_symbol = self.get_export_symbol_of_value_symbol_if_exported(symbol);
                 let declaration = self.sym(export_symbol).value_declaration;
                 if declaration.is_some()
-                    && (is_binding_element(declaration) || is_parameter_declaration(declaration))
-                    && reference == declaration.parent()
-                    && declaration.initializer().is_nil()
-                    && !has_dot_dot_dot_token(declaration)
+                    && (is_binding_element(self.ast, declaration)
+                        || is_parameter_declaration(self.ast, declaration))
+                    && reference == declaration.parent(self.ast)
+                    && declaration.initializer(self.ast).is_nil()
+                    && !has_dot_dot_dot_token(self.ast, declaration)
                 {
                     return declaration;
                 }
             }
-        } else if is_access_expression(expr) {
+        } else if is_access_expression(self.ast, expr) {
             // An access expression is a candidate if the reference matches the left hand expression.
-            if self.is_matching_flow_reference(f, expr.expression()) {
+            if self.is_matching_flow_reference(f, expr.expression(self.ast)) {
                 return expr;
             }
-        } else if is_identifier(expr) {
+        } else if is_identifier(self.ast, expr) {
             let symbol = self.get_resolved_symbol(expr);
             if self.is_constant_variable(symbol) {
                 let declaration = self.sym(symbol).value_declaration;
-                let mut initializer = get_candidate_variable_declaration_initializer(declaration);
+                let mut initializer =
+                    get_candidate_variable_declaration_initializer(self.ast, declaration);
                 // Given 'const x = obj.kind', allow 'x' as an alias for 'obj.kind'
                 if initializer.is_some()
-                    && is_access_expression(initializer)
-                    && self.is_matching_flow_reference(f, initializer.expression())
+                    && is_access_expression(self.ast, initializer)
+                    && self.is_matching_flow_reference(f, initializer.expression(self.ast))
                 {
                     return initializer;
                 }
                 // Given 'const { kind: x } = obj', allow 'x' as an alias for 'obj.kind'
-                if is_binding_element(declaration) && declaration.initializer().is_nil() {
+                if is_binding_element(self.ast, declaration)
+                    && declaration.initializer(self.ast).is_nil()
+                {
                     initializer = get_candidate_variable_declaration_initializer(
-                        declaration.parent().parent(),
+                        self.ast,
+                        declaration.parent(self.ast).parent(self.ast),
                     );
                     if initializer.is_some()
-                        && (is_identifier(initializer) || is_access_expression(initializer))
+                        && (is_identifier(self.ast, initializer)
+                            || is_access_expression(self.ast, initializer))
                         && self.is_matching_flow_reference(f, initializer)
                     {
                         return declaration;
@@ -889,11 +908,11 @@ impl Checker {
 }
 
 // Go: checker/flow.go:1496 getCandidateVariableDeclarationInitializer
-pub fn get_candidate_variable_declaration_initializer(node: Node) -> Node {
-    if is_variable_declaration(node) && node.type_().is_nil() {
-        let initializer = node.initializer();
+pub fn get_candidate_variable_declaration_initializer(ast: &Ast, node: Node) -> Node {
+    if is_variable_declaration(ast, node) && node.type_(ast).is_nil() {
+        let initializer = node.initializer(ast);
         if initializer.is_some() {
-            return skip_parentheses(initializer);
+            return skip_parentheses(ast, initializer);
         }
     }
     Node::NIL
@@ -957,12 +976,12 @@ impl Checker {
     // Go: checker/flow.go:1542 isEvolvingArrayOperationTarget
     pub fn is_evolving_array_operation_target(&mut self, node: Node) -> bool {
         let root = self.get_reference_root(node);
-        let parent = root.parent();
-        let is_length_push_or_unshift = is_property_access_expression(parent)
-            && (parent.name().text() == "length"
-                || is_call_expression(parent.parent())
-                    && is_identifier(parent.name())
-                    && is_push_or_unshift_identifier(parent.name()));
+        let parent = root.parent(self.ast);
+        let is_length_push_or_unshift = is_property_access_expression(self.ast, parent)
+            && (parent.name(self.ast).text(self.ast) == "length"
+                || is_call_expression(self.ast, parent.parent(self.ast))
+                    && is_identifier(self.ast, parent.name(self.ast))
+                    && is_push_or_unshift_identifier(self.ast, parent.name(self.ast)));
         let is_element_assignment = self.is_evolving_array_element_assignment(root, parent);
         is_length_push_or_unshift || is_element_assignment
     }
@@ -973,14 +992,19 @@ impl Checker {
     /// so a caller that does not need the answer still calls it at the same
     /// point (`check_identifier`).
     pub fn is_evolving_array_element_assignment(&mut self, root: Node, parent: Node) -> bool {
-        is_element_access_expression(parent)
-            && parent.expression() == root
-            && is_binary_expression(parent.parent())
-            && parent.parent().operator_token().kind() == SyntaxKind::EqualsToken
-            && parent.parent().left() == parent
-            && !is_assignment_target(parent.parent())
+        is_element_access_expression(self.ast, parent)
+            && parent.expression(self.ast) == root
+            && is_binary_expression(self.ast, parent.parent(self.ast))
+            && parent
+                .parent(self.ast)
+                .operator_token(self.ast)
+                .kind(self.ast)
+                == SyntaxKind::EqualsToken
+            && parent.parent(self.ast).left(self.ast) == parent
+            && !is_assignment_target(self.ast, parent.parent(self.ast))
             && {
-                let argument_type = self.get_type_of_expression(parent.argument_expression());
+                let argument_type =
+                    self.get_type_of_expression(parent.argument_expression(self.ast));
                 self.is_type_assignable_to_kind(argument_type, TypeFlags::NUMBER_LIKE)
             }
     }
@@ -1052,9 +1076,13 @@ impl Checker {
 
     // Go: checker/flow.go:1590 reportFlowControlError
     pub fn report_flow_control_error(&mut self, node: Node) {
-        let block = find_ancestor(node, is_function_or_module_block);
-        let source_file = get_source_file_of_node(node);
-        let span = get_range_of_token_at_position(source_file, block.statement_list().pos());
+        let block = find_ancestor(self.ast, node, |n| is_function_or_module_block(self.ast, n));
+        let source_file = get_source_file_of_node(self.ast, node);
+        let span = get_range_of_token_at_position(
+            self.ast,
+            source_file,
+            block.statement_list(self.ast).pos(self.ast),
+        );
         self.add_diagnostic(new_diagnostic(
             source_file,
             span,
@@ -1105,7 +1133,7 @@ impl Checker {
     // PERF: the kind of `target` is read once (`target_kind`). This runs
     // about 2.2M times on effect, mostly with an identifier `source`.
     pub fn is_matching_reference(&mut self, source: Node, target: Node) -> bool {
-        self.is_matching_reference_kind(source, target, target.kind())
+        self.is_matching_reference_kind(source, target, target.kind(self.ast))
     }
 
     /// True when the memo already shows that `is_matching_reference(source,
@@ -1162,9 +1190,9 @@ impl Checker {
         let says_no = source_kind == SyntaxKind::PropertyAccessExpression
             && target_kind == SyntaxKind::PropertyAccessExpression
             && memo.node == source
-            && memo.name != target.name().text_name();
+            && memo.name != target.name(self.ast).text_name(self.ast);
         debug_assert!(!says_no || is_synthetic_node(source));
-        debug_assert!(!says_no || memo.name == source.name().text_name());
+        debug_assert!(!says_no || memo.name == source.name(self.ast).text_name(self.ast));
         says_no
     }
 
@@ -1175,7 +1203,7 @@ impl Checker {
     /// is one of the declarations of `export_symbol`. Only `debug_assert!`
     /// calls it.
     fn merge_rule_holds(&self, export_symbol: SymbolId, target: Node) -> bool {
-        let symbol = target.symbol();
+        let symbol = target.symbol(self.ast);
         symbol.is_nil()
             || self.get_merged_symbol(symbol) != export_symbol
             || self.sym(export_symbol).declarations.contains(&target)
@@ -1190,14 +1218,19 @@ impl Checker {
         target: Node,
         target_kind: SyntaxKind,
     ) -> bool {
-        self.is_matching_reference_kinds(source, source.kind(), target, target_kind)
+        self.is_matching_reference_kinds(source, source.kind(self.ast), target, target_kind)
     }
 
     /// Go `c.isMatchingReference(f.reference, target)` with the reference
     /// kind that the walk has read (`FlowState::reference_kind`).
     #[inline]
     pub fn is_matching_flow_reference(&mut self, f: &FlowState, target: Node) -> bool {
-        self.is_matching_reference_kinds(f.reference, f.reference_kind, target, target.kind())
+        self.is_matching_reference_kinds(
+            f.reference,
+            f.reference_kind,
+            target,
+            target.kind(self.ast),
+        )
     }
 
     /// `is_matching_reference` for a caller that has read `source_kind`
@@ -1211,25 +1244,27 @@ impl Checker {
         target: Node,
         target_kind: SyntaxKind,
     ) -> bool {
-        debug_assert_eq!(source_kind, source.kind());
+        debug_assert_eq!(source_kind, source.kind(self.ast));
         match target_kind {
             SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {
-                return self.is_matching_reference(source, target.expression());
+                return self.is_matching_reference(source, target.expression(self.ast));
             }
             SyntaxKind::BinaryExpression => {
-                return is_assignment_expression(target, false)
-                    && self.is_matching_reference(source, target.left())
-                    || is_binary_expression(target)
-                        && target.operator_token().kind() == SyntaxKind::CommaToken
-                        && self.is_matching_reference(source, target.right());
+                return is_assignment_expression(self.ast, target, false)
+                    && self.is_matching_reference(source, target.left(self.ast))
+                    || is_binary_expression(self.ast, target)
+                        && target.operator_token(self.ast).kind(self.ast)
+                            == SyntaxKind::CommaToken
+                        && self.is_matching_reference(source, target.right(self.ast));
             }
             _ => {}
         }
         match source_kind {
             SyntaxKind::MetaProperty => {
-                return is_meta_property(target)
-                    && source.keyword_token() == target.keyword_token()
-                    && source.name().text() == target.name().text();
+                return is_meta_property(self.ast, target)
+                    && source.keyword_token(self.ast) == target.keyword_token(self.ast)
+                    && source.name(self.ast).text(self.ast)
+                        == target.name(self.ast).text(self.ast);
             }
             SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier => {
                 // PERF: every answer below is false for a target of another
@@ -1250,7 +1285,7 @@ impl Checker {
                 if self.matching_reference_memo.node != source {
                     let memo = &mut self.matching_reference_memo;
                     memo.node = source;
-                    memo.this_in_type_query = is_this_in_type_query(source);
+                    memo.this_in_type_query = is_this_in_type_query(self.ast, source);
                     memo.resolved = SymbolId::NIL;
                     memo.export = SymbolId::NIL;
                     memo.export_merge_version = 0;
@@ -1289,7 +1324,7 @@ impl Checker {
                     // here: the binder symbol of a variable or binding
                     // element has an identifier name, never the internal
                     // computed name. So the symbol is not read.
-                    let symbol = target.symbol();
+                    let symbol = target.symbol(self.ast);
                     debug_assert_eq!(
                         symbol,
                         if symbol.is_some() {
@@ -1316,7 +1351,7 @@ impl Checker {
             SyntaxKind::NonNullExpression
             | SyntaxKind::ParenthesizedExpression
             | SyntaxKind::SatisfiesExpression => {
-                return self.is_matching_reference(source.expression(), target);
+                return self.is_matching_reference(source.expression(self.ast), target);
             }
             // PERF: for a property access `source` and a target that is not
             // an access expression, every Go test below is false, and the
@@ -1339,8 +1374,9 @@ impl Checker {
                 if target_kind == SyntaxKind::PropertyAccessExpression =>
             {
                 debug_assert_eq!(
-                    source.name().text_name() == target.name().text_name(),
-                    source.name().text() == target.name().text()
+                    source.name(self.ast).text_name(self.ast)
+                        == target.name(self.ast).text_name(self.ast),
+                    source.name(self.ast).text(self.ast) == target.name(self.ast).text(self.ast)
                 );
                 // PERF: synthref1. A synthetic `source` (Go
                 // `getFlowTypeInConstructor` and
@@ -1349,64 +1385,77 @@ impl Checker {
                 if is_synthetic_node(source) {
                     self.fill_synthetic_access_memo(source);
                     let memo = &self.matching_reference_memo.access;
-                    if memo.name != target.name().text_name() {
+                    if memo.name != target.name(self.ast).text_name(self.ast) {
                         return false;
                     }
                     let (expression, expression_kind) = (memo.expression, memo.expression_kind);
-                    let target_expression = target.expression();
+                    let target_expression = target.expression(self.ast);
                     return self.is_matching_reference_kinds(
                         expression,
                         expression_kind,
                         target_expression,
-                        target_expression.kind(),
+                        target_expression.kind(self.ast),
                     );
                 }
-                return source.name().text_name() == target.name().text_name()
-                    && self.is_matching_reference(source.expression(), target.expression());
+                return source.name(self.ast).text_name(self.ast)
+                    == target.name(self.ast).text_name(self.ast)
+                    && self.is_matching_reference(
+                        source.expression(self.ast),
+                        target.expression(self.ast),
+                    );
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 let (source_property_name, ok) = self.get_accessed_property_name(source);
                 if ok {
-                    if is_access_expression(target) {
+                    if is_access_expression(self.ast, target) {
                         let (target_property_name, ok) = self.get_accessed_property_name(target);
                         if ok {
                             return target_property_name == source_property_name
                                 && self.is_matching_reference(
-                                    source.expression(),
-                                    target.expression(),
+                                    source.expression(self.ast),
+                                    target.expression(self.ast),
                                 );
                         }
                     }
                 }
-                if is_element_access_expression(source) && is_element_access_expression(target) {
-                    let source_arg = source.argument_expression();
-                    let target_arg = target.argument_expression();
-                    if is_identifier(source_arg) && is_identifier(target_arg) {
+                if is_element_access_expression(self.ast, source)
+                    && is_element_access_expression(self.ast, target)
+                {
+                    let source_arg = source.argument_expression(self.ast);
+                    let target_arg = target.argument_expression(self.ast);
+                    if is_identifier(self.ast, source_arg) && is_identifier(self.ast, target_arg) {
                         let symbol = self.get_resolved_symbol(source_arg);
                         if symbol == self.get_resolved_symbol(target_arg)
                             && (self.is_constant_variable(symbol)
                                 || self.is_parameter_or_mutable_local_variable(symbol)
                                     && !self.is_symbol_assigned(symbol))
                         {
-                            return self
-                                .is_matching_reference(source.expression(), target.expression());
+                            return self.is_matching_reference(
+                                source.expression(self.ast),
+                                target.expression(self.ast),
+                            );
                         }
                     }
                 }
             }
             SyntaxKind::QualifiedName => {
-                if is_access_expression(target) {
+                if is_access_expression(self.ast, target) {
                     let (target_property_name, ok) = self.get_accessed_property_name(target);
                     if ok {
-                        return source.right().text_is(&target_property_name)
-                            && self.is_matching_reference(source.left(), target.expression());
+                        return source
+                            .right(self.ast)
+                            .text_is(self.ast, &target_property_name)
+                            && self.is_matching_reference(
+                                source.left(self.ast),
+                                target.expression(self.ast),
+                            );
                     }
                 }
             }
             SyntaxKind::BinaryExpression => {
-                return is_binary_expression(source)
-                    && source.operator_token().kind() == SyntaxKind::CommaToken
-                    && self.is_matching_reference(source.right(), target);
+                return is_binary_expression(self.ast, source)
+                    && source.operator_token(self.ast).kind(self.ast) == SyntaxKind::CommaToken
+                    && self.is_matching_reference(source.right(self.ast), target);
             }
             _ => {}
         }
@@ -1531,10 +1580,12 @@ impl Checker {
         initial_type: TypeId,
         flow_container: Node,
     ) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::Identifier | SyntaxKind::ThisKeyword => {
                 // PORT: Go `case KindIdentifier: ... fallthrough` into `case KindThisKeyword`.
-                if node.kind() == SyntaxKind::Identifier && !is_this_in_type_query(node) {
+                if node.kind(self.ast) == SyntaxKind::Identifier
+                    && !is_this_in_type_query(self.ast, node)
+                {
                     let symbol = self.get_resolved_symbol(node);
                     if symbol == self.unknown_symbol {
                         return false;
@@ -1556,7 +1607,7 @@ impl Checker {
             SyntaxKind::NonNullExpression | SyntaxKind::ParenthesizedExpression => {
                 return self.write_flow_cache_key(
                     b,
-                    node.expression(),
+                    node.expression(self.ast),
                     declared_type,
                     initial_type,
                     flow_container,
@@ -1565,7 +1616,7 @@ impl Checker {
             SyntaxKind::QualifiedName => {
                 if !self.write_flow_cache_key(
                     b,
-                    node.left(),
+                    node.left(self.ast),
                     declared_type,
                     initial_type,
                     flow_container,
@@ -1573,7 +1624,7 @@ impl Checker {
                     return false;
                 }
                 b.write_byte(b'.');
-                b.write_string(node.right().text());
+                b.write_string(node.right(self.ast).text(self.ast));
                 return true;
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
@@ -1581,7 +1632,7 @@ impl Checker {
                 if ok {
                     if !self.write_flow_cache_key(
                         b,
-                        node.expression(),
+                        node.expression(self.ast),
                         declared_type,
                         initial_type,
                         flow_container,
@@ -1592,15 +1643,17 @@ impl Checker {
                     b.write_string(&prop_name);
                     return true;
                 }
-                if is_element_access_expression(node) && is_identifier(node.argument_expression()) {
-                    let symbol = self.get_resolved_symbol(node.argument_expression());
+                if is_element_access_expression(self.ast, node)
+                    && is_identifier(self.ast, node.argument_expression(self.ast))
+                {
+                    let symbol = self.get_resolved_symbol(node.argument_expression(self.ast));
                     if self.is_constant_variable(symbol)
                         || self.is_parameter_or_mutable_local_variable(symbol)
                             && !self.is_symbol_assigned(symbol)
                     {
                         if !self.write_flow_cache_key(
                             b,
-                            node.expression(),
+                            node.expression(self.ast),
                             declared_type,
                             initial_type,
                             flow_container,
@@ -1635,21 +1688,21 @@ impl Checker {
     // by id. A property access reads the name that its store node keeps
     // (`text_name`); other names are interned here.
     pub fn get_accessed_property_name(&mut self, access: Node) -> (Name, bool) {
-        if is_property_access_expression(access) {
-            return (access.name().text_name(), true);
+        if is_property_access_expression(self.ast, access) {
+            return (access.name(self.ast).text_name(self.ast), true);
         }
-        if is_element_access_expression(access) {
+        if is_element_access_expression(self.ast, access) {
             let (name, ok) = self.try_get_element_access_expression_name(access);
             return (Name::from(name.as_ref()), ok);
         }
-        if is_binding_element(access) {
+        if is_binding_element(self.ast, access) {
             let (name, ok) = self.get_destructuring_property_name(access);
             return (Name::from(name.as_ref()), ok);
         }
-        if is_parameter_declaration(access) {
+        if is_parameter_declaration(self.ast, access) {
             let index = access
-                .parent()
-                .parameters()
+                .parent(self.ast)
+                .parameters(self.ast)
                 .to_vec()
                 .iter()
                 .position(|&p| p == access)
@@ -1665,11 +1718,11 @@ impl Checker {
         &mut self,
         node: Node,
     ) -> (Cow<'static, str>, bool) {
-        let argument_expression = node.argument_expression();
-        if is_string_or_numeric_literal_like(argument_expression) {
-            return (Cow::Borrowed(argument_expression.text()), true);
+        let argument_expression = node.argument_expression(self.ast);
+        if is_string_or_numeric_literal_like(self.ast, argument_expression) {
+            return (Cow::Borrowed(argument_expression.text(self.ast)), true);
         }
-        if is_entity_name_expression(argument_expression) {
+        if is_entity_name_expression(self.ast, argument_expression) {
             return self.try_get_name_from_entity_name_expression(argument_expression);
         }
         (Cow::Borrowed(""), false)
@@ -1706,19 +1759,20 @@ impl Checker {
         }
         // We exclude binding elements because their initializers don't solely determine their types and resolving
         // full types can cause circularities (see https://github.com/microsoft/TypeScript/issues/63192).
-        if has_only_expression_initializer(declaration)
-            && !is_binding_element(declaration)
+        if has_only_expression_initializer(self.ast, declaration)
+            && !is_binding_element(self.ast, declaration)
             && self.is_block_scoped_name_declared_before_use(declaration, node)
         {
-            let initializer = declaration.initializer();
+            let initializer = declaration.initializer(self.ast);
             if initializer.is_some() {
                 let initializer_type = self.get_type_of_expression(initializer);
                 if initializer_type.is_some() {
                     let (name, ok) = try_get_name_from_type(self, initializer_type);
                     return (Cow::Owned(name), ok);
                 }
-            } else if is_enum_member(declaration) {
-                let (name, ok) = try_get_text_of_property_name(declaration.name());
+            } else if is_enum_member(self.ast, declaration) {
+                let (name, ok) =
+                    try_get_text_of_property_name(self.ast, declaration.name(self.ast));
                 return (Cow::Owned(name), ok);
             }
         }
@@ -1752,16 +1806,21 @@ pub fn try_get_name_from_type(c: &Checker, t: TypeId) -> (String, bool) {
 impl Checker {
     // Go: checker/flow.go:1792 getDestructuringPropertyName
     pub fn get_destructuring_property_name(&mut self, node: Node) -> (Cow<'static, str>, bool) {
-        let parent = node.parent();
-        if is_binding_element(node) && is_object_binding_pattern(parent) {
-            return self.get_literal_property_name_text(get_binding_element_property_name(node));
+        let parent = node.parent(self.ast);
+        if is_binding_element(self.ast, node) && is_object_binding_pattern(self.ast, parent) {
+            return self
+                .get_literal_property_name_text(get_binding_element_property_name(self.ast, node));
         }
-        if is_property_assignment(node) || is_shorthand_property_assignment(node) {
-            return self.get_literal_property_name_text(node.name());
+        if is_property_assignment(self.ast, node)
+            || is_shorthand_property_assignment(self.ast, node)
+        {
+            return self.get_literal_property_name_text(node.name(self.ast));
         }
-        if is_array_literal_expression(parent) || is_array_binding_pattern(parent) {
+        if is_array_literal_expression(self.ast, parent)
+            || is_array_binding_pattern(self.ast, parent)
+        {
             let index = parent
-                .elements()
+                .elements(self.ast)
                 .to_vec()
                 .iter()
                 .position(|&e| e == node)
@@ -1790,14 +1849,14 @@ impl Checker {
             // text (it lives for the program) instead of copying the value.
             if let LiteralValue::String(value) = value
                 && matches!(
-                    name.kind(),
+                    name.kind(self.ast),
                     SyntaxKind::Identifier
                         | SyntaxKind::StringLiteral
                         | SyntaxKind::NoSubstitutionTemplateLiteral
                 )
-                && name.text() == value.as_str()
+                && name.text(self.ast) == value.as_str()
             {
-                return (Cow::Borrowed(name.text()), true);
+                return (Cow::Borrowed(name.text(self.ast)), true);
             }
             return (Cow::Owned(any_to_string(value)), true);
         }
@@ -1806,25 +1865,26 @@ impl Checker {
 
     // Go: checker/flow.go:1814 isConstantReference
     pub fn is_constant_reference(&mut self, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::ThisKeyword => {
                 return true;
             }
             SyntaxKind::Identifier => {
-                if !is_this_in_type_query(node) {
+                if !is_this_in_type_query(self.ast, node) {
                     let symbol = self.get_resolved_symbol(node);
                     return self.is_constant_variable(symbol)
                         || self.is_parameter_or_mutable_local_variable(symbol)
                             && !self.is_symbol_assigned(symbol)
                         || {
                             let value_declaration = self.sym(symbol).value_declaration;
-                            value_declaration.is_some() && is_function_expression(value_declaration)
+                            value_declaration.is_some()
+                                && is_function_expression(self.ast, value_declaration)
                         };
                 }
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 // The resolvedSymbol property is initialized by checkPropertyAccess or checkElementAccess before we get here.
-                if self.is_constant_reference(node.expression()) {
+                if self.is_constant_reference(node.expression(self.ast)) {
                     let symbol = self.get_resolved_symbol_or_nil(node);
                     if symbol.is_some() {
                         return self.is_readonly_symbol(symbol);
@@ -1832,14 +1892,14 @@ impl Checker {
                 }
             }
             SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
-                let root_declaration = get_root_declaration(node.parent());
-                if is_parameter_declaration(root_declaration)
-                    || is_variable_declaration(root_declaration)
-                        && is_catch_clause(root_declaration.parent())
+                let root_declaration = get_root_declaration(self.ast, node.parent(self.ast));
+                if is_parameter_declaration(self.ast, root_declaration)
+                    || is_variable_declaration(self.ast, root_declaration)
+                        && is_catch_clause(self.ast, root_declaration.parent(self.ast))
                 {
                     return !self.is_some_symbol_assigned(root_declaration);
                 }
-                return is_variable_declaration(root_declaration)
+                return is_variable_declaration(self.ast, root_declaration)
                     && self.is_var_const_like(root_declaration);
             }
             _ => {}
@@ -1854,10 +1914,10 @@ impl Checker {
     pub fn contains_matching_reference(&mut self, mut source: Node, target: Node) -> bool {
         let mut source_kind =
             if is_synthetic_node(source) && self.matching_reference_memo.access.node == source {
-                debug_assert_eq!(source.kind(), SyntaxKind::PropertyAccessExpression);
+                debug_assert_eq!(source.kind(self.ast), SyntaxKind::PropertyAccessExpression);
                 SyntaxKind::PropertyAccessExpression
             } else {
-                source.kind()
+                source.kind(self.ast)
             };
         while matches!(
             source_kind,
@@ -1868,10 +1928,11 @@ impl Checker {
                 let memo = &self.matching_reference_memo.access;
                 (source, source_kind) = (memo.expression, memo.expression_kind);
             } else {
-                source = source.expression();
-                source_kind = source.kind();
+                source = source.expression(self.ast);
+                source_kind = source.kind(self.ast);
             }
-            if self.is_matching_reference_kinds(source, source_kind, target, target.kind()) {
+            if self.is_matching_reference_kinds(source, source_kind, target, target.kind(self.ast))
+            {
                 return true;
             }
         }
@@ -1882,31 +1943,31 @@ impl Checker {
     /// (`SyntheticAccessMemo`) unless it is there.
     fn fill_synthetic_access_memo(&mut self, source: Node) {
         debug_assert!(is_synthetic_node(source));
-        debug_assert_eq!(source.kind(), SyntaxKind::PropertyAccessExpression);
+        debug_assert_eq!(source.kind(self.ast), SyntaxKind::PropertyAccessExpression);
         if self.matching_reference_memo.access.node == source {
             debug_assert_eq!(
                 self.matching_reference_memo.access.name,
-                source.name().text_name()
+                source.name(self.ast).text_name(self.ast)
             );
             debug_assert_eq!(
                 self.matching_reference_memo.access.expression,
-                source.expression()
+                source.expression(self.ast)
             );
             return;
         }
-        let expression = source.expression();
+        let expression = source.expression(self.ast);
         self.matching_reference_memo.access = SyntheticAccessMemo {
             node: source,
-            name: source.name().text_name(),
+            name: source.name(self.ast).text_name(self.ast),
             expression,
-            expression_kind: expression.kind(),
+            expression_kind: expression.kind(self.ast),
         };
     }
 
     // Go: checker/flow.go:1851 optionalChainContainsReference
     pub fn optional_chain_contains_reference(&mut self, mut source: Node, target: Node) -> bool {
-        while is_optional_chain(source) {
-            source = source.expression();
+        while is_optional_chain(self.ast, source) {
+            source = source.expression(self.ast);
             if self.is_matching_reference(source, target) {
                 return true;
             }
@@ -1916,19 +1977,19 @@ impl Checker {
 
     // Go: checker/flow.go:1861 getReferenceCandidate
     pub fn get_reference_candidate(&mut self, node: Node) -> Node {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::ParenthesizedExpression => {
-                return self.get_reference_candidate(node.expression());
+                return self.get_reference_candidate(node.expression(self.ast));
             }
-            SyntaxKind::BinaryExpression => match node.operator_token().kind() {
+            SyntaxKind::BinaryExpression => match node.operator_token(self.ast).kind(self.ast) {
                 SyntaxKind::EqualsToken
                 | SyntaxKind::BarBarEqualsToken
                 | SyntaxKind::AmpersandAmpersandEqualsToken
                 | SyntaxKind::QuestionQuestionEqualsToken => {
-                    return self.get_reference_candidate(node.left());
+                    return self.get_reference_candidate(node.left(self.ast));
                 }
                 SyntaxKind::CommaToken => {
-                    return self.get_reference_candidate(node.right());
+                    return self.get_reference_candidate(node.right(self.ast));
                 }
                 _ => {}
             },

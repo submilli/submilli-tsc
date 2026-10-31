@@ -5,6 +5,7 @@ use super::Subtests;
 use super::childprog::in_child;
 use super::emittestutil::check_emit;
 use super::parsetestutil::{check_diagnostics, parse_type_script_published};
+use ts_goport::ast::Ast;
 
 /// (title, input, output) rows of Go TestEmit. Rows that Go has commented
 /// out are left out, and so are the JSX rows (`jsx` true): JSX is deleted
@@ -538,13 +539,14 @@ const DATA: &[(&str, &str, &str)] = &[
 // published (see `parse_type_script_published`).
 #[test]
 fn test_emit() {
+    let ast = Ast::registry();
     in_child(module_path!(), "test_emit", || {
         let mut t = Subtests::new("TestEmit");
         for &(title, input, output) in DATA {
             t.run(title, || {
-                let file = parse_type_script_published(input);
-                check_diagnostics(file)?;
-                check_emit(None, file, output)
+                let file = parse_type_script_published(ast, input);
+                check_diagnostics(ast, file)?;
+                check_emit(ast, None, file, output)
             });
         }
         t.finish();

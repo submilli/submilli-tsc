@@ -28,15 +28,16 @@ use ts_goport::program::{note_parsed_source_file, publish_parsed_files};
 // the JavaScript context flag, so `f<x>(1)` is a comparison there.
 #[test]
 fn json_file_parses_no_type_arguments_in_an_expression() {
+    let ast = Ast::registry();
     let opts = SourceFileParseOptions {
         file_name: "/index.json".to_string(),
         path: Path("/index.json".to_string()),
         ..Default::default()
     };
-    let file = parse_source_file(&opts, leak("{ \"a\": f<x>(1) }"), ScriptKind::JSON);
-    let object = file.statements().nodes().get(0).expression();
-    let value = object.properties().get(0).initializer();
-    assert_eq!(value.kind(), SyntaxKind::BinaryExpression);
+    let file = parse_source_file(ast, &opts, leak("{ \"a\": f<x>(1) }"), ScriptKind::JSON);
+    let object = file.statements(ast).nodes(ast).get(0).expression(ast);
+    let value = object.properties(ast).get(0).initializer(ast);
+    assert_eq!(value.kind(ast), SyntaxKind::BinaryExpression);
 }
 
 // Go: scanner/scanner_test.go:13 TestScanStringPreservesLoneSurrogates
@@ -72,6 +73,7 @@ fn test_scan_source_keyword() {
 // Go: parser/parser_test.go:158 TestHeritageClauseElementKinds
 #[test]
 fn test_heritage_clause_element_kinds() {
+    let ast = Ast::registry();
     let source_text = r#"
 class C extends Base<number> implements Contract<string> {}
 interface I extends Parent<boolean> {}
@@ -85,21 +87,21 @@ class MissingImplements implements B. {}
         ..Default::default()
     };
 
-    let file = parse_source_file(&opts, leak(source_text), ScriptKind::TS);
-    let statements = file.statements().nodes();
+    let file = parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS);
+    let statements = file.statements(ast).nodes(ast);
     // Go `decl.HeritageClauses.Nodes[clause].AsHeritageClause().Types.Nodes[0].Kind`.
     let first_element_kind = |decl: Node, clause: usize| {
-        decl.heritage_clauses()
-            .nodes()
+        decl.heritage_clauses(ast)
+            .nodes(ast)
             .get(clause)
-            .types()
-            .nodes()
+            .types(ast)
+            .nodes(ast)
             .get(0)
-            .kind()
+            .kind(ast)
     };
 
     let class_decl = statements.get(0);
-    assert!(is_class_declaration(class_decl));
+    assert!(is_class_declaration(ast, class_decl));
     assert_eq!(
         first_element_kind(class_decl, 0),
         SyntaxKind::ExpressionWithTypeArguments
@@ -107,28 +109,28 @@ class MissingImplements implements B. {}
     assert_eq!(first_element_kind(class_decl, 1), SyntaxKind::TypeReference);
 
     let interface_decl = statements.get(1);
-    assert!(is_interface_declaration(interface_decl));
+    assert!(is_interface_declaration(ast, interface_decl));
     assert_eq!(
         first_element_kind(interface_decl, 0),
         SyntaxKind::TypeReference
     );
 
     let invalid_interface_decl = statements.get(2);
-    assert!(is_interface_declaration(invalid_interface_decl));
+    assert!(is_interface_declaration(ast, invalid_interface_decl));
     assert_eq!(
         first_element_kind(invalid_interface_decl, 0),
         SyntaxKind::ExpressionWithTypeArguments
     );
 
     let missing_extends_decl = statements.get(3);
-    assert!(is_interface_declaration(missing_extends_decl));
+    assert!(is_interface_declaration(ast, missing_extends_decl));
     assert_eq!(
         first_element_kind(missing_extends_decl, 0),
         SyntaxKind::ExpressionWithTypeArguments
     );
 
     let missing_implements_decl = statements.get(4);
-    assert!(is_class_declaration(missing_implements_decl));
+    assert!(is_class_declaration(ast, missing_implements_decl));
     assert_eq!(
         first_element_kind(missing_implements_decl, 0),
         SyntaxKind::ExpressionWithTypeArguments
@@ -138,6 +140,7 @@ class MissingImplements implements B. {}
 // Go: parser/parser_test.go:191 TestParseStaticSourcePhaseImport (ts#63915)
 #[test]
 fn test_parse_static_source_phase_import() {
+    let ast = Ast::registry();
     // (name, source, phaseModifier, bindingName, hasAttributes)
     let tests: &[(&str, &str, SyntaxKind, &str, bool)] = &[
         (
@@ -194,21 +197,21 @@ fn test_parse_static_source_phase_import() {
     let mut t = Subtests::new("TestParseStaticSourcePhaseImport");
     for &(name, source, phase_modifier, binding_name, has_attributes) in tests {
         t.run(name, || {
-            let file = parse_type_script(source);
-            check_diagnostics(file)?;
-            let statements = file.statements();
+            let file = parse_type_script(ast, source);
+            check_diagnostics(ast, file)?;
+            let statements = file.statements(ast);
             assert_eq!(statements.len(), 1);
 
             let statement = statements.get(0);
-            assert!(is_import_declaration(statement));
+            assert!(is_import_declaration(ast, statement));
 
-            let clause = statement.import_clause();
+            let clause = statement.import_clause(ast);
             assert!(clause.is_some());
 
-            assert_eq!(clause.phase_modifier(), phase_modifier);
-            assert!(clause.name().is_some());
-            assert_eq!(clause.name().text(), binding_name);
-            assert_eq!(statement.attributes().is_some(), has_attributes);
+            assert_eq!(clause.phase_modifier(ast), phase_modifier);
+            assert!(clause.name(ast).is_some());
+            assert_eq!(clause.name(ast).text(ast), binding_name);
+            assert_eq!(statement.attributes(ast).is_some(), has_attributes);
             Ok(())
         });
     }
@@ -218,20 +221,22 @@ fn test_parse_static_source_phase_import() {
 // Go: parser/parser_test.go:267 TestParseSourceAsImportEqualsBinding (ts#63915)
 #[test]
 fn test_parse_source_as_import_equals_binding() {
-    let file = parse_type_script(r#"import source = require("./module.js");"#);
-    must(check_diagnostics(file));
-    let statements = file.statements();
+    let ast = Ast::registry();
+    let file = parse_type_script(ast, r#"import source = require("./module.js");"#);
+    must(check_diagnostics(ast, file));
+    let statements = file.statements(ast);
     assert_eq!(statements.len(), 1);
 
     let statement = statements.get(0);
-    assert!(is_import_equals_declaration(statement));
+    assert!(is_import_equals_declaration(ast, statement));
 
-    assert_eq!(statement.name().text(), "source");
+    assert_eq!(statement.name(ast).text(ast), "source");
 }
 
 // Go: parser/parser_test.go:279 TestParseInvalidStaticSourcePhaseImports (ts#63915)
 #[test]
 fn test_parse_invalid_static_source_phase_imports() {
+    let ast = Ast::registry();
     // (source, hasName, hasNamedBindings)
     let tests: &[(&str, bool, bool)] = &[
         (r#"import source "./a.js";"#, false, false),
@@ -241,56 +246,59 @@ fn test_parse_invalid_static_source_phase_imports() {
     ];
 
     for &(source, has_name, has_named_bindings) in tests {
-        let file = parse_type_script(source);
-        must(check_diagnostics(file));
-        let statements = file.statements();
+        let file = parse_type_script(ast, source);
+        must(check_diagnostics(ast, file));
+        let statements = file.statements(ast);
         assert_eq!(statements.len(), 1);
 
         let statement = statements.get(0);
-        assert!(is_import_declaration(statement));
+        assert!(is_import_declaration(ast, statement));
 
-        let clause = statement.import_clause();
+        let clause = statement.import_clause(ast);
         assert!(clause.is_some());
 
-        assert_eq!(clause.phase_modifier(), SyntaxKind::SourceKeyword);
-        assert_eq!(clause.name().is_some(), has_name);
-        assert_eq!(clause.named_bindings().is_some(), has_named_bindings);
+        assert_eq!(clause.phase_modifier(ast), SyntaxKind::SourceKeyword);
+        assert_eq!(clause.name(ast).is_some(), has_name);
+        assert_eq!(clause.named_bindings(ast).is_some(), has_named_bindings);
     }
 }
 
 // Go: parser/parser_test.go:310 TestParseDynamicSourcePhaseImport (ts#63915)
 #[test]
 fn test_parse_dynamic_source_phase_import() {
-    let parsed =
-        parse_type_script_file(r#"import.source("./a.wasm", { with: { type: "webassembly" } });"#);
+    let ast = Ast::registry();
+    let parsed = parse_type_script_file(
+        ast,
+        r#"import.source("./a.wasm", { with: { type: "webassembly" } });"#,
+    );
     let file = parsed.root;
-    must(check_diagnostics(file));
-    let statements = file.statements();
+    must(check_diagnostics(ast, file));
+    let statements = file.statements(ast);
     assert_eq!(statements.len(), 1);
 
     let statement = statements.get(0);
-    assert!(is_expression_statement(statement));
+    assert!(is_expression_statement(ast, statement));
 
-    let call = statement.expression();
-    assert!(is_call_expression(call));
-    assert!(is_import_call(call));
+    let call = statement.expression(ast);
+    assert!(is_call_expression(ast, call));
+    assert!(is_import_call(ast, call));
     assert!(
-        call.subtree_facts()
+        call.subtree_facts(ast)
             .intersects(SubtreeFacts::SUBTREE_CONTAINS_DYNAMIC_IMPORT)
     );
 
-    let meta_property = call.expression();
-    assert!(is_meta_property(meta_property));
-    assert_eq!(meta_property.keyword_token(), SyntaxKind::ImportKeyword);
-    assert_eq!(meta_property.text(), "source");
-    assert_eq!(call.arguments().len(), 2);
+    let meta_property = call.expression(ast);
+    assert!(is_meta_property(ast, meta_property));
+    assert_eq!(meta_property.keyword_token(ast), SyntaxKind::ImportKeyword);
+    assert_eq!(meta_property.text(ast), "source");
+    assert_eq!(call.arguments(ast).len(), 2);
     assert!(
-        file.flags()
+        file.flags(ast)
             .intersects(NodeFlags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT)
     );
     assert!(
         !file
-            .flags()
+            .flags(ast)
             .intersects(NodeFlags::POSSIBLY_CONTAINS_IMPORT_META)
     );
     assert!(parsed.external_module_indicator.is_nil());
@@ -299,6 +307,7 @@ fn test_parse_dynamic_source_phase_import() {
 // Go: parser/parser_test.go:334 TestParseEscapedDynamicImportPhase (ts#63915)
 #[test]
 fn test_parse_escaped_dynamic_import_phase() {
+    let ast = Ast::registry();
     // (source, phaseName)
     let tests: &[(&str, &str)] = &[
         (r#"import.d\u0065fer("./a.js");"#, "defer"),
@@ -308,33 +317,33 @@ fn test_parse_escaped_dynamic_import_phase() {
     let mut t = Subtests::new("TestParseEscapedDynamicImportPhase");
     for &(source, phase_name) in tests {
         t.run(phase_name, || {
-            let file = parse_type_script(source);
-            let diagnostics = source_file_diagnostics(file);
+            let file = parse_type_script(ast, source);
+            let diagnostics = source_file_diagnostics(ast, file);
             assert_eq!(diagnostics.len(), 1);
             assert_eq!(
                 diagnostics[0].code(),
                 diag::Keywords_cannot_contain_escape_characters.code() as i32
             );
-            let statements = file.statements();
+            let statements = file.statements(ast);
             assert_eq!(statements.len(), 1);
 
             let statement = statements.get(0);
-            assert!(is_expression_statement(statement));
+            assert!(is_expression_statement(ast, statement));
 
-            let call = statement.expression();
-            assert!(is_call_expression(call));
-            assert!(is_import_call(call));
+            let call = statement.expression(ast);
+            assert!(is_call_expression(ast, call));
+            assert!(is_import_call(ast, call));
 
-            let meta_property = call.expression();
-            assert!(is_meta_property(meta_property));
-            assert_eq!(meta_property.text(), phase_name);
+            let meta_property = call.expression(ast);
+            assert!(is_meta_property(ast, meta_property));
+            assert_eq!(meta_property.text(ast), phase_name);
             assert!(
-                file.flags()
+                file.flags(ast)
                     .intersects(NodeFlags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT)
             );
             assert!(
                 !file
-                    .flags()
+                    .flags(ast)
                     .intersects(NodeFlags::POSSIBLY_CONTAINS_IMPORT_META)
             );
             Ok(())
@@ -352,6 +361,7 @@ fn test_parse_escaped_dynamic_import_phase() {
 // the `&str` slice (CLI exit 70).
 #[test]
 fn test_text_of_js_doc_node_that_ends_inside_a_char() {
+    let ast = Ast::registry();
     // `@see` makes the parse read the comment at once (Go `withJSDoc`).
     let source_text = "/** @see S @typedef {\"日";
     let opts = SourceFileParseOptions {
@@ -359,20 +369,20 @@ fn test_text_of_js_doc_node_that_ends_inside_a_char() {
         path: Path("/index.ts".to_string()),
         ..Default::default()
     };
-    let file = parse_source_file(&opts, leak(source_text), ScriptKind::TS);
+    let file = parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS);
     let js_doc = file.jsdoc_cache[&file.end_of_file_token][0];
-    let tags = js_doc.tags();
+    let tags = js_doc.tags(ast);
     let tag = tags
-        .nodes()
+        .nodes(ast)
         .iter()
-        .find(|&tag| is_js_doc_typedef_tag(tag))
+        .find(|&tag| is_js_doc_typedef_tag(ast, tag))
         .expect("the @typedef tag");
-    let literal = tag.type_expression().type_().literal();
-    assert!(is_string_literal(literal));
+    let literal = tag.type_expression(ast).type_(ast).literal(ast);
+    assert!(is_string_literal(ast, literal));
     // Go: the literal ends 1 byte into `日` (bytes 22 to 24).
-    assert_eq!((literal.pos(), literal.end()), (21, 23));
+    assert_eq!((literal.pos(ast), literal.end(ast)), (21, 23));
     assert_eq!(
-        get_text_of_node_from_source_text(source_text, literal, false),
+        get_text_of_node_from_source_text(ast, source_text, literal, false),
         go_string_from_bytes(b"\"\xE6".to_vec())
     );
 }
@@ -385,14 +395,15 @@ fn test_text_of_js_doc_node_that_ends_inside_a_char() {
 // so the lazy parse is `program::resolve_lazy_js_doc`.
 #[test]
 fn test_lazy_js_doc_second_call_gives_the_same_nodes() {
+    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_lazy_js_doc_second_call_gives_the_same_nodes",
         || {
-            let file = Rc::new(parse_lazy_js_doc_file());
-            note_parsed_source_file(&file);
-            publish_parsed_files("/");
-            check_lazy_js_doc_calls(file.root);
+            let file = Rc::new(parse_lazy_js_doc_file(ast));
+            note_parsed_source_file(ast, &file);
+            publish_parsed_files(ast, "/");
+            check_lazy_js_doc_calls(ast, file.root);
         },
     );
 }
@@ -402,35 +413,36 @@ fn test_lazy_js_doc_second_call_gives_the_same_nodes() {
 // outside a program. Its lazy parse is `ast::resolve_file_store_js_doc`.
 #[test]
 fn test_lazy_js_doc_before_publish_second_call_gives_the_same_nodes() {
-    let file = parse_lazy_js_doc_file();
-    check_lazy_js_doc_calls(file.root);
+    let ast = Ast::registry();
+    let file = parse_lazy_js_doc_file(ast);
+    check_lazy_js_doc_calls(ast, file.root);
 }
 
 /// A TS file with one lazy JSDoc comment (on `f`) and one that the parser
 /// parses at once (on `g`, Go `withJSDoc`: it has `{@link}`).
-fn parse_lazy_js_doc_file() -> ParsedSourceFile {
+fn parse_lazy_js_doc_file(ast: &'static Ast) -> ParsedSourceFile {
     let source_text = "/** Lazy. */\nfunction f() {}\n/** See {@link f}. */\nfunction g() {}\n";
     let opts = SourceFileParseOptions {
         file_name: "/index.ts".to_string(),
         path: Path("/index.ts".to_string()),
         ..Default::default()
     };
-    parse_source_file(&opts, leak(source_text), ScriptKind::TS)
+    parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS)
 }
 
-fn check_lazy_js_doc_calls(file: Node) {
-    let statements = file.statements();
+fn check_lazy_js_doc_calls(ast: &'static Ast, file: Node) {
+    let statements = file.statements(ast);
     let (f, g) = (statements.get(0), statements.get(1));
-    assert!(f.eager_js_doc(file).is_empty());
-    let eager_g = g.eager_js_doc(file).to_vec();
+    assert!(f.eager_js_doc(ast, file).is_empty());
+    let eager_g = g.eager_js_doc(ast, file).to_vec();
     assert_eq!(eager_g.len(), 1);
-    assert_eq!(g.js_doc(file).to_vec(), eager_g);
+    assert_eq!(g.js_doc(ast, file).to_vec(), eager_g);
 
-    let first = f.js_doc(file).to_vec();
+    let first = f.js_doc(ast, file).to_vec();
     assert_eq!(first.len(), 1);
-    assert_eq!(first[0].parent(), f);
-    assert_eq!(f.js_doc(file).to_vec(), first);
-    assert_eq!(f.eager_js_doc(file).to_vec(), first);
+    assert_eq!(first[0].parent(ast), f);
+    assert_eq!(f.js_doc(ast, file).to_vec(), first);
+    assert_eq!(f.eager_js_doc(ast, file).to_vec(), first);
 }
 
 // Go: parser/parser_test.go:311 TestSourceFilePositionMapWithNonASCIIStringLiteral
@@ -439,6 +451,7 @@ fn check_lazy_js_doc_calls(file: Node) {
 // by tsgo#4776, which also dropped the `ContainsNonASCII` assert.
 #[test]
 fn test_source_file_position_map_with_non_ascii_string_literal() {
+    let ast = Ast::registry();
     let source_text = "const x = \"─\";
 
 namespace N {
@@ -451,9 +464,9 @@ namespace N {
         ..Default::default()
     };
 
-    let file = parse_source_file(&opts, leak(source_text), ScriptKind::TS);
+    let file = parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS);
 
-    let position_map = source_file_get_position_map(file.root);
+    let position_map = source_file_get_position_map(ast, file.root);
     assert!(!position_map.is_ascii_only());
     let after_box_drawing_character = (source_text.find('─').unwrap() + '─'.len_utf8()) as i32;
     assert_eq!(

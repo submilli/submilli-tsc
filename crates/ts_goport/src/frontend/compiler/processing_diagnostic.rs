@@ -45,11 +45,11 @@ pub struct IncludeExplainingDiagnostic {
 
 impl ProcessingDiagnostic {
     // Go: processingDiagnostic.go:43 (*processingDiagnostic).toDiagnostic
-    pub fn to_diagnostic(&self, program: &NewProgram) -> Diagnostic {
+    pub fn to_diagnostic(&self, ast: &Ast, program: &NewProgram) -> Diagnostic {
         match self.kind {
             ProcessingDiagnosticKind::UNKNOWN_REFERENCE => {
                 let r = self.as_file_include_reason();
-                let loc = r.get_referenced_location(program);
+                let loc = r.get_referenced_location(ast, program);
                 // PORT: Go reads `loc.ref.FileName`; `ref` is not nil for
                 // these kinds. `None` panics like a Go nil dereference.
                 let reference = loc
@@ -58,6 +58,7 @@ impl ProcessingDiagnostic {
                     .expect("reference location has no file reference");
                 match r.kind {
                     FileIncludeKind::TYPE_REFERENCE_DIRECTIVE => loc.diagnostic_at(
+                        ast,
                         diag::Cannot_find_type_definition_file_for_0,
                         args![reference.file_name],
                     ),
@@ -76,13 +77,13 @@ impl ProcessingDiagnostic {
                         } else {
                             diag::Cannot_find_lib_definition_for_0
                         };
-                        loc.diagnostic_at(message, args![lib_name, suggestion])
+                        loc.diagnostic_at(ast, message, args![lib_name, suggestion])
                     }
                     _ => panic!("unknown include kind"),
                 }
             }
             ProcessingDiagnosticKind::EXPLAINING_FILE_INCLUDE => {
-                self.create_diagnostic_explaining_file(program)
+                self.create_diagnostic_explaining_file(ast, program)
             }
             _ => panic!("unknown processingDiagnosticKind"),
         }
@@ -111,7 +112,7 @@ impl ProcessingDiagnostic {
     }
 
     // Go: processingDiagnostic.go:70 (*processingDiagnostic).createDiagnosticExplainingFile
-    pub fn create_diagnostic_explaining_file(&self, program: &NewProgram) -> Diagnostic {
+    pub fn create_diagnostic_explaining_file(&self, ast: &Ast, program: &NewProgram) -> Diagnostic {
         let diag = self.as_include_explaining_diagnostic();
         // PORT: Go nil slices are `None`, so the `!= nil` checks stay exact.
         let mut include_details: Option<Vec<Diagnostic>> = None;
@@ -138,9 +139,10 @@ impl ProcessingDiagnostic {
                     .as_ref()
                     .is_some_and(|p| Rc::ptr_eq(p, include_reason))
                 {
-                    let info = program
-                        .include_processor
-                        .get_related_info(include_reason, program);
+                    let info =
+                        program
+                            .include_processor
+                            .get_related_info(ast, include_reason, program);
                     if let Some(info) = info {
                         related_info.get_or_insert_with(Vec::new).push(info);
                     }
@@ -157,7 +159,7 @@ impl ProcessingDiagnostic {
                 }
                 include_details
                     .get_or_insert_with(Vec::new)
-                    .push(include_reason.to_diagnostic(program, false, ""));
+                    .push(include_reason.to_diagnostic(ast, program, false, ""));
                 process_related_info(include_reason, preferred_location, related_info);
             };
 
@@ -217,8 +219,8 @@ impl ProcessingDiagnostic {
             result = Some(
                 program
                     .include_processor
-                    .get_reference_location(preferred_location, program)
-                    .diagnostic_at(diag.message, diag.args.clone()),
+                    .get_reference_location(ast, preferred_location, program)
+                    .diagnostic_at(ast, diag.message, diag.args.clone()),
             );
         }
         let mut result =

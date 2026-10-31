@@ -103,6 +103,7 @@ impl NameResolverHost for Checker {
 /// `resolve(c, ...)` on it. The binder reference resolver builds one with no
 /// callbacks and calls it with the binder symbols.
 pub struct NameResolver {
+    pub(crate) ast: &'static Ast,
     pub compiler_options: std::sync::Arc<CompilerOptions>,
     pub get_symbol_of_declaration: Option<NameResolverGetSymbolOfDeclarationFn>,
     pub error: Option<NameResolverErrorFn>,
@@ -220,41 +221,41 @@ impl NameResolver {
         'loop_: while location.is_some() {
             let location_ref = match next.take() {
                 Some(location_ref) => location_ref,
-                None => NodeRef::new(location),
+                None => NodeRef::new(self.ast, location),
             };
-            let mut kind = location_ref.kind();
-            if name_is_const && is_const_assertion(location) {
+            let mut kind = location_ref.kind(self.ast);
+            if name_is_const && is_const_assertion(self.ast, location) {
                 // `const` in an `as const` has no symbol, but issues no error because there is no *actual* lookup of the type
                 // (it refers to the constant type of the expression instead)
                 return SymbolId::NIL;
             }
             if (kind == SyntaxKind::ModuleDeclaration || kind == SyntaxKind::EnumDeclaration)
                 && last_location.is_some()
-                && location.name() == last_location
+                && location.name(self.ast) == last_location
             {
                 // If lastLocation is the name of a namespace or enum, skip the parent since it will have is own locals that could
                 // conflict.
                 last_location = location;
-                location = location.parent();
-                kind = location.kind();
+                location = location.parent(self.ast);
+                kind = location.kind(self.ast);
             }
             // PORT: `is_module_declaration(location)` with the kind read.
             let is_module_attributes = kind == SyntaxKind::ModuleDeclaration && {
-                let attributes = location.attributes();
+                let attributes = location.attributes(self.ast);
                 attributes.is_some() && last_location == attributes
             };
             // PERF: chkA. Only a locals container has locals; `kind` tells
             // that with no second kind read in `locals()`.
             let locals = if is_locals_container_kind(kind) {
-                location.locals()
+                location.locals(self.ast)
             } else {
-                debug_assert!(location.locals().is_nil());
+                debug_assert!(location.locals(self.ast).is_nil());
                 SymbolTable::NIL
             };
             // Locals of a source file are not in scope (because they get merged into the global symbol table)
             // PORT: `!is_global_source_file(location)` with the kind read.
             if locals.is_some()
-                && !(kind == SyntaxKind::SourceFile && !is_external_module(location))
+                && !(kind == SyntaxKind::SourceFile && !is_external_module(self.ast, location))
             {
                 result = self.lookup(c, locals, &name_key, meaning);
                 if result.is_some() {
@@ -264,7 +265,7 @@ impl NameResolver {
                         use_result = false;
                     } else if is_function_like_kind(kind)
                         && last_location.is_some()
-                        && last_location != location.body()
+                        && last_location != location.body(self.ast)
                     {
                         // symbol lookup restrictions for function-like declarations
                         // - Type parameters of a function are in scope in the entire function declaration, including the parameter
@@ -274,17 +275,20 @@ impl NameResolver {
                         // at a higher level than type parameters would normally be
                         let result_flags = c.symbol_arena().sym(result).flags;
                         if (meaning & result_flags).intersects(SymbolFlags::TYPE)
-                            && last_location.kind() != SyntaxKind::JsDoc
+                            && last_location.kind(self.ast) != SyntaxKind::JsDoc
                         {
                             // type parameters are visible in parameter list, return type and type parameter list.
                             // Synthetic fake scopes are added for signatures so type parameters are accessible from them.
                             use_result = result_flags.intersects(SymbolFlags::TYPE_PARAMETER)
-                                && (last_location.flags().intersects(NodeFlags::SYNTHESIZED)
-                                    || last_location == location.type_()
-                                    || last_location.kind() == SyntaxKind::Parameter
-                                    || last_location.kind() == SyntaxKind::JsDocParameterTag
-                                    || last_location.kind() == SyntaxKind::JsDocReturnTag
-                                    || last_location.kind() == SyntaxKind::TypeParameter);
+                                && (last_location
+                                    .flags(self.ast)
+                                    .intersects(NodeFlags::SYNTHESIZED)
+                                    || last_location == location.type_(self.ast)
+                                    || last_location.kind(self.ast) == SyntaxKind::Parameter
+                                    || last_location.kind(self.ast)
+                                        == SyntaxKind::JsDocParameterTag
+                                    || last_location.kind(self.ast) == SyntaxKind::JsDocReturnTag
+                                    || last_location.kind(self.ast) == SyntaxKind::TypeParameter);
                         }
                         if (meaning & result_flags).intersects(SymbolFlags::VARIABLE) {
                             // expression inside parameter will lookup as normal variable scope when targeting es2015+
@@ -303,20 +307,21 @@ impl NameResolver {
                                 // to make sure that they reference no variables declared after them.
                                 let value_declaration =
                                     c.symbol_arena().sym(result).value_declaration;
-                                use_result = last_location.kind() == SyntaxKind::Parameter
-                                    || last_location.flags().intersects(NodeFlags::SYNTHESIZED)
-                                    || last_location == location.type_()
-                                        && find_ancestor(
-                                            value_declaration,
-                                            is_parameter_declaration,
-                                        )
+                                use_result = last_location.kind(self.ast) == SyntaxKind::Parameter
+                                    || last_location
+                                        .flags(self.ast)
+                                        .intersects(NodeFlags::SYNTHESIZED)
+                                    || last_location == location.type_(self.ast)
+                                        && find_ancestor(self.ast, value_declaration, |n| {
+                                            is_parameter_declaration(self.ast, n)
+                                        })
                                         .is_some();
                             }
                         }
                     } else if kind == SyntaxKind::ConditionalType {
                         // A type parameter declared using 'infer T' in a conditional type is visible only in
                         // the true branch of the conditional type.
-                        use_result = last_location == location.true_type();
+                        use_result = last_location == location.true_type(self.ast);
                     }
                     if use_result {
                         break 'loop_;
@@ -324,14 +329,15 @@ impl NameResolver {
                     result = SymbolId::NIL;
                 }
             }
-            within_deferred_context =
-                within_deferred_context || get_is_deferred_context(location, kind, last_location);
+            within_deferred_context = within_deferred_context
+                || get_is_deferred_context(self.ast, location, kind, last_location);
             // PORT: Go `break` inside the switch leaves the switch; `break 'switch_` does the same here.
             'switch_: {
                 match kind {
                     SyntaxKind::SourceFile | SyntaxKind::ModuleDeclaration => {
                         // PORT: Go `case KindSourceFile: if !external { break }; fallthrough`.
-                        if kind == SyntaxKind::SourceFile && !is_external_module(location) {
+                        if kind == SyntaxKind::SourceFile && !is_external_module(self.ast, location)
+                        {
                             break 'switch_;
                         }
                         if is_module_attributes {
@@ -344,8 +350,8 @@ impl NameResolver {
                         let module_exports = c.symbol_arena().sym(module_symbol).exports;
                         if kind == SyntaxKind::SourceFile
                             || (kind == SyntaxKind::ModuleDeclaration
-                                && location.flags().intersects(NodeFlags::AMBIENT)
-                                && !is_global_scope_augmentation(location))
+                                && location.flags(self.ast).intersects(NodeFlags::AMBIENT)
+                                && !is_global_scope_augmentation(self.ast, location))
                         {
                             // It's an external module. First see if the module has an export default and if the local
                             // name of that export default matches.
@@ -353,8 +359,11 @@ impl NameResolver {
                                 .symbol_arena()
                                 .get(module_exports, INTERNAL_SYMBOL_NAME_DEFAULT);
                             if result.is_some() {
-                                let local_symbol =
-                                    get_local_symbol_for_export_default(c.symbol_arena(), result);
+                                let local_symbol = get_local_symbol_for_export_default(
+                                    self.ast,
+                                    c.symbol_arena(),
+                                    result,
+                                );
                                 if local_symbol.is_some()
                                     && c.symbol_arena().sym(result).flags.intersects(meaning)
                                     && c.symbol_arena().sym(local_symbol).name == name_key
@@ -379,12 +388,14 @@ impl NameResolver {
                             if module_export.is_some()
                                 && c.symbol_arena().sym(module_export).flags == SymbolFlags::ALIAS
                                 && (get_declaration_of_kind(
+                                    self.ast,
                                     c.symbol_arena(),
                                     module_export,
                                     SyntaxKind::ExportSpecifier,
                                 )
                                 .is_some()
                                     || get_declaration_of_kind(
+                                        self.ast,
                                         c.symbol_arena(),
                                         module_export,
                                         SyntaxKind::NamespaceExport,
@@ -421,9 +432,10 @@ impl NameResolver {
                         if result.is_some() {
                             if name_not_found_message.is_some()
                                 && self.compiler_options.get_isolated_modules()
-                                && !location.flags().intersects(NodeFlags::AMBIENT)
-                                && get_source_file_of_node(location)
+                                && !location.flags(self.ast).intersects(NodeFlags::AMBIENT)
+                                && get_source_file_of_node(self.ast, location)
                                     != get_source_file_of_node(
+                                        self.ast,
                                         c.symbol_arena().sym(result).value_declaration,
                                     )
                             {
@@ -453,13 +465,14 @@ impl NameResolver {
                         }
                     }
                     SyntaxKind::PropertyDeclaration => {
-                        if !is_static(location) {
-                            let ctor = find_constructor_declaration(location.parent());
-                            if ctor.is_some() && ctor.locals().is_some() {
+                        if !is_static(self.ast, location) {
+                            let ctor =
+                                find_constructor_declaration(self.ast, location.parent(self.ast));
+                            if ctor.is_some() && ctor.locals(self.ast).is_some() {
                                 if self
                                     .lookup(
                                         c,
-                                        ctor.locals(),
+                                        ctor.locals(self.ast),
                                         &name_key,
                                         meaning & SymbolFlags::VALUE,
                                     )
@@ -479,6 +492,7 @@ impl NameResolver {
                         result = self.lookup(c, members, &name_key, meaning & SymbolFlags::TYPE);
                         if result.is_some() {
                             if !is_type_parameter_symbol_declared_in_container(
+                                self.ast,
                                 c.symbol_arena(),
                                 result,
                                 location,
@@ -487,7 +501,7 @@ impl NameResolver {
                                 result = SymbolId::NIL;
                                 break 'switch_;
                             }
-                            if last_location.is_some() && is_static(last_location) {
+                            if last_location.is_some() && is_static(self.ast, last_location) {
                                 // TypeScript 1.0 spec (April 2014): 3.4.1
                                 // The scope of a type parameter extends over the entire declaration with which the type
                                 // parameter list is associated, with the exception of static member declarations in classes.
@@ -506,20 +520,21 @@ impl NameResolver {
                         if kind == SyntaxKind::ClassExpression
                             && meaning.intersects(SymbolFlags::CLASS)
                         {
-                            let class_name = location.name();
-                            if class_name.is_some() && class_name.text_is(&name_key) {
-                                result = location.symbol();
+                            let class_name = location.name(self.ast);
+                            if class_name.is_some() && class_name.text_is(self.ast, &name_key) {
+                                result = location.symbol(self.ast);
                                 break 'loop_;
                             }
                         }
                     }
                     SyntaxKind::ExpressionWithTypeArguments => {
-                        if last_location == location.expression()
-                            && is_heritage_clause(location.parent())
-                            && location.parent().token() == SyntaxKind::ExtendsKeyword
+                        if last_location == location.expression(self.ast)
+                            && is_heritage_clause(self.ast, location.parent(self.ast))
+                            && location.parent(self.ast).token(self.ast)
+                                == SyntaxKind::ExtendsKeyword
                         {
-                            let container = location.parent().parent();
-                            if is_class_like(container) {
+                            let container = location.parent(self.ast).parent(self.ast);
+                            if is_class_like(self.ast, container) {
                                 let container_symbol = self.get_symbol_of_declaration(c, container);
                                 let members = c.symbol_arena().sym(container_symbol).members;
                                 result =
@@ -541,8 +556,10 @@ impl NameResolver {
                     //       [foo<T>()]() { } // <-- Reference to T from class's own computed property
                     //   }
                     SyntaxKind::ComputedPropertyName => {
-                        grandparent = location.parent().parent();
-                        if is_class_like(grandparent) || is_interface_declaration(grandparent) {
+                        grandparent = location.parent(self.ast).parent(self.ast);
+                        if is_class_like(self.ast, grandparent)
+                            || is_interface_declaration(self.ast, grandparent)
+                        {
                             // A reference to this grandparent's type parameters would be an error
                             let grandparent_symbol = self.get_symbol_of_declaration(c, grandparent);
                             let members = c.symbol_arena().sym(grandparent_symbol).members;
@@ -579,18 +596,19 @@ impl NameResolver {
                             break 'loop_;
                         }
                         if meaning.intersects(SymbolFlags::FUNCTION) {
-                            let function_name = location.name();
-                            if function_name.is_some() && function_name.text_is(&name_key) {
-                                result = location.symbol();
+                            let function_name = location.name(self.ast);
+                            if function_name.is_some() && function_name.text_is(self.ast, &name_key)
+                            {
+                                result = location.symbol(self.ast);
                                 break 'loop_;
                             }
                         }
                     }
                     SyntaxKind::Parameter => {
                         if last_location.is_some()
-                            && (last_location == location.initializer()
-                                || last_location == location.name()
-                                    && is_binding_pattern(last_location))
+                            && (last_location == location.initializer(self.ast)
+                                || last_location == location.name(self.ast)
+                                    && is_binding_pattern(self.ast, last_location))
                         {
                             if associated_declaration_for_containing_initializer_or_binding_name
                                 .is_nil()
@@ -602,11 +620,11 @@ impl NameResolver {
                     }
                     SyntaxKind::BindingElement => {
                         if last_location.is_some()
-                            && (last_location == location.initializer()
-                                || last_location == location.name()
-                                    && is_binding_pattern(last_location))
+                            && (last_location == location.initializer(self.ast)
+                                || last_location == location.name(self.ast)
+                                    && is_binding_pattern(self.ast, last_location))
                         {
-                            if is_part_of_parameter_declaration(location)
+                            if is_part_of_parameter_declaration(self.ast, location)
                                 && associated_declaration_for_containing_initializer_or_binding_name
                                     .is_nil()
                             {
@@ -617,26 +635,32 @@ impl NameResolver {
                     }
                     SyntaxKind::InferType => {
                         if meaning.intersects(SymbolFlags::TYPE_PARAMETER) {
-                            let parameter_name = location.type_parameter().name();
-                            if parameter_name.is_some() && parameter_name.text_is(&name_key) {
-                                result = location.type_parameter().symbol();
+                            let parameter_name = location.type_parameter(self.ast).name(self.ast);
+                            if parameter_name.is_some()
+                                && parameter_name.text_is(self.ast, &name_key)
+                            {
+                                result = location.type_parameter(self.ast).symbol(self.ast);
                                 break 'loop_;
                             }
                         }
                     }
                     SyntaxKind::ExportSpecifier => {
                         if last_location.is_some()
-                            && last_location == location.property_name()
-                            && location.parent().parent().module_specifier().is_some()
+                            && last_location == location.property_name(self.ast)
+                            && location
+                                .parent(self.ast)
+                                .parent(self.ast)
+                                .module_specifier(self.ast)
+                                .is_some()
                         {
-                            location = location.parent().parent().parent();
-                            kind = location.kind();
+                            location = location.parent(self.ast).parent(self.ast).parent(self.ast);
+                            kind = location.kind(self.ast);
                         }
                     }
                     _ => {}
                 }
             }
-            if is_self_reference_location(location, kind, last_location) {
+            if is_self_reference_location(self.ast, location, kind, last_location) {
                 last_self_reference_location = location;
             }
             last_location = location;
@@ -646,9 +670,9 @@ impl NameResolver {
             // fully ported for JS assignment patterns.
             // The switch above can move `location`.
             let parent = if location_ref.node() == location {
-                location_ref.parent()
+                location_ref.parent(self.ast)
             } else {
-                NodeRef::new(location).parent()
+                NodeRef::new(self.ast, location).parent(self.ast)
             };
             location = parent.node();
             next = Some(parent);
@@ -659,7 +683,7 @@ impl NameResolver {
         if is_use
             && result.is_some()
             && (last_self_reference_location.is_nil()
-                || result != last_self_reference_location.symbol())
+                || result != last_self_reference_location.symbol(self.ast))
         {
             if let Some(symbol_referenced) = &self.symbol_referenced {
                 symbol_referenced(c.hook_checker(), result, meaning);
@@ -725,13 +749,13 @@ impl NameResolver {
         location: Node,
         last_location: Node,
     ) -> bool {
-        if is_parameter_declaration(last_location) {
-            let body = location.body();
+        if is_parameter_declaration(self.ast, last_location) {
+            let body = location.body(self.ast);
             let value_declaration = c.symbol_arena().sym(result).value_declaration;
             if body.is_some()
                 && value_declaration.is_some()
-                && value_declaration.pos() >= body.pos()
-                && value_declaration.end() <= body.end()
+                && value_declaration.pos(self.ast) >= body.pos(self.ast)
+                && value_declaration.end(self.ast) <= body.end(self.ast)
             {
                 // check for several cases where we introduce temporaries that require moving the name/initializer of the parameter to the body
                 // - static field in a class expression
@@ -747,7 +771,7 @@ impl NameResolver {
                 }
                 if declaration_requires_scope_change == Tristate::Unknown {
                     declaration_requires_scope_change = if function_location
-                        .parameters()
+                        .parameters(self.ast)
                         .iter()
                         .any(|p| self.requires_scope_change(p))
                     {
@@ -773,13 +797,14 @@ impl NameResolver {
 
     // Go: binder/nameresolver.go:380 requiresScopeChange
     pub fn requires_scope_change(&self, node: Node) -> bool {
-        self.requires_scope_change_worker(node.name())
-            || node.initializer().is_some() && self.requires_scope_change_worker(node.initializer())
+        self.requires_scope_change_worker(node.name(self.ast))
+            || node.initializer(self.ast).is_some()
+                && self.requires_scope_change_worker(node.initializer(self.ast))
     }
 
     // Go: binder/nameresolver.go:385 requiresScopeChangeWorker
     pub fn requires_scope_change_worker(&self, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::ArrowFunction
             | SyntaxKind::FunctionExpression
             | SyntaxKind::FunctionDeclaration
@@ -787,27 +812,31 @@ impl NameResolver {
             SyntaxKind::MethodDeclaration
             | SyntaxKind::GetAccessor
             | SyntaxKind::SetAccessor
-            | SyntaxKind::PropertyAssignment => self.requires_scope_change_worker(node.name()),
+            | SyntaxKind::PropertyAssignment => {
+                self.requires_scope_change_worker(node.name(self.ast))
+            }
             SyntaxKind::PropertyDeclaration => {
-                if has_static_modifier(node) {
+                if has_static_modifier(self.ast, node) {
                     return !self.compiler_options.get_use_define_for_class_fields();
                 }
-                self.requires_scope_change_worker(node.name())
+                self.requires_scope_change_worker(node.name(self.ast))
             }
             _ => {
-                if is_nullish_coalesce(node) || is_optional_chain(node) {
+                if is_nullish_coalesce(self.ast, node) || is_optional_chain(self.ast, node) {
                     return false;
                 }
-                if is_binding_element(node)
-                    && node.dot_dot_dot_token().is_some()
-                    && is_object_binding_pattern(node.parent())
+                if is_binding_element(self.ast, node)
+                    && node.dot_dot_dot_token(self.ast).is_some()
+                    && is_object_binding_pattern(self.ast, node.parent(self.ast))
                 {
                     return false;
                 }
-                if is_type_node(node) {
+                if is_type_node(self.ast, node) {
                     return false;
                 }
-                node.for_each_child(&mut |child| self.requires_scope_change_worker(child))
+                node.for_each_child(self.ast, &mut |child| {
+                    self.requires_scope_change_worker(child)
+                })
             }
         }
     }
@@ -837,7 +866,7 @@ impl NameResolver {
         }
 
         // Default implementation does not support merged symbols
-        node.symbol()
+        node.symbol(self.ast)
     }
 
     // Go: binder/nameresolver.go:426 lookup
@@ -880,12 +909,18 @@ impl NameResolver {
 }
 
 // Go: binder/nameresolver.go:452 GetLocalSymbolForExportDefault
-pub fn get_local_symbol_for_export_default(symbols: &SymbolArena, symbol: SymbolId) -> SymbolId {
-    if !is_export_default_symbol(symbols, symbol) || symbols.sym(symbol).declarations.is_empty() {
+pub fn get_local_symbol_for_export_default(
+    ast: &Ast,
+    symbols: &SymbolArena,
+    symbol: SymbolId,
+) -> SymbolId {
+    if !is_export_default_symbol(ast, symbols, symbol)
+        || symbols.sym(symbol).declarations.is_empty()
+    {
         return SymbolId::NIL;
     }
     for &decl in &symbols.sym(symbol).declarations {
-        let local_symbol = decl.local_symbol();
+        let local_symbol = decl.local_symbol(ast);
         if local_symbol.is_some() {
             return local_symbol;
         }
@@ -894,16 +929,25 @@ pub fn get_local_symbol_for_export_default(symbols: &SymbolArena, symbol: Symbol
 }
 
 // Go: binder/nameresolver.go:465 isExportDefaultSymbol
-pub fn is_export_default_symbol(symbols: &SymbolArena, symbol: SymbolId) -> bool {
+pub fn is_export_default_symbol(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> bool {
     symbol.is_some()
         && !symbols.sym(symbol).declarations.is_empty()
-        && has_syntactic_modifier(symbols.sym(symbol).declarations[0], ModifierFlags::DEFAULT)
+        && has_syntactic_modifier(
+            ast,
+            symbols.sym(symbol).declarations[0],
+            ModifierFlags::DEFAULT,
+        )
 }
 
 // Go: binder/nameresolver.go:469 getIsDeferredContext
 // PERF: `kind` is `location.kind()`, which the caller has read (see
 // `resolve_name`). `location` is not nil.
-pub fn get_is_deferred_context(location: Node, kind: SyntaxKind, last_location: Node) -> bool {
+pub fn get_is_deferred_context(
+    ast: &Ast,
+    location: Node,
+    kind: SyntaxKind,
+    last_location: Node,
+) -> bool {
     if kind != SyntaxKind::ArrowFunction && kind != SyntaxKind::FunctionExpression {
         // initializers in instance property declaration of class like entities are executed in constructor and thus deferred
         // A name is evaluated within the enclosing scope - so it shouldn't count as deferred
@@ -917,30 +961,32 @@ pub fn get_is_deferred_context(location: Node, kind: SyntaxKind, last_location: 
                     | SyntaxKind::Constructor
                     | SyntaxKind::GetAccessor
                     | SyntaxKind::SetAccessor
-            ) || kind == SyntaxKind::PropertyDeclaration && !is_static(location))
-                && (last_location.is_nil() || last_location != location.name());
+            ) || kind == SyntaxKind::PropertyDeclaration && !is_static(ast, location))
+                && (last_location.is_nil() || last_location != location.name(ast));
     }
-    if last_location.is_some() && last_location == location.name() {
+    if last_location.is_some() && last_location == location.name(ast) {
         return false;
     }
     // generator functions and async functions are not inlined in control flow when immediately invoked
     // PORT: Go `location.BodyData().AsteriskToken` -> the `asterisk_token()` field accessor.
-    if location.asterisk_token().is_some() || has_syntactic_modifier(location, ModifierFlags::ASYNC)
+    if location.asterisk_token(ast).is_some()
+        || has_syntactic_modifier(ast, location, ModifierFlags::ASYNC)
     {
         return true;
     }
-    get_immediately_invoked_function_expression(location).is_nil()
+    get_immediately_invoked_function_expression(ast, location).is_nil()
 }
 
 // Go: binder/nameresolver.go:487 isTypeParameterSymbolDeclaredInContainer
 pub fn is_type_parameter_symbol_declared_in_container(
+    ast: &Ast,
     symbols: &SymbolArena,
     symbol: SymbolId,
     container: Node,
 ) -> bool {
     for &decl in &symbols.sym(symbol).declarations {
-        if decl.kind() == SyntaxKind::TypeParameter {
-            let parent = decl.parent();
+        if decl.kind(ast) == SyntaxKind::TypeParameter {
+            let parent = decl.parent(ast);
             if parent == container {
                 return true;
             }
@@ -988,9 +1034,14 @@ pub fn is_locals_container_kind(kind: SyntaxKind) -> bool {
 
 // Go: binder/nameresolver.go:499 isSelfReferenceLocation
 // PERF: `kind` is `node.kind()`, which the caller has read.
-pub fn is_self_reference_location(node: Node, kind: SyntaxKind, last_location: Node) -> bool {
+pub fn is_self_reference_location(
+    ast: &Ast,
+    node: Node,
+    kind: SyntaxKind,
+    last_location: Node,
+) -> bool {
     match kind {
-        SyntaxKind::Parameter => last_location.is_some() && last_location == node.name(),
+        SyntaxKind::Parameter => last_location.is_some() && last_location == node.name(ast),
         SyntaxKind::FunctionDeclaration
         | SyntaxKind::ClassDeclaration
         | SyntaxKind::InterfaceDeclaration

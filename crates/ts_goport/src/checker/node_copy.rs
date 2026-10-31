@@ -61,16 +61,16 @@ impl Checker {
             return res;
         }
 
-        let (text, ok) = try_get_text_of_property_name(res);
+        let (text, ok) = try_get_text_of_property_name(self.ast, res);
         if !ok {
             return res;
         }
 
-        let kind = classify_property_name(&text, is_string_literal(res), is_method);
-        if is_identifier(res) && kind == PropertyNameNodeKind::IDENTIFIER {
+        let kind = classify_property_name(&text, is_string_literal(self.ast, res), is_method);
+        if is_identifier(self.ast, res) && kind == PropertyNameNodeKind::IDENTIFIER {
             return res;
         }
-        if is_string_literal(res) && kind == PropertyNameNodeKind::STRING_LITERAL {
+        if is_string_literal(self.ast, res) && kind == PropertyNameNodeKind::STRING_LITERAL {
             return res;
         }
 
@@ -121,10 +121,10 @@ impl Checker {
             return;
         }
         // Check these explicitly so we look into type arguments wehther or not they are in the tree or not.
-        if is_type_reference_node(node)
-            || is_expression_with_type_arguments(node)
-            || is_type_predicate_node(node)
-            || is_import_type_node(node)
+        if is_type_reference_node(self.ast, node)
+            || is_expression_with_type_arguments(self.ast, node)
+            || is_type_predicate_node(self.ast, node)
+            || is_import_type_node(self.ast, node)
         {
             let t = self.nb_get_type_from_type_node(b, node, false);
             if t.is_some() {
@@ -134,7 +134,7 @@ impl Checker {
                 }
             }
         }
-        node.for_each_child(|child| {
+        node.for_each_child(self.ast, |child| {
             self.walk_node_for_expandability(b, child);
             ctx.borrow().can_increase_expansion_depth
         });
@@ -416,13 +416,13 @@ impl Checker {
         // PORT: the visitor borrows the emit context for its factory (Go `b.f`).
         let e = nb_e(b);
         let transformed = {
-            let mut v = get_existing_node_tree_visitor(self, b, &e, bound.clone());
+            let mut v = get_existing_node_tree_visitor(self.ast, self, b, &e, bound.clone());
             v.visit_node(existing)
         };
         if !self.finalize_boundary(b, &bound) {
             return Node::NIL;
         }
-        b.borrow().ctx.borrow_mut().approximate_length += go_node_text_len(existing);
+        b.borrow().ctx.borrow_mut().approximate_length += go_node_text_len(self.ast, existing);
         transformed
     }
 
@@ -438,16 +438,18 @@ impl Checker {
             let c = ctx.borrow();
             (c.enclosing_file, c.enclosing_declaration)
         };
-        if enclosing_file != get_source_file_of_node(lit) {
+        if enclosing_file != get_source_file_of_node(self.ast, lit) {
             let mut mode = ResolutionMode::NONE;
-            if parent.attributes().is_some() {
-                (mode, _) = parent.attributes().get_resolution_mode_override(None);
+            if parent.attributes(self.ast).is_some() {
+                (mode, _) = parent
+                    .attributes(self.ast)
+                    .get_resolution_mode_override(self.ast, None);
             }
-            let mut name = lit.text().to_string();
+            let mut name = lit.text(self.ast).to_string();
             let original_name = name.clone();
             let node_symbol = self.try_get_resolved_symbol_from_type_node(b, parent);
             let mut meaning = SymbolFlags::TYPE;
-            if parent.is_type_of() {
+            if parent.is_type_of(self.ast) {
                 meaning = SymbolFlags::VALUE;
             }
             let mut parent_symbol = SymbolId::NIL;
@@ -467,7 +469,7 @@ impl Checker {
                 let target_file = self.get_external_module_file_from_declaration(parent);
                 if target_file.is_some() {
                     name = self
-                        .get_specifier_for_module_symbol(b, target_file.symbol(), mode)
+                        .get_specifier_for_module_symbol(b, target_file.symbol(self.ast), mode)
                         .specifier;
                 }
             }
@@ -515,7 +517,7 @@ impl Checker {
                 .fake_scope_for_signature_declaration
                 .is_some()
         {
-            enc = enc.parent();
+            enc = enc.parent(self.ast);
         }
         enc
     }
@@ -529,6 +531,7 @@ impl Checker {
 // `e` is Go `b.e`; the caller keeps it alive so the visitor can borrow its
 // factory (Go `b.f`).
 pub fn get_existing_node_tree_visitor<'a>(
+    ast: &'static Ast,
     c: &'a mut Checker,
     b: &'a Rc<RefCell<NodeBuilderImpl>>,
     e: &'a EmitContext,
@@ -536,15 +539,18 @@ pub fn get_existing_node_tree_visitor<'a>(
 ) -> ExistingNodeTreeVisitor<'a> {
     let hooks = NodeVisitorHooks {
         visit_nodes: Some(Rc::new(
-            |nodes: NodeList, v: &mut ExistingNodeTreeVisitor<'a>| v.hook_visit_nodes(nodes),
+            |nodes: NodeList, v: &mut ExistingNodeTreeVisitor<'a>| v.hook_visit_nodes(ast, nodes),
         )),
         visit_node: Some(Rc::new(
-            |node: Node, v: &mut ExistingNodeTreeVisitor<'a>| v.hook_visit_node(node),
+            move |node: Node, v: &mut ExistingNodeTreeVisitor<'a>| v.hook_visit_node(ast, node),
         )),
         ..NodeVisitorHooks::default()
     };
     new_node_visitor(
-        |node: Node, v: &mut ExistingNodeTreeVisitor<'a>| v.existing_node_tree_visit(node),
+        ast,
+        move |node: Node, v: &mut ExistingNodeTreeVisitor<'a>| {
+            v.existing_node_tree_visit(ast, node)
+        },
         Some(e.factory().as_node_factory()),
         hooks,
         ExistingNodeTreeState {
@@ -582,7 +588,7 @@ struct AttachSymbolState<'a> {
 type AttachSymbolVisitor<'a> = NodeVisitor<'a, AttachSymbolState<'a>>;
 
 // Go: checker/nodecopy.go:299 visitorFunc (inside attachSymbolToLeftmostIdentifier)
-fn attach_symbol_visitor_func(node: Node, v: &mut AttachSymbolVisitor<'_>) -> Node {
+fn attach_symbol_visitor_func(ast: &Ast, node: Node, v: &mut AttachSymbolVisitor<'_>) -> Node {
     let st = &mut v.ctx;
     if node == st.leftmost {
         let mut name = Node::NIL;
@@ -598,13 +604,13 @@ fn attach_symbol_visitor_func(node: Node, v: &mut AttachSymbolVisitor<'_>) -> No
             }
         }
         if name.is_nil() {
-            name = st.c.nb_new_identifier(st.b, node.text(), st.sym);
+            name = st.c.nb_new_identifier(st.b, node.text(ast), st.sym);
         }
         name = st.c.set_text_range(st.b, name, node);
         st.e.add_emit_flags(name, EmitFlags::NO_ASCII_ESCAPING);
         return name;
     }
-    let visited = node.visit_each_child(v);
+    let visited = node.visit_each_child(ast, v);
     let st = &mut v.ctx;
     st.c.set_text_range(st.b, visited, node)
 }
@@ -612,6 +618,7 @@ fn attach_symbol_visitor_func(node: Node, v: &mut AttachSymbolVisitor<'_>) -> No
 // Go: checker/nodecopy.go:297 attachSymbolToLeftmostIdentifier
 // PORT: builds Go `vis` over a reborrow of the checker. See the method below.
 fn attach_symbol_to_leftmost_identifier_with<'x>(
+    ast: &'static Ast,
     c: &'x mut Checker,
     b: &'x Rc<RefCell<NodeBuilderImpl>>,
     e: &'x EmitContext,
@@ -620,7 +627,8 @@ fn attach_symbol_to_leftmost_identifier_with<'x>(
     sym: SymbolId,
 ) -> Node {
     let mut vis = new_node_visitor(
-        |node: Node, v: &mut AttachSymbolVisitor<'x>| attach_symbol_visitor_func(node, v),
+        ast,
+        move |node: Node, v: &mut AttachSymbolVisitor<'x>| attach_symbol_visitor_func(ast, node, v),
         Some(e.factory().as_node_factory()),
         NodeVisitorHooks::default(),
         AttachSymbolState {
@@ -631,7 +639,7 @@ fn attach_symbol_to_leftmost_identifier_with<'x>(
             sym,
         },
     );
-    attach_symbol_visitor_func(node, &mut vis)
+    attach_symbol_visitor_func(ast, node, &mut vis)
 }
 
 impl<'a> ExistingNodeTreeVisitor<'a> {
@@ -639,17 +647,19 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     // note: also handles renaming type parameters renamed within the current context
     fn attach_symbol_to_leftmost_identifier(
         &mut self,
+        ast: &'static Ast,
         leftmost: Node,
         node: Node,
         sym: SymbolId,
     ) -> Node {
         let (b, e) = (self.ctx.b, self.ctx.e);
-        attach_symbol_to_leftmost_identifier_with(&mut *self.ctx.c, b, e, leftmost, node, sym)
+        attach_symbol_to_leftmost_identifier_with(ast, &mut *self.ctx.c, b, e, leftmost, node, sym)
     }
 
     // Go: checker/nodecopy.go:321 trackExistingEntityName
     fn track_existing_entity_name(
         &mut self,
+        ast: &'static Ast,
         node: Node,
         override_enclosing: Node,
     ) -> (bool, Node, SymbolId) {
@@ -662,10 +672,10 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             enclosing_declaration = override_enclosing;
         }
         let mut introduces_error = false;
-        let leftmost = get_first_identifier(node);
-        let meaning = get_meaning_of_entity_name_reference(node);
+        let leftmost = get_first_identifier(ast, node);
+        let meaning = get_meaning_of_entity_name_reference(ast, node);
         let mut sym;
-        if is_this_identifier(leftmost) {
+        if is_this_identifier(ast, leftmost) {
             // `this` isn't a bindable identifier - skip resolution, find a relevant `this` symbol directly and avoid exhaustive scope traversal
             let container = self.ctx.c.get_this_container(leftmost, false, false);
             sym = self.ctx.c.get_symbol_of_declaration(container);
@@ -681,7 +691,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             }
             return (
                 introduces_error,
-                self.attach_symbol_to_leftmost_identifier(leftmost, node, sym),
+                self.attach_symbol_to_leftmost_identifier(ast, leftmost, node, sym),
                 SymbolId::NIL,
             );
         }
@@ -757,18 +767,18 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             if sym_flags.intersects(SymbolFlags::FUNCTION_SCOPED_VARIABLE)
                 && value_declaration.is_some()
             {
-                if is_part_of_parameter_declaration(value_declaration)
-                    || is_js_doc_parameter_tag(value_declaration)
+                if is_part_of_parameter_declaration(ast, value_declaration)
+                    || is_js_doc_parameter_tag(ast, value_declaration)
                 {
                     return (
                         introduces_error,
-                        self.attach_symbol_to_leftmost_identifier(leftmost, node, sym),
+                        self.attach_symbol_to_leftmost_identifier(ast, leftmost, node, sym),
                         SymbolId::NIL,
                     );
                 }
             }
             if !sym_flags.intersects(SymbolFlags::TYPE_PARAMETER) /* Type parameters are visible in the current context if they are are resolvable */
-                && !is_declaration_name(node)
+                && !is_declaration_name(ast, node)
                 && self.ctx.c.is_symbol_accessible(sym, enclosing_declaration, meaning, false).accessibility
                     != SymbolAccessibility::ACCESSIBLE
             {
@@ -779,7 +789,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             }
             return (
                 introduces_error,
-                self.attach_symbol_to_leftmost_identifier(leftmost, node, sym),
+                self.attach_symbol_to_leftmost_identifier(ast, leftmost, node, sym),
                 SymbolId::NIL,
             );
         }
@@ -792,13 +802,13 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:389 tryVisitIndexedAccess
-    fn try_visit_indexed_access(&mut self, node: Node) -> Node {
-        let result_object_type = self.try_visit_simple_type_node(node.object_type());
+    fn try_visit_indexed_access(&mut self, ast: &'static Ast, node: Node) -> Node {
+        let result_object_type = self.try_visit_simple_type_node(ast, node.object_type(ast));
         if result_object_type.is_nil() {
             return Node::NIL;
         }
         let e = self.ctx.e;
-        let index_type = self.visit_node(node.index_type());
+        let index_type = self.visit_node(node.index_type(ast));
         let updated =
             e.factory()
                 .update_indexed_access_type_node(node, result_object_type, index_type);
@@ -806,48 +816,48 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:396 tryVisitKeyOf
-    fn try_visit_key_of(&mut self, node: Node) -> Node {
-        let t = self.try_visit_simple_type_node(node.type_());
+    fn try_visit_key_of(&mut self, ast: &'static Ast, node: Node) -> Node {
+        let t = self.try_visit_simple_type_node(ast, node.type_(ast));
         if t.is_nil() {
             return Node::NIL;
         }
         let e = self.ctx.e;
         let updated = e
             .factory()
-            .update_type_operator_node(node, node.operator(), t);
+            .update_type_operator_node(node, node.operator(ast), t);
         self.ctx.c.set_text_range(self.ctx.b, updated, node)
     }
 
     // Go: checker/nodecopy.go:404 tryVisitTypeQuery
-    fn try_visit_type_query(&mut self, node: Node) -> Node {
+    fn try_visit_type_query(&mut self, ast: &'static Ast, node: Node) -> Node {
         let (introduces_error, expr_name, _) =
-            self.track_existing_entity_name(node.expr_name(), Node::NIL);
+            self.track_existing_entity_name(ast, node.expr_name(ast), Node::NIL);
         if !introduces_error {
             let e = self.ctx.e;
-            let type_arguments = self.visit_nodes(node.type_argument_list());
+            let type_arguments = self.visit_nodes(node.type_argument_list(ast));
             let updated = e
                 .factory()
                 .update_type_query_node(node, expr_name, type_arguments);
             return self.ctx.c.set_text_range(self.ctx.b, updated, node);
         }
 
-        let type_arguments = self.visit_nodes(node.type_argument_list());
+        let type_arguments = self.visit_nodes(node.type_argument_list(ast));
         let serialized_name =
             self.ctx
                 .c
-                .serialize_type_name(self.ctx.b, node.expr_name(), true, type_arguments);
+                .serialize_type_name(self.ctx.b, node.expr_name(ast), true, type_arguments);
         if serialized_name.is_some() {
             return self
                 .ctx
                 .c
-                .set_text_range(self.ctx.b, serialized_name, node.expr_name());
+                .set_text_range(self.ctx.b, serialized_name, node.expr_name(ast));
         }
         Node::NIL
     }
 
     // Go: checker/nodecopy.go:420 tryVisitTypeReference
-    fn try_visit_type_reference(&mut self, node: Node) -> Node {
-        if is_const_type_reference(node) {
+    fn try_visit_type_reference(&mut self, ast: &'static Ast, node: Node) -> Node {
+        if is_const_type_reference(ast, node) {
             return Node::NIL;
         }
         let s = self
@@ -885,40 +895,42 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             return Node::NIL;
         }
         let (introduces_error, new_name, _) =
-            self.track_existing_entity_name(node.type_name(), Node::NIL);
+            self.track_existing_entity_name(ast, node.type_name(ast), Node::NIL);
         if !introduces_error {
             let e = self.ctx.e;
-            let type_arguments = self.visit_nodes(node.type_argument_list());
+            let type_arguments = self.visit_nodes(node.type_argument_list(ast));
             let updated = e
                 .factory()
                 .update_type_reference_node(node, new_name, type_arguments);
             self.ctx.c.set_text_range(self.ctx.b, updated, node)
         } else {
-            let type_arguments = self.visit_nodes(node.type_argument_list());
-            let serialized_name =
-                self.ctx
-                    .c
-                    .serialize_type_name(self.ctx.b, node.type_name(), false, type_arguments);
+            let type_arguments = self.visit_nodes(node.type_argument_list(ast));
+            let serialized_name = self.ctx.c.serialize_type_name(
+                self.ctx.b,
+                node.type_name(ast),
+                false,
+                type_arguments,
+            );
             if serialized_name.is_some() {
                 return self
                     .ctx
                     .c
-                    .set_text_range(self.ctx.b, serialized_name, node.type_name());
+                    .set_text_range(self.ctx.b, serialized_name, node.type_name(ast));
             }
             Node::NIL
         }
     }
 
     // Go: checker/nodecopy.go:456 tryVisitSimpleTypeNode
-    fn try_visit_simple_type_node(&mut self, node: Node) -> Node {
-        let inner_node = skip_parentheses(node);
-        match inner_node.kind() {
-            SyntaxKind::TypeReference => return self.try_visit_type_reference(inner_node),
-            SyntaxKind::TypeQuery => return self.try_visit_type_query(inner_node),
-            SyntaxKind::IndexedAccessType => return self.try_visit_indexed_access(inner_node),
+    fn try_visit_simple_type_node(&mut self, ast: &'static Ast, node: Node) -> Node {
+        let inner_node = skip_parentheses(ast, node);
+        match inner_node.kind(ast) {
+            SyntaxKind::TypeReference => return self.try_visit_type_reference(ast, inner_node),
+            SyntaxKind::TypeQuery => return self.try_visit_type_query(ast, inner_node),
+            SyntaxKind::IndexedAccessType => return self.try_visit_indexed_access(ast, inner_node),
             SyntaxKind::TypeOperator => {
-                if inner_node.operator() == SyntaxKind::KeyOfKeyword {
-                    return self.try_visit_key_of(inner_node);
+                if inner_node.operator(ast) == SyntaxKind::KeyOfKeyword {
+                    return self.try_visit_key_of(ast, inner_node);
                 }
             }
             _ => {}
@@ -927,7 +939,11 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:472 visitExistingNodeTreeSymbolsWorker
-    fn visit_existing_node_tree_symbols_worker(&mut self, mut node: Node) -> Node {
+    fn visit_existing_node_tree_symbols_worker(
+        &mut self,
+        ast: &'static Ast,
+        mut node: Node,
+    ) -> Node {
         let b = self.ctx.b;
         let e = self.ctx.e;
         let factory: &NodeFactory = e.factory();
@@ -936,64 +952,64 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
         // accidentally.
         // Still, what can be ported of the logic is here, just in case.
         // Begin JSDoc handling
-        if node.kind() == SyntaxKind::JsDocTypeExpression {
+        if node.kind(ast) == SyntaxKind::JsDocTypeExpression {
             // Unwrap JSDocTypeExpressions
-            return self.visit_node(node.type_());
+            return self.visit_node(node.type_(ast));
         }
         // !!! TODO: We don't _actually_ support jsdoc namepath types, emit `any` instead; verify we handle as gracefully as strada
-        if node.kind() == SyntaxKind::JsDocAllType
+        if node.kind(ast) == SyntaxKind::JsDocAllType
         /* || node.Kind == ast.JSDocNamepathType */
         {
             return factory.new_keyword_type_node(SyntaxKind::AnyKeyword);
         }
         // !!! TODO: verify JSDocUnknwonType is hopefully just parsed into `unknown` upfront; the kind no longer exists
-        if node.kind() == SyntaxKind::JsDocNullableType {
+        if node.kind(ast) == SyntaxKind::JsDocNullableType {
             let union_members = [
-                self.visit_node(node.type_()),
+                self.visit_node(node.type_(ast)),
                 factory
                     .new_literal_type_node(factory.new_keyword_expression(SyntaxKind::NullKeyword)),
             ];
             return factory.new_union_type_node(factory.new_node_list(&union_members));
         }
-        if node.kind() == SyntaxKind::JsDocOptionalType {
+        if node.kind(ast) == SyntaxKind::JsDocOptionalType {
             let union_members = [
-                self.visit_node(node.type_()),
+                self.visit_node(node.type_(ast)),
                 factory.new_keyword_type_node(SyntaxKind::UndefinedKeyword),
             ];
             return factory.new_union_type_node(factory.new_node_list(&union_members));
         }
-        if node.kind() == SyntaxKind::JsDocNonNullableType {
+        if node.kind(ast) == SyntaxKind::JsDocNonNullableType {
             // Unwrap
-            return self.visit_node(node.type_());
+            return self.visit_node(node.type_(ast));
         }
-        if node.kind() == SyntaxKind::JsDocVariadicType {
+        if node.kind(ast) == SyntaxKind::JsDocVariadicType {
             // !!! TODO: verify this matches how jsdoc variadics are actually handled now?
-            let element = self.visit_node(node.type_());
+            let element = self.visit_node(node.type_(ast));
             return factory.new_array_type_node(element);
         }
-        if node.kind() == SyntaxKind::JsDocTypeLiteral {
+        if node.kind(ast) == SyntaxKind::JsDocTypeLiteral {
             let mut members = Vec::new();
-            for t in node.js_doc_property_tags() {
-                if t.kind() != SyntaxKind::JsDocPropertyTag
-                    && t.kind() != SyntaxKind::JsDocParameterTag
+            for t in node.js_doc_property_tags(ast) {
+                if t.kind(ast) != SyntaxKind::JsDocPropertyTag
+                    && t.kind(ast) != SyntaxKind::JsDocParameterTag
                 {
                     continue;
                 }
-                let n = t.name();
-                let target_name = if is_identifier(n) {
+                let n = t.name(ast);
+                let target_name = if is_identifier(ast, n) {
                     n
                 } else {
-                    n.right() // !!! TODO: without typesystem backup, doing this cast unguarded seems really suspect, even though it is what strada does
+                    n.right(ast) // !!! TODO: without typesystem backup, doing this cast unguarded seems really suspect, even though it is what strada does
                 };
                 let name = self.visit_node(target_name);
-                let should_be_optional = t.is_bracketed()
-                    || (t.type_expression().is_some()
-                        && t.type_expression().kind() == SyntaxKind::JsDocOptionalType);
+                let should_be_optional = t.is_bracketed(ast)
+                    || (t.type_expression(ast).is_some()
+                        && t.type_expression(ast).kind(ast) == SyntaxKind::JsDocOptionalType);
                 let mut question = Node::NIL;
                 if should_be_optional {
                     question = factory.new_token(SyntaxKind::QuestionToken);
                 }
-                let ty = self.visit_node(t.type_expression()); // !!! TODO: alternate lookup locations for the type? serialize on demand if it doesn't serialze? strada does something funky here.
+                let ty = self.visit_node(t.type_expression(ast)); // !!! TODO: alternate lookup locations for the type? serialize on demand if it doesn't serialze? strada does something funky here.
 
                 members.push(factory.new_property_signature_declaration(
                     ModifierList::NIL,
@@ -1008,15 +1024,15 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
         // (Go keeps commented-out JSDocIndexSignature and JSDocFunctionType handling here.)
         // End JSDoc handling
 
-        if is_type_reference_node(node)
-            && is_identifier(node.type_name())
-            && node.type_name().text().is_empty()
+        if is_type_reference_node(ast, node)
+            && is_identifier(ast, node.type_name(ast))
+            && node.type_name(ast).text(ast).is_empty()
         {
             let replacement = factory.new_keyword_type_node(SyntaxKind::AnyKeyword);
             e.set_original(replacement, node);
             return replacement;
         }
-        if is_this_type_node(node) {
+        if is_this_type_node(ast, node) {
             // TODO: strada never marks `this` type nodes as an error - it calls `canReuseTypeNode` on it, but that function always returns `true` for `this`
             // type nodes, which in turn fails to verify that the `this` context is the same between the source and target locations. The conservative thing is to
             // _never_ copy a `this`. We could improve this, but strada is *definitely* wrong and overbroad here. (note that we're inling uses of `canReuseTypeNode`
@@ -1024,12 +1040,12 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             // bound.markError(nil) // conservative approach
             return node;
         }
-        if is_type_parameter_declaration(node) {
-            let (_, new_name, _) = self.track_existing_entity_name(node.name(), Node::NIL);
-            let modifiers = self.visit_modifiers(node.modifiers());
-            let constraint = self.visit_node(node.constraint());
-            let expression = self.visit_node(node.expression());
-            let default_type = self.visit_node(node.default_type());
+        if is_type_parameter_declaration(ast, node) {
+            let (_, new_name, _) = self.track_existing_entity_name(ast, node.name(ast), Node::NIL);
+            let modifiers = self.visit_modifiers(node.modifiers(ast));
+            let constraint = self.visit_node(node.constraint(ast));
+            let expression = self.visit_node(node.expression(ast));
+            let default_type = self.visit_node(node.default_type(ast));
             return factory.update_type_parameter_declaration(
                 node,
                 modifiers,
@@ -1039,43 +1055,43 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 default_type,
             );
         }
-        if is_indexed_access_type_node(node) {
-            let result = self.try_visit_indexed_access(node);
+        if is_indexed_access_type_node(ast, node) {
+            let result = self.try_visit_indexed_access(ast, node);
             if result.is_some() {
                 return result;
             }
             self.ctx.bound.borrow_mut().mark_error(None);
             return node;
         }
-        if is_type_reference_node(node) {
-            let result = self.try_visit_type_reference(node);
+        if is_type_reference_node(ast, node) {
+            let result = self.try_visit_type_reference(ast, node);
             if result.is_some() {
                 return result;
             }
             self.ctx.bound.borrow_mut().mark_error(None);
             return node;
         }
-        if is_type_query_node(node) {
-            let result = self.try_visit_type_query(node);
+        if is_type_query_node(ast, node) {
+            let result = self.try_visit_type_query(ast, node);
             if result.is_some() {
                 return result;
             }
             self.ctx.bound.borrow_mut().mark_error(None);
             return node;
         }
-        if is_type_operator_node(node) {
-            if node.operator() == SyntaxKind::UniqueKeyword
-                && node.type_().kind() == SyntaxKind::SymbolKeyword
+        if is_type_operator_node(ast, node) {
+            if node.operator(ast) == SyntaxKind::UniqueKeyword
+                && node.type_(ast).kind(ast) == SyntaxKind::SymbolKeyword
             {
                 let non_fake_enclosing =
                     self.ctx.c.get_enclosing_declaration_ignoring_fake_scope(b);
-                let same_scope = find_ancestor(node, |a| a == non_fake_enclosing);
+                let same_scope = find_ancestor(ast, node, |a| a == non_fake_enclosing);
                 if same_scope.is_nil() {
                     self.ctx.bound.borrow_mut().mark_error(None);
                     return node;
                 }
-            } else if node.operator() == SyntaxKind::KeyOfKeyword {
-                let result = self.try_visit_key_of(node);
+            } else if node.operator(ast) == SyntaxKind::KeyOfKeyword {
+                let result = self.try_visit_key_of(ast, node);
                 if result.is_some() {
                     return result;
                 }
@@ -1083,10 +1099,11 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 return node;
             }
         }
-        if is_literal_import_type_node(node) {
+        if is_literal_import_type_node(ast, node) {
             // assert keyword in imported attributes is deprecated, so we don't reuse types that contain it
             // Ex: import("pkg", { assert: {} }
-            if node.attributes().is_some() && node.attributes().token() == SyntaxKind::AssertKeyword
+            if node.attributes(ast).is_some()
+                && node.attributes(ast).token(ast) == SyntaxKind::AssertKeyword
             {
                 self.ctx.bound.borrow_mut().mark_error(None);
                 return node;
@@ -1096,32 +1113,32 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 self.ctx.bound.borrow_mut().mark_error(None);
                 return node;
             }
-            let original_spec = node.argument().literal();
+            let original_spec = node.argument(ast).literal(ast);
             let mut specifier = self.ctx.c.rewrite_module_specifier(b, node, original_spec);
             if original_spec == specifier {
                 specifier = self.visit_node(specifier); // visit node if not replaced
             }
-            let mut arg = node.argument();
+            let mut arg = node.argument(ast);
             if specifier != original_spec {
                 arg = factory.new_literal_type_node(specifier);
             }
-            let attributes = self.visit_node(node.attributes());
-            let qualifier = self.visit_node(node.qualifier());
-            let type_arguments = self.visit_nodes(node.type_argument_list());
+            let attributes = self.visit_node(node.attributes(ast));
+            let qualifier = self.visit_node(node.qualifier(ast));
+            let type_arguments = self.visit_nodes(node.type_argument_list(ast));
             return factory.update_import_type_node(
                 node,
-                node.is_type_of(),
+                node.is_type_of(ast),
                 arg,
                 attributes,
                 qualifier,
                 type_arguments,
             );
         }
-        if node.name().is_some()
-            && node.name().kind() == SyntaxKind::ComputedPropertyName
+        if node.name(ast).is_some()
+            && node.name(ast).kind(ast) == SyntaxKind::ComputedPropertyName
             && !self.ctx.c.has_late_bindable_name(node)
         {
-            if !has_dynamic_name(node) {
+            if !has_dynamic_name(ast, node) {
                 // !!! TODO: This matches strada, but rather than recursing, this should probably fall down to later cases.
                 // Take a `["field"]` property declaration - it still needs a `: any` appended to it
                 return self.visit_each_child(node);
@@ -1134,26 +1151,26 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 .internal_flags
                 .intersects(InternalNodeBuilderFlags::ALLOW_UNRESOLVED_NAMES);
             let should_remove_declaration = !(allow_unresolved_names
-                && is_entity_name_expression(node.name().expression())
+                && is_entity_name_expression(ast, node.name(ast).expression(ast))
                 && {
                     // PORT: split into two statements to satisfy the borrow checker.
-                    let t = self.ctx.c.check_computed_property_name(node.name());
+                    let t = self.ctx.c.check_computed_property_name(node.name(ast));
                     self.ctx.c.ty(t).flags.intersects(TypeFlags::ANY)
                 });
             if should_remove_declaration {
                 return Node::NIL;
             }
         }
-        if (is_function_like(node) && node.type_().is_nil())
-            || (is_property_declaration(node)
-                && node.type_().is_nil()
-                && node.initializer().is_nil())
-            || (is_property_signature_declaration(node)
-                && node.type_().is_nil()
-                && node.initializer().is_nil())
-            || (is_parameter_declaration(node)
-                && node.type_().is_nil()
-                && node.initializer().is_nil())
+        if (is_function_like(ast, node) && node.type_(ast).is_nil())
+            || (is_property_declaration(ast, node)
+                && node.type_(ast).is_nil()
+                && node.initializer(ast).is_nil())
+            || (is_property_signature_declaration(ast, node)
+                && node.type_(ast).is_nil()
+                && node.initializer(ast).is_nil())
+            || (is_parameter_declaration(ast, node)
+                && node.type_(ast).is_nil()
+                && node.initializer(ast).is_nil())
         {
             let mut visited = self.visit_each_child(node);
             if visited == node {
@@ -1162,13 +1179,13 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             }
             node = visited;
             let new_type = factory.new_keyword_type_node(SyntaxKind::AnyKeyword);
-            match node.kind() {
+            match node.kind(ast) {
                 SyntaxKind::PropertyDeclaration => {
                     return factory.update_property_declaration(
                         node,
-                        node.modifiers(),
-                        node.name(),
-                        node.postfix_token(),
+                        node.modifiers(ast),
+                        node.name(ast),
+                        node.postfix_token(ast),
                         new_type,
                         Node::NIL,
                     );
@@ -1176,9 +1193,9 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 SyntaxKind::PropertySignature => {
                     return factory.update_property_signature_declaration(
                         node,
-                        node.modifiers(),
-                        node.name(),
-                        node.postfix_token(),
+                        node.modifiers(ast),
+                        node.name(ast),
+                        node.postfix_token(ast),
                         new_type,
                         Node::NIL,
                     );
@@ -1187,9 +1204,9 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                     return factory.update_parameter_declaration(
                         node,
                         ModifierList::NIL,
-                        node.dot_dot_dot_token(),
-                        node.name(),
-                        node.question_token(),
+                        node.dot_dot_dot_token(ast),
+                        node.name(ast),
+                        node.question_token(ast),
                         new_type,
                         Node::NIL,
                     );
@@ -1197,69 +1214,71 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 SyntaxKind::MethodSignature => {
                     return factory.update_method_signature_declaration(
                         node,
-                        node.modifiers(),
-                        node.name(),
-                        node.postfix_token(),
-                        node.type_parameter_list(),
-                        node.parameter_list(),
+                        node.modifiers(ast),
+                        node.name(ast),
+                        node.postfix_token(ast),
+                        node.type_parameter_list(ast),
+                        node.parameter_list(ast),
                         new_type,
                     );
                 }
                 SyntaxKind::CallSignature => {
                     return factory.update_call_signature_declaration(
                         node,
-                        node.type_parameter_list(),
-                        node.parameter_list(),
+                        node.type_parameter_list(ast),
+                        node.parameter_list(ast),
                         new_type,
                     );
                 }
                 SyntaxKind::JsDocSignature => {
                     return factory.update_js_doc_signature(
                         node,
-                        node.type_parameter_list(),
-                        node.parameter_list(),
+                        node.type_parameter_list(ast),
+                        node.parameter_list(ast),
                         new_type,
                     );
                 }
                 SyntaxKind::ConstructSignature => {
                     return factory.update_construct_signature_declaration(
                         node,
-                        node.type_parameter_list(),
-                        node.parameter_list(),
+                        node.type_parameter_list(ast),
+                        node.parameter_list(ast),
                         new_type,
                     );
                 }
                 SyntaxKind::IndexSignature => {
                     return factory.update_index_signature_declaration(
                         node,
-                        node.modifiers(),
-                        node.parameter_list(),
+                        node.modifiers(ast),
+                        node.parameter_list(ast),
                         new_type,
                     );
                 }
                 SyntaxKind::FunctionType => {
                     return factory.update_function_type_node(
                         node,
-                        node.type_parameter_list(),
-                        node.parameter_list(),
+                        node.type_parameter_list(ast),
+                        node.parameter_list(ast),
                         new_type,
                     );
                 }
                 SyntaxKind::ConstructorType => {
                     return factory.update_constructor_type_node(
                         node,
-                        node.modifiers(),
-                        node.type_parameter_list(),
-                        node.parameter_list(),
+                        node.modifiers(ast),
+                        node.type_parameter_list(ast),
+                        node.parameter_list(ast),
                         new_type,
                     );
                 }
                 _ => {}
             }
         }
-        if is_computed_property_name(node) && is_entity_name_expression(node.expression()) {
+        if is_computed_property_name(ast, node)
+            && is_entity_name_expression(ast, node.expression(ast))
+        {
             let (introduces_error, result, _) =
-                self.track_existing_entity_name(node.expression(), Node::NIL);
+                self.track_existing_entity_name(ast, node.expression(ast), Node::NIL);
             if !introduces_error {
                 return factory.update_computed_property_name(node, result);
             } else {
@@ -1269,10 +1288,10 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 return self.visit_each_child(node);
             }
         }
-        if is_type_predicate_node(node) {
-            let parameter_name = if is_identifier(node.parameter_name()) {
+        if is_type_predicate_node(ast, node) {
+            let parameter_name = if is_identifier(ast, node.parameter_name(ast)) {
                 let (introduces_error, result, _) =
-                    self.track_existing_entity_name(node.parameter_name(), Node::NIL);
+                    self.track_existing_entity_name(ast, node.parameter_name(ast), Node::NIL);
                 // Should not usually happen the only case is when a type predicate comes from a JSDoc type annotation with it's own parameter symbol definition.
                 // /** @type {(v: unknown) => v is undefined} */
                 // const isUndef = v => v === undefined;
@@ -1281,10 +1300,10 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 }
                 result
             } else {
-                factory.clone_node(node.parameter_name())
+                factory.clone_node(node.parameter_name(ast))
             };
-            let asserts_modifier = self.visit_node(node.asserts_modifier());
-            let type_ = self.visit_node(node.type_());
+            let asserts_modifier = self.visit_node(node.asserts_modifier(ast));
+            let type_ = self.visit_node(node.type_(ast));
             return factory.update_type_predicate_node(
                 node,
                 asserts_modifier,
@@ -1292,8 +1311,8 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 type_,
             );
         }
-        if is_conditional_type_node(node) {
-            let check_type = self.visit_node(node.check_type());
+        if is_conditional_type_node(ast, node) {
+            let check_type = self.visit_node(node.check_type(ast));
             let infer_type_parameters = self.ctx.c.get_infer_type_parameters(node);
             // PORT: Go passes nil slices and a nil mapper.
             let dispose = self.ctx.c.enter_new_scope(
@@ -1304,10 +1323,10 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 &[],
                 MapperId::NIL,
             );
-            let extends_type = self.visit_node(node.extends_type());
-            let true_type = self.visit_node(node.true_type());
+            let extends_type = self.visit_node(node.extends_type(ast));
+            let true_type = self.visit_node(node.true_type(ast));
             dispose(&mut *self.ctx.c);
-            let false_type = self.visit_node(node.false_type());
+            let false_type = self.visit_node(node.false_type(ast));
             return factory.update_conditional_type_node(
                 node,
                 check_type,
@@ -1324,9 +1343,9 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             .borrow()
             .flags
             .intersects(NodeBuilderFlags::MULTILINE_OBJECT_LITERALS);
-        if is_tuple_type_node(node)
-            || (!multiline_object_literals && is_type_literal_node(node))
-            || is_mapped_type_node(node)
+        if is_tuple_type_node(ast, node)
+            || (!multiline_object_literals && is_type_literal_node(ast, node))
+            || is_mapped_type_node(ast, node)
         {
             // make tuples/types/mappedtypes single line
             let mut res = self.visit_each_child(node);
@@ -1338,7 +1357,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
             return res;
         }
 
-        if is_string_literal_like(node) {
+        if is_string_literal_like(ast, node) {
             // Preserve the original characters of the literal (e.g. emojis) in declaration emit
             // rather than escaping them as ASCII Unicode escapes. Mirrors TypeScript's behavior
             // for synthesized string literal types in the node builder (checker.ts:6853).
@@ -1349,9 +1368,9 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 .borrow()
                 .flags
                 .intersects(NodeBuilderFlags::USE_SINGLE_QUOTES_FOR_STRING_LITERAL_TYPE);
-            if is_string_literal(node)
+            if is_string_literal(ast, node)
                 && use_single_quotes
-                && !node.token_flags().intersects(TokenFlags::SINGLE_QUOTE)
+                && !node.token_flags(ast).intersects(TokenFlags::SINGLE_QUOTE)
             {
                 // set single quote on string literals
                 // PORT: Go flips TokenFlags on the clone in place. Synthetic
@@ -1359,11 +1378,11 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 // flags and copy its loc and node flags. The ast clone has no
                 // emit-context entries yet, so nothing else is lost.
                 let flipped = factory.new_string_literal(
-                    c.text(),
-                    TokenFlags(c.token_flags().0 ^ TokenFlags::SINGLE_QUOTE.0),
+                    c.text(ast),
+                    TokenFlags(c.token_flags(ast).0 ^ TokenFlags::SINGLE_QUOTE.0),
                 );
-                set_node_loc(flipped, c.loc());
-                set_node_flags(flipped, c.flags());
+                set_node_loc(ast, flipped, c.loc(ast));
+                set_node_flags(ast, flipped, c.flags(ast));
                 c = flipped;
             }
             e.add_emit_flags(c, EmitFlags::NO_ASCII_ESCAPING);
@@ -1376,7 +1395,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
 
 impl<'a> ExistingNodeTreeVisitor<'a> {
     // Go: checker/nodecopy.go:831 visitor Visit func (inside getExistingNodeTreeVisitor)
-    fn existing_node_tree_visit(&mut self, node: Node) -> Node {
+    fn existing_node_tree_visit(&mut self, ast: &'static Ast, node: Node) -> Node {
         // If there was an error in a sibling node bail early, the result will be discarded anyway
         if self.ctx.bound.borrow().had_error {
             return node;
@@ -1384,20 +1403,23 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
         let b = self.ctx.b;
         let e = self.ctx.e;
         let recover = self.ctx.bound.borrow().start_recovery_scope();
-        let introduces_new_scope = is_function_like(node) || is_mapped_type_node(node);
+        let introduces_new_scope = is_function_like(ast, node) || is_mapped_type_node(ast, node);
         let mut exit = None;
         if introduces_new_scope {
             let mut params: Vec<SymbolId> = Vec::new();
             let mut type_params: Vec<TypeId> = Vec::new();
-            if is_function_like(node) {
+            if is_function_like(ast, node) {
                 let sig = self.ctx.c.get_signature_from_declaration(node);
                 params = self.ctx.c.sig(sig).parameters.clone();
                 type_params = self.ctx.c.sig(sig).type_parameters.clone();
-            } else if is_conditional_type_node(node) {
+            } else if is_conditional_type_node(ast, node) {
                 // !!! TODO: impossible in combination with the scope start check???
                 type_params = self.ctx.c.get_infer_type_parameters(node);
-            } else if is_mapped_type_node(node) {
-                let tp_symbol = self.ctx.c.get_symbol_of_declaration(node.type_parameter());
+            } else if is_mapped_type_node(ast, node) {
+                let tp_symbol = self
+                    .ctx
+                    .c
+                    .get_symbol_of_declaration(node.type_parameter(ast));
                 type_params = vec![self.ctx.c.get_declared_type_of_type_parameter(tp_symbol)];
             }
             // PORT: Go passes nil for originalParameters and mapper.
@@ -1410,12 +1432,12 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 MapperId::NIL,
             ));
         }
-        let mut result = self.visit_existing_node_tree_symbols_worker(node);
+        let mut result = self.visit_existing_node_tree_symbols_worker(ast, node);
         if let Some(exit) = exit {
             exit(&mut *self.ctx.c);
         }
 
-        if result == node && !node_is_synthesized(node) {
+        if result == node && !node_is_synthesized(ast, node) {
             result = e.factory().deep_clone_node(node); // always clone a new node
         }
 
@@ -1428,7 +1450,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
         result = self.ctx.c.set_text_range(b, result, node);
 
         if self.ctx.bound.borrow().had_error {
-            if is_type_node(node) && !is_type_predicate_node(node) {
+            if is_type_node(ast, node) && !is_type_predicate_node(ast, node) {
                 self.ctx.bound.borrow_mut().end_recovery_scope(recover);
                 // TODO: this fallback matches strada behavior, but it lacks any verification that the type from `node` actually matches
                 // the type we'd expect at this traversal position within the parent type.
@@ -1444,7 +1466,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
 
     // Go: checker/nodecopy.go:883 NodeVisitorHooks.VisitNodes (inside getExistingNodeTreeVisitor)
     // PORT: Go gets the visitor as `v`; here it is `self`.
-    fn hook_visit_nodes(&mut self, nodes: NodeList) -> NodeList {
+    fn hook_visit_nodes(&mut self, ast: &Ast, nodes: NodeList) -> NodeList {
         let mut res = self.visit_nodes(nodes);
         if self.ctx.non_local_node && res.is_some() {
             // Remove position data from node lists originating in other files
@@ -1455,18 +1477,18 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
                 .ctx
                 .e
                 .factory()
-                .new_synthetic_node_list(&res.nodes().to_vec(), TextRange::new(-1, -1));
+                .new_synthetic_node_list(&res.nodes(ast).to_vec(), TextRange::new(-1, -1));
         }
         res
     }
 
     // Go: checker/nodecopy.go:894 NodeVisitorHooks.VisitNode (inside getExistingNodeTreeVisitor)
-    fn hook_visit_node(&mut self, node: Node) -> Node {
+    fn hook_visit_node(&mut self, ast: &Ast, node: Node) -> Node {
         // Capture if the current node is in the current file so node lists knoww if they can keep positions or not
         let old_non_local_node = self.ctx.non_local_node;
         let enclosing_file = nb_ctx(self.ctx.b).borrow().enclosing_file;
         self.ctx.non_local_node = enclosing_file.is_nil()
-            || enclosing_file != get_source_file_of_node(self.ctx.e.most_original(node));
+            || enclosing_file != get_source_file_of_node(ast, self.ctx.e.most_original(node));
         let res = self.visit_node(node);
         self.ctx.non_local_node = old_non_local_node;
         res
@@ -1478,17 +1500,17 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
 // whose offsets differ from Go byte offsets after a unit. Node positions are
 // unit boundaries, so the Go length of the text between them is the Go
 // difference.
-fn go_node_text_len(node: Node) -> i32 {
-    let loc = node.loc();
+fn go_node_text_len(ast: &Ast, node: Node) -> i32 {
+    let loc = node.loc(ast);
     let port_len = loc.end() - loc.pos();
     if loc.pos() < 0 {
         return port_len;
     }
-    let file = get_source_file_of_node(node);
+    let file = get_source_file_of_node(ast, node);
     if file.is_nil() {
         return port_len;
     }
-    match source_file_text(file).get(loc.pos() as usize..loc.end() as usize) {
+    match source_file_text(ast, file).get(loc.pos() as usize..loc.end() as usize) {
         Some(text) => go_len(text) as i32,
         None => port_len,
     }

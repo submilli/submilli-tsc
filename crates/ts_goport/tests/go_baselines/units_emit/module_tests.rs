@@ -1829,17 +1829,23 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
     fn get_package_json_info(&self, _pkg_json_path: &str) -> Option<Arc<InfoCacheEntry>> {
         None
     }
-    fn get_default_resolution_mode_for_file(&self, _file: Node) -> ResolutionMode {
+    fn get_default_resolution_mode_for_file(&self, _ast: &Ast, _file: Node) -> ResolutionMode {
         ResolutionMode::NONE
     }
     fn get_resolved_module_from_module_specifier(
         &self,
+        _ast: &Ast,
         _file: Node,
         _module_specifier: Node,
     ) -> Option<ResolvedModule> {
         None
     }
-    fn get_mode_for_usage_location(&self, _file: Node, _module_specifier: Node) -> ResolutionMode {
+    fn get_mode_for_usage_location(
+        &self,
+        _ast: &Ast,
+        _file: Node,
+        _module_specifier: Node,
+    ) -> ResolutionMode {
         ResolutionMode::NONE
     }
 }
@@ -2084,19 +2090,20 @@ fn test_module_specifier_contains_node_modules() {
 // published (see `parse_type_script_published`).
 #[test]
 fn test_get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
+    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_get_module_specifier_prefers_relative_over_dot_dot_paths_result",
-        get_module_specifier_prefers_relative_over_dot_dot_paths_result,
+        || get_module_specifier_prefers_relative_over_dot_dot_paths_result(ast),
     );
 }
 
-fn get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
+fn get_module_specifier_prefers_relative_over_dot_dot_paths_result(ast: &'static Ast) {
     use indexmap::IndexMap;
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
     let host = mock_host(KnownSymlinks::new("/project", true));
-    let file = super::parsetestutil::parse_type_script_published("thingValue;\n");
+    let file = super::parsetestutil::parse_type_script_published(ast, "thingValue;\n");
     // (paths key, expected specifier)
     let tests: &[(&str, &str)] = &[("..lib/*", "../../lib/thing"), ("@lib/*", "@lib/thing")];
     let mut t = Subtests::new("GetModuleSpecifierPathsKeyStartingWithDotDot");
@@ -2109,6 +2116,7 @@ fn get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
                 ..Default::default()
             };
             let got = get_module_specifier(
+                ast,
                 &options,
                 &host,
                 file,
@@ -2133,21 +2141,23 @@ fn get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
 // published (see `parse_type_script_published`).
 #[test]
 fn test_process_ending_checks_rooted_file_path() {
+    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_process_ending_checks_rooted_file_path",
-        process_ending_checks_rooted_file_path,
+        || process_ending_checks_rooted_file_path(ast),
     );
 }
 
-fn process_ending_checks_rooted_file_path() {
+fn process_ending_checks_rooted_file_path(ast: &'static Ast) {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
     let mut host = mock_host(KnownSymlinks::new("/wrong", true));
     host.current_dir = "/wrong".to_string();
     host.existing_files = Some(vec!["/project/src/lib.ts".to_string()]);
-    let file = super::parsetestutil::parse_type_script_published("");
+    let file = super::parsetestutil::parse_type_script_published(ast, "");
     let result = get_module_specifier(
+        ast,
         &CompilerOptions::default(),
         &host,
         file,
@@ -2171,17 +2181,18 @@ fn process_ending_checks_rooted_file_path() {
 // the importing file must be published.
 #[test]
 fn test_node_modules_search_root_contains_the_importing_directory() {
+    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_node_modules_search_root_contains_the_importing_directory",
-        node_modules_search_root_contains_the_importing_directory,
+        || node_modules_search_root_contains_the_importing_directory(ast),
     );
 }
 
-fn node_modules_search_root_contains_the_importing_directory() {
+fn node_modules_search_root_contains_the_importing_directory(ast: &'static Ast) {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
-    let file = super::parsetestutil::parse_type_script_published("");
+    let file = super::parsetestutil::parse_type_script_published(ast, "");
     // (importing file, expected specifier)
     let tests: &[(&str, &str)] = &[
         ("/a/src/main.ts", "pkg"),
@@ -2194,6 +2205,7 @@ fn node_modules_search_root_contains_the_importing_directory() {
             host.current_dir = "/".to_string();
             host.existing_files = Some(Vec::new());
             let got = get_module_specifier(
+                ast,
                 &CompilerOptions::default(),
                 &host,
                 file,
@@ -2222,17 +2234,18 @@ fn node_modules_search_root_contains_the_importing_directory() {
 // importing file must be published.
 #[test]
 fn test_node_modules_search_root_tests_rooted_paths_like_go() {
+    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_node_modules_search_root_tests_rooted_paths_like_go",
-        node_modules_search_root_tests_rooted_paths_like_go,
+        || node_modules_search_root_tests_rooted_paths_like_go(ast),
     );
 }
 
-fn node_modules_search_root_tests_rooted_paths_like_go() {
+fn node_modules_search_root_tests_rooted_paths_like_go(ast: &'static Ast) {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
-    let file = super::parsetestutil::parse_type_script_published("");
+    let file = super::parsetestutil::parse_type_script_published(ast, "");
     // (importing file, module file, global typings cache location, Go's specifier)
     let tests: &[(&str, &str, &str, &str)] = &[
         (
@@ -2269,6 +2282,7 @@ fn node_modules_search_root_tests_rooted_paths_like_go() {
             host.existing_files = Some(Vec::new());
             host.global_typings_cache_location = typings.to_string();
             let got = get_module_specifier(
+                ast,
                 &CompilerOptions::default(),
                 &host,
                 file,

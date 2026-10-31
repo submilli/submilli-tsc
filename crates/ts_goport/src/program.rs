@@ -322,9 +322,12 @@ fn with_tables<R>(f: impl FnOnce(&'static VersionTables) -> R) -> R {
 impl GoProgram {
     /// Go `Program.SourceFiles()`: the program files in Go order. Each guard
     /// pins a freeable file version while it lives (see `ast::go_file`).
-    pub fn source_files(&'static self) -> impl Iterator<Item = crate::ast::FileRef<GoFile>> {
+    pub fn source_files(
+        &'static self,
+        ast: &Ast,
+    ) -> impl Iterator<Item = crate::ast::FileRef<GoFile>> {
         let order = self.source_file_order();
-        (0..order.len()).map(move |i| crate::ast::go_file(order[i]))
+        (0..order.len()).map(move |i| crate::ast::go_file(ast, order[i]))
     }
 
     /// The file ids of the program in Go `Program.SourceFiles()` order.
@@ -431,12 +434,12 @@ fn with_go<R>(f: impl FnOnce(&'static go_frontend::GoSharedState) -> R) -> R {
 // `--singleThreaded`, last-queued-first (`bind_files_last_queued_first`,
 // D-005). The binds give no symbol ids; the ids that Go's binds give come
 // after them (`give_private_name_class_ids`).
-pub fn bind_all() {
+pub fn bind_all(ast: &'static Ast) {
     let program = prog();
     state_of(program).tables.bound_symbols.get_or_init(|| {
-        let files: Vec<Node> = program.source_files().map(|file| file.root).collect();
-        let symbols = bind_files_last_queued_first(&files);
-        give_private_name_class_ids(&symbols, &files);
+        let files: Vec<Node> = program.source_files(ast).map(|file| file.root).collect();
+        let symbols = bind_files_last_queued_first(ast, &files);
+        give_private_name_class_ids(ast, &symbols, &files);
         symbols
     });
 }
@@ -448,14 +451,14 @@ pub fn bind_all() {
 /// after the bind of `files`, before the checker is made: in Go's
 /// `--singleThreaded` bind order, last-queued-first (core/workgroup.go:67),
 /// and in binder order in each file (`FileBindData::private_name_classes`).
-fn give_private_name_class_ids(symbols: &SymbolArena, files: &[Node]) {
+fn give_private_name_class_ids(ast: &Ast, symbols: &SymbolArena, files: &[Node]) {
     for file in files.iter().rev() {
-        let go_file = crate::ast::go_file(file.file_index());
+        let go_file = crate::ast::go_file(ast, file.file_index());
         let Some(bind) = go_file.file_bind.get() else {
             continue;
         };
         for &class in &bind.private_name_classes {
-            crate::ast::get_symbol_id(symbols, class.symbol());
+            crate::ast::get_symbol_id(symbols, class.symbol(ast));
         }
     }
 }
@@ -465,13 +468,13 @@ fn give_private_name_class_ids(symbols: &SymbolArena, files: &[Node]) {
 /// files bind, and trace, in reverse file order. Each file binds into its own
 /// arena, and the arenas join the program's arena in file order, so the ids
 /// are those of a serial bind in file order.
-fn bind_files_last_queued_first(files: &[Node]) -> SymbolArena {
+fn bind_files_last_queued_first(ast: &'static Ast, files: &[Node]) -> SymbolArena {
     let mut bound: Vec<(BoundFile, SymbolArena)> = files
         .iter()
         .rev()
         .map(|&file| {
             let mut file_symbols = SymbolArena::new_file();
-            let bound = bind_source_file_detached(file, &mut file_symbols);
+            let bound = bind_source_file_detached(ast, file, &mut file_symbols);
             (bound, file_symbols)
         })
         .collect();
@@ -484,7 +487,7 @@ fn bind_files_last_queued_first(files: &[Node]) -> SymbolArena {
         let offsets = symbols.append_file_arena(file_symbols);
         symbols.freeze_since(mark);
         file.remap(offsets);
-        file.install();
+        file.install(ast);
     }
     symbols
 }
@@ -508,35 +511,38 @@ fn get_default_resolution_mode_for_file_worker(
 
 // Go: compiler/fileloader.go:1054 getModeForUsageLocation
 fn get_mode_for_usage_location_worker(
+    ast: &Ast,
     file_name: &str,
     meta: &SourceFileMetaData,
     usage: Node,
     options: &CompilerOptions,
 ) -> ResolutionMode {
-    let parent = usage.parent();
-    if is_import_declaration(parent)
-        || is_export_declaration(parent)
-        || parent.kind() == SyntaxKind::JsDocImportTag
+    let parent = usage.parent(ast);
+    if is_import_declaration(ast, parent)
+        || is_export_declaration(ast, parent)
+        || parent.kind(ast) == SyntaxKind::JsDocImportTag
     {
-        let is_type_only = is_exclusively_type_only_import_or_export(parent);
+        let is_type_only = is_exclusively_type_only_import_or_export(ast, parent);
         if is_type_only {
-            let (override_, ok) = parent.attributes().get_resolution_mode_override(None);
+            let (override_, ok) = parent
+                .attributes(ast)
+                .get_resolution_mode_override(ast, None);
             if ok {
                 return override_;
             }
         }
     }
-    if is_literal_type_node(parent) && is_import_type_node(parent.parent()) {
+    if is_literal_type_node(ast, parent) && is_import_type_node(ast, parent.parent(ast)) {
         let (override_, ok) = parent
-            .parent()
-            .attributes()
-            .get_resolution_mode_override(None);
+            .parent(ast)
+            .attributes(ast)
+            .get_resolution_mode_override(ast, None);
         if ok {
             return override_;
         }
     }
     if import_syntax_affects_module_resolution(options) {
-        return get_emit_syntax_for_usage_location_worker(file_name, meta, usage);
+        return get_emit_syntax_for_usage_location_worker(ast, file_name, meta, usage);
     }
     RESOLUTION_MODE_NONE
 }
@@ -548,18 +554,20 @@ fn import_syntax_affects_module_resolution(options: &CompilerOptions) -> bool {
 
 // Go: compiler/fileloader.go:1092 getEmitSyntaxForUsageLocationWorker
 fn get_emit_syntax_for_usage_location_worker(
+    ast: &Ast,
     file_name: &str,
     meta: &SourceFileMetaData,
     usage: Node,
 ) -> ResolutionMode {
-    let parent = usage.parent();
-    if is_require_call(parent, false)
-        || is_external_module_reference(parent) && is_import_equals_declaration(parent.parent())
+    let parent = usage.parent(ast);
+    if is_require_call(ast, parent, false)
+        || is_external_module_reference(ast, parent)
+            && is_import_equals_declaration(ast, parent.parent(ast))
     {
         return ModuleKind::COMMON_JS;
     }
     let file_emit_mode = get_emit_module_format_of_file_worker(file_name, meta);
-    if is_import_call(walk_up_parenthesized_expressions(parent)) {
+    if is_import_call(ast, walk_up_parenthesized_expressions(ast, parent)) {
         return file_emit_mode;
     }
     file_emit_mode
@@ -578,8 +586,13 @@ fn get_emit_syntax_for_usage_location_worker(
 /// `SourceFile`, the file has its parser inputs. The api, for example,
 /// encodes a leased source file (api/session.go encodeLeasedSourceFile,
 /// ts#64434) outside any program.
-pub fn resolve_lazy_js_doc(file: Node, info: &SourceFileInfo, node: Node) -> &'static [Node] {
-    go_frontend::resolve_lazy_js_doc(file, info, node)
+pub fn resolve_lazy_js_doc(
+    ast: &'static Ast,
+    file: Node,
+    info: &SourceFileInfo,
+    node: Node,
+) -> &'static [Node] {
+    go_frontend::resolve_lazy_js_doc(ast, file, info, node)
 }
 
 // Go: compiler/program.go:146 FileExists
@@ -621,12 +634,13 @@ pub fn uses_uri_style_node_core_modules() -> Tristate {
 // file). The per-file mode queries below
 // use it for each import, so neither value is copied.
 fn with_file_options_and_meta<R>(
+    ast: &Ast,
     file: Node,
     f: impl FnOnce(&CompilerOptions, &SourceFileMetaData) -> R,
 ) -> R {
     static MISSING: std::sync::LazyLock<SourceFileMetaData> =
         std::sync::LazyLock::new(SourceFileMetaData::default);
-    let path = &source_file_info(file).path;
+    let path = &source_file_info(ast, file).path;
     with_tables(|tables| {
         let options = &prog().options;
         let meta = tables
@@ -647,9 +661,10 @@ pub fn get_go_symlink_cache() -> Option<Arc<crate::modulespecifiers::symlinks::K
 /// one-program process (`submilli-tsc`). It installs the program for the
 /// process, so call it once. `opts.host` carries the trace writer.
 pub fn install_new_program(
+    ast: &'static Ast,
     opts: crate::frontend::compiler::ProgramOptions,
 ) -> Result<&'static GoProgram, String> {
-    go_frontend::install_new_program(opts)
+    go_frontend::install_new_program(ast, opts)
 }
 
 /// Go `compiler.NewProgram` for a multi-program process (tests), with the Go
@@ -657,15 +672,21 @@ pub fn install_new_program(
 /// read it inside `core::enter_program`. Call it on the loading thread, which
 /// keeps the frontend and the checker of the version. The version is leaked;
 /// `release_program` frees its checker.
-pub fn try_load_version(input: ProgramInput) -> Result<&'static GoProgram, String> {
-    go_frontend::try_load_version(input, false)
+pub fn try_load_version(
+    ast: &'static Ast,
+    input: ProgramInput,
+) -> Result<&'static GoProgram, String> {
+    go_frontend::try_load_version(ast, input, false)
 }
 
 /// `try_load_version`, and checks the version's include processor
 /// diagnostics against the frontend's when they are built (a panic
 /// otherwise). A debug build checks every version so.
-pub fn try_load_version_checked(input: ProgramInput) -> Result<&'static GoProgram, String> {
-    go_frontend::try_load_version(input, true)
+pub fn try_load_version_checked(
+    ast: &'static Ast,
+    input: ProgramInput,
+) -> Result<&'static GoProgram, String> {
+    go_frontend::try_load_version(ast, input, true)
 }
 
 /// Go `compiler.NewProgram` for a multi-program process whose caller builds
@@ -676,16 +697,17 @@ pub fn try_load_version_checked(input: ProgramInput) -> Result<&'static GoProgra
 /// `np` is built with no current program. `Err` when a file of `np` is
 /// already published: each program loads its own files (D-052).
 pub fn new_program_version(
+    ast: &Ast,
     np: &Rc<crate::frontend::compiler::NewProgram>,
 ) -> Result<&'static GoProgram, String> {
-    go_frontend::new_program_version(np)
+    go_frontend::new_program_version(ast, np)
 }
 
 /// Records a source file that this thread parsed outside a program load
 /// (test fixtures). When a publish reaches the file's store, the store gets
 /// the file's Go file (parser fields).
-pub fn note_parsed_source_file(file: &Rc<crate::frontend::parser::ParsedSourceFile>) {
-    go_frontend::note_parsed_source_file(file);
+pub fn note_parsed_source_file(ast: &Ast, file: &Rc<crate::frontend::parser::ParsedSourceFile>) {
+    go_frontend::note_parsed_source_file(ast, file);
 }
 
 /// Publishes this thread's unpublished stores with no program: the files
@@ -693,8 +715,8 @@ pub fn note_parsed_source_file(file: &Rc<crate::frontend::parser::ParsedSourceFi
 /// stores (config files) the name only. Then their nodes could be bound
 /// (`bind_file_outside_program`, deleted with the API by DEL-001). `cwd` is
 /// the current directory of the caller's host.
-pub fn publish_parsed_files(cwd: &str) {
-    go_frontend::publish_parsed_files(cwd);
+pub fn publish_parsed_files(ast: &Ast, cwd: &str) {
+    go_frontend::publish_parsed_files(ast, cwd);
 }
 
 /// Frees what the loading thread keeps for `program`: it drops the checker,
@@ -736,23 +758,23 @@ pub fn go_frontend_program() -> Option<Rc<crate::frontend::compiler::NewProgram>
 // PORT: this passes the program host's current directory, which is the
 // system's in tsc, so the build lane's caller (`execute/tsc/emit.rs`) keeps
 // its call. `explain_files_relative_to` takes the directory.
-pub fn explain_files(w: &mut dyn std::io::Write) {
+pub fn explain_files(ast: &Ast, w: &mut dyn std::io::Write) {
     let program = go_frontend().expect("explain files of a program without a Go frontend");
     let current_directory = program.host().get_current_directory();
-    program.explain_files(w, &current_directory);
+    program.explain_files(ast, w, &current_directory);
 }
 
 // Go: compiler/program.go:2157 ExplainFiles (ts#64159), with the directory
 // that the names are relative to.
-pub fn explain_files_relative_to(w: &mut dyn std::io::Write, current_directory: &str) {
+pub fn explain_files_relative_to(ast: &Ast, w: &mut dyn std::io::Write, current_directory: &str) {
     go_frontend()
         .expect("explain files of a program without a Go frontend")
-        .explain_files(w, current_directory);
+        .explain_files(ast, w, current_directory);
 }
 
 // Go: compiler/program.go:533 SourceFiles
-pub fn source_files() -> Vec<Node> {
-    prog().source_files().map(|file| file.root).collect()
+pub fn source_files(ast: &Ast) -> Vec<Node> {
+    prog().source_files(ast).map(|file| file.root).collect()
 }
 
 // Go: compiler/program.go:535 Options
@@ -763,23 +785,25 @@ pub fn options() -> Arc<CompilerOptions> {
 // Go: compiler/program.go:649 GetResolvedModule
 // PERF: the stored resolution is shared, not copied.
 pub fn get_resolved_module(
+    ast: &Ast,
     file: Node,
     module_reference: &str,
     mode: ResolutionMode,
 ) -> Option<&'static ResolvedModule> {
-    with_go(|go| go.get_resolved_module(file, module_reference, mode)).map(|module| &**module)
+    with_go(|go| go.get_resolved_module(ast, file, module_reference, mode)).map(|module| &**module)
 }
 
 // Go: compiler/program.go:658 GetResolvedModuleFromModuleSpecifier
 pub fn get_resolved_module_from_module_specifier(
+    ast: &Ast,
     file: Node,
     module_specifier: Node,
 ) -> Option<ResolvedModule> {
-    if !is_string_literal_like(module_specifier) {
+    if !is_string_literal_like(ast, module_specifier) {
         panic!("moduleSpecifier must be a StringLiteralLike");
     }
-    let mode = get_mode_for_usage_location(file, module_specifier);
-    get_resolved_module(file, module_specifier.text(), mode).cloned()
+    let mode = get_mode_for_usage_location(ast, file, module_specifier);
+    get_resolved_module(ast, file, module_specifier.text(ast), mode).cloned()
 }
 
 // Go: compiler/program.go:1776 GetSourceFileMetaData
@@ -793,7 +817,7 @@ pub fn get_source_file_meta_data(path: &str) -> SourceFileMetaData {
 }
 
 // Go: compiler/program.go:1780 GetEmitModuleFormatOfFile
-pub fn get_emit_module_format_of_file(source_file: Node) -> ModuleKind {
+pub fn get_emit_module_format_of_file(ast: &Ast, source_file: Node) -> ModuleKind {
     // PORT: Go `sourceFile.FileName()` dereferences a nil file, for example
     // the context file of a node builder with no enclosing declaration
     // (checker/nodebuilderimpl.go:687). The port's file info of nil has no
@@ -804,40 +828,44 @@ pub fn get_emit_module_format_of_file(source_file: Node) -> ModuleKind {
         // 0x50) first: addr=0x50 (ast.go:2629).
         crate::core::go_nil_dereference_at(0x50);
     }
-    let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |_, meta| {
+    let info = source_file_info(ast, source_file);
+    with_file_options_and_meta(ast, source_file, |_, meta| {
         get_emit_module_format_of_file_worker(&info.file_name, meta)
     })
 }
 
 // Go: compiler/program.go:1784 GetEmitSyntaxForUsageLocation
-pub fn get_emit_syntax_for_usage_location(source_file: Node, location: Node) -> ResolutionMode {
-    let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |_, meta| {
-        get_emit_syntax_for_usage_location_worker(&info.file_name, meta, location)
+pub fn get_emit_syntax_for_usage_location(
+    ast: &Ast,
+    source_file: Node,
+    location: Node,
+) -> ResolutionMode {
+    let info = source_file_info(ast, source_file);
+    with_file_options_and_meta(ast, source_file, |_, meta| {
+        get_emit_syntax_for_usage_location_worker(ast, &info.file_name, meta, location)
     })
 }
 
 // Go: compiler/program.go:1788 GetImpliedNodeFormatForEmit
-pub fn get_implied_node_format_for_emit(source_file: Node) -> ResolutionMode {
-    let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |_, meta| {
+pub fn get_implied_node_format_for_emit(ast: &Ast, source_file: Node) -> ResolutionMode {
+    let info = source_file_info(ast, source_file);
+    with_file_options_and_meta(ast, source_file, |_, meta| {
         get_implied_node_format_for_emit_worker(&info.file_name, meta)
     })
 }
 
 // Go: compiler/program.go:1792 GetModeForUsageLocation
-pub fn get_mode_for_usage_location(source_file: Node, location: Node) -> ResolutionMode {
-    let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |options, meta| {
-        get_mode_for_usage_location_worker(&info.file_name, meta, location, options)
+pub fn get_mode_for_usage_location(ast: &Ast, source_file: Node, location: Node) -> ResolutionMode {
+    let info = source_file_info(ast, source_file);
+    with_file_options_and_meta(ast, source_file, |options, meta| {
+        get_mode_for_usage_location_worker(ast, &info.file_name, meta, location, options)
     })
 }
 
 // Go: compiler/program.go:1813 GetDefaultResolutionModeForFile
-pub fn get_default_resolution_mode_for_file(source_file: Node) -> ResolutionMode {
-    let info = source_file_info(source_file);
-    with_file_options_and_meta(source_file, |options, meta| {
+pub fn get_default_resolution_mode_for_file(ast: &Ast, source_file: Node) -> ResolutionMode {
+    let info = source_file_info(ast, source_file);
+    with_file_options_and_meta(ast, source_file, |options, meta| {
         get_default_resolution_mode_for_file_worker(&info.file_name, meta, options)
     })
 }
@@ -863,25 +891,25 @@ pub fn library_includes(file_name: &str) -> bool {
 }
 
 // Go: compiler/program.go:2237 IsSourceFileFromExternalLibrary
-pub fn is_source_file_from_external_library(file: Node) -> bool {
-    let path = &source_file_info(file).path;
+pub fn is_source_file_from_external_library(ast: &Ast, file: Node) -> bool {
+    let path = &source_file_info(ast, file).path;
     with_go(|go| go.is_source_file_from_external_library(path))
 }
 
 // Go: compiler/program.go:2107 GetSourceFile
-pub fn get_source_file(file_name: &str) -> Node {
+pub fn get_source_file(ast: &Ast, file_name: &str) -> Node {
     let path = tspath::to_path(
         file_name,
         get_current_directory(),
         use_case_sensitive_file_names(),
     );
-    get_source_file_by_path(path.as_str())
+    get_source_file_by_path(ast, path.as_str())
 }
 
 // Go: compiler/program.go:2130 GetSourceFileByPath
-pub fn get_source_file_by_path(path: &str) -> Node {
+pub fn get_source_file_by_path(ast: &Ast, path: &str) -> Node {
     with_tables(|tables| tables.file_at_path(path))
-        .map_or(Node::NIL, |index| crate::ast::go_file(index).root)
+        .map_or(Node::NIL, |index| crate::ast::go_file(ast, index).root)
 }
 
 /// A memo of `get_source_file_for_resolved_module` by file name, for the
@@ -910,7 +938,7 @@ thread_local! {
 // always gives the same file. The checker asks again on each alias and
 // default-import check. Another program gives another file, so the memo is
 // emptied when the current program changes.
-pub fn get_source_file_for_resolved_module(resolved: &ResolvedModule) -> Node {
+pub fn get_source_file_for_resolved_module(ast: &Ast, resolved: &ResolvedModule) -> Node {
     let file_name = resolved.resolved_file_name.as_str();
     let program = prog().id;
     let hit = RESOLVED_MODULE_FILES.with_borrow_mut(|memo| {
@@ -927,7 +955,7 @@ pub fn get_source_file_for_resolved_module(resolved: &ResolvedModule) -> Node {
     // PORT: Go `getSourceFileWithRedirect` (program.go:2115) also tries
     // the parse file redirect of the name, a project reference's file;
     // DEL-012 deleted project references.
-    let file = get_source_file_by_path(resolved.resolved_path.as_str());
+    let file = get_source_file_by_path(ast, resolved.resolved_path.as_str());
     RESOLVED_MODULE_FILES.with_borrow_mut(|memo| memo.files.insert(file_name.to_string(), file));
     file
 }
@@ -1021,21 +1049,21 @@ thread_local! {
 /// synthetic nodes that this thread makes while it is current from then on,
 /// so the release frees them (`release_program`); the program of a
 /// one-program process is never released.
-fn program_checker() -> Rc<RefCell<Checker>> {
+fn program_checker(ast: &'static Ast) -> Rc<RefCell<Checker>> {
     let program = prog();
     if let Some(checker) = CHECKERS.with(|checkers| checkers.borrow().get(&program.id).cloned()) {
         return checker;
     }
     // Outside the `CHECKERS` borrow: the bind and the checker read the
     // program.
-    bind_all();
+    bind_all(ast);
     if let Some(np) = go_frontend_program() {
-        go_frontend::fill_include_diagnostics(&np);
+        go_frontend::fill_include_diagnostics(ast, &np);
     }
     if is_releasable(program) {
         crate::ast::open_synthetic_owner_once(program.id);
     }
-    let checker = Rc::new(RefCell::new(Checker::new(0)));
+    let checker = Rc::new(RefCell::new(Checker::new(ast, 0)));
     CHECKERS.with(|checkers| {
         checkers
             .borrow_mut()
@@ -1053,8 +1081,8 @@ fn is_releasable(program: &'static GoProgram) -> bool {
 // PORT: replaces Go's checker mutex. Lends the checker of the current
 // program to `f`. The checker is borrowed for the call, so `f` must not ask
 // for it again (Go would deadlock on the mutex; the borrow panics).
-pub fn with_checker<R>(f: impl FnOnce(&mut Checker) -> R) -> R {
-    let checker = program_checker();
+pub fn with_checker<R>(ast: &'static Ast, f: impl FnOnce(&mut Checker) -> R) -> R {
+    let checker = program_checker(ast);
     let mut checker = checker.borrow_mut();
     f(&mut checker)
 }
@@ -1063,29 +1091,39 @@ pub fn with_checker<R>(f: impl FnOnce(&mut Checker) -> R) -> R {
 // PORT: Go returns the checker and a release function. Here the checker is
 // lent to `f` for the call (`with_checker`); every file has the one
 // checker.
-pub fn with_type_checker_for_file<R>(file: Node, f: impl FnOnce(&mut Checker) -> R) -> R {
+pub fn with_type_checker_for_file<R>(
+    ast: &'static Ast,
+    file: Node,
+    f: impl FnOnce(&mut Checker) -> R,
+) -> R {
     let _ = file;
-    with_checker(f)
+    with_checker(ast, f)
 }
 
 // Go: compiler/checkerpool.go:451 forEachCheckerParallel
-pub fn for_each_checker_parallel<R>(cb: fn(usize, &mut Checker) -> R) -> Vec<R> {
-    vec![with_checker(|checker| cb(0, checker))]
+pub fn for_each_checker_parallel<R>(ast: &'static Ast, cb: fn(usize, &mut Checker) -> R) -> Vec<R> {
+    vec![with_checker(ast, |checker| cb(0, checker))]
 }
 
 // Go: compiler/checkerpool.go:464 GetGlobalDiagnostics
-fn pool_get_global_diagnostics() -> Vec<Diagnostic> {
-    sort_and_deduplicate_diagnostics(with_checker(|checker| checker.get_global_diagnostics()))
+fn pool_get_global_diagnostics(ast: &'static Ast) -> Vec<Diagnostic> {
+    sort_and_deduplicate_diagnostics(
+        ast,
+        with_checker(ast, |checker| checker.get_global_diagnostics()),
+    )
 }
 
 // Go: compiler/checkerpool.go:476 forEachCheckerGroupDo
 // PORT: returns the results of `cb` by file position instead of passing the
 // position to `cb`. The one checker visits the files in their order.
 fn for_each_checker_group_do(
+    ast: &'static Ast,
     files: &[Node],
-    cb: fn(&mut Checker, Node) -> Vec<Diagnostic>,
+    cb: fn(&'static Ast, &mut Checker, Node) -> Vec<Diagnostic>,
 ) -> Vec<Vec<Diagnostic>> {
-    with_checker(|checker| files.iter().map(|&file| cb(checker, file)).collect())
+    with_checker(ast, |checker| {
+        files.iter().map(|&file| cb(ast, checker, file)).collect()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1095,6 +1133,7 @@ fn for_each_checker_group_do(
 // Go: compiler/program.go:696 collectDiagnostics
 // PORT: the per-file work runs serially (D-005).
 fn collect_diagnostics(
+    ast: &Ast,
     file: Node,
     collect: &mut dyn FnMut(Node) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
@@ -1102,54 +1141,56 @@ fn collect_diagnostics(
         collect(file)
     } else {
         prog()
-            .source_files()
+            .source_files(ast)
             .flat_map(|f| collect(f.root))
             .collect()
     };
     // #4712
-    filter_and_sort_diagnostics(result)
+    filter_and_sort_diagnostics(ast, result)
 }
 
 // Go: compiler/program.go:724 collectCheckerDiagnostics
 /// Collects diagnostics for one file (or all files when `file` is nil) with
 /// the checker that owns each file. The bin uses this to guard each file.
 pub fn collect_checker_diagnostics_with(
+    ast: &'static Ast,
     file: Node,
-    collect: fn(&mut Checker, Node) -> Vec<Diagnostic>,
+    collect: fn(&'static Ast, &mut Checker, Node) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
     if file.is_some() {
-        if skip_type_checking(file, false) {
+        if skip_type_checking(ast, file, false) {
             return Vec::new();
         }
-        let result = with_type_checker_for_file(file, move |c| collect(c, file));
+        let result = with_type_checker_for_file(ast, file, move |c| collect(ast, c, file));
         // #4712
-        return filter_and_sort_diagnostics(result);
+        return filter_and_sort_diagnostics(ast, result);
     }
-    let files = source_files();
-    let diagnostics = collect_checker_diagnostics_from_files(&files, collect);
-    filter_and_sort_diagnostics(diagnostics.into_iter().flatten().collect())
+    let files = source_files(ast);
+    let diagnostics = collect_checker_diagnostics_from_files(ast, &files, collect);
+    filter_and_sort_diagnostics(ast, diagnostics.into_iter().flatten().collect())
 }
 
 // Go: compiler/program.go:732 filterAndSortDiagnostics (#4712)
 // PORT: Go first drops a "reports unnecessary" diagnostic that lies in the
 // synthesized code of a content-mapped file; DEL-001 deleted the content
 // mappers, so no diagnostic is dropped.
-fn filter_and_sort_diagnostics(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    sort_and_deduplicate_diagnostics(diags)
+fn filter_and_sort_diagnostics(ast: &Ast, diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    sort_and_deduplicate_diagnostics(ast, diags)
 }
 
 // Go: compiler/program.go:749 collectCheckerDiagnosticsFromFiles
 fn collect_checker_diagnostics_from_files(
+    ast: &'static Ast,
     source_files: &[Node],
-    collect: fn(&mut Checker, Node) -> Vec<Diagnostic>,
+    collect: fn(&'static Ast, &mut Checker, Node) -> Vec<Diagnostic>,
 ) -> Vec<Vec<Diagnostic>> {
-    for_each_checker_group_do(source_files, collect)
+    for_each_checker_group_do(ast, source_files, collect)
 }
 
 // Go: compiler/program.go:772 GetSyntacticDiagnostics
-pub fn get_syntactic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    collect_diagnostics(source_file, &mut |file| {
-        let info = source_file_info(file);
+pub fn get_syntactic_diagnostics(ast: &Ast, source_file: Node) -> Vec<Diagnostic> {
+    collect_diagnostics(ast, source_file, &mut |file| {
+        let info = source_file_info(ast, file);
         info.diagnostics.iter().cloned().collect()
     })
 }
@@ -1157,78 +1198,78 @@ pub fn get_syntactic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
 // Go: compiler/program.go:816 GetBindDiagnostics
 // PORT: Go binds one file when given one. The Rust binder binds every file
 // of the program into one arena, so this always binds all files.
-pub fn get_bind_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    bind_all();
-    collect_diagnostics(source_file, &mut |file| {
-        file_bind_data(file).bind_diagnostics.clone()
+pub fn get_bind_diagnostics(ast: &'static Ast, source_file: Node) -> Vec<Diagnostic> {
+    bind_all(ast);
+    collect_diagnostics(ast, source_file, &mut |file| {
+        file_bind_data(ast, file).bind_diagnostics.clone()
     })
 }
 
 // Go: compiler/program.go:827 GetSemanticDiagnostics
 // PORT: Go's context argument went with the threads (DEL-006); Go tsc
 // passes context.Background() (execute/tsc/emit.go:76).
-pub fn get_semantic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    collect_checker_diagnostics_with(source_file, get_semantic_diagnostics_with_checker)
+pub fn get_semantic_diagnostics(ast: &'static Ast, source_file: Node) -> Vec<Diagnostic> {
+    collect_checker_diagnostics_with(ast, source_file, get_semantic_diagnostics_with_checker)
 }
 
 // PORT: Go `GetSemanticDiagnosticsForIncremental` (program.go:833) served
 // the incremental program, which went with the command line (DEL-004).
 
 // Go: compiler/program.go:844 GetSuggestionDiagnostics
-pub fn get_suggestion_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    collect_checker_diagnostics_with(source_file, get_suggestion_diagnostics_with_checker)
+pub fn get_suggestion_diagnostics(ast: &'static Ast, source_file: Node) -> Vec<Diagnostic> {
+    collect_checker_diagnostics_with(ast, source_file, get_suggestion_diagnostics_with_checker)
 }
 
 // Go: compiler/program.go:848 GetProgramDiagnostics
 // PORT: a program without a Go frontend has an empty list.
-pub fn get_program_diagnostics() -> Vec<Diagnostic> {
+pub fn get_program_diagnostics(ast: &Ast) -> Vec<Diagnostic> {
     let Some(go) = go_frontend() else {
         return Vec::new();
     };
     // Go builds the include processor diagnostics here.
     go.include_processor.mark_diagnostics_read();
-    go_frontend::fill_include_diagnostics(&go);
+    go_frontend::fill_include_diagnostics(ast, &go);
     let mut diagnostics = go.program_diagnostics.clone();
     // PORT: Go adds the content mapper diagnostics here (#4712); DEL-001
     // deleted the content mappers.
     diagnostics.extend(
         go.include_processor
-            .get_diagnostics(&go)
+            .get_diagnostics(ast, &go)
             .borrow_mut()
-            .get_global_diagnostics(),
+            .get_global_diagnostics(ast),
     );
-    sort_and_deduplicate_diagnostics(diagnostics)
+    sort_and_deduplicate_diagnostics(ast, diagnostics)
 }
 
 // Go: compiler/program.go:869 GetIncludeProcessorDiagnostics
 // PORT: a program without a Go frontend has no include diagnostics.
-pub fn get_include_processor_diagnostics(source_file: Node) -> Vec<Diagnostic> {
-    if skip_type_checking(source_file, false) {
+pub fn get_include_processor_diagnostics(ast: &Ast, source_file: Node) -> Vec<Diagnostic> {
+    if skip_type_checking(ast, source_file, false) {
         return Vec::new();
     }
     let diagnostics = with_tables(|tables| match &tables.go {
-        Some(go) => go.get_include_processor_diagnostics(source_file),
+        Some(go) => go.get_include_processor_diagnostics(ast, source_file),
         None => Vec::new(),
     });
-    let (filtered, _) = get_diagnostics_with_preceding_directives(source_file, diagnostics);
+    let (filtered, _) = get_diagnostics_with_preceding_directives(ast, source_file, diagnostics);
     filtered
 }
 
 // Go: compiler/program.go:877 SkipTypeChecking
 // PORT: Go also skips a source file of a project reference
 // (`IsSourceFromProjectReference`); DEL-012 deleted project references.
-pub fn skip_type_checking(source_file: Node, ignore_no_check: bool) -> bool {
+pub fn skip_type_checking(ast: &Ast, source_file: Node, ignore_no_check: bool) -> bool {
     let options = &prog().options;
-    let info = source_file_info(source_file);
+    let info = source_file_info(ast, source_file);
     (!ignore_no_check && options.no_check.is_true())
         || options.skip_lib_check.is_true() && info.is_declaration_file
         || options.skip_default_lib_check.is_true() && is_source_file_default_library(&info.path)
-        || !can_include_bind_and_check_diagnostics(source_file)
+        || !can_include_bind_and_check_diagnostics(ast, source_file)
 }
 
 // Go: compiler/program.go:885 canIncludeBindAndCheckDiagnostics
-fn can_include_bind_and_check_diagnostics(source_file: Node) -> bool {
-    let info = source_file_info(source_file);
+fn can_include_bind_and_check_diagnostics(ast: &Ast, source_file: Node) -> bool {
+    let info = source_file_info(ast, source_file);
     if info.check_js_directive.is_some_and(|d| !d.enabled) {
         return false;
     }
@@ -1240,11 +1281,11 @@ fn can_include_bind_and_check_diagnostics(source_file: Node) -> bool {
 /// Sends one job to each checker of the current program and waits for them.
 /// Each checker runs it after the jobs sent to it before, so the read sees
 /// what those jobs added. Loading thread only.
-pub fn get_global_diagnostics() -> Vec<Diagnostic> {
+pub fn get_global_diagnostics(ast: &'static Ast) -> Vec<Diagnostic> {
     if prog().source_file_order().is_empty() {
         return Vec::new();
     }
-    pool_get_global_diagnostics()
+    pool_get_global_diagnostics(ast)
 }
 
 // PORT: Go `GetDeclarationDiagnostics` and `getDeclarationDiagnosticsForFile`
@@ -1252,8 +1293,8 @@ pub fn get_global_diagnostics() -> Vec<Diagnostic> {
 // with emit (DEL-003).
 
 // Go: compiler/emitter.go:549 isSourceFileNotJson
-fn is_source_file_not_json(file: Node) -> bool {
-    !is_json_source_file(file)
+fn is_source_file_not_json(ast: &Ast, file: Node) -> bool {
+    !is_json_source_file(ast, file)
 }
 
 // PORT: Go `getDeclarationDiagnostics` (emitter.go:553) and `emitHost`
@@ -1263,15 +1304,17 @@ fn is_source_file_not_json(file: Node) -> bool {
 // PORT: Go's context argument went with the threads (DEL-006), here and
 // in the two functions below.
 pub fn get_semantic_diagnostics_with_checker(
+    ast: &'static Ast,
     c: &mut Checker,
     source_file: Node,
 ) -> Vec<Diagnostic> {
     let mut diags = get_bind_and_check_diagnostics_with_checker(
+        ast,
         c,
         source_file,
         false, /*includeDeferredGlobals*/
     );
-    diags.extend(get_include_processor_diagnostics(source_file));
+    diags.extend(get_include_processor_diagnostics(ast, source_file));
     diags
 }
 
@@ -1280,11 +1323,12 @@ pub fn get_semantic_diagnostics_with_checker(
 // caller-provided checker, including bind diagnostics, checker diagnostics, and handling
 // of @ts-ignore/@ts-expect-error directives.
 pub fn get_bind_and_check_diagnostics_with_checker(
+    ast: &'static Ast,
     file_checker: &mut Checker,
     source_file: Node,
     include_deferred_globals: bool,
 ) -> Vec<Diagnostic> {
-    if skip_type_checking(source_file, false) {
+    if skip_type_checking(ast, source_file, false) {
         return Vec::new();
     }
     let previous_globals = if include_deferred_globals {
@@ -1294,8 +1338,8 @@ pub fn get_bind_and_check_diagnostics_with_checker(
     };
 
     // Checker creation forces binding, so bind diagnostics will be populated.
-    bind_all();
-    let mut diags = file_bind_data(source_file).bind_diagnostics.clone();
+    bind_all(ast);
+    let mut diags = file_bind_data(ast, source_file).bind_diagnostics.clone();
     diags.extend(file_checker.get_diagnostics_exported(source_file));
 
     if include_deferred_globals {
@@ -1306,7 +1350,7 @@ pub fn get_bind_and_check_diagnostics_with_checker(
                     &previous_globals,
                     &diagnostic,
                     |previous: &Diagnostic, diagnostic: &&Diagnostic| {
-                        compare_diagnostics(previous, diagnostic)
+                        compare_diagnostics(ast, previous, diagnostic)
                     },
                 );
                 if !found {
@@ -1317,7 +1361,7 @@ pub fn get_bind_and_check_diagnostics_with_checker(
     }
 
     let (mut filtered, directives_by_line) =
-        get_diagnostics_with_preceding_directives(source_file, diags);
+        get_diagnostics_with_preceding_directives(ast, source_file, diags);
     for directive in directives_by_line.values() {
         // Above we changed all used directive kinds to @ts-ignore, so any @ts-expect-error directives that
         // remain are unused and thus errors.
@@ -1339,6 +1383,7 @@ pub fn get_bind_and_check_diagnostics_with_checker(
 // PORT: Go returns a map by line; its iteration order is random and the
 // caller sorts the result later. A BTreeMap gives a fixed order.
 fn get_diagnostics_with_preceding_directives(
+    ast: &Ast,
     source_file: Node,
     diags: Vec<Diagnostic>,
 ) -> (
@@ -1346,17 +1391,17 @@ fn get_diagnostics_with_preceding_directives(
     std::collections::BTreeMap<i32, CommentDirective>,
 ) {
     let mut directives_by_line = std::collections::BTreeMap::new();
-    let info = source_file_info(source_file);
+    let info = source_file_info(ast, source_file);
     if info.comment_directives.is_empty() {
         return (diags, directives_by_line);
     }
     // Build map of directives by line number
     for directive in &info.comment_directives {
-        let line = get_ecma_line_of_position(source_file, directive.loc.pos());
+        let line = get_ecma_line_of_position(ast, source_file, directive.loc.pos());
         directives_by_line.insert(line, *directive);
     }
-    let line_starts = &*get_ecma_line_starts(source_file);
-    let text = source_file_text(source_file);
+    let line_starts = &*get_ecma_line_starts(ast, source_file);
+    let text = source_file_text(ast, source_file);
     let mut filtered = Vec::with_capacity(diags.len());
     for diagnostic in diags {
         let mut ignore_diagnostic = false;
@@ -1388,10 +1433,11 @@ fn get_diagnostics_with_preceding_directives(
 
 // Go: compiler/program.go:1671 getSuggestionDiagnosticsWithChecker
 fn get_suggestion_diagnostics_with_checker(
+    ast: &Ast,
     file_checker: &mut Checker,
     source_file: Node,
 ) -> Vec<Diagnostic> {
-    if skip_type_checking(source_file, false) {
+    if skip_type_checking(ast, source_file, false) {
         return Vec::new();
     }
 
@@ -1418,8 +1464,11 @@ fn is_comment_or_blank_line(text: &str, mut pos: usize) -> bool {
 // one. The sort makes the same compares and swaps on the indexes as on the
 // diagnostics, so the order is Go's (`gostd::slices`, `by_index`). midway
 // (10,572 diagnostic lines) sorted 7x slower than Go (perfmeas1/phase).
-pub fn sort_and_deduplicate_diagnostics(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let paths = DiagnosticPaths::new(&diagnostics);
+pub fn sort_and_deduplicate_diagnostics(
+    ast: &Ast,
+    diagnostics: Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    let paths = DiagnosticPaths::new(ast, &diagnostics);
     let len = u32::try_from(diagnostics.len()).expect("under 4G diagnostics");
     let mut order: Vec<u32> = (0..len).collect();
     // Go: compiler/program.go:1690 slices.SortFunc(diagnostics, ast.CompareDiagnostics)
@@ -1430,12 +1479,12 @@ pub fn sort_and_deduplicate_diagnostics(diagnostics: Vec<Diagnostic>) -> Vec<Dia
         }
         match paths.rank(a).cmp(&paths.rank(b)) {
             std::cmp::Ordering::Equal => {
-                compare_diagnostics_after_path(&diagnostics[a], &diagnostics[b])
+                compare_diagnostics_after_path(ast, &diagnostics[a], &diagnostics[b])
             }
             order => order as i32,
         }
     });
-    compact_and_merge_related_infos(diagnostics, &order, &paths)
+    compact_and_merge_related_infos(ast, diagnostics, &order, &paths)
 }
 
 /// The Go path of each diagnostic of a list (`get_diagnostic_path`), read
@@ -1450,7 +1499,7 @@ struct DiagnosticPaths {
 }
 
 impl DiagnosticPaths {
-    fn new(diagnostics: &[Diagnostic]) -> Self {
+    fn new(ast: &Ast, diagnostics: &[Diagnostic]) -> Self {
         let mut by_file: FxHashMap<Node, u32> = FxHashMap::default();
         let mut by_name: FxHashMap<&'static str, u32> = FxHashMap::default();
         let mut names = Vec::new();
@@ -1465,7 +1514,7 @@ impl DiagnosticPaths {
                     return index;
                 }
                 let index = *by_file.entry(file).or_insert_with(|| {
-                    let name = get_diagnostic_path(d);
+                    let name = get_diagnostic_path(ast, d);
                     *by_name.entry(name).or_insert_with(|| {
                         names.push(name);
                         (names.len() - 1) as u32
@@ -1512,6 +1561,7 @@ impl DiagnosticPaths {
 // result; Go keeps the pointer, or a clone with the merged related
 // information.
 fn compact_and_merge_related_infos(
+    ast: &Ast,
     diagnostics: Vec<Diagnostic>,
     order: &[u32],
     paths: &DiagnosticPaths,
@@ -1542,8 +1592,10 @@ fn compact_and_merge_related_infos(
             // keeps it nil, so an empty list means "leave d alone".
             if !related_infos.is_empty() {
                 // Go: compiler/program.go:1714 slices.SortFunc(relatedInfos, ast.CompareDiagnostics)
-                crate::gostd::slices::sort_func(&mut related_infos, compare_diagnostics);
-                related_infos.dedup_by(|b, a| equal_diagnostics(a, b));
+                crate::gostd::slices::sort_func(&mut related_infos, |a, b| {
+                    compare_diagnostics(ast, a, b)
+                });
+                related_infos.dedup_by(|b, a| equal_diagnostics(ast, a, b));
             }
             d.set_related_info(related_infos);
         }
@@ -1554,10 +1606,10 @@ fn compact_and_merge_related_infos(
 }
 
 // Go: compiler/program.go:1727 LineCount
-pub fn line_count() -> i32 {
+pub fn line_count(ast: &Ast) -> i32 {
     let mut count = 0;
-    for file in prog().source_files() {
-        count += get_ecma_line_starts(file.root).len() as i32;
+    for file in prog().source_files(ast) {
+        count += get_ecma_line_starts(ast, file.root).len() as i32;
     }
     count
 }
@@ -1578,33 +1630,33 @@ pub fn identifier_count() -> i64 {
 // Go: compiler/program.go:1743 SymbolCount
 // PORT: an unbound file (the program had syntactic errors) has the Go zero
 // value.
-pub fn symbol_count() -> i32 {
+pub fn symbol_count(ast: &'static Ast) -> i32 {
     let mut count: u32 = 0;
-    for file in prog().source_files() {
+    for file in prog().source_files(ast) {
         count += file
             .file_bind
             .get()
             .map_or(0, |data| data.symbol_count as u32);
     }
-    for value in for_each_checker_parallel(|_, c| c.symbol_count) {
+    for value in for_each_checker_parallel(ast, |_, c| c.symbol_count) {
         count = count.wrapping_add(value);
     }
     count as i32
 }
 
 // Go: compiler/program.go:1756 TypeCount
-pub fn type_count() -> i32 {
+pub fn type_count(ast: &'static Ast) -> i32 {
     let mut val: u32 = 0;
-    for value in for_each_checker_parallel(|_, c| c.type_count) {
+    for value in for_each_checker_parallel(ast, |_, c| c.type_count) {
         val = val.wrapping_add(value);
     }
     val as i32
 }
 
 // Go: compiler/program.go:1764 InstantiationCount
-pub fn instantiation_count() -> i32 {
+pub fn instantiation_count(ast: &'static Ast) -> i32 {
     let mut val: u32 = 0;
-    for value in for_each_checker_parallel(|_, c| c.total_instantiation_count) {
+    for value in for_each_checker_parallel(ast, |_, c| c.total_instantiation_count) {
         val = val.wrapping_add(value);
     }
     val as i32
@@ -1620,6 +1672,7 @@ pub fn instantiation_count() -> i32 {
 // assertion `program.(*Program)`: true for a plain program, false for an
 // incremental one.
 pub fn get_diagnostics_of_any_program(
+    ast: &Ast,
     files: Option<&[Node]>,
     get_bind_diagnostics: &mut dyn FnMut(Node) -> Vec<Diagnostic>,
     get_semantic_diagnostics: &mut dyn FnMut(Node) -> Vec<Diagnostic>,
@@ -1646,11 +1699,9 @@ pub fn get_diagnostics_of_any_program(
 
     // #4712
     let mut syntactic_diagnostics = Vec::new();
-    append_diagnostics_for_all_files(
-        files,
-        &mut syntactic_diagnostics,
-        &mut get_syntactic_diagnostics,
-    );
+    append_diagnostics_for_all_files(files, &mut syntactic_diagnostics, &mut |file| {
+        get_syntactic_diagnostics(ast, file)
+    });
     // PORT: with syntactic diagnostics, Go also reports the content mapper
     // diagnostics here (#4712); DEL-001 deleted the content mappers.
     all_diagnostics.extend(syntactic_diagnostics);
@@ -1658,7 +1709,7 @@ pub fn get_diagnostics_of_any_program(
     // If we didn't have any syntactic errors, then also try getting the program (options),
     // global and semantic errors.
     if all_diagnostics.is_empty() {
-        all_diagnostics.extend(get_program_diagnostics());
+        all_diagnostics.extend(get_program_diagnostics(ast));
 
         // Do binding early so we can track the time.
         append_diagnostics_for_all_files(files, &mut Vec::new(), get_bind_diagnostics);
@@ -1687,12 +1738,12 @@ pub fn get_diagnostics_of_any_program(
 // go through `resolve` (#4712), which maps a content-mapped file's virtual
 // range to its original text. DEL-001 deleted the content mappers, so the
 // original text is the file's text and the range stays.
-pub fn format_diagnostic(diagnostic: &Diagnostic) -> String {
+pub fn format_diagnostic(ast: &Ast, diagnostic: &Diagnostic) -> String {
     let mut output = String::new();
     if diagnostic.file.is_some() {
         let (line, character) =
-            get_ecma_line_and_utf16_character_of_position(diagnostic.file, diagnostic.pos);
-        let file_name = &source_file_info(diagnostic.file).file_name;
+            get_ecma_line_and_utf16_character_of_position(ast, diagnostic.file, diagnostic.pos);
+        let file_name = &source_file_info(ast, diagnostic.file).file_name;
         let compare_options = tspath::ComparePathsOptions {
             use_case_sensitive_file_names: use_case_sensitive_file_names(),
             current_directory: get_current_directory().to_string(),
@@ -1727,9 +1778,9 @@ fn diagnostic_prefix(diagnostic: &Diagnostic) -> &str {
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:570 WriteFormatDiagnostics
-pub fn write_format_diagnostics(output: &mut String, diagnostics: &[Diagnostic]) {
+pub fn write_format_diagnostics(ast: &Ast, output: &mut String, diagnostics: &[Diagnostic]) {
     for diagnostic in diagnostics {
-        output.push_str(&format_diagnostic(diagnostic));
+        output.push_str(&format_diagnostic(ast, diagnostic));
     }
 }
 
@@ -1776,16 +1827,19 @@ mod tests {
     // equal but keep different file nodes show the tie order of the sort.
     #[test]
     fn sort_and_deduplicate_matches_the_value_sort() {
+        let ast = Ast::registry();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
-        fn reference(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-            crate::gostd::slices::sort_func(&mut diagnostics, compare_diagnostics);
+        fn reference(ast: &Ast, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+            crate::gostd::slices::sort_func(&mut diagnostics, |a, b| {
+                compare_diagnostics(ast, a, b)
+            });
             let mut result = Vec::new();
             let mut i = 0;
             while i < diagnostics.len() {
                 let d = &diagnostics[i];
                 let mut n = 1;
                 while i + n < diagnostics.len()
-                    && equal_diagnostics_no_related_info(d, &diagnostics[i + n])
+                    && equal_diagnostics_no_related_info(ast, d, &diagnostics[i + n])
                 {
                     n += 1;
                 }
@@ -1796,8 +1850,10 @@ mod tests {
                         .flat_map(|x| x.related_information.iter().cloned())
                         .collect();
                     if !related.is_empty() {
-                        crate::gostd::slices::sort_func(&mut related, compare_diagnostics);
-                        related.dedup_by(|b, a| equal_diagnostics(a, b));
+                        crate::gostd::slices::sort_func(&mut related, |a, b| {
+                            compare_diagnostics(ast, a, b)
+                        });
+                        related.dedup_by(|b, a| equal_diagnostics(ast, a, b));
                         merged.set_related_info(related);
                     }
                 }
@@ -1813,7 +1869,7 @@ mod tests {
                 file_name: name.to_string(),
                 ..Default::default()
             };
-            parse_source_file(&opts, "let a = 1;\n", ScriptKind::TS).root
+            parse_source_file(ast, &opts, "let a = 1;\n", ScriptKind::TS).root
         };
         // "/B.ts" < "/a.ts" < "/a.ts" (another parse) < "/b.ts" < "/\u{e4}.ts" by bytes.
         let files = [
@@ -1857,8 +1913,8 @@ mod tests {
             }
             diagnostics.push(d);
         }
-        let expected = reference(diagnostics.clone());
-        let got = sort_and_deduplicate_diagnostics(diagnostics);
+        let expected = reference(ast, diagnostics.clone());
+        let got = sort_and_deduplicate_diagnostics(ast, diagnostics);
         assert!(expected.len() < 1000, "the list has duplicates to merge");
         assert!(
             expected.iter().any(|d| d.related_information.len() > 2),
@@ -1866,7 +1922,7 @@ mod tests {
         );
         let text = |list: &[Diagnostic]| list.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>();
         assert_eq!(text(&got), text(&expected));
-        assert!(sort_and_deduplicate_diagnostics(Vec::new()).is_empty());
+        assert!(sort_and_deduplicate_diagnostics(ast, Vec::new()).is_empty());
     }
 
     // followups63 (R214 reviewer item 2): the binder names a pattern
@@ -1876,6 +1932,7 @@ mod tests {
     // bind gives the ids on the loading thread.
     #[test]
     fn a_bind_names_pattern_modules_after_node_ids() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!("goport-bind-node-id-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let files = [
@@ -1902,18 +1959,19 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let names: Vec<String> = std::thread::spawn(move || {
-            let program = try_load_version(crate::frontend::compiler::test_config::input_of(
-                &config.to_string_lossy(),
-            ))
+            let program = try_load_version(
+                ast,
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+            )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let scope = crate::core::enter_program(Some(program));
-            bind_all();
+            bind_all(ast);
             let symbols = bound_symbols();
             let names = program
-                .source_files()
+                .source_files(ast)
                 .flat_map(|file| {
                     symbols
-                        .iter(file.root.locals())
+                        .iter(file.root.locals(ast))
                         .map(|(name, _)| name.to_string())
                         .collect::<Vec<_>>()
                 })
@@ -1944,6 +2002,7 @@ mod tests {
     // synthetic nodes.
     #[test]
     fn a_release_frees_what_the_checker_made() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!("goport-release-owns-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let text: String = (0..10)
@@ -1967,20 +2026,21 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         std::thread::spawn(move || {
-            let program = try_load_version(crate::frontend::compiler::test_config::input_of(
-                &config.to_string_lossy(),
-            ))
+            let program = try_load_version(
+                ast,
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+            )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             assert!(is_releasable(program), "a program version can be released");
             // Made with no current program: an entry of the thread.
-            let kept = crate::ast::NodeFactory::new().new_identifier("kept");
+            let kept = crate::ast::NodeFactory::new(ast).new_identifier("kept");
             let slots = crate::ast::synthetic_live_slot_count();
             let scope = crate::core::enter_program(Some(program));
             let messages: usize = program
-                .source_files()
-                .map(|file| get_semantic_diagnostics(file.root).len())
+                .source_files(ast)
+                .map(|file| get_semantic_diagnostics(ast, file.root).len())
                 .sum();
-            let flow = with_checker(|checker| Rc::downgrade(&checker.synthetic_flows[0]));
+            let flow = with_checker(ast, |checker| Rc::downgrade(&checker.synthetic_flows[0]));
             let binder_key = bound_symbols().binder_key();
             drop(scope);
             assert!(messages > 0, "the check reports the object literals");
@@ -2004,7 +2064,7 @@ mod tests {
                 !crate::ast::has_binder_symbol_ids(binder_key),
                 "the release frees the ids of the binder symbols"
             );
-            assert_eq!(kept.text(), "kept", "the thread keeps its own entries");
+            assert_eq!(kept.text(ast), "kept", "the thread keeps its own entries");
         })
         .join()
         .unwrap();
@@ -2051,6 +2111,7 @@ mod tests {
     // 120 runs (R227 reviewer).
     #[test]
     fn bind_all_gives_private_name_classes_go_bind_ids() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!("goport-private-ids-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let globals = "interface Array<T> {}\ninterface Boolean {}\ninterface CallableFunction {}\n\
@@ -2090,31 +2151,32 @@ mod tests {
             )
             .unwrap();
             std::thread::spawn(move || {
-                let program = try_load_version(crate::frontend::compiler::test_config::input_of(
-                    &config.to_string_lossy(),
-                ))
+                let program = try_load_version(
+                    ast,
+                    crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                )
                 .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
                 let scope = crate::core::enter_program(Some(program));
                 let start = next_ids().1;
-                bind_all();
+                bind_all(ast);
                 let symbols = bound_symbols();
                 let classes: Vec<Vec<(String, u64)>> = program
-                    .source_files()
+                    .source_files(ast)
                     .map(|file| {
                         let bind = file.file_bind.get().expect("file is bound");
                         bind.private_name_classes
                             .iter()
                             .map(|class| {
-                                let id = crate::ast::get_symbol_id(&symbols, class.symbol());
-                                (class.name().text().to_string(), id - start)
+                                let id = crate::ast::get_symbol_id(&symbols, class.symbol(ast));
+                                (class.name(ast).text(ast).to_string(), id - start)
                             })
                             .collect()
                     })
                     .collect();
                 let messages: Vec<String> = program
-                    .source_files()
-                    .flat_map(|file| get_semantic_diagnostics(file.root))
-                    .map(|d| format_diagnostic(&d))
+                    .source_files(ast)
+                    .flat_map(|file| get_semantic_diagnostics(ast, file.root))
+                    .map(|d| format_diagnostic(ast, &d))
                     .collect();
                 drop(scope);
                 release_program(program);
@@ -2165,6 +2227,7 @@ mod tests {
     // print Go's id, not the key.
     #[test]
     fn spread_override_prints_go_private_name_ids() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!("goport-ts2783-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let globals = "interface Array<T> {}\ninterface Boolean {}\ninterface CallableFunction {}\n\
@@ -2183,18 +2246,19 @@ mod tests {
         )
         .unwrap();
         let (messages, start) = std::thread::spawn(move || {
-            let program = try_load_version(crate::frontend::compiler::test_config::input_of(
-                &config.to_string_lossy(),
-            ))
+            let program = try_load_version(
+                ast,
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+            )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let scope = crate::core::enter_program(Some(program));
             let start = next_ids().1;
-            bind_all();
+            bind_all(ast);
             let messages: Vec<String> = program
-                .source_files()
-                .flat_map(|file| get_semantic_diagnostics(file.root))
+                .source_files(ast)
+                .flat_map(|file| get_semantic_diagnostics(ast, file.root))
                 .filter(|d| d.code() == 2783)
-                .map(|d| format_diagnostic(&d))
+                .map(|d| format_diagnostic(ast, &d))
                 .collect();
             drop(scope);
             release_program(program);

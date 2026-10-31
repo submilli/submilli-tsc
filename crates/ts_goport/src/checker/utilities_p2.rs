@@ -55,21 +55,22 @@ pub fn is_valid_big_int_string(s: &str, round_trip_only: bool) -> bool {
 }
 
 // Go: checker/utilities.go:1083 isValidESSymbolDeclaration
-pub fn is_valid_es_symbol_declaration(node: Node) -> bool {
-    if is_variable_declaration(node) {
-        return is_var_const(node)
-            && is_identifier(node.name())
-            && is_variable_declaration_in_variable_statement(node);
+pub fn is_valid_es_symbol_declaration(ast: &Ast, node: Node) -> bool {
+    if is_variable_declaration(ast, node) {
+        return is_var_const(ast, node)
+            && is_identifier(ast, node.name(ast))
+            && is_variable_declaration_in_variable_statement(ast, node);
     }
-    if is_property_declaration(node) {
-        return has_readonly_modifier(node) && has_static_modifier(node);
+    if is_property_declaration(ast, node) {
+        return has_readonly_modifier(ast, node) && has_static_modifier(ast, node);
     }
-    is_property_signature_declaration(node) && has_readonly_modifier(node)
+    is_property_signature_declaration(ast, node) && has_readonly_modifier(ast, node)
 }
 
 // Go: checker/utilities.go:1093 isVariableDeclarationInVariableStatement
-pub fn is_variable_declaration_in_variable_statement(node: Node) -> bool {
-    is_variable_declaration_list(node.parent()) && is_variable_statement(node.parent().parent())
+pub fn is_variable_declaration_in_variable_statement(ast: &Ast, node: Node) -> bool {
+    is_variable_declaration_list(ast, node.parent(ast))
+        && is_variable_statement(ast, node.parent(ast).parent(ast))
 }
 
 impl Checker {
@@ -121,28 +122,28 @@ impl Checker {
 }
 
 // Go: checker/utilities.go:1139 isClassInstanceProperty
-pub fn is_class_instance_property(node: Node) -> bool {
-    node.parent().is_some()
-        && is_class_like(node.parent())
-        && is_property_declaration(node)
-        && !has_accessor_modifier(node)
+pub fn is_class_instance_property(ast: &Ast, node: Node) -> bool {
+    node.parent(ast).is_some()
+        && is_class_like(ast, node.parent(ast))
+        && is_property_declaration(ast, node)
+        && !has_accessor_modifier(ast, node)
 }
 
 // Go: checker/utilities.go:1148 isThisInitializedObjectBindingExpression
-pub fn is_this_initialized_object_binding_expression(node: Node) -> bool {
+pub fn is_this_initialized_object_binding_expression(ast: &Ast, node: Node) -> bool {
     node.is_some()
-        && (is_shorthand_property_assignment(node) || is_property_assignment(node))
-        && is_binary_expression(node.parent().parent())
-        && node.parent().parent().operator_token().kind() == SyntaxKind::EqualsToken
-        && node.parent().parent().right().kind() == SyntaxKind::ThisKeyword
+        && (is_shorthand_property_assignment(ast, node) || is_property_assignment(ast, node))
+        && is_binary_expression(ast, node.parent(ast).parent(ast))
+        && node.parent(ast).parent(ast).operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+        && node.parent(ast).parent(ast).right(ast).kind(ast) == SyntaxKind::ThisKeyword
 }
 
 // Go: checker/utilities.go:1154 isThisInitializedDeclaration
-pub fn is_this_initialized_declaration(node: Node) -> bool {
+pub fn is_this_initialized_declaration(ast: &Ast, node: Node) -> bool {
     node.is_some()
-        && is_variable_declaration(node)
-        && node.initializer().is_some()
-        && node.initializer().kind() == SyntaxKind::ThisKeyword
+        && is_variable_declaration(ast, node)
+        && node.initializer(ast).is_some()
+        && node.initializer(ast).kind(ast) == SyntaxKind::ThisKeyword
 }
 
 // Go: checker/utilities.go:1158 isInfinityOrNaNString
@@ -164,11 +165,11 @@ impl Checker {
         // Return true if symbol is a parameter, a catch clause variable, or a mutable local variable
         let value_declaration = self.sym(symbol).value_declaration;
         if value_declaration.is_some() {
-            let declaration = get_root_declaration(value_declaration);
+            let declaration = get_root_declaration(self.ast, value_declaration);
             return declaration.is_some()
-                && (is_parameter_declaration(declaration)
-                    || is_variable_declaration(declaration)
-                        && (is_catch_clause(declaration.parent())
+                && (is_parameter_declaration(self.ast, declaration)
+                    || is_variable_declaration(self.ast, declaration)
+                        && (is_catch_clause(self.ast, declaration.parent(self.ast))
                             || self.is_mutable_local_variable_declaration(declaration)));
         }
         false
@@ -177,18 +178,29 @@ impl Checker {
     // Go: checker/utilities.go:1175 isMutableLocalVariableDeclaration
     pub fn is_mutable_local_variable_declaration(&self, declaration: Node) -> bool {
         // Return true if symbol is a non-exported and non-global `let` variable
-        !declaration.parent().parser_flags(NodeFlags::LET).is_empty()
-            && !(get_combined_modifier_flags(declaration).intersects(ModifierFlags::EXPORT)
-                || declaration.parent().parent().kind() == SyntaxKind::VariableStatement
-                    && is_global_source_file(declaration.parent().parent().parent()))
+        !declaration
+            .parent(self.ast)
+            .parser_flags(self.ast, NodeFlags::LET)
+            .is_empty()
+            && !(get_combined_modifier_flags(self.ast, declaration)
+                .intersects(ModifierFlags::EXPORT)
+                || declaration.parent(self.ast).parent(self.ast).kind(self.ast)
+                    == SyntaxKind::VariableStatement
+                    && is_global_source_file(
+                        self.ast,
+                        declaration
+                            .parent(self.ast)
+                            .parent(self.ast)
+                            .parent(self.ast),
+                    ))
     }
 }
 
 // Go: checker/utilities.go:1180 isInAmbientOrTypeNode
 // PERF: U4 (CH7), as `Checker::is_in_ambient_or_type_node`.
-pub fn is_in_ambient_or_type_node(node: Node) -> bool {
-    !node.parser_flags(NodeFlags::AMBIENT).is_empty()
-        || find_ancestor_with_kind(node, |_, kind| {
+pub fn is_in_ambient_or_type_node(ast: &Ast, node: Node) -> bool {
+    !node.parser_flags(ast, NodeFlags::AMBIENT).is_empty()
+        || find_ancestor_with_kind(ast, node, |_, kind| {
             matches!(
                 kind,
                 SyntaxKind::InterfaceDeclaration
@@ -200,9 +212,9 @@ pub fn is_in_ambient_or_type_node(node: Node) -> bool {
 }
 
 // Go: checker/utilities.go:1186 isLiteralExpressionOfObject
-pub fn is_literal_expression_of_object(node: Node) -> bool {
+pub fn is_literal_expression_of_object(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::ObjectLiteralExpression
             | SyntaxKind::ArrayLiteralExpression
             | SyntaxKind::RegularExpressionLiteral
@@ -216,9 +228,9 @@ pub fn is_literal_expression_of_object(node: Node) -> bool {
 // kinds whose Go data struct embeds `FlowNodeBase` (directly or through
 // StatementBase, IterationStatementBase or AccessorDeclarationBase, see
 // ast/ast_generated.go), so this lists those kinds.
-pub fn can_have_flow_node(node: Node) -> bool {
+pub fn can_have_flow_node(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         // IterationStatementBase
         SyntaxKind::DoStatement
             | SyntaxKind::WhileStatement
@@ -278,24 +290,24 @@ pub fn can_have_flow_node(node: Node) -> bool {
 }
 
 // Go: checker/utilities.go:1199 isNonNullAccess
-pub fn is_non_null_access(node: Node) -> bool {
-    is_access_expression(node) && is_non_null_expression(node.expression())
+pub fn is_non_null_access(ast: &Ast, node: Node) -> bool {
+    is_access_expression(ast, node) && is_non_null_expression(ast, node.expression(ast))
 }
 
 // Go: checker/utilities.go:1203 getBindingElementPropertyName
-pub fn get_binding_element_property_name(node: Node) -> Node {
-    node.property_name_or_name()
+pub fn get_binding_element_property_name(ast: &Ast, node: Node) -> Node {
+    node.property_name_or_name(ast)
 }
 
 // Go: checker/utilities.go:1207 isCallChain
-pub fn is_call_chain(node: Node) -> bool {
-    is_call_expression(node) && !node.parser_flags(NodeFlags::OPTIONAL_CHAIN).is_empty()
+pub fn is_call_chain(ast: &Ast, node: Node) -> bool {
+    is_call_expression(ast, node) && !node.parser_flags(ast, NodeFlags::OPTIONAL_CHAIN).is_empty()
 }
 
 impl Checker {
     // Go: checker/utilities.go:1211 callLikeExpressionMayHaveTypeArguments
     pub fn call_like_expression_may_have_type_arguments(&self, node: Node) -> bool {
-        is_call_or_new_expression(node) || is_tagged_template_expression(node)
+        is_call_or_new_expression(self.ast, node) || is_tagged_template_expression(self.ast, node)
     }
 }
 
@@ -305,18 +317,18 @@ impl Checker {
 // would make the prelude glob ambiguous, so this copy stays private and
 // checker callers resolve to the identical ast function.
 #[allow(dead_code)]
-fn is_super_call(n: Node) -> bool {
-    is_call_expression(n) && n.expression().kind() == SyntaxKind::SuperKeyword
+fn is_super_call(ast: &Ast, n: Node) -> bool {
+    is_call_expression(ast, n) && n.expression(ast).kind(ast) == SyntaxKind::SuperKeyword
 }
 
 // Go: checker/utilities.go:1219 getMembersOfDeclaration
-pub fn get_members_of_declaration(node: Node) -> Vec<Node> {
-    match node.kind() {
+pub fn get_members_of_declaration(ast: &Ast, node: Node) -> Vec<Node> {
+    match node.kind(ast) {
         SyntaxKind::InterfaceDeclaration
         | SyntaxKind::ClassDeclaration
         | SyntaxKind::ClassExpression
-        | SyntaxKind::TypeLiteral => node.members().to_vec(),
-        SyntaxKind::ObjectLiteralExpression => node.properties().to_vec(),
+        | SyntaxKind::TypeLiteral => node.members(ast).to_vec(),
+        SyntaxKind::ObjectLiteralExpression => node.properties(ast).to_vec(),
         _ => Vec::new(),
     }
 }
@@ -324,53 +336,53 @@ pub fn get_members_of_declaration(node: Node) -> Vec<Node> {
 // Go: checker/utilities.go:1229 isInRightSideOfImportOrExportAssignment
 // PERF: noderef1 G1. The parents are read through views (`NodeRef`): one
 // registry lookup for the node, none for a parent in its store.
-pub fn is_in_right_side_of_import_or_export_assignment(node: Node) -> bool {
-    is_in_right_side_of_import_or_export_assignment_ref(NodeRef::new(node))
+pub fn is_in_right_side_of_import_or_export_assignment(ast: &Ast, node: Node) -> bool {
+    is_in_right_side_of_import_or_export_assignment_ref(ast, NodeRef::new(ast, node))
 }
 
 /// `is_in_right_side_of_import_or_export_assignment` on the view of the
 /// node.
-pub fn is_in_right_side_of_import_or_export_assignment_ref(mut node: NodeRef) -> bool {
-    let mut parent = node.parent();
-    while parent.kind() == SyntaxKind::QualifiedName {
+pub fn is_in_right_side_of_import_or_export_assignment_ref(ast: &Ast, mut node: NodeRef) -> bool {
+    let mut parent = node.parent(ast);
+    while parent.kind(ast) == SyntaxKind::QualifiedName {
         node = parent;
-        parent = node.parent();
+        parent = node.parent(ast);
     }
 
-    match parent.kind() {
-        SyntaxKind::ImportEqualsDeclaration => parent.node().module_reference() == node.node(),
-        SyntaxKind::ExportAssignment => parent.expression() == node.node(),
+    match parent.kind(ast) {
+        SyntaxKind::ImportEqualsDeclaration => parent.node().module_reference(ast) == node.node(),
+        SyntaxKind::ExportAssignment => parent.expression(ast) == node.node(),
         _ => false,
     }
 }
 
 // Go: checker/utilities.go:1242 getContainingObjectLiteral
-pub fn get_containing_object_literal(f: Node) -> Node {
-    if (f.kind() == SyntaxKind::MethodDeclaration
-        || f.kind() == SyntaxKind::GetAccessor
-        || f.kind() == SyntaxKind::SetAccessor)
-        && f.parent().kind() == SyntaxKind::ObjectLiteralExpression
+pub fn get_containing_object_literal(ast: &Ast, f: Node) -> Node {
+    if (f.kind(ast) == SyntaxKind::MethodDeclaration
+        || f.kind(ast) == SyntaxKind::GetAccessor
+        || f.kind(ast) == SyntaxKind::SetAccessor)
+        && f.parent(ast).kind(ast) == SyntaxKind::ObjectLiteralExpression
     {
-        return f.parent();
-    } else if f.kind() == SyntaxKind::FunctionExpression
-        && f.parent().kind() == SyntaxKind::PropertyAssignment
+        return f.parent(ast);
+    } else if f.kind(ast) == SyntaxKind::FunctionExpression
+        && f.parent(ast).kind(ast) == SyntaxKind::PropertyAssignment
     {
-        return f.parent().parent();
+        return f.parent(ast).parent(ast);
     }
     Node::NIL
 }
 
 /// `is_import_type_qualifier_part` on the view of the node.
-pub fn is_import_type_qualifier_part_ref(mut node: NodeRef) -> Node {
-    let mut parent = node.parent();
-    while parent.kind() == SyntaxKind::QualifiedName {
+pub fn is_import_type_qualifier_part_ref(ast: &Ast, mut node: NodeRef) -> Node {
+    let mut parent = node.parent(ast);
+    while parent.kind(ast) == SyntaxKind::QualifiedName {
         node = parent;
-        parent = parent.parent();
+        parent = parent.parent(ast);
     }
 
     if parent.is_some()
-        && parent.kind() == SyntaxKind::ImportType
-        && parent.node().qualifier() == node.node()
+        && parent.kind(ast) == SyntaxKind::ImportType
+        && parent.node().qualifier(ast) == node.node()
     {
         return parent.node();
     }
@@ -379,26 +391,33 @@ pub fn is_import_type_qualifier_part_ref(mut node: NodeRef) -> Node {
 }
 
 // Go: checker/utilities.go:1267 isInNameOfExpressionWithTypeArgumentsOrHeritageTypeReference
-pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference(node: Node) -> bool {
-    is_in_name_of_expression_with_type_arguments_or_heritage_type_reference_ref(NodeRef::new(node))
+pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference(
+    ast: &Ast,
+    node: Node,
+) -> bool {
+    is_in_name_of_expression_with_type_arguments_or_heritage_type_reference_ref(
+        ast,
+        NodeRef::new(ast, node),
+    )
 }
 
 /// `is_in_name_of_expression_with_type_arguments_or_heritage_type_reference`
 /// on the view of the node.
 pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference_ref(
+    ast: &Ast,
     mut node: NodeRef,
 ) -> bool {
-    let mut parent = node.parent();
+    let mut parent = node.parent(ast);
     while matches!(
-        parent.kind(),
+        parent.kind(ast),
         SyntaxKind::PropertyAccessExpression | SyntaxKind::QualifiedName
     ) {
         node = parent;
-        parent = node.parent();
+        parent = node.parent(ast);
     }
 
-    parent.kind() == SyntaxKind::ExpressionWithTypeArguments
-        || is_name_of_heritage_clause_type_reference_ref(node)
+    parent.kind(ast) == SyntaxKind::ExpressionWithTypeArguments
+        || is_name_of_heritage_clause_type_reference_ref(ast, node)
 }
 
 impl Checker {
@@ -411,26 +430,27 @@ impl Checker {
 // Go: checker/utilities.go:1282 expressionResultIsUnused
 // Indicates whether the result of an `Expression` will be unused.
 // NOTE: This requires a node with a valid `parent` pointer.
-pub fn expression_result_is_unused(mut node: Node) -> bool {
+pub fn expression_result_is_unused(ast: &Ast, mut node: Node) -> bool {
     loop {
-        let parent = node.parent();
+        let parent = node.parent(ast);
         // walk up parenthesized expressions, but keep a pointer to the top-most parenthesized expression
-        if is_parenthesized_expression(parent) {
+        if is_parenthesized_expression(ast, parent) {
             node = parent;
             continue;
         }
         // result is unused in an expression statement, `void` expression, or the initializer or incrementer of a `for` loop
-        if is_expression_statement(parent)
-            || is_void_expression(parent)
-            || is_for_statement(parent)
-                && (parent.initializer() == node || parent.incrementor() == node)
+        if is_expression_statement(ast, parent)
+            || is_void_expression(ast, parent)
+            || is_for_statement(ast, parent)
+                && (parent.initializer(ast) == node || parent.incrementor(ast) == node)
         {
             return true;
         }
-        if is_binary_expression(parent) && parent.operator_token().kind() == SyntaxKind::CommaToken
+        if is_binary_expression(ast, parent)
+            && parent.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
         {
             // left side of comma is always unused
-            if node == parent.left() {
+            if node == parent.left(ast) {
                 return true;
             }
             // right side of comma is unused if parent is unused
@@ -452,15 +472,15 @@ pub fn pseudo_big_int_to_string(value: &PseudoBigInt) -> String {
 // prelude glob unambiguous; checker callers resolve to the identical ast
 // function.
 #[allow(dead_code)]
-fn get_super_container(mut node: Node, stop_on_functions: bool) -> Node {
+fn get_super_container(ast: &Ast, mut node: Node, stop_on_functions: bool) -> Node {
     loop {
-        node = node.parent();
+        node = node.parent(ast);
         if node.is_nil() {
             return Node::NIL;
         }
-        match node.kind() {
+        match node.kind(ast) {
             SyntaxKind::ComputedPropertyName => {
-                node = node.parent();
+                node = node.parent(ast);
             }
             SyntaxKind::FunctionDeclaration
             | SyntaxKind::FunctionExpression
@@ -483,16 +503,16 @@ fn get_super_container(mut node: Node, stop_on_functions: bool) -> Node {
             }
             SyntaxKind::Decorator => {
                 // Decorators are always applied outside of the body of a class or method.
-                if is_parameter_declaration(node.parent())
-                    && is_class_element(node.parent().parent())
+                if is_parameter_declaration(ast, node.parent(ast))
+                    && is_class_element(ast, node.parent(ast).parent(ast))
                 {
                     // If the decorator's parent is a Parameter, we resolve the this container from
                     // the grandparent class declaration.
-                    node = node.parent().parent();
-                } else if is_class_element(node.parent()) {
+                    node = node.parent(ast).parent(ast);
+                } else if is_class_element(ast, node.parent(ast)) {
                     // If the decorator's parent is a class element, we resolve the 'this' container
                     // from the parent class declaration.
-                    node = node.parent();
+                    node = node.parent(ast);
                 }
             }
             _ => {}
@@ -505,20 +525,24 @@ fn get_super_container(mut node: Node, stop_on_functions: bool) -> Node {
 // `IsFunctionLike` and in `IsPartOfTypeNode`. Here each read was a registry
 // lookup, so the walk reads the node's view and kind once and passes them on
 // (`is_part_of_type_node_of`). The walk and its order are Go's.
-pub fn for_each_yield_expression(body: Node, visitor: &mut dyn FnMut(Node) -> bool) -> bool {
-    fn traverse(node: Node, visitor: &mut dyn FnMut(Node) -> bool) -> bool {
-        let view = NodeRef::new(node);
-        let kind = view.kind();
+pub fn for_each_yield_expression(
+    ast: &Ast,
+    body: Node,
+    visitor: &mut dyn FnMut(Node) -> bool,
+) -> bool {
+    fn traverse(ast: &Ast, node: Node, visitor: &mut dyn FnMut(Node) -> bool) -> bool {
+        let view = NodeRef::new(ast, node);
+        let kind = view.kind(ast);
         match kind {
             SyntaxKind::YieldExpression => {
                 if visitor(node) {
                     return true;
                 }
-                let operand = node.expression();
+                let operand = node.expression(ast);
                 if operand.is_nil() {
                     return false;
                 }
-                return traverse(operand, visitor);
+                return traverse(ast, operand, visitor);
             }
             SyntaxKind::EnumDeclaration
             | SyntaxKind::InterfaceDeclaration
@@ -539,27 +563,28 @@ pub fn for_each_yield_expression(body: Node, visitor: &mut dyn FnMut(Node) -> bo
                 // PORT: Go `IsFunctionLike` also tests `node != nil`; the kind
                 // read above has already failed for nil, as Go's switch does.
                 if is_function_like_kind(kind) {
-                    if node.name().is_some() && is_computed_property_name(node.name()) {
+                    if node.name(ast).is_some() && is_computed_property_name(ast, node.name(ast)) {
                         // Note that we will not include methods/accessors of a class because they would require
                         // first descending into the class. This is by design.
-                        return traverse(node.name().expression(), visitor);
+                        return traverse(ast, node.name(ast).expression(ast), visitor);
                     }
-                } else if !is_part_of_type_node_of(view, kind) {
+                } else if !is_part_of_type_node_of(ast, view, kind) {
                     // This is the general case, which should include mostly expressions and statements.
                     // Also includes NodeArrays.
-                    return node.for_each_child(&mut |child: Node| traverse(child, visitor));
+                    return node
+                        .for_each_child(ast, &mut |child: Node| traverse(ast, child, visitor));
                 }
             }
         }
         false
     }
-    traverse(body, visitor)
+    traverse(ast, body, visitor)
 }
 
 // Go: checker/utilities.go:1377 getEnclosingContainer
-pub fn get_enclosing_container(node: Node) -> Node {
-    find_ancestor(node.parent(), |n: Node| {
-        get_container_flags(n).intersects(ContainerFlags::IS_CONTAINER)
+pub fn get_enclosing_container(ast: &Ast, node: Node) -> Node {
+    find_ancestor(ast, node.parent(ast), |n: Node| {
+        get_container_flags(ast, n).intersects(ContainerFlags::IS_CONTAINER)
     })
 }
 
@@ -570,14 +595,14 @@ impl Checker {
             .declarations
             .iter()
             .copied()
-            .filter(|d| d.kind() == kind)
+            .filter(|d| d.kind(self.ast) == kind)
             .collect()
     }
 }
 
 // Go: checker/utilities.go:1387 hasType
-pub fn has_type(node: Node) -> bool {
-    node.type_().is_some()
+pub fn has_type(ast: &Ast, node: Node) -> bool {
+    node.type_(ast).is_some()
 }
 
 impl Checker {
@@ -1144,11 +1169,15 @@ pub fn get_feature_map() -> &'static FxHashMap<&'static str, Vec<FeatureMapEntry
 }
 
 // Go: checker/utilities.go:1688 rangeOfTypeParameters
-pub fn range_of_type_parameters(source_file: Node, type_parameters: NodeList) -> TextRange {
-    let text = source_file_text(source_file);
+pub fn range_of_type_parameters(
+    ast: &Ast,
+    source_file: Node,
+    type_parameters: NodeList,
+) -> TextRange {
+    let text = source_file_text(ast, source_file);
     TextRange::new(
-        type_parameters.pos() - 1,
-        (text.len() as i32).min(skip_trivia(&text, type_parameters.end()) + 1),
+        type_parameters.pos(ast) - 1,
+        (text.len() as i32).min(skip_trivia(&text, type_parameters.end(ast)) + 1),
     )
 }
 
@@ -1156,23 +1185,27 @@ pub fn range_of_type_parameters(source_file: Node, type_parameters: NodeList) ->
 // PORT: Go `entityNameToString` here is the checker package function
 // (utilities.go), which is `ast.EntityNameToString(name, scanner.GetTextOfNode)`.
 // The ast version is called directly with the same text getter.
-pub fn try_get_property_access_or_identifier_to_string(expr: Node) -> String {
-    if is_property_access_expression(expr) {
-        let base_str = try_get_property_access_or_identifier_to_string(expr.expression());
+pub fn try_get_property_access_or_identifier_to_string(ast: &Ast, expr: Node) -> String {
+    if is_property_access_expression(ast, expr) {
+        let base_str = try_get_property_access_or_identifier_to_string(ast, expr.expression(ast));
         if !base_str.is_empty() {
             return base_str
                 + "."
-                + &crate::ast::entity_name_to_string(expr.name(), Some(&get_text_of_node));
+                + &crate::ast::entity_name_to_string(
+                    ast,
+                    expr.name(ast),
+                    Some(&|n| get_text_of_node(ast, n)),
+                );
         }
-    } else if is_element_access_expression(expr) {
-        let base_str = try_get_property_access_or_identifier_to_string(expr.expression());
-        if !base_str.is_empty() && is_property_name(expr.argument_expression()) {
+    } else if is_element_access_expression(ast, expr) {
+        let base_str = try_get_property_access_or_identifier_to_string(ast, expr.expression(ast));
+        if !base_str.is_empty() && is_property_name(ast, expr.argument_expression(ast)) {
             return base_str
                 + "."
-                + &get_property_name_for_property_name_node(expr.argument_expression());
+                + &get_property_name_for_property_name_node(ast, expr.argument_expression(ast));
         }
-    } else if is_identifier(expr) {
-        return expr.text().to_string();
+    } else if is_identifier(ast, expr) {
+        return expr.text(ast).to_string();
     }
     String::new()
 }
@@ -1185,8 +1218,8 @@ impl Checker {
             let mut source_file = Node::NIL;
             for (i, &d) in declarations.iter().enumerate() {
                 if i == 0 {
-                    source_file = get_source_file_of_node(d);
-                } else if get_source_file_of_node(d) != source_file {
+                    source_file = get_source_file_of_node(self.ast, d);
+                } else if get_source_file_of_node(self.ast, d) != source_file {
                     return false;
                 }
             }
@@ -1206,12 +1239,12 @@ impl Checker {
 }
 
 // Go: checker/utilities.go:1736 getAnyImportSyntax
-pub fn get_any_import_syntax(node: Node) -> Node {
-    let import_node = match node.kind() {
+pub fn get_any_import_syntax(ast: &Ast, node: Node) -> Node {
+    let import_node = match node.kind(ast) {
         SyntaxKind::ImportEqualsDeclaration => node,
-        SyntaxKind::ImportClause => node.parent(),
-        SyntaxKind::NamespaceImport => node.parent().parent(),
-        SyntaxKind::ImportSpecifier => node.parent().parent().parent(),
+        SyntaxKind::ImportClause => node.parent(ast),
+        SyntaxKind::NamespaceImport => node.parent(ast).parent(ast),
+        SyntaxKind::ImportSpecifier => node.parent(ast).parent(ast).parent(ast),
         _ => return Node::NIL,
     };
     import_node
@@ -1232,9 +1265,9 @@ pub fn is_reserved_member_name(name: &str) -> bool {
 }
 
 // Go: checker/utilities.go:1760 introducesArgumentsExoticObject
-pub fn introduces_arguments_exotic_object(node: Node) -> bool {
+pub fn introduces_arguments_exotic_object(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::MethodDeclaration
             | SyntaxKind::MethodSignature
             | SyntaxKind::Constructor
@@ -1319,9 +1352,9 @@ pub fn value_to_string(value: &LiteralValue) -> String {
 }
 
 // Go: checker/utilities.go:1842 nodeStartsNewLexicalEnvironment
-pub fn node_starts_new_lexical_environment(node: Node) -> bool {
+pub fn node_starts_new_lexical_environment(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::Constructor
             | SyntaxKind::FunctionExpression
             | SyntaxKind::FunctionDeclaration
@@ -1354,6 +1387,7 @@ pub struct DiagnosticDetails {
 // methods are the program.rs free functions, so the parameter is unused.
 // `program.GetPackagesMap()` is `program::get_packages_map()`.
 pub fn create_module_not_found_chain(
+    ast: &Ast,
     program: &GoProgram,
     file: Node,
     module_reference: &str,
@@ -1361,6 +1395,7 @@ pub fn create_module_not_found_chain(
     package_name: &str,
 ) -> DiagnosticDetails {
     create_module_not_found_chain_with(
+        ast,
         program,
         file,
         module_reference,
@@ -1376,6 +1411,7 @@ pub fn create_module_not_found_chain(
 // (`Checker::get_packages_map`, Go `c.packagesMap`). Others pass the
 // program's map (`program::get_packages_map`, made once per program).
 pub fn create_module_not_found_chain_with<M: std::borrow::Borrow<FxHashMap<String, bool>>>(
+    ast: &Ast,
     _program: &GoProgram,
     file: Node,
     module_reference: &str,
@@ -1384,7 +1420,7 @@ pub fn create_module_not_found_chain_with<M: std::borrow::Borrow<FxHashMap<Strin
     packages_map: impl FnOnce() -> M,
 ) -> DiagnosticDetails {
     let mut package_name = package_name.to_string();
-    let resolved_module = get_resolved_module(file, module_reference, mode);
+    let resolved_module = get_resolved_module(ast, file, module_reference, mode);
 
     if let Some(resolved_module) = resolved_module
         .as_deref()
@@ -1427,10 +1463,10 @@ pub fn create_module_not_found_chain_with<M: std::borrow::Borrow<FxHashMap<Strin
 }
 
 // Go: checker/utilities.go:1993 GetSetAccessorValueParameter
-pub fn get_set_accessor_value_parameter(accessor: Node) -> Node {
-    let parameters = accessor.parameters();
+pub fn get_set_accessor_value_parameter(ast: &Ast, accessor: Node) -> Node {
+    let parameters = accessor.parameters(ast);
     if !parameters.is_empty() {
-        let has_this = parameters.len() == 2 && is_this_parameter(parameters.get(0));
+        let has_this = parameters.len() == 2 && is_this_parameter(ast, parameters.get(0));
         return parameters.get(if has_this { 1 } else { 0 });
     }
     Node::NIL

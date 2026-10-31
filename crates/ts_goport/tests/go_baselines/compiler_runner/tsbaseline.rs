@@ -76,6 +76,7 @@ fn format_opts() -> FormattingOptions {
 
 // Go: error_baseline.go:35 DoErrorBaseline
 pub fn do_error_baseline(
+    ast: &Ast,
     baseline_path: &str,
     input_files: &[TestFile],
     errors: &[Diagnostic],
@@ -87,7 +88,7 @@ pub fn do_error_baseline(
     let error_baseline = if errors.is_empty() {
         NO_CONTENT.to_string()
     } else {
-        get_error_baseline(&mut checks, input_files, errors, pretty)
+        get_error_baseline(ast, &mut checks, input_files, errors, pretty)
     };
     let result = baseline::run(&baseline_path, &error_baseline, opts);
     let result = finish_checks(result, checks);
@@ -115,28 +116,29 @@ pub fn finish_checks(result: Result<(), String>, checks: Vec<String>) -> Result<
 }
 
 // Go: error_baseline.go:51 minimalDiagnosticsToString
-fn minimal_diagnostics_to_string(diagnostics: &[Diagnostic], pretty: bool) -> String {
+fn minimal_diagnostics_to_string(ast: &Ast, diagnostics: &[Diagnostic], pretty: bool) -> String {
     let mut output = String::new();
     if pretty {
-        format_diagnostics_with_color_and_context(&mut output, diagnostics, &format_opts());
+        format_diagnostics_with_color_and_context(ast, &mut output, diagnostics, &format_opts());
     } else {
-        write_format_diagnostics(&mut output, diagnostics, &format_opts());
+        write_format_diagnostics(ast, &mut output, diagnostics, &format_opts());
     }
     output
 }
 
 // Go: error_baseline.go:61 GetErrorBaseline
 pub fn get_error_baseline(
+    ast: &Ast,
     checks: &mut Vec<String>,
     input_files: &[TestFile],
     diagnostics: &[Diagnostic],
     pretty: bool,
 ) -> String {
-    let mut output_lines = iterate_error_baseline(checks, input_files, diagnostics, pretty);
+    let mut output_lines = iterate_error_baseline(ast, checks, input_files, diagnostics, pretty);
 
     if pretty {
         let summary = capture_writer(|w| {
-            write_error_summary_text(w, diagnostics, &format_opts());
+            write_error_summary_text(ast, w, diagnostics, &format_opts());
         });
         let summary = remove_test_path_prefixes(&summary, false);
         output_lines.push(summary);
@@ -157,26 +159,26 @@ fn write_plain(output: &Writer, text: &str, _format_style: &str) {
 }
 
 // Go: error_baseline.go:276 formatLocation
-fn format_location(file: Node, pos: i32, format_opts: &FormattingOptions) -> String {
-    capture_writer(|w| write_location(w, file, pos, Some(format_opts), write_plain))
+fn format_location(ast: &Ast, file: Node, pos: i32, format_opts: &FormattingOptions) -> String {
+    capture_writer(|w| write_location(ast, w, file, pos, Some(format_opts), write_plain))
 }
 
 /// Go `diag.File().FileName()` for an `*ast.Diagnostic` with a file: the
 /// file's own name.
-pub fn diagnostic_file_name(diagnostic: &Diagnostic) -> Option<String> {
+pub fn diagnostic_file_name(ast: &Ast, diagnostic: &Diagnostic) -> Option<String> {
     diagnostic
         .file
         .is_some()
-        .then(|| source_file_file_name(diagnostic.file).to_string())
+        .then(|| source_file_file_name(ast, diagnostic.file).to_string())
 }
 
 /// Go `diag.File().FileName()` for a wrapped `*diagnosticwriter.ASTDiagnostic`
 /// with a file (the error baseline, ts#63936).
-fn wrapped_diagnostic_file_name(diagnostic: &Diagnostic) -> Option<&'static str> {
+fn wrapped_diagnostic_file_name(ast: &Ast, diagnostic: &Diagnostic) -> Option<&'static str> {
     diagnostic
         .file
         .is_some()
-        .then(|| ast_diagnostic_file_name(diagnostic.file))
+        .then(|| ast_diagnostic_file_name(ast, diagnostic.file))
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:64 ASTDiagnostic.File (ts#63936)
@@ -185,8 +187,8 @@ fn wrapped_diagnostic_file_name(diagnostic: &Diagnostic) -> Option<&'static str>
 // content mappers.
 // PORT: the port writes diagnostics without the wrapper, so this is the part
 // of `File()` that `FileName()` reads.
-fn ast_diagnostic_file_name(file: Node) -> &'static str {
-    source_file_file_name(file)
+fn ast_diagnostic_file_name(ast: &Ast, file: Node) -> &'static str {
+    source_file_file_name(ast, file)
 }
 
 /// The Go `newLine` closure of `iterateErrorBaseline`.
@@ -206,13 +208,14 @@ fn slice(line: &str, a: usize, b: usize) -> &str {
 
 // Go: error_baseline.go:78 iterateErrorBaseline
 fn iterate_error_baseline(
+    ast: &Ast,
     checks: &mut Vec<String>,
     input_files: &[TestFile],
     input_diagnostics: &[Diagnostic],
     pretty: bool,
 ) -> Vec<String> {
     let mut diagnostics: Vec<Diagnostic> = input_diagnostics.to_vec();
-    diagnostics.sort_by(|a, b| compare_diagnostics(a, b).cmp(&0));
+    diagnostics.sort_by(|a, b| compare_diagnostics(ast, a, b).cmp(&0));
 
     let mut output_lines = String::new();
     // Count up all errors that were found in files other than lib.d.ts so we don't miss any
@@ -246,10 +249,14 @@ fn iterate_error_baseline(
         for info in &diag.related_information {
             let mut location = String::new();
             if info.file.is_some() {
-                location = format!(" {}", format_location(info.file, info.pos, &format_opts()));
+                location = format!(
+                    " {}",
+                    format_location(ast, info.file, info.pos, &format_opts())
+                );
             }
             location = remove_test_path_prefixes(&location, false);
-            if !location.is_empty() && is_default_library_file(ast_diagnostic_file_name(info.file))
+            if !location.is_empty()
+                && is_default_library_file(ast_diagnostic_file_name(ast, info.file))
             {
                 location = go_regex::replace_diagnostics_location_pattern(&location);
             }
@@ -273,7 +280,7 @@ fn iterate_error_baseline(
         // Similarly for tsconfig, which may be in the input files and contain errors.
         // 'totalErrorsReportedInNonLibraryNonTsconfigFiles + numLibraryDiagnostics + numTsconfigDiagnostics, diagnostics.length
 
-        match wrapped_diagnostic_file_name(diag) {
+        match wrapped_diagnostic_file_name(ast, diag) {
             None => *total += 1,
             Some(name) => {
                 if !is_default_library_file(name) && !is_ts_config_file(name) {
@@ -283,7 +290,7 @@ fn iterate_error_baseline(
         }
     };
 
-    let top_diagnostics = minimal_diagnostics_to_string(&diagnostics, pretty);
+    let top_diagnostics = minimal_diagnostics_to_string(ast, &diagnostics, pretty);
     let top_diagnostics = remove_test_path_prefixes(&top_diagnostics, false);
     let top_diagnostics = go_regex::replace_diagnostics_location_prefix(&top_diagnostics);
 
@@ -317,7 +324,7 @@ fn iterate_error_baseline(
             .filter(|e| {
                 e.file.is_some()
                     && compare_paths(
-                        &remove_test_path_prefixes(ast_diagnostic_file_name(e.file), false),
+                        &remove_test_path_prefixes(ast_diagnostic_file_name(ast, e.file), false),
                         &unit_name,
                         &ComparePathsOptions::default(),
                     ) == 0
@@ -426,13 +433,13 @@ fn iterate_error_baseline(
     let num_library_diagnostics = diagnostics
         .iter()
         .filter(|d| {
-            wrapped_diagnostic_file_name(d)
+            wrapped_diagnostic_file_name(ast, d)
                 .is_some_and(|name| is_default_library_file(name) || is_built_file(name))
         })
         .count() as i64;
     let num_tsconfig_diagnostics = diagnostics
         .iter()
-        .filter(|d| wrapped_diagnostic_file_name(d).is_some_and(is_ts_config_file))
+        .filter(|d| wrapped_diagnostic_file_name(ast, d).is_some_and(is_ts_config_file))
         .count() as i64;
     // PORT: Go also counts the diagnostics of content mapper supplemental
     // files (error_baseline.go:255, tsgo#4712, ts#63936); DEL-001 deleted
@@ -491,6 +498,7 @@ pub struct TypeAndSymbolResults {
 // PORT: the program is the current one (see `CompilationResult::enter`).
 // A panic in one subtest is caught by `catch`, as Go `RecoverAndFail`.
 pub fn do_type_and_symbol_baseline(
+    ast: &'static Ast,
     baseline_path: &str,
     header: &str,
     all_files: &[TestFile],
@@ -513,7 +521,7 @@ pub fn do_type_and_symbol_baseline(
     // These types are equivalent, but depend on what order the compiler observed
     // certain parts of the program.
 
-    let full_walker = std::cell::RefCell::new(new_type_writer_walker(has_error_baseline));
+    let full_walker = std::cell::RefCell::new(new_type_writer_walker(ast, has_error_baseline));
 
     let types = catch(
         &format!("Panic on creating type baseline for test {header}"),

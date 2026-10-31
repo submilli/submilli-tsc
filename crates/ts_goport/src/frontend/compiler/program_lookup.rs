@@ -126,7 +126,7 @@ impl NewProgram {
     // ts#64159: the names are relative to `current_directory` (the system
     // current directory, execute/tsc/emit.go:156), not to the program's.
     // PORT: Go takes the locale; the messages are English only (D-045).
-    pub fn explain_files(&self, w: &mut dyn std::io::Write, current_directory: &str) {
+    pub fn explain_files(&self, ast: &Ast, w: &mut dyn std::io::Write, current_directory: &str) {
         let to_relative_file_name = |file_name: &str| {
             super::file_include::relative_file_name_from_directory(
                 current_directory,
@@ -147,7 +147,7 @@ impl NewProgram {
                     let line = format!(
                         "   {}\n",
                         reason
-                            .to_diagnostic(self, true, current_directory)
+                            .to_diagnostic(ast, self, true, current_directory)
                             .formatted_text()
                     );
                     let _ = w.write_all(line.as_bytes());
@@ -276,23 +276,23 @@ impl NewProgram {
     }
 
     // Go: program.go:2256 (*Program).ResolvedPackageNames
-    pub fn resolved_package_names(&self) -> &FxHashSet<String> {
-        &self.collect_package_names().resolved
+    pub fn resolved_package_names(&self, ast: &Ast) -> &FxHashSet<String> {
+        &self.collect_package_names(ast).resolved
     }
 
     // Go: program.go:2260 (*Program).UnresolvedPackageNames
-    pub fn unresolved_package_names(&self) -> &FxHashSet<String> {
-        &self.collect_package_names().unresolved
+    pub fn unresolved_package_names(&self, ast: &Ast) -> &FxHashSet<String> {
+        &self.collect_package_names(ast).unresolved
     }
 
     // Go: program.go:2264 (*Program).DeepImportPackageNames
-    pub fn deep_import_package_names(&self) -> &FxHashSet<String> {
-        &self.collect_package_names().deep_import_packages
+    pub fn deep_import_package_names(&self, ast: &Ast) -> &FxHashSet<String> {
+        &self.collect_package_names(ast).deep_import_packages
     }
 
     // Go: program.go:2268 (*Program).collectPackageNames
     // PORT: `package_names` is Go `packageNames lazyValue[*packageNamesInfo]`.
-    fn collect_package_names(&self) -> &PackageNamesInfo {
+    fn collect_package_names(&self, ast: &Ast) -> &PackageNamesInfo {
         self.package_names.get_value(|| {
             let mut package_names = PackageNamesInfo::default();
             let resolver = self
@@ -311,8 +311,8 @@ impl NewProgram {
                 }
                 for &imp in &file.imports {
                     // ts#63915
-                    if is_source_phase_import(imp.parent())
-                        || is_external_module_name_relative(imp.text())
+                    if is_source_phase_import(ast, imp.parent(ast))
+                        || is_external_module_name_relative(imp.text(ast))
                     {
                         continue;
                     }
@@ -320,8 +320,8 @@ impl NewProgram {
                         self.processed_files.resolved_modules.get(file.path())
                     {
                         let key = ModeAwareCacheKey {
-                            name: imp.text().to_string(),
-                            mode: self.get_mode_for_usage_location(&**file, imp),
+                            name: imp.text(ast).to_string(),
+                            mode: self.get_mode_for_usage_location(ast, &**file, imp),
                         };
                         if let Some(resolved_module) = resolved_modules.get(&key)
                             && resolved_module.is_resolved()
@@ -363,7 +363,7 @@ impl NewProgram {
                                 // Detect deep imports: subpath imports in packages without exports.
                                 // These are imports like "lodash/fp" where the package has no exports
                                 // map, so auto-import can only find them via recursive directory search.
-                                let (_, rest) = parse_package_name(imp.text());
+                                let (_, rest) = parse_package_name(imp.text(ast));
                                 if !rest.is_empty()
                                     && let Some(scope) = resolver.get_package_scope_for_path(
                                         &get_directory_path(&resolved_module.resolved_file_name),
@@ -384,7 +384,7 @@ impl NewProgram {
                             continue;
                         }
                     }
-                    package_names.unresolved.insert(imp.text().to_string());
+                    package_names.unresolved.insert(imp.text(ast).to_string());
                 }
             }
             Rc::new(package_names)
@@ -605,18 +605,19 @@ impl NewProgram {
     // Go: program.go:658 (*Program).GetResolvedModuleFromModuleSpecifier
     pub fn get_resolved_module_from_module_specifier(
         &self,
+        ast: &Ast,
         file: &dyn HasFileName,
         module_specifier: Node,
     ) -> Option<Arc<ResolvedModule>> {
-        if !is_string_literal_like(module_specifier) {
+        if !is_string_literal_like(ast, module_specifier) {
             panic!("moduleSpecifier must be a StringLiteralLike");
         }
         // ts#63915
-        if is_source_phase_import(module_specifier.parent()) {
+        if is_source_phase_import(ast, module_specifier.parent(ast)) {
             return None;
         }
-        let mode = self.get_mode_for_usage_location(file, module_specifier);
-        self.get_resolved_module(file, module_specifier.text(), mode)
+        let mode = self.get_mode_for_usage_location(ast, file, module_specifier);
+        self.get_resolved_module(file, module_specifier.text(ast), mode)
     }
 
     // Go: program.go:1776 (*Program).GetSourceFileMetaData
@@ -643,10 +644,12 @@ impl NewProgram {
     // Go: program.go:1784 (*Program).GetEmitSyntaxForUsageLocation
     pub fn get_emit_syntax_for_usage_location(
         &self,
+        ast: &Ast,
         source_file: &dyn HasFileName,
         location: Node,
     ) -> ResolutionMode {
         super::file_loader::get_emit_syntax_for_usage_location_worker(
+            ast,
             &source_file.file_name(),
             &self.get_source_file_meta_data(&source_file.path()),
             location,
@@ -667,10 +670,12 @@ impl NewProgram {
     // Go: program.go:1792 (*Program).GetModeForUsageLocation
     pub fn get_mode_for_usage_location(
         &self,
+        ast: &Ast,
         source_file: &dyn HasFileName,
         location: Node,
     ) -> ResolutionMode {
         super::file_loader::get_mode_for_usage_location(
+            ast,
             &source_file.file_name(),
             &self.get_source_file_meta_data(&source_file.path()),
             location,
@@ -684,20 +689,21 @@ impl NewProgram {
     // and path. Go `index int` is `usize`.
     pub fn get_mode_for_resolution_at_index(
         &self,
+        ast: &Ast,
         source_file: Node,
         index: usize,
     ) -> ResolutionMode {
-        let info = source_file_info(source_file);
-        let file = new_has_file_name(source_file_file_name(source_file), &info.path);
+        let info = source_file_info(ast, source_file);
+        let file = new_has_file_name(source_file_file_name(ast, source_file), &info.path);
         let imports = &info.imports;
         if index < imports.len() {
-            return self.get_mode_for_usage_location(&file, imports[index]);
+            return self.get_mode_for_usage_location(ast, &file, imports[index]);
         }
         let mut index = index - imports.len();
         for &augmentation in &info.module_augmentations {
-            if augmentation.kind() == SyntaxKind::StringLiteral {
+            if augmentation.kind(ast) == SyntaxKind::StringLiteral {
                 if index == 0 {
-                    return self.get_mode_for_usage_location(&file, augmentation);
+                    return self.get_mode_for_usage_location(ast, &file, augmentation);
                 }
                 index -= 1;
             }

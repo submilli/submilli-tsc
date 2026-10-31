@@ -697,7 +697,7 @@ impl Checker {
             .intra_expression_inference_sites()
             .to_vec();
         for site in sites {
-            let contextual_type = if is_method_declaration(site.node) {
+            let contextual_type = if is_method_declaration(self.ast, site.node) {
                 self.get_contextual_type_for_object_literal_method(
                     site.node,
                     ContextFlags::NO_CONSTRAINTS,
@@ -1369,6 +1369,7 @@ impl Checker {
     pub fn has_inference_candidates_or_default(&self, n: InferenceContextId, info: usize) -> bool {
         self.has_inference_candidates(n, info)
             || has_type_parameter_default(
+                self.ast,
                 self,
                 self.inference_context(n).inferences[info].type_parameter,
             )
@@ -1381,11 +1382,11 @@ impl Checker {
 // function that takes the checker for type and symbol data, so the two
 // names do not collide.
 // Go: checker/inference.go:1671 hasTypeParameterDefault
-pub fn has_type_parameter_default(c: &Checker, tp: TypeId) -> bool {
+pub fn has_type_parameter_default(ast: &Ast, c: &Checker, tp: TypeId) -> bool {
     let symbol = c.ty(tp).symbol;
     if symbol.is_some() {
         for &d in &c.sym(symbol).declarations {
-            if is_type_parameter_declaration(d) && d.default_type().is_some() {
+            if is_type_parameter_declaration(ast, d) && d.default_type(ast).is_some() {
                 return true;
             }
         }

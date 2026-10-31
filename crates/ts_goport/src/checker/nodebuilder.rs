@@ -29,6 +29,7 @@ impl NodeBuilder {
     // Go: checker/nodebuilder.go:33 NodeBuilder.enterContext
     pub fn enter_context(
         &mut self,
+        ast: &Ast,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
         internal_flags: InternalNodeBuilderFlags,
@@ -51,7 +52,7 @@ impl NodeBuilder {
         // PORT: Go `ast.GetSourceFileOfNode(nil)` returns nil. The Rust
         // function panics on nil, so the nil case is checked here.
         ctx.enclosing_file = if enclosing_declaration.is_some() {
-            get_source_file_of_node(enclosing_declaration)
+            get_source_file_of_node(ast, enclosing_declaration)
         } else {
             Node::NIL
         };
@@ -90,6 +91,7 @@ impl NodeBuilder {
 
 // Go: checker/nodebuilder.go:188 simplifyClassDeclaration
 fn simplify_class_declaration(
+    ast: &Ast,
     c: &Checker,
     f: &crate::ast::NodeFactory,
     mut class_decl: Node,
@@ -100,22 +102,23 @@ fn simplify_class_declaration(
         .declarations
         .iter()
         .copied()
-        .find(|&d| is_class_like(d))
+        .find(|&d| is_class_like(ast, d))
         .unwrap_or(class_decl);
     let modifiers =
-        original_class_decl.modifier_flags() & !(ModifierFlags::EXPORT | ModifierFlags::AMBIENT);
-    let is_anonymous = is_class_expression(original_class_decl);
+        original_class_decl.modifier_flags(ast) & !(ModifierFlags::EXPORT | ModifierFlags::AMBIENT);
+    let is_anonymous = is_class_expression(ast, original_class_decl);
     if is_anonymous {
         class_decl = f.update_class_declaration(
             class_decl,
-            class_decl.modifiers(),
+            class_decl.modifiers(ast),
             Node::NIL,
-            class_decl.type_parameter_list(),
-            class_decl.heritage_clauses(),
-            class_decl.member_list(),
+            class_decl.type_parameter_list(ast),
+            class_decl.heritage_clauses(ast),
+            class_decl.member_list(ast),
         );
     }
     replace_modifiers(
+        ast,
         f,
         class_decl,
         f.new_modifier_list(&create_modifiers_from_modifier_flags(modifiers, &mut |k| {
@@ -126,10 +129,11 @@ fn simplify_class_declaration(
 
 // Go: checker/nodebuilder.go:212 simplifyModifiers
 fn simplify_modifiers(
+    ast: &Ast,
     c: &Checker,
     f: &crate::ast::NodeFactory,
     new_decl: Node,
-    is_decl_kind: fn(Node) -> bool,
+    is_decl_kind: fn(&Ast, Node) -> bool,
     symbol: SymbolId,
 ) -> Node {
     let decl_with_modifiers = c
@@ -137,11 +141,12 @@ fn simplify_modifiers(
         .declarations
         .iter()
         .copied()
-        .find(|&d| is_decl_kind(d))
+        .find(|&d| is_decl_kind(ast, d))
         .unwrap_or(new_decl);
     let modifiers =
-        decl_with_modifiers.modifier_flags() & !(ModifierFlags::EXPORT | ModifierFlags::AMBIENT);
+        decl_with_modifiers.modifier_flags(ast) & !(ModifierFlags::EXPORT | ModifierFlags::AMBIENT);
     replace_modifiers(
+        ast,
         f,
         new_decl,
         f.new_modifier_list(&create_modifiers_from_modifier_flags(modifiers, &mut |k| {
@@ -213,8 +218,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.index_info_to_index_signature_declaration_helper(&b, info, Node::NIL);
         self.nb_exit_context(nb, result)
@@ -231,8 +241,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let signature = self.get_signature_from_declaration(signature_declaration);
         let (_, cleanup) = self.enter_signature_scope(&b, signature);
@@ -252,6 +267,7 @@ impl Checker {
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Vec<Node> {
         nb.borrow_mut().enter_context(
+            self.ast,
             enclosing_declaration,
             flags,
             internal_flags,
@@ -281,8 +297,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result =
             self.serialize_type_for_declaration(&b, declaration, TypeId::NIL, symbol, true);
@@ -300,8 +321,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.serialize_type_for_expression(&b, expr);
         self.nb_exit_context(nb, result)
@@ -319,8 +345,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.signature_to_signature_declaration_helper(&b, signature, kind, None);
         self.nb_exit_context(nb, result)
@@ -335,6 +366,7 @@ impl Checker {
         meaning: SymbolFlags,
     ) -> Vec<Node> {
         nb.borrow_mut().enter_context(
+            self.ast,
             Node::NIL,
             NodeBuilderFlags::IGNORE_ERRORS
                 | NodeBuilderFlags::MULTILINE_OBJECT_LITERALS
@@ -367,11 +399,12 @@ impl Checker {
         let f = e.factory().as_node_factory();
         let mut result: Vec<Node> = Vec::with_capacity(nodes.len());
         for node in nodes {
-            match node.kind() {
+            match node.kind(self.ast) {
                 SyntaxKind::ClassDeclaration => {
-                    result.push(simplify_class_declaration(self, f, node, symbol))
+                    result.push(simplify_class_declaration(self.ast, self, f, node, symbol))
                 }
                 SyntaxKind::EnumDeclaration => result.push(simplify_modifiers(
+                    self.ast,
                     self,
                     f,
                     node,
@@ -381,6 +414,7 @@ impl Checker {
                 SyntaxKind::InterfaceDeclaration => {
                     if meaning.intersects(SymbolFlags::INTERFACE) {
                         result.push(simplify_modifiers(
+                            self.ast,
                             self,
                             f,
                             node,
@@ -390,6 +424,7 @@ impl Checker {
                     }
                 }
                 SyntaxKind::ModuleDeclaration => result.push(simplify_modifiers(
+                    self.ast,
                     self,
                     f,
                     node,
@@ -415,8 +450,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.symbol_to_name(&b, symbol, meaning, false);
         self.nb_exit_context(nb, result)
@@ -434,8 +474,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.symbol_to_expression(&b, symbol, meaning);
         self.nb_exit_context(nb, result)
@@ -453,8 +498,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.symbol_to_node(&b, symbol, meaning);
         self.nb_exit_context(nb, result)
@@ -474,8 +524,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.symbol_to_parameter_declaration(&b, symbol, false);
         self.nb_exit_context(nb, result)
@@ -492,8 +547,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Vec<Node> {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.symbol_to_type_parameter_declarations(&b, symbol);
         self.nb_exit_context_slice(nb, result)
@@ -510,8 +570,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.type_parameter_to_declaration(&b, parameter);
         self.nb_exit_context(nb, result)
@@ -528,8 +593,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.type_predicate_to_type_predicate_node(&b, predicate);
         self.nb_exit_context(nb, result)
@@ -546,8 +616,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.type_to_type_node(&b, typ);
         self.nb_exit_context(nb, result)
@@ -563,8 +638,13 @@ impl Checker {
         internal_flags: InternalNodeBuilderFlags,
         tracker: Option<Rc<dyn SymbolTracker>>,
     ) -> Node {
-        nb.borrow_mut()
-            .enter_context(enclosing_declaration, flags, internal_flags, tracker);
+        nb.borrow_mut().enter_context(
+            self.ast,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            tracker,
+        );
         let b = nb_impl(nb);
         let result = self.try_js_type_node_to_type_node(&b, node);
         self.nb_exit_context(nb, result)
@@ -596,25 +676,27 @@ impl Checker {
         id_to_symbol: Option<FxHashMap<Node, SymbolId>>,
     ) -> Rc<RefCell<NodeBuilder>> {
         Rc::new(RefCell::new(new_node_builder_ex(
+            self.ast,
             self,
-            new_emit_context(),
+            new_emit_context(self.ast),
             id_to_symbol,
         )))
     }
 }
 
 // Go: checker/nodebuilder.go:279 NewNodeBuilder
-pub fn new_node_builder(ch: &Checker, e: Rc<EmitContext>) -> NodeBuilder {
-    new_node_builder_ex(ch, e, None /*idToSymbol*/)
+pub fn new_node_builder(ast: &'static Ast, ch: &Checker, e: Rc<EmitContext>) -> NodeBuilder {
+    new_node_builder_ex(ast, ch, e, None /*idToSymbol*/)
 }
 
 // Go: checker/nodebuilder.go:283 NewNodeBuilderEx
 pub fn new_node_builder_ex(
+    ast: &'static Ast,
     ch: &Checker,
     e: Rc<EmitContext>,
     id_to_symbol: Option<FxHashMap<Node, SymbolId>>,
 ) -> NodeBuilder {
-    let impl_ = new_node_builder_impl(ch, e, id_to_symbol);
+    let impl_ = new_node_builder_impl(ast, ch, e, id_to_symbol);
     NodeBuilder {
         impl_: Rc::new(RefCell::new(impl_)),
         ctx_stack: Vec::with_capacity(1),

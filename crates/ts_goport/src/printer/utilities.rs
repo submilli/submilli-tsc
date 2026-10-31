@@ -234,20 +234,20 @@ pub(crate) fn escape_non_ascii_string(s: &str, quote_char: QuoteChar) -> String 
 }
 
 // Go: printer/utilities.go:199 canUseOriginalText
-fn can_use_original_text(node: Node, flags: GetLiteralTextFlags) -> bool {
+fn can_use_original_text(ast: &Ast, node: Node, flags: GetLiteralTextFlags) -> bool {
     // A synthetic node has no original text, nor does a node without a parent as we would be unable to find the
     // containing SourceFile. We also cannot use the original text if the literal was unterminated and the caller has
     // requested proper termination of unterminated literals
-    if node_is_synthesized(node)
-        || node.parent().is_nil()
+    if node_is_synthesized(ast, node)
+        || node.parent(ast).is_nil()
         || flags.intersects(GetLiteralTextFlags::TERMINATE_UNTERMINATED_LITERALS)
-            && is_unterminated_literal(node)
+            && is_unterminated_literal(ast, node)
     {
         return false;
     }
 
-    if node.kind() == SyntaxKind::NumericLiteral {
-        let token_flags = node.token_flags();
+    if node.kind(ast) == SyntaxKind::NumericLiteral {
+        let token_flags = node.token_flags(ast);
         // For a numeric literal, we cannot use the original text if the original text was an invalid literal
         if token_flags.intersects(TokenFlags::IS_INVALID) {
             return false;
@@ -263,19 +263,21 @@ fn can_use_original_text(node: Node, flags: GetLiteralTextFlags) -> bool {
     // TODO(rbuckton): The reason as to why we do not use the original text for bigints is not mentioned in the
     // original compiler source. It could be that this is no longer necessary, in which case bigint literals should
     // use the same code path as numeric literals, above
-    node.kind() != SyntaxKind::BigIntLiteral
+    node.kind(ast) != SyntaxKind::BigIntLiteral
 }
 
 // Go: printer/utilities.go:227 getLiteralText
 pub(crate) fn get_literal_text(
+    ast: &Ast,
     node: Node,
     source_file: Node,
     flags: GetLiteralTextFlags,
 ) -> String {
     // If we don't need to downlevel and we can reach the original source text using
     // the node's parent reference, then simply get the text as it was originally written.
-    if source_file.is_some() && can_use_original_text(node, flags) {
+    if source_file.is_some() && can_use_original_text(ast, node, flags) {
         return get_source_text_of_node_from_source_file(
+            ast,
             source_file,
             node,
             false, /*includeTrivia*/
@@ -284,15 +286,15 @@ pub(crate) fn get_literal_text(
 
     // If we can't reach the original source text, use the canonical form if it's a number,
     // or a (possibly escaped) quoted form of the original text if it's string-like.
-    match node.kind() {
+    match node.kind(ast) {
         SyntaxKind::StringLiteral => {
-            let quote_char = if node.token_flags().intersects(TokenFlags::SINGLE_QUOTE) {
+            let quote_char = if node.token_flags(ast).intersects(TokenFlags::SINGLE_QUOTE) {
                 QuoteChar::SINGLE_QUOTE
             } else {
                 QuoteChar::DOUBLE_QUOTE
             };
 
-            let text = node.text();
+            let text = node.text(ast);
 
             // Write leading quote character
             let mut b = String::with_capacity(text.len() + 2);
@@ -312,15 +314,15 @@ pub(crate) fn get_literal_text(
         | SyntaxKind::TemplateTail => {
             // If a NoSubstitutionTemplateLiteral appears to have a substitution in it, the original text
             // had to include a backslash: `not \${a} substitution`.
-            let text = node.text();
-            let raw_text = node.raw_text();
+            let text = node.text(ast);
+            let raw_text = node.raw_text(ast);
             let raw = !raw_text.is_empty() || text.is_empty();
 
             let text_len = if raw { raw_text.len() } else { text.len() };
 
             // Write leading quote character
             let mut b = String::new();
-            match node.kind() {
+            match node.kind(ast) {
                 SyntaxKind::NoSubstitutionTemplateLiteral => {
                     b.reserve(2 + text_len);
                     b.push('`');
@@ -349,7 +351,7 @@ pub(crate) fn get_literal_text(
             }
 
             // Write trailing quote character
-            match node.kind() {
+            match node.kind(ast) {
                 SyntaxKind::NoSubstitutionTemplateLiteral => b.push('`'),
                 SyntaxKind::TemplateHead => b.push_str("${"),
                 SyntaxKind::TemplateMiddle => b.push_str("${"),
@@ -359,13 +361,13 @@ pub(crate) fn get_literal_text(
             b
         }
 
-        SyntaxKind::NumericLiteral | SyntaxKind::BigIntLiteral => node.text().to_string(),
+        SyntaxKind::NumericLiteral | SyntaxKind::BigIntLiteral => node.text(ast).to_string(),
 
         SyntaxKind::RegularExpressionLiteral => {
             if flags.intersects(GetLiteralTextFlags::TERMINATE_UNTERMINATED_LITERALS)
-                && is_unterminated_literal(node)
+                && is_unterminated_literal(ast, node)
             {
-                let text = node.text();
+                let text = node.text(ast);
                 let mut b;
                 if !text.is_empty() && text.as_bytes()[text.len() - 1] == b'\\' {
                     b = String::with_capacity(2 + text.len());
@@ -378,7 +380,7 @@ pub(crate) fn get_literal_text(
                 }
                 return b;
             }
-            node.text().to_string()
+            node.text(ast).to_string()
         }
 
         _ => panic!("Unsupported LiteralLikeNode"),
@@ -386,45 +388,50 @@ pub(crate) fn get_literal_text(
 }
 
 // Go: printer/utilities.go:341 isNotPrologueDirective
-pub(crate) fn is_not_prologue_directive(node: Node) -> bool {
-    !is_prologue_directive(node)
+pub(crate) fn is_not_prologue_directive(ast: &Ast, node: Node) -> bool {
+    !is_prologue_directive(ast, node)
 }
 
 // Go: printer/utilities.go:345 RangeIsOnSingleLine
-pub fn range_is_on_single_line(r: TextRange, source_file: Node) -> bool {
-    range_start_is_on_same_line_as_range_end(r, r, source_file)
+pub fn range_is_on_single_line(ast: &Ast, r: TextRange, source_file: Node) -> bool {
+    range_start_is_on_same_line_as_range_end(ast, r, r, source_file)
 }
 
 // Go: printer/utilities.go:349 RangeStartPositionsAreOnSameLine
 pub fn range_start_positions_are_on_same_line(
+    ast: &Ast,
     range1: TextRange,
     range2: TextRange,
     source_file: Node,
 ) -> bool {
     positions_are_on_same_line(
-        get_start_position_of_range(range1, source_file, false /*includeComments*/),
-        get_start_position_of_range(range2, source_file, false /*includeComments*/),
+        ast,
+        get_start_position_of_range(ast, range1, source_file, false /*includeComments*/),
+        get_start_position_of_range(ast, range2, source_file, false /*includeComments*/),
         source_file,
     )
 }
 
 // Go: printer/utilities.go:357 rangeEndPositionsAreOnSameLine
 pub(crate) fn range_end_positions_are_on_same_line(
+    ast: &Ast,
     range1: TextRange,
     range2: TextRange,
     source_file: Node,
 ) -> bool {
-    positions_are_on_same_line(range1.end(), range2.end(), source_file)
+    positions_are_on_same_line(ast, range1.end(), range2.end(), source_file)
 }
 
 // Go: printer/utilities.go:361 rangeStartIsOnSameLineAsRangeEnd
 pub(crate) fn range_start_is_on_same_line_as_range_end(
+    ast: &Ast,
     range1: TextRange,
     range2: TextRange,
     source_file: Node,
 ) -> bool {
     positions_are_on_same_line(
-        get_start_position_of_range(range1, source_file, false /*includeComments*/),
+        ast,
+        get_start_position_of_range(ast, range1, source_file, false /*includeComments*/),
         range2.end(),
         source_file,
     )
@@ -432,19 +439,22 @@ pub(crate) fn range_start_is_on_same_line_as_range_end(
 
 // Go: printer/utilities.go:365 rangeEndIsOnSameLineAsRangeStart
 pub(crate) fn range_end_is_on_same_line_as_range_start(
+    ast: &Ast,
     range1: TextRange,
     range2: TextRange,
     source_file: Node,
 ) -> bool {
     positions_are_on_same_line(
+        ast,
         range1.end(),
-        get_start_position_of_range(range2, source_file, false /*includeComments*/),
+        get_start_position_of_range(ast, range2, source_file, false /*includeComments*/),
         source_file,
     )
 }
 
 // Go: printer/utilities.go:369 getStartPositionOfRange
 pub(crate) fn get_start_position_of_range(
+    ast: &Ast,
     r: TextRange,
     source_file: Node,
     include_comments: bool,
@@ -453,7 +463,7 @@ pub(crate) fn get_start_position_of_range(
         return -1;
     }
     skip_trivia_ex(
-        &source_file_text(source_file),
+        &source_file_text(ast, source_file),
         r.pos(),
         Some(&SkipTriviaOptions {
             stop_at_comments: include_comments,
@@ -463,16 +473,16 @@ pub(crate) fn get_start_position_of_range(
 }
 
 // Go: printer/utilities.go:376 PositionsAreOnSameLine
-pub fn positions_are_on_same_line(pos1: i32, pos2: i32, source_file: Node) -> bool {
-    get_lines_between_positions(source_file, pos1, pos2) == 0
+pub fn positions_are_on_same_line(ast: &Ast, pos1: i32, pos2: i32, source_file: Node) -> bool {
+    get_lines_between_positions(ast, source_file, pos1, pos2) == 0
 }
 
 // Go: printer/utilities.go:380 GetLinesBetweenPositions
-pub fn get_lines_between_positions(source_file: Node, pos1: i32, pos2: i32) -> i32 {
+pub fn get_lines_between_positions(ast: &Ast, source_file: Node, pos1: i32, pos2: i32) -> i32 {
     if pos1 == pos2 {
         return 0;
     }
-    let line_starts = &*get_ecma_line_starts(source_file);
+    let line_starts = &*get_ecma_line_starts(ast, source_file);
     let lower = if pos1 < pos2 { pos1 } else { pos2 };
     let is_negative = lower == pos2;
     let upper = if is_negative { pos1 } else { pos2 };
@@ -488,33 +498,36 @@ pub fn get_lines_between_positions(source_file: Node, pos1: i32, pos2: i32) -> i
 
 // Go: printer/utilities.go:397 getLinesBetweenRangeEndAndRangeStart
 pub(crate) fn get_lines_between_range_end_and_range_start(
+    ast: &Ast,
     range1: TextRange,
     range2: TextRange,
     source_file: Node,
     include_second_range_comments: bool,
 ) -> i32 {
     let range2_start =
-        get_start_position_of_range(range2, source_file, include_second_range_comments);
-    get_lines_between_positions(source_file, range1.end(), range2_start)
+        get_start_position_of_range(ast, range2, source_file, include_second_range_comments);
+    get_lines_between_positions(ast, source_file, range1.end(), range2_start)
 }
 
 // Go: printer/utilities.go:402 getLinesBetweenPositionAndPrecedingNonWhitespaceCharacter
 pub(crate) fn get_lines_between_position_and_preceding_non_whitespace_character(
+    ast: &Ast,
     pos: i32,
     stop_pos: i32,
     source_file: Node,
     include_comments: bool,
 ) -> i32 {
     let start_pos = skip_trivia_ex(
-        &source_file_text(source_file),
+        &source_file_text(ast, source_file),
         pos,
         Some(&SkipTriviaOptions {
             stop_at_comments: include_comments,
             ..Default::default()
         }),
     );
-    let prev_pos = get_previous_non_whitespace_position(start_pos, stop_pos, source_file);
+    let prev_pos = get_previous_non_whitespace_position(ast, start_pos, stop_pos, source_file);
     get_lines_between_positions(
+        ast,
         source_file,
         if prev_pos >= 0 { prev_pos } else { stop_pos },
         start_pos,
@@ -523,13 +536,14 @@ pub(crate) fn get_lines_between_position_and_preceding_non_whitespace_character(
 
 // Go: printer/utilities.go:408 getLinesBetweenPositionAndNextNonWhitespaceCharacter
 pub(crate) fn get_lines_between_position_and_next_non_whitespace_character(
+    ast: &Ast,
     pos: i32,
     stop_pos: i32,
     source_file: Node,
     include_comments: bool,
 ) -> i32 {
     let next_pos = skip_trivia_ex(
-        &source_file_text(source_file),
+        &source_file_text(ast, source_file),
         pos,
         Some(&SkipTriviaOptions {
             stop_at_comments: include_comments,
@@ -537,6 +551,7 @@ pub(crate) fn get_lines_between_position_and_next_non_whitespace_character(
         }),
     );
     get_lines_between_positions(
+        ast,
         source_file,
         pos,
         if stop_pos < next_pos {
@@ -548,8 +563,13 @@ pub(crate) fn get_lines_between_position_and_next_non_whitespace_character(
 }
 
 // Go: printer/utilities.go:413 getPreviousNonWhitespacePosition
-fn get_previous_non_whitespace_position(mut pos: i32, stop_pos: i32, source_file: Node) -> i32 {
-    let text_text = source_file_text(source_file);
+fn get_previous_non_whitespace_position(
+    ast: &Ast,
+    mut pos: i32,
+    stop_pos: i32,
+    source_file: Node,
+) -> i32 {
+    let text_text = source_file_text(ast, source_file);
     let text = text_text.as_bytes();
     while pos >= stop_pos {
         // PORT: Go `rune(text[pos])` converts one byte, like `char::from(u8)`.
@@ -563,24 +583,25 @@ fn get_previous_non_whitespace_position(mut pos: i32, stop_pos: i32, source_file
 
 // Go: printer/utilities.go:422 siblingNodePositionsAreComparable
 pub(crate) fn sibling_node_positions_are_comparable(
+    ast: &Ast,
     emit_context: &EmitContext,
     previous_node: Node,
     next_node: Node,
 ) -> bool {
-    if next_node.pos() < previous_node.end() {
+    if next_node.pos(ast) < previous_node.end(ast) {
         return false;
     }
 
     let previous_node = emit_context.most_original(previous_node);
     let next_node = emit_context.most_original(next_node);
-    let parent = previous_node.parent();
-    if parent.is_nil() || parent != next_node.parent() {
+    let parent = previous_node.parent(ast);
+    if parent.is_nil() || parent != next_node.parent(ast) {
         return false;
     }
 
-    let parent_node_array = get_containing_node_array(previous_node);
+    let parent_node_array = get_containing_node_array(ast, previous_node);
     if parent_node_array.is_some() {
-        let nodes = parent_node_array.nodes();
+        let nodes = parent_node_array.nodes(ast);
         let prev_node_index = nodes.iter().position(|n| n == previous_node);
         return match prev_node_index {
             Some(prev) => nodes.iter().position(|n| n == next_node) == Some(prev + 1),
@@ -592,35 +613,38 @@ pub(crate) fn sibling_node_positions_are_comparable(
 }
 
 // Go: printer/utilities.go:443 getContainingNodeArray
-pub(crate) fn get_containing_node_array(node: Node) -> NodeList {
-    let parent = node.parent();
+pub(crate) fn get_containing_node_array(ast: &Ast, node: Node) -> NodeList {
+    let parent = node.parent(ast);
     if parent.is_nil() {
         return NodeList::NIL;
     }
 
-    match node.kind() {
+    match node.kind(ast) {
         SyntaxKind::TypeParameter => {
-            if is_function_like(parent)
-                || is_class_like(parent)
-                || is_interface_declaration(parent)
-                || is_type_alias_declaration(parent)
+            if is_function_like(ast, parent)
+                || is_class_like(ast, parent)
+                || is_interface_declaration(ast, parent)
+                || is_type_alias_declaration(ast, parent)
             {
-                return parent.type_parameter_list();
-            } else if is_infer_type_node(parent) {
+                return parent.type_parameter_list(ast);
+            } else if is_infer_type_node(ast, parent) {
                 // infer type nodes have no associated type parameter list
             } else {
                 // Go `%#v` of a Kind (an int16 with no `GoString` method) is
                 // the number, which `SyntaxKind` keeps.
-                panic!("Unexpected TypeParameter parent: {}", parent.kind() as i16);
+                panic!(
+                    "Unexpected TypeParameter parent: {}",
+                    parent.kind(ast) as i16
+                );
             }
         }
 
-        SyntaxKind::Parameter => return node.parent().parameter_list(),
-        SyntaxKind::TemplateLiteralTypeSpan => return node.parent().template_spans(),
-        SyntaxKind::TemplateSpan => return node.parent().template_spans(),
+        SyntaxKind::Parameter => return node.parent(ast).parameter_list(ast),
+        SyntaxKind::TemplateLiteralTypeSpan => return node.parent(ast).template_spans(ast),
+        SyntaxKind::TemplateSpan => return node.parent(ast).template_spans(ast),
         SyntaxKind::Decorator => {
-            if can_have_decorators(node.parent()) {
-                let modifiers = node.parent().modifiers();
+            if can_have_decorators(ast, node.parent(ast)) {
+                let modifiers = node.parent(ast).modifiers(ast);
                 if modifiers.is_some() {
                     return modifiers.node_list();
                 }
@@ -630,7 +654,7 @@ pub(crate) fn get_containing_node_array(node: Node) -> NodeList {
         SyntaxKind::HeritageClause => {
             // PORT: Go reads ClassLikeData().HeritageClauses or
             // AsInterfaceDeclaration().HeritageClauses; one accessor covers both.
-            return node.parent().heritage_clauses();
+            return node.parent(ast).heritage_clauses(ast);
         }
         _ => {}
     }
@@ -643,57 +667,57 @@ pub(crate) fn get_containing_node_array(node: Node) -> NodeList {
     // 	 return node.parent.tags
     // }
 
-    match parent.kind() {
+    match parent.kind(ast) {
         SyntaxKind::TypeLiteral | SyntaxKind::InterfaceDeclaration => {
-            if is_type_element(node) {
-                return parent.member_list();
+            if is_type_element(ast, node) {
+                return parent.member_list(ast);
             }
         }
-        SyntaxKind::UnionType => return parent.types(),
-        SyntaxKind::IntersectionType => return parent.types(),
+        SyntaxKind::UnionType => return parent.types(ast),
+        SyntaxKind::IntersectionType => return parent.types(ast),
         SyntaxKind::ArrayLiteralExpression
         | SyntaxKind::TupleType
         | SyntaxKind::NamedImports
-        | SyntaxKind::NamedExports => return parent.element_list(),
+        | SyntaxKind::NamedExports => return parent.element_list(ast),
         SyntaxKind::ObjectLiteralExpression => {
-            return parent.property_list();
+            return parent.property_list(ast);
         }
         SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
             // PORT: Go has one case each for CallExpression and NewExpression
             // with the same body.
-            if is_type_node(node) {
-                return parent.type_argument_list();
-            } else if node != parent.expression() {
-                return parent.argument_list();
+            if is_type_node(ast, node) {
+                return parent.type_argument_list(ast);
+            } else if node != parent.expression(ast) {
+                return parent.argument_list(ast);
             }
         }
         SyntaxKind::Block
         | SyntaxKind::ModuleBlock
         | SyntaxKind::CaseClause
         | SyntaxKind::DefaultClause => {
-            return parent.statement_list();
+            return parent.statement_list(ast);
         }
-        SyntaxKind::CaseBlock => return parent.clauses(),
+        SyntaxKind::CaseBlock => return parent.clauses(ast),
         SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression => {
-            if is_class_element(node) {
-                return parent.member_list();
+            if is_class_element(ast, node) {
+                return parent.member_list(ast);
             }
         }
         SyntaxKind::EnumDeclaration => {
-            if is_enum_member(node) {
-                return parent.member_list();
+            if is_enum_member(ast, node) {
+                return parent.member_list(ast);
             }
         }
         SyntaxKind::SourceFile => {
-            if is_statement(node) {
-                return parent.statement_list();
+            if is_statement(ast, node) {
+                return parent.statement_list(ast);
             }
         }
         _ => {}
     }
 
-    if is_modifier(node) {
-        let modifiers = parent.modifiers();
+    if is_modifier(ast, node) {
+        let modifiers = parent.modifiers(ast);
         if modifiers.is_some() {
             return modifiers.node_list();
         }
@@ -705,9 +729,9 @@ pub(crate) fn get_containing_node_array(node: Node) -> NodeList {
 // Go: printer/utilities.go:553 canHaveDecorators
 // PORT: printer-local; differs from ast::can_have_decorators, so it stays
 // private to avoid a glob-import clash.
-fn can_have_decorators(node: Node) -> bool {
+fn can_have_decorators(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::Parameter
             | SyntaxKind::PropertyDeclaration
             | SyntaxKind::MethodDeclaration
@@ -720,16 +744,17 @@ fn can_have_decorators(node: Node) -> bool {
 
 // Go: printer/utilities.go:567 originalNodesHaveSameParent
 pub(crate) fn original_nodes_have_same_parent(
+    ast: &Ast,
     emit_context: &EmitContext,
     node_a: Node,
     node_b: Node,
 ) -> bool {
     let node_a = emit_context.most_original(node_a);
-    if node_a.parent().is_some() {
+    if node_a.parent(ast).is_some() {
         // For performance, do not call `MostOriginal` for `nodeB` if `nodeA` doesn't even
         // have a parent node.
         let node_b = emit_context.most_original(node_b);
-        return node_a.parent() == node_b.parent();
+        return node_a.parent(ast) == node_b.parent(ast);
     }
     false
 }
@@ -739,13 +764,13 @@ pub(crate) fn original_nodes_have_same_parent(
 // trait limits callers at compile time. Go `*core.TextRange` is
 // `Option<TextRange>`.
 pub(crate) trait EndLike {
-    fn try_get_end(&self) -> (i32, bool);
+    fn try_get_end(&self, ast: &Ast) -> (i32, bool);
 }
 
 impl EndLike for Node {
-    fn try_get_end(&self) -> (i32, bool) {
+    fn try_get_end(&self, ast: &Ast) -> (i32, bool) {
         if self.is_some() {
-            (self.end(), true)
+            (self.end(ast), true)
         } else {
             (0, false)
         }
@@ -753,9 +778,9 @@ impl EndLike for Node {
 }
 
 impl EndLike for NodeList {
-    fn try_get_end(&self) -> (i32, bool) {
+    fn try_get_end(&self, ast: &Ast) -> (i32, bool) {
         if self.is_some() {
-            (self.end(), true)
+            (self.end(ast), true)
         } else {
             (0, false)
         }
@@ -763,9 +788,9 @@ impl EndLike for NodeList {
 }
 
 impl EndLike for ModifierList {
-    fn try_get_end(&self) -> (i32, bool) {
+    fn try_get_end(&self, ast: &Ast) -> (i32, bool) {
         if self.is_some() {
-            (self.end(), true)
+            (self.end(ast), true)
         } else {
             (0, false)
         }
@@ -773,7 +798,7 @@ impl EndLike for ModifierList {
 }
 
 impl EndLike for Option<TextRange> {
-    fn try_get_end(&self) -> (i32, bool) {
+    fn try_get_end(&self, _ast: &Ast) -> (i32, bool) {
         match self {
             Some(v) => (v.end(), true),
             None => (0, false),
@@ -782,22 +807,22 @@ impl EndLike for Option<TextRange> {
 }
 
 impl EndLike for TextRange {
-    fn try_get_end(&self) -> (i32, bool) {
+    fn try_get_end(&self, _ast: &Ast) -> (i32, bool) {
         (self.end(), true)
     }
 }
 
 // Go: printer/utilities.go:578 tryGetEnd
-pub(crate) fn try_get_end(node: &dyn EndLike) -> (i32, bool) {
+pub(crate) fn try_get_end(ast: &Ast, node: &dyn EndLike) -> (i32, bool) {
     // avoid using reflect (via core.IsNil) for common cases
-    node.try_get_end()
+    node.try_get_end(ast)
 }
 
 // Go: printer/utilities.go:605 greatestEnd
-pub(crate) fn greatest_end(mut end: i32, nodes: &[&dyn EndLike]) -> i32 {
+pub(crate) fn greatest_end(ast: &Ast, mut end: i32, nodes: &[&dyn EndLike]) -> i32 {
     for i in (0..nodes.len()).rev() {
         let node = nodes[i];
-        let (node_end, ok) = try_get_end(node);
+        let (node_end, ok) = try_get_end(ast, node);
         if ok && end < node_end {
             end = node_end;
         }
@@ -806,22 +831,22 @@ pub(crate) fn greatest_end(mut end: i32, nodes: &[&dyn EndLike]) -> i32 {
 }
 
 // Go: printer/utilities.go:614 skipSynthesizedParentheses
-pub(crate) fn skip_synthesized_parentheses(mut node: Node) -> Node {
-    while node.kind() == SyntaxKind::ParenthesizedExpression && node_is_synthesized(node) {
-        node = node.expression();
+pub(crate) fn skip_synthesized_parentheses(ast: &Ast, mut node: Node) -> Node {
+    while node.kind(ast) == SyntaxKind::ParenthesizedExpression && node_is_synthesized(ast, node) {
+        node = node.expression(ast);
     }
     node
 }
 
 // Go: printer/utilities.go:621 isNewExpressionWithoutArguments
-pub(crate) fn is_new_expression_without_arguments(node: Node) -> bool {
-    node.kind() == SyntaxKind::NewExpression && node.argument_list().is_nil()
+pub(crate) fn is_new_expression_without_arguments(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NewExpression && node.argument_list(ast).is_nil()
 }
 
 // Go: printer/utilities.go:625 isBinaryOperation
-pub(crate) fn is_binary_operation(node: Node, token: SyntaxKind) -> bool {
-    let node = skip_partially_emitted_expressions(node);
-    node.kind() == SyntaxKind::BinaryExpression && node.operator_token().kind() == token
+pub(crate) fn is_binary_operation(ast: &Ast, node: Node, token: SyntaxKind) -> bool {
+    let node = skip_partially_emitted_expressions(ast, node);
+    node.kind(ast) == SyntaxKind::BinaryExpression && node.operator_token(ast).kind(ast) == token
 }
 
 // Go: printer/utilities.go:631 mixingBinaryOperatorsRequiresParentheses
@@ -836,13 +861,16 @@ pub(crate) fn mixing_binary_operators_requires_parentheses(a: SyntaxKind, b: Syn
 }
 
 // Go: printer/utilities.go:641 isImmediatelyInvokedFunctionExpressionOrArrowFunction
-pub(crate) fn is_immediately_invoked_function_expression_or_arrow_function(node: Node) -> bool {
-    let node = skip_partially_emitted_expressions(node);
-    if !is_call_expression(node) {
+pub(crate) fn is_immediately_invoked_function_expression_or_arrow_function(
+    ast: &Ast,
+    node: Node,
+) -> bool {
+    let node = skip_partially_emitted_expressions(ast, node);
+    if !is_call_expression(ast, node) {
         return false;
     }
-    let node = skip_partially_emitted_expressions(node.expression());
-    is_function_expression(node) || is_arrow_function(node)
+    let node = skip_partially_emitted_expressions(ast, node.expression(ast));
+    is_function_expression(ast, node) || is_arrow_function(ast, node)
 }
 
 // Go: printer/utilities.go:650 hasLeadingHash
@@ -1157,17 +1185,19 @@ mod tests {
     // KindSourceKeyword).
     #[test]
     fn unexpected_type_parameter_parent_panic_prints_the_kind_number() {
+        let ast = Ast::registry();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         use std::panic::AssertUnwindSafe;
         let opts = SourceFileParseOptions {
             file_name: "/mapped.ts".to_string(),
             ..Default::default()
         };
-        let root = parse_source_file(&opts, "type M = { [K in string]: K };", ScriptKind::TS).root;
-        let alias = root.statements().iter().next().expect("the alias");
-        let type_parameter = alias.type_().type_parameter();
+        let root =
+            parse_source_file(ast, &opts, "type M = { [K in string]: K };", ScriptKind::TS).root;
+        let alias = root.statements(ast).iter().next().expect("the alias");
+        let type_parameter = alias.type_(ast).type_parameter(ast);
         let payload = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            get_containing_node_array(type_parameter)
+            get_containing_node_array(ast, type_parameter)
         }))
         .expect_err("no panic");
         assert_eq!(

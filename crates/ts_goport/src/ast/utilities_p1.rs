@@ -534,25 +534,25 @@ pub fn get_locals(
 // Go: ast/utilities.go:115 NodeIsMissing
 // PERF: noderef1 G1. The loc and the kind are read through one view
 // (`NodeRef`).
-pub fn node_is_missing(node: Node) -> bool {
+pub fn node_is_missing(ast: &Ast, node: Node) -> bool {
     if node.is_nil() {
         return true;
     }
-    let node = NodeRef::new(node);
-    let loc = node.loc();
-    loc.pos() == loc.end() && loc.pos() >= 0 && node.kind() != SyntaxKind::EndOfFile
+    let node = NodeRef::new(ast, node);
+    let loc = node.loc(ast);
+    loc.pos() == loc.end() && loc.pos() >= 0 && node.kind(ast) != SyntaxKind::EndOfFile
 }
 
 // Determines if a node is present
 // Go: ast/utilities.go:120 NodeIsPresent
-pub fn node_is_present(node: Node) -> bool {
-    !node_is_missing(node)
+pub fn node_is_present(ast: &Ast, node: Node) -> bool {
+    !node_is_missing(ast, node)
 }
 
 // Determines if a node contains synthetic positions
 // Go: ast/utilities.go:125 NodeIsSynthesized
-pub fn node_is_synthesized(node: Node) -> bool {
-    position_is_synthesized(node.loc().pos()) || position_is_synthesized(node.loc().end())
+pub fn node_is_synthesized(ast: &Ast, node: Node) -> bool {
+    position_is_synthesized(node.loc(ast).pos()) || position_is_synthesized(node.loc(ast).end())
 }
 
 // Go: ast/utilities.go:129 RangeIsSynthesized
@@ -567,18 +567,18 @@ pub fn position_is_synthesized(pos: i32) -> bool {
 }
 
 // Go: ast/utilities.go:149 NodeKindIs
-pub fn node_kind_is(node: Node, kinds: &[SyntaxKind]) -> bool {
-    kinds.contains(&node.kind())
+pub fn node_kind_is(ast: &Ast, node: Node, kinds: &[SyntaxKind]) -> bool {
+    kinds.contains(&node.kind(ast))
 }
 
 // Go: ast/utilities.go:153 IsModifier
-pub fn is_modifier(node: Node) -> bool {
-    is_modifier_kind(node.kind())
+pub fn is_modifier(ast: &Ast, node: Node) -> bool {
+    is_modifier_kind(node.kind(ast))
 }
 
 // Go: ast/utilities.go:157 IsModifierLike
-pub fn is_modifier_like(node: Node) -> bool {
-    is_modifier(node) || is_decorator(node)
+pub fn is_modifier_like(ast: &Ast, node: Node) -> bool {
+    is_modifier(ast, node) || is_decorator(ast, node)
 }
 
 // Go: ast/utilities.go:161 IsCompoundAssignment
@@ -613,40 +613,40 @@ impl BinaryView {
     /// BinaryExpression.
     #[inline]
     #[must_use]
-    pub fn with_ids(node: Node, ids: Option<FrozenIds>) -> Self {
-        let view = match (frozen_store_ast_node(node), ids) {
+    pub fn with_ids(ast: &Ast, node: Node, ids: Option<FrozenIds>) -> Self {
+        let view = match (frozen_store_ast_node(ast, node), ids) {
             (Some(crate::astdata::NodeData::BinaryExpression(d)), Some(ids)) => {
                 let operator_token = ids.node(d.operator_token);
                 BinaryView {
                     left: ids.node(d.left),
                     operator_token,
-                    operator: operator_token.kind(),
+                    operator: operator_token.kind(ast),
                     right: ids.node(d.right),
                 }
             }
-            _ => Self::read(node),
+            _ => Self::read(ast, node),
         };
-        debug_assert_eq!(view, Self::read(node), "binary view of {node:?}");
+        debug_assert_eq!(view, Self::read(ast, node), "binary view of {node:?}");
         view
     }
 
     /// `with_ids` with the ids of the file of `node`.
     #[inline]
     #[must_use]
-    pub fn new(node: Node) -> Self {
-        Self::with_ids(node, frozen_store_ids(node.file_index()))
+    pub fn new(ast: &Ast, node: Node) -> Self {
+        Self::with_ids(ast, node, frozen_store_ids(ast, node.file_index()))
     }
 
     /// The view from the field accessors.
     #[cold]
     #[inline(never)]
-    fn read(node: Node) -> Self {
-        let operator_token = node.operator_token();
+    fn read(ast: &Ast, node: Node) -> Self {
+        let operator_token = node.operator_token(ast);
         BinaryView {
-            left: node.left(),
+            left: node.left(ast),
             operator_token,
-            operator: operator_token.kind(),
-            right: node.right(),
+            operator: operator_token.kind(ast),
+            right: node.right(ast),
         }
     }
 
@@ -654,30 +654,30 @@ impl BinaryView {
     /// array literal is a left-hand side expression kind, so the kind test
     /// of `left` also gives Go `IsLeftHandSideExpression(Left)`.
     #[must_use]
-    pub fn is_destructuring_assignment(&self) -> bool {
+    pub fn is_destructuring_assignment(&self, ast: &Ast) -> bool {
         self.operator == SyntaxKind::EqualsToken
             && matches!(
-                self.left.kind(),
+                self.left.kind(ast),
                 SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
             )
     }
 }
 
 // Go: ast/utilities.go:165 IsAssignmentExpression
-pub fn is_assignment_expression(node: Node, exclude_compound_assignment: bool) -> bool {
-    if node.kind() == SyntaxKind::BinaryExpression {
-        let operator = node.operator_token().kind();
+pub fn is_assignment_expression(ast: &Ast, node: Node, exclude_compound_assignment: bool) -> bool {
+    if node.kind(ast) == SyntaxKind::BinaryExpression {
+        let operator = node.operator_token(ast).kind(ast);
         return (operator == SyntaxKind::EqualsToken
             || !exclude_compound_assignment && is_assignment_operator(operator))
-            && is_left_hand_side_expression(node.left());
+            && is_left_hand_side_expression(ast, node.left(ast));
     }
     false
 }
 
 // Go: ast/utilities.go:181 IsDestructuringAssignment
-pub fn is_destructuring_assignment(node: Node) -> bool {
-    if is_assignment_expression(node, true /*excludeCompoundAssignment*/) {
-        let kind = node.left().kind();
+pub fn is_destructuring_assignment(ast: &Ast, node: Node) -> bool {
+    if is_assignment_expression(ast, node, true /*excludeCompoundAssignment*/) {
+        let kind = node.left(ast).kind(ast);
         return kind == SyntaxKind::ObjectLiteralExpression
             || kind == SyntaxKind::ArrayLiteralExpression;
     }
@@ -685,9 +685,9 @@ pub fn is_destructuring_assignment(node: Node) -> bool {
 }
 
 // Go: ast/utilities.go:189 IsObjectBindingOrAssignmentElement
-pub fn is_object_binding_or_assignment_element(node: Node) -> bool {
+pub fn is_object_binding_or_assignment_element(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::BindingElement
             | SyntaxKind::PropertyAssignment
             | SyntaxKind::ShorthandPropertyAssignment
@@ -696,8 +696,8 @@ pub fn is_object_binding_or_assignment_element(node: Node) -> bool {
 }
 
 // Go: ast/utilities.go:200 IsArrayBindingOrAssignmentElement
-pub fn is_array_binding_or_assignment_element(node: Node) -> bool {
-    match node.kind() {
+pub fn is_array_binding_or_assignment_element(ast: &Ast, node: Node) -> bool {
+    match node.kind(ast) {
         SyntaxKind::BindingElement
         | SyntaxKind::OmittedExpression
         | SyntaxKind::SpreadElement
@@ -708,23 +708,24 @@ pub fn is_array_binding_or_assignment_element(node: Node) -> bool {
         | SyntaxKind::ElementAccessExpression => return true,
         _ => {}
     }
-    is_assignment_expression(node, true /*excludeCompoundAssignment*/)
+    is_assignment_expression(ast, node, true /*excludeCompoundAssignment*/)
 }
 
 // Go: ast/utilities.go:215 IsBindingPattern
 // PERF: noderef1 G3. One kind read, inline.
 #[inline]
-pub fn is_binding_pattern(node: Node) -> bool {
+pub fn is_binding_pattern(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
     )
 }
 
 // Go: ast/utilities.go:219 IsForInOrOfStatement
-pub fn is_for_in_or_of_statement(node: Node) -> bool {
+pub fn is_for_in_or_of_statement(ast: &Ast, node: Node) -> bool {
     node.is_some()
-        && (node.kind() == SyntaxKind::ForInStatement || node.kind() == SyntaxKind::ForOfStatement)
+        && (node.kind(ast) == SyntaxKind::ForInStatement
+            || node.kind(ast) == SyntaxKind::ForOfStatement)
 }
 
 // A node is an assignment target if it is on the left hand side of an '=' token, if it is parented by a property
@@ -732,8 +733,8 @@ pub fn is_for_in_or_of_statement(node: Node) -> bool {
 // an assignment target. Examples include 'a = xxx', '{ p: a } = xxx', '[{ a }] = xxx'.
 // (Note that `p` is not a target in the above examples, only `a`.)
 // Go: ast/utilities.go:227 IsAssignmentTarget
-pub fn is_assignment_target(node: Node) -> bool {
-    get_assignment_target(node).is_some()
+pub fn is_assignment_target(ast: &Ast, node: Node) -> bool {
+    get_assignment_target(ast, node).is_some()
 }
 
 // Returns the BinaryExpression, PrefixUnaryExpression, PostfixUnaryExpression, or ForInOrOfStatement that references
@@ -745,8 +746,8 @@ pub fn is_assignment_target(node: Node) -> bool {
 // the walk does not handle (a call, a property access, a statement). That
 // step is inline at the caller; the walk is out of line.
 #[inline(always)]
-pub fn get_assignment_target(node: Node) -> Node {
-    let (parent, parent_kind) = assignment_target_parent(node);
+pub fn get_assignment_target(ast: &Ast, node: Node) -> Node {
+    let (parent, parent_kind) = assignment_target_parent(ast, node);
     match parent_kind {
         SyntaxKind::BinaryExpression
         | SyntaxKind::PrefixUnaryExpression
@@ -759,7 +760,9 @@ pub fn get_assignment_target(node: Node) -> Node {
         | SyntaxKind::NonNullExpression
         | SyntaxKind::SpreadAssignment
         | SyntaxKind::ShorthandPropertyAssignment
-        | SyntaxKind::PropertyAssignment => get_assignment_target_from(node, parent, parent_kind),
+        | SyntaxKind::PropertyAssignment => {
+            get_assignment_target_from(ast, node, parent, parent_kind)
+        }
         _ => Node::NIL,
     }
 }
@@ -767,10 +770,10 @@ pub fn get_assignment_target(node: Node) -> Node {
 /// Go `node.Parent` and `node.Parent.Kind`: one store lookup for a parent in
 /// the same published store (`frozen_store_parent_kind`).
 #[inline(always)]
-fn assignment_target_parent(node: Node) -> (Node, SyntaxKind) {
-    match frozen_store_parent_kind(node) {
+fn assignment_target_parent(ast: &Ast, node: Node) -> (Node, SyntaxKind) {
+    match frozen_store_parent_kind(ast, node) {
         Some(parent_and_kind) => parent_and_kind,
-        None => node_parent_and_kind_slow(node),
+        None => node_parent_and_kind_slow(ast, node),
     }
 }
 
@@ -779,43 +782,50 @@ fn assignment_target_parent(node: Node) -> (Node, SyntaxKind) {
 /// a published store.
 #[cold]
 #[inline(never)]
-fn node_parent_and_kind_slow(node: Node) -> (Node, SyntaxKind) {
-    let parent = node.parent();
-    (parent, parent.kind())
+fn node_parent_and_kind_slow(ast: &Ast, node: Node) -> (Node, SyntaxKind) {
+    let parent = node.parent(ast);
+    (parent, parent.kind(ast))
 }
 
 /// The walk of `get_assignment_target` from `node`, whose parent `parent`
 /// of kind `parent_kind` the caller has read.
 #[inline(never)]
-fn get_assignment_target_from(node: Node, parent: Node, parent_kind: SyntaxKind) -> Node {
+fn get_assignment_target_from(
+    ast: &Ast,
+    node: Node,
+    parent: Node,
+    parent_kind: SyntaxKind,
+) -> Node {
     let mut node = node;
     let (mut parent, mut parent_kind) = (parent, parent_kind);
     loop {
         match parent_kind {
             SyntaxKind::BinaryExpression => {
-                if is_assignment_operator(parent.operator_token().kind()) && parent.left() == node {
+                if is_assignment_operator(parent.operator_token(ast).kind(ast))
+                    && parent.left(ast) == node
+                {
                     return parent;
                 }
                 return Node::NIL;
             }
             SyntaxKind::PrefixUnaryExpression => {
-                if parent.operator() == SyntaxKind::PlusPlusToken
-                    || parent.operator() == SyntaxKind::MinusMinusToken
+                if parent.operator(ast) == SyntaxKind::PlusPlusToken
+                    || parent.operator(ast) == SyntaxKind::MinusMinusToken
                 {
                     return parent;
                 }
                 return Node::NIL;
             }
             SyntaxKind::PostfixUnaryExpression => {
-                if parent.operator() == SyntaxKind::PlusPlusToken
-                    || parent.operator() == SyntaxKind::MinusMinusToken
+                if parent.operator(ast) == SyntaxKind::PlusPlusToken
+                    || parent.operator(ast) == SyntaxKind::MinusMinusToken
                 {
                     return parent;
                 }
                 return Node::NIL;
             }
             SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement => {
-                if parent.initializer() == node {
+                if parent.initializer(ast) == node {
                     return parent;
                 }
                 return Node::NIL;
@@ -827,23 +837,23 @@ fn get_assignment_target_from(node: Node, parent: Node, parent_kind: SyntaxKind)
                 node = parent;
             }
             SyntaxKind::SpreadAssignment => {
-                node = parent.parent();
+                node = parent.parent(ast);
             }
             SyntaxKind::ShorthandPropertyAssignment => {
-                if parent.name() != node {
+                if parent.name(ast) != node {
                     return Node::NIL;
                 }
-                node = parent.parent();
+                node = parent.parent(ast);
             }
             SyntaxKind::PropertyAssignment => {
-                if parent.name() == node {
+                if parent.name(ast) == node {
                     return Node::NIL;
                 }
-                node = parent.parent();
+                node = parent.parent(ast);
             }
             _ => return Node::NIL,
         }
-        (parent, parent_kind) = assignment_target_parent(node);
+        (parent, parent_kind) = assignment_target_parent(ast, node);
     }
 }
 
@@ -858,42 +868,42 @@ pub fn is_logical_or_coalescing_binary_operator(token: SyntaxKind) -> bool {
 }
 
 // Go: ast/utilities.go:285 IsLogicalOrCoalescingBinaryExpression
-pub fn is_logical_or_coalescing_binary_expression(expr: Node) -> bool {
-    is_binary_expression(expr)
-        && is_logical_or_coalescing_binary_operator(expr.operator_token().kind())
+pub fn is_logical_or_coalescing_binary_expression(ast: &Ast, expr: Node) -> bool {
+    is_binary_expression(ast, expr)
+        && is_logical_or_coalescing_binary_operator(expr.operator_token(ast).kind(ast))
 }
 
 // Go: ast/utilities.go:289 IsLogicalOrCoalescingAssignmentExpression
-pub fn is_logical_or_coalescing_assignment_expression(expr: Node) -> bool {
-    is_binary_expression(expr)
-        && is_logical_or_coalescing_assignment_operator(expr.operator_token().kind())
+pub fn is_logical_or_coalescing_assignment_expression(ast: &Ast, expr: Node) -> bool {
+    is_binary_expression(ast, expr)
+        && is_logical_or_coalescing_assignment_operator(expr.operator_token(ast).kind(ast))
 }
 
 // Go: ast/utilities.go:293 IsLogicalExpression
-pub fn is_logical_expression(node: Node) -> bool {
+pub fn is_logical_expression(ast: &Ast, node: Node) -> bool {
     let mut node = node;
     loop {
-        if node.kind() == SyntaxKind::ParenthesizedExpression {
-            node = node.expression();
-        } else if node.kind() == SyntaxKind::PrefixUnaryExpression
-            && node.operator() == SyntaxKind::ExclamationToken
+        if node.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            node = node.expression(ast);
+        } else if node.kind(ast) == SyntaxKind::PrefixUnaryExpression
+            && node.operator(ast) == SyntaxKind::ExclamationToken
         {
-            node = node.operand();
+            node = node.operand(ast);
         } else {
-            return is_logical_or_coalescing_binary_expression(node);
+            return is_logical_or_coalescing_binary_expression(ast, node);
         }
     }
 }
 
 // Go: ast/utilities.go:305 IsAccessor
-pub fn is_accessor(node: Node) -> bool {
-    node.kind() == SyntaxKind::GetAccessor || node.kind() == SyntaxKind::SetAccessor
+pub fn is_accessor(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::GetAccessor || node.kind(ast) == SyntaxKind::SetAccessor
 }
 
 // Go: ast/utilities.go:309 IsPropertyNameLiteral
-pub fn is_property_name_literal(node: Node) -> bool {
+pub fn is_property_name_literal(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::Identifier
             | SyntaxKind::StringLiteral
             | SyntaxKind::NoSubstitutionTemplateLiteral
@@ -902,24 +912,24 @@ pub fn is_property_name_literal(node: Node) -> bool {
 }
 
 // Go: ast/utilities.go:320 IsMemberName
-pub fn is_member_name(node: Node) -> bool {
-    node.kind() == SyntaxKind::Identifier || node.kind() == SyntaxKind::PrivateIdentifier
+pub fn is_member_name(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::Identifier || node.kind(ast) == SyntaxKind::PrivateIdentifier
 }
 
 // Go: ast/utilities.go:324 IsEntityName
 // PERF: noderef1 G3. One kind read, inline.
 #[inline]
-pub fn is_entity_name(node: Node) -> bool {
+pub fn is_entity_name(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::Identifier | SyntaxKind::QualifiedName
     )
 }
 
 // Go: ast/utilities.go:328 IsPropertyName
-pub fn is_property_name(node: Node) -> bool {
+pub fn is_property_name(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::Identifier
             | SyntaxKind::PrivateIdentifier
             | SyntaxKind::StringLiteral
@@ -930,9 +940,9 @@ pub fn is_property_name(node: Node) -> bool {
 
 // Return true if the given identifier is classified as an IdentifierName by inspecting the parent of the node
 // Go: ast/utilities.go:341 IsIdentifierName
-pub fn is_identifier_name(node: Node) -> bool {
-    let parent = node.parent();
-    match parent.kind() {
+pub fn is_identifier_name(ast: &Ast, node: Node) -> bool {
+    let parent = node.parent(ast);
+    match parent.kind(ast) {
         SyntaxKind::PropertyDeclaration
         | SyntaxKind::PropertySignature
         | SyntaxKind::MethodDeclaration
@@ -941,44 +951,44 @@ pub fn is_identifier_name(node: Node) -> bool {
         | SyntaxKind::SetAccessor
         | SyntaxKind::EnumMember
         | SyntaxKind::PropertyAssignment
-        | SyntaxKind::PropertyAccessExpression => parent.name() == node,
-        SyntaxKind::QualifiedName => parent.right() == node,
-        SyntaxKind::BindingElement => parent.property_name() == node,
-        SyntaxKind::ImportSpecifier => parent.property_name() == node,
+        | SyntaxKind::PropertyAccessExpression => parent.name(ast) == node,
+        SyntaxKind::QualifiedName => parent.right(ast) == node,
+        SyntaxKind::BindingElement => parent.property_name(ast) == node,
+        SyntaxKind::ImportSpecifier => parent.property_name(ast) == node,
         SyntaxKind::ExportSpecifier => true,
         _ => false,
     }
 }
 
 // Go: ast/utilities.go:359 IsPushOrUnshiftIdentifier
-pub fn is_push_or_unshift_identifier(node: Node) -> bool {
-    let text = node.text();
+pub fn is_push_or_unshift_identifier(ast: &Ast, node: Node) -> bool {
+    let text = node.text(ast);
     text == "push" || text == "unshift"
 }
 
 // Go: ast/utilities.go:364 IsBooleanLiteral
-pub fn is_boolean_literal(node: Node) -> bool {
-    node.kind() == SyntaxKind::TrueKeyword || node.kind() == SyntaxKind::FalseKeyword
+pub fn is_boolean_literal(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TrueKeyword || node.kind(ast) == SyntaxKind::FalseKeyword
 }
 
 // Go: ast/utilities.go:368 IsLiteralExpression
-pub fn is_literal_expression(node: Node) -> bool {
-    is_literal_kind(node.kind())
+pub fn is_literal_expression(ast: &Ast, node: Node) -> bool {
+    is_literal_kind(node.kind(ast))
 }
 
 // Go: ast/utilities.go:372 IsStringLiteralLike
-pub fn is_string_literal_like(node: Node) -> bool {
+pub fn is_string_literal_like(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
     )
 }
 
 // Go: ast/utilities.go:380 IsStringOrNumericLiteralLike
 // PERF: binderview1. The kind is read once (see `is_access_expression`).
-pub fn is_string_or_numeric_literal_like(node: Node) -> bool {
+pub fn is_string_or_numeric_literal_like(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::StringLiteral
             | SyntaxKind::NoSubstitutionTemplateLiteral
             | SyntaxKind::NumericLiteral
@@ -986,11 +996,11 @@ pub fn is_string_or_numeric_literal_like(node: Node) -> bool {
 }
 
 // Go: ast/utilities.go:384 IsSignedNumericLiteral
-pub fn is_signed_numeric_literal(node: Node) -> bool {
-    if node.kind() == SyntaxKind::PrefixUnaryExpression {
-        return (node.operator() == SyntaxKind::PlusToken
-            || node.operator() == SyntaxKind::MinusToken)
-            && is_numeric_literal(node.operand());
+pub fn is_signed_numeric_literal(ast: &Ast, node: Node) -> bool {
+    if node.kind(ast) == SyntaxKind::PrefixUnaryExpression {
+        return (node.operator(ast) == SyntaxKind::PlusToken
+            || node.operator(ast) == SyntaxKind::MinusToken)
+            && is_numeric_literal(ast, node.operand(ast));
     }
     false
 }
@@ -1002,28 +1012,28 @@ pub fn is_signed_numeric_literal(node: Node) -> bool {
 // (`Node::parser_flags`), so most nodes load neither their flags nor their
 // binder data.
 // PERF: noderef1 G2. The kind and the flags through one view (`NodeRef`).
-pub fn is_optional_chain(node: Node) -> bool {
-    let node = NodeRef::new(node);
+pub fn is_optional_chain(ast: &Ast, node: Node) -> bool {
+    let node = NodeRef::new(ast, node);
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::PropertyAccessExpression
             | SyntaxKind::ElementAccessExpression
             | SyntaxKind::CallExpression
             | SyntaxKind::NonNullExpression
-    ) && !node.parser_flags(NodeFlags::OPTIONAL_CHAIN).is_empty()
+    ) && !node.parser_flags(ast, NodeFlags::OPTIONAL_CHAIN).is_empty()
 }
 
 // Go: ast/utilities.go:406 getQuestionDotToken
-fn get_question_dot_token(node: Node) -> Node {
-    node.question_dot_token()
+fn get_question_dot_token(ast: &Ast, node: Node) -> Node {
+    node.question_dot_token(ast)
 }
 
 // Determines if node is the root expression of an OptionalChain
 // Go: ast/utilities.go:411 IsOptionalChainRoot
-pub fn is_optional_chain_root(node: Node) -> bool {
-    is_optional_chain(node)
-        && !is_non_null_expression(node)
-        && get_question_dot_token(node).is_some()
+pub fn is_optional_chain_root(ast: &Ast, node: Node) -> bool {
+    is_optional_chain(ast, node)
+        && !is_non_null_expression(ast, node)
+        && get_question_dot_token(ast, node).is_some()
 }
 
 // Determines whether a node is the outermost `OptionalChain` in an ECMAScript `OptionalExpression`:
@@ -1036,28 +1046,28 @@ pub fn is_optional_chain_root(node: Node) -> bool {
 //  5. For `a?.(b?.c).d`, both `b?.c` and `a?.(b?.c)d` are outermost (`c` is the end of the chain starting at `b`, and `d` is
 //     the end of the chain starting at `a?.`)
 // Go: ast/utilities.go:424 IsOutermostOptionalChain
-pub fn is_outermost_optional_chain(node: Node) -> bool {
-    let parent = node.parent();
-    !is_optional_chain(parent) || // cases 1, 2, and 3
-        is_optional_chain_root(parent) || // case 4
-        node != parent.expression() // case 5
+pub fn is_outermost_optional_chain(ast: &Ast, node: Node) -> bool {
+    let parent = node.parent(ast);
+    !is_optional_chain(ast, parent) || // cases 1, 2, and 3
+        is_optional_chain_root(ast, parent) || // case 4
+        node != parent.expression(ast) // case 5
 }
 
 // Determines whether a node is the expression preceding an optional chain (i.e. `a` in `a?.b`).
 // Go: ast/utilities.go:432 IsExpressionOfOptionalChainRoot
-pub fn is_expression_of_optional_chain_root(node: Node) -> bool {
-    is_optional_chain_root(node.parent()) && node.parent().expression() == node
+pub fn is_expression_of_optional_chain_root(ast: &Ast, node: Node) -> bool {
+    is_optional_chain_root(ast, node.parent(ast)) && node.parent(ast).expression(ast) == node
 }
 
 // Go: ast/utilities.go:436 IsNullishCoalesce
-pub fn is_nullish_coalesce(node: Node) -> bool {
-    node.kind() == SyntaxKind::BinaryExpression
-        && node.operator_token().kind() == SyntaxKind::QuestionQuestionToken
+pub fn is_nullish_coalesce(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::BinaryExpression
+        && node.operator_token(ast).kind(ast) == SyntaxKind::QuestionQuestionToken
 }
 
 // Go: ast/utilities.go:440 IsAssertionExpression
-pub fn is_assertion_expression(node: Node) -> bool {
-    let kind = node.kind();
+pub fn is_assertion_expression(ast: &Ast, node: Node) -> bool {
+    let kind = node.kind(ast);
     kind == SyntaxKind::TypeAssertionExpression || kind == SyntaxKind::AsExpression
 }
 
@@ -1101,12 +1111,12 @@ fn is_left_hand_side_expression_kind(kind: SyntaxKind) -> bool {
 // PERF: binderview1. The kind is read once. Only a PartiallyEmittedExpression
 // is an outer expression of `OEK_PARTIALLY_EMITTED_EXPRESSIONS`, so any other
 // node is its own `SkipPartiallyEmittedExpressions`.
-pub fn is_left_hand_side_expression(node: Node) -> bool {
-    let kind = node.kind();
+pub fn is_left_hand_side_expression(ast: &Ast, node: Node) -> bool {
+    let kind = node.kind(ast);
     if kind != SyntaxKind::PartiallyEmittedExpression {
         return is_left_hand_side_expression_kind(kind);
     }
-    is_left_hand_side_expression_kind(skip_partially_emitted_expressions(node).kind())
+    is_left_hand_side_expression_kind(skip_partially_emitted_expressions(ast, node).kind(ast))
 }
 
 // Go: ast/utilities.go:464 isUnaryExpressionKind
@@ -1125,8 +1135,8 @@ fn is_unary_expression_kind(kind: SyntaxKind) -> bool {
 
 // Determines whether a node is a UnaryExpression based only on its kind.
 // Go: ast/utilities.go:479 IsUnaryExpression
-pub fn is_unary_expression(node: Node) -> bool {
-    is_unary_expression_kind(skip_partially_emitted_expressions(node).kind())
+pub fn is_unary_expression(ast: &Ast, node: Node) -> bool {
+    is_unary_expression_kind(skip_partially_emitted_expressions(ast, node).kind(ast))
 }
 
 // Go: ast/utilities.go:483 isExpressionKind
@@ -1147,13 +1157,13 @@ fn is_expression_kind(kind: SyntaxKind) -> bool {
 
 // Determines whether a node is an expression based only on its kind.
 // Go: ast/utilities.go:500 IsExpression
-pub fn is_expression(node: Node) -> bool {
-    is_expression_kind(skip_partially_emitted_expressions(node).kind())
+pub fn is_expression(ast: &Ast, node: Node) -> bool {
+    is_expression_kind(skip_partially_emitted_expressions(ast, node).kind(ast))
 }
 
 // Go: ast/utilities.go:512 IsIterationStatement
-pub fn is_iteration_statement(node: Node, look_in_labeled_statements: bool) -> bool {
-    match node.kind() {
+pub fn is_iteration_statement(ast: &Ast, node: Node, look_in_labeled_statements: bool) -> bool {
+    match node.kind(ast) {
         SyntaxKind::ForStatement
         | SyntaxKind::ForInStatement
         | SyntaxKind::ForOfStatement
@@ -1161,7 +1171,7 @@ pub fn is_iteration_statement(node: Node, look_in_labeled_statements: bool) -> b
         | SyntaxKind::WhileStatement => true,
         SyntaxKind::LabeledStatement => {
             look_in_labeled_statements
-                && is_iteration_statement(node.statement(), look_in_labeled_statements)
+                && is_iteration_statement(ast, node.statement(ast), look_in_labeled_statements)
         }
         _ => false,
     }
@@ -1171,9 +1181,9 @@ pub fn is_iteration_statement(node: Node, look_in_labeled_statements: bool) -> b
 // Go: ast/utilities.go:528 IsAccessExpression
 // PERF: binderview1. The kind is read once: a kind read is a store lookup
 // that the compiler does not merge with a second one.
-pub fn is_access_expression(node: Node) -> bool {
+pub fn is_access_expression(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
     )
 }
@@ -1249,9 +1259,9 @@ pub fn is_function_like_declaration_kind(kind: SyntaxKind) -> bool {
 
 // Determines if a node is function-like (but is not a signature declaration)
 // Go: ast/utilities.go:547 IsFunctionLikeDeclaration
-pub fn is_function_like_declaration(node: Node) -> bool {
+pub fn is_function_like_declaration(ast: &Ast, node: Node) -> bool {
     // TODO(rbuckton): Move `node != nil` test to call sites
-    node.is_some() && is_function_like_declaration_kind(node.kind())
+    node.is_some() && is_function_like_declaration_kind(node.kind(ast))
 }
 
 // Go: ast/utilities.go:552 IsFunctionLikeKind
@@ -1263,37 +1273,37 @@ pub fn is_function_like_kind(kind: SyntaxKind) -> bool {
 // Determines if a node is function- or signature-like.
 // Go: ast/utilities.go:567 IsFunctionLike
 #[inline]
-pub fn is_function_like(node: Node) -> bool {
+pub fn is_function_like(ast: &Ast, node: Node) -> bool {
     // TODO(rbuckton): Move `node != nil` test to call sites
-    node.is_some() && is_function_like_kind(node.kind())
+    node.is_some() && is_function_like_kind(node.kind(ast))
 }
 
 // Go: ast/utilities.go:572 IsFunctionLikeOrClassStaticBlockDeclaration
-pub fn is_function_like_or_class_static_block_declaration(node: Node) -> bool {
-    node.is_some() && (is_function_like(node) || is_class_static_block_declaration(node))
+pub fn is_function_like_or_class_static_block_declaration(ast: &Ast, node: Node) -> bool {
+    node.is_some() && (is_function_like(ast, node) || is_class_static_block_declaration(ast, node))
 }
 
 // Go: ast/utilities.go:576 IsFunctionOrSourceFile
-pub fn is_function_or_source_file(node: Node) -> bool {
-    is_function_like(node) || is_source_file(node)
+pub fn is_function_or_source_file(ast: &Ast, node: Node) -> bool {
+    is_function_like(ast, node) || is_source_file(ast, node)
 }
 
 // Go: ast/utilities.go:580 IsClassLike
-pub fn is_class_like(node: Node) -> bool {
-    node.kind() == SyntaxKind::ClassDeclaration || node.kind() == SyntaxKind::ClassExpression
+pub fn is_class_like(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ClassDeclaration || node.kind(ast) == SyntaxKind::ClassExpression
 }
 
 // Go: ast/utilities.go:584 IsClassOrInterfaceLike
-pub fn is_class_or_interface_like(node: Node) -> bool {
-    node.kind() == SyntaxKind::ClassDeclaration
-        || node.kind() == SyntaxKind::ClassExpression
-        || node.kind() == SyntaxKind::InterfaceDeclaration
+pub fn is_class_or_interface_like(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ClassDeclaration
+        || node.kind(ast) == SyntaxKind::ClassExpression
+        || node.kind(ast) == SyntaxKind::InterfaceDeclaration
 }
 
 // Go: ast/utilities.go:588 IsClassElement
-pub fn is_class_element(node: Node) -> bool {
+pub fn is_class_element(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::Constructor
             | SyntaxKind::PropertyDeclaration
             | SyntaxKind::MethodDeclaration
@@ -1306,9 +1316,9 @@ pub fn is_class_element(node: Node) -> bool {
 }
 
 // Go: ast/utilities.go:603 IsMethodOrAccessor
-pub fn is_method_or_accessor(node: Node) -> bool {
+pub fn is_method_or_accessor(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
     )
 }
@@ -1324,26 +1334,26 @@ static PRIVATE_IDENTIFIER_CLASS_ELEMENT_KINDS: KindSet = KindSet::of(&[
 
 // Go: ast/utilities.go:611 IsPrivateIdentifierClassElementDeclaration
 #[inline]
-pub fn is_private_identifier_class_element_declaration(node: Node) -> bool {
+pub fn is_private_identifier_class_element_declaration(ast: &Ast, node: Node) -> bool {
     // PERF: one kind lookup for `IsPropertyDeclaration || IsMethodOrAccessor`.
-    PRIVATE_IDENTIFIER_CLASS_ELEMENT_KINDS.contains(node.kind())
-        && is_private_identifier(node.name())
+    PRIVATE_IDENTIFIER_CLASS_ELEMENT_KINDS.contains(node.kind(ast))
+        && is_private_identifier(ast, node.name(ast))
 }
 
 // Go: ast/utilities.go:615 IsObjectLiteralOrClassExpressionMethodOrAccessor
-pub fn is_object_literal_or_class_expression_method_or_accessor(node: Node) -> bool {
-    let kind = node.kind();
+pub fn is_object_literal_or_class_expression_method_or_accessor(ast: &Ast, node: Node) -> bool {
+    let kind = node.kind(ast);
     (kind == SyntaxKind::MethodDeclaration
         || kind == SyntaxKind::GetAccessor
         || kind == SyntaxKind::SetAccessor)
-        && (node.parent().kind() == SyntaxKind::ObjectLiteralExpression
-            || node.parent().kind() == SyntaxKind::ClassExpression)
+        && (node.parent(ast).kind(ast) == SyntaxKind::ObjectLiteralExpression
+            || node.parent(ast).kind(ast) == SyntaxKind::ClassExpression)
 }
 
 // Go: ast/utilities.go:621 IsTypeElement
-pub fn is_type_element(node: Node) -> bool {
+pub fn is_type_element(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::ConstructSignature
             | SyntaxKind::CallSignature
             | SyntaxKind::PropertySignature
@@ -1356,9 +1366,9 @@ pub fn is_type_element(node: Node) -> bool {
 }
 
 // Go: ast/utilities.go:636 IsObjectLiteralElement
-pub fn is_object_literal_element(node: Node) -> bool {
+pub fn is_object_literal_element(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::PropertyAssignment
             | SyntaxKind::ShorthandPropertyAssignment
             | SyntaxKind::SpreadAssignment
@@ -1369,22 +1379,22 @@ pub fn is_object_literal_element(node: Node) -> bool {
 }
 
 // Go: ast/utilities.go:649 IsObjectLiteralMethod
-pub fn is_object_literal_method(node: Node) -> bool {
+pub fn is_object_literal_method(ast: &Ast, node: Node) -> bool {
     node.is_some()
-        && node.kind() == SyntaxKind::MethodDeclaration
-        && node.parent().kind() == SyntaxKind::ObjectLiteralExpression
+        && node.kind(ast) == SyntaxKind::MethodDeclaration
+        && node.parent(ast).kind(ast) == SyntaxKind::ObjectLiteralExpression
 }
 
 // Go: ast/utilities.go:653 IsAutoAccessorPropertyDeclaration
-pub fn is_auto_accessor_property_declaration(node: Node) -> bool {
-    is_property_declaration(node) && has_accessor_modifier(node)
+pub fn is_auto_accessor_property_declaration(ast: &Ast, node: Node) -> bool {
+    is_property_declaration(ast, node) && has_accessor_modifier(ast, node)
 }
 
 // Go: ast/utilities.go:657 IsParameterPropertyDeclaration
-pub fn is_parameter_property_declaration(node: Node, parent: Node) -> bool {
-    is_parameter_declaration(node)
-        && has_syntactic_modifier(node, ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
-        && parent.kind() == SyntaxKind::Constructor
+pub fn is_parameter_property_declaration(ast: &Ast, node: Node, parent: Node) -> bool {
+    is_parameter_declaration(ast, node)
+        && has_syntactic_modifier(ast, node, ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
+        && parent.kind(ast) == SyntaxKind::Constructor
 }
 
 // The kinds of Go `isDeclarationStatementKind` (ast/utilities.go:628).
@@ -1416,8 +1426,8 @@ fn is_declaration_statement_kind(kind: SyntaxKind) -> bool {
 //
 // NOTE: ECMA262 would just call this a Declaration
 // Go: ast/utilities.go:702 IsDeclarationStatement
-pub fn is_declaration_statement(node: Node) -> bool {
-    is_declaration_statement_kind(node.kind())
+pub fn is_declaration_statement(ast: &Ast, node: Node) -> bool {
+    is_declaration_statement_kind(node.kind(ast))
 }
 
 // The kinds of Go `isStatementKindButNotDeclarationKind` (ast/utilities.go:657).
@@ -1461,8 +1471,8 @@ fn is_statement_kind_but_not_declaration_kind(kind: SyntaxKind) -> bool {
 //
 // NOTE: ECMA262 would just call this a Statement
 // Go: ast/utilities.go:736 IsStatementButNotDeclaration
-pub fn is_statement_but_not_declaration(node: Node) -> bool {
-    is_statement_kind_but_not_declaration_kind(node.kind())
+pub fn is_statement_but_not_declaration(ast: &Ast, node: Node) -> bool {
+    is_statement_kind_but_not_declaration_kind(node.kind(ast))
 }
 
 // Determines whether a node is a Statement. Ideally this does not use Parent pointers, but it may use
@@ -1471,8 +1481,8 @@ pub fn is_statement_but_not_declaration(node: Node) -> bool {
 // NOTE: ECMA262 would call this either a StatementListItem or ModuleListItem
 // Go: ast/utilities.go:744 IsStatement
 #[inline]
-pub fn is_statement(node: Node) -> bool {
-    is_statement_ref(NodeRef::new(node))
+pub fn is_statement(ast: &Ast, node: Node) -> bool {
+    is_statement_ref(ast, NodeRef::new(ast, node))
 }
 
 /// `is_statement` on the view of the node.
@@ -1480,9 +1490,9 @@ pub fn is_statement(node: Node) -> bool {
 // isDeclarationStatementKind(kind)`. Neither list holds `Block`. noderef1
 // G2: the Block test reads the parent through the view (`NodeRef`).
 #[inline]
-pub fn is_statement_ref(node: NodeRef) -> bool {
-    let kind = node.kind();
-    STATEMENT_KINDS.contains(kind) || kind == SyntaxKind::Block && is_block_statement_ref(node)
+pub fn is_statement_ref(ast: &Ast, node: NodeRef) -> bool {
+    let kind = node.kind(ast);
+    STATEMENT_KINDS.contains(kind) || kind == SyntaxKind::Block && is_block_statement_ref(ast, node)
 }
 
 // Determines whether a node is a BlockStatement. If parents are available, this ensures the Block is
@@ -1490,50 +1500,53 @@ pub fn is_statement_ref(node: NodeRef) -> bool {
 // Go: ast/utilities.go:751 isBlockStatement
 // PERF: noderef1 G2. The node and its parent are read through one view
 // (`NodeRef`): one registry lookup, where the Go reads made eight.
-fn is_block_statement_ref(node: NodeRef) -> bool {
-    if node.kind() != SyntaxKind::Block {
+fn is_block_statement_ref(ast: &Ast, node: NodeRef) -> bool {
+    if node.kind(ast) != SyntaxKind::Block {
         return false;
     }
-    let parent = node.parent();
+    let parent = node.parent(ast);
     if parent.is_some()
         && matches!(
-            parent.kind(),
+            parent.kind(ast),
             SyntaxKind::TryStatement | SyntaxKind::CatchClause
         )
     {
         return false;
     }
     // `!is_function_block(node)`: `node` is a Block.
-    !(parent.is_some() && is_function_like_kind(parent.kind()))
+    !(parent.is_some() && is_function_like_kind(parent.kind(ast)))
 }
 
 // Determines whether a node is the Block-like body of a function by walking the parent of the node
 // Go: ast/utilities.go:762 IsFunctionBlock
 // PERF: noderef1 G2. One view (`NodeRef`) for the node and its parent.
-pub fn is_function_block(node: Node) -> bool {
+pub fn is_function_block(ast: &Ast, node: Node) -> bool {
     if node.is_nil() {
         return false;
     }
-    let node = NodeRef::new(node);
-    node.kind() == SyntaxKind::Block && {
-        let parent = node.parent();
-        parent.is_some() && is_function_like_kind(parent.kind())
+    let node = NodeRef::new(ast, node);
+    node.kind(ast) == SyntaxKind::Block && {
+        let parent = node.parent(ast);
+        parent.is_some() && is_function_like_kind(parent.kind(ast))
     }
 }
 
 // Go: ast/utilities.go:766 IsBlockOrCatchScoped
 // PERF: lsshells M3 repair. `BLOCK_SCOPED` has no binder bit, so the walk
 // reads no binder data (`get_combined_parser_flags`).
-pub fn is_block_or_catch_scoped(declaration: Node) -> bool {
-    !get_combined_parser_flags(declaration, NodeFlags::BLOCK_SCOPED).is_empty()
-        || is_catch_clause_variable_declaration_or_binding_element(declaration)
+pub fn is_block_or_catch_scoped(ast: &Ast, declaration: Node) -> bool {
+    !get_combined_parser_flags(ast, declaration, NodeFlags::BLOCK_SCOPED).is_empty()
+        || is_catch_clause_variable_declaration_or_binding_element(ast, declaration)
 }
 
 // Go: ast/utilities.go:770 IsCatchClauseVariableDeclarationOrBindingElement
-pub fn is_catch_clause_variable_declaration_or_binding_element(declaration: Node) -> bool {
-    let node = get_root_declaration(declaration);
-    node.kind() == SyntaxKind::VariableDeclaration
-        && node.parent().kind() == SyntaxKind::CatchClause
+pub fn is_catch_clause_variable_declaration_or_binding_element(
+    ast: &Ast,
+    declaration: Node,
+) -> bool {
+    let node = get_root_declaration(ast, declaration);
+    node.kind(ast) == SyntaxKind::VariableDeclaration
+        && node.parent(ast).kind(ast) == SyntaxKind::CatchClause
 }
 
 // Go: ast/utilities.go:775 IsTypeNodeKind
@@ -1564,8 +1577,8 @@ pub fn is_type_node_kind(kind: SyntaxKind) -> bool {
 }
 
 // Go: ast/utilities.go:800 IsTypeNode
-pub fn is_type_node(node: Node) -> bool {
-    is_type_node_kind(node.kind())
+pub fn is_type_node(ast: &Ast, node: Node) -> bool {
+    is_type_node_kind(node.kind(ast))
 }
 
 // Go: ast/utilities.go:804 IsJSDocKind
@@ -1575,9 +1588,9 @@ pub fn is_js_doc_kind(kind: SyntaxKind) -> bool {
 }
 
 // Go: ast/utilities.go:816 IsPrologueDirective
-pub fn is_prologue_directive(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExpressionStatement
-        && node.expression().kind() == SyntaxKind::StringLiteral
+pub fn is_prologue_directive(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExpressionStatement
+        && node.expression(ast).kind(ast) == SyntaxKind::StringLiteral
 }
 
 // PORT: `crate::flags` defines the single-bit `OEK*` consts. The composite
@@ -1600,8 +1613,8 @@ impl OuterExpressionKinds {
 
 // Determines whether node is an "outer expression" of the provided kinds
 // Go: ast/utilities.go:840 IsOuterExpression
-pub fn is_outer_expression(node: Node, kinds: OuterExpressionKinds) -> bool {
-    match node.kind() {
+pub fn is_outer_expression(ast: &Ast, node: Node, kinds: OuterExpressionKinds) -> bool {
+    match node.kind(ast) {
         SyntaxKind::ParenthesizedExpression => {
             return kinds.intersects(OuterExpressionKinds::OEK_PARENTHESES);
         }
@@ -1631,7 +1644,7 @@ pub fn is_outer_expression(node: Node, kinds: OuterExpressionKinds) -> bool {
                 OuterExpressionKinds::OEK_ASSIGNMENTS | OuterExpressionKinds::OEK_COMMA,
             ) =>
         {
-            match node.operator_token().kind() {
+            match node.operator_token(ast).kind(ast) {
                 SyntaxKind::EqualsToken => {
                     return kinds.intersects(OuterExpressionKinds::OEK_ASSIGNMENTS);
                 }
@@ -1648,13 +1661,13 @@ pub fn is_outer_expression(node: Node, kinds: OuterExpressionKinds) -> bool {
 
 // Descends into an expression, skipping past "outer expressions" of the provided kinds
 // Go: ast/utilities.go:866 SkipOuterExpressions
-pub fn skip_outer_expressions(node: Node, kinds: OuterExpressionKinds) -> Node {
+pub fn skip_outer_expressions(ast: &Ast, node: Node, kinds: OuterExpressionKinds) -> Node {
     let mut node = node;
-    while is_outer_expression(node, kinds) {
-        if is_binary_expression(node) {
-            node = node.right();
+    while is_outer_expression(ast, node, kinds) {
+        if is_binary_expression(ast, node) {
+            node = node.right(ast);
         } else {
-            node = node.expression();
+            node = node.expression(ast);
         }
     }
     node
@@ -1662,22 +1675,23 @@ pub fn skip_outer_expressions(node: Node, kinds: OuterExpressionKinds) -> Node {
 
 // Skips past the parentheses of an expression
 // Go: ast/utilities.go:878 SkipParentheses
-pub fn skip_parentheses(node: Node) -> Node {
-    skip_outer_expressions(node, OuterExpressionKinds::OEK_PARENTHESES)
+pub fn skip_parentheses(ast: &Ast, node: Node) -> Node {
+    skip_outer_expressions(ast, node, OuterExpressionKinds::OEK_PARENTHESES)
 }
 
 // Go: ast/utilities.go:882 SkipTypeParentheses
-pub fn skip_type_parentheses(node: Node) -> Node {
+pub fn skip_type_parentheses(ast: &Ast, node: Node) -> Node {
     let mut node = node;
-    while is_parenthesized_type_node(node) {
-        node = node.type_();
+    while is_parenthesized_type_node(ast, node) {
+        node = node.type_(ast);
     }
     node
 }
 
 // Go: ast/utilities.go:889 SkipPartiallyEmittedExpressions
-pub fn skip_partially_emitted_expressions(node: Node) -> Node {
+pub fn skip_partially_emitted_expressions(ast: &Ast, node: Node) -> Node {
     skip_outer_expressions(
+        ast,
         node,
         OuterExpressionKinds::OEK_PARTIALLY_EMITTED_EXPRESSIONS,
     )
@@ -1685,20 +1699,20 @@ pub fn skip_partially_emitted_expressions(node: Node) -> Node {
 
 // Walks up the parents of a parenthesized expression to find the containing node
 // Go: ast/utilities.go:894 WalkUpParenthesizedExpressions
-pub fn walk_up_parenthesized_expressions(node: Node) -> Node {
+pub fn walk_up_parenthesized_expressions(ast: &Ast, node: Node) -> Node {
     let mut node = node;
-    while node.is_some() && node.kind() == SyntaxKind::ParenthesizedExpression {
-        node = node.parent();
+    while node.is_some() && node.kind(ast) == SyntaxKind::ParenthesizedExpression {
+        node = node.parent(ast);
     }
     node
 }
 
 // Walks up the parents of a parenthesized type to find the containing node
 // Go: ast/utilities.go:902 WalkUpParenthesizedTypes
-pub fn walk_up_parenthesized_types(node: Node) -> Node {
+pub fn walk_up_parenthesized_types(ast: &Ast, node: Node) -> Node {
     let mut node = node;
-    while node.is_some() && node.kind() == SyntaxKind::ParenthesizedType {
-        node = node.parent();
+    while node.is_some() && node.kind(ast) == SyntaxKind::ParenthesizedType {
+        node = node.parent(ast);
     }
     node
 }
@@ -1708,24 +1722,24 @@ pub fn walk_up_parenthesized_types(node: Node) -> Node {
 // PORT: a frozen store node whose parent walk ends at its store root gets
 // that root in O(1) (`ast::store::frozen_source_file_of_node`). Other nodes
 // (synthetic nodes, nodes before the freeze) walk the parents like Go.
-pub fn get_source_file_of_node(node: Node) -> Node {
-    if let Some(root) = frozen_source_file_of_node(node) {
-        debug_assert_eq!(root, walk_to_source_file(node));
+pub fn get_source_file_of_node(ast: &Ast, node: Node) -> Node {
+    if let Some(root) = frozen_source_file_of_node(ast, node) {
+        debug_assert_eq!(root, walk_to_source_file(ast, node));
         return root;
     }
-    walk_to_source_file(node)
+    walk_to_source_file(ast, node)
 }
 
 /// The Go `GetSourceFileOfNode` parent walk.
 // PERF: noderef1 G2. Through views (`NodeRef`): no registry lookup for a
 // parent in the same store.
-fn walk_to_source_file(node: Node) -> Node {
-    let mut node = NodeRef::new(node);
+fn walk_to_source_file(ast: &Ast, node: Node) -> Node {
+    let mut node = NodeRef::new(ast, node);
     while node.is_some() {
-        if node.kind() == SyntaxKind::SourceFile {
+        if node.kind(ast) == SyntaxKind::SourceFile {
             return node.node();
         }
-        node = node.parent();
+        node = node.parent(ast);
     }
     Node::NIL
 }
@@ -1909,10 +1923,11 @@ mod binary_view_tests {
     /// build takes the store build lock (`crate::test_lock`).
     #[test]
     fn binary_view_reads_what_the_accessors_read() {
+        let ast = Ast::registry();
         let plain = new_file_store("/binaryview/a.ts", "x = y;");
         let aliased = new_file_store("/binaryview/b.ts", "x + s;");
         let make = |file: usize, operator: SyntaxKind, right: Node| {
-            let f = NodeFactory::for_file(file);
+            let f = NodeFactory::for_file(ast, file);
             let left = f.new_identifier("x");
             let operator_token = f.new_token(operator);
             f.new_binary_expression(left, operator_token, right)
@@ -1920,41 +1935,41 @@ mod binary_view_tests {
         let a = make(
             plain,
             SyntaxKind::EqualsToken,
-            NodeFactory::for_file(plain).new_identifier("y"),
+            NodeFactory::for_file(ast, plain).new_identifier("y"),
         );
         let b = make(
             aliased,
             SyntaxKind::PlusToken,
-            NodeFactory::new().new_identifier("s"),
+            NodeFactory::new(ast).new_identifier("s"),
         );
         let check = |when: &str| {
             for n in [a, b] {
-                let operator_token = n.operator_token();
+                let operator_token = n.operator_token(ast);
                 let read = BinaryView {
-                    left: n.left(),
+                    left: n.left(ast),
                     operator_token,
-                    operator: operator_token.kind(),
-                    right: n.right(),
+                    operator: operator_token.kind(ast),
+                    right: n.right(ast),
                 };
-                assert_eq!(BinaryView::new(n), read, "{when}");
-                assert_eq!(BinaryView::with_ids(n, None), read, "{when}");
+                assert_eq!(BinaryView::new(ast, n), read, "{when}");
+                assert_eq!(BinaryView::with_ids(ast, n, None), read, "{when}");
             }
         };
         check("built");
-        freeze_file_store(plain);
-        freeze_file_store(aliased);
-        crate::program::publish_parsed_files("/");
-        assert!(frozen_store_ast_node(a).is_some(), "a is published");
+        freeze_file_store(ast, plain);
+        freeze_file_store(ast, aliased);
+        crate::program::publish_parsed_files(ast, "/");
+        assert!(frozen_store_ast_node(ast, a).is_some(), "a is published");
         assert!(matches!(
-            frozen_store_ids(plain),
+            frozen_store_ids(ast, plain),
             Some(FrozenIds::Direct { .. })
         ));
         assert!(matches!(
-            frozen_store_ids(aliased),
+            frozen_store_ids(ast, aliased),
             Some(FrozenIds::Records { .. })
         ));
         check("published");
-        assert_eq!(BinaryView::new(a).operator, SyntaxKind::EqualsToken);
-        assert_eq!(BinaryView::new(b).operator, SyntaxKind::PlusToken);
+        assert_eq!(BinaryView::new(ast, a).operator, SyntaxKind::EqualsToken);
+        assert_eq!(BinaryView::new(ast, b).operator, SyntaxKind::PlusToken);
     }
 }

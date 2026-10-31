@@ -853,6 +853,7 @@ impl FlatKey for TypeId {
 //   (see `FlowState`).
 // - `ast.NodeId` map keys are `Node` handles.
 pub struct Checker {
+    pub(crate) ast: &'static Ast,
     pub id: u32,
     pub program: &'static GoProgram,
     pub compiler_options: std::sync::Arc<CompilerOptions>,
@@ -1355,20 +1356,25 @@ impl Checker {
 // PORT: Go `make(map...)` initializations are the `Default` values in the
 // struct literal; Go nil fields not set here keep their nil value.
 impl Checker {
-    pub fn new(checker_index: usize) -> Checker {
-        bind_all();
-        Self::with_symbols(checker_index, crate::program::bound_symbols().for_checker())
+    pub fn new(ast: &'static Ast, checker_index: usize) -> Checker {
+        bind_all(ast);
+        Self::with_symbols(
+            ast,
+            checker_index,
+            crate::program::bound_symbols().for_checker(),
+        )
     }
 
     /// `new` with `symbols` as the checker's symbol arena: a checker copy
     /// (`SymbolArena::for_checker`) of a binder arena that holds the
     /// files of the current program, which is bound (`bind_all`).
-    pub fn with_symbols(checker_index: usize, symbols: SymbolArena) -> Checker {
+    pub fn with_symbols(ast: &'static Ast, checker_index: usize, symbols: SymbolArena) -> Checker {
         let program = prog();
         let compiler_options = &program.options;
-        let files: Vec<Node> = program.source_files().map(|f| f.root).collect();
+        let files: Vec<Node> = program.source_files(ast).map(|f| f.root).collect();
         let file_index_map = create_file_index_map(&files);
         let mut c = Checker {
+            ast,
             id: u32::try_from(checker_index + 1).expect("checker id overflow"),
             program,
             compiler_options: std::sync::Arc::clone(compiler_options),
@@ -1465,7 +1471,7 @@ impl Checker {
             merged_symbols: FxHashMap::default(),
             merged_exports_checked: FxHashSet::default(),
             // Go leaves `factory` as the zero `ast.NodeFactory`.
-            factory: NodeFactory::new(),
+            factory: NodeFactory::new(ast),
             node_links: LinkStore::default(),
             signature_links: LinkStore::default(),
             symbol_node_links: LinkStore::default(),
@@ -1718,6 +1724,7 @@ impl Checker {
             usize::try_from(c.count_global_symbols(&c.files)).expect("negative symbol count");
         c.globals = c.symbols.new_table_with_capacity(global_symbol_count);
         c.evaluate = new_evaluator(
+            ast,
             Rc::new(
                 |c: &mut Checker, expr: Node, location: Node| -> EvaluatorResult {
                     c.evaluate_entity(expr, location)

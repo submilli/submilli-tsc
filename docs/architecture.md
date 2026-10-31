@@ -91,7 +91,8 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
   `Parser`, `Printer`, both `NodeFactory`s, `EmitContext`, `PseudoChecker`,
   `NameResolver`, `NameGenerator`, `NodeVisitor`, `TypeWriterWalker` and
   `FileLoader`, the set the trial needed, without its `NewProgram`, which becomes
-  the owner.
+  the owner. The printer's `NodeFactory` reads the field of the `ast::NodeFactory`
+  it holds (`base`) through `Deref`.
 - **Free functions and helpers take `ast: &Ast`.** That is how Go's implicit
   global becomes visible, and it is the whole cost of the model: 1,680
   signatures and about 14,300 call sites
@@ -110,7 +111,9 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
   (`Rc<dyn Fn ..>`) that captures the context gets `+ 'a` on its `dyn` type.
 - **A list handle read at each use carries the owner** (`NodeSlice<'a>`), so
   `for child in node.statements(ast)` stays a plain loop; an iterator's `next`
-  has no parameter to take it from. A stored list stays a `NodeList` id.
+  has no parameter to take it from. The variants that read a store or an arena
+  hold it, so `NodeSlice::NIL` and `from_nodes` need none. A stored list stays a
+  `NodeList` id.
 - **Traits that cannot take a parameter** (`Display`, `Hash`, `Ord`, `Iterator`)
   do not read the owner. `Name` loses `Deref<Target = str>`, `Display` and its
   text `Ord`: code asks `ast.names.text(name)`. Own traits (`ChildVisit`,
@@ -163,6 +166,7 @@ in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
+| AST context | `Ast` is a handle on `FILE_BLOCKS` and `HIGH_BLOCKS` (ARC-010): every node read takes it, a holder keeps `&'static Ast`, and a parameter is `&'static Ast` where a holder or a stored closure is made from it, directly or through a call. `Ast::registry()` gives it at the top of a compilation: the CLI's `main`, test roots and `COMMENT_RANGE_FACTORY` | `Program`, by `&'a` | ARC-002 |
 | Current program | `core::prog()`, `CURRENT`, `DEFAULT`, `MULTI`; 45 uses in 8 files, and 69 `program::` free functions read it | `Program`, by `&'a` | ARC-002 |
 | Program tables | `VersionTables` and the binder's `SymbolArena` per program, leaked with `GoProgram` since sharing went (ARC-009, D-052); a release frees the checker, the synthetic nodes and the frontend program | `Program` | ARC-002 |
 | Node records | `FILE_BLOCKS`, `HIGH_BLOCKS` statics; per-file columns leaked as `&'static`; `BUILD`, `ACTIVE` and `DETACHED` thread-locals while parsing | `Ast::files` | ARC-003 |
@@ -199,8 +203,8 @@ then does state move, one owner at a time.
 
 | Order | Issue | What | Size | Kind |
 |---|---|---|---|---|
-| 1 | ARC-010 | Thread `&Ast`, at first a `&'static` handle on the registry, as in the trial | 1,680 signatures, 14 holder fields, about 14,300 call sites; 13,677 lines added and 13,616 removed in 128 library files; about 630 test sites | Mechanical, `perf` |
-| 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | 131 signatures, about 240 call sites, 39 files; the 13 holders, 223 impl headers and the 12 stored closures that capture the context; 7 cells | Ownership |
+| 1 | ARC-010 | Thread `&Ast`, at first a `&'static` handle on the registry, as in the trial | Measured on the change: 1,831 library signatures (102 of them `&'static Ast`), 12 holder fields; 156 files. The figures of the trial were 1,680, 14 and 14,300 | Mechanical, `perf` |
+| 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | 131 signatures, about 240 call sites, 39 files; the 13 holders, about 220 impl headers and the 12 stored closures that capture the context; 7 cells | Ownership |
 | 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go | `ast/store.rs`, `ast/file_version.rs`; 38 cells | Ownership, `perf` |
 | 4 | ARC-004 | Synthetic nodes, per-file caches, ids | `ast/synthetic.rs`; 36 cells | Ownership, `perf` |
 | 5 | ARC-011 | The interner and lib names | About 500 `Name` sites; 18 cells | Ownership, `perf` |
@@ -212,7 +216,7 @@ on its own cells.
 
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
-cost of each step is in D-050: ARC-010 about +2% corpus CPU. For ARC-003 the owned
+cost of each step is in D-050 and, for ARC-010, in its work item. For ARC-003 the owned
 tier measured +15.5% corpus CPU and +3.3% project instructions with the pins it
 deletes still in place; that is a measurement, not a bound, because the cause of
 the gap is not traced, and ARC-003 traces it.
@@ -234,7 +238,10 @@ The trial established how to thread a parameter through this code base safely.
    `E0061`, so "no edit left" with errors means the count is not final.
 4. **Prove it with an erase check.** Delete the context from the result and
    compare with the base, ignoring whitespace. What remains is exactly the list
-   of non-mechanical edits for the reviewer. On the trial it was 171 diff lines of
+   of non-mechanical edits for the reviewer. The check must lex the source and
+   keep braces, `;`, literals and comments (`docs/research/ownership-trial/arc010/erase-tok.py`):
+   the ARC-010 review planted five edits that a regular expression normalizer did
+   not see. On the trial it was 171 diff lines of
    struct fields and closure wrappers, and no moved argument.
 5. **Keep the floor byte for byte.** Compare `results.tsv` with the base entry
    by entry, messages included.
@@ -270,6 +277,7 @@ section.
 | `*InferenceInfo` | `usize` into `inference_contexts[ctx].inferences`, with the context id |
 | `*diagnostics.Message` | `&'static Message` |
 | `int` | `i32` (`int64` is `i64`; a value that can pass 2^31 stays `i64`, such as `Parser::identifier_count`) |
+| `func(*ast.Node) bool` parameter | `impl FnMut(Node) -> bool`, or `fn(&Ast, Node) -> bool` for a Go function value |
 | `func(*Type) bool` parameter | `&mut dyn FnMut(&mut Checker, TypeId) -> bool` |
 | `map[K]V` | `FxHashMap<K, V>`; `IndexMap` where Go's iteration order reaches output |
 
@@ -295,6 +303,9 @@ every mapper and inference context of a run, so `TypeMapper` and
 
 ### AST reads
 
+- Every read takes the context first (`node.kind(ast)`), and the node read
+  macros (`by_data!`, `with_data!`, `list_of!`, ...) take it as their first
+  argument.
 - `Node` methods read a store node's record (kind, flags, parent, loc) without a
   borrow, and a synthetic node's slot in the synthetic arena.
 - `fields.rs` has one accessor per Go field, for every kind that has the field; a

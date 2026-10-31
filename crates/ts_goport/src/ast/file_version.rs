@@ -719,9 +719,9 @@ impl<T: ?Sized + std::fmt::Debug + 'static> std::fmt::Debug for FileRef<T> {
 // PORT: a `FileRef::Pinned` getter must be a plain function, so the part is
 // repeated in a non-capturing closure.
 macro_rules! go_file_ref {
-    ($file:expr, $key:expr, |$g:ident, $k:ident| $part:expr) => {{
+    ($ast:expr, $file:expr, $key:expr, |$g:ident, $k:ident| $part:expr) => {{
         let key: usize = $key;
-        match $crate::ast::go_file($file) {
+        match $crate::ast::go_file($ast, $file) {
             $crate::ast::FileRef::Static($g) => {
                 let $k = key;
                 $crate::ast::FileRef::Static(&$part)
@@ -1000,18 +1000,22 @@ mod tests {
     /// store). The thread holds the store build lock to its end
     /// (`crate::test_lock::hold`): the tests read the pin epoch, which other
     /// tests also use.
-    fn publish_pinned(name: &'static str, names: &[&str]) -> (Arc<FileVersion>, Weak<str>) {
+    fn publish_pinned(
+        ast: &'static Ast,
+        name: &'static str,
+        names: &[&str],
+    ) -> (Arc<FileVersion>, Weak<str>) {
         crate::test_lock::hold();
         let text = FileText::Shared(Arc::from(names.join(";")));
         let weak = text.weak().expect("a shared text");
         let file = super::super::store::new_file_store(name, text);
-        let factory = crate::ast::NodeFactory::for_file(file);
+        let factory = crate::ast::NodeFactory::for_file(ast, file);
         for identifier in names {
             factory.new_identifier(*identifier);
         }
-        super::super::store::freeze_file_store(file);
+        super::super::store::freeze_file_store(ast, file);
         let version = FileVersion::new(file);
-        crate::program::publish_parsed_files("/");
+        crate::program::publish_parsed_files(ast, "/");
         assert!(version.published().is_some(), "the version is published");
         drop(pinned_file_version(file).expect("the version is live"));
         (version, weak)
@@ -1025,10 +1029,11 @@ mod tests {
     // threads (DEL-006).
     #[test]
     fn a_pin_release_frees_the_versions_that_die_in_it() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let (small_version, small_text) = publish_pinned("/fv/small.ts", &["a"]);
-            let (big_version, big_text) = publish_pinned("/fv/big.ts", &["a", "b", "c", "d"]);
-            let (kept, kept_text) = publish_pinned("/fv/kept.ts", &["a", "b", "c", "d"]);
+            let (small_version, small_text) = publish_pinned(ast, "/fv/small.ts", &["a"]);
+            let (big_version, big_text) = publish_pinned(ast, "/fv/big.ts", &["a", "b", "c", "d"]);
+            let (kept, kept_text) = publish_pinned(ast, "/fv/kept.ts", &["a", "b", "c", "d"]);
             let [small, big] = [&small_version, &big_version].map(|version| version.file());
             let probes = [small, big, kept.file()].map(|file| {
                 file_version_probe(node(file)).expect("the pin of this thread holds the version")
@@ -1072,6 +1077,7 @@ mod tests {
     // (`crate::test_lock::hold`).
     #[test]
     fn a_pin_release_at_the_thread_end_frees_in_place() {
+        let ast = Ast::registry();
         let (probe, text) = std::thread::spawn(|| {
             // First, so its thread-local drops last, after the version dies.
             crate::test_lock::hold();
@@ -1079,7 +1085,7 @@ mod tests {
             // destructors run in the reverse order of the first uses, so
             // `LOCAL` drops the release while the pins are still there.
             PINS.with(|_| ());
-            let (version, text) = publish_pinned("/fv/end.ts", &["a"]);
+            let (version, text) = publish_pinned(ast, "/fv/end.ts", &["a"]);
             let file = version.file();
             drop(version);
             crate::gostd::local::keep_garbage();
@@ -1107,8 +1113,9 @@ mod tests {
     // thread holds the store build lock (`publish_pinned`).
     #[test]
     fn a_pin_release_takes_a_dying_version_out_of_the_registry() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let (version, text) = publish_pinned("/fv/registry.ts", &["a"]);
+            let (version, text) = publish_pinned(ast, "/fv/registry.ts", &["a"]);
             let file = version.file();
             drop(version);
             assert!(lock(&VERSIONS).contains_key(&file), "a live version");
@@ -1130,8 +1137,9 @@ mod tests {
     // with it. Its thread holds the store build lock (`publish_pinned`).
     #[test]
     fn a_pin_release_keeps_a_version_that_a_guard_shares() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let (version, text) = publish_pinned("/fv/guard.ts", &["a"]);
+            let (version, text) = publish_pinned(ast, "/fv/guard.ts", &["a"]);
             let file = version.file();
             let probe = file_version_probe(node(file)).expect("a live version");
             let guard = pinned_file_version(file).expect("the pin of this thread");

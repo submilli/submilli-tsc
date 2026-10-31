@@ -30,7 +30,10 @@ impl Checker {
     // Go result order is random. The symbol tables keep insertion order, so
     // this order is stable. Compare results with Go only after sorting.
     pub fn get_symbols_in_scope(&mut self, location: Node, meaning: SymbolFlags) -> Vec<SymbolId> {
-        if location.flags().intersects(NodeFlags::IN_WITH_STATEMENT) {
+        if location
+            .flags(self.ast)
+            .intersects(NodeFlags::IN_WITH_STATEMENT)
+        {
             // We cannot answer semantic questions within a with block, do not proceed any further
             return Vec::new();
         }
@@ -68,9 +71,15 @@ impl Checker {
                 if !meaning.is_empty() {
                     for symbol in c.symbols.values(source) {
                         // Similar condition as in `resolveNameHelper`
-                        if get_declaration_of_kind(&c.symbols, symbol, SyntaxKind::ExportSpecifier)
-                            .is_nil()
+                        if get_declaration_of_kind(
+                            self.ast,
+                            &c.symbols,
+                            symbol,
+                            SyntaxKind::ExportSpecifier,
+                        )
+                        .is_nil()
                             && get_declaration_of_kind(
+                                self.ast,
                                 &c.symbols,
                                 symbol,
                                 SyntaxKind::NamespaceExport,
@@ -88,29 +97,29 @@ impl Checker {
         let mut populate_symbols = |c: &mut Checker| {
             let mut last_location = Node::NIL;
             while location.is_some() {
-                if is_module_declaration(location)
-                    && location.attributes().is_some()
-                    && last_location == location.attributes()
+                if is_module_declaration(self.ast, location)
+                    && location.attributes(self.ast).is_some()
+                    && last_location == location.attributes(self.ast)
                 {
                     // Module declaration is not in scope inside its attributes.
                     last_location = location;
-                    location = location.parent();
+                    location = location.parent(self.ast);
                     continue;
                 }
 
-                if can_have_locals(location)
-                    && location.locals().is_some()
-                    && !is_global_source_file(location)
+                if can_have_locals(self.ast, location)
+                    && location.locals(self.ast).is_some()
+                    && !is_global_source_file(self.ast, location)
                 {
-                    copy_symbols(c, location.locals(), meaning);
+                    copy_symbols(c, location.locals(self.ast), meaning);
                 }
 
-                match location.kind() {
+                match location.kind(self.ast) {
                     SyntaxKind::SourceFile | SyntaxKind::ModuleDeclaration => {
                         // Go: `case KindSourceFile`: break unless the file is an
                         // external module, else fall through to KindModuleDeclaration.
-                        if location.kind() == SyntaxKind::ModuleDeclaration
-                            || is_external_module(location)
+                        if location.kind(self.ast) == SyntaxKind::ModuleDeclaration
+                            || is_external_module(self.ast, location)
                         {
                             let symbol = c.get_symbol_of_declaration(location);
                             let exports = c.sym(symbol).exports;
@@ -129,10 +138,10 @@ impl Checker {
                     SyntaxKind::ClassExpression
                     | SyntaxKind::ClassDeclaration
                     | SyntaxKind::InterfaceDeclaration => {
-                        if location.kind() == SyntaxKind::ClassExpression {
-                            let class_name = location.name();
+                        if location.kind(self.ast) == SyntaxKind::ClassExpression {
+                            let class_name = location.name(self.ast);
                             if class_name.is_some() {
-                                copy_symbol(c, location.symbol(), meaning);
+                                copy_symbol(c, location.symbol(self.ast), meaning);
                             }
                             // this fall-through is necessary because we would like to handle
                             // type parameter inside class expression similar to how we handle it in classDeclaration and interface Declaration.
@@ -148,22 +157,22 @@ impl Checker {
                         }
                     }
                     SyntaxKind::FunctionExpression => {
-                        let func_name = location.name();
+                        let func_name = location.name(self.ast);
                         if func_name.is_some() {
-                            copy_symbol(c, location.symbol(), meaning);
+                            copy_symbol(c, location.symbol(self.ast), meaning);
                         }
                     }
                     _ => {}
                 }
 
-                if introduces_arguments_exotic_object(location) {
+                if introduces_arguments_exotic_object(self.ast, location) {
                     let arguments_symbol = c.arguments_symbol;
                     copy_symbol(c, arguments_symbol, meaning);
                 }
 
-                is_static_symbol = is_static(location);
+                is_static_symbol = is_static(self.ast, location);
                 last_location = location;
-                location = location.parent();
+                location = location.parent(self.ast);
             }
 
             let globals = c.globals;
@@ -231,20 +240,20 @@ impl Checker {
 
     // Go: checker/services.go:168 isValidPropertyAccess
     pub fn is_valid_property_access(&mut self, node: Node, property_name: &str) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::PropertyAccessExpression => {
-                let expression = node.expression();
+                let expression = node.expression(self.ast);
                 let expression_type = self.check_expression(expression);
                 let t = self.get_widened_type(expression_type);
                 return self.is_valid_property_access_with_type(
                     node,
-                    expression.kind() == SyntaxKind::SuperKeyword,
+                    expression.kind(self.ast) == SyntaxKind::SuperKeyword,
                     property_name,
                     t,
                 );
             }
             SyntaxKind::QualifiedName => {
-                let left_type = self.check_expression(node.left());
+                let left_type = self.check_expression(node.left(self.ast));
                 let t = self.get_widened_type(left_type);
                 return self.is_valid_property_access_with_type(
                     node,
@@ -267,7 +276,7 @@ impl Checker {
         // PORT: Go prints `node.Kind.String()`; the Rust kind name is the Debug text.
         panic!(
             "Unexpected node kind in isValidPropertyAccess: {:?}",
-            node.kind()
+            node.kind(self.ast)
         );
     }
 
@@ -306,8 +315,8 @@ impl Checker {
     ) -> bool {
         self.is_property_accessible(
             node,
-            node.kind() == SyntaxKind::PropertyAccessExpression
-                && node.expression().kind() == SyntaxKind::SuperKeyword,
+            node.kind(self.ast) == SyntaxKind::PropertyAccessExpression
+                && node.expression(self.ast).kind(self.ast) == SyntaxKind::SuperKeyword,
             false, /*isWrite*/
             t,
             property,
@@ -506,12 +515,13 @@ impl Checker {
         node: Node,
         f: impl FnOnce(&mut Checker) -> T,
     ) -> T {
-        let containing_call = find_ancestor(node, is_call_like_expression);
+        let containing_call =
+            find_ancestor(self.ast, node, |n| is_call_like_expression(self.ast, n));
         if containing_call.is_some() {
             let mut to_mark_skip = node;
             loop {
                 self.skip_direct_inference_nodes.insert(to_mark_skip);
-                to_mark_skip = to_mark_skip.parent();
+                to_mark_skip = to_mark_skip.parent(self.ast);
                 if to_mark_skip.is_nil() || to_mark_skip == containing_call {
                     break;
                 }
@@ -547,7 +557,9 @@ impl Checker {
         node: Node,
         f: impl FnOnce(&mut Checker) -> T,
     ) -> T {
-        let mut ancestor_node = find_ancestor(node, is_call_like_or_function_like_expression);
+        let mut ancestor_node = find_ancestor(self.ast, node, |n| {
+            is_call_like_or_function_like_expression(self.ast, n)
+        });
         if ancestor_node.is_some() {
             let mut cached_resolved_signatures: FxHashMap<Node, SignatureId> = FxHashMap::default();
             let mut cached_types: FxHashMap<SymbolId, TypeId> = FxHashMap::default();
@@ -556,17 +568,16 @@ impl Checker {
                 cached_resolved_signatures
                     .insert(ancestor_node, signature_links.resolved_signature);
                 signature_links.resolved_signature = SignatureId::NIL;
-                if is_function_expression_or_arrow_function(ancestor_node) {
+                if is_function_expression_or_arrow_function(self.ast, ancestor_node) {
                     let symbol = self.get_symbol_of_declaration(ancestor_node);
                     let symbol_links = self.value_symbol_links.get_by_id(&self.symbols, symbol);
                     let resolved_type = symbol_links.resolved_type;
                     cached_types.insert(symbol, resolved_type);
                     symbol_links.resolved_type = TypeId::NIL;
                 }
-                ancestor_node = find_ancestor(
-                    ancestor_node.parent(),
-                    is_call_like_or_function_like_expression,
-                );
+                ancestor_node = find_ancestor(self.ast, ancestor_node.parent(self.ast), |n| {
+                    is_call_like_or_function_like_expression(self.ast, n)
+                });
             }
             let result = f(self);
             for (links_node, resolved_signature) in cached_resolved_signatures {
@@ -695,17 +706,22 @@ impl Checker {
     // Go: checker/services.go:475 GetExportSpecifierLocalTargetSymbol
     pub fn get_export_specifier_local_target_symbol(&mut self, node: Node) -> SymbolId {
         // node should be ExportSpecifier | Identifier
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::ExportSpecifier => {
-                if node.parent().parent().module_specifier().is_some() {
+                if node
+                    .parent(self.ast)
+                    .parent(self.ast)
+                    .module_specifier(self.ast)
+                    .is_some()
+                {
                     return self.get_external_module_member(
-                        node.parent().parent(),
+                        node.parent(self.ast).parent(self.ast),
                         node,
                         false, /*dontResolveAlias*/
                     );
                 }
-                let name = node.property_name_or_name();
-                if name.kind() == SyntaxKind::StringLiteral {
+                let name = node.property_name_or_name(self.ast);
+                if name.kind(self.ast) == SyntaxKind::StringLiteral {
                     // Skip for invalid syntax like this: export { "x" }
                     return SymbolId::NIL;
                 }
@@ -741,9 +757,10 @@ impl Checker {
 
     // Go: checker/services.go:494 GetShorthandAssignmentValueSymbol
     pub fn get_shorthand_assignment_value_symbol(&mut self, location: Node) -> SymbolId {
-        if location.is_some() && location.kind() == SyntaxKind::ShorthandPropertyAssignment {
+        if location.is_some() && location.kind(self.ast) == SyntaxKind::ShorthandPropertyAssignment
+        {
             return self.resolve_entity_name(
-                location.name(),
+                location.name(self.ast),
                 SymbolFlags::VALUE | SymbolFlags::ALIAS,
                 true, /*ignoreErrors*/
                 false,
@@ -765,15 +782,15 @@ impl Checker {
         parameter: Node, /*ParameterPropertyDeclaration*/
         parameter_name: &str,
     ) -> (SymbolId, SymbolId) {
-        let constructor_declaration = parameter.parent();
-        let class_declaration = parameter.parent().parent();
+        let constructor_declaration = parameter.parent(self.ast);
+        let class_declaration = parameter.parent(self.ast).parent(self.ast);
 
         let parameter_symbol = self.get_symbol(
-            constructor_declaration.locals(),
+            constructor_declaration.locals(self.ast),
             parameter_name,
             SymbolFlags::VALUE,
         );
-        let members = self.get_members_of_symbol(class_declaration.symbol());
+        let members = self.get_members_of_symbol(class_declaration.symbol(self.ast));
         let property_symbol = self.get_symbol(members, parameter_name, SymbolFlags::VALUE);
 
         if parameter_symbol.is_some() && property_symbol.is_some() {
@@ -798,7 +815,7 @@ impl Checker {
         reference_symbol: SymbolId,
         export_specifier: Node,
     ) -> SymbolId {
-        if is_export_specifier_alias(reference_location, export_specifier) {
+        if is_export_specifier_alias(self.ast, reference_location, export_specifier) {
             let symbol = self.get_export_specifier_local_target_symbol(export_specifier);
             if symbol.is_some() {
                 return symbol;
@@ -809,13 +826,17 @@ impl Checker {
 }
 
 // Go: checker/services.go:632 isExportSpecifierAlias
-pub fn is_export_specifier_alias(reference_location: Node, export_specifier: Node) -> bool {
+pub fn is_export_specifier_alias(
+    ast: &Ast,
+    reference_location: Node,
+    export_specifier: Node,
+) -> bool {
     go_assert!(
-        export_specifier.property_name() == reference_location
-            || export_specifier.name() == reference_location,
+        export_specifier.property_name(ast) == reference_location
+            || export_specifier.name(ast) == reference_location,
         "referenceLocation is not export specifier name or property name"
     );
-    let property_name = export_specifier.property_name();
+    let property_name = export_specifier.property_name(ast);
     if property_name.is_some() {
         // Given `export { foo as bar } [from "someModule"]`: It's an alias at `foo`, but at `bar` it's a new symbol.
         property_name == reference_location
@@ -823,9 +844,9 @@ pub fn is_export_specifier_alias(reference_location: Node, export_specifier: Nod
         // `export { foo } from "foo"` is a re-export.
         // `export { foo };` is not a re-export, it creates an alias for the local variable `foo`.
         export_specifier
-            .parent()
-            .parent()
-            .module_specifier()
+            .parent(ast)
+            .parent(ast)
+            .module_specifier(ast)
             .is_nil()
     }
 }
@@ -833,7 +854,7 @@ pub fn is_export_specifier_alias(reference_location: Node, export_specifier: Nod
 impl Checker {
     // Go: checker/services.go:699 GetTypeArgumentConstraint
     pub fn get_type_argument_constraint_exported(&mut self, node: Node) -> TypeId {
-        if !is_type_node(node) {
+        if !is_type_node(self.ast, node) {
             return TypeId::NIL;
         }
         self.get_type_argument_constraint(node)
@@ -842,19 +863,19 @@ impl Checker {
     // Go: checker/services.go:707 getUninstantiatedSignatures
     // getUninstantiatedSignatures gets generic signatures from the function's/constructor's type.
     pub fn get_uninstantiated_signatures(&mut self, node: Node) -> Vec<SignatureId> {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::CallExpression => {
-                let t = self.get_type_of_expression(node.expression());
+                let t = self.get_type_of_expression(node.expression(self.ast));
                 return self.get_signatures_of_type(t, SignatureKind::CALL).to_vec();
             }
             SyntaxKind::NewExpression => {
-                let t = self.get_type_of_expression(node.expression());
+                let t = self.get_type_of_expression(node.expression(self.ast));
                 return self
                     .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
                     .to_vec();
             }
             SyntaxKind::TaggedTemplateExpression => {
-                let t = self.get_type_of_expression(node.tag());
+                let t = self.get_type_of_expression(node.tag(self.ast));
                 return self.get_signatures_of_type(t, SignatureKind::CALL).to_vec();
             }
             SyntaxKind::BinaryExpression => {
@@ -889,8 +910,8 @@ impl Checker {
     // Go: checker/services.go:741 getTypeArgumentConstraint
     pub fn get_type_argument_constraint(&mut self, node: Node) -> TypeId {
         let mut type_argument_position: i32 = -1;
-        if has_type_arguments(node.parent()) {
-            let type_args = node.parent().type_arguments();
+        if has_type_arguments(self.ast, node.parent(self.ast)) {
+            let type_args = node.parent(self.ast).type_arguments(self.ast);
             for (i, arg) in type_args.iter().enumerate() {
                 if arg == node {
                     type_argument_position = i as i32;
@@ -903,18 +924,19 @@ impl Checker {
             // The node could be a type argument of a call, a `new` expression, an
             // instantiation expression, or a generic type instantiation.
 
-            if is_call_like_expression(node.parent()) {
-                let signatures = self.get_uninstantiated_signatures(node.parent());
+            if is_call_like_expression(self.ast, node.parent(self.ast)) {
+                let signatures = self.get_uninstantiated_signatures(node.parent(self.ast));
                 return self.get_type_parameter_constraint_for_position_across_signatures(
                     &signatures,
                     type_argument_position,
                 );
             }
 
-            if is_expression_with_type_arguments(node.parent())
-                && is_expression_statement(node.parent().parent())
+            if is_expression_with_type_arguments(self.ast, node.parent(self.ast))
+                && is_expression_statement(self.ast, node.parent(self.ast).parent(self.ast))
             {
-                let uninstantiated_type = self.check_expression(node.parent().expression());
+                let uninstantiated_type =
+                    self.check_expression(node.parent(self.ast).expression(self.ast));
 
                 let call_signatures =
                     self.get_signatures_of_type(uninstantiated_type, SignatureKind::CALL);
@@ -946,9 +968,9 @@ impl Checker {
                 return self.get_intersection_type(&[call_constraint, construct_constraint]);
             }
 
-            if is_type_reference_type(node.parent()) {
+            if is_type_reference_type(self.ast, node.parent(self.ast)) {
                 let type_parameters =
-                    self.get_type_parameters_for_type_reference_or_import(node.parent());
+                    self.get_type_parameters_for_type_reference_or_import(node.parent(self.ast));
                 if type_parameters.is_empty() {
                     return TypeId::NIL;
                 }
@@ -959,7 +981,7 @@ impl Checker {
                 let constraint = self.get_constraint_of_type_parameter(relevant_type_parameter);
                 if constraint.is_some() {
                     let type_arguments =
-                        self.get_effective_type_arguments(node.parent(), &type_parameters);
+                        self.get_effective_type_arguments(node.parent(self.ast), &type_parameters);
                     let mapper = self.new_type_mapper(&type_parameters, &type_arguments);
                     return self.instantiate_type(constraint, mapper);
                 }
@@ -974,11 +996,11 @@ impl Checker {
         contextual_type: TypeId,
         obj: Node,
     ) -> bool {
-        let properties = obj.properties();
+        let properties = obj.properties(self.ast);
         // core.Some
         for property in properties.iter() {
             let mut name_type = TypeId::NIL;
-            let property_name = property.name();
+            let property_name = property.name(self.ast);
             if property_name.is_some() {
                 name_type = self.get_literal_type_from_property_name(property_name);
             }
@@ -1029,7 +1051,7 @@ impl Checker {
     // Go: checker/services.go:869 GetConstantValue
     // PORT: Go `any` result is `Option<LiteralValue>` (`None` is Go nil).
     pub fn get_constant_value(&mut self, node: Node) -> Option<LiteralValue> {
-        if node.kind() == SyntaxKind::EnumMember {
+        if node.kind(self.ast) == SyntaxKind::EnumMember {
             return self.get_enum_member_value(node).value;
         }
 
@@ -1037,7 +1059,7 @@ impl Checker {
             self.check_expression_cached(node); // ensure cached resolved symbol is set
         }
         let mut symbol = self.symbol_node_links.get(node).resolved_symbol;
-        if symbol.is_nil() && is_entity_name_expression(node) {
+        if symbol.is_nil() && is_entity_name_expression(self.ast, node) {
             symbol = self.resolve_entity_name(
                 node,
                 SymbolFlags::VALUE,
@@ -1049,7 +1071,7 @@ impl Checker {
         if symbol.is_some() && self.sym(symbol).flags.intersects(SymbolFlags::ENUM_MEMBER) {
             // inline property\index accesses only for const enums
             let member = self.sym(symbol).value_declaration;
-            if is_enum_const(member.parent()) {
+            if is_enum_const(self.ast, member.parent(self.ast)) {
                 return self.get_enum_member_value(member).value;
             }
         }
@@ -1068,7 +1090,7 @@ impl Checker {
         let mut candidates_out_array: Vec<SignatureId> = Vec::new();
         let mut res = SignatureId::NIL;
         // ts#64649, Go N' services.go:902: a parse tree test, no emit context.
-        if node.is_some() && is_parse_tree_node(node) {
+        if node.is_some() && is_parse_tree_node(self.ast, node) {
             res = self.get_resolved_signature(node, Some(&mut candidates_out_array), check_mode);
         }
         self.apparent_argument_count = None;
@@ -1142,12 +1164,12 @@ impl Checker {
         }
         let (mut first_spread_index, mut last_spread_index): (i32, i32) = (-1, -1);
         let mut element_index: i32 = 0;
-        let elements = array_literal.elements();
+        let elements = array_literal.elements(self.ast);
         for (i, elem) in elements.iter().enumerate() {
-            if elem.pos() < position {
+            if elem.pos(self.ast) < position {
                 element_index += 1;
             }
-            if is_spread_element(elem) {
+            if is_spread_element(self.ast, elem) {
                 if first_spread_index == -1 {
                     first_spread_index = i as i32;
                 }
@@ -1240,7 +1262,7 @@ impl Checker {
         contextual_type: TypeId,
         union_symbol_ok: bool,
     ) -> Vec<SymbolId> {
-        let name = get_text_of_property_name(node.name());
+        let name = get_text_of_property_name(self.ast, node.name(self.ast));
         if name.is_empty() {
             return Vec::new();
         }
@@ -1252,11 +1274,11 @@ impl Checker {
             return Vec::new();
         }
         let mut filtered_types = self.ty(contextual_type).types().to_vec();
-        if is_object_literal_expression(node.parent()) {
+        if is_object_literal_expression(self.ast, node.parent(self.ast)) {
             // core.Filter
             let mut kept = Vec::with_capacity(filtered_types.len());
             for t in filtered_types {
-                if !self.is_type_invalid_due_to_union_discriminant(t, node.parent()) {
+                if !self.is_type_invalid_due_to_union_discriminant(t, node.parent(self.ast)) {
                     kept.push(t);
                 }
             }
@@ -1315,12 +1337,15 @@ impl Checker {
     //
     //	[a] = [ property1, property2 ]
     pub fn get_property_symbol_of_destructuring_assignment(&mut self, location: Node) -> SymbolId {
-        if is_array_literal_or_object_literal_destructuring_pattern(location.parent().parent()) {
+        if is_array_literal_or_object_literal_destructuring_pattern(
+            self.ast,
+            location.parent(self.ast).parent(self.ast),
+        ) {
             // Get the type of the object or array literal and then look for property of given name in the type
             let type_of_object_literal =
-                self.get_type_of_assignment_pattern(location.parent().parent());
+                self.get_type_of_assignment_pattern(location.parent(self.ast).parent(self.ast));
             if type_of_object_literal.is_some() {
-                return self.get_property_of_type(type_of_object_literal, location.text());
+                return self.get_property_of_type(type_of_object_literal, location.text(self.ast));
             }
         }
         SymbolId::NIL
@@ -1340,8 +1365,8 @@ impl Checker {
         // If this is from "for of"
         //     for ( { a } of elems) {
         //     }
-        if is_for_of_statement(expr.parent()) {
-            let iterated_type = self.check_right_hand_side_of_for_of(expr.parent());
+        if is_for_of_statement(self.ast, expr.parent(self.ast)) {
+            let iterated_type = self.check_right_hand_side_of_for_of(expr.parent(self.ast));
             let source_type = if iterated_type.is_some() {
                 iterated_type
             } else {
@@ -1356,8 +1381,8 @@ impl Checker {
         }
         // If this is from "for" initializer
         //     for ({a } = elems[0];.....) { }
-        if is_binary_expression(expr.parent()) {
-            let iterated_type = self.get_type_of_expression(expr.parent().right());
+        if is_binary_expression(self.ast, expr.parent(self.ast)) {
+            let iterated_type = self.get_type_of_expression(expr.parent(self.ast).right(self.ast));
             let source_type = if iterated_type.is_some() {
                 iterated_type
             } else {
@@ -1372,8 +1397,8 @@ impl Checker {
         }
         // If this is from nested object binding pattern
         //     for ({ skills: { primary, secondary } } = multiRobot, i = 0; i < 1; i++) {
-        if is_property_assignment(expr.parent()) {
-            let node = expr.parent().parent();
+        if is_property_assignment(self.ast, expr.parent(self.ast)) {
+            let node = expr.parent(self.ast).parent(self.ast);
             let parent_type = self.get_type_of_assignment_pattern(node);
             let type_of_parent_object_literal = if parent_type.is_some() {
                 parent_type
@@ -1382,9 +1407,9 @@ impl Checker {
             };
             // slices.Index
             let property_index = node
-                .properties()
+                .properties(self.ast)
                 .iter()
-                .position(|property| property == expr.parent())
+                .position(|property| property == expr.parent(self.ast))
                 .map_or(-1, |index| index as i32);
             return self.check_object_literal_destructuring_property_assignment(
                 node,
@@ -1395,7 +1420,7 @@ impl Checker {
             );
         }
         // Array literal assignment - array destructuring pattern
-        let node = expr.parent();
+        let node = expr.parent(self.ast);
         //    [{ property1: p1, property2 }] = elems;
         let array_type = self.get_type_of_assignment_pattern(node);
         let type_of_array_literal = if array_type.is_some() {
@@ -1408,7 +1433,7 @@ impl Checker {
             IterationUse::DESTRUCTURING,
             type_of_array_literal,
             undefined_type,
-            expr.parent(),
+            expr.parent(self.ast),
         );
         let element_type = if iterated_type.is_some() {
             iterated_type
@@ -1417,7 +1442,7 @@ impl Checker {
         };
         // slices.Index
         let element_index = node
-            .elements()
+            .elements(self.ast)
             .iter()
             .position(|element| element == expr)
             .map_or(-1, |index| index as i32);
@@ -1445,8 +1470,9 @@ impl Checker {
             return false;
         }
         for decl in self.sym(symbol).declarations.clone() {
-            let sf = get_source_file_of_node(decl);
-            if sf.is_some() && is_source_file_default_library(&source_file_info(sf).path) {
+            let sf = get_source_file_of_node(self.ast, decl);
+            if sf.is_some() && is_source_file_default_library(&source_file_info(self.ast, sf).path)
+            {
                 return true;
             }
         }

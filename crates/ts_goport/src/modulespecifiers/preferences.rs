@@ -15,9 +15,9 @@ pub(crate) fn should_allow_importing_ts_extension(
 }
 
 // Go: modulespecifiers/preferences.go:18 usesExtensionsOnImports
-fn uses_extensions_on_imports(file: &dyn SourceFileForSpecifierGeneration) -> bool {
-    for r in file.imports() {
-        let text = r.text();
+fn uses_extensions_on_imports(ast: &Ast, file: &dyn SourceFileForSpecifierGeneration) -> bool {
+    for r in file.imports(ast) {
+        let text = r.text(ast);
         if tspath::path_is_relative(text)
             && !tspath::file_extension_is_one_of(
                 text,
@@ -32,16 +32,17 @@ fn uses_extensions_on_imports(file: &dyn SourceFileForSpecifierGeneration) -> bo
 
 // Go: modulespecifiers/preferences.go:28 inferPreference
 fn infer_preference(
+    ast: &Ast,
     source_file: Option<&dyn SourceFileForSpecifierGeneration>,
 ) -> ModuleSpecifierEnding {
     let mut uses_js_extensions = false;
     let mut specifiers: Vec<Node> = Vec::new();
-    if let Some(sf) = source_file.filter(|sf| !sf.imports().is_empty()) {
-        specifiers = sf.imports();
+    if let Some(sf) = source_file.filter(|sf| !sf.imports(ast).is_empty()) {
+        specifiers = sf.imports(ast);
     }
 
     for specifier in specifiers {
-        let path = specifier.text();
+        let path = specifier.text(ast);
         if tspath::path_is_relative(path) {
             // !!! TODO: proper resolutionMode support
             if tspath::file_extension_is_one_of(
@@ -68,6 +69,7 @@ fn infer_preference(
 
 // Go: modulespecifiers/preferences.go:69 getModuleSpecifierEndingPreference
 fn get_module_specifier_ending_preference(
+    ast: &Ast,
     pref: ImportModuleSpecifierEndingPreference,
     compiler_options: &CompilerOptions,
     source_file: Option<&dyn SourceFileForSpecifierGeneration>,
@@ -79,7 +81,7 @@ fn get_module_specifier_ending_preference(
         }
         // `allowImportingTsExtensions` is a strong signal, so use .ts unless the file
         // already uses .js extensions and no .ts extensions.
-        if infer_preference(source_file) != ModuleSpecifierEnding::JsExtension {
+        if infer_preference(ast, source_file) != ModuleSpecifierEnding::JsExtension {
             return ModuleSpecifierEnding::TsExtension;
         }
         return ModuleSpecifierEnding::JsExtension;
@@ -99,17 +101,18 @@ fn get_module_specifier_ending_preference(
     // accurately, and more importantly, literally nobody wants `Index` and its existence is a mystery.
     if !should_allow_importing_ts_extension(compiler_options, "") {
         // If .ts imports are not valid, we only need to see one .js import to go with that.
-        if source_file.is_some_and(uses_extensions_on_imports) {
+        if source_file.is_some_and(|n| uses_extensions_on_imports(ast, n)) {
             return ModuleSpecifierEnding::JsExtension;
         }
         return ModuleSpecifierEnding::Minimal;
     }
 
-    infer_preference(source_file)
+    infer_preference(ast, source_file)
 }
 
 // Go: modulespecifiers/preferences.go:114 getPreferredEnding
 fn get_preferred_ending(
+    ast: &Ast,
     prefs: &UserPreferences,
     compiler_options: &CompilerOptions,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
@@ -124,6 +127,7 @@ fn get_preferred_ending(
         }
     }
     get_module_specifier_ending_preference(
+        ast,
         prefs.import_module_specifier_ending,
         compiler_options,
         Some(importing_source_file),
@@ -141,6 +145,7 @@ pub struct ModuleSpecifierPreferences<'a> {
 
 // Go: modulespecifiers/preferences.go:147 GetAllowedEndingsInPreferredOrder
 pub fn get_allowed_endings_in_preferred_order(
+    ast: &Ast,
     prefs: &UserPreferences,
     compiler_options: &CompilerOptions,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
@@ -148,13 +153,16 @@ pub fn get_allowed_endings_in_preferred_order(
 ) -> Vec<ModuleSpecifierEnding> {
     use ModuleSpecifierEnding::*;
     let preferred_ending = get_preferred_ending(
+        ast,
         prefs,
         compiler_options,
         importing_source_file,
         old_import_specifier,
     );
-    let allow_importing_ts_extension =
-        should_allow_importing_ts_extension(compiler_options, &importing_source_file.file_name());
+    let allow_importing_ts_extension = should_allow_importing_ts_extension(
+        compiler_options,
+        &importing_source_file.file_name(ast),
+    );
     match preferred_ending {
         JsExtension => {
             if allow_importing_ts_extension {
@@ -180,6 +188,7 @@ pub fn get_allowed_endings_in_preferred_order(
 
 // Go: modulespecifiers/preferences.go:213 getModuleSpecifierPreferences
 pub(crate) fn get_module_specifier_preferences<'a>(
+    ast: &'static Ast,
     prefs: &'a UserPreferences,
     compiler_options: &'a CompilerOptions,
     importing_source_file: &'a dyn SourceFileForSpecifierGeneration,
@@ -211,6 +220,7 @@ pub(crate) fn get_module_specifier_preferences<'a>(
 
     let get_allowed_endings_in_preferred_order = move || {
         get_allowed_endings_in_preferred_order(
+            ast,
             prefs,
             compiler_options,
             importing_source_file,

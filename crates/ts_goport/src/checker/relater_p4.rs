@@ -146,7 +146,9 @@ impl Checker {
     pub fn should_check_as_excess_property(&self, prop: SymbolId, container: SymbolId) -> bool {
         let prop_decl = self.sym(prop).value_declaration;
         let container_decl = self.sym(container).value_declaration;
-        prop_decl.is_some() && container_decl.is_some() && prop_decl.parent() == container_decl
+        prop_decl.is_some()
+            && container_decl.is_some()
+            && prop_decl.parent(self.ast) == container_decl
     }
 
     // Go: checker/relater.go:2864 isTypeSubsetOf
@@ -1324,7 +1326,7 @@ impl Checker {
                     .ty(source)
                     .as_mapped_type()
                     .declaration()
-                    .name_type()
+                    .name_type(self.ast)
                     .is_nil()
                 && {
                     let index_type = self.get_index_type(target);
@@ -1663,7 +1665,7 @@ impl Checker {
                 .ty(target)
                 .as_mapped_type()
                 .declaration()
-                .name_type()
+                .name_type(self.ast)
                 .is_some();
             let template_type = self.get_template_type_from_mapped_type(target);
             let modifiers = self.get_mapped_type_modifiers(target);
@@ -2290,6 +2292,7 @@ mod union_subset_tests {
     /// entries (`contains_types_by_entries`).
     #[test]
     fn kept_subset_answers_are_go_answers() {
+        let ast = Ast::registry();
         let literals = |r: std::ops::Range<usize>| {
             r.map(|i| format!("\"a{i}\""))
                 .collect::<Vec<_>>()
@@ -2309,7 +2312,7 @@ mod union_subset_tests {
             literals(0..200),
             numbers(0..60),
         );
-        with_alias_types(&source, |c, types| {
+        with_alias_types(ast, &source, |c, types| {
             let unions: Vec<TypeId> = types
                 .iter()
                 .copied()

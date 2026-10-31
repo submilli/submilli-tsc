@@ -256,9 +256,9 @@ pub trait Discriminator {
     /// Property name of index-th discriminator
     // PERF (jsxname1): a `Name`, not a `String` copy of its text, so the
     // property lookups compare name ids.
-    fn name(&self, c: &Checker, index: i32) -> Name;
+    fn name(&self, ast: &Ast, c: &Checker, index: i32) -> Name;
     /// True if index-th discriminator matches the given type
-    fn matches(&mut self, c: &mut Checker, index: i32, t: TypeId) -> bool;
+    fn matches(&mut self, ast: &Ast, c: &mut Checker, index: i32, t: TypeId) -> bool;
 }
 
 // PORT: Go `TypeDiscriminator{c, props, isRelatedTo}`. The `c` field is
@@ -277,12 +277,12 @@ impl<'a> Discriminator for TypeDiscriminator<'a> {
     }
 
     // Go: checker/relater.go:1040 TypeDiscriminator.name
-    fn name(&self, c: &Checker, index: i32) -> Name {
+    fn name(&self, _ast: &Ast, c: &Checker, index: i32) -> Name {
         c.sym(self.props[index as usize]).name.clone()
     }
 
     // Go: checker/relater.go:1044 TypeDiscriminator.matches
-    fn matches(&mut self, c: &mut Checker, index: i32, t: TypeId) -> bool {
+    fn matches(&mut self, _ast: &Ast, c: &mut Checker, index: i32, t: TypeId) -> bool {
         let prop_type = c.get_type_of_symbol(self.props[index as usize]);
         for &s in c.ty(prop_type).distributed().iter() {
             if (self.is_related_to)(c, s, t) != Ternary::FALSE {
@@ -573,13 +573,13 @@ impl Checker {
             // PERF (jsxname1): Go reads `discriminator.name(n)` for each
             // constituent. The name does not change in this loop, so it is
             // read once.
-            let name = discriminator.name(self, n);
+            let name = discriminator.name(self.ast, self, n);
             for i in 0..types.len() {
                 if include[i] != Ternary::FALSE {
                     let target_type =
                         self.get_type_of_property_or_index_signature_of_type(types[i], &name);
                     if target_type.is_some() {
-                        if discriminator.matches(self, n, target_type) {
+                        if discriminator.matches(self.ast, self, n, target_type) {
                             matched = true;
                         } else {
                             include[i] = Ternary::MAYBE;
@@ -679,7 +679,7 @@ impl Checker {
         }
         let value_declaration = self.sym(symbol).value_declaration;
         value_declaration.is_some()
-            && is_expression(value_declaration)
+            && is_expression(self.ast, value_declaration)
             && !self.is_context_sensitive(value_declaration)
     }
 
@@ -930,7 +930,7 @@ impl Checker {
         if symbol.is_some() {
             let declarations = self.sym(symbol).declarations.clone();
             for &d in declarations.iter() {
-                flags |= d.modifier_flags();
+                flags |= d.modifier_flags(self.ast);
             }
         }
         flags & (ModifierFlags::IN | ModifierFlags::OUT | ModifierFlags::CONST)
@@ -1060,7 +1060,7 @@ impl Checker {
         let mut kind = SyntaxKind::Unknown;
         let target_declaration = self.sig(target).declaration;
         if target_declaration.is_some() {
-            kind = target_declaration.kind();
+            kind = target_declaration.kind(self.ast);
         }
         let strict_variance = !check_mode.intersects(SignatureCheckMode::CALLBACK)
             && self.strict_function_types

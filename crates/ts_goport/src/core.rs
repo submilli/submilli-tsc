@@ -13,6 +13,7 @@ pub type FxIndexMap<K, V> = IndexMap<K, V, FxBuildHasher>;
 /// `IndexSet` with the Fx hasher.
 pub type FxIndexSet<K> = indexmap::IndexSet<K, FxBuildHasher>;
 
+use crate::ast::Ast;
 use crate::flags::{CheckFlags, FlowFlags, NodeFlags, SymbolFlags};
 
 macro_rules! handle {
@@ -148,25 +149,25 @@ impl Node {
 
     #[inline]
     #[must_use]
-    pub fn new(file: usize, node: crate::astdata::NodeId) -> Self {
+    pub fn new(ast: &Ast, file: usize, node: crate::astdata::NodeId) -> Self {
         // After freeze, a store file resolves every child id with no store
         // borrow: an alias-free store gives the slot 0 value for id 0 and
         // the raw handle `(file << 32) | (id + 1)` for any other id, with no
         // table load; a store with alias slots reads the record of the id.
         // The synthetic file has no store, so it takes the slow path.
-        if let Some(n) = crate::ast::frozen_resolve_store_id(file, node) {
+        if let Some(n) = crate::ast::frozen_resolve_store_id(ast, file, node) {
             return n;
         }
-        Self::new_slow(file, node)
+        Self::new_slow(ast, file, node)
     }
 
     #[inline(never)]
-    fn new_slow(file: usize, node: crate::astdata::NodeId) -> Self {
+    fn new_slow(ast: &Ast, file: usize, node: crate::astdata::NodeId) -> Self {
         // Child ids inside factory-made nodes live in the synthetic id space.
         if file == crate::ast::SYNTHETIC_NODE_FILE {
-            return crate::ast::resolve_synthetic_id(node);
+            return crate::ast::resolve_synthetic_id(ast, node);
         }
-        Self::new_store_slow(file, node)
+        Self::new_store_slow(ast, file, node)
     }
 
     /// `new_slow` for a file that is not the synthetic file.
@@ -177,9 +178,9 @@ impl Node {
     // Code `--singleThreaded`: 16M more `new_slow` calls with emit than
     // with `--noEmit`).
     #[inline(never)]
-    fn new_store_slow(file: usize, node: crate::astdata::NodeId) -> Self {
+    fn new_store_slow(ast: &Ast, file: usize, node: crate::astdata::NodeId) -> Self {
         // Child ids inside nodes of a ported-parser file are store slots.
-        if let Some(n) = crate::ast::try_resolve_store_id(file, node) {
+        if let Some(n) = crate::ast::try_resolve_store_id(ast, file, node) {
             return n;
         }
         Self(((file as u64) << 32) | (node.index() as u64 + 1))

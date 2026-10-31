@@ -36,8 +36,8 @@ enum TriviaPositionKey {
 }
 
 impl TriviaPositionKey {
-    fn node_list(list: NodeList) -> TriviaPositionKey {
-        TriviaPositionKey::NodeList(list.list_ptr().map_or(0, |l| l as usize))
+    fn node_list(ast: &Ast, list: NodeList) -> TriviaPositionKey {
+        TriviaPositionKey::NodeList(list.list_ptr(ast).map_or(0, |l| l as usize))
     }
 }
 
@@ -91,7 +91,7 @@ impl ChangeTrackerWriter {
     // Go: printer/changetrackerwriter.go:39 GetPrintHandlers
     // PORT: the handlers hold the shared `positions` instead of `ct`.
     #[must_use]
-    pub fn get_print_handlers(&self) -> PrintHandlers {
+    pub fn get_print_handlers(&self, ast: &'static Ast) -> PrintHandlers {
         let before_node = self.positions.clone();
         let after_node = self.positions.clone();
         let before_list = self.positions.clone();
@@ -117,14 +117,14 @@ impl ChangeTrackerWriter {
                 if nodes_opt.is_some() {
                     before_list
                         .borrow_mut()
-                        .set_pos(TriviaPositionKey::node_list(nodes_opt));
+                        .set_pos(TriviaPositionKey::node_list(ast, nodes_opt));
                 }
             })),
             on_after_emit_node_list: Some(Rc::new(move |nodes_opt: NodeList| {
                 if nodes_opt.is_some() {
                     after_list
                         .borrow_mut()
-                        .set_end(TriviaPositionKey::node_list(nodes_opt));
+                        .set_end(TriviaPositionKey::node_list(ast, nodes_opt));
                 }
             })),
             on_before_emit_token: Some(Rc::new(move |node_opt: Node| {
@@ -186,30 +186,38 @@ impl ChangeTrackerWriter {
     }
 
     // Go: printer/changetrackerwriter.go:107 AssignPositionsToNode
-    pub fn assign_positions_to_node<'a>(&'a self, node: Node, factory: &'a NodeFactory) -> Node {
+    pub fn assign_positions_to_node<'a>(
+        &'a self,
+        ast: &'static Ast,
+        node: Node,
+        factory: &'a NodeFactory,
+    ) -> Node {
         let mut visitor: NodeVisitor<'a, ()> = new_node_visitor(
-            move |n: Node, v: &mut NodeVisitor<'a, ()>| self.assign_positions_to_node_worker(n, v),
+            ast,
+            move |n: Node, v: &mut NodeVisitor<'a, ()>| {
+                self.assign_positions_to_node_worker(ast, n, v)
+            },
             Some(factory),
             NodeVisitorHooks {
                 visit_node: Some(Rc::new(move |n: Node, v: &mut NodeVisitor<'a, ()>| {
-                    self.assign_positions_to_node_worker(n, v)
+                    self.assign_positions_to_node_worker(ast, n, v)
                 })),
                 visit_nodes: Some(Rc::new(
                     move |nodes: NodeList, v: &mut NodeVisitor<'a, ()>| {
-                        self.assign_positions_to_node_array(nodes, v)
+                        self.assign_positions_to_node_array(ast, nodes, v)
                     },
                 )),
                 visit_token: Some(Rc::new(move |n: Node, v: &mut NodeVisitor<'a, ()>| {
-                    self.assign_positions_to_node_worker(n, v)
+                    self.assign_positions_to_node_worker(ast, n, v)
                 })),
                 visit_modifiers: Some(Rc::new(
                     move |modifiers: ModifierList, v: &mut NodeVisitor<'a, ()>| {
                         if modifiers.is_some() {
                             let new_node_list =
-                                self.assign_positions_to_node_array(modifiers.node_list(), v);
+                                self.assign_positions_to_node_array(ast, modifiers.node_list(), v);
                             // Return a new ModifierList so that VisitEachChild/Update detects the
                             // change and creates a new node with reassigned child positions.
-                            return factory.new_modifier_list(&new_node_list.nodes().to_vec());
+                            return factory.new_modifier_list(&new_node_list.nodes(ast).to_vec());
                         }
                         modifiers
                     },
@@ -218,15 +226,20 @@ impl ChangeTrackerWriter {
             },
             (),
         );
-        self.assign_positions_to_node_worker(node, &mut visitor)
+        self.assign_positions_to_node_worker(ast, node, &mut visitor)
     }
 
     // Go: printer/changetrackerwriter.go:130 assignPositionsToNodeWorker
-    fn assign_positions_to_node_worker(&self, node: Node, v: &mut NodeVisitor<'_, ()>) -> Node {
+    fn assign_positions_to_node_worker(
+        &self,
+        ast: &Ast,
+        node: Node,
+        v: &mut NodeVisitor<'_, ()>,
+    ) -> Node {
         if node.is_nil() {
             return node;
         }
-        let visited = node.visit_each_child(v);
+        let visited = node.visit_each_child(ast, v);
         // Assigning positions must not mutate the caller's node: it may be printed again (a change in a
         // content-mapped file is formatted once per virtual projection of its insertion point), and a node
         // that has acquired positions is printed by reading text back out of the source file. VisitEachChild
@@ -237,11 +250,12 @@ impl ChangeTrackerWriter {
         }
         // Go returns true from this callback, which stops ForEachChild after
         // the first child. Kept as Go.
-        new_node.for_each_child(|child| {
-            set_node_parent(child, new_node);
+        new_node.for_each_child(ast, |child| {
+            set_node_parent(ast, child, new_node);
             true
         });
         set_node_loc(
+            ast,
             new_node,
             TextRange::new(
                 self.get_pos(TriviaPositionKey::Node(node)),
@@ -254,6 +268,7 @@ impl ChangeTrackerWriter {
     // Go: printer/changetrackerwriter.go:154 assignPositionsToNodeArray
     fn assign_positions_to_node_array(
         &self,
+        ast: &Ast,
         nodes: NodeList,
         v: &mut NodeVisitor<'_, ()>,
     ) -> NodeList {
@@ -271,11 +286,11 @@ impl ChangeTrackerWriter {
         // when the list is made, so both cases make one new list with the
         // same nodes and the assigned `Loc`.
         let loc = TextRange::new(
-            self.get_pos(TriviaPositionKey::node_list(nodes)),
-            self.get_end(TriviaPositionKey::node_list(nodes)),
+            self.get_pos(TriviaPositionKey::node_list(ast, nodes)),
+            self.get_end(TriviaPositionKey::node_list(ast, nodes)),
         );
         v.factory()
-            .new_node_list_with_loc(&visited.nodes().to_vec(), loc)
+            .new_node_list_with_loc(&visited.nodes(ast).to_vec(), loc)
     }
 }
 

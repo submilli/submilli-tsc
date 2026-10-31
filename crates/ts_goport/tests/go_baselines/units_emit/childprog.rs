@@ -70,25 +70,28 @@ const DEFAULT_LIBRARY: &str = "lib.esnext.full.d.ts";
 /// fileNames, CompilerOptions: options}}, Host: compiler.NewCompilerHost(cwd,
 /// bundled.WrapFS(fs), bundled.LibPath(), nil, nil)})`.
 pub(crate) fn new_program(
+    ast: &'static Ast,
     fs: Rc<dyn Fs>,
     cwd: &str,
     file_names: &[&str],
     options: CompilerOptions,
 ) -> ChildProgram {
     let library = Some(vec![DEFAULT_LIBRARY.to_string()]);
-    new_program_with_library(fs, cwd, file_names, options, library)
+    new_program_with_library(ast, fs, cwd, file_names, options, library)
 }
 
 /// `new_program` of a program with no library.
 pub(crate) fn new_program_without_library(
+    ast: &'static Ast,
     fs: Rc<dyn Fs>,
     cwd: &str,
     file_names: &[&str],
 ) -> ChildProgram {
-    new_program_with_library(fs, cwd, file_names, CompilerOptions::default(), None)
+    new_program_with_library(ast, fs, cwd, file_names, CompilerOptions::default(), None)
 }
 
 fn new_program_with_library(
+    ast: &'static Ast,
     fs: Rc<dyn Fs>,
     cwd: &str,
     file_names: &[&str],
@@ -101,17 +104,23 @@ fn new_program_with_library(
         library,
         String::new(),
     );
-    new_program_with_config(fs, cwd, Rc::new(config))
+    new_program_with_config(ast, fs, cwd, Rc::new(config))
 }
 
 /// `new_program` of the project of the test's `config_file`.
-pub(crate) fn new_program_of_project(fs: Rc<dyn Fs>, cwd: &str, config_file: &str) -> ChildProgram {
+pub(crate) fn new_program_of_project(
+    ast: &'static Ast,
+    fs: Rc<dyn Fs>,
+    cwd: &str,
+    config_file: &str,
+) -> ChildProgram {
     let config = test_project_input(fs.as_ref(), config_file, &[]);
-    new_program_with_config(fs, cwd, Rc::new(config))
+    new_program_with_config(ast, fs, cwd, Rc::new(config))
 }
 
 /// `new_program` with its input.
 pub(crate) fn new_program_with_config(
+    ast: &'static Ast,
     fs: Rc<dyn Fs>,
     cwd: &str,
     config: Rc<ProgramInput>,
@@ -119,16 +128,19 @@ pub(crate) fn new_program_with_config(
     let host = new_compiler_host(cwd, bundled::wrap_fs(fs), &bundled::lib_path(), None);
     let frontend = {
         let _scope = enter_program(None);
-        Rc::new(new_frontend_program(ProgramOptions {
-            host,
-            config,
-            typings_location: String::new(),
-            project_name: String::new(),
-            create_module_resolver: None,
-            skip_module_resolution: false,
-        }))
+        Rc::new(new_frontend_program(
+            ast,
+            ProgramOptions {
+                host,
+                config,
+                typings_location: String::new(),
+                project_name: String::new(),
+                create_module_resolver: None,
+                skip_module_resolution: false,
+            },
+        ))
     };
-    let version = new_program_version(&frontend).expect("a load gives new files");
+    let version = new_program_version(ast, &frontend).expect("a load gives new files");
     ChildProgram { frontend, version }
 }
 

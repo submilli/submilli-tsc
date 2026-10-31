@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 
 // Go: checker/utilities.go:22 NewDiagnosticForNode
 pub fn new_diagnostic_for_node(
+    ast: &Ast,
     node: Node,
     message: &'static crate::diagnostics::Message,
     args: Vec<String>,
@@ -20,14 +21,15 @@ pub fn new_diagnostic_for_node(
     let mut file = Node::NIL;
     let mut loc = TextRange::new(0, 0);
     if node.is_some() {
-        file = get_source_file_of_node(node);
-        loc = get_error_range_for_node(file, node);
+        file = get_source_file_of_node(ast, node);
+        loc = get_error_range_for_node(ast, file, node);
     }
     new_diagnostic(file, loc, message, args)
 }
 
 // Go: checker/utilities.go:32 NewDiagnosticChainForNode
 pub fn new_diagnostic_chain_for_node(
+    ast: &Ast,
     chain: Option<Diagnostic>,
     node: Node,
     message: &'static crate::diagnostics::Message,
@@ -36,7 +38,7 @@ pub fn new_diagnostic_chain_for_node(
     if chain.is_some() {
         return new_diagnostic_chain(chain, message, args);
     }
-    new_diagnostic_for_node(node, message, args)
+    new_diagnostic_for_node(ast, node, message, args)
 }
 
 // Go: checker/utilities.go:39 findInMap
@@ -59,23 +61,23 @@ pub fn token_is_identifier_or_keyword(token: SyntaxKind) -> bool {
 }
 
 // Go: checker/utilities.go:56 hasOverrideModifier
-pub fn has_override_modifier(node: Node) -> bool {
-    has_syntactic_modifier(node, ModifierFlags::OVERRIDE)
+pub fn has_override_modifier(ast: &Ast, node: Node) -> bool {
+    has_syntactic_modifier(ast, node, ModifierFlags::OVERRIDE)
 }
 
 // Go: checker/utilities.go:60 hasAsyncModifier
-pub fn has_async_modifier(node: Node) -> bool {
-    has_syntactic_modifier(node, ModifierFlags::ASYNC)
+pub fn has_async_modifier(ast: &Ast, node: Node) -> bool {
+    has_syntactic_modifier(ast, node, ModifierFlags::ASYNC)
 }
 
 // Go: checker/utilities.go:64 getSelectedModifierFlags
-pub fn get_selected_modifier_flags(node: Node, flags: ModifierFlags) -> ModifierFlags {
-    node.modifier_flags() & flags
+pub fn get_selected_modifier_flags(ast: &Ast, node: Node, flags: ModifierFlags) -> ModifierFlags {
+    node.modifier_flags(ast) & flags
 }
 
 // Go: checker/utilities.go:68 hasReadonlyModifier
-pub fn has_readonly_modifier(node: Node) -> bool {
-    has_modifier(node, ModifierFlags::READONLY)
+pub fn has_readonly_modifier(ast: &Ast, node: Node) -> bool {
+    has_modifier(ast, node, ModifierFlags::READONLY)
 }
 
 impl Checker {
@@ -96,15 +98,15 @@ impl Checker {
         }
         let value_declaration = sym.value_declaration;
         value_declaration.is_some()
-            && is_private_identifier_class_element_declaration(value_declaration)
-            && is_static(value_declaration)
+            && is_private_identifier_class_element_declaration(self.ast, value_declaration)
+            && is_static(self.ast, value_declaration)
     }
 }
 
 // Go: checker/utilities.go:76 isEmptyObjectLiteral
 // PORT: renamed; `is_empty_object_literal` is `ast.IsEmptyObjectLiteral` (same body).
-pub fn checker_is_empty_object_literal(expression: Node) -> bool {
-    is_object_literal_expression(expression) && expression.properties().len() == 0
+pub fn checker_is_empty_object_literal(ast: &Ast, expression: Node) -> bool {
+    is_object_literal_expression(ast, expression) && expression.properties(ast).len() == 0
 }
 
 // PORT: Go `type AssignmentKind int32` with its consts is `flags::AssignmentKind`
@@ -116,20 +118,20 @@ pub fn checker_is_empty_object_literal(expression: Node) -> bool {
 // most calls end there with no target, with no call. The kind of a target
 // is read out of line.
 #[inline(always)]
-pub fn get_assignment_target_kind(node: Node) -> AssignmentKind {
-    let target = get_assignment_target(node);
+pub fn get_assignment_target_kind(ast: &Ast, node: Node) -> AssignmentKind {
+    let target = get_assignment_target(ast, node);
     if target.is_nil() {
         return AssignmentKind::NONE;
     }
-    assignment_kind_of_target(target)
+    assignment_kind_of_target(ast, target)
 }
 
 /// `getAssignmentTargetKind` of a non-nil assignment target.
 #[inline(never)]
-fn assignment_kind_of_target(target: Node) -> AssignmentKind {
-    match target.kind() {
+fn assignment_kind_of_target(ast: &Ast, target: Node) -> AssignmentKind {
+    match target.kind(ast) {
         SyntaxKind::BinaryExpression => {
-            let binary_operator = target.operator_token().kind();
+            let binary_operator = target.operator_token(ast).kind(ast);
             if binary_operator == SyntaxKind::EqualsToken
                 || is_logical_or_coalescing_assignment_operator(binary_operator)
             {
@@ -149,48 +151,48 @@ fn assignment_kind_of_target(target: Node) -> AssignmentKind {
 }
 
 // Go: checker/utilities.go:110 isDeleteTarget
-pub fn is_delete_target(node: Node) -> bool {
-    if !is_access_expression(node) {
+pub fn is_delete_target(ast: &Ast, node: Node) -> bool {
+    if !is_access_expression(ast, node) {
         return false;
     }
-    let node = walk_up_parenthesized_expressions(node.parent());
-    node.is_some() && node.kind() == SyntaxKind::DeleteExpression
+    let node = walk_up_parenthesized_expressions(ast, node.parent(ast));
+    node.is_some() && node.kind(ast) == SyntaxKind::DeleteExpression
 }
 
 // Go: checker/utilities.go:118 isInCompoundLikeAssignment
-pub fn is_in_compound_like_assignment(node: Node) -> bool {
-    let target = get_assignment_target(node);
+pub fn is_in_compound_like_assignment(ast: &Ast, node: Node) -> bool {
+    let target = get_assignment_target(ast, node);
     target.is_some()
-        && is_assignment_expression(target, true /*excludeCompoundAssignment*/)
-        && is_compound_like_assignment(target)
+        && is_assignment_expression(ast, target, true /*excludeCompoundAssignment*/)
+        && is_compound_like_assignment(ast, target)
 }
 
 // Go: checker/utilities.go:123 isCompoundLikeAssignment
-pub fn is_compound_like_assignment(assignment: Node) -> bool {
-    let right = skip_parentheses(assignment.right());
-    right.kind() == SyntaxKind::BinaryExpression
-        && checker_is_shift_operator_or_higher(right.operator_token().kind())
+pub fn is_compound_like_assignment(ast: &Ast, assignment: Node) -> bool {
+    let right = skip_parentheses(ast, assignment.right(ast));
+    right.kind(ast) == SyntaxKind::BinaryExpression
+        && checker_is_shift_operator_or_higher(right.operator_token(ast).kind(ast))
 }
 
 // Go: checker/utilities.go:128 isConstTypeReference
 // PORT: renamed; `is_const_type_reference` is `ast.IsConstTypeReference` (same body).
-pub fn checker_is_const_type_reference(node: Node) -> bool {
-    is_type_reference_node(node)
-        && node.type_arguments().len() == 0
-        && is_identifier(node.type_name())
-        && node.type_name().text() == "const"
+pub fn checker_is_const_type_reference(ast: &Ast, node: Node) -> bool {
+    is_type_reference_node(ast, node)
+        && node.type_arguments(ast).len() == 0
+        && is_identifier(ast, node.type_name(ast))
+        && node.type_name(ast).text(ast) == "const"
 }
 
 // Go: checker/utilities.go:134 isConstTypeReferenceName
 // isConstTypeReferenceName reports whether node is the `const` type name of a `const`
 // assertion (`x as const` / `<const>x`), which must not be resolved as a real name.
-pub fn is_const_type_reference_name(node: Node) -> bool {
+pub fn is_const_type_reference_name(ast: &Ast, node: Node) -> bool {
     node.is_some()
-        && is_identifier(node)
-        && node.parent().is_some()
-        && is_const_type_reference(node.parent())
-        && node.parent().parent().is_some()
-        && is_assertion_expression(node.parent().parent())
+        && is_identifier(ast, node)
+        && node.parent(ast).is_some()
+        && is_const_type_reference(ast, node.parent(ast))
+        && node.parent(ast).parent(ast).is_some()
+        && is_assertion_expression(ast, node.parent(ast).parent(ast))
 }
 
 // Go: checker/utilities.go:144 isExportAssignmentExpressionName
@@ -198,25 +200,27 @@ pub fn is_const_type_reference_name(node: Node) -> bool {
 // expression of an `export =` / `export default` assignment. Referencing a namespace or
 // type-only name there is legal, and checkExportAssignment decides whether it is an error,
 // so checkIdentifier must not report a value-usage error for it.
-pub fn is_export_assignment_expression_name(node: Node) -> bool {
+pub fn is_export_assignment_expression_name(ast: &Ast, node: Node) -> bool {
     if node.is_nil() {
         return false;
     }
     let mut current = node;
-    while current.parent().is_some() && is_property_access_or_qualified_name(current.parent()) {
-        current = current.parent();
+    while current.parent(ast).is_some()
+        && is_property_access_or_qualified_name(ast, current.parent(ast))
+    {
+        current = current.parent(ast);
     }
-    current.parent().is_some()
-        && is_export_assignment(current.parent())
-        && current.parent().expression() == current
+    current.parent(ast).is_some()
+        && is_export_assignment(ast, current.parent(ast))
+        && current.parent(ast).expression(ast) == current
 }
 
 // Go: checker/utilities.go:155 GetSingleVariableOfVariableStatement
-pub fn get_single_variable_of_variable_statement(node: Node) -> Node {
-    if !is_variable_statement(node) {
+pub fn get_single_variable_of_variable_statement(ast: &Ast, node: Node) -> Node {
+    if !is_variable_statement(ast, node) {
         return Node::NIL;
     }
-    let declarations = node.declaration_list().declarations().nodes();
+    let declarations = node.declaration_list(ast).declarations(ast).nodes(ast);
     if declarations.is_empty() {
         return Node::NIL;
     }
@@ -224,19 +228,19 @@ pub fn get_single_variable_of_variable_statement(node: Node) -> Node {
 }
 
 // Go: checker/utilities.go:162 isTypeReferenceIdentifier
-pub fn is_type_reference_identifier(mut node: Node) -> bool {
-    while node.parent().kind() == SyntaxKind::QualifiedName {
-        node = node.parent();
+pub fn is_type_reference_identifier(ast: &Ast, mut node: Node) -> bool {
+    while node.parent(ast).kind(ast) == SyntaxKind::QualifiedName {
+        node = node.parent(ast);
     }
-    is_type_reference_node(node.parent())
+    is_type_reference_node(ast, node.parent(ast))
 }
 
 // Go: checker/utilities.go:169 IsInTypeQuery
-pub fn is_in_type_query(node: Node) -> bool {
+pub fn is_in_type_query(ast: &Ast, node: Node) -> bool {
     // TypeScript 1.0 spec (April 2014): 3.6.3
     // A type query consists of the keyword typeof followed by an expression.
     // The expression is restricted to a single identifier or a sequence of identifiers separated by periods
-    find_ancestor_or_quit(node, |n: Node| match n.kind() {
+    find_ancestor_or_quit(ast, node, |n: Node| match n.kind(ast) {
         SyntaxKind::TypeQuery => FindAncestorResult::FIND_ANCESTOR_TRUE,
         SyntaxKind::Identifier | SyntaxKind::QualifiedName => {
             FindAncestorResult::FIND_ANCESTOR_FALSE
@@ -247,9 +251,9 @@ pub fn is_in_type_query(node: Node) -> bool {
 }
 
 // Go: checker/utilities.go:184 canHaveLocals
-pub fn can_have_locals(node: Node) -> bool {
+pub fn can_have_locals(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::ArrowFunction
             | SyntaxKind::Block
             | SyntaxKind::CallSignature
@@ -282,73 +286,74 @@ pub fn can_have_locals(node: Node) -> bool {
 impl Checker {
     // Go: checker/utilities.go:198 isShorthandAmbientModuleSymbol
     pub fn is_shorthand_ambient_module_symbol(&self, module_symbol: SymbolId) -> bool {
-        is_shorthand_ambient_module(self.sym(module_symbol).value_declaration)
+        is_shorthand_ambient_module(self.ast, self.sym(module_symbol).value_declaration)
     }
 }
 
 // Go: checker/utilities.go:202 isShorthandAmbientModule
-pub fn is_shorthand_ambient_module(node: Node) -> bool {
+pub fn is_shorthand_ambient_module(ast: &Ast, node: Node) -> bool {
     // The only kind of module that can be missing a body is a shorthand ambient module.
-    node.is_some() && node.kind() == SyntaxKind::ModuleDeclaration && node.body().is_nil()
+    node.is_some() && node.kind(ast) == SyntaxKind::ModuleDeclaration && node.body(ast).is_nil()
 }
 
 // Go: checker/utilities.go:207 getAliasDeclarationFromName
-pub fn get_alias_declaration_from_name(node: Node) -> Node {
-    match node.parent().kind() {
+pub fn get_alias_declaration_from_name(ast: &Ast, node: Node) -> Node {
+    match node.parent(ast).kind(ast) {
         SyntaxKind::ImportClause
         | SyntaxKind::ImportSpecifier
         | SyntaxKind::NamespaceImport
         | SyntaxKind::ExportSpecifier
         | SyntaxKind::ExportAssignment
         | SyntaxKind::ImportEqualsDeclaration
-        | SyntaxKind::NamespaceExport => node.parent(),
-        SyntaxKind::QualifiedName => get_alias_declaration_from_name(node.parent()),
+        | SyntaxKind::NamespaceExport => node.parent(ast),
+        SyntaxKind::QualifiedName => get_alias_declaration_from_name(ast, node.parent(ast)),
         _ => Node::NIL,
     }
 }
 
 // Go: checker/utilities.go:218 entityNameToString
 // PORT: renamed; `entity_name_to_string` is `ast.EntityNameToString(name, getTextOfNode)`.
-pub fn checker_entity_name_to_string(name: Node) -> String {
-    entity_name_to_string(name, Some(&get_text_of_node))
+pub fn checker_entity_name_to_string(ast: &Ast, name: Node) -> String {
+    entity_name_to_string(ast, name, Some(&|n| get_text_of_node(ast, n)))
 }
 
 // Go: checker/utilities.go:222 getContainingQualifiedNameNode
-pub fn get_containing_qualified_name_node(mut node: Node) -> Node {
-    while is_qualified_name(node.parent()) {
-        node = node.parent();
+pub fn get_containing_qualified_name_node(ast: &Ast, mut node: Node) -> Node {
+    while is_qualified_name(ast, node.parent(ast)) {
+        node = node.parent(ast);
     }
     node
 }
 
 // Go: checker/utilities.go:229 isSideEffectImport
-pub fn is_side_effect_import(node: Node) -> bool {
-    let ancestor = find_ancestor(node, is_import_declaration);
-    ancestor.is_some() && ancestor.import_clause().is_nil()
+pub fn is_side_effect_import(ast: &Ast, node: Node) -> bool {
+    let ancestor = find_ancestor(ast, node, |n| is_import_declaration(ast, n));
+    ancestor.is_some() && ancestor.import_clause(ast).is_nil()
 }
 
 // Go: checker/utilities.go:241 isRightSideOfAccessExpression
-pub fn is_right_side_of_access_expression(node: Node) -> bool {
-    node.parent().is_some()
-        && (is_property_access_expression(node.parent()) && node.parent().name() == node
-            || is_element_access_expression(node.parent())
-                && node.parent().argument_expression() == node)
+pub fn is_right_side_of_access_expression(ast: &Ast, node: Node) -> bool {
+    node.parent(ast).is_some()
+        && (is_property_access_expression(ast, node.parent(ast))
+            && node.parent(ast).name(ast) == node
+            || is_element_access_expression(ast, node.parent(ast))
+                && node.parent(ast).argument_expression(ast) == node)
 }
 
 // Go: checker/utilities.go:246 isTopLevelInExternalModuleAugmentation
-pub fn is_top_level_in_external_module_augmentation(node: Node) -> bool {
+pub fn is_top_level_in_external_module_augmentation(ast: &Ast, node: Node) -> bool {
     node.is_some()
-        && node.parent().is_some()
-        && is_module_block(node.parent())
-        && is_external_module_augmentation(node.parent().parent())
+        && node.parent(ast).is_some()
+        && is_module_block(ast, node.parent(ast))
+        && is_external_module_augmentation(ast, node.parent(ast).parent(ast))
 }
 
 // Go: checker/utilities.go:250 isSyntacticDefault
-pub fn is_syntactic_default(node: Node) -> bool {
-    (is_export_assignment(node) && !node.is_export_equals())
-        || has_syntactic_modifier(node, ModifierFlags::DEFAULT)
-        || is_export_specifier(node)
-        || is_namespace_export(node)
+pub fn is_syntactic_default(ast: &Ast, node: Node) -> bool {
+    (is_export_assignment(ast, node) && !node.is_export_equals(ast))
+        || has_syntactic_modifier(ast, node, ModifierFlags::DEFAULT)
+        || is_export_specifier(ast, node)
+        || is_namespace_export(ast, node)
 }
 
 impl Checker {
@@ -364,14 +369,14 @@ impl Checker {
 }
 
 // Go: checker/utilities.go:261 isTypeAlias
-pub fn is_type_alias(node: Node) -> bool {
-    is_type_alias_declaration(node)
+pub fn is_type_alias(ast: &Ast, node: Node) -> bool {
+    is_type_alias_declaration(ast, node)
 }
 
 // Go: checker/utilities.go:265 hasOnlyExpressionInitializer
-pub fn has_only_expression_initializer(node: Node) -> bool {
+pub fn has_only_expression_initializer(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::VariableDeclaration
             | SyntaxKind::Parameter
             | SyntaxKind::BindingElement
@@ -382,11 +387,11 @@ pub fn has_only_expression_initializer(node: Node) -> bool {
 }
 
 // Go: checker/utilities.go:273 hasDotDotDotToken
-pub fn has_dot_dot_dot_token(node: Node) -> bool {
-    match node.kind() {
-        SyntaxKind::Parameter => node.dot_dot_dot_token().is_some(),
-        SyntaxKind::BindingElement => node.dot_dot_dot_token().is_some(),
-        SyntaxKind::NamedTupleMember => node.dot_dot_dot_token().is_some(),
+pub fn has_dot_dot_dot_token(ast: &Ast, node: Node) -> bool {
+    match node.kind(ast) {
+        SyntaxKind::Parameter => node.dot_dot_dot_token(ast).is_some(),
+        SyntaxKind::BindingElement => node.dot_dot_dot_token(ast).is_some(),
+        SyntaxKind::NamedTupleMember => node.dot_dot_dot_token(ast).is_some(),
         _ => false,
     }
 }
@@ -404,28 +409,28 @@ pub fn is_js_doc_optional_parameter(node: Node) -> bool {
 }
 
 // Go: checker/utilities.go:295 isExclamationToken
-pub fn is_exclamation_token(node: Node) -> bool {
-    node.is_some() && node.kind() == SyntaxKind::ExclamationToken
+pub fn is_exclamation_token(ast: &Ast, node: Node) -> bool {
+    node.is_some() && node.kind(ast) == SyntaxKind::ExclamationToken
 }
 
 // Go: checker/utilities.go:299 isOptionalDeclaration
-pub fn is_optional_declaration(declaration: Node) -> bool {
-    has_question_token(declaration)
+pub fn is_optional_declaration(ast: &Ast, declaration: Node) -> bool {
+    has_question_token(ast, declaration)
 }
 
 impl Checker {
     // Go: checker/utilities.go:303 isOptionalParameter
     pub fn is_optional_parameter(&mut self, node: Node) -> bool {
         // !!! TODO: JSDoc support
-        if is_parameter_declaration(node) && node.question_token().is_some() {
+        if is_parameter_declaration(self.ast, node) && node.question_token(self.ast).is_some() {
             return true;
         }
-        if !is_parameter_declaration(node) {
+        if !is_parameter_declaration(self.ast, node) {
             return false;
         }
-        if node.initializer().is_some() {
-            let signature = self.get_signature_from_declaration(node.parent());
-            let parameter_index = find_parameter_index(node);
+        if node.initializer(self.ast).is_some() {
+            let signature = self.get_signature_from_declaration(node.parent(self.ast));
+            let parameter_index = find_parameter_index(self.ast, node);
             debug_assert!(parameter_index >= 0);
             // Only consider syntactic or instantiated parameters as optional, not `void` parameters as this function is used
             // in grammar checks and checking for `void` too early results in parameter types widening too early
@@ -436,11 +441,11 @@ impl Checker {
                     MinArgumentCountFlags::VOID_IS_NON_OPTIONAL,
                 );
         }
-        let iife = get_immediately_invoked_function_expression(node.parent());
+        let iife = get_immediately_invoked_function_expression(self.ast, node.parent(self.ast));
         if iife.is_some() {
-            let parameter_index = find_parameter_index(node);
-            return node.type_().is_nil()
-                && node.dot_dot_dot_token().is_nil()
+            let parameter_index = find_parameter_index(self.ast, node);
+            return node.type_(self.ast).is_nil()
+                && node.dot_dot_dot_token(self.ast).is_nil()
                 && parameter_index >= self.get_effective_call_arguments(iife).len() as i32;
         }
         false
@@ -449,8 +454,8 @@ impl Checker {
 
 // PORT: Go `core.FindIndex(node.Parent.Parameters(), func(p) bool { return p == node })`
 // used twice in isOptionalParameter. Returns -1 when not found, like Go.
-fn find_parameter_index(node: Node) -> i32 {
-    let parameters = node.parent().parameters();
+fn find_parameter_index(ast: &Ast, node: Node) -> i32 {
+    let parameters = node.parent(ast).parameters(ast);
     for i in 0..parameters.len() {
         if parameters.get(i) == node {
             return i as i32;
@@ -461,35 +466,35 @@ fn find_parameter_index(node: Node) -> i32 {
 
 // Go: checker/utilities.go:330 isEmptyArrayLiteral
 // PORT: renamed; `is_empty_array_literal` is `ast.IsEmptyArrayLiteral` (same body).
-pub fn checker_is_empty_array_literal(expression: Node) -> bool {
-    is_array_literal_expression(expression) && expression.elements().len() == 0
+pub fn checker_is_empty_array_literal(ast: &Ast, expression: Node) -> bool {
+    is_array_literal_expression(ast, expression) && expression.elements(ast).len() == 0
 }
 
 // Go: checker/utilities.go:334 declarationBelongsToPrivateAmbientMember
 // PORT: Go also has a `Checker` method with this name (checker.go:18465,
 // ported in checker_p20.rs); methods and free functions do not clash in Rust.
-pub fn declaration_belongs_to_private_ambient_member(declaration: Node) -> bool {
-    let root = get_root_declaration(declaration);
+pub fn declaration_belongs_to_private_ambient_member(ast: &Ast, declaration: Node) -> bool {
+    let root = get_root_declaration(ast, declaration);
     let mut member_declaration = root;
-    if root.kind() == SyntaxKind::Parameter {
-        member_declaration = root.parent();
+    if root.kind(ast) == SyntaxKind::Parameter {
+        member_declaration = root.parent(ast);
     }
-    is_private_within_ambient(member_declaration)
+    is_private_within_ambient(ast, member_declaration)
 }
 
 // Go: checker/utilities.go:343 isPrivateWithinAmbient
-pub fn is_private_within_ambient(node: Node) -> bool {
-    (has_modifier(node, ModifierFlags::PRIVATE)
-        || is_private_identifier_class_element_declaration(node))
-        && !node.parser_flags(NodeFlags::AMBIENT).is_empty()
+pub fn is_private_within_ambient(ast: &Ast, node: Node) -> bool {
+    (has_modifier(ast, node, ModifierFlags::PRIVATE)
+        || is_private_identifier_class_element_declaration(ast, node))
+        && !node.parser_flags(ast, NodeFlags::AMBIENT).is_empty()
 }
 
 // Go: checker/utilities.go:347 isTypeAssertion
 // PORT: renamed; `is_type_assertion` is `ast.IsTypeAssertion`, which only
 // checks for `KindTypeAssertionExpression`. This checker function differs:
 // it skips parentheses and accepts any assertion expression.
-pub fn checker_is_type_assertion(node: Node) -> bool {
-    is_assertion_expression(skip_parentheses(node))
+pub fn checker_is_type_assertion(ast: &Ast, node: Node) -> bool {
+    is_assertion_expression(ast, skip_parentheses(ast, node))
 }
 
 impl Checker {
@@ -589,15 +594,15 @@ impl Checker {
         let (file, file_index, pos, order) = if declaration.is_some() {
             // PERF: noderef1 G2. The file and the position through one view
             // (`NodeRef`).
-            let declaration_ref = NodeRef::new(declaration);
+            let declaration_ref = NodeRef::new(self.ast, declaration);
             let file = declaration_ref
                 .source_file_root()
-                .unwrap_or_else(|| get_source_file_of_node(declaration));
-            debug_assert_eq!(file, get_source_file_of_node(declaration));
+                .unwrap_or_else(|| get_source_file_of_node(self.ast, declaration));
+            debug_assert_eq!(file, get_source_file_of_node(self.ast, declaration));
             if file != last_file.0 || file.is_nil() {
                 *last_file = (file, self.file_index_map.get(&file).copied().unwrap_or(-1));
             }
-            let pos = declaration_ref.loc().pos();
+            let pos = declaration_ref.loc(self.ast).pos();
             if last_file.1 >= 0 {
                 // The sign bit flip maps `i32` order onto `u32` order.
                 let order =
@@ -717,12 +722,12 @@ impl Checker {
         if n2.is_nil() {
             return -1;
         }
-        let parent = n1.parent();
-        if parent.is_some() && parent == n2.parent() {
-            return n1.pos() - n2.pos();
+        let parent = n1.parent(self.ast);
+        if parent.is_some() && parent == n2.parent(self.ast) {
+            return n1.pos(self.ast) - n2.pos(self.ast);
         }
-        let s1 = get_source_file_of_node(n1);
-        let s2 = get_source_file_of_node(n2);
+        let s1 = get_source_file_of_node(self.ast, n1);
+        let s2 = get_source_file_of_node(self.ast, n2);
         if s1 != s2 {
             let f1 = self.file_index_map.get(&s1).copied().unwrap_or(0);
             let f2 = self.file_index_map.get(&s2).copied().unwrap_or(0);
@@ -730,7 +735,7 @@ impl Checker {
             return f1 - f2;
         }
         // In the same file, order by source position
-        n1.pos() - n2.pos()
+        n1.pos(self.ast) - n2.pos(self.ast)
     }
 }
 
@@ -923,6 +928,7 @@ impl Checker {
                 {
                     // Tuple types have no associated symbol, instead we order by tuple element information.
                     let c = compare_tuple_types(
+                        self.ast,
                         self.ty(r1_target).as_tuple_type(),
                         self.ty(r2_target).as_tuple_type(),
                     );
@@ -1360,10 +1366,11 @@ impl Checker {
         let Some(&declaration) = self.sym(s).declarations.first() else {
             return u64::MAX;
         };
-        let file = get_source_file_of_node(declaration);
+        let file = get_source_file_of_node(self.ast, declaration);
         match self.file_index_map.get(&file) {
             Some(&k) if k >= 1 => {
-                (u64::from(k as u32) << 32) | u64::from(declaration.pos() as u32 ^ 0x8000_0000)
+                (u64::from(k as u32) << 32)
+                    | u64::from(declaration.pos(self.ast) as u32 ^ 0x8000_0000)
             }
             _ => 0,
         }
@@ -1661,7 +1668,7 @@ fn type_name_symbol(ty: &Type) -> SymbolId {
 // Go: checker/utilities.go:672 compareTupleTypes
 // PORT: Go takes `*TupleType`; here `&TupleType` borrowed from the type arena.
 // Go pointer equality is `std::ptr::eq`.
-pub fn compare_tuple_types(t1: &TupleType, t2: &TupleType) -> i32 {
+pub fn compare_tuple_types(ast: &Ast, t1: &TupleType, t2: &TupleType) -> i32 {
     if std::ptr::eq(t1, t2) {
         return 0;
     }
@@ -1681,6 +1688,7 @@ pub fn compare_tuple_types(t1: &TupleType, t2: &TupleType) -> i32 {
     }
     for i in 0..t1.element_infos.len() {
         let c = compare_element_labels(
+            ast,
             t1.element_infos[i].labeled_declaration,
             t2.element_infos[i].labeled_declaration,
         );
@@ -1692,7 +1700,7 @@ pub fn compare_tuple_types(t1: &TupleType, t2: &TupleType) -> i32 {
 }
 
 // Go: checker/utilities.go:695 compareElementLabels
-pub fn compare_element_labels(n1: Node, n2: Node) -> i32 {
+pub fn compare_element_labels(ast: &Ast, n1: Node, n2: Node) -> i32 {
     if n1 == n2 {
         return 0;
     }
@@ -1702,7 +1710,7 @@ pub fn compare_element_labels(n1: Node, n2: Node) -> i32 {
     if n2.is_nil() {
         return 1;
     }
-    compare_strings(n1.name().text(), n2.name().text())
+    compare_strings(n1.name(ast).text(ast), n2.name(ast).text(ast))
 }
 
 impl Checker {
@@ -1809,7 +1817,7 @@ impl Checker {
                     .declarations
                     .iter()
                     .copied()
-                    .find(|&d| is_set_accessor_declaration(d))
+                    .find(|&d| is_set_accessor_declaration(self.ast, d))
                     .unwrap_or(Node::NIL);
             }
             if declaration.is_nil() && sym.flags.intersects(SymbolFlags::GET_ACCESSOR) {
@@ -1817,13 +1825,13 @@ impl Checker {
                     .declarations
                     .iter()
                     .copied()
-                    .find(|&d| is_get_accessor_declaration(d))
+                    .find(|&d| is_get_accessor_declaration(self.ast, d))
                     .unwrap_or(Node::NIL);
             }
             if declaration.is_nil() {
                 declaration = sym.value_declaration;
             }
-            let flags = get_combined_modifier_flags(declaration);
+            let flags = get_combined_modifier_flags(self.ast, declaration);
             if sym.parent.is_some() && self.sym(sym.parent).flags.intersects(SymbolFlags::CLASS) {
                 return flags;
             }
@@ -1956,9 +1964,9 @@ impl Checker {
 }
 
 // Go: checker/utilities.go:885 isDeclarationReadonly
-pub fn is_declaration_readonly(declaration: Node) -> bool {
-    get_combined_modifier_flags(declaration).intersects(ModifierFlags::READONLY)
-        && !is_parameter_property_declaration(declaration, declaration.parent())
+pub fn is_declaration_readonly(ast: &Ast, declaration: Node) -> bool {
+    get_combined_modifier_flags(ast, declaration).intersects(ModifierFlags::READONLY)
+        && !is_parameter_property_declaration(ast, declaration, declaration.parent(ast))
 }
 
 // orderedSetMapThreshold is the size at which an orderedSet materializes its dedup map.
@@ -2015,21 +2023,20 @@ impl<T: Eq + std::hash::Hash + Clone> OrderedSet<T> {
 }
 
 // Go: checker/utilities.go:987 getContainingFunctionOrClassStaticBlock
-pub fn get_containing_function_or_class_static_block(node: Node) -> Node {
-    find_ancestor(
-        node.parent(),
-        is_function_like_or_class_static_block_declaration,
-    )
+pub fn get_containing_function_or_class_static_block(ast: &Ast, node: Node) -> Node {
+    find_ancestor(ast, node.parent(ast), |n| {
+        is_function_like_or_class_static_block_declaration(ast, n)
+    })
 }
 
 // Go: checker/utilities.go:991 isNodeDescendantOf
 // PORT: renamed; `is_node_descendant_of` is `ast.IsNodeDescendantOf` (same body).
-pub fn checker_is_node_descendant_of(mut node: Node, ancestor: Node) -> bool {
+pub fn checker_is_node_descendant_of(ast: &Ast, mut node: Node, ancestor: Node) -> bool {
     while node.is_some() {
         if node == ancestor {
             return true;
         }
-        node = node.parent();
+        node = node.parent(ast);
     }
     false
 }
@@ -2088,9 +2095,9 @@ pub fn is_numeric_literal_name(name: &str) -> bool {
 }
 
 // Go: checker/utilities.go:1045 isThisProperty
-pub fn is_this_property(node: Node) -> bool {
-    (is_property_access_expression(node) || is_element_access_expression(node))
-        && node.expression().kind() == SyntaxKind::ThisKeyword
+pub fn is_this_property(ast: &Ast, node: Node) -> bool {
+    (is_property_access_expression(ast, node) || is_element_access_expression(ast, node))
+        && node.expression(ast).kind(ast) == SyntaxKind::ThisKeyword
 }
 
 #[cfg(test)]
@@ -2192,6 +2199,7 @@ pub(crate) mod union_sort_tests {
     /// checker of that file. Each call writes its files in a temp dir of
     /// its own, so no call reads or removes the files of another.
     pub(crate) fn with_alias_types<R: Send + 'static>(
+        ast: &'static Ast,
         source: &str,
         f: impl FnOnce(&mut Checker, &[TypeId]) -> R + Send + 'static,
     ) -> R {
@@ -2208,22 +2216,23 @@ pub(crate) mod union_sort_tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let file = program
-            .source_files()
+            .source_files(ast)
             .find(|file| file.info.file_name.ends_with("/a.ts"))
             .expect("a.ts is not in the program")
             .root;
-        let result = crate::program::with_type_checker_for_file(file, move |checker| {
+        let result = crate::program::with_type_checker_for_file(ast, file, move |checker| {
             let mut types: Vec<TypeId> = file
-                .statements()
+                .statements(ast)
                 .iter()
-                .filter(|s| s.kind() == SyntaxKind::TypeAliasDeclaration)
-                .map(|alias| checker.get_type_from_type_node(alias.type_()))
+                .filter(|s| s.kind(ast) == SyntaxKind::TypeAliasDeclaration)
+                .map(|alias| checker.get_type_from_type_node(alias.type_(ast)))
                 .collect();
             // Then the members of the unions and intersections, which have
             // no alias.
@@ -2267,7 +2276,8 @@ type U = I & M & O;
     /// `compare_symbols_worker`) on many orders of the symbols.
     #[test]
     fn symbol_sort_order_agrees_with_compare_symbols() {
-        with_alias_types(SYMBOL_SOURCE, |c, types| {
+        let ast = Ast::registry();
+        with_alias_types(ast, SYMBOL_SOURCE, |c, types| {
             let mut symbols: Vec<SymbolId> = Vec::new();
             for &t in types {
                 for &s in c.get_properties_of_type(t).iter() {
@@ -2430,7 +2440,8 @@ type T72 = { x: 1 } | { y: 2 } | ReturnType<typeof f<string>> | ReturnType<typeo
     /// the ties named in `SOURCE` tie.
     #[test]
     fn union_sort_key_agrees_with_compare_types() {
-        with_alias_types(SOURCE, |c, types| {
+        let ast = Ast::registry();
+        with_alias_types(ast, SOURCE, |c, types| {
             let mut decided = 0;
             let mut ties = 0;
             for &a in types {
@@ -2464,7 +2475,8 @@ type T72 = { x: 1 } | { y: 2 } | ReturnType<typeof f<string>> | ReturnType<typeo
     /// duplicates.
     #[test]
     fn keyed_sort_and_search_match_go() {
-        with_alias_types(SOURCE, |c, types| {
+        let ast = Ast::registry();
+        with_alias_types(ast, SOURCE, |c, types| {
             let mut state = 0x9e37_79b9_7f4a_7c15u64;
             for round in 0..64 {
                 // A deterministic shuffle with duplicates, of 8 to 80 types.
@@ -2513,7 +2525,8 @@ type U1 = (A | SvelteProgram) & (B | Box<string>) & ({ p: 1 } | SvelteShorthandA
     /// list for shuffles with many repeated types and tied keys.
     #[test]
     fn large_union_sort_matches_go() {
-        with_alias_types(&format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
+        let ast = Ast::registry();
+        with_alias_types(ast, &format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
             // The aliases and the members of the union aliases.
             let mut types = aliases.to_vec();
             for &t in aliases {
@@ -2565,7 +2578,8 @@ type U1 = (A | SvelteProgram) & (B | Box<string>) & ({ p: 1 } | SvelteShorthandA
     /// `large_union_sort_matches_go`; the targets lack some of them.
     #[test]
     fn entry_searches_match_go() {
-        with_alias_types(&format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
+        let ast = Ast::registry();
+        with_alias_types(ast, &format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
             let mut types = aliases.to_vec();
             for &t in aliases {
                 if c.ty(t).flags.intersects(TypeFlags::UNION) {
@@ -2626,61 +2640,66 @@ type U1 = (A | SvelteProgram) & (B | Box<string>) & ({ p: 1 } | SvelteShorthandA
     /// same symbols, in the same order.
     #[test]
     fn large_union_sort_assigns_go_symbol_ids() {
+        let ast = Ast::registry();
         let run = |large: bool| {
-            with_alias_types(&format!("{SOURCE}{LARGE_SOURCE}"), move |c, aliases| {
-                let mut types = aliases.to_vec();
-                for &t in aliases {
-                    if c.ty(t).flags.intersects(TypeFlags::UNION) {
-                        types.extend_from_slice(c.ty(t).types());
+            with_alias_types(
+                ast,
+                &format!("{SOURCE}{LARGE_SOURCE}"),
+                move |c, aliases| {
+                    let mut types = aliases.to_vec();
+                    for &t in aliases {
+                        if c.ty(t).flags.intersects(TypeFlags::UNION) {
+                            types.extend_from_slice(c.ty(t).types());
+                        }
                     }
-                }
-                types.sort_unstable();
-                types.dedup();
-                let a = aliases[0];
-                let bare: Vec<SymbolId> = (0..24)
-                    .map(|_| {
-                        c.new_symbol(
-                            SymbolFlags::TYPE_LITERAL,
-                            crate::ast::INTERNAL_SYMBOL_NAME_TYPE,
-                        )
-                    })
-                    .collect();
-                for &symbol in &bare {
-                    let t = c.new_anonymous_type(symbol, SymbolTable::NIL, &[], &[], &[]);
-                    let both = c.get_intersection_type(&[t, a]);
-                    types.extend([t, both]);
-                }
-                let mut state = 0x6a09_e667_f3bc_c908u64;
-                let mut list: Vec<TypeId> = (0..=KEYED_SORT_MAX)
-                    .map(|_| {
-                        state ^= state << 13;
-                        state ^= state >> 7;
-                        state ^= state << 17;
-                        types[(state % types.len() as u64) as usize]
-                    })
-                    .collect();
-                let first = crate::ast::next_ids().1;
-                if large {
-                    c.sort_union_types(&mut list);
-                } else {
-                    sort_stable_func(&mut list, |&x, &y| c.compare_types(x, y));
-                }
-                let last = crate::ast::next_ids().1;
-                // The id that the sort gave each bare symbol, from 1 in the
-                // order the sort gave them; 0 for none.
-                let ids: Vec<u64> = bare
-                    .iter()
-                    .map(|&symbol| {
-                        let id = crate::ast::get_symbol_id(&c.symbols, symbol);
-                        if id <= last { id - first } else { 0 }
-                    })
-                    .collect();
-                let order: Vec<usize> = list
-                    .iter()
-                    .map(|t| types.iter().position(|x| x == t).unwrap())
-                    .collect();
-                (order, last - first, ids)
-            })
+                    types.sort_unstable();
+                    types.dedup();
+                    let a = aliases[0];
+                    let bare: Vec<SymbolId> = (0..24)
+                        .map(|_| {
+                            c.new_symbol(
+                                SymbolFlags::TYPE_LITERAL,
+                                crate::ast::INTERNAL_SYMBOL_NAME_TYPE,
+                            )
+                        })
+                        .collect();
+                    for &symbol in &bare {
+                        let t = c.new_anonymous_type(symbol, SymbolTable::NIL, &[], &[], &[]);
+                        let both = c.get_intersection_type(&[t, a]);
+                        types.extend([t, both]);
+                    }
+                    let mut state = 0x6a09_e667_f3bc_c908u64;
+                    let mut list: Vec<TypeId> = (0..=KEYED_SORT_MAX)
+                        .map(|_| {
+                            state ^= state << 13;
+                            state ^= state >> 7;
+                            state ^= state << 17;
+                            types[(state % types.len() as u64) as usize]
+                        })
+                        .collect();
+                    let first = crate::ast::next_ids().1;
+                    if large {
+                        c.sort_union_types(&mut list);
+                    } else {
+                        sort_stable_func(&mut list, |&x, &y| c.compare_types(x, y));
+                    }
+                    let last = crate::ast::next_ids().1;
+                    // The id that the sort gave each bare symbol, from 1 in the
+                    // order the sort gave them; 0 for none.
+                    let ids: Vec<u64> = bare
+                        .iter()
+                        .map(|&symbol| {
+                            let id = crate::ast::get_symbol_id(&c.symbols, symbol);
+                            if id <= last { id - first } else { 0 }
+                        })
+                        .collect();
+                    let order: Vec<usize> = list
+                        .iter()
+                        .map(|t| types.iter().position(|x| x == t).unwrap())
+                        .collect();
+                    (order, last - first, ids)
+                },
+            )
         };
         let (large, go) = (run(true), run(false));
         assert!(go.1 >= 12, "Go's sort gave {} symbol ids", go.1);

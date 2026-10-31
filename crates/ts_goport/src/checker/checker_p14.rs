@@ -32,7 +32,7 @@ impl Checker {
         include_global_this: bool,
         container: Node,
     ) -> TypeId {
-        if node.flags().intersects(NodeFlags::JS_DOC) {
+        if node.flags(self.ast).intersects(NodeFlags::JS_DOC) {
             return TypeId::NIL; // Binder doesn't process JSDoc nodes
         }
         self.try_get_this_type_at_ex(node, include_global_this, container)
@@ -52,9 +52,9 @@ impl Checker {
                 false, /*includeClassComputedPropertyName*/
             );
         }
-        if is_function_like(container)
+        if is_function_like(self.ast, container)
             && (!self.is_in_parameter_initializer_before_containing_function(node)
-                || get_this_parameter(container).is_some())
+                || get_this_parameter(self.ast, container).is_some())
         {
             let sig = self.get_signature_from_declaration(container);
             let mut this_type = self.get_this_type_of_signature(sig);
@@ -66,10 +66,12 @@ impl Checker {
                 return self.get_flow_type_of_reference(node, this_type);
             }
         }
-        if container.parent().is_some() && is_class_like(container.parent()) {
-            let symbol = self.get_symbol_of_declaration(container.parent());
+        if container.parent(self.ast).is_some()
+            && is_class_like(self.ast, container.parent(self.ast))
+        {
+            let symbol = self.get_symbol_of_declaration(container.parent(self.ast));
             let t;
-            if is_static(container) {
+            if is_static(self.ast, container) {
                 t = self.get_type_of_symbol(symbol);
             } else {
                 let declared = self.get_declared_type_of_symbol(symbol);
@@ -77,9 +79,11 @@ impl Checker {
             }
             return self.get_flow_type_of_reference(node, t);
         }
-        if is_source_file(container) {
+        if is_source_file(self.ast, container) {
             // look up in the source file's locals or exports
-            if with_source_file_info(container, |info| info.external_module_indicator).is_some() {
+            if with_source_file_info(self.ast, container, |info| info.external_module_indicator)
+                .is_some()
+            {
                 // TODO: Maybe issue a better error than 'object is possibly undefined'
                 return self.undefined_type;
             }
@@ -99,18 +103,19 @@ impl Checker {
     ) -> Node {
         let mut node = node;
         loop {
-            node = node.parent();
+            node = node.parent(self.ast);
             if node.is_nil() {
                 // If we never pass in a SourceFile, this should be unreachable, since we'll stop when we reach that.
                 panic!("No parent in getThisContainer");
             }
-            match node.kind() {
+            match node.kind(self.ast) {
                 SyntaxKind::ComputedPropertyName => {
                     // If the grandparent node is an object literal (as opposed to a class),
                     // then the computed property is not a 'this' container.
                     // A computed property name in a class needs to be a this container
                     // so that we can error on it.
-                    if include_class_computed_property_name && is_class_like(node.parent().parent())
+                    if include_class_computed_property_name
+                        && is_class_like(self.ast, node.parent(self.ast).parent(self.ast))
                     {
                         return node;
                     }
@@ -119,7 +124,7 @@ impl Checker {
                     // in an object literal, like a method or accessor. But in order for
                     // such a parent to be a this container, the reference must be in
                     // the *body* of the container.
-                    node = node.parent().parent();
+                    node = node.parent(self.ast).parent(self.ast);
                 }
                 SyntaxKind::ArrowFunction => {
                     if !include_arrow_functions {
@@ -157,24 +162,26 @@ impl Checker {
     // The walk had 4 to 5 `parent()` reads per step, each a registry
     // lookup (checkline1). The tests and their order are Go's.
     pub fn is_in_parameter_initializer_before_containing_function(&self, node: Node) -> bool {
-        let mut node = NodeRef::new(node);
+        let mut node = NodeRef::new(self.ast, node);
         let mut in_binding_initializer = false;
         loop {
-            let parent = node.parent();
+            let parent = node.parent(self.ast);
             if parent.is_nil() {
                 break;
             }
-            let parent_kind = parent.kind();
+            let parent_kind = parent.kind(self.ast);
             if is_function_like_kind(parent_kind) {
                 break;
             }
             if parent_kind == SyntaxKind::Parameter
-                && (in_binding_initializer || parent.initializer() == node.node())
+                && (in_binding_initializer || parent.initializer(self.ast) == node.node())
             {
                 return true;
             }
 
-            if parent_kind == SyntaxKind::BindingElement && parent.initializer() == node.node() {
+            if parent_kind == SyntaxKind::BindingElement
+                && parent.initializer(self.ast) == node.node()
+            {
                 in_binding_initializer = true;
             }
 
@@ -191,14 +198,15 @@ impl Checker {
         container: Node,
         diagnostic_message: &'static Message,
     ) {
-        let containing_class_decl = container.parent();
-        let base_type_node = get_class_extends_heritage_element(containing_class_decl);
+        let containing_class_decl = container.parent(self.ast);
+        let base_type_node = get_class_extends_heritage_element(self.ast, containing_class_decl);
         // If a containing class does not have extends clause or the class extends null
         // skip checking whether super statement is called before "this" accessing.
         if base_type_node.is_some() && !self.class_declaration_extends_null(containing_class_decl) {
             // PORT: Go `node.FlowNodeData() != nil` is `canHaveFlowNode(node)`.
-            if can_have_flow_node(node)
-                && !self.is_post_super_flow_node(node.flow_node(), false /*noCacheCheck*/)
+            if can_have_flow_node(self.ast, node)
+                && !self
+                    .is_post_super_flow_node(node.flow_node(self.ast), false /*noCacheCheck*/)
             {
                 self.error(node, diagnostic_message, args![]);
             }
@@ -218,11 +226,11 @@ impl Checker {
 
     // Go: checker/checker.go:12523 checkAssertion
     pub fn check_assertion(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        if node.kind() == SyntaxKind::TypeAssertionExpression {
-            let file = get_source_file_of_node(node);
+        if node.kind(self.ast) == SyntaxKind::TypeAssertionExpression {
+            let file = get_source_file_of_node(self.ast, node);
             if file.is_some()
                 && crate::frontend::tspath::file_extension_is_one_of(
-                    source_file_file_name(file),
+                    source_file_file_name(self.ast, file),
                     &[
                         crate::frontend::tspath::EXTENSION_MTS,
                         crate::frontend::tspath::EXTENSION_CTS,
@@ -236,28 +244,28 @@ impl Checker {
                 );
             }
             if self.should_check_erasable_syntax() {
-                let sf = get_source_file_of_node(node);
+                let sf = get_source_file_of_node(self.ast, node);
                 self.add_diagnostic(new_diagnostic(
                     sf,
                     TextRange::new(
-                        skip_trivia(&source_file_text(sf), node.pos()),
-                        node.expression().pos(),
+                        skip_trivia(&source_file_text(self.ast, sf), node.pos(self.ast)),
+                        node.expression(self.ast).pos(self.ast),
                     ),
                     diag::This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled,
                     args![],
                 ));
             }
         }
-        let type_node = node.type_();
-        let expr_type = self.check_expression_ex(node.expression(), check_mode);
+        let type_node = node.type_(self.ast);
+        let expr_type = self.check_expression_ex(node.expression(self.ast), check_mode);
         // Always check the type node so its identifiers are resolved. resolveName knows not
         // to resolve (or report an error for) the `const` in a `const` assertion, so this is
         // safe even for `x as const` and keeps diagnostics stable regardless of traversal order.
         self.check_source_element(type_node);
-        if is_const_type_reference(type_node) {
-            if !self.is_valid_const_assertion_argument(node.expression()) {
+        if is_const_type_reference(self.ast, type_node) {
+            if !self.is_valid_const_assertion_argument(node.expression(self.ast)) {
                 self.error(
-                    node.expression(),
+                    node.expression(self.ast),
                     diag::A_const_assertion_can_only_be_applied_to_references_to_enum_members_or_string_number_boolean_array_or_object_literals,
                     args![],
                 );
@@ -271,7 +279,7 @@ impl Checker {
 
     // Go: checker/checker.go:12551 checkAssertionDeferred
     pub fn check_assertion_deferred(&mut self, node: Node) {
-        let type_node = node.type_();
+        let type_node = node.type_(self.ast);
         let links_expr_type = self.assertion_links.get(node).expr_type;
         let base = self.get_base_type_of_literal_type(links_expr_type);
         let expr_type = self.get_regular_type_of_object_literal(base);
@@ -292,9 +300,9 @@ impl Checker {
     // Go: checker/checker.go:12567 checkBinaryExpression
     pub fn check_binary_expression(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
         self.check_binary_like_expression(
-            node.left(),
-            node.operator_token(),
-            node.right(),
+            node.left(self.ast),
+            node.operator_token(self.ast),
+            node.right(self.ast),
             check_mode,
             node,
         )
@@ -315,11 +323,12 @@ impl Checker {
         check_mode: CheckMode,
         error_node: Node,
     ) -> TypeId {
-        if is_destructuring_binary(operator_token, left) {
+        let ast = self.ast;
+        if is_destructuring_binary(ast, operator_token, left) {
             return self.check_binary_destructuring(left, right, check_mode);
         }
-        if left.kind() == SyntaxKind::BinaryExpression
-            || right.kind() == SyntaxKind::BinaryExpression
+        if left.kind(ast) == SyntaxKind::BinaryExpression
+            || right.kind(ast) == SyntaxKind::BinaryExpression
         {
             let mut frames = CheckFrames::new(self);
             frames.c.binary_frames.push(CheckBinaryFrame {
@@ -333,7 +342,7 @@ impl Checker {
                 right_type: TypeId::NIL,
                 entered: None,
             });
-            return frames.run();
+            return frames.run(ast);
         }
         let left_type = self.check_expression_ex(left, check_mode);
         let right_type = self.check_expression_ex(right, check_mode);
@@ -361,7 +370,7 @@ impl Checker {
             left,
             right_checked,
             check_mode,
-            right.kind() == SyntaxKind::ThisKeyword,
+            right.kind(self.ast) == SyntaxKind::ThisKeyword,
         )
     }
 
@@ -379,18 +388,19 @@ impl Checker {
         check_mode: CheckMode,
         error_node: Node,
     ) -> TypeId {
-        let operator = operator_token.kind();
+        let operator = operator_token.kind(self.ast);
         if is_logical_or_coalescing_binary_operator(operator) {
-            let mut parent = left.parent().parent();
-            while is_parenthesized_expression(parent)
-                || is_logical_or_coalescing_binary_expression(parent)
+            let mut parent = left.parent(self.ast).parent(self.ast);
+            while is_parenthesized_expression(self.ast, parent)
+                || is_logical_or_coalescing_binary_expression(self.ast, parent)
             {
-                parent = parent.parent();
+                parent = parent.parent(self.ast);
             }
-            if operator == SyntaxKind::AmpersandAmpersandToken || is_if_statement(parent) {
+            if operator == SyntaxKind::AmpersandAmpersandToken || is_if_statement(self.ast, parent)
+            {
                 let mut body = Node::NIL;
-                if is_if_statement(parent) {
-                    body = parent.then_statement();
+                if is_if_statement(self.ast, parent) {
+                    body = parent.then_statement(self.ast);
                 }
                 self.check_testing_known_truthy_callable_or_awaitable_or_enum_member_type(
                     left, left_type, body,
@@ -441,7 +451,7 @@ impl Checker {
                         self.error(
                             operator_token,
                             diag::The_0_operator_is_not_allowed_for_boolean_types_Consider_using_1_instead,
-                            args![token_to_string(operator_token.kind()), token_to_string(suggested_operator)],
+                            args![token_to_string(operator_token.kind(self.ast)), token_to_string(suggested_operator)],
                         );
                         return self.number_type;
                     }
@@ -504,11 +514,11 @@ impl Checker {
                                 if num_value.abs() >= crate::jsnum::Number::new(32.0) {
                                     // Elevate from suggestion to error within an enum member
                                     self.error_or_suggestion(
-                                        is_enum_member(walk_up_parenthesized_expressions(right.parent().parent())),
+                                        is_enum_member(self.ast, walk_up_parenthesized_expressions(self.ast, right.parent(self.ast).parent(self.ast))),
                                         error_node,
                                         diag::This_operation_can_be_simplified_This_shift_is_identical_to_0_1_2,
                                         args![
-                                            get_text_of_node(left),
+                                            get_text_of_node(self.ast, left),
                                             token_to_string(operator),
                                             num_value.remainder(crate::jsnum::Number::new(32.0))
                                         ],
@@ -651,8 +661,8 @@ impl Checker {
                 // control flow analysis it is possible for operands to temporarily have narrower types, and those narrower
                 // types may cause the operands to not be comparable. We don't want such errors reported (see #46475).
                 if !check_mode.intersects(CheckMode::TYPE_ONLY) {
-                    if is_literal_expression_of_object(left)
-                        || is_literal_expression_of_object(right)
+                    if is_literal_expression_of_object(self.ast, left)
+                        || is_literal_expression_of_object(self.ast, right)
                     {
                         let eq_type = operator == SyntaxKind::EqualsEqualsToken
                             || operator == SyntaxKind::EqualsEqualsEqualsToken;
@@ -738,7 +748,7 @@ impl Checker {
             SyntaxKind::CommaToken => {
                 if !self.compiler_options.allow_unreachable_code.is_true()
                     && self.is_side_effect_free(left)
-                    && !self.is_indirect_call(left.parent())
+                    && !self.is_indirect_call(left.parent(self.ast))
                 {
                     // PORT: Go skips a comma inside a TS2657 parse error ("JSX
                     // expressions must have one parent element"); the JSX
@@ -765,8 +775,8 @@ impl Checker {
     ) -> TypeId {
         let mut source_type = source_type;
         let mut target;
-        if is_shorthand_property_assignment(node) {
-            let initializer = node.object_assignment_initializer();
+        if is_shorthand_property_assignment(self.ast, node) {
+            let initializer = node.object_assignment_initializer(self.ast);
             if initializer.is_some() {
                 // In strict null checking mode, if a default value of a non-undefined type is specified, remove
                 // undefined from the final type.
@@ -778,30 +788,31 @@ impl Checker {
                     }
                 }
                 self.check_binary_like_expression(
-                    node.name(),
-                    node.equals_token(),
+                    node.name(self.ast),
+                    node.equals_token(self.ast),
                     initializer,
                     check_mode,
                     Node::NIL,
                 );
             }
-            target = node.name();
+            target = node.name(self.ast);
         } else {
             target = node;
         }
-        if is_binary_expression(target) && target.operator_token().kind() == SyntaxKind::EqualsToken
+        if is_binary_expression(self.ast, target)
+            && target.operator_token(self.ast).kind(self.ast) == SyntaxKind::EqualsToken
         {
             self.check_binary_expression(target, check_mode);
-            target = target.left();
+            target = target.left(self.ast);
             // A default value is specified, so remove undefined from the final type.
             if self.strict_null_checks {
                 source_type = self.get_type_with_facts(source_type, TypeFacts::NE_UNDEFINED);
             }
         }
-        if is_object_literal_expression(target) {
+        if is_object_literal_expression(self.ast, target) {
             return self.check_object_literal_assignment(target, source_type, right_is_this);
         }
-        if is_array_literal_expression(target) {
+        if is_array_literal_expression(self.ast, target) {
             return self.check_array_literal_assignment(target, source_type, check_mode);
         }
         self.check_reference_assignment(target, source_type, check_mode)
@@ -814,11 +825,11 @@ impl Checker {
         source_type: TypeId,
         right_is_this: bool,
     ) -> TypeId {
-        let properties = node.property_list();
-        if self.strict_null_checks && properties.nodes().len() == 0 {
+        let properties = node.property_list(self.ast);
+        if self.strict_null_checks && properties.nodes(self.ast).len() == 0 {
             return self.check_non_null_type(source_type, node);
         }
-        for i in 0..properties.nodes().len() {
+        for i in 0..properties.nodes(self.ast).len() {
             self.check_object_literal_destructuring_property_assignment(
                 node,
                 source_type,
@@ -840,12 +851,14 @@ impl Checker {
         all_properties: NodeList,
         right_is_this: bool,
     ) -> TypeId {
-        let properties = node.properties();
+        let properties = node.properties(self.ast);
         let property = properties.get(property_index as usize);
-        if is_property_assignment(property) || is_shorthand_property_assignment(property) {
-            let name = property.name();
+        if is_property_assignment(self.ast, property)
+            || is_shorthand_property_assignment(self.ast, property)
+        {
+            let name = property.name(self.ast);
 
-            if name.is_some() && is_private_identifier(name) {
+            if name.is_some() && is_private_identifier(self.ast, name) {
                 self.grammar_error_on_node(
                     name,
                     diag::Private_identifiers_cannot_be_used_in_destructuring_patterns,
@@ -883,12 +896,12 @@ impl Checker {
             );
             let t = self.get_flow_type_of_destructuring(property, element_type);
             let mut expr = property;
-            if is_property_assignment(property) {
-                expr = property.initializer();
+            if is_property_assignment(self.ast, property) {
+                expr = property.initializer(self.ast);
             }
             return self.check_destructuring_assignment(expr, t, CheckMode::NORMAL, false);
         }
-        if is_spread_assignment(property) {
+        if is_spread_assignment(self.ast, property) {
             if (property_index as usize) < properties.len() - 1 {
                 self.error(
                     property,
@@ -899,9 +912,9 @@ impl Checker {
             }
             let mut non_rest_names: Vec<Node> = Vec::new();
             if !all_properties.is_nil() {
-                for other_property in all_properties.nodes() {
-                    if !is_spread_assignment(other_property) {
-                        non_rest_names.push(other_property.name());
+                for other_property in all_properties.nodes(self.ast) {
+                    if !is_spread_assignment(self.ast, other_property) {
+                        non_rest_names.push(other_property.name(self.ast));
                     }
                 }
             }
@@ -912,7 +925,7 @@ impl Checker {
                 diag::A_rest_parameter_or_binding_pattern_may_not_have_a_trailing_comma,
             );
             return self.check_destructuring_assignment(
-                property.expression(),
+                property.expression(self.ast),
                 t,
                 CheckMode::NORMAL,
                 false,
@@ -929,7 +942,7 @@ impl Checker {
         source_type: TypeId,
         check_mode: CheckMode,
     ) -> TypeId {
-        let elements = node.elements();
+        let elements = node.elements(self.ast);
         // This elementType will be used if the specific property corresponding to this index is not
         // present (aka the tuple element property). This call also checks that the parentType is in
         // fact an iterable or array (depending on target language).
@@ -953,7 +966,7 @@ impl Checker {
             };
         for i in 0..elements.len() {
             let mut t = possibly_out_of_bounds_type;
-            if elements.get(i).kind() == SyntaxKind::SpreadElement {
+            if elements.get(i).kind(self.ast) == SyntaxKind::SpreadElement {
                 if in_bounds_type.is_nil() {
                     let checked = self.check_iterated_type_or_element_type(
                         IterationUse::DESTRUCTURING,
@@ -989,10 +1002,10 @@ impl Checker {
         element_type: TypeId,
         check_mode: CheckMode,
     ) -> TypeId {
-        let elements = node.element_list();
-        let element = elements.nodes().get(element_index as usize);
-        if !is_omitted_expression(element) {
-            if !is_spread_element(element) {
+        let elements = node.element_list(self.ast);
+        let element = elements.nodes(self.ast).get(element_index as usize);
+        if !is_omitted_expression(self.ast, element) {
+            if !is_spread_element(self.ast, element) {
                 let index_type =
                     self.get_number_literal_type(crate::jsnum::Number::new(element_index as f64));
                 if self.is_array_like_type(source_type) {
@@ -1033,19 +1046,20 @@ impl Checker {
                     false,
                 );
             }
-            if (element_index as usize) < elements.nodes().len() - 1 {
+            if (element_index as usize) < elements.nodes(self.ast).len() - 1 {
                 self.error(
                     element,
                     diag::A_rest_element_must_be_last_in_a_destructuring_pattern,
                     args![],
                 );
             } else {
-                let rest_expression = element.expression();
-                if is_binary_expression(rest_expression)
-                    && rest_expression.operator_token().kind() == SyntaxKind::EqualsToken
+                let rest_expression = element.expression(self.ast);
+                if is_binary_expression(self.ast, rest_expression)
+                    && rest_expression.operator_token(self.ast).kind(self.ast)
+                        == SyntaxKind::EqualsToken
                 {
                     self.error(
-                        rest_expression.operator_token(),
+                        rest_expression.operator_token(self.ast),
                         diag::A_rest_element_cannot_have_an_initializer,
                         args![],
                     );
@@ -1084,12 +1098,12 @@ impl Checker {
         check_mode: CheckMode,
     ) -> TypeId {
         let target_type = self.check_expression_ex(target, check_mode);
-        let message = if is_spread_assignment(target.parent()) {
+        let message = if is_spread_assignment(self.ast, target.parent(self.ast)) {
             diag::The_target_of_an_object_rest_assignment_must_be_a_variable_or_a_property_access
         } else {
             diag::The_left_hand_side_of_an_assignment_expression_must_be_a_variable_or_a_property_access
         };
-        let optional_message = if is_spread_assignment(target.parent()) {
+        let optional_message = if is_spread_assignment(self.ast, target.parent(self.ast)) {
             diag::The_target_of_an_object_rest_assignment_may_not_be_an_optional_property_access
         } else {
             diag::The_left_hand_side_of_an_assignment_expression_may_not_be_an_optional_property_access
@@ -1209,7 +1223,7 @@ impl Checker {
         let mut left_type = left_type;
         if is_assignment_operator(operator) {
             // getters can be a subtype of setters, so to check for assignability we use the setter's type instead
-            if is_compound_assignment(operator) && is_property_access_expression(left) {
+            if is_compound_assignment(operator) && is_property_access_expression(self.ast, left) {
                 left_type = self.check_property_access_expression(
                     left,
                     CheckMode::NORMAL,
@@ -1223,11 +1237,11 @@ impl Checker {
             ) {
                 let mut head_message: Option<&'static Message> = None;
                 if self.exact_optional_property_types
-                    && is_property_access_expression(left)
+                    && is_property_access_expression(self.ast, left)
                     && self.maybe_type_of_kind(right_type, TypeFlags::UNDEFINED)
                 {
-                    let expr_type = self.get_type_of_expression(left.expression());
-                    let target = self.get_type_of_property_of_type(expr_type, left.name().text());
+                    let expr_type = self.get_type_of_expression(left.expression(self.ast));
+                    let target = self.get_type_of_property_of_type(expr_type, left.name(self.ast).text(self.ast));
                     if self.is_exact_optional_property_mismatch(right_type, target) {
                         head_message = Some(diag::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target);
                     }
@@ -1318,8 +1332,8 @@ impl Checker {
         left: Node,
         right: Node,
     ) {
-        let is_left_na_n = self.is_global_na_n(skip_parentheses(left));
-        let is_right_na_n = self.is_global_na_n(skip_parentheses(right));
+        let is_left_na_n = self.is_global_na_n(skip_parentheses(self.ast, left));
+        let is_right_na_n = self.is_global_na_n(skip_parentheses(self.ast, right));
         if is_left_na_n || is_right_na_n {
             let token = if operator == SyntaxKind::EqualsEqualsEqualsToken
                 || operator == SyntaxKind::EqualsEqualsToken
@@ -1331,6 +1345,7 @@ impl Checker {
             // PORT: Go `c.error` adds the diagnostic, then mutates it below.
             // Build it, finish it, then add it (the same steps as `c.error`).
             let mut err = new_diagnostic_for_node(
+                self.ast,
                 error_node,
                 diag::This_condition_will_always_return_0,
                 args![token_to_string(token)],
@@ -1349,16 +1364,20 @@ impl Checker {
             if is_left_na_n {
                 location = right;
             }
-            let expression = skip_parentheses(location);
+            let expression = skip_parentheses(self.ast, location);
             let mut entity_name = "...".to_string();
-            if is_entity_name_expression(expression) {
+            if is_entity_name_expression(self.ast, expression) {
                 // PORT: checker `entityNameToString(name)` is
                 // `ast.EntityNameToString(name, scanner.GetTextOfNode)`.
-                entity_name =
-                    crate::ast::entity_name_to_string(expression, Some(&get_text_of_node));
+                entity_name = crate::ast::entity_name_to_string(
+                    self.ast,
+                    expression,
+                    Some(&|n| get_text_of_node(self.ast, n)),
+                );
             }
             let suggestion = operator_string + "Number.isNaN(" + &entity_name + ")";
             err.add_related_info(Some(create_diagnostic_for_node(
+                self.ast,
                 location,
                 diag::Did_you_mean_0,
                 args![suggestion],
@@ -1369,7 +1388,7 @@ impl Checker {
 
     // Go: checker/checker.go:13094 isGlobalNaN
     pub fn is_global_na_n(&mut self, expr: Node) -> bool {
-        if is_identifier(expr) && expr.text() == "NaN" {
+        if is_identifier(self.ast, expr) && expr.text(self.ast) == "NaN" {
             let global_na_n_symbol = (self.get_global_na_n_symbol_or_nil.clone())(self);
             return global_na_n_symbol.is_some()
                 && global_na_n_symbol == self.get_resolved_symbol(expr);
@@ -1412,11 +1431,11 @@ impl Checker {
 
     // Go: checker/checker.go:13127 getSyntacticTruthySemantics
     pub fn get_syntactic_truthy_semantics(&mut self, node: Node) -> PredicateSemantics {
-        let node = skip_outer_expressions(node, OuterExpressionKinds::OEK_ALL);
-        match node.kind() {
+        let node = skip_outer_expressions(self.ast, node, OuterExpressionKinds::OEK_ALL);
+        match node.kind(self.ast) {
             SyntaxKind::NumericLiteral => {
                 // Allow `while(0)` or `while(1)`
-                if node.text() == "0" || node.text() == "1" {
+                if node.text(self.ast) == "0" || node.text(self.ast) == "1" {
                     return PredicateSemantics::SOMETIMES;
                 }
                 return PredicateSemantics::ALWAYS;
@@ -1434,14 +1453,14 @@ impl Checker {
                 return PredicateSemantics::NEVER;
             }
             SyntaxKind::NoSubstitutionTemplateLiteral | SyntaxKind::StringLiteral => {
-                if node.text() != "" {
+                if node.text(self.ast) != "" {
                     return PredicateSemantics::ALWAYS;
                 }
                 return PredicateSemantics::NEVER;
             }
             SyntaxKind::ConditionalExpression => {
-                return self.get_syntactic_truthy_semantics(node.when_true())
-                    | self.get_syntactic_truthy_semantics(node.when_false());
+                return self.get_syntactic_truthy_semantics(node.when_true(self.ast))
+                    | self.get_syntactic_truthy_semantics(node.when_false(self.ast));
             }
             SyntaxKind::Identifier => {
                 if self.get_resolved_symbol(node) == self.undefined_symbol {
@@ -1455,44 +1474,47 @@ impl Checker {
 
     // Go: checker/checker.go:13156 checkNullishCoalesceOperands
     pub fn check_nullish_coalesce_operands(&mut self, left: Node, right: Node) {
-        if is_binary_expression(left.parent().parent()) {
-            let grandparent_left = left.parent().parent().left();
-            let grandparent_operator_token = left.parent().parent().operator_token();
-            if is_binary_expression(grandparent_left)
-                && grandparent_operator_token.kind() == SyntaxKind::BarBarToken
+        if is_binary_expression(self.ast, left.parent(self.ast).parent(self.ast)) {
+            let grandparent_left = left.parent(self.ast).parent(self.ast).left(self.ast);
+            let grandparent_operator_token = left
+                .parent(self.ast)
+                .parent(self.ast)
+                .operator_token(self.ast);
+            if is_binary_expression(self.ast, grandparent_left)
+                && grandparent_operator_token.kind(self.ast) == SyntaxKind::BarBarToken
             {
                 self.grammar_error_on_node(
                     grandparent_left,
                     diag::X_0_and_1_operations_cannot_be_mixed_without_parentheses,
                     args![
                         token_to_string(SyntaxKind::QuestionQuestionToken),
-                        token_to_string(grandparent_operator_token.kind())
+                        token_to_string(grandparent_operator_token.kind(self.ast))
                     ],
                 );
             }
-        } else if is_binary_expression(left) {
-            let operator_token = left.operator_token();
-            if operator_token.kind() == SyntaxKind::BarBarToken
-                || operator_token.kind() == SyntaxKind::AmpersandAmpersandToken
+        } else if is_binary_expression(self.ast, left) {
+            let operator_token = left.operator_token(self.ast);
+            if operator_token.kind(self.ast) == SyntaxKind::BarBarToken
+                || operator_token.kind(self.ast) == SyntaxKind::AmpersandAmpersandToken
             {
                 self.grammar_error_on_node(
                     left,
                     diag::X_0_and_1_operations_cannot_be_mixed_without_parentheses,
                     args![
-                        token_to_string(operator_token.kind()),
+                        token_to_string(operator_token.kind(self.ast)),
                         token_to_string(SyntaxKind::QuestionQuestionToken)
                     ],
                 );
             }
-        } else if is_binary_expression(right) {
-            let operator_token = right.operator_token();
-            if operator_token.kind() == SyntaxKind::AmpersandAmpersandToken {
+        } else if is_binary_expression(self.ast, right) {
+            let operator_token = right.operator_token(self.ast);
+            if operator_token.kind(self.ast) == SyntaxKind::AmpersandAmpersandToken {
                 self.grammar_error_on_node(
                     right,
                     diag::X_0_and_1_operations_cannot_be_mixed_without_parentheses,
                     args![
                         token_to_string(SyntaxKind::QuestionQuestionToken),
-                        token_to_string(operator_token.kind())
+                        token_to_string(operator_token.kind(self.ast))
                     ],
                 );
             }
@@ -1502,7 +1524,7 @@ impl Checker {
 
     // Go: checker/checker.go:13177 checkNullishCoalesceOperandLeft
     pub fn check_nullish_coalesce_operand_left(&mut self, left: Node) {
-        let left_target = skip_outer_expressions(left, OuterExpressionKinds::OEK_ALL);
+        let left_target = skip_outer_expressions(self.ast, left, OuterExpressionKinds::OEK_ALL);
         let nullish_semantics = self.get_syntactic_nullishness_semantics(left_target);
         if nullish_semantics != PredicateSemantics::SOMETIMES {
             if nullish_semantics == PredicateSemantics::ALWAYS {
@@ -1532,8 +1554,8 @@ impl Checker {
         let mut coalesce_rights: Vec<Node> = Vec::new();
         let mut node = node;
         let mut result = loop {
-            node = skip_outer_expressions(node, OuterExpressionKinds::OEK_ALL);
-            match node.kind() {
+            node = skip_outer_expressions(self.ast, node, OuterExpressionKinds::OEK_ALL);
+            match node.kind(self.ast) {
                 SyntaxKind::AwaitExpression
                 | SyntaxKind::CallExpression
                 | SyntaxKind::TaggedTemplateExpression
@@ -1546,7 +1568,7 @@ impl Checker {
                 SyntaxKind::BinaryExpression => {
                     // List of operators that can produce null/undefined:
                     // || ||= && &&= ?? ??=
-                    match node.operator_token().kind() {
+                    match node.operator_token(self.ast).kind(self.ast) {
                         SyntaxKind::BarBarToken
                         | SyntaxKind::BarBarEqualsToken
                         | SyntaxKind::AmpersandAmpersandToken
@@ -1554,22 +1576,24 @@ impl Checker {
                             break PredicateSemantics::SOMETIMES;
                         }
                         // For these operator kinds, the right operand is effectively controlling
-                        SyntaxKind::CommaToken | SyntaxKind::EqualsToken => node = node.right(),
+                        SyntaxKind::CommaToken | SyntaxKind::EqualsToken => {
+                            node = node.right(self.ast)
+                        }
                         // For nullish coalescing: result is the left operand when left is non-null,
                         // or the right operand when left is null/undefined. The nullishness of the
                         // result combines both paths: the left's non-null path contributes Never,
                         // and when left can be null, the right's semantics are also included.
                         SyntaxKind::QuestionQuestionToken
                         | SyntaxKind::QuestionQuestionEqualsToken => {
-                            coalesce_rights.push(node.right());
-                            node = node.left();
+                            coalesce_rights.push(node.right(self.ast));
+                            node = node.left(self.ast);
                         }
                         _ => break PredicateSemantics::NEVER,
                     }
                 }
                 SyntaxKind::ConditionalExpression => {
-                    break self.get_syntactic_nullishness_semantics(node.when_true())
-                        | self.get_syntactic_nullishness_semantics(node.when_false());
+                    break self.get_syntactic_nullishness_semantics(node.when_true(self.ast))
+                        | self.get_syntactic_nullishness_semantics(node.when_false(self.ast));
                 }
                 SyntaxKind::NullKeyword => break PredicateSemantics::ALWAYS,
                 SyntaxKind::Identifier => {
@@ -1613,21 +1637,21 @@ impl Checker {
     pub fn is_side_effect_free(&self, node: Node) -> bool {
         let mut node = node;
         loop {
-            node = skip_parentheses(node);
-            match node.kind() {
+            node = skip_parentheses(self.ast, node);
+            match node.kind(self.ast) {
                 SyntaxKind::ConditionalExpression => {
-                    if !self.is_side_effect_free(node.when_true()) {
+                    if !self.is_side_effect_free(node.when_true(self.ast)) {
                         return false;
                     }
-                    node = node.when_false();
+                    node = node.when_false(self.ast);
                 }
                 SyntaxKind::BinaryExpression => {
-                    if is_assignment_operator(node.operator_token().kind())
-                        || !self.is_side_effect_free(node.right())
+                    if is_assignment_operator(node.operator_token(self.ast).kind(self.ast))
+                        || !self.is_side_effect_free(node.right(self.ast))
                     {
                         return false;
                     }
-                    node = node.left();
+                    node = node.left(self.ast);
                 }
                 _ => return self.is_side_effect_free_leaf(node),
             }
@@ -1637,7 +1661,7 @@ impl Checker {
     /// `is_side_effect_free` of `node` (no parentheses), when it is no
     /// BinaryExpression or ConditionalExpression.
     fn is_side_effect_free_leaf(&self, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::Identifier
             | SyntaxKind::StringLiteral
             | SyntaxKind::RegularExpressionLiteral
@@ -1660,7 +1684,7 @@ impl Checker {
             SyntaxKind::PrefixUnaryExpression => {
                 // Unary operators ~, !, +, and - have no side effects.
                 // The rest do.
-                match node.operator() {
+                match node.operator(self.ast) {
                     SyntaxKind::ExclamationToken
                     | SyntaxKind::PlusToken
                     | SyntaxKind::MinusToken
@@ -1675,15 +1699,17 @@ impl Checker {
     // Return true for "indirect calls", (i.e. `(0, x.f)(...)` or `(0, eval)(...)`), which prevents passing `this`.
     // Go: checker/checker.go:13280 isIndirectCall
     pub fn is_indirect_call(&self, node: Node) -> bool {
-        let left = node.left();
-        let right = node.right();
-        is_parenthesized_expression(node.parent())
-            && is_numeric_literal(left)
-            && left.text() == "0"
-            && (is_call_expression(node.parent().parent())
-                && node.parent().parent().expression() == node.parent()
-                || is_tagged_template_expression(node.parent().parent()))
-            && (is_access_expression(right) || is_identifier(right) && right.text() == "eval")
+        let left = node.left(self.ast);
+        let right = node.right(self.ast);
+        is_parenthesized_expression(self.ast, node.parent(self.ast))
+            && is_numeric_literal(self.ast, left)
+            && left.text(self.ast) == "0"
+            && (is_call_expression(self.ast, node.parent(self.ast).parent(self.ast))
+                && node.parent(self.ast).parent(self.ast).expression(self.ast)
+                    == node.parent(self.ast)
+                || is_tagged_template_expression(self.ast, node.parent(self.ast).parent(self.ast)))
+            && (is_access_expression(self.ast, right)
+                || is_identifier(self.ast, right) && right.text(self.ast) == "eval")
     }
 
     // Go: checker/checker.go:13288 checkInstanceOfExpression
@@ -1713,7 +1739,7 @@ impl Checker {
             );
         }
         let signature = self.get_resolved_signature(
-            left.parent(),
+            left.parent(self.ast),
             None, /*candidatesOutArray*/
             check_mode,
         );
@@ -1744,10 +1770,10 @@ impl Checker {
 /// Go `operator == ast.KindEqualsToken && (left.Kind == ast.KindObjectLiteralExpression || left.Kind == ast.KindArrayLiteralExpression)`
 /// (checker.go:12574): the destructuring arm of `checkBinaryLikeExpression`.
 #[inline]
-fn is_destructuring_binary(operator_token: Node, left: Node) -> bool {
-    operator_token.kind() == SyntaxKind::EqualsToken
+fn is_destructuring_binary(ast: &Ast, operator_token: Node, left: Node) -> bool {
+    operator_token.kind(ast) == SyntaxKind::EqualsToken
         && matches!(
-            left.kind(),
+            left.kind(ast),
             SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
         )
 }
@@ -1821,7 +1847,7 @@ impl<'a> CheckFrames<'a> {
     }
 
     /// Runs the frames above `base` and returns the type of the first one.
-    fn run(&mut self) -> TypeId {
+    fn run(&mut self, ast: &Ast) -> TypeId {
         loop {
             let top = self.c.binary_frames.len() - 1;
             let frame = &self.c.binary_frames[top];
@@ -1830,13 +1856,13 @@ impl<'a> CheckFrames<'a> {
             match stage {
                 CheckStage::Left => {
                     self.c.binary_frames[top].stage = CheckStage::Right;
-                    if let Some(t) = self.check_operand(left, check_mode) {
+                    if let Some(t) = self.check_operand(ast, left, check_mode) {
                         self.c.binary_frames[top].left_type = t;
                     }
                 }
                 CheckStage::Right => {
                     self.c.binary_frames[top].stage = CheckStage::End;
-                    if let Some(t) = self.check_operand(right, check_mode) {
+                    if let Some(t) = self.check_operand(ast, right, check_mode) {
                         self.c.binary_frames[top].right_type = t;
                     }
                 }
@@ -1874,17 +1900,20 @@ impl<'a> CheckFrames<'a> {
     /// None when `operand` got a frame. A BinaryExpression operand runs the
     /// start of `checkExpressionEx` and gets a frame, unless it is a
     /// destructuring assignment, which is checked at once.
-    fn check_operand(&mut self, operand: Node, check_mode: CheckMode) -> Option<TypeId> {
+    fn check_operand(&mut self, ast: &Ast, operand: Node, check_mode: CheckMode) -> Option<TypeId> {
         let c = &mut *self.c;
-        if operand.kind() != SyntaxKind::BinaryExpression {
+        if operand.kind(ast) != SyntaxKind::BinaryExpression {
             return Some(c.check_expression_ex(operand, check_mode));
         }
         let entered = c.enter_check_expression(operand);
         // Go `checkExpressionWorker` (checker.go:8007) to `checkBinaryExpression`
         // (checker.go:12567) to `checkBinaryLikeExpression`.
-        let (left, operator_token, right) =
-            (operand.left(), operand.operator_token(), operand.right());
-        if is_destructuring_binary(operator_token, left) {
+        let (left, operator_token, right) = (
+            operand.left(ast),
+            operand.operator_token(ast),
+            operand.right(ast),
+        );
+        if is_destructuring_binary(ast, operator_token, left) {
             let t = c.check_binary_destructuring(left, right, check_mode);
             return Some(c.exit_check_expression(operand, t, check_mode, entered));
         }
@@ -1934,6 +1963,7 @@ mod binary_chain_tests {
     /// program loads on that thread too (`singleThreaded`, so the bind runs
     /// there).
     fn on_a_stack<R: Send + 'static>(
+        ast: &'static Ast,
         stack: usize,
         name: &'static str,
         text: String,
@@ -1955,16 +1985,17 @@ mod binary_chain_tests {
         let config = dir.join("tsconfig.json").to_string_lossy().into_owned();
         let run = move || {
             let program = crate::program::try_load_version(
+                ast,
                 crate::frontend::compiler::test_config::input_of(&config),
             )
             .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
             let scope = crate::core::enter_program(Some(program));
             let file = program
-                .source_files()
+                .source_files(ast)
                 .find(|file| file.info.file_name.ends_with(&format!("/{name}")))
                 .expect("the file is in the program")
                 .root;
-            let mut checker = Box::new(Checker::new(0));
+            let mut checker = Box::new(Checker::new(ast, 0));
             let result = f(&mut checker, file);
             // A chain longer than KEEP_BINARY_FRAMES gave its memory back.
             assert!(checker.binary_frames.capacity() <= KEEP_BINARY_FRAMES);
@@ -1987,15 +2018,21 @@ mod binary_chain_tests {
     /// The diagnostics of `text` as file `name`, from a bind and a check on
     /// a thread with a `stack`-byte stack, one line each as tsc prints them,
     /// with the file name only.
-    fn check_on_a_stack(stack: usize, name: &'static str, text: String) -> Vec<String> {
-        on_a_stack(stack, name, text, move |checker, file| {
+    fn check_on_a_stack(
+        ast: &'static Ast,
+        stack: usize,
+        name: &'static str,
+        text: String,
+    ) -> Vec<String> {
+        on_a_stack(ast, stack, name, text, move |checker, file| {
             let diagnostics = crate::program::sort_and_deduplicate_diagnostics(
-                crate::program::get_semantic_diagnostics_with_checker(checker, file),
+                ast,
+                crate::program::get_semantic_diagnostics_with_checker(ast, checker, file),
             );
             diagnostics
                 .iter()
                 .map(|d| {
-                    let line = crate::program::format_diagnostic(d);
+                    let line = crate::program::format_diagnostic(ast, d);
                     let at = line.find(name).expect("the line names the file");
                     line[at..].trim_end().to_string()
                 })
@@ -2005,14 +2042,14 @@ mod binary_chain_tests {
 
     /// The initializer of the last statement of `file`, a variable
     /// statement.
-    fn last_initializer(file: Node) -> Node {
-        let statement = file.statements().last().expect("a statement");
+    fn last_initializer(ast: &Ast, file: Node) -> Node {
+        let statement = file.statements(ast).last().expect("a statement");
         statement
-            .declaration_list()
-            .declarations()
-            .nodes()
+            .declaration_list(ast)
+            .declarations(ast)
+            .nodes(ast)
             .get(0)
-            .initializer()
+            .initializer(ast)
     }
 
     /// `declare const v: number;` then `export const <name> = <body>;` for
@@ -2034,9 +2071,10 @@ mod binary_chain_tests {
 
     #[test]
     fn plus_chain_checks_on_a_small_stack() {
+        let ast = Ast::registry();
         let text = total(chain(20_000, " + ", &[]));
         assert_eq!(
-            check_on_a_stack(SMALL_STACK, "plus.ts", text),
+            check_on_a_stack(ast, SMALL_STACK, "plus.ts", text),
             Vec::<String>::new()
         );
     }
@@ -2045,6 +2083,7 @@ mod binary_chain_tests {
     /// analysis, so the stack holds only the bind and the check.
     #[test]
     fn logical_chains_check_on_a_small_stack() {
+        let ast = Ast::registry();
         for (name, op) in [
             ("and.ts", " && "),
             ("or.ts", " || "),
@@ -2055,7 +2094,7 @@ mod binary_chain_tests {
                 vec!["f()"; 20_000].join(op)
             );
             assert_eq!(
-                check_on_a_stack(SMALL_STACK, name, text),
+                check_on_a_stack(ast, SMALL_STACK, name, text),
                 Vec::<String>::new(),
                 "{name}"
             );
@@ -2070,6 +2109,7 @@ mod binary_chain_tests {
     /// MB) overflowed.
     #[test]
     fn logical_chains_of_references_reach_the_flow_limit() {
+        let ast = Ast::registry();
         for (name, op) in [
             ("and.ts", " && "),
             ("or.ts", " || "),
@@ -2077,7 +2117,7 @@ mod binary_chain_tests {
         ] {
             let text = total(chain(20_000, op, &[]));
             assert_eq!(
-                check_on_a_stack(4 << 20, name, text),
+                check_on_a_stack(ast, 4 << 20, name, text),
                 [format!("{name}(1,1): {TS2563}")],
                 "{name}"
             );
@@ -2086,6 +2126,7 @@ mod binary_chain_tests {
 
     #[test]
     fn comma_chain_checks_on_a_small_stack() {
+        let ast = Ast::registry();
         // One term on each line, as in the measurements: the error span of
         // each Left starts at the first term.
         let text = total(format!("({})", chain(20_000, ",\n", &[])));
@@ -2093,7 +2134,10 @@ mod binary_chain_tests {
             "comma.ts(2,23): error TS2695: Left side of comma operator is unused and has no side effects.";
             19_999
         ];
-        assert_eq!(check_on_a_stack(SMALL_STACK, "comma.ts", text), expected);
+        assert_eq!(
+            check_on_a_stack(ast, SMALL_STACK, "comma.ts", text),
+            expected
+        );
     }
 
     /// Terms for the M1 and M2 tests. Go recurses once for each level, and a
@@ -2107,9 +2151,10 @@ mod binary_chain_tests {
     /// at each level, which takes quadratic time, as in Go.)
     #[test]
     fn side_effect_free_loops_down_a_comma_chain() {
+        let ast = Ast::registry();
         let text = total(format!("({})", chain(LOOP_TERMS, ", ", &[])));
-        let free = on_a_stack(SMALL_STACK, "m1.ts", text, |checker, file| {
-            checker.is_side_effect_free(last_initializer(file))
+        let free = on_a_stack(ast, SMALL_STACK, "m1.ts", text, |checker, file| {
+            checker.is_side_effect_free(last_initializer(ast, file))
         });
         assert!(free);
     }
@@ -2119,12 +2164,13 @@ mod binary_chain_tests {
     /// test overflows the stack.
     #[test]
     fn nullishness_semantics_loops_down_a_coalesce_chain() {
+        let ast = Ast::registry();
         let text = format!(
             "declare function f(): number | undefined;\nexport const total = {};\n",
             vec!["f()"; LOOP_TERMS].join(" ?? ")
         );
-        let semantics = on_a_stack(SMALL_STACK, "m2.ts", text, |checker, file| {
-            checker.get_syntactic_nullishness_semantics(last_initializer(file))
+        let semantics = on_a_stack(ast, SMALL_STACK, "m2.ts", text, |checker, file| {
+            checker.get_syntactic_nullishness_semantics(last_initializer(ast, file))
         });
         assert_eq!(semantics, PredicateSemantics::SOMETIMES);
     }
@@ -2134,6 +2180,7 @@ mod binary_chain_tests {
     /// many in one chain give a TS2554 for each, at Go's positions.
     #[test]
     fn chain_diagnostics_keep_go_positions_on_a_small_stack() {
+        let ast = Ast::registry();
         const N: usize = 5_000;
         let marks = [2, N / 4, N / 2, N - 1];
         let nulls: Vec<(String, String)> = marks
@@ -2143,7 +2190,7 @@ mod binary_chain_tests {
             .collect();
         let null = "error TS18050: The value 'null' cannot be used here.";
         assert_eq!(
-            check_on_a_stack(SMALL_STACK, "null.ts", module(&nulls)),
+            check_on_a_stack(ast, SMALL_STACK, "null.ts", module(&nulls)),
             [
                 format!("null.ts(2,29): {null}"),
                 format!("null.ts(3,5021): {null}"),
@@ -2156,6 +2203,7 @@ mod binary_chain_tests {
         let arity = "error TS2554: Expected 1 arguments, but got 2.";
         assert_eq!(
             check_on_a_stack(
+                ast,
                 SMALL_STACK,
                 "call.ts",
                 module(&[("bad".to_string(), chain(N, " + ", &calls))])

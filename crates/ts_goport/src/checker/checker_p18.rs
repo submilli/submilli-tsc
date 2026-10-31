@@ -44,8 +44,8 @@ struct ExportsOfModuleVisitState {
 // already ported as `entity_name_to_string(name, Option<..>)`. To avoid the
 // glob-import clash, this file calls the ast function with
 // `scanner.GetTextOfNode`, which is exactly what the checker wrapper does.
-fn checker_entity_name_to_string(name: Node) -> String {
-    entity_name_to_string(name, Some(&get_text_of_node))
+fn checker_entity_name_to_string(ast: &Ast, name: Node) -> String {
+    entity_name_to_string(ast, name, Some(&|n| get_text_of_node(ast, n)))
 }
 
 impl Checker {
@@ -66,7 +66,7 @@ impl Checker {
             false, /*dontResolveAlias*/
             location,
         );
-        if namespace.is_nil() || node_is_missing(right) {
+        if namespace.is_nil() || node_is_missing(self.ast, right) {
             return SymbolId::NIL;
         }
         if namespace == self.unknown_symbol {
@@ -74,7 +74,7 @@ impl Checker {
         }
         // PERF: intern1 fix 9. The export lookups by the identifier's `Name`
         // compare ids; the text is read only for a diagnostic.
-        let right_name = right.text_name();
+        let right_name = right.text_name(self.ast);
         let exports = self.get_exports_of_symbol(namespace);
         let s = self.get_symbol_key(exports, TableKey::Name(&right_name), meaning);
         let mut symbol = self.get_merged_symbol(s);
@@ -89,7 +89,7 @@ impl Checker {
             if !ignore_errors {
                 let namespace_name =
                     self.get_fully_qualified_name(namespace, Node::NIL /*containingLocation*/);
-                let declaration_name = declaration_name_to_string(right);
+                let declaration_name = declaration_name_to_string(self.ast, right);
                 let suggestion_for_nonexistent_module =
                     self.get_suggested_symbol_for_nonexistent_module(right, namespace);
                 if suggestion_for_nonexistent_module.is_some() {
@@ -102,13 +102,13 @@ impl Checker {
                     return SymbolId::NIL;
                 }
                 let mut containing_qualified_name = Node::NIL;
-                if is_qualified_name(name) {
-                    containing_qualified_name = get_containing_qualified_name_node(name);
+                if is_qualified_name(self.ast, name) {
+                    containing_qualified_name = get_containing_qualified_name_node(self.ast, name);
                 }
                 let can_suggest_typeof = self.global_object_type.is_some()
                     && meaning.intersects(SymbolFlags::TYPE)
                     && containing_qualified_name.is_some()
-                    && !is_type_of_expression(containing_qualified_name.parent())
+                    && !is_type_of_expression(self.ast, containing_qualified_name.parent(self.ast))
                     && self
                         .try_get_qualified_name_as_value(containing_qualified_name)
                         .is_some();
@@ -116,12 +116,12 @@ impl Checker {
                     self.error(
                         containing_qualified_name,
                         diag::X_0_refers_to_a_value_but_is_being_used_as_a_type_here_Did_you_mean_typeof_0,
-                        args![checker_entity_name_to_string(containing_qualified_name)],
+                        args![checker_entity_name_to_string(self.ast, containing_qualified_name)],
                     );
                     return SymbolId::NIL;
                 }
                 if meaning.intersects(SymbolFlags::NAMESPACE) {
-                    if is_qualified_name(name.parent()) {
+                    if is_qualified_name(self.ast, name.parent(self.ast)) {
                         let exports = self.get_exports_of_symbol(namespace);
                         let s = self.get_symbol_key(
                             exports,
@@ -130,12 +130,12 @@ impl Checker {
                         );
                         let exported_type_symbol = self.get_merged_symbol(s);
                         if exported_type_symbol.is_some() {
-                            let qualified_right = name.parent().right();
+                            let qualified_right = name.parent(self.ast).right(self.ast);
                             let type_symbol_text = self.symbol_to_string(exported_type_symbol);
                             self.error(
                                 qualified_right,
                                 diag::Cannot_access_0_1_because_0_is_a_type_but_not_a_namespace_Did_you_mean_to_retrieve_the_type_of_the_property_1_in_0_with_0_1,
-                                args![type_symbol_text, qualified_right.text()],
+                                args![type_symbol_text, qualified_right.text(self.ast)],
                             );
                             return SymbolId::NIL;
                         }
@@ -153,10 +153,10 @@ impl Checker {
 
     // Go: checker/checker.go:16299 tryGetQualifiedNameAsValue
     pub fn try_get_qualified_name_as_value(&mut self, node: Node) -> SymbolId {
-        let id = get_first_identifier(node);
+        let id = get_first_identifier(self.ast, node);
         let mut symbol = self.resolve_name(
             id,
-            id.text(),
+            id.text(self.ast),
             SymbolFlags::VALUE,
             None,  /*nameNotFoundMessage*/
             true,  /*isUse*/
@@ -166,13 +166,14 @@ impl Checker {
             return SymbolId::NIL;
         }
         let mut n = id;
-        while is_qualified_name(n.parent()) {
+        while is_qualified_name(self.ast, n.parent(self.ast)) {
             let t = self.get_type_of_symbol(symbol);
-            symbol = self.get_property_of_type(t, n.parent().right().text());
+            symbol =
+                self.get_property_of_type(t, n.parent(self.ast).right(self.ast).text(self.ast));
             if symbol.is_nil() {
                 return SymbolId::NIL;
             }
-            n = n.parent();
+            n = n.parent(self.ast);
         }
         symbol
     }
@@ -185,7 +186,11 @@ impl Checker {
     ) -> SymbolId {
         let exports = self.get_exports_of_module(target_module);
         let symbols = self.symbols.values(exports);
-        self.get_spelling_suggestion_for_name(name.text(), &symbols, SymbolFlags::MODULE_MEMBER)
+        self.get_spelling_suggestion_for_name(
+            name.text(self.ast),
+            &symbols,
+            SymbolFlags::MODULE_MEMBER,
+        )
     }
 
     // Go: checker/checker.go:16321 getFullyQualifiedName
@@ -242,8 +247,8 @@ impl Checker {
             let mut late_symbols = SymbolTable::NIL;
             let declarations = self.sym(symbol).declarations.clone();
             for &decl in declarations.iter() {
-                for member in get_members_of_declaration(decl) {
-                    if is_static == has_static_modifier(member) {
+                for member in get_members_of_declaration(self.ast, decl) {
+                    if is_static == has_static_modifier(self.ast, member) {
                         if self.has_late_bindable_name(member) {
                             if late_symbols.is_nil() {
                                 late_symbols = self.symbols.new_table();
@@ -316,26 +321,26 @@ impl Checker {
         decl: Node,
     ) -> SymbolId {
         debug_assert!(
-            decl.symbol().is_some(),
+            decl.symbol(self.ast).is_some(),
             "The member is expected to have a symbol."
         );
         if self.symbol_node_links.get(decl).resolved_symbol.is_nil() {
             // In the event we attempt to resolve the late-bound name of this member recursively,
             // fall back to the early-bound name of this member.
-            self.symbol_node_links.get(decl).resolved_symbol = decl.symbol();
-            let decl_name = if is_binary_expression(decl) {
-                decl.left()
+            self.symbol_node_links.get(decl).resolved_symbol = decl.symbol(self.ast);
+            let decl_name = if is_binary_expression(self.ast, decl) {
+                decl.left(self.ast)
             } else {
-                decl.name()
+                decl.name(self.ast)
             };
-            let t = if is_element_access_expression(decl_name) {
-                self.check_expression_cached(decl_name.argument_expression())
+            let t = if is_element_access_expression(self.ast, decl_name) {
+                self.check_expression_cached(decl_name.argument_expression(self.ast))
             } else {
                 self.check_computed_property_name(decl_name)
             };
             if self.is_type_usable_as_property_name(t) {
                 let member_name = self.get_property_name_from_type(t);
-                let symbol_flags = self.sym(decl.symbol()).flags;
+                let symbol_flags = self.sym(decl.symbol(self.ast)).flags;
                 // Get or add a late-bound symbol for the member. This allows us to merge late-bound accessor declarations.
                 let mut late_symbol = self.symbols.get(late_symbols, &member_name);
                 if late_symbol.is_nil() {
@@ -362,10 +367,10 @@ impl Checker {
                     };
                     let mut name = member_name.clone();
                     if self.ty(t).flags.intersects(TypeFlags::UNIQUE_ES_SYMBOL) {
-                        name = declaration_name_to_string(decl_name);
+                        name = declaration_name_to_string(self.ast, decl_name);
                     }
                     for d in declarations {
-                        let name_of_declaration = get_name_of_declaration(d);
+                        let name_of_declaration = get_name_of_declaration(self.ast, d);
                         let location = if name_of_declaration.is_some() {
                             name_of_declaration
                         } else {
@@ -443,12 +448,14 @@ impl Checker {
             self.sym(symbol).check_flags.intersects(CheckFlags::LATE),
             "Expected a late-bound symbol."
         );
-        self.late_bound_links.get(member.symbol()).late_symbol = symbol;
+        self.late_bound_links
+            .get(member.symbol(self.ast))
+            .late_symbol = symbol;
         let s = self.sym_mut(symbol);
         s.flags |= symbol_flags;
         s.declarations.push(member);
         if symbol_flags.intersects(SymbolFlags::VALUE) {
-            set_value_declaration(&mut self.symbols, symbol, member);
+            set_value_declaration(self.ast, &mut self.symbols, symbol, member);
         }
     }
 
@@ -592,21 +599,21 @@ impl Checker {
                 // specifier named with the byte 0xFE + "export" declares this
                 // symbol too, and Go panics on it, so the port does too.
                 if !matches!(
-                    node.kind(),
+                    node.kind(self.ast),
                     SyntaxKind::ImportDeclaration
                         | SyntaxKind::ExportDeclaration
                         | SyntaxKind::JsDocImportTag
                 ) {
                     go_panic(format!(
                         "Unhandled case in Node.ModuleSpecifier: Kind{:?}",
-                        node.kind()
+                        node.kind(self.ast)
                     ));
                 }
                 let import_attributes_type =
-                    self.get_type_from_import_attributes(get_import_attributes(node));
+                    self.get_type_from_import_attributes(get_import_attributes(self.ast, node));
                 let resolved_module = self.resolve_external_module_name(
                     node,
-                    node.module_specifier(),
+                    node.module_specifier(self.ast),
                     false, /*ignoreErrors*/
                     import_attributes_type,
                 );
@@ -614,7 +621,7 @@ impl Checker {
                     state,
                     resolved_module,
                     node,
-                    is_type_only || node.is_type_only(),
+                    is_type_only || node.is_type_only(self.ast),
                 );
                 self.extend_export_symbols(
                     nested_symbols,
@@ -634,9 +641,10 @@ impl Checker {
                     continue;
                 }
                 // Go `s.specifierText`, made here (see `ExportCollision`).
-                let specifier_text = get_text_of_node(s.export_node.module_specifier());
+                let specifier_text =
+                    get_text_of_node(self.ast, s.export_node.module_specifier(self.ast));
                 for &node in &s.exports_with_duplicate {
-                    let diagnostic = create_diagnostic_for_node(
+                    let diagnostic = create_diagnostic_for_node(self.ast,
                         node,
                         diag::Module_0_has_already_exported_a_member_named_1_Consider_explicitly_re_exporting_to_resolve_the_ambiguity,
                         args![specifier_text, id],
@@ -646,7 +654,7 @@ impl Checker {
             }
             self.extend_export_symbols(symbols, nested_symbols, None, Node::NIL);
         }
-        if export_star.is_some() && export_star.is_type_only() {
+        if export_star.is_some() && export_star.is_type_only(self.ast) {
             for (name, _) in self.symbols.entries(symbols) {
                 state
                     .type_only_export_star_map
@@ -907,7 +915,7 @@ impl Checker {
             .iter()
             .rev()
             .copied()
-            .find(|&d| is_alias_symbol_declaration(d))
+            .find(|&d| is_alias_symbol_declaration(self.ast, d))
             .unwrap_or(Node::NIL)
     }
 
@@ -1018,15 +1026,16 @@ impl Checker {
             // an dotted name expression, and if the location is not an assignment target, obtain the type
             // of the expression (which will reflect control flow analysis). If the expression indeed
             // resolved to the given symbol, return the narrowed type.
-            if is_identifier(location) || is_private_identifier(location) {
-                if is_right_side_of_qualified_name_or_property_access(location) {
-                    location = location.parent();
+            if is_identifier(self.ast, location) || is_private_identifier(self.ast, location) {
+                if is_right_side_of_qualified_name_or_property_access(self.ast, location) {
+                    location = location.parent(self.ast);
                 }
-                if is_expression_node(location)
-                    && (!is_assignment_target(location) || is_write_access(location))
+                if is_expression_node(self.ast, location)
+                    && (!is_assignment_target(self.ast, location)
+                        || is_write_access(self.ast, location))
                 {
-                    let t = if is_write_access(location)
-                        && location.kind() == SyntaxKind::PropertyAccessExpression
+                    let t = if is_write_access(self.ast, location)
+                        && location.kind(self.ast) == SyntaxKind::PropertyAccessExpression
                     {
                         self.check_property_access_expression(
                             location,
@@ -1043,20 +1052,23 @@ impl Checker {
                     }
                 }
             }
-            if is_declaration_name(location)
-                && is_set_accessor_declaration(location.parent())
+            if is_declaration_name(self.ast, location)
+                && is_set_accessor_declaration(self.ast, location.parent(self.ast))
                 && self
-                    .get_annotated_accessor_type_node(location.parent())
+                    .get_annotated_accessor_type_node(location.parent(self.ast))
                     .is_some()
             {
-                return self.get_write_type_of_accessors(location.parent().symbol());
+                return self
+                    .get_write_type_of_accessors(location.parent(self.ast).symbol(self.ast));
             }
             // The location isn't a reference to the given symbol, meaning we're being asked
             // a hypothetical question of what type the symbol would have if there was a reference
             // to it at the given location. Since we have no control flow information for the
             // hypothetical reference (control flow information is created and attached by the
             // binder), we simply return the declared type of the symbol.
-            if is_right_side_of_access_expression(location) && is_write_access(location.parent()) {
+            if is_right_side_of_access_expression(self.ast, location)
+                && is_write_access(self.ast, location.parent(self.ast))
+            {
                 return self.get_write_type_of_symbol(symbol);
             }
         }
@@ -1190,11 +1202,12 @@ impl Checker {
         if decl.is_nil() {
             return false;
         }
-        if is_binding_element(decl) {
-            decl = walk_up_binding_elements_and_patterns(decl);
+        if is_binding_element(self.ast, decl) {
+            decl = walk_up_binding_elements_and_patterns(self.ast, decl);
         }
-        if is_parameter_declaration(decl) {
-            return self.is_context_sensitive_function_or_object_literal_method(decl.parent());
+        if is_parameter_declaration(self.ast, decl) {
+            return self
+                .is_context_sensitive_function_or_object_literal_method(decl.parent(self.ast));
         }
         false
     }
@@ -1210,12 +1223,12 @@ impl Checker {
         }
         let declaration = self.sym(symbol).value_declaration;
         go_assert!(declaration.is_some());
-        if is_source_file(declaration) && is_json_source_file(declaration) {
-            let statements = declaration.statements();
+        if is_source_file(self.ast, declaration) && is_json_source_file(self.ast, declaration) {
+            let statements = declaration.statements(self.ast);
             if statements.is_empty() {
                 return self.empty_object_type;
             }
-            let t = self.check_expression(statements.get(0).expression());
+            let t = self.check_expression(statements.get(0).expression(self.ast));
             let t = self.get_widened_literal_type(t);
             return self.get_widened_type(t);
         }
@@ -1226,7 +1239,7 @@ impl Checker {
         ) {
             return self.report_circularity_error(symbol);
         }
-        let result = match declaration.kind() {
+        let result = match declaration.kind(self.ast) {
             SyntaxKind::Parameter
             | SyntaxKind::PropertyDeclaration
             | SyntaxKind::PropertySignature
@@ -1250,7 +1263,7 @@ impl Checker {
                 self.check_object_literal_method(declaration, CheckMode::NORMAL)
             }
             SyntaxKind::ExportAssignment => {
-                let t = self.check_expression_cached(declaration.expression());
+                let t = self.check_expression_cached(declaration.expression(self.ast));
                 self.widen_type_for_variable_like_declaration(
                     t,
                     declaration,
@@ -1305,12 +1318,12 @@ impl Checker {
     ) -> TypeId {
         // A variable declared in a for..in statement is of type string, or of type keyof T when the
         // right hand expression is of a type parameter type.
-        if is_variable_declaration(declaration) {
-            let grand_parent = declaration.parent().parent();
-            match grand_parent.kind() {
+        if is_variable_declaration(self.ast, declaration) {
+            let grand_parent = declaration.parent(self.ast).parent(self.ast);
+            match grand_parent.kind(self.ast) {
                 SyntaxKind::ForInStatement => {
                     let t = self.check_expression_ex(
-                        grand_parent.expression(),
+                        grand_parent.expression(self.ast),
                         check_mode, /*checkMode*/
                     );
                     let t = self.get_non_nullable_type_if_needed(t);
@@ -1333,16 +1346,16 @@ impl Checker {
                 }
                 _ => {}
             }
-        } else if is_binding_element(declaration) {
+        } else if is_binding_element(self.ast, declaration) {
             return self.get_type_for_binding_element(declaration);
         }
-        let is_property = is_property_declaration(declaration)
-            && !has_accessor_modifier(declaration)
-            || is_property_signature_declaration(declaration);
-        let is_optional = include_optionality && is_optional_declaration(declaration);
+        let is_property = is_property_declaration(self.ast, declaration)
+            && !has_accessor_modifier(self.ast, declaration)
+            || is_property_signature_declaration(self.ast, declaration);
+        let is_optional = include_optionality && is_optional_declaration(self.ast, declaration);
         // Use type from type annotation if one is present
         let declared_type = self.try_get_type_from_type_node(declaration);
-        if is_catch_clause_variable_declaration_or_binding_element(declaration) {
+        if is_catch_clause_variable_declaration_or_binding_element(self.ast, declaration) {
             if declared_type.is_some() {
                 // If the catch clause is explicitly annotated with any or unknown, accept it, otherwise error.
                 if self
@@ -1366,17 +1379,17 @@ impl Checker {
             return self.add_optionality_ex(declared_type, is_property, is_optional);
         }
         if self.no_implicit_any
-            && is_variable_declaration(declaration)
-            && !is_binding_pattern(declaration.name())
+            && is_variable_declaration(self.ast, declaration)
+            && !is_binding_pattern(self.ast, declaration.name(self.ast))
             && !self
                 .get_combined_modifier_flags_cached(declaration)
                 .intersects(ModifierFlags::EXPORT)
-            && !declaration.flags().intersects(NodeFlags::AMBIENT)
+            && !declaration.flags(self.ast).intersects(NodeFlags::AMBIENT)
         {
             // If --noImplicitAny is on or the declaration is in a Javascript file,
             // use control flow tracked 'any' type for non-ambient, non-exported var or let variables with no
             // initializer or a 'null' or 'undefined' initializer.
-            let initializer = declaration.initializer();
+            let initializer = declaration.initializer(self.ast);
             if !self
                 .get_combined_node_flags_cached(declaration)
                 .intersects(NodeFlags::CONSTANT)
@@ -1386,20 +1399,21 @@ impl Checker {
             }
             // Use control flow tracked 'any[]' type for non-ambient, non-exported variables with an empty array
             // literal initializer.
-            if initializer.is_some() && is_empty_array_literal(initializer) {
+            if initializer.is_some() && is_empty_array_literal(self.ast, initializer) {
                 return self.auto_array_type;
             }
         }
-        if is_parameter_declaration(declaration) {
-            if declaration.symbol().is_nil() {
+        if is_parameter_declaration(self.ast, declaration) {
+            if declaration.symbol(self.ast).is_nil() {
                 // parameters of function types defined in JSDoc in TS files don't have symbols
                 return TypeId::NIL;
             }
-            let fn_ = declaration.parent();
+            let fn_ = declaration.parent(self.ast);
             // For a parameter of a set accessor, use the type of the get accessor if one is present
-            if is_set_accessor_declaration(fn_) && self.has_bindable_name(fn_) {
-                let accessor_symbol = self.get_symbol_of_declaration(declaration.parent());
+            if is_set_accessor_declaration(self.ast, fn_) && self.has_bindable_name(fn_) {
+                let accessor_symbol = self.get_symbol_of_declaration(declaration.parent(self.ast));
                 let getter = get_declaration_of_kind(
+                    self.ast,
                     &self.symbols,
                     accessor_symbol,
                     SyntaxKind::GetAccessor,
@@ -1409,7 +1423,7 @@ impl Checker {
                     let this_parameter = self.get_accessor_this_parameter(fn_);
                     if this_parameter.is_some() && declaration == this_parameter {
                         // Use the type from the *getter*
-                        debug_assert!(this_parameter.type_().is_nil());
+                        debug_assert!(this_parameter.type_(self.ast).is_nil());
                         let getter_this_parameter = self.sig(getter_signature).this_parameter;
                         return self.get_type_of_symbol(getter_this_parameter);
                     }
@@ -1417,7 +1431,7 @@ impl Checker {
                 }
             }
             // Use contextual parameter type if one is available
-            let t = if self.sym(declaration.symbol()).name == INTERNAL_SYMBOL_NAME_THIS {
+            let t = if self.sym(declaration.symbol(self.ast)).name == INTERNAL_SYMBOL_NAME_THIS {
                 self.get_contextual_this_parameter_type(fn_)
             } else {
                 self.get_contextually_typed_parameter_type(declaration)
@@ -1428,7 +1442,7 @@ impl Checker {
         }
         // Use the type of the initializer expression if one is present and the declaration is
         // not a parameter of a contextually typed function
-        if declaration.initializer().is_some() {
+        if declaration.initializer(self.ast).is_some() {
             let initializer_type = self.check_declaration_initializer(
                 declaration,
                 check_mode,
@@ -1437,18 +1451,19 @@ impl Checker {
             let t = self.get_widened_literal_type_for_initializer(declaration, initializer_type);
             return self.add_optionality_ex(t, is_property, is_optional);
         }
-        if self.no_implicit_any && is_property_declaration(declaration) {
+        if self.no_implicit_any && is_property_declaration(self.ast, declaration) {
             // We have a property declaration with no type annotation or initializer, in noImplicitAny mode or a .js file.
             // Use control flow analysis of this.xxx assignments in the constructor or static block to determine the type of the property.
-            if !has_static_modifier(declaration) {
-                let constructor = find_constructor_declaration(declaration.parent());
+            if !has_static_modifier(self.ast, declaration) {
+                let constructor =
+                    find_constructor_declaration(self.ast, declaration.parent(self.ast));
                 let t = if constructor.is_some() {
-                    self.get_flow_type_in_constructor(declaration.symbol(), constructor)
+                    self.get_flow_type_in_constructor(declaration.symbol(self.ast), constructor)
                 } else if declaration
-                    .modifier_flags()
+                    .modifier_flags(self.ast)
                     .intersects(ModifierFlags::AMBIENT)
                 {
-                    self.get_type_of_property_in_base_class(declaration.symbol())
+                    self.get_type_of_property_in_base_class(declaration.symbol(self.ast))
                 } else {
                     TypeId::NIL
                 };
@@ -1458,18 +1473,21 @@ impl Checker {
                 return self.add_optionality_ex(t, true /*isProperty*/, is_optional);
             } else {
                 let static_blocks: Vec<Node> = declaration
-                    .parent()
-                    .members()
+                    .parent(self.ast)
+                    .members(self.ast)
                     .iter()
-                    .filter(|&m| is_class_static_block_declaration(m))
+                    .filter(|&m| is_class_static_block_declaration(self.ast, m))
                     .collect();
                 let t = if !static_blocks.is_empty() {
-                    self.get_flow_type_in_static_blocks(declaration.symbol(), &static_blocks)
+                    self.get_flow_type_in_static_blocks(
+                        declaration.symbol(self.ast),
+                        &static_blocks,
+                    )
                 } else if declaration
-                    .modifier_flags()
+                    .modifier_flags(self.ast)
                     .intersects(ModifierFlags::AMBIENT)
                 {
-                    self.get_type_of_property_in_base_class(declaration.symbol())
+                    self.get_type_of_property_in_base_class(declaration.symbol(self.ast))
                 } else {
                     TypeId::NIL
                 };
@@ -1481,9 +1499,9 @@ impl Checker {
         }
         // If the declaration specifies a binding pattern and is not a parameter of a contextually
         // typed function, use the type implied by the binding pattern
-        if is_binding_pattern(declaration.name()) {
+        if is_binding_pattern(self.ast, declaration.name(self.ast)) {
             return self.get_type_from_binding_pattern(
-                declaration.name(),
+                declaration.name(self.ast),
                 false, /*includePatternInType*/
                 true,  /*reportErrors*/
             );

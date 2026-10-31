@@ -17,7 +17,7 @@ impl Checker {
     // Go: checker/checker.go:9603 getEffectiveCheckNode
     pub fn get_effective_check_node(&mut self, argument: Node) -> Node {
         let flags = OuterExpressionKinds::OEK_PARENTHESES | OuterExpressionKinds::OEK_SATISFIES;
-        skip_outer_expressions(argument, flags)
+        skip_outer_expressions(self.ast, argument, flags)
     }
 
     // Go: checker/checker.go:9612 inferTypeArguments
@@ -33,7 +33,7 @@ impl Checker {
         // example, given a 'function wrap<T, U>(cb: (x: T) => U): (x: T) => U' and a call expression
         // 'let f: (x: string) => number = wrap(s => s.length)', we infer from the declared type of 'f' to the
         // return type of 'wrap'.
-        if !is_binary_expression(node) {
+        if !is_binary_expression(self.ast, node) {
             // PERF: the type parameters are read from the signature in place,
             // not copied.
             let mut skip_binding_patterns = true;
@@ -173,7 +173,7 @@ impl Checker {
             if let Some(info) = info {
                 if !args[arg_count as usize..]
                     .iter()
-                    .any(|&arg| is_spread_argument(arg))
+                    .any(|&arg| is_spread_argument(self.ast, arg))
                 {
                     self.inference_context_mut(context).inferences[info].implied_arity =
                         args.len() as i32 - arg_count;
@@ -194,7 +194,7 @@ impl Checker {
         }
         for i in 0..arg_count {
             let arg = args[i as usize];
-            if arg.kind() != SyntaxKind::OmittedExpression {
+            if arg.kind(self.ast) != SyntaxKind::OmittedExpression {
                 let param_type = self.get_type_at_position(signature, i);
                 if self.could_contain_type_variables(param_type) {
                     let arg_type = self.check_expression_with_contextual_type(
@@ -284,7 +284,7 @@ impl Checker {
         }
         let type_argument_nodes: Vec<Node> =
             if self.call_like_expression_may_have_type_arguments(node) {
-                node.type_arguments().to_vec()
+                node.type_arguments(self.ast).to_vec()
             } else {
                 Vec::new()
             };
@@ -582,6 +582,7 @@ impl Checker {
                 let last_declaration = self.sig(last).declaration;
                 if last_declaration.is_some() && s.candidates_for_argument_error.len() > 1 {
                     diagnostic.add_related_info(Some(new_diagnostic_for_node(
+                        self.ast,
                         last_declaration,
                         diag::The_last_overload_is_declared_here,
                         args![],
@@ -599,7 +600,7 @@ impl Checker {
             );
             self.add_diagnostic(d);
         } else if s.candidate_for_type_argument_error.is_some() {
-            let type_arguments = s.node.type_arguments().to_vec();
+            let type_arguments = s.node.type_arguments(self.ast).to_vec();
             self.check_type_arguments(
                 s.candidate_for_type_argument_error,
                 &type_arguments,
@@ -641,13 +642,19 @@ impl Checker {
         diagnostic: &mut Diagnostic,
     ) {
         let failed_declaration = self.sig(failed).declaration;
-        if failed_declaration.is_some() && failed_declaration.symbol().is_some() {
-            let declarations = self.sym(failed_declaration.symbol()).declarations.clone();
+        if failed_declaration.is_some() && failed_declaration.symbol(self.ast).is_some() {
+            let declarations = self
+                .sym(failed_declaration.symbol(self.ast))
+                .declarations
+                .clone();
             if declarations.len() > 1 {
                 let implementation = declarations
                     .iter()
                     .copied()
-                    .find(|&d| is_function_like_declaration(d) && node_is_present(d.body()))
+                    .find(|&d| {
+                        is_function_like_declaration(self.ast, d)
+                            && node_is_present(self.ast, d.body(self.ast))
+                    })
                     .unwrap_or(Node::NIL);
                 if implementation.is_some() {
                     let candidate = self.get_signature_from_declaration(implementation);
@@ -660,7 +667,7 @@ impl Checker {
                         .choose_overload(&mut local_state, &assignable_relation)
                         .is_some()
                     {
-                        diagnostic.add_related_info(Some(new_diagnostic_for_node(
+                        diagnostic.add_related_info(Some(new_diagnostic_for_node(self.ast,
                             implementation,
                             diag::The_call_would_have_succeeded_against_this_implementation_but_implementation_signatures_of_overloads_are_not_externally_visible,
                             args![],
@@ -682,7 +689,7 @@ impl Checker {
     ) -> Diagnostic {
         let spread_index = self.get_spread_argument_index(args);
         if spread_index > -1 {
-            return new_diagnostic_for_node(
+            return new_diagnostic_for_node(self.ast,
                 args[spread_index as usize],
                 diag::A_spread_argument_must_either_have_a_tuple_type_or_be_passed_to_a_rest_parameter,
                 args![],
@@ -729,7 +736,7 @@ impl Checker {
             && parameter_range == "1"
             && args.is_empty()
             && self.is_promise_resolve_arity_error(node);
-        let error_node = get_error_node_for_call_node(node);
+        let error_node = get_error_node_for_call_node(self.ast, node);
         let message: &'static Message = if has_rest_parameter {
             diag::Expected_at_least_0_arguments_but_got_1
         } else if is_void_promise_error {
@@ -739,7 +746,7 @@ impl Checker {
         };
         if min_count < args_len && args_len < max_count {
             // between min and max, but with no matching overload
-            let mut diagnostic = new_diagnostic_for_node(
+            let mut diagnostic = new_diagnostic_for_node(self.ast,
                 error_node,
                 diag::No_overload_expects_0_arguments_but_overloads_do_exist_that_expect_either_1_or_2_arguments,
                 args![args_len, max_below, min_above],
@@ -750,8 +757,12 @@ impl Checker {
             diagnostic
         } else if args_len < min_count {
             // too short: put the error span on the call expression, not any of the args
-            let mut diagnostic =
-                new_diagnostic_for_node(error_node, message, args![parameter_range, args_len]);
+            let mut diagnostic = new_diagnostic_for_node(
+                self.ast,
+                error_node,
+                message,
+                args![parameter_range, args_len],
+            );
             if let Some(head_message) = head_message {
                 diagnostic = new_diagnostic_chain(Some(diagnostic), head_message, args![]);
             }
@@ -764,28 +775,31 @@ impl Checker {
                     0
                 };
                 parameter = node_slice_element_or_nil(
-                    closest_declaration.parameters(),
+                    closest_declaration.parameters(self.ast),
                     args.len() + this_offset,
                 );
             }
             if parameter.is_some() {
-                let related = if is_binding_pattern(parameter.name()) {
+                let related = if is_binding_pattern(self.ast, parameter.name(self.ast)) {
                     new_diagnostic_for_node(
+                        self.ast,
                         parameter,
                         diag::An_argument_matching_this_binding_pattern_was_not_provided,
                         args![],
                     )
-                } else if is_rest_parameter(parameter) {
+                } else if is_rest_parameter(self.ast, parameter) {
                     new_diagnostic_for_node(
+                        self.ast,
                         parameter,
                         diag::Arguments_for_the_rest_parameter_0_were_not_provided,
-                        args![parameter.name().text()],
+                        args![parameter.name(self.ast).text(self.ast)],
                     )
                 } else {
                     new_diagnostic_for_node(
+                        self.ast,
                         parameter,
                         diag::An_argument_for_0_was_not_provided,
-                        args![parameter.name().text()],
+                        args![parameter.name(self.ast).text(self.ast)],
                     )
                 };
                 diagnostic.add_related_info(Some(related));
@@ -797,20 +811,24 @@ impl Checker {
             // count actually matches the parameter count (e.g., due to trailing commas
             // causing signature resolution to fail for other reasons).
             if max_count >= args_len {
-                let mut diagnostic =
-                    new_diagnostic_for_node(error_node, message, args![parameter_range, args_len]);
+                let mut diagnostic = new_diagnostic_for_node(
+                    self.ast,
+                    error_node,
+                    message,
+                    args![parameter_range, args_len],
+                );
                 if let Some(head_message) = head_message {
                     diagnostic = new_diagnostic_chain(Some(diagnostic), head_message, args![]);
                 }
                 return diagnostic;
             }
-            let source_file = get_source_file_of_node(node);
-            let mut pos = args[max_count as usize].pos();
-            let mut end = args[args.len() - 1].end();
+            let source_file = get_source_file_of_node(self.ast, node);
+            let mut pos = args[max_count as usize].pos(self.ast);
+            let mut end = args[args.len() - 1].end(self.ast);
             if end == pos {
                 end += 1;
             }
-            pos = skip_trivia(&source_file_text(source_file), pos);
+            pos = skip_trivia(&source_file_text(self.ast, source_file), pos);
             if end < pos {
                 end = pos;
             }
@@ -829,12 +847,14 @@ impl Checker {
 
     // Go: checker/checker.go:10045 isPromiseResolveArityError
     pub fn is_promise_resolve_arity_error(&mut self, node: Node) -> bool {
-        if !is_call_expression(node) || !is_identifier(node.expression()) {
+        if !is_call_expression(self.ast, node)
+            || !is_identifier(self.ast, node.expression(self.ast))
+        {
             return false;
         }
         let symbol = self.resolve_name(
-            node.expression(),
-            node.expression().text(),
+            node.expression(self.ast),
+            node.expression(self.ast).text(self.ast),
             SymbolFlags::VALUE,
             None,  /*nameNotFoundMessage*/
             false, /*isUse*/
@@ -845,10 +865,13 @@ impl Checker {
         }
         let decl = self.sym(symbol).value_declaration;
         if decl.is_nil()
-            || !is_parameter_declaration(decl)
-            || !is_function_expression_or_arrow_function(decl.parent())
-            || !is_new_expression(decl.parent().parent())
-            || !is_identifier(decl.parent().parent().expression())
+            || !is_parameter_declaration(self.ast, decl)
+            || !is_function_expression_or_arrow_function(self.ast, decl.parent(self.ast))
+            || !is_new_expression(self.ast, decl.parent(self.ast).parent(self.ast))
+            || !is_identifier(
+                self.ast,
+                decl.parent(self.ast).parent(self.ast).expression(self.ast),
+            )
         {
             return false;
         }
@@ -856,18 +879,19 @@ impl Checker {
         if global_promise_symbol.is_nil() {
             return false;
         }
-        let constructor_symbol = self.get_resolved_symbol(decl.parent().parent().expression());
+        let constructor_symbol =
+            self.get_resolved_symbol(decl.parent(self.ast).parent(self.ast).expression(self.ast));
         constructor_symbol == global_promise_symbol
     }
 }
 
 // Go: checker/checker.go:10065 getErrorNodeForCallNode
-pub fn get_error_node_for_call_node(node: Node) -> Node {
+pub fn get_error_node_for_call_node(ast: &Ast, node: Node) -> Node {
     let mut node = node;
-    if is_call_expression(node) {
-        node = node.expression();
-        if is_property_access_expression(node) {
-            node = node.name();
+    if is_call_expression(ast, node) {
+        node = node.expression(ast);
+        if is_property_access_expression(ast, node) {
+            node = node.name(ast);
         }
     }
     node
@@ -885,11 +909,14 @@ impl Checker {
     ) -> Diagnostic {
         let mut diagnostic: Diagnostic;
         let arg_count = type_arguments.len() as i64;
-        let source_file = get_source_file_of_node(node);
-        let type_argument_list = node.type_argument_list();
+        let source_file = get_source_file_of_node(self.ast, node);
+        let type_argument_list = node.type_argument_list(self.ast);
         let loc = TextRange::new(
-            skip_trivia(&source_file_text(source_file), type_argument_list.pos()),
-            type_argument_list.end(),
+            skip_trivia(
+                &source_file_text(self.ast, source_file),
+                type_argument_list.pos(self.ast),
+            ),
+            type_argument_list.end(self.ast),
         );
         if signatures.len() == 1 {
             // No overloads exist
@@ -973,17 +1000,17 @@ impl Checker {
         if self.call_like_expression_may_have_type_arguments(node) {
             // Check type arguments even though we will give an error that untyped calls may not accept type arguments.
             // This gets us diagnostics for the type arguments and marks them as referenced.
-            self.check_source_elements(node.type_arguments());
+            self.check_source_elements(node.type_arguments(self.ast));
         }
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::TaggedTemplateExpression => {
-                self.check_expression(node.template());
+                self.check_expression(node.template(self.ast));
             }
             SyntaxKind::BinaryExpression => {
-                self.check_expression(node.left());
+                self.check_expression(node.left(self.ast));
             }
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
-                for argument in node.arguments() {
+                for argument in node.arguments(self.ast) {
                     self.check_expression(argument);
                 }
             }
@@ -1052,9 +1079,10 @@ impl Checker {
         let maybe_missing_await =
             awaited_type.is_some() && !self.get_signatures_of_type(awaited_type, kind).is_empty();
         let mut target = error_target;
-        if is_property_access_expression(error_target) && is_call_expression(error_target.parent())
+        if is_property_access_expression(self.ast, error_target)
+            && is_call_expression(self.ast, error_target.parent(self.ast))
         {
-            target = error_target.name();
+            target = error_target.name(self.ast);
         }
         if self.ty(apparent_type).flags.intersects(TypeFlags::UNION) {
             let types = self.ty(apparent_type).types_list();
@@ -1072,6 +1100,7 @@ impl Checker {
                     if diagnostic.is_none() {
                         let constituent_string = self.type_to_string(constituent);
                         let d = new_diagnostic_for_node(
+                            self.ast,
                             target,
                             if is_call {
                                 diag::Type_0_has_no_call_signatures
@@ -1082,6 +1111,7 @@ impl Checker {
                         );
                         let apparent_string = self.type_to_string(apparent_type);
                         diagnostic = Some(new_diagnostic_chain_for_node(
+                            self.ast,
                             Some(d),
                             target,
                             if is_call {
@@ -1101,6 +1131,7 @@ impl Checker {
             if !has_signatures {
                 let apparent_string = self.type_to_string(apparent_type);
                 diagnostic = Some(new_diagnostic_for_node(
+                    self.ast,
                     target,
                     if is_call {
                         diag::No_constituent_of_type_0_is_callable
@@ -1113,6 +1144,7 @@ impl Checker {
             if diagnostic.is_none() {
                 let apparent_string = self.type_to_string(apparent_type);
                 diagnostic = Some(new_diagnostic_for_node(
+                    self.ast,
                     target,
                     if is_call {
                         diag::Each_member_of_the_union_type_0_has_signatures_but_none_of_those_signatures_are_compatible_with_each_other
@@ -1125,6 +1157,7 @@ impl Checker {
         } else {
             let apparent_string = self.type_to_string(apparent_type);
             diagnostic = Some(new_diagnostic_chain_for_node(
+                self.ast,
                 diagnostic,
                 target,
                 if is_call {
@@ -1141,7 +1174,8 @@ impl Checker {
             diag::This_expression_is_not_constructable
         };
         // Diagnose get accessors incorrectly called as functions
-        if is_call_expression(error_target.parent()) && error_target.parent().arguments().is_empty()
+        if is_call_expression(self.ast, error_target.parent(self.ast))
+            && error_target.parent(self.ast).arguments(self.ast).is_empty()
         {
             let resolved_symbol = self.get_resolved_symbol_or_nil(error_target);
             if resolved_symbol.is_some()
@@ -1154,9 +1188,10 @@ impl Checker {
             }
         }
         let mut diagnostic =
-            new_diagnostic_chain_for_node(diagnostic, target, head_message, args![]);
+            new_diagnostic_chain_for_node(self.ast, diagnostic, target, head_message, args![]);
         if maybe_missing_await {
             diagnostic.add_related_info(Some(new_diagnostic_for_node(
+                self.ast,
                 error_target,
                 diag::Did_you_forget_to_use_await,
                 args![],
@@ -1206,14 +1241,14 @@ impl Checker {
         let import_node = self.export_type_links.get(symbol).originating_import;
         // Create a diagnostic on the originating import if possible onto which we can attach a quickfix
         //  An import call expression cannot be rewritten into another form to correct the error - the only solution is to use `.default` at the use-site
-        if import_node.is_some() && !is_import_call(import_node) {
+        if import_node.is_some() && !is_import_call(self.ast, import_node) {
             let target = self.export_type_links.get(symbol).target;
             let target_type = self.get_type_of_symbol(target);
             let sigs = self.get_signatures_of_type(target_type, kind);
             if sigs.is_empty() {
                 return None;
             }
-            return Some(new_diagnostic_for_node(
+            return Some(new_diagnostic_for_node(self.ast,
                 import_node,
                 diag::Type_originates_at_this_import_A_namespace_style_import_cannot_be_called_or_constructed_and_will_cause_a_failure_at_runtime_Consider_using_a_default_import_or_import_require_here_instead,
                 args![],
@@ -1244,7 +1279,7 @@ impl Checker {
     // Go: checker/checker.go:10256 checkTaggedTemplateExpression
     pub fn check_tagged_template_expression(&mut self, node: Node) -> TypeId {
         if !self.check_grammar_tagged_template_chain(node) {
-            self.check_grammar_type_arguments(node, node.type_argument_list());
+            self.check_grammar_type_arguments(node, node.type_argument_list(self.ast));
         }
         let signature = self.get_resolved_signature(node, None, CheckMode::NORMAL);
         self.check_deprecated_signature(signature, node);
@@ -1253,7 +1288,7 @@ impl Checker {
 
     // Go: checker/checker.go:10265 checkParenthesizedExpression
     pub fn check_parenthesized_expression(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        self.check_expression_ex(node.expression(), check_mode)
+        self.check_expression_ex(node.expression(self.ast), check_mode)
     }
 
     // Go: checker/checker.go:10269 checkClassExpression
@@ -1266,7 +1301,7 @@ impl Checker {
 
     // Go: checker/checker.go:10331 checkClassExpressionDeferred
     pub fn check_class_expression_deferred(&mut self, node: Node) {
-        self.check_source_elements(node.members());
+        self.check_source_elements(node.members(self.ast));
         self.register_for_unused_identifiers_check(node);
     }
 
@@ -1277,14 +1312,14 @@ impl Checker {
         check_mode: CheckMode,
     ) -> TypeId {
         self.check_node_deferred(node);
-        if is_function_expression(node) {
-            self.check_collisions_for_declaration_name(node, node.name());
+        if is_function_expression(self.ast, node) {
+            self.check_collisions_for_declaration_name(node, node.name(self.ast));
         }
         if check_mode.intersects(CheckMode::SKIP_CONTEXT_SENSITIVE)
             && self.is_context_sensitive(node)
         {
             // Skip parameters, return signature with return type that retains noncontextual parts so inferences can still be drawn in an early stage
-            if node.type_().is_nil() && !has_context_sensitive_parameters(node) {
+            if node.type_(self.ast).is_nil() && !has_context_sensitive_parameters(self.ast, node) {
                 // Return plain anyFunctionType if there is no possibility we'll make inferences from the return type
                 let contextual_signature = self.get_contextual_signature(node);
                 if contextual_signature.is_some() {
@@ -1306,7 +1341,7 @@ impl Checker {
                             0,
                         );
                         let return_only_type = self.new_anonymous_type(
-                            node.symbol(),
+                            node.symbol(self.ast),
                             SymbolTable::NIL,
                             &[return_only_signature],
                             &[],
@@ -1323,7 +1358,7 @@ impl Checker {
         }
         // Grammar checking
         let has_grammar_error = self.check_grammar_function_like_declaration(node);
-        if !has_grammar_error && is_function_expression(node) {
+        if !has_grammar_error && is_function_expression(self.ast, node) {
             self.check_grammar_for_generator(node);
         }
         self.contextually_check_function_expression_or_object_literal_method(node, check_mode);
@@ -1406,8 +1441,9 @@ impl Checker {
                         self.assign_non_contextual_parameter_types(signature);
                     }
                 } else if contextual_signature.is_some()
-                    && node.type_parameter_list().is_nil()
-                    && self.sig(contextual_signature).parameters.len() > node.parameters().len()
+                    && node.type_parameter_list(self.ast).is_nil()
+                    && self.sig(contextual_signature).parameters.len()
+                        > node.parameters(self.ast).len()
                 {
                     // PORT: Go `node.TypeParameters() == nil` is nil exactly when the list is nil.
                     let inference_context = self.get_inference_context(node);
@@ -1440,12 +1476,12 @@ impl Checker {
 
     // Go: checker/checker.go:10434 checkFunctionExpressionOrObjectLiteralMethodDeferred
     pub fn check_function_expression_or_object_literal_method_deferred(&mut self, node: Node) {
-        let function_flags = get_function_flags(node);
+        let function_flags = get_function_flags(self.ast, node);
         let return_type = self.get_return_type_from_annotation(node);
         self.check_all_code_paths_in_non_void_function_return_or_throw(node, return_type);
-        let body = node.body();
+        let body = node.body(self.ast);
         if body.is_some() {
-            if node.type_().is_nil() {
+            if node.type_(self.ast).is_nil() {
                 // There are some checks that are only performed in getReturnTypeFromBody, that may produce errors
                 // we need. An example is the noImplicitAny errors resulting from widening the return expression
                 // of a function. Because checking of function expression bodies is deferred, there was never an
@@ -1454,7 +1490,7 @@ impl Checker {
                 let signature = self.get_signature_from_declaration(node);
                 self.get_return_type_of_signature(signature);
             }
-            if is_block(body) {
+            if is_block(self.ast, body) {
                 self.check_source_element(body);
             } else {
                 // From within an async function you can return either a non-promise value or a promise. Any
@@ -1497,13 +1533,13 @@ impl Checker {
         for i in 0..length {
             let parameter = self.sig(sig).parameters[i];
             let declaration = self.sym(parameter).value_declaration;
-            let type_node = declaration.type_();
+            let type_node = declaration.type_(self.ast);
             if type_node.is_some() {
                 let declared = self.get_type_from_type_node(type_node);
                 let source = self.add_optionality_ex(
                     declared,
                     false, /*isProperty*/
-                    is_optional_declaration(declaration),
+                    is_optional_declaration(self.ast, declaration),
                 );
                 let target = self.get_type_at_position(context, i as i32);
                 self.infer_types(
@@ -1517,7 +1553,7 @@ impl Checker {
         }
         let declaration = self.sig(sig).declaration();
         if declaration.is_some() {
-            let return_type_node = declaration.type_();
+            let return_type_node = declaration.type_(self.ast);
             if return_type_node.is_some() {
                 let source = self.get_type_from_type_node(return_type_node);
                 let target = self.get_return_type_of_signature(context);

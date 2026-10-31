@@ -154,8 +154,8 @@ impl ParsedSourceFile {
 
     /// Go `node.Statements`.
     #[must_use]
-    pub fn statements(&self) -> NodeList {
-        self.root.statement_list()
+    pub fn statements(&self, ast: &Ast) -> NodeList {
+        self.root.statement_list(ast)
     }
 }
 

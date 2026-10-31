@@ -20,7 +20,7 @@ use std::rc::Weak;
 // version). Only `new_emit_context` makes a factory, and the context owns it,
 // so the context is alive while its factory is used.
 pub struct NodeFactory {
-    pub ast: crate::ast::NodeFactory,
+    pub base: crate::ast::NodeFactory,
     context: Weak<EmitContext>,
 }
 
@@ -28,7 +28,7 @@ impl std::ops::Deref for NodeFactory {
     type Target = crate::ast::NodeFactory;
 
     fn deref(&self) -> &crate::ast::NodeFactory {
-        &self.ast
+        &self.base
     }
 }
 
@@ -39,28 +39,31 @@ impl NodeFactory {
     // `Weak` to the context, so they add no second `Rc` cycle; Go closes over
     // the pointer.
     #[must_use]
-    pub fn new(context: &Rc<EmitContext>) -> Self {
+    pub fn new(ast: &'static Ast, context: &Rc<EmitContext>) -> Self {
         let on_create: Weak<EmitContext> = Rc::downgrade(context);
         let on_update: Weak<EmitContext> = Rc::downgrade(context);
         let on_clone: Weak<EmitContext> = Rc::downgrade(context);
         Self {
-            ast: crate::ast::NodeFactory::new_with_hooks(NodeFactoryHooks {
-                on_create: Some(Rc::new(move |node: Node| {
-                    if let Some(c) = on_create.upgrade() {
-                        c.on_create(node);
-                    }
-                })),
-                on_update: Some(Rc::new(move |updated: Node, original: Node| {
-                    if let Some(c) = on_update.upgrade() {
-                        c.on_update(updated, original);
-                    }
-                })),
-                on_clone: Some(Rc::new(move |updated: Node, original: Node| {
-                    if let Some(c) = on_clone.upgrade() {
-                        c.on_clone(updated, original);
-                    }
-                })),
-            }),
+            base: crate::ast::NodeFactory::new_with_hooks(
+                ast,
+                NodeFactoryHooks {
+                    on_create: Some(Rc::new(move |node: Node| {
+                        if let Some(c) = on_create.upgrade() {
+                            c.on_create(node);
+                        }
+                    })),
+                    on_update: Some(Rc::new(move |updated: Node, original: Node| {
+                        if let Some(c) = on_update.upgrade() {
+                            c.on_update(updated, original);
+                        }
+                    })),
+                    on_clone: Some(Rc::new(move |updated: Node, original: Node| {
+                        if let Some(c) = on_clone.upgrade() {
+                            c.on_clone(updated, original);
+                        }
+                    })),
+                },
+            ),
             context: Rc::downgrade(context),
         }
     }
@@ -76,7 +79,7 @@ impl NodeFactory {
     // Go: ast/ast.go:98 AsNodeFactory (promoted from the embedded ast.NodeFactory)
     #[must_use]
     pub fn as_node_factory(&self) -> &crate::ast::NodeFactory {
-        &self.ast
+        &self.base
     }
 
     // Go: printer/factory.go:30 newGeneratedIdentifier
@@ -93,8 +96,8 @@ impl NodeFactory {
         if text.is_empty() {
             if node.is_nil() {
                 text = format!("(auto@{})", id.0);
-            } else if is_member_name(node) {
-                text = node.text().to_string();
+            } else if is_member_name(self.ast, node) {
+                text = node.text(self.ast).to_string();
             } else {
                 text = format!(
                     "(generated@{})",
@@ -217,8 +220,8 @@ impl NodeFactory {
         if text.is_empty() {
             if node.is_nil() {
                 text = format!("(auto@{})", id.0);
-            } else if is_member_name(node) {
-                text = node.text().to_string();
+            } else if is_member_name(self.ast, node) {
+                text = node.text(self.ast).to_string();
             } else {
                 text = format!(
                     "(generated@{})",
@@ -296,7 +299,7 @@ impl NodeFactory {
     /// string representation of an Identifier or NumericLiteral.
     pub fn new_string_literal_from_node(&self, text_source_node: Node) -> Node {
         let mut text = "";
-        match text_source_node.kind() {
+        match text_source_node.kind(self.ast) {
             SyntaxKind::Identifier
             | SyntaxKind::PrivateIdentifier
             | SyntaxKind::StringLiteral
@@ -307,7 +310,7 @@ impl NodeFactory {
             | SyntaxKind::TemplateMiddle
             | SyntaxKind::TemplateTail
             | SyntaxKind::RegularExpressionLiteral => {
-                text = text_source_node.text();
+                text = text_source_node.text(self.ast);
             }
             _ => {}
         }
@@ -401,23 +404,23 @@ impl NodeFactory {
 }
 
 // Go: printer/factory.go:246 flattenCommaElement
-fn flatten_comma_element(node: Node, expressions: &mut Vec<Node>) {
-    if is_binary_expression(node)
-        && node_is_synthesized(node)
-        && node.operator_token().kind() == SyntaxKind::CommaToken
+fn flatten_comma_element(ast: &Ast, node: Node, expressions: &mut Vec<Node>) {
+    if is_binary_expression(ast, node)
+        && node_is_synthesized(ast, node)
+        && node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
     {
-        flatten_comma_element(node.left(), expressions);
-        flatten_comma_element(node.right(), expressions);
+        flatten_comma_element(ast, node.left(ast), expressions);
+        flatten_comma_element(ast, node.right(ast), expressions);
     } else {
         expressions.push(node);
     }
 }
 
 // Go: printer/factory.go:256 flattenCommaElements
-fn flatten_comma_elements(expressions: &[Node]) -> Vec<Node> {
+fn flatten_comma_elements(ast: &Ast, expressions: &[Node]) -> Vec<Node> {
     let mut result: Vec<Node> = Vec::new();
     for &expression in expressions {
-        flatten_comma_element(expression, &mut result);
+        flatten_comma_element(ast, expression, &mut result);
     }
     result
 }
@@ -432,7 +435,7 @@ impl NodeFactory {
         if expressions.len() == 1 {
             return expressions[0];
         }
-        let expressions = flatten_comma_elements(expressions);
+        let expressions = flatten_comma_elements(self.ast, expressions);
         let mut expression = expressions[0];
         for &next in &expressions[1..] {
             expression = self.new_comma_expression(expression, next);
@@ -446,21 +449,21 @@ impl NodeFactory {
 
     // Go: printer/factory.go:284 CreateExpressionFromEntityName
     pub fn create_expression_from_entity_name(&self, node: Node) -> Node {
-        if is_qualified_name(node) {
-            let left = self.create_expression_from_entity_name(node.left());
-            let right = self.as_node_factory().clone_node(node.right());
-            set_node_loc(right, node.right().loc());
+        if is_qualified_name(self.ast, node) {
+            let left = self.create_expression_from_entity_name(node.left(self.ast));
+            let right = self.as_node_factory().clone_node(node.right(self.ast));
+            set_node_loc(self.ast, right, node.right(self.ast).loc(self.ast));
             // TODO(rbuckton): Does this need to be parented?
-            set_node_parent(right, node.right().parent());
+            set_node_parent(self.ast, right, node.right(self.ast).parent(self.ast));
             let prop_access =
                 self.new_property_access_expression(left, Node::NIL, right, NodeFlags::NONE);
-            set_node_loc(prop_access, node.loc());
+            set_node_loc(self.ast, prop_access, node.loc(self.ast));
             return prop_access;
         }
         let res = self.as_node_factory().clone_node(node);
-        set_node_loc(res, node.loc());
+        set_node_loc(self.ast, res, node.loc(self.ast));
         // TODO(rbuckton): Does this need to be parented?
-        set_node_parent(res, node.parent());
+        set_node_parent(self.ast, res, node.parent(self.ast));
         res
     }
 
@@ -470,13 +473,13 @@ impl NodeFactory {
             return node;
         }
         let mut inner_label = node;
-        if is_labeled_statement(outermost_labeled_statement.statement()) {
+        if is_labeled_statement(self.ast, outermost_labeled_statement.statement(self.ast)) {
             inner_label =
-                self.restore_enclosing_label(node, outermost_labeled_statement.statement());
+                self.restore_enclosing_label(node, outermost_labeled_statement.statement(self.ast));
         }
         self.update_labeled_statement(
             outermost_labeled_statement,
-            outermost_labeled_statement.label(),
+            outermost_labeled_statement.label(self.ast),
             inner_label,
         )
     }
@@ -484,11 +487,11 @@ impl NodeFactory {
     // Go: printer/factory.go:318 CreateForOfBindingStatement
     /// CreateForOfBindingStatement creates a statement to bind the iteration value.
     pub fn create_for_of_binding_statement(&self, node: Node, bound_value: Node) -> Node {
-        if is_variable_declaration_list(node) {
-            let first_declaration = node.declarations().nodes().get(0);
+        if is_variable_declaration_list(self.ast, node) {
+            let first_declaration = node.declarations(self.ast).nodes(self.ast).get(0);
             let updated_declaration = self.update_variable_declaration(
                 first_declaration,
-                first_declaration.name(),
+                first_declaration.name(self.ast),
                 Node::NIL, /*exclamationToken*/
                 Node::NIL, /*type*/
                 bound_value,
@@ -498,16 +501,16 @@ impl NodeFactory {
                 self.update_variable_declaration_list(
                     node,
                     self.new_node_list(&[updated_declaration]),
-                    node.flags(),
+                    node.flags(self.ast),
                 ),
             );
-            set_node_loc(statement, node.loc());
+            set_node_loc(self.ast, statement, node.loc(self.ast));
             return statement;
         }
         let updated_expression = self.new_assignment_expression(node, bound_value);
-        set_node_loc(updated_expression, node.loc());
+        set_node_loc(self.ast, updated_expression, node.loc(self.ast));
         let statement = self.new_expression_statement(updated_expression);
-        set_node_loc(statement, node.loc());
+        set_node_loc(self.ast, statement, node.loc(self.ast));
         statement
     }
 
@@ -536,7 +539,9 @@ impl NodeFactory {
         arguments_list: &[Node],
     ) -> Node {
         // Preserve the optionality of `object`.
-        if is_call_expression(object) && object.flags().intersects(NodeFlags::OPTIONAL_CHAIN) {
+        if is_call_expression(self.ast, object)
+            && object.flags(self.ast).intersects(NodeFlags::OPTIONAL_CHAIN)
+        {
             return self.new_call_expression(
                 self.new_property_access_expression(
                     object,
@@ -611,8 +616,8 @@ impl NodeFactory {
     /// the expression to maintain precedence, a new parenthesized expression should be created automatically when
     /// the containing expression is created/updated.
     fn is_ignorable_paren(&self, node: Node) -> bool {
-        is_parenthesized_expression(node)
-            && node_is_synthesized(node)
+        is_parenthesized_expression(self.ast, node)
+            && node_is_synthesized(self.ast, node)
             && range_is_synthesized(self.emit_context().source_map_range(node))
             && range_is_synthesized(self.emit_context().comment_range(node)) // &&
         // len(emitContext.SyntheticLeadingComments(node)) == 0 &&
@@ -625,30 +630,34 @@ impl NodeFactory {
         outer_expression: Node, /*OuterExpression*/
         expression: Node,
     ) -> Node {
-        match outer_expression.kind() {
+        match outer_expression.kind(self.ast) {
             SyntaxKind::ParenthesizedExpression => {
                 self.update_parenthesized_expression(outer_expression, expression)
             }
-            SyntaxKind::TypeAssertionExpression => {
-                self.update_type_assertion(outer_expression, outer_expression.type_(), expression)
-            }
-            SyntaxKind::AsExpression => {
-                self.update_as_expression(outer_expression, expression, outer_expression.type_())
-            }
+            SyntaxKind::TypeAssertionExpression => self.update_type_assertion(
+                outer_expression,
+                outer_expression.type_(self.ast),
+                expression,
+            ),
+            SyntaxKind::AsExpression => self.update_as_expression(
+                outer_expression,
+                expression,
+                outer_expression.type_(self.ast),
+            ),
             SyntaxKind::SatisfiesExpression => self.update_satisfies_expression(
                 outer_expression,
                 expression,
-                outer_expression.type_(),
+                outer_expression.type_(self.ast),
             ),
             SyntaxKind::NonNullExpression => self.update_non_null_expression(
                 outer_expression,
                 expression,
-                outer_expression.flags(),
+                outer_expression.flags(self.ast),
             ),
             SyntaxKind::ExpressionWithTypeArguments => self.update_expression_with_type_arguments(
                 outer_expression,
                 expression,
-                outer_expression.type_argument_list(),
+                outer_expression.type_argument_list(self.ast),
             ),
             SyntaxKind::PartiallyEmittedExpression => {
                 self.update_partially_emitted_expression(outer_expression, expression)
@@ -668,13 +677,13 @@ impl NodeFactory {
         kinds: OuterExpressionKinds,
     ) -> Node {
         if outer_expression.is_some()
-            && is_outer_expression(outer_expression, kinds)
+            && is_outer_expression(self.ast, outer_expression, kinds)
             && !self.is_ignorable_paren(outer_expression)
         {
             return self.update_outer_expression(
                 outer_expression,
                 self.restore_outer_expressions(
-                    outer_expression.expression(),
+                    outer_expression.expression(self.ast),
                     inner_expression,
                     OuterExpressionKinds::OEK_ALL,
                 ),
@@ -687,7 +696,9 @@ impl NodeFactory {
     /// Ensures `"use strict"` is the first statement of a slice of statements.
     pub fn ensure_use_strict(&self, statements: &[Node]) -> Vec<Node> {
         for &statement in statements {
-            if is_prologue_directive(statement) && statement.expression().text() == "use strict" {
+            if is_prologue_directive(self.ast, statement)
+                && statement.expression(self.ast).text(self.ast) == "use strict"
+            {
                 return statements.to_vec();
             } else {
                 break;
@@ -708,7 +719,7 @@ impl NodeFactory {
     #[must_use]
     pub fn split_standard_prologue<'a>(&self, source: &'a [Node]) -> (&'a [Node], &'a [Node]) {
         for (i, &statement) in source.iter().enumerate() {
-            if !is_prologue_directive(statement) {
+            if !is_prologue_directive(self.ast, statement) {
                 return (&source[..i], &source[i..]);
             }
         }
@@ -722,7 +733,7 @@ impl NodeFactory {
     #[must_use]
     pub fn split_custom_prologue<'a>(&self, source: &'a [Node]) -> (&'a [Node], &'a [Node]) {
         for (i, &statement) in source.iter().enumerate() {
-            if is_prologue_directive(statement)
+            if is_prologue_directive(self.ast, statement)
                 || !self
                     .emit_context()
                     .emit_flags(statement)
@@ -765,9 +776,9 @@ impl NodeFactory {
         let mut node_name = Node::NIL;
         if node.is_some() {
             if opts.ignore_assigned_name {
-                node_name = get_non_assigned_name_of_declaration(node);
+                node_name = get_non_assigned_name_of_declaration(self.ast, node);
             } else {
-                node_name = get_name_of_declaration(node);
+                node_name = get_name_of_declaration(self.ast, node);
             }
         }
 
@@ -876,7 +887,7 @@ impl NodeFactory {
         allow_comments: bool,
         allow_source_maps: bool,
     ) -> Node {
-        if ns.is_some() && has_syntactic_modifier(node, ModifierFlags::EXPORT) {
+        if ns.is_some() && has_syntactic_modifier(self.ast, node, ModifierFlags::EXPORT) {
             let name_opts = NameOptions {
                 allow_comments,
                 allow_source_maps,
@@ -977,7 +988,7 @@ impl NodeFactory {
             ]),
             NodeFlags::NONE,
         );
-        set_node_loc(helper, location);
+        set_node_loc(self.ast, helper, location);
         helper
     }
 
@@ -1273,9 +1284,10 @@ impl NodeFactory {
             if i == elements.len() - 1 {
                 break;
             }
-            let property_name = try_get_property_name_of_binding_or_assignment_element(element);
+            let property_name =
+                try_get_property_name_of_binding_or_assignment_element(self.ast, element);
             if property_name.is_some() {
-                if is_computed_property_name(property_name) {
+                if is_computed_property_name(self.ast, property_name) {
                     go_assert!(
                         computed_temp_variables.is_some(),
                         "Encountered computed property name but 'computedTempVariables' argument was not provided."
@@ -1302,7 +1314,7 @@ impl NodeFactory {
         }
         let prop_names =
             self.new_array_literal_expression(self.new_node_list(&property_names), false);
-        set_node_loc(prop_names, location);
+        set_node_loc(self.ast, prop_names, location);
         self.new_call_expression(
             self.new_unscoped_helper_name("__rest"),
             Node::NIL,
@@ -1587,11 +1599,12 @@ impl NodeFactory {
         name_expr: Node,
     ) -> Node {
         // The property name for the "in" expression
-        let property_name = if !name_computed && name_expr.is_some() && is_identifier(name_expr) {
-            self.new_string_literal_from_node(name_expr)
-        } else {
-            name_expr
-        };
+        let property_name =
+            if !name_computed && name_expr.is_some() && is_identifier(self.ast, name_expr) {
+                self.new_string_literal_from_node(name_expr)
+            } else {
+                name_expr
+            };
 
         let obj_param = self.new_parameter_declaration(
             ModifierList::NIL,
@@ -1681,7 +1694,7 @@ impl NodeFactory {
         // Build the name value for the context's "name" property
         let name_value = if !name_computed
             && name_expr.is_some()
-            && (is_private_identifier(name_expr) || is_identifier(name_expr))
+            && (is_private_identifier(self.ast, name_expr) || is_identifier(self.ast, name_expr))
         {
             self.new_string_literal_from_node(name_expr)
         } else {
@@ -1962,8 +1975,9 @@ mod tests {
     // outerExpression.Kind))`), which is `Kind.String()`.
     #[test]
     fn unexpected_outer_expression_panic_names_the_go_kind() {
-        let context = super::super::emit_context::new_emit_context();
-        let f = NodeFactory::new(&context);
+        let ast = Ast::registry();
+        let context = super::super::emit_context::new_emit_context(ast);
+        let f = NodeFactory::new(ast, &context);
         let (outer, inner) = (f.new_identifier("x"), f.new_identifier("y"));
         let payload =
             std::panic::catch_unwind(AssertUnwindSafe(|| f.update_outer_expression(outer, inner)))

@@ -87,12 +87,12 @@ pub struct SignatureToSignatureDeclarationOptions {
 }
 
 // Go: checker/nodebuilderimpl.go:1173 canHaveModuleSpecifier
-pub fn can_have_module_specifier(node: Node) -> bool {
+pub fn can_have_module_specifier(ast: &Ast, node: Node) -> bool {
     if node.is_nil() {
         return false;
     }
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::VariableDeclaration
             | SyntaxKind::BindingElement
             | SyntaxKind::ImportDeclaration
@@ -113,13 +113,13 @@ pub fn can_have_module_specifier(node: Node) -> bool {
 // in checker/extras.rs. This file calls that function.
 
 // Go: checker/nodebuilderimpl.go:2247 hasTypeAnnotation
-pub fn has_type_annotation(declaration: Node) -> bool {
-    if declaration.is_nil() || declaration.type_().is_nil() {
+pub fn has_type_annotation(ast: &Ast, declaration: Node) -> bool {
+    if declaration.is_nil() || declaration.type_(ast).is_nil() {
         return false;
     }
     // Type alias declarations have a .Type() that is their type definition, not a type annotation on a value.
     // Exclude them so callers don't mistake them for annotated value declarations.
-    if is_type_alias_declaration(declaration) {
+    if is_type_alias_declaration(ast, declaration) {
         return false;
     }
     true
@@ -263,7 +263,7 @@ impl Checker {
                     let declarations = self.sym(parent).declarations.clone();
                     if declarations
                         .iter()
-                        .any(|&d| has_non_global_augmentation_external_module_symbol(d))
+                        .any(|&d| has_non_global_augmentation_external_module_symbol(self.ast, d))
                     {
                         let name = self
                             .get_specifier_for_module_symbol(b, parent, ResolutionMode::NONE)
@@ -339,7 +339,7 @@ impl Checker {
                     .sym(symbol)
                     .declarations
                     .iter()
-                    .any(|&d| has_non_global_augmentation_external_module_symbol(d))
+                    .any(|&d| has_non_global_augmentation_external_module_symbol(self.ast, d))
             {
                 return Vec::new();
             }
@@ -382,9 +382,9 @@ impl Checker {
         let e = nb_e(b);
         let enclosing_declaration = e.most_original(nb_enclosing_declaration(b));
         let mut original_module_specifier = Node::NIL;
-        if can_have_module_specifier(enclosing_declaration) {
+        if can_have_module_specifier(self.ast, enclosing_declaration) {
             original_module_specifier =
-                try_get_module_specifier_from_declaration(enclosing_declaration);
+                try_get_module_specifier_from_declaration(self.ast, enclosing_declaration);
         }
         let mut original_import_attributes_type = TypeId::NIL;
         if original_module_specifier.is_some() {
@@ -392,7 +392,8 @@ impl Checker {
                 self.get_import_attributes_type_for_module_specifier(original_module_specifier);
         }
 
-        let mut file = get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::SourceFile);
+        let mut file =
+            get_declaration_of_kind(self.ast, &self.symbols, symbol, SyntaxKind::SourceFile);
         if file.is_nil() {
             let declarations = self.sym(symbol).declarations.clone();
             let mut equivalent_symbol = SymbolId::NIL;
@@ -405,6 +406,7 @@ impl Checker {
             }
             if equivalent_symbol.is_some() {
                 file = get_declaration_of_kind(
+                    self.ast,
                     &self.symbols,
                     equivalent_symbol,
                     SyntaxKind::SourceFile,
@@ -419,10 +421,10 @@ impl Checker {
                 .declarations
                 .iter()
                 .copied()
-                .find(|&d| is_module_with_string_literal_name(d))
+                .find(|&d| is_module_with_string_literal_name(self.ast, d))
                 .unwrap_or(Node::NIL);
             if declaration.is_some() {
-                let specifier = declaration.name().text().to_string();
+                let specifier = declaration.name(self.ast).text(self.ast).to_string();
                 if original_import_attributes_type.is_some()
                     && self.module_specifier_resolves_to_symbol(
                         b,
@@ -458,8 +460,11 @@ impl Checker {
                 };
             }
             return ModuleSpecifierResult {
-                specifier: source_file_file_name(get_source_file_of_module(&self.symbols, symbol))
-                    .to_string(),
+                specifier: source_file_file_name(
+                    self.ast,
+                    get_source_file_of_module(self.ast, &self.symbols, symbol),
+                )
+                .to_string(),
                 import_attributes_type: TypeId::NIL,
             };
         }
@@ -467,11 +472,15 @@ impl Checker {
         let context_file = enclosing_file;
         let mut resolution_mode = override_import_mode;
         if resolution_mode == ResolutionMode::NONE && original_module_specifier.is_some() {
-            resolution_mode = get_mode_for_usage_location(context_file, original_module_specifier);
+            resolution_mode =
+                get_mode_for_usage_location(self.ast, context_file, original_module_specifier);
         } else if resolution_mode == ResolutionMode::NONE && context_file.is_some() {
-            resolution_mode = get_default_resolution_mode_for_file(context_file);
+            resolution_mode = get_default_resolution_mode_for_file(self.ast, context_file);
         }
-        let cache_key = (source_file_info(context_file).path.clone(), resolution_mode);
+        let cache_key = (
+            source_file_info(self.ast, context_file).path.clone(),
+            resolution_mode,
+        );
         let cached = {
             let mut nb = b.borrow_mut();
             let links = nb.symbol_links.get(symbol);
@@ -502,6 +511,7 @@ impl Checker {
                 ending_pref = ms::ImportModuleSpecifierEndingPreference::Js;
             }
             ms::get_module_specifiers(
+                self.ast,
                 symbol,
                 self,
                 &specifier_compiler_options,
@@ -706,14 +716,14 @@ impl Checker {
         }
         let e = nb_e(b);
         let enclosing_file = nb_enclosing_file(b);
-        if !node_is_synthesized(range)
-            || !range.flags().intersects(NodeFlags::SYNTHESIZED)
+        if !node_is_synthesized(self.ast, range)
+            || !range.flags(self.ast).intersects(NodeFlags::SYNTHESIZED)
             || enclosing_file.is_nil()
-            || enclosing_file != get_source_file_of_node(e.most_original(range))
+            || enclosing_file != get_source_file_of_node(self.ast, e.most_original(range))
         {
             let original = range;
             range = e.factory.clone_node(range); // if `range` is synthesized or originates in another file, copy it so it definitely has synthetic positions
-            set_node_loc(range, TextRange::new(-1, -1));
+            set_node_loc(self.ast, range, TextRange::new(-1, -1));
             let mut nb = b.borrow_mut();
             if let Some(&symbol) = nb.id_to_symbol.get(&original) {
                 nb.id_to_symbol.insert(range, symbol);
@@ -733,12 +743,12 @@ impl Checker {
 
         // only set positions if range comes from the same file since copying text across files isn't supported by the emitter
         if enclosing_file.is_some()
-            && enclosing_file == get_source_file_of_node(e.most_original(location))
+            && enclosing_file == get_source_file_of_node(self.ast, e.most_original(location))
         {
-            set_node_loc(range, location.loc());
+            set_node_loc(self.ast, range, location.loc(self.ast));
             return range;
         } else {
-            set_node_loc(range, TextRange::new(-1, -1));
+            set_node_loc(self.ast, range, TextRange::new(-1, -1));
         }
         range
     }
@@ -785,17 +795,17 @@ impl Checker {
             SymbolFlags::TYPE,
             true, /*expectsIdentifier*/
         );
-        if !is_identifier(result) {
+        if !is_identifier(self.ast, result) {
             return nb_e(b).factory.new_identifier("(Missing type parameter)");
         }
         if tp_symbol.is_some() && !self.sym(tp_symbol).declarations.is_empty() {
             let decl = self.sym(tp_symbol).declarations[0];
-            if decl.is_some() && is_type_parameter_declaration(decl) {
-                result = self.set_text_range(b, result, decl.name());
+            if decl.is_some() && is_type_parameter_declaration(self.ast, decl) {
+                result = self.set_text_range(b, result, decl.name(self.ast));
             }
         }
         if nb_flags(b).intersects(NodeBuilderFlags::GENERATE_NAMES_FOR_SHADOWED_TYPE_PARAMS) {
-            let raw_text = result.text().to_string();
+            let raw_text = result.text(self.ast).to_string();
             let mut i: i32 = b
                 .borrow()
                 .ctx
@@ -871,12 +881,16 @@ impl Checker {
             (mapped.declaration(), mapped.object.mapper)
         };
         let mut readonly_token = Node::NIL;
-        if declaration.readonly_token().is_some() {
-            readonly_token = e.factory.new_token(declaration.readonly_token().kind());
+        if declaration.readonly_token(self.ast).is_some() {
+            readonly_token = e
+                .factory
+                .new_token(declaration.readonly_token(self.ast).kind(self.ast));
         }
         let mut question_token = Node::NIL;
-        if declaration.question_token().is_some() {
-            question_token = e.factory.new_token(declaration.question_token().kind());
+        if declaration.question_token(self.ast).is_some() {
+            question_token = e
+                .factory
+                .new_token(declaration.question_token(self.ast).kind(self.ast));
         }
         let appropriate_constraint_type_node;
         let mut new_type_variable = Node::NIL;
@@ -969,7 +983,7 @@ impl Checker {
             appropriate_constraint_type_node,
         );
         let mut name_type_node = Node::NIL;
-        if declaration.name_type().is_some() {
+        if declaration.name_type(self.ast).is_some() {
             let name_type = self.get_name_type_from_mapped_type(t);
             name_type_node = self.type_to_type_node(b, name_type);
         }
@@ -997,7 +1011,10 @@ impl Checker {
             // wrap it with a conditional like `SomeModifiersType extends infer U ? {..the mapped type...} : never` to ensure the resulting
             // type stays homomorphic
 
-            let constraint_operand = declaration.type_parameter().constraint().type_();
+            let constraint_operand = declaration
+                .type_parameter(self.ast)
+                .constraint(self.ast)
+                .type_(self.ast);
             let mut raw_constraint_type_from_declaration =
                 self.nb_get_type_from_type_node(b, constraint_operand, false);
             if raw_constraint_type_from_declaration.is_some() {
@@ -1021,7 +1038,7 @@ impl Checker {
 
             let modifiers_type = self.get_modifiers_type_from_mapped_type(t);
             let check_type = self.type_to_type_node(b, modifiers_type);
-            let infer_name = e.factory.clone_node(new_type_variable.type_name());
+            let infer_name = e.factory.clone_node(new_type_variable.type_name(self.ast));
             return e.factory.new_conditional_type_node(
                 check_type,
                 e.factory
@@ -1042,7 +1059,7 @@ impl Checker {
             // just homomorphic ones.
             let constraint_type = self.get_constraint_type_from_mapped_type(t);
             let check_type = self.type_to_type_node(b, constraint_type);
-            let infer_name = e.factory.clone_node(new_type_variable.type_name());
+            let infer_name = e.factory.clone_node(new_type_variable.type_name(self.ast));
             let modifiers_type = self.get_modifiers_type_from_mapped_type(t);
             let modifiers_type_node = self.type_to_type_node(b, modifiers_type);
             return e.factory.new_conditional_type_node(
@@ -1173,12 +1190,17 @@ impl Checker {
     // Checker method here.
     pub fn get_effective_parameter_declaration(&self, symbol: SymbolId) -> Node {
         let parameter_declaration =
-            get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::Parameter);
+            get_declaration_of_kind(self.ast, &self.symbols, symbol, SyntaxKind::Parameter);
         if parameter_declaration.is_some() {
             return parameter_declaration;
         }
         if !self.sym(symbol).flags.intersects(SymbolFlags::TRANSIENT) {
-            return get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::JsDocParameterTag);
+            return get_declaration_of_kind(
+                self.ast,
+                &self.symbols,
+                symbol,
+                SyntaxKind::JsDocParameterTag,
+            );
         }
         Node::NIL
     }
@@ -1205,12 +1227,12 @@ impl Checker {
         if !nb_flags(b).intersects(NodeBuilderFlags::OMIT_PARAMETER_MODIFIERS)
             && preserve_modifier_flags
             && parameter_declaration.is_some()
-            && can_have_modifiers(parameter_declaration)
+            && can_have_modifiers(self.ast, parameter_declaration)
         {
             let clones: Vec<Node> = parameter_declaration
-                .modifier_nodes()
+                .modifier_nodes(self.ast)
                 .iter()
-                .filter(|&n| is_modifier(n))
+                .filter(|&n| is_modifier(self.ast, n))
                 .map(|n| e.factory.clone_node(n))
                 .collect();
             if !clones.is_empty() {
@@ -1218,7 +1240,8 @@ impl Checker {
             }
         }
         let check_flags = self.sym(parameter_symbol).check_flags;
-        let is_rest = parameter_declaration.is_some() && is_rest_parameter(parameter_declaration)
+        let is_rest = parameter_declaration.is_some()
+            && is_rest_parameter(self.ast, parameter_declaration)
             || check_flags.intersects(CheckFlags::REST_PARAMETER);
         let mut dot_dot_dot_token = Node::NIL;
         if is_rest {
@@ -1257,14 +1280,14 @@ impl Checker {
         parameter_symbol: SymbolId,
         parameter_declaration: Node,
     ) -> Node {
-        if parameter_declaration.is_nil() || parameter_declaration.name().is_nil() {
+        if parameter_declaration.is_nil() || parameter_declaration.name(self.ast).is_nil() {
             let name = self.sym(parameter_symbol).name.clone();
             return self.nb_new_identifier(b, &name, parameter_symbol);
         }
 
-        let name = parameter_declaration.name();
+        let name = parameter_declaration.name(self.ast);
         let e = nb_e(b);
-        match name.kind() {
+        match name.kind(self.ast) {
             SyntaxKind::Identifier => {
                 let cloned = e.factory.deep_clone_node(name);
                 e.set_emit_flags(cloned, EmitFlags::NO_ASCII_ESCAPING);
@@ -1272,7 +1295,7 @@ impl Checker {
                 cloned
             }
             SyntaxKind::QualifiedName => {
-                let cloned = e.factory.deep_clone_node(name.right());
+                let cloned = e.factory.deep_clone_node(name.right(self.ast));
                 e.set_emit_flags(cloned, EmitFlags::NO_ASCII_ESCAPING);
                 b.borrow_mut().id_to_symbol.insert(cloned, parameter_symbol);
                 cloned
@@ -1287,14 +1310,15 @@ impl Checker {
     // callback needs `&mut self`. The checker and `b` travel in the visitor
     // `ctx`.
     fn clone_binding_name(&mut self, b: &Nb, node: Node) -> Node {
-        if is_computed_property_name(node) && self.is_late_bindable_name(node) {
+        if is_computed_property_name(self.ast, node) && self.is_late_bindable_name(node) {
             let enclosing = nb_enclosing_declaration(b);
-            self.track_computed_name(b, node.expression(), enclosing);
+            self.track_computed_name(b, node.expression(self.ast), enclosing);
         }
 
         let e = nb_e(b);
         let mut visited = {
             let mut visitor = new_node_visitor(
+                self.ast,
                 |n: Node, v: &mut NodeVisitor<'_, (&mut Checker, &Nb)>| {
                     let b = v.ctx.1;
                     v.ctx.0.clone_binding_name(b, n)
@@ -1306,17 +1330,17 @@ impl Checker {
             visitor.visit_each_child(node)
         };
 
-        if is_binding_element(visited) {
+        if is_binding_element(self.ast, visited) {
             visited = e.factory.update_binding_element(
                 visited,
-                visited.dot_dot_dot_token(),
-                visited.property_name(),
-                visited.name(),
+                visited.dot_dot_dot_token(self.ast),
+                visited.property_name(self.ast),
+                visited.name(self.ast),
                 Node::NIL, // remove initializer
             );
         }
 
-        if !node_is_synthesized(visited) {
+        if !node_is_synthesized(self.ast, visited) {
             visited = e.factory.deep_clone_node(visited);
         }
 
@@ -1490,7 +1514,7 @@ impl Checker {
             modifiers = options.modifiers.clone();
         }
         if kind == SyntaxKind::ConstructorType && sig_flags.intersects(SignatureFlags::ABSTRACT) {
-            let flags = modifiers_to_flags(&modifiers);
+            let flags = modifiers_to_flags(self.ast, &modifiers);
             modifiers =
                 create_modifiers_from_modifier_flags(flags | ModifierFlags::ABSTRACT, &mut |k| {
                     e.factory.new_modifier(k)
@@ -1804,7 +1828,7 @@ impl Checker {
 
         let declaration = self.sig(signature).declaration;
         let return_type;
-        if declaration.is_some() && !node_is_synthesized(declaration) {
+        if declaration.is_some() && !node_is_synthesized(self.ast, declaration) {
             let symbol = self.get_symbol_of_declaration(declaration);
             // Go keys the map by `ast.GetSymbolId(symbol)`, which gives the
             // symbol its global id (`get_symbol_id`).
@@ -1832,7 +1856,7 @@ impl Checker {
                 && try_reuse
                 && nb_enclosing_declaration(b).is_some()
                 && declaration.is_some()
-                && !node_is_synthesized(declaration)
+                && !node_is_synthesized(self.ast, declaration)
             {
                 let declaration_symbol = self.get_symbol_of_declaration(declaration);
                 let restore = self.add_symbol_type_to_context(b, declaration_symbol, return_type);
@@ -1895,16 +1919,20 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:2164 isTriviallySerializableComputedName
     fn is_trivially_serializable_computed_name(&mut self, b: &Nb, e: Node) -> bool {
         let shape_good = e.is_some()
-            && e.name().is_some()
-            && is_computed_property_name(e.name())
-            && is_entity_name_expression(e.name().expression());
+            && e.name(self.ast).is_some()
+            && is_computed_property_name(self.ast, e.name(self.ast))
+            && is_entity_name_expression(self.ast, e.name(self.ast).expression(self.ast));
         if !shape_good {
             return false;
         }
         // ts#64649, Go N' nodebuilderimpl.go:2156: the checker method, not the emit resolver.
         let enclosing_declaration = b.borrow().ctx.borrow().enclosing_declaration;
-        self.is_entity_name_visible(e.name().expression(), enclosing_declaration, false)
-            .accessibility
+        self.is_entity_name_visible(
+            e.name(self.ast).expression(self.ast),
+            enclosing_declaration,
+            false,
+        )
+        .accessibility
             == SymbolAccessibility::ACCESSIBLE
     }
 
@@ -1945,11 +1973,15 @@ impl Checker {
                 // PORT: Go `core.Map` visits every component even after a bail, so this loop does too.
                 let mut results: Vec<Node> = Vec::with_capacity(new_components.len());
                 for e in new_components {
-                    let name = self.reuse_node(b, e.name());
+                    let name = self.reuse_node(b, e.name(self.ast));
                     if name.is_some() {
                         // Still need to track visibility even if we've already checked it to paint references as used
                         let enclosing = nb_enclosing_declaration(b);
-                        self.track_computed_name(b, e.name().expression(), enclosing);
+                        self.track_computed_name(
+                            b,
+                            e.name(self.ast).expression(self.ast),
+                            enclosing,
+                        );
                         let mut mods = ModifierList::NIL;
                         if is_readonly {
                             mods = e_ctx.factory.new_modifier_list(&[e_ctx
@@ -1957,13 +1989,13 @@ impl Checker {
                                 .new_modifier(SyntaxKind::ReadonlyKeyword)]);
                         }
                         let mut postfix_token = Node::NIL;
-                        if e.postfix_token().is_some() {
-                            postfix_token = e_ctx.factory.clone_node(e.postfix_token());
+                        if e.postfix_token(self.ast).is_some() {
+                            postfix_token = e_ctx.factory.clone_node(e.postfix_token(self.ast));
                         }
                         let current_type_node = if type_node.is_some() {
                             e_ctx.factory.deep_clone_node(type_node)
                         } else {
-                            let t = self.get_type_of_symbol(e.symbol());
+                            let t = self.get_type_of_symbol(e.symbol(self.ast));
                             self.type_to_type_node(b, t)
                         };
                         let sig = e_ctx.factory.new_property_signature_declaration(
@@ -1973,7 +2005,7 @@ impl Checker {
                             current_type_node,
                             Node::NIL,
                         );
-                        set_node_loc(sig, e.loc());
+                        set_node_loc(self.ast, sig, e.loc(self.ast));
                         results.push(sig);
                         continue;
                     }

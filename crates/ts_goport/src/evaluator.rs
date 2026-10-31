@@ -44,6 +44,7 @@ pub type Evaluator = Rc<dyn Fn(&mut Checker, Node, Node) -> EvaluatorResult>;
 
 // Go: evaluator/evaluator.go:24 NewEvaluator
 pub fn new_evaluator(
+    ast: &'static Ast,
     evaluate_entity: Evaluator,
     outer_expressions_to_skip: OuterExpressionKinds,
 ) -> Evaluator {
@@ -51,6 +52,7 @@ pub fn new_evaluator(
     // through `evaluate_expression`, which receives the same captured state.
     Rc::new(move |checker: &mut Checker, expr: Node, location: Node| {
         evaluate_expression(
+            ast,
             checker,
             &evaluate_entity,
             outer_expressions_to_skip,
@@ -63,6 +65,7 @@ pub fn new_evaluator(
 // PORT: body of the Go `evaluate` closure created in NewEvaluator.
 // Go: evaluator/evaluator.go:26 NewEvaluator.evaluate
 fn evaluate_expression(
+    ast: &Ast,
     checker: &mut Checker,
     evaluate_entity: &Evaluator,
     outer_expressions_to_skip: OuterExpressionKinds,
@@ -85,19 +88,27 @@ fn evaluate_expression(
     // our evaluation results, so we're currently being conservative so as to issue errors
     // on code that might break Babel.
     let expr = skip_outer_expressions(
+        ast,
         expr,
         outer_expressions_to_skip | OuterExpressionKinds::OEK_PARENTHESES,
     );
     let mut evaluate = |checker: &mut Checker, e: Node, l: Node| {
-        evaluate_expression(checker, evaluate_entity, outer_expressions_to_skip, e, l)
+        evaluate_expression(
+            ast,
+            checker,
+            evaluate_entity,
+            outer_expressions_to_skip,
+            e,
+            l,
+        )
     };
-    match expr.kind() {
+    match expr.kind(ast) {
         SyntaxKind::PrefixUnaryExpression => {
-            let result = evaluate(checker, expr.operand(), location);
+            let result = evaluate(checker, expr.operand(ast), location);
             resolved_other_files = result.resolved_other_files;
             has_external_references = result.has_external_references;
             if let Some(LiteralValue::Number(value)) = result.value {
-                match expr.operator() {
+                match expr.operator(ast) {
                     SyntaxKind::PlusToken => {
                         return new_result(
                             Some(LiteralValue::Number(value)),
@@ -127,12 +138,12 @@ fn evaluate_expression(
             }
         }
         SyntaxKind::BinaryExpression => {
-            let left = evaluate(checker, expr.left(), location);
-            let right = evaluate(checker, expr.right(), location);
-            let operator = expr.operator_token().kind();
+            let left = evaluate(checker, expr.left(ast), location);
+            let right = evaluate(checker, expr.right(ast), location);
+            let operator = expr.operator_token(ast).kind(ast);
             is_syntactically_string = (left.is_syntactically_string
                 || right.is_syntactically_string)
-                && expr.operator_token().kind() == SyntaxKind::PlusToken;
+                && expr.operator_token(ast).kind(ast) == SyntaxKind::PlusToken;
             resolved_other_files = left.resolved_other_files || right.resolved_other_files;
             has_external_references = left.has_external_references || right.has_external_references;
             let (left_num, left_is_num) = match &left.value {
@@ -203,18 +214,20 @@ fn evaluate_expression(
         }
         SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
             return new_result(
-                Some(LiteralValue::String(expr.text().to_string())),
+                Some(LiteralValue::String(expr.text(ast).to_string())),
                 true, /*isSyntacticallyString*/
                 false,
                 false,
             );
         }
         SyntaxKind::TemplateExpression => {
-            return evaluate_template_expression(checker, expr, location, &mut evaluate);
+            return evaluate_template_expression(ast, checker, expr, location, &mut evaluate);
         }
         SyntaxKind::NumericLiteral => {
             return new_result(
-                Some(LiteralValue::Number(crate::jsnum::from_string(expr.text()))),
+                Some(LiteralValue::Number(crate::jsnum::from_string(
+                    expr.text(ast),
+                ))),
                 false,
                 false,
                 false,
@@ -224,7 +237,7 @@ fn evaluate_expression(
             return (evaluate_entity.as_ref())(checker, expr, location);
         }
         SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression => {
-            if is_entity_name_expression(expr.expression()) {
+            if is_entity_name_expression(ast, expr.expression(ast)) {
                 return (evaluate_entity.as_ref())(checker, expr, location);
             }
         }
@@ -240,22 +253,23 @@ fn evaluate_expression(
 
 // Go: evaluator/evaluator.go:124 evaluateTemplateExpression
 fn evaluate_template_expression(
+    ast: &Ast,
     checker: &mut Checker,
     expr: Node,
     location: Node,
     evaluate: &mut dyn FnMut(&mut Checker, Node, Node) -> EvaluatorResult,
 ) -> EvaluatorResult {
     let mut sb = String::new();
-    sb.push_str(expr.head().text());
+    sb.push_str(expr.head(ast).text(ast));
     let mut resolved_other_files = false;
     let mut has_external_references = false;
-    for span in expr.template_spans().nodes().iter() {
-        let span_result = evaluate(checker, span.expression(), location);
+    for span in expr.template_spans(ast).nodes(ast).iter() {
+        let span_result = evaluate(checker, span.expression(ast), location);
         let Some(value) = &span_result.value else {
             return new_result(None, true, /*isSyntacticallyString*/ false, false);
         };
         sb.push_str(&any_to_string(value));
-        sb.push_str(span.literal().text());
+        sb.push_str(span.literal(ast).text(ast));
         resolved_other_files = resolved_other_files || span_result.resolved_other_files;
         has_external_references = has_external_references || span_result.has_external_references;
     }

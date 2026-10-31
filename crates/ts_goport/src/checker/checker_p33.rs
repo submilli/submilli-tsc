@@ -13,7 +13,7 @@ use crate::prelude::*;
 #[derive(Debug)]
 pub enum EffectiveArgs {
     /// The call's arguments, with no spread (`node.arguments()`).
-    Slice(NodeSlice),
+    Slice(NodeSlice<'static>),
     /// Synthetic arguments: spreads of tuple types, tagged templates and
     /// `instanceof`.
     Owned(Vec<Node>),
@@ -53,7 +53,7 @@ impl EffectiveArgs {
 
 /// Iterator over `EffectiveArgs`. Yields `Node` by value.
 pub enum EffectiveArgsIter<'a> {
-    Slice(NodeSliceIter),
+    Slice(NodeSliceIter<'static>),
     Owned(std::slice::Iter<'a, Node>),
 }
 
@@ -85,11 +85,11 @@ impl Checker {
         element: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let t = element.type_();
-        if t.is_some() && !is_object_literal_method(element) {
+        let t = element.type_(self.ast);
+        if t.is_some() && !is_object_literal_method(self.ast, element) {
             return self.get_type_from_type_node(t);
         }
-        let object_literal = element.parent();
+        let object_literal = element.parent(self.ast);
         let t = self.get_apparent_type_of_contextual_type(object_literal, context_flags);
         if t.is_some() {
             if self.has_bindable_name(element) {
@@ -104,10 +104,10 @@ impl Checker {
                     .name_type;
                 return self.get_type_of_property_of_contextual_type_ex(t, &name, name_type);
             }
-            if has_dynamic_name(element) {
-                let name = get_name_of_declaration(element);
-                if name.is_some() && is_computed_property_name(name) {
-                    let expr_type = self.check_expression(name.expression());
+            if has_dynamic_name(self.ast, element) {
+                let name = get_name_of_declaration(self.ast, element);
+                if name.is_some() && is_computed_property_name(self.ast, name) {
+                    let expr_type = self.check_expression(name.expression(self.ast));
                     if self.is_type_usable_as_property_name(expr_type) {
                         let prop_name = self.get_property_name_from_type(expr_type);
                         let prop_type = self.get_type_of_property_of_contextual_type(t, &prop_name);
@@ -117,8 +117,8 @@ impl Checker {
                     }
                 }
             }
-            if element.name().is_some() {
-                let name_type = self.get_literal_type_from_property_name(element.name());
+            if element.name(self.ast).is_some() {
+                let name_type = self.get_literal_type_from_property_name(element.name(self.ast));
                 // We avoid calling getApplicableIndexInfo here because it performs potentially expensive intersection reduction.
                 return self.map_type_ex(
                     t,
@@ -146,7 +146,10 @@ impl Checker {
         node: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        if node.flags().intersects(NodeFlags::IN_WITH_STATEMENT) {
+        if node
+            .flags(self.ast)
+            .intersects(NodeFlags::IN_WITH_STATEMENT)
+        {
             // We cannot answer semantic questions within a with block, do not proceed any further
             return TypeId::NIL;
         }
@@ -247,9 +250,9 @@ impl Checker {
         node: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let conditional = node.parent();
-        if node == conditional.when_true() || node == conditional.when_false() {
-            return self.get_contextual_type(node.parent(), context_flags);
+        let conditional = node.parent(self.ast);
+        if node == conditional.when_true(self.ast) || node == conditional.when_false(self.ast) {
+            return self.get_contextual_type(node.parent(self.ast), context_flags);
         }
         TypeId::NIL
     }
@@ -260,9 +263,11 @@ impl Checker {
         template: Node,
         substitution_expression: Node,
     ) -> TypeId {
-        if is_tagged_template_expression(template.parent()) {
-            return self
-                .get_contextual_type_for_argument(template.parent(), substitution_expression);
+        if is_tagged_template_expression(self.ast, template.parent(self.ast)) {
+            return self.get_contextual_type_for_argument(
+                template.parent(self.ast),
+                substitution_expression,
+            );
         }
         TypeId::NIL
     }
@@ -271,7 +276,10 @@ impl Checker {
     pub fn get_contextual_import_attribute_type(&mut self, node: Node) -> TypeId {
         let get_global_import_attributes_type = self.get_global_import_attributes_type.clone();
         let import_attributes_type = get_global_import_attributes_type(self);
-        self.get_type_of_property_of_contextual_type(import_attributes_type, node.name().text())
+        self.get_type_of_property_of_contextual_type(
+            import_attributes_type,
+            node.name(self.ast).text(self.ast),
+        )
     }
 
     // Returns the effective arguments for an expression that works like a function invocation.
@@ -279,9 +287,9 @@ impl Checker {
     // PERF: portonly1 item 5. Go tests the kind with `ast.IsX(node)`, a field
     // read each. Here each test was a store read, so the kind is read once.
     pub fn get_effective_call_arguments(&mut self, node: Node) -> EffectiveArgs {
-        let kind = node.kind();
+        let kind = node.kind(self.ast);
         if kind == SyntaxKind::TaggedTemplateExpression {
-            let template = node.template();
+            let template = node.template(self.ast);
             let get_global_template_strings_array_type =
                 self.get_global_template_strings_array_type.clone();
             let template_strings_array_type = get_global_template_strings_array_type(self);
@@ -291,36 +299,36 @@ impl Checker {
                 false,
                 Node::NIL,
             );
-            if !is_template_expression(template) {
+            if !is_template_expression(self.ast, template) {
                 return EffectiveArgs::Owned(vec![first_arg]);
             }
-            let spans = template.template_spans().nodes();
+            let spans = template.template_spans(self.ast).nodes(self.ast);
             let mut args = Vec::with_capacity(spans.len() + 1);
             args.push(first_arg);
             for span in spans.iter() {
-                args.push(span.expression());
+                args.push(span.expression(self.ast));
             }
             return EffectiveArgs::Owned(args);
         } else if kind == SyntaxKind::BinaryExpression {
             // Handles instanceof operator
-            return EffectiveArgs::Owned(vec![node.left()]);
+            return EffectiveArgs::Owned(vec![node.left(self.ast)]);
         }
         // PERF: callcopy1. Without a spread the result is the argument list
         // itself (`NodeSlice` is program data), like Go, which returns
         // `node.Arguments()` without a copy. The spread search is
         // `get_spread_argument_index` on the slice.
-        let args = node.arguments();
-        if let Some(spread_index) = args.iter().position(is_spread_argument) {
+        let args = node.arguments(self.ast);
+        if let Some(spread_index) = args.iter().position(|n| is_spread_argument(self.ast, n)) {
             // Create synthetic arguments from spreads of tuple types.
             let mut effective_args: Vec<Node> = args.iter().take(spread_index).collect();
             for arg in args.iter().skip(spread_index) {
                 let mut spread_type = TypeId::NIL;
                 // We can call checkExpressionCached because spread expressions never have a contextual type.
-                if is_spread_element(arg) {
+                if is_spread_element(self.ast, arg) {
                     if !self.flow_loop_stack.is_empty() {
-                        spread_type = self.check_expression(arg.expression());
+                        spread_type = self.check_expression(arg.expression(self.ast));
                     } else {
-                        spread_type = self.check_expression_cached(arg.expression());
+                        spread_type = self.check_expression_cached(arg.expression(self.ast));
                     }
                 }
                 if spread_type.is_some() && self.is_tuple_type(spread_type) {
@@ -353,7 +361,10 @@ impl Checker {
 
     // Go: checker/checker.go:30752 getSpreadArgumentIndex
     pub fn get_spread_argument_index(&self, args: &[Node]) -> i32 {
-        match args.iter().position(|&arg| is_spread_argument(arg)) {
+        match args
+            .iter()
+            .position(|&arg| is_spread_argument(self.ast, arg))
+        {
             Some(i) => i as i32,
             None => -1,
         }
@@ -363,10 +374,10 @@ impl Checker {
 // Go: checker/checker.go:30756 isSpreadArgument
 // PERF: portonly1 item 5. Go reads `arg.Kind` twice as a field; here the
 // kind is one store read.
-pub fn is_spread_argument(arg: Node) -> bool {
-    match arg.kind() {
+pub fn is_spread_argument(ast: &Ast, arg: Node) -> bool {
+    match arg.kind(ast) {
         SyntaxKind::SpreadElement => true,
-        SyntaxKind::SyntheticExpression => arg.is_spread(),
+        SyntaxKind::SyntheticExpression => arg.is_spread(ast),
         _ => false,
     }
 }
@@ -383,8 +394,8 @@ impl Checker {
         let result = self
             .factory
             .new_synthetic_expression(t, is_spread, tuple_name_source);
-        set_node_loc(result, parent.loc());
-        set_node_parent(result, parent);
+        set_node_loc(self.ast, result, parent.loc(self.ast));
+        set_node_parent(self.ast, result, parent);
         result
     }
 
@@ -392,8 +403,8 @@ impl Checker {
     pub fn get_spread_indices(&mut self, node: Node) -> (i32, i32) {
         if !self.array_literal_links.get(node).indices_computed {
             let (mut first, mut last) = (-1i32, -1i32);
-            for (i, element) in node.elements().iter().enumerate() {
-                if is_spread_element(element) {
+            for (i, element) in node.elements(self.ast).iter().enumerate() {
+                if is_spread_element(self.ast, element) {
                     if first < 0 {
                         first = i as i32;
                     }
@@ -672,7 +683,7 @@ impl Checker {
         node: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let contextual_type = if is_object_literal_method(node) {
+        let contextual_type = if is_object_literal_method(self.ast, node) {
             self.get_contextual_type_for_object_literal_method(node, context_flags)
         } else {
             self.get_contextual_type(node, context_flags)
@@ -697,7 +708,7 @@ impl Checker {
                 true,
             );
             if self.ty(apparent_type).flags.intersects(TypeFlags::UNION)
-                && is_object_literal_expression(node)
+                && is_object_literal_expression(self.ast, node)
             {
                 return self.discriminate_contextual_type_by_object_members(node, apparent_type);
             } else {
@@ -724,31 +735,31 @@ impl Discriminator for ObjectLiteralDiscriminator {
     }
 
     // Go: checker/checker.go:31367 ObjectLiteralDiscriminator.name
-    fn name(&self, c: &Checker, index: i32) -> Name {
+    fn name(&self, ast: &Ast, c: &Checker, index: i32) -> Name {
         let index = index as usize;
         if index < self.props.len() {
-            return c.sym(self.props[index].symbol()).name.clone();
+            return c.sym(self.props[index].symbol(ast)).name.clone();
         }
         c.sym(self.members[index - self.props.len()]).name.clone()
     }
 
     // Go: checker/checker.go:31374 ObjectLiteralDiscriminator.matches
-    fn matches(&mut self, c: &mut Checker, index: i32, t: TypeId) -> bool {
+    fn matches(&mut self, ast: &Ast, c: &mut Checker, index: i32, t: TypeId) -> bool {
         let index = index as usize;
         let prop_type;
         if index < self.props.len() {
             let prop = self.props[index];
-            if is_property_assignment(prop) {
-                let initializer = prop.initializer();
+            if is_property_assignment(ast, prop) {
+                let initializer = prop.initializer(ast);
                 if initializer.is_some() {
-                    prop_type = c.get_context_free_type_of_expression(prop.initializer());
+                    prop_type = c.get_context_free_type_of_expression(prop.initializer(ast));
                 } else {
                     // PORT: Go gives a JsxAttribute without an initializer
                     // `true` here (JSX is deleted, R-11).
                     prop_type = c.true_type;
                 }
             } else {
-                prop_type = c.get_context_free_type_of_expression(prop.name());
+                prop_type = c.get_context_free_type_of_expression(prop.name(ast));
             }
         } else {
             prop_type = c.undefined_type;
@@ -782,15 +793,15 @@ impl Checker {
             self.get_matching_union_constituent_for_object_literal(contextual_type, node);
         if discriminated.is_nil() {
             let mut discriminant_properties: Vec<Node> = Vec::new();
-            for p in node.properties().iter() {
-                let symbol = p.symbol();
+            for p in node.properties(self.ast).iter() {
+                let symbol = p.symbol(self.ast);
                 let keep = if symbol.is_nil() {
                     false
-                } else if is_property_assignment(p) {
+                } else if is_property_assignment(self.ast, p) {
                     let name = self.sym(symbol).name.clone();
-                    self.is_possibly_discriminant_value(p.initializer())
+                    self.is_possibly_discriminant_value(p.initializer(self.ast))
                         && self.is_discriminant_property_key(contextual_type, TableKey::Name(&name))
-                } else if is_shorthand_property_assignment(p) {
+                } else if is_shorthand_property_assignment(self.ast, p) {
                     let name = self.sym(symbol).name.clone();
                     self.is_discriminant_property_key(contextual_type, TableKey::Name(&name))
                 } else {
@@ -801,7 +812,7 @@ impl Checker {
                 }
             }
             let mut discriminant_members: Vec<SymbolId> = Vec::new();
-            let node_members = self.sym(node.symbol()).members;
+            let node_members = self.sym(node.symbol(self.ast)).members;
             for s in self.get_properties_of_type(contextual_type) {
                 let name = self.sym(s).name.clone();
                 if self.sym(s).flags.intersects(SymbolFlags::OPTIONAL)
@@ -832,18 +843,19 @@ impl Checker {
         let key_property_name = self.get_key_property_name(union_type);
         if !key_property_name.is_empty() {
             let mut prop_node = Node::NIL;
-            for p in node.properties().iter() {
-                if p.symbol().is_some()
-                    && is_property_assignment(p)
-                    && self.sym(p.symbol()).name == key_property_name
-                    && self.is_possibly_discriminant_value(p.initializer())
+            for p in node.properties(self.ast).iter() {
+                if p.symbol(self.ast).is_some()
+                    && is_property_assignment(self.ast, p)
+                    && self.sym(p.symbol(self.ast)).name == key_property_name
+                    && self.is_possibly_discriminant_value(p.initializer(self.ast))
                 {
                     prop_node = p;
                     break;
                 }
             }
             if prop_node.is_some() {
-                let prop_type = self.get_context_free_type_of_expression(prop_node.initializer());
+                let prop_type =
+                    self.get_context_free_type_of_expression(prop_node.initializer(self.ast));
                 return self.get_constituent_type_for_key_type(union_type, prop_type);
             }
         }
@@ -855,7 +867,7 @@ impl Checker {
     // recursive (and possibly infinite) invocations of getContextualType.
     // Go: checker/checker.go:31446 isPossiblyDiscriminantValue
     pub fn is_possibly_discriminant_value(&self, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::StringLiteral
             | SyntaxKind::NumericLiteral
             | SyntaxKind::BigIntLiteral
@@ -867,7 +879,7 @@ impl Checker {
             | SyntaxKind::Identifier
             | SyntaxKind::UndefinedKeyword => return true,
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ParenthesizedExpression => {
-                return self.is_possibly_discriminant_value(node.expression());
+                return self.is_possibly_discriminant_value(node.expression(self.ast));
             }
             _ => {}
         }

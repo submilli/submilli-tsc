@@ -39,9 +39,9 @@ impl Checker {
         module_name: &str,
     ) {
         let mut local_symbol = SymbolId::NIL;
-        let locals = self.sym(module_symbol).value_declaration.locals();
+        let locals = self.sym(module_symbol).value_declaration.locals(self.ast);
         if locals.is_some() {
-            local_symbol = self.symbols.get(locals, name.text());
+            local_symbol = self.symbols.get(locals, name.text(self.ast));
         }
         let exports = self.sym(module_symbol).exports;
         if local_symbol.is_some() {
@@ -74,12 +74,14 @@ impl Checker {
                 let mut diagnostic = if exported_symbol.is_some() {
                     let exported_name = self.symbol_to_string(exported_symbol);
                     new_diagnostic_for_node(
+                        self.ast,
                         name,
                         diag::Module_0_declares_1_locally_but_it_is_exported_as_2,
                         args![module_name, declaration_name, exported_name],
                     )
                 } else {
                     new_diagnostic_for_node(
+                        self.ast,
                         name,
                         diag::Module_0_declares_1_locally_but_it_is_not_exported,
                         args![module_name, declaration_name],
@@ -93,6 +95,7 @@ impl Checker {
                         diag::X_and_here
                     };
                     diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                        self.ast,
                         *decl,
                         message,
                         args![declaration_name],
@@ -129,12 +132,13 @@ impl Checker {
         meaning: SymbolFlags,
         dont_resolve_alias: bool,
     ) -> SymbolId {
-        let name = node.property_name_or_name();
-        if module_export_name_is_default(name) {
+        let name = node.property_name_or_name(self.ast);
+        if module_export_name_is_default(self.ast, name) {
             let specifier = self.get_module_specifier_for_import_or_export(node);
             if specifier.is_some() {
-                let import_attributes_type = self
-                    .get_type_from_import_attributes(get_import_attributes(node.parent().parent()));
+                let import_attributes_type = self.get_type_from_import_attributes(
+                    get_import_attributes(self.ast, node.parent(self.ast).parent(self.ast)),
+                );
                 let module_symbol = self.resolve_external_module_name(
                     node,
                     specifier,
@@ -150,10 +154,10 @@ impl Checker {
                 }
             }
         }
-        let export_declaration = node.parent().parent();
-        let resolved = if export_declaration.module_specifier().is_some() {
+        let export_declaration = node.parent(self.ast).parent(self.ast);
+        let resolved = if export_declaration.module_specifier(self.ast).is_some() {
             self.get_external_module_member(export_declaration, node, dont_resolve_alias)
-        } else if is_string_literal(name) {
+        } else if is_string_literal(self.ast, name) {
             SymbolId::NIL
         } else {
             self.resolve_entity_name(
@@ -175,21 +179,22 @@ impl Checker {
         // bail-out here (using the same container computation) so that alias resolution triggered by
         // the emit resolver does not resolve — and report "Cannot find name" diagnostics on — the
         // expression, which would produce diagnostics inconsistent with checking.
-        if is_contained_by_namespace(node) {
+        if is_contained_by_namespace(self.ast, node) {
             return SymbolId::NIL;
         }
-        let resolved = self.get_target_of_alias_like_expression(node.expression());
+        let resolved = self.get_target_of_alias_like_expression(node.expression(self.ast));
         self.mark_symbol_of_alias_declaration_if_type_only(node, Node::NIL);
         resolved
     }
 
     // Go: checker/checker.go:15295 getTargetOfAliasLikeExpression
     pub fn get_target_of_alias_like_expression(&mut self, expression: Node) -> SymbolId {
-        if is_class_expression(expression) {
+        if is_class_expression(self.ast, expression) {
             let t = self.check_expression_cached(expression);
             return self.ty(t).symbol;
         }
-        if !is_entity_name(expression) && !is_entity_name_expression(expression) {
+        if !is_entity_name(self.ast, expression) && !is_entity_name_expression(self.ast, expression)
+        {
             return SymbolId::NIL;
         }
         let alias_like = self.resolve_entity_name(
@@ -208,9 +213,9 @@ impl Checker {
 
     // Go: checker/checker.go:15310 getTargetOfNamespaceExportDeclaration
     pub fn get_target_of_namespace_export_declaration(&mut self, node: Node) -> SymbolId {
-        if can_have_symbol(node.parent()) {
+        if can_have_symbol(self.ast, node.parent(self.ast)) {
             let resolved = self.resolve_external_module_symbol(
-                node.parent().symbol(),
+                node.parent(self.ast).symbol(self.ast),
                 true, /*dontResolveAlias*/
             );
             self.mark_symbol_of_alias_declaration_if_type_only(node, Node::NIL);
@@ -221,10 +226,12 @@ impl Checker {
 
     // Go: checker/checker.go:15319 getTargetOfAccessExpression
     pub fn get_target_of_access_expression(&mut self, node: Node) -> SymbolId {
-        if is_binary_expression(node.parent()) {
-            let expr = node.parent();
-            if expr.left() == node && expr.operator_token().kind() == SyntaxKind::EqualsToken {
-                return self.get_target_of_alias_like_expression(expr.right());
+        if is_binary_expression(self.ast, node.parent(self.ast)) {
+            let expr = node.parent(self.ast);
+            if expr.left(self.ast) == node
+                && expr.operator_token(self.ast).kind(self.ast) == SyntaxKind::EqualsToken
+            {
+                return self.get_target_of_alias_like_expression(expr.right(self.ast));
             }
         }
         SymbolId::NIL
@@ -232,24 +239,37 @@ impl Checker {
 
     // Go: checker/checker.go:15329 getModuleSpecifierForImportOrExport
     pub fn get_module_specifier_for_import_or_export(&mut self, node: Node) -> Node {
-        match node.kind() {
-            SyntaxKind::ImportClause => return get_module_specifier_from_node(node.parent()),
+        match node.kind(self.ast) {
+            SyntaxKind::ImportClause => {
+                return get_module_specifier_from_node(self.ast, node.parent(self.ast));
+            }
             SyntaxKind::ImportEqualsDeclaration => {
-                if is_external_module_reference(node.module_reference()) {
-                    return node.module_reference().expression();
+                if is_external_module_reference(self.ast, node.module_reference(self.ast)) {
+                    return node.module_reference(self.ast).expression(self.ast);
                 } else {
                     return Node::NIL;
                 }
             }
             SyntaxKind::NamespaceImport => {
-                return get_module_specifier_from_node(node.parent().parent());
+                return get_module_specifier_from_node(
+                    self.ast,
+                    node.parent(self.ast).parent(self.ast),
+                );
             }
             SyntaxKind::ImportSpecifier => {
-                return get_module_specifier_from_node(node.parent().parent().parent());
+                return get_module_specifier_from_node(
+                    self.ast,
+                    node.parent(self.ast).parent(self.ast).parent(self.ast),
+                );
             }
-            SyntaxKind::NamespaceExport => return get_module_specifier_from_node(node.parent()),
+            SyntaxKind::NamespaceExport => {
+                return get_module_specifier_from_node(self.ast, node.parent(self.ast));
+            }
             SyntaxKind::ExportSpecifier => {
-                return get_module_specifier_from_node(node.parent().parent());
+                return get_module_specifier_from_node(
+                    self.ast,
+                    node.parent(self.ast).parent(self.ast),
+                );
             }
             _ => {}
         }
@@ -258,17 +278,17 @@ impl Checker {
 }
 
 // Go: checker/checker.go:15351 getModuleSpecifierFromNode
-pub fn get_module_specifier_from_node(node: Node) -> Node {
-    match node.kind() {
+pub fn get_module_specifier_from_node(ast: &Ast, node: Node) -> Node {
+    match node.kind(ast) {
         SyntaxKind::ImportDeclaration => {
-            return node.module_specifier();
+            return node.module_specifier(ast);
         }
-        SyntaxKind::ExportDeclaration => return node.module_specifier(),
+        SyntaxKind::ExportDeclaration => return node.module_specifier(ast),
         _ => {}
     }
     panic!(
         "Unhandled case in getModuleSpecifierFromNode: {:?}",
-        node.kind()
+        node.kind(ast)
     );
 }
 
@@ -289,14 +309,14 @@ impl Checker {
         alias_declaration: Node,
         export_star_declaration: Node,
     ) -> bool {
-        if alias_declaration.is_nil() || !is_declaration_node(alias_declaration) {
+        if alias_declaration.is_nil() || !is_declaration_node(self.ast, alias_declaration) {
             return false;
         }
         // If the declaration itself is type-only, mark it and return. No need to check what it resolves to.
         let source_symbol = self.get_symbol_of_declaration(alias_declaration);
         let links = self.alias_symbol_links.get(source_symbol);
         if links.type_only_declaration.is_nil()
-            && is_type_only_import_or_export_declaration(alias_declaration)
+            && is_type_only_import_or_export_declaration(self.ast, alias_declaration)
         {
             links.type_only_declaration = alias_declaration;
             return true;
@@ -337,8 +357,8 @@ impl Checker {
         &mut self,
         module_name: Node,
     ) -> Option<&'static Message> {
-        if is_string_literal(module_name) {
-            if core_p17::is_node_core_module(module_name.text()) {
+        if is_string_literal(self.ast, module_name) {
+            if core_p17::is_node_core_module(module_name.text(self.ast)) {
                 if self.compiler_options.uses_wildcard_types() {
                     return Some(diag::Cannot_find_name_0_Do_you_need_to_install_type_definitions_for_node_Try_npm_i_save_dev_types_Slashnode);
                 }
@@ -360,15 +380,15 @@ impl Checker {
         is_for_augmentation: bool,
         import_attributes_type: TypeId,
     ) -> SymbolId {
-        if is_string_literal_like(module_reference_expression) {
+        if is_string_literal_like(self.ast, module_reference_expression) {
             // ts#63915, Go N' checker.go:15418: a source phase import has no
             // module symbol.
-            if is_source_phase_import(module_reference_expression.parent()) {
+            if is_source_phase_import(self.ast, module_reference_expression.parent(self.ast)) {
                 return SymbolId::NIL;
             }
             return self.resolve_external_module(
                 location,
-                module_reference_expression.text(),
+                module_reference_expression.text(self.ast),
                 module_not_found_error,
                 if !ignore_errors {
                     module_reference_expression
@@ -385,17 +405,17 @@ impl Checker {
     // Go: checker/checker.go:15431 getExternalModuleFileFromDeclaration
     pub fn get_external_module_file_from_declaration(&mut self, declaration: Node) -> Node {
         let mut specifier = Node::NIL;
-        if declaration.kind() == SyntaxKind::ModuleDeclaration {
-            if is_string_literal(declaration.name()) {
-                specifier = declaration.name();
+        if declaration.kind(self.ast) == SyntaxKind::ModuleDeclaration {
+            if is_string_literal(self.ast, declaration.name(self.ast)) {
+                specifier = declaration.name(self.ast);
             }
         } else {
-            specifier = get_external_module_name(declaration);
+            specifier = get_external_module_name(self.ast, declaration);
         }
         let mut import_attributes_type = TypeId::NIL;
-        if has_import_attributes(declaration) {
+        if has_import_attributes(self.ast, declaration) {
             import_attributes_type =
-                self.get_type_from_import_attributes(get_import_attributes(declaration));
+                self.get_type_from_import_attributes(get_import_attributes(self.ast, declaration));
         }
         // This is only used by emit and type printing, after checking has already reported any
         // resolution errors for this specifier. Resolve with ignoreErrors so that these queries
@@ -412,7 +432,12 @@ impl Checker {
         if module_symbol.is_nil() {
             return Node::NIL;
         }
-        let decl = get_declaration_of_kind(&self.symbols, module_symbol, SyntaxKind::SourceFile);
+        let decl = get_declaration_of_kind(
+            self.ast,
+            &self.symbols,
+            module_symbol,
+            SyntaxKind::SourceFile,
+        );
         if decl.is_nil() {
             return Node::NIL;
         }
@@ -453,63 +478,68 @@ impl Checker {
             );
         }
 
-        let importing_source_file = get_source_file_of_node(location);
+        let importing_source_file = get_source_file_of_node(self.ast, location);
         let mut context_specifier = Node::NIL;
         let mode: ResolutionMode;
 
-        if is_string_literal_like(location)
-            || location.parent().is_some()
-                && is_module_declaration(location.parent())
-                && location.parent().name() == location
+        if is_string_literal_like(self.ast, location)
+            || location.parent(self.ast).is_some()
+                && is_module_declaration(self.ast, location.parent(self.ast))
+                && location.parent(self.ast).name(self.ast) == location
         {
             context_specifier = location;
-        } else if is_module_declaration(location) {
-            context_specifier = location.name();
-        } else if is_literal_import_type_node(location) {
-            context_specifier = location.argument().literal();
+        } else if is_module_declaration(self.ast, location) {
+            context_specifier = location.name(self.ast);
+        } else if is_literal_import_type_node(self.ast, location) {
+            context_specifier = location.argument(self.ast).literal(self.ast);
         } else {
-            let mut ancestor = find_ancestor(location, is_import_call);
+            let mut ancestor = find_ancestor(self.ast, location, |n| is_import_call(self.ast, n));
             if ancestor.is_some() {
-                context_specifier = ancestor.arguments().get(0);
+                context_specifier = ancestor.arguments(self.ast).get(0);
             }
 
             if ancestor.is_nil() {
-                ancestor = find_ancestor(location, is_import_declaration);
+                ancestor =
+                    find_ancestor(self.ast, location, |n| is_import_declaration(self.ast, n));
                 if ancestor.is_some() {
-                    context_specifier = ancestor.module_specifier();
+                    context_specifier = ancestor.module_specifier(self.ast);
                 }
             }
             if ancestor.is_nil() {
-                ancestor = find_ancestor(location, is_export_declaration);
+                ancestor =
+                    find_ancestor(self.ast, location, |n| is_export_declaration(self.ast, n));
                 if ancestor.is_some() {
-                    context_specifier = ancestor.module_specifier();
+                    context_specifier = ancestor.module_specifier(self.ast);
                 }
             }
             if ancestor.is_nil() {
-                ancestor = find_ancestor(location, is_import_equals_declaration);
+                ancestor = find_ancestor(self.ast, location, |n| {
+                    is_import_equals_declaration(self.ast, n)
+                });
                 if ancestor.is_some() {
-                    let module_refrence = ancestor.module_reference();
-                    if module_refrence.kind() == SyntaxKind::ExternalModuleReference {
-                        context_specifier = module_refrence.expression();
+                    let module_refrence = ancestor.module_reference(self.ast);
+                    if module_refrence.kind(self.ast) == SyntaxKind::ExternalModuleReference {
+                        context_specifier = module_refrence.expression(self.ast);
                     }
                 }
             }
         }
 
-        if context_specifier.is_some() && is_string_literal_like(context_specifier) {
-            mode = get_mode_for_usage_location(importing_source_file, context_specifier);
+        if context_specifier.is_some() && is_string_literal_like(self.ast, context_specifier) {
+            mode = get_mode_for_usage_location(self.ast, importing_source_file, context_specifier);
         } else {
-            mode = get_default_resolution_mode_for_file(importing_source_file);
+            mode = get_default_resolution_mode_for_file(self.ast, importing_source_file);
         }
 
         // PERF: borrow the program's resolution instead of cloning it.
         let resolved_module_owner =
-            get_resolved_module(importing_source_file, module_reference, mode);
+            get_resolved_module(self.ast, importing_source_file, module_reference, mode);
         let resolved_module = resolved_module_owner.as_deref();
 
         let mut resolution_diagnostic: Option<&'static Message> = None;
         if error_node.is_some() && is_resolved_p17(resolved_module) {
             resolution_diagnostic = module_p17::get_resolution_diagnostic(
+                self.ast,
                 &self.compiler_options,
                 resolved_module.unwrap(),
                 importing_source_file,
@@ -524,7 +554,7 @@ impl Checker {
                     diag::Module_0_was_resolved_to_1_but_jsx_is_not_set,
                 ))
         {
-            source_file = get_source_file_for_resolved_module(resolved_module.unwrap());
+            source_file = get_source_file_for_resolved_module(self.ast, resolved_module.unwrap());
             // PORT: Go's autoimport alias resolver read and bound the file
             // here (DEL-001 deleted it with the language service).
         }
@@ -551,7 +581,9 @@ impl Checker {
                 if rm.resolved_using_ts_extension
                     && tspath_p17::is_declaration_file_name(module_reference)
                 {
-                    if find_ancestor(location, is_emittable_import).is_some() {
+                    if find_ancestor(self.ast, location, |n| is_emittable_import(self.ast, n))
+                        .is_some()
+                    {
                         let ts_extension = tspath_p17::try_extract_ts_extension(module_reference);
                         if ts_extension.is_empty() {
                             panic!(
@@ -568,10 +600,12 @@ impl Checker {
                     }
                 } else if rm.resolved_using_ts_extension
                     && !self.compiler_options.allow_importing_ts_extensions_from(
-                        source_file_file_name(importing_source_file),
+                        source_file_file_name(self.ast, importing_source_file),
                     )
                 {
-                    if find_ancestor(location, is_emittable_import).is_some() {
+                    if find_ancestor(self.ast, location, |n| is_emittable_import(self.ast, n))
+                        .is_some()
+                    {
                         let mut ts_extension =
                             tspath_p17::try_extract_ts_extension(module_reference);
                         if ts_extension.is_empty() {
@@ -599,7 +633,7 @@ impl Checker {
                 }
             }
 
-            let source_file_symbol = source_file.symbol();
+            let source_file_symbol = source_file.symbol(self.ast);
             if source_file_symbol.is_some() {
                 if error_node.is_some() {
                     if rm.is_external_library_import
@@ -631,7 +665,7 @@ impl Checker {
             }
             if error_node.is_some()
                 && module_not_found_error.is_some()
-                && !is_side_effect_import(error_node)
+                && !is_side_effect_import(self.ast, error_node)
             {
                 self.error(
                     error_node,
@@ -716,6 +750,7 @@ impl Checker {
                         module_reference,
                     );
                     self.add_diagnostic(new_diagnostic_chain_for_node(
+                        self.ast,
                         Some(error_info),
                         error_node,
                         module_not_found_error,
@@ -874,7 +909,7 @@ impl Checker {
         resolved_module: &ResolvedModule,
         module_reference: &str,
     ) {
-        if is_side_effect_import(error_node) {
+        if is_side_effect_import(self.ast, error_node) {
             return;
         }
 
@@ -893,6 +928,7 @@ impl Checker {
         self.add_error_or_suggestion(
             is_error,
             new_diagnostic_chain_for_node(
+                self.ast,
                 error_info,
                 error_node,
                 diag::Could_not_find_a_declaration_file_for_module_0_1_implicitly_has_an_any_type,
@@ -921,14 +957,16 @@ impl Checker {
         // checker's memo (Go `c.packagesMap`) is passed in.
         let program = self.program;
         let details = create_module_not_found_chain_with(
+            self.ast,
             program,
-            get_source_file_of_node(error_node),
+            get_source_file_of_node(self.ast, error_node),
             module_reference,
             mode,
             package_name,
             || self.get_packages_map(),
         );
-        let mut result = new_diagnostic_for_node(error_node, details.message, details.args);
+        let mut result =
+            new_diagnostic_for_node(self.ast, error_node, details.message, details.args);
         result.set_repopulate_info(Some(std::sync::Arc::new(RepopulateDiagnosticInfo {
             kind: RepopulateDiagnosticKind::MODULE_NOT_FOUND,
             module_reference: module_reference.to_string(),
@@ -1027,16 +1065,16 @@ impl Checker {
             symbol = self.get_merged_symbol(indirection);
         }
         if symbol.is_some() {
-            let reference_parent = module_specifier.parent();
+            let reference_parent = module_specifier.parent(self.ast);
             let mut namespace_import = Node::NIL;
-            if is_import_declaration(reference_parent) {
-                namespace_import = get_namespace_declaration_node(reference_parent);
+            if is_import_declaration(self.ast, reference_parent) {
+                namespace_import = get_namespace_declaration_node(self.ast, reference_parent);
             }
-            if namespace_import.is_some() || is_import_call(reference_parent) {
-                let reference = if is_import_call(reference_parent) {
-                    reference_parent.arguments().get(0)
+            if namespace_import.is_some() || is_import_call(self.ast, reference_parent) {
+                let reference = if is_import_call(self.ast, reference_parent) {
+                    reference_parent.arguments(self.ast).get(0)
                 } else {
-                    reference_parent.module_specifier()
+                    reference_parent.module_specifier(self.ast)
                 };
                 let typ = self.get_type_of_symbol(symbol);
                 // The attributes' type is checked here first, as Go's call for
@@ -1048,13 +1086,13 @@ impl Checker {
                     .declarations
                     .iter()
                     .copied()
-                    .find(|d| is_source_file(*d))
+                    .find(|d| is_source_file(self.ast, *d))
                     .unwrap_or_default();
                 let usage_mode = self.get_emit_syntax_for_module_specifier_expression(reference);
                 let is_esm_cjs_ref = target_file.is_some()
                     && is_esm_format_import_importing_commonjs_format_file(
                         usage_mode,
-                        get_implied_node_format_for_emit(target_file),
+                        get_implied_node_format_for_emit(self.ast, target_file),
                     );
                 if self.has_signatures(typ)
                     || self
@@ -1132,7 +1170,7 @@ impl Checker {
                 .declarations
                 .iter()
                 .copied()
-                .find(|d| is_source_file(*d))
+                .find(|d| is_source_file(self.ast, *d))
                 .unwrap_or_default();
             let has_synthetic_default = self.can_have_synthetic_default(
                 file,
@@ -1249,7 +1287,7 @@ impl Checker {
         if node.is_nil() {
             return SymbolId::NIL;
         }
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::ImportEqualsDeclaration => {
                 return self.get_target_of_import_equals_declaration(node);
             }
@@ -1272,7 +1310,7 @@ impl Checker {
             }
             SyntaxKind::ShorthandPropertyAssignment => {
                 return self.resolve_entity_name(
-                    node.name(),
+                    node.name(self.ast),
                     SymbolFlags::VALUE | SymbolFlags::TYPE | SymbolFlags::NAMESPACE,
                     true,      /*ignoreErrors*/
                     true,      /*dontRecursivelyResolve*/
@@ -1280,7 +1318,7 @@ impl Checker {
                 );
             }
             SyntaxKind::PropertyAssignment => {
-                return self.get_target_of_alias_like_expression(node.initializer());
+                return self.get_target_of_alias_like_expression(node.initializer(self.ast));
             }
             SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression => {
                 return self.get_target_of_access_expression(node);
@@ -1289,7 +1327,7 @@ impl Checker {
         }
         panic!(
             "Unhandled case in getTargetOfAliasDeclaration: {:?}",
-            node.kind()
+            node.kind(self.ast)
         );
     }
 
@@ -1304,20 +1342,22 @@ impl Checker {
         dont_resolve_alias: bool,
         location: Node,
     ) -> SymbolId {
-        if node_is_missing(name) {
+        if node_is_missing(self.ast, name) {
             return SymbolId::NIL;
         }
         let mut symbol;
-        match name.kind() {
+        match name.kind(self.ast) {
             SyntaxKind::Identifier => {
                 let mut message: Option<NameNotFound> = None;
                 if !ignore_errors {
-                    if meaning == SymbolFlags::NAMESPACE || node_is_synthesized(name) {
+                    if meaning == SymbolFlags::NAMESPACE || node_is_synthesized(self.ast, name) {
                         message = Some(NameNotFound::Message(diag::Cannot_find_namespace_0));
                     } else {
                         // PERF: the resolver builds this message only when
                         // the name is not found (see `NameNotFound`).
-                        message = Some(NameNotFound::CannotFindName(get_first_identifier(name)));
+                        message = Some(NameNotFound::CannotFindName(get_first_identifier(
+                            self.ast, name,
+                        )));
                     }
                 }
                 let mut resolve_location = location;
@@ -1328,7 +1368,7 @@ impl Checker {
                 // (`Node::text_name`) goes to each resolve call with its
                 // text (`resolver_name_text`), so neither the node data nor
                 // an intern is needed.
-                let name_key = name.text_name();
+                let name_key = name.text_name(self.ast);
                 if meaning == SymbolFlags::NAMESPACE {
                     let resolved = self.resolve_name(
                         resolve_location,
@@ -1385,8 +1425,8 @@ impl Checker {
             SyntaxKind::QualifiedName => {
                 symbol = self.resolve_qualified_name(
                     name,
-                    name.left(),
-                    name.right(),
+                    name.left(self.ast),
+                    name.right(self.ast),
                     meaning,
                     ignore_errors,
                     location,
@@ -1395,8 +1435,8 @@ impl Checker {
             SyntaxKind::PropertyAccessExpression => {
                 symbol = self.resolve_qualified_name(
                     name,
-                    name.expression(),
-                    name.name(),
+                    name.expression(self.ast),
+                    name.name(self.ast),
                     meaning,
                     ignore_errors,
                     location,
@@ -1405,14 +1445,14 @@ impl Checker {
             _ => panic!("Unknown entity name kind"),
         }
         if symbol.is_some() && symbol != self.unknown_symbol {
-            if !node_is_synthesized(name)
-                && is_entity_name(name)
+            if !node_is_synthesized(self.ast, name)
+                && is_entity_name(self.ast, name)
                 && (self.sym(symbol).flags.intersects(SymbolFlags::ALIAS)
-                    || name.parent().is_some()
-                        && name.parent().kind() == SyntaxKind::ExportAssignment)
+                    || name.parent(self.ast).is_some()
+                        && name.parent(self.ast).kind(self.ast) == SyntaxKind::ExportAssignment)
             {
                 self.mark_symbol_of_alias_declaration_if_type_only(
-                    get_alias_declaration_from_name(name),
+                    get_alias_declaration_from_name(self.ast, name),
                     Node::NIL,
                 );
             }
@@ -1636,6 +1676,7 @@ mod module_p17 {
 
     // Go: module/util.go:132 GetResolutionDiagnostic
     pub fn get_resolution_diagnostic(
+        ast: &Ast,
         options: &CompilerOptions,
         resolved_module: &ResolvedModule,
         file: Node,
@@ -1659,7 +1700,7 @@ mod module_p17 {
         };
 
         let need_allow_arbitrary_extensions = || -> Option<&'static Message> {
-            if with_source_file_info(file, |info| info.is_declaration_file)
+            if with_source_file_info(ast, file, |info| info.is_declaration_file)
                 || options.allow_arbitrary_extensions.is_true()
             {
                 return None;

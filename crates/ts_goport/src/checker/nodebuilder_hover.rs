@@ -67,7 +67,7 @@ impl Checker {
         b: &Rc<RefCell<NodeBuilderImpl>>,
         symbol: SymbolId,
     ) -> Node {
-        let name = symbol_name(&self.symbols, symbol);
+        let name = symbol_name(self.ast, &self.symbols, symbol);
         hv_ctx(b).borrow_mut().approximate_length += 9 + go_len(&name) as i32;
         let symbol_type = self.get_type_of_symbol(symbol);
         let member_props: Vec<SymbolId> = self
@@ -101,13 +101,16 @@ impl Checker {
                 .declarations
                 .iter()
                 .copied()
-                .find(|&d| is_enum_member(d))
+                .find(|&d| is_enum_member(self.ast, d))
                 .unwrap_or(Node::NIL);
-            let initializer = if member_decl.is_some() && member_decl.initializer().is_some() {
-                b.borrow().f().deep_clone_node(member_decl.initializer())
-            } else {
-                self.enum_member_initializer(b, p)
-            };
+            let initializer =
+                if member_decl.is_some() && member_decl.initializer(self.ast).is_some() {
+                    b.borrow()
+                        .f()
+                        .deep_clone_node(member_decl.initializer(self.ast))
+                } else {
+                    self.enum_member_initializer(b, p)
+                };
             let p_name = self.sym(p).name.clone();
             let bb = b.borrow();
             {
@@ -150,7 +153,7 @@ impl Checker {
             .declarations
             .iter()
             .copied()
-            .find(|&d| is_enum_member(d))
+            .find(|&d| is_enum_member(self.ast, d))
             .unwrap_or(Node::NIL);
         if member_decl.is_nil() {
             return Node::NIL;
@@ -174,7 +177,7 @@ impl Checker {
         b: &Rc<RefCell<NodeBuilderImpl>>,
         symbol: SymbolId,
     ) -> Node {
-        let name = symbol_name(&self.symbols, symbol);
+        let name = symbol_name(self.ast, &self.symbols, symbol);
         hv_ctx(b).borrow_mut().approximate_length += 9 + go_len(&name) as i32;
 
         let class_like_declarations: Vec<Node> = self
@@ -182,7 +185,7 @@ impl Checker {
             .declarations
             .iter()
             .copied()
-            .filter(|&d| is_class_like(d))
+            .filter(|&d| is_class_like(self.ast, d))
             .collect();
         let original_decl = class_like_declarations
             .first()
@@ -210,7 +213,7 @@ impl Checker {
         let static_symbol = self.ty(static_type).symbol;
         let is_class = static_symbol.is_some()
             && self.sym(static_symbol).value_declaration.is_some()
-            && is_class_like(self.sym(static_symbol).value_declaration);
+            && is_class_like(self.ast, self.sym(static_symbol).value_declaration);
         let static_base_type = if is_class {
             self.get_base_constructor_type_of_class(declared_type)
         } else {
@@ -228,15 +231,16 @@ impl Checker {
         let public_props: Vec<SymbolId> = symbol_props
             .iter()
             .copied()
-            .filter(|&s| !is_hash_private(&self.symbols, s))
+            .filter(|&s| !is_hash_private(self.ast, &self.symbols, s))
             .collect();
         let has_private = symbol_props
             .iter()
-            .any(|&s| is_hash_private(&self.symbols, s));
+            .any(|&s| is_hash_private(self.ast, &self.symbols, s));
 
         let mut instance_members =
             self.serialize_properties_with_truncation(b, public_props, Vec::new());
-        instance_members = type_elements_to_class_elements(b.borrow().f(), instance_members);
+        instance_members =
+            type_elements_to_class_elements(self.ast, b.borrow().f(), instance_members);
         instance_members = self.add_class_modifiers(b, instance_members, false);
 
         // Static members
@@ -251,7 +255,7 @@ impl Checker {
             .collect();
         let mut static_members =
             self.serialize_properties_with_truncation(b, static_props, Vec::new());
-        static_members = type_elements_to_class_elements(b.borrow().f(), static_members);
+        static_members = type_elements_to_class_elements(self.ast, b.borrow().f(), static_members);
         static_members = self.add_class_modifiers(b, static_members, true);
 
         // Hash-private members
@@ -260,11 +264,12 @@ impl Checker {
             let private_props: Vec<SymbolId> = symbol_props
                 .iter()
                 .copied()
-                .filter(|&s| is_hash_private(&self.symbols, s))
+                .filter(|&s| is_hash_private(self.ast, &self.symbols, s))
                 .collect();
             private_members =
                 self.serialize_properties_with_truncation(b, private_props, private_members);
-            private_members = type_elements_to_class_elements(b.borrow().f(), private_members);
+            private_members =
+                type_elements_to_class_elements(self.ast, b.borrow().f(), private_members);
         }
 
         // Constructors
@@ -309,7 +314,7 @@ impl Checker {
             let m = members[i];
             // Find the symbol for this member by matching the property name
             let mut member_symbol = SymbolId::NIL;
-            let member_name = m.name();
+            let member_name = m.name(self.ast);
             if member_name.is_some() {
                 if let Some(&sym) = b.borrow().id_to_symbol.get(&member_name) {
                     member_symbol = sym;
@@ -324,12 +329,12 @@ impl Checker {
             if is_static {
                 mod_flags = mod_flags | ModifierFlags::STATIC;
             }
-            if mod_flags != ModifierFlags::NONE && can_have_modifiers(m) {
-                let existing = m.modifier_flags();
+            if mod_flags != ModifierFlags::NONE && can_have_modifiers(self.ast, m) {
+                let existing = m.modifier_flags(self.ast);
                 if mod_flags != existing {
                     let bb = b.borrow();
                     let mods = modifier_list_from_flags(bb.f(), mod_flags | existing);
-                    members[i] = replace_modifiers(bb.f(), m, mods);
+                    members[i] = replace_modifiers(self.ast, bb.f(), m, mods);
                 }
             }
         }
@@ -342,7 +347,7 @@ impl Checker {
         b: &Rc<RefCell<NodeBuilderImpl>>,
         symbol: SymbolId,
     ) -> Node {
-        let name = symbol_name(&self.symbols, symbol);
+        let name = symbol_name(self.ast, &self.symbols, symbol);
         hv_ctx(b).borrow_mut().approximate_length += 14 + go_len(&name) as i32;
 
         let interface_type = self.get_declared_type_of_class_or_interface(symbol);
@@ -351,7 +356,7 @@ impl Checker {
             .declarations
             .iter()
             .copied()
-            .filter(|&d| is_interface_declaration(d))
+            .filter(|&d| is_interface_declaration(self.ast, d))
             .collect();
         let local_params =
             self.get_local_type_parameters_of_class_or_interface_or_type_alias(symbol);
@@ -427,10 +432,10 @@ impl Checker {
         let mut extends_types: Vec<Node> = Vec::new();
         let mut implements_types: Vec<Node> = Vec::new();
         for &declaration in declarations {
-            for heritage_element in get_extends_heritage_clause_elements(declaration) {
+            for heritage_element in get_extends_heritage_clause_elements(self.ast, declaration) {
                 extends_types.push(bb.f().deep_clone_node(heritage_element));
             }
-            for heritage_element in get_implements_heritage_clause_elements(declaration) {
+            for heritage_element in get_implements_heritage_clause_elements(self.ast, declaration) {
                 implements_types.push(bb.f().deep_clone_node(heritage_element));
             }
         }
@@ -531,7 +536,7 @@ impl Checker {
                 let declaration = self.sig(sig).declaration;
                 if declaration.is_some() {
                     private_protected = private_protected
-                        | (declaration.modifier_flags()
+                        | (declaration.modifier_flags(self.ast)
                             & (ModifierFlags::PRIVATE | ModifierFlags::PROTECTED));
                 }
             }
@@ -828,12 +833,17 @@ impl Checker {
         let bb = b.borrow();
         // Add export modifier to exported statements (skip local declarations and ExportDeclarations).
         for s in body_stmts.iter_mut() {
-            if s.is_local || is_export_declaration(s.node) {
+            if s.is_local || is_export_declaration(self.ast, s.node) {
                 continue;
             }
-            if can_have_modifiers(s.node) {
-                let mf = s.node.modifier_flags() | ModifierFlags::EXPORT;
-                s.node = replace_modifiers(bb.f(), s.node, modifier_list_from_flags(bb.f(), mf));
+            if can_have_modifiers(self.ast, s.node) {
+                let mf = s.node.modifier_flags(self.ast) | ModifierFlags::EXPORT;
+                s.node = replace_modifiers(
+                    self.ast,
+                    bb.f(),
+                    s.node,
+                    modifier_list_from_flags(bb.f(), mf),
+                );
             }
         }
 
@@ -842,18 +852,23 @@ impl Checker {
         let all_exported = !body_statements.is_empty()
             && body_statements
                 .iter()
-                .all(|&d| has_syntactic_modifier(d, ModifierFlags::EXPORT));
+                .all(|&d| has_syntactic_modifier(self.ast, d, ModifierFlags::EXPORT));
         if all_exported {
             for stmt in body_statements.iter_mut() {
-                if can_have_modifiers(*stmt) {
-                    let mf = stmt.modifier_flags().without(ModifierFlags::EXPORT);
-                    *stmt = replace_modifiers(bb.f(), *stmt, modifier_list_from_flags(bb.f(), mf));
+                if can_have_modifiers(self.ast, *stmt) {
+                    let mf = stmt.modifier_flags(self.ast).without(ModifierFlags::EXPORT);
+                    *stmt = replace_modifiers(
+                        self.ast,
+                        bb.f(),
+                        *stmt,
+                        modifier_list_from_flags(bb.f(), mf),
+                    );
                 }
             }
         }
 
         let mut keyword = SyntaxKind::NamespaceKeyword;
-        if !is_identifier(local_name) {
+        if !is_identifier(self.ast, local_name) {
             keyword = SyntaxKind::ModuleKeyword;
         }
         let mut attributes = Node::NIL;
@@ -863,11 +878,12 @@ impl Checker {
             .iter()
             .copied()
             .find(|&declaration| {
-                is_module_declaration(declaration) && declaration.attributes().is_some()
+                is_module_declaration(self.ast, declaration)
+                    && declaration.attributes(self.ast).is_some()
             })
             .unwrap_or(Node::NIL);
         if declaration.is_some() {
-            attributes = bb.f().deep_clone_node(declaration.attributes());
+            attributes = bb.f().deep_clone_node(declaration.attributes(self.ast));
             bb.e.set_emit_flags(attributes, EmitFlags::SINGLE_LINE);
         }
         bb.f().new_module_declaration(
@@ -969,34 +985,38 @@ impl Checker {
             || !(s.flags.intersects(SymbolFlags::PROTOTYPE)
                 || s.name == "prototype"
                 || (s.value_declaration.is_some()
-                    && has_static_modifier(s.value_declaration)
-                    && is_class_like(s.value_declaration.parent())))
+                    && has_static_modifier(self.ast, s.value_declaration)
+                    && is_class_like(self.ast, s.value_declaration.parent(self.ast))))
     }
 }
 
 // Go: checker/nodebuilder_hover.go:217 typeElementsToClassElements
-pub fn type_elements_to_class_elements(f: &NodeFactory, mut members: Vec<Node>) -> Vec<Node> {
+pub fn type_elements_to_class_elements(
+    ast: &Ast,
+    f: &NodeFactory,
+    mut members: Vec<Node>,
+) -> Vec<Node> {
     for m in members.iter_mut() {
         let node = *m;
-        match node.kind() {
+        match node.kind(ast) {
             SyntaxKind::PropertySignature => {
                 *m = f.new_property_declaration(
-                    node.modifiers(),
-                    node.name(),
-                    node.question_token(),
-                    node.type_(),
+                    node.modifiers(ast),
+                    node.name(ast),
+                    node.question_token(ast),
+                    node.type_(ast),
                     Node::NIL,
                 );
             }
             SyntaxKind::MethodSignature => {
                 *m = f.new_method_declaration(
-                    node.modifiers(),
+                    node.modifiers(ast),
                     Node::NIL,
-                    node.name(),
-                    node.question_token(),
-                    node.type_parameter_list(),
-                    node.parameter_list(),
-                    node.type_(),
+                    node.name(ast),
+                    node.question_token(ast),
+                    node.type_parameter_list(ast),
+                    node.parameter_list(ast),
+                    node.type_(ast),
                     Node::NIL,
                 );
             }
@@ -1007,9 +1027,9 @@ pub fn type_elements_to_class_elements(f: &NodeFactory, mut members: Vec<Node>) 
 }
 
 // Go: checker/nodebuilder_hover.go:603 isHashPrivate
-pub fn is_hash_private(symbols: &SymbolArena, s: SymbolId) -> bool {
+pub fn is_hash_private(ast: &Ast, symbols: &SymbolArena, s: SymbolId) -> bool {
     let value_declaration = symbols.sym(s).value_declaration;
     value_declaration.is_some()
-        && value_declaration.name().is_some()
-        && is_private_identifier(value_declaration.name())
+        && value_declaration.name(ast).is_some()
+        && is_private_identifier(ast, value_declaration.name(ast))
 }

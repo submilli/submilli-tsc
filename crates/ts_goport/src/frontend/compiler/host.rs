@@ -15,7 +15,11 @@ pub trait CompilerHost {
     fn trace(&self, msg: &'static Message, args: Vec<String>);
     /// A new parse of the file: each program loads its own files, so a parse
     /// that an earlier program published is refused (`build_program`).
-    fn get_source_file(&self, opts: &SourceFileParseOptions) -> Option<Rc<ParsedSourceFile>>;
+    fn get_source_file(
+        &self,
+        ast: &'static Ast,
+        opts: &SourceFileParseOptions,
+    ) -> Option<Rc<ParsedSourceFile>>;
     // PORT: Go's `GetContentMappedSourceFiles` and `ContentMapperProject`
     // (tsgo#4712) went with the content mappers (DEL-001), and
     // `GetResolvedProjectReference` with project references (DEL-012).
@@ -136,7 +140,11 @@ impl CompilerHost for CompilerHostImpl {
     // PORT: a file text is leaked for the program lifetime, except the text
     // of a freeable file version (`FileText::new`), which goes with the
     // version.
-    fn get_source_file(&self, opts: &SourceFileParseOptions) -> Option<Rc<ParsedSourceFile>> {
+    fn get_source_file(
+        &self,
+        ast: &'static Ast,
+        opts: &SourceFileParseOptions,
+    ) -> Option<Rc<ParsedSourceFile>> {
         let script_kind = ensure_script_kind_from_file_name(&opts.file_name);
         let freeable = crate::ast::freeable_path(&opts.path.0);
         // A bundled lib on the plain OS file system is its embedded text
@@ -161,6 +169,6 @@ impl CompilerHost for CompilerHostImpl {
         // published keeps its nodes in its store (lsshells M3c). The publish
         // makes the store static (its nodes are then leaked).
         let _owned_nodes = freeable.then(crate::ast::enter_freeable_parse);
-        Some(Rc::new(parse_source_file(opts, text, script_kind)))
+        Some(Rc::new(parse_source_file(ast, opts, text, script_kind)))
     }
 }

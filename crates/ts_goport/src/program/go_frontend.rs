@@ -78,6 +78,7 @@ thread_local! {
 /// `try_load_version` (program.rs): `check_include_diagnostics` checks the
 /// include processor diagnostics of the new version.
 pub(super) fn try_load_version(
+    ast: &'static Ast,
     input: ProgramInput,
     check_include_diagnostics: bool,
 ) -> Result<&'static GoProgram, String> {
@@ -85,8 +86,8 @@ pub(super) fn try_load_version(
     let _scope = crate::core::enter_program(None);
     let cwd = current_directory()?;
     let opts = program_options_of(input, &cwd);
-    let np = Rc::new(new_program(opts));
-    build_program(&np, Entry::Version, cwd, check_include_diagnostics)
+    let np = Rc::new(new_program(ast, opts));
+    build_program(ast, &np, Entry::Version, cwd, check_include_diagnostics)
 }
 
 // Go: compiler/program.go:2343 GetSymlinkCache (`get_go_symlink_cache`)
@@ -120,24 +121,33 @@ pub(super) fn known_symlinks() -> Option<Arc<crate::modulespecifiers::symlinks::
 }
 
 /// `new_program_version` (program.rs).
-pub(super) fn new_program_version(np: &Rc<NewProgram>) -> Result<&'static GoProgram, String> {
+pub(super) fn new_program_version(
+    ast: &Ast,
+    np: &Rc<NewProgram>,
+) -> Result<&'static GoProgram, String> {
     // The files are built and published with no current program, like the
     // first load. `build_program` makes the new version current for its
     // state.
     let _scope = crate::core::enter_program(None);
     // The path keys of the frontend program are made against the host's
     // current directory, as the loader made them (`NewProgram::to_path`).
-    build_program(np, Entry::Version, np.host().get_current_directory(), false)
+    build_program(
+        ast,
+        np,
+        Entry::Version,
+        np.host().get_current_directory(),
+        false,
+    )
 }
 
 /// Builds the include processor diagnostics of `p`, the current program,
 /// where Go first reads them (`GetProgramDiagnostics`), or after the bind
 /// that comes before any checker read (`program::program_checker`). Does
 /// nothing when they are built.
-pub(super) fn fill_include_diagnostics(p: &NewProgram) {
+pub(super) fn fill_include_diagnostics(ast: &Ast, p: &NewProgram) {
     let tables = state_of(prog()).tables;
     if let Some(go) = &tables.go {
-        go.fill_include_diagnostics(p, &tables.file_by_path);
+        go.fill_include_diagnostics(ast, p, &tables.file_by_path);
     }
 }
 
@@ -150,18 +160,22 @@ thread_local! {
 }
 
 /// `note_parsed_source_file` (program.rs).
-pub(super) fn note_parsed_source_file(file: &Rc<ParsedSourceFile>) {
-    if !crate::ast::is_published(file.store) {
+pub(super) fn note_parsed_source_file(ast: &Ast, file: &Rc<ParsedSourceFile>) {
+    if !crate::ast::is_published(ast, file.store) {
         PARSED_UNPUBLISHED.with(|parsed| parsed.borrow_mut().insert(file.store, file.clone()));
     }
 }
 
 /// `publish_parsed_files` (program.rs).
-pub(super) fn publish_parsed_files(cwd: &str) {
+pub(super) fn publish_parsed_files(ast: &Ast, cwd: &str) {
     let parsed = FxHashMap::default();
-    let files =
-        go_files_of_unpublished_stores(&parsed, cwd, osvfs_fs().use_case_sensitive_file_names());
-    publish_file_stores(files);
+    let files = go_files_of_unpublished_stores(
+        ast,
+        &parsed,
+        cwd,
+        osvfs_fs().use_case_sensitive_file_names(),
+    );
+    publish_file_stores(ast, files);
 }
 
 // Go: ast/ast.go:2672 (*SourceFile).resolveJSDoc (slow path; the caller
@@ -176,6 +190,7 @@ pub(super) fn publish_parsed_files(cwd: &str) {
 // released program version that only the parse cache keeps (editfuzz2
 // P2-1, which reached `unported!` when no live program had the file).
 pub(super) fn resolve_lazy_js_doc(
+    ast: &'static Ast,
     file: Node,
     info: &SourceFileInfo,
     node: Node,
@@ -188,12 +203,13 @@ pub(super) fn resolve_lazy_js_doc(
         path: GoPath(info.path.clone()),
         external_module_indicator_options: info.external_module_indicator_options,
     };
-    let text = crate::ast::file_store_text(file.file_index());
+    let text = crate::ast::file_store_text(ast, file.file_index());
     // The cache outlives program versions and keeps the nodes as long as
     // `node` lives: they belong to its file version, or to the thread.
-    let _file = crate::ast::enter_file_synthetic_owner(node);
+    let _file = crate::ast::enter_file_synthetic_owner(ast, node);
     let jsdocs: &'static [Node] = Box::leak(
         crate::frontend::parser::parse_js_doc_for_node(
+            ast,
             &parse_options,
             &text,
             info.script_kind,
@@ -237,6 +253,7 @@ pub(super) fn file_exists(path: &str) -> bool {
 /// load (`PARSED_UNPUBLISHED`), or a parse that the load dropped.
 /// Each parse that gets its Go file here is kept for good.
 fn go_files_of_unpublished_stores(
+    ast: &Ast,
     parsed: &FxHashMap<usize, &Rc<ParsedSourceFile>>,
     cwd: &str,
     use_case_sensitive_file_names: bool,
@@ -257,14 +274,14 @@ fn go_files_of_unpublished_stores(
                 let kept: &'static Rc<ParsedSourceFile> = Box::leak(Box::new(Rc::clone(file)));
                 program_file_info(store, kept)
             }
-            None => other_store_info(store, cwd, use_case_sensitive_file_names),
+            None => other_store_info(ast, store, cwd, use_case_sensitive_file_names),
         };
         // PORT: a store that is not a parsed source file is never bound or
         // checked, so its root is not read.
         let root = file.map_or(Node::NIL, |file| file.root);
         files.push(GoFile {
             root,
-            parser_flags: file_store_parser_flags(store),
+            parser_flags: file_store_parser_flags(ast, store),
             info,
             node_bind: OnceLock::new(),
             file_bind: OnceLock::new(),
@@ -302,15 +319,18 @@ fn program_options_of(input: ProgramInput, cwd: &str) -> ProgramOptions {
 
 /// Go `compiler.NewProgram` for the options `opts`. It builds
 /// the Go files and installs the program for the process. Call it once.
-pub(super) fn install_new_program(opts: ProgramOptions) -> Result<&'static GoProgram, String> {
+pub(super) fn install_new_program(
+    ast: &'static Ast,
+    opts: ProgramOptions,
+) -> Result<&'static GoProgram, String> {
     let cwd = current_directory()?;
     // PERF: the program of a one-program process is never freed, so its
     // loader state is not freed either (`with_loader_state_forgotten`). The
     // forgotten clone keeps the program when `FRONTENDS` drops at process
     // exit, so the exit does not free it either.
-    let new_program = Rc::new(with_loader_state_forgotten(|| new_program(opts)));
+    let new_program = Rc::new(with_loader_state_forgotten(|| new_program(ast, opts)));
     std::mem::forget(Rc::clone(&new_program));
-    build_program(&new_program, Entry::Only, cwd, false)
+    build_program(ast, &new_program, Entry::Only, cwd, false)
 }
 
 /// How `build_program` makes a program known.
@@ -329,6 +349,7 @@ enum Entry {
 /// file of `np` is already published, so a host gave a parse of an earlier
 /// program, or `np` already has a program.
 fn build_program(
+    ast: &Ast,
     np: &Rc<NewProgram>,
     entry: Entry,
     cwd: String,
@@ -352,7 +373,8 @@ fn build_program(
         files.iter().map(|file| (file.store, file)).collect();
     let id = next_program_id();
     let publish = || {
-        let go_files = go_files_of_unpublished_stores(&parsed, &cwd, use_case_sensitive_file_names);
+        let go_files =
+            go_files_of_unpublished_stores(ast, &parsed, &cwd, use_case_sensitive_file_names);
         FRONTENDS.with(|frontends| {
             assert!(
                 frontends.borrow_mut().insert(id, Rc::clone(np)).is_none(),
@@ -360,13 +382,13 @@ fn build_program(
             );
         });
         // The stores become read-only here, before the program is installed.
-        publish_file_stores(go_files);
+        publish_file_stores(ast, go_files);
         // A program file must be published as a source file. A parse that an
         // earlier publish did not know (see `note_parsed_source_file`) became a
         // store with no root there, and its bind would fail far from the cause.
         files.iter().for_each(|file| {
             assert!(
-                crate::ast::go_file(file.store).root.is_some(),
+                crate::ast::go_file(ast, file.store).root.is_some(),
                 "program file {} was published as a store that is not a source file",
                 file.file_name()
             );
@@ -574,11 +596,12 @@ fn program_file_info(store: usize, file: &'static ParsedSourceFile) -> SourceFil
 /// `SourceFileInfo` of a store that is not a program file. Only the name and
 /// the text are read, for diagnostic locations.
 fn other_store_info(
+    ast: &Ast,
     store: usize,
     cwd: &str,
     use_case_sensitive_file_names: bool,
 ) -> SourceFileInfo {
-    let file_name = file_store_file_name(store).to_string();
+    let file_name = file_store_file_name(ast, store).to_string();
     let info = SourceFileInfo {
         path: tspath::to_path(&file_name, cwd, use_case_sensitive_file_names).into_string(),
         file_name,
@@ -683,11 +706,12 @@ impl GoSharedState {
     // most one entry per mode, so the mode scan finds the Go map entry.
     pub(super) fn get_resolved_module(
         &self,
+        ast: &Ast,
         file: Node,
         module_reference: &str,
         mode: ResolutionMode,
     ) -> Option<&Arc<ResolvedModule>> {
-        let info = source_file_info(file);
+        let info = source_file_info(ast, file);
         let path = info.path.as_str();
         self.resolved_modules
             .get(path)?
@@ -717,14 +741,18 @@ impl GoSharedState {
     // PORT: a read builds them. The checker reads them after they are
     // built (`fill_include_diagnostics`). The test
     // `include_diagnostics_are_built_before_the_checker_reads` pins it.
-    pub(super) fn get_include_processor_diagnostics(&self, file: Node) -> Vec<Diagnostic> {
+    pub(super) fn get_include_processor_diagnostics(
+        &self,
+        ast: &Ast,
+        file: Node,
+    ) -> Vec<Diagnostic> {
         // Go builds the collection here (`includeProcessor.getDiagnostics`).
         self.include_diagnostics_read
             .store(true, std::sync::atomic::Ordering::Relaxed);
         if self.include_diagnostics.get().is_none()
             && let Some(p) = go_frontend()
         {
-            self.fill_include_diagnostics(&p, &state_of(prog()).tables.file_by_path);
+            self.fill_include_diagnostics(ast, &p, &state_of(prog()).tables.file_by_path);
         }
         self.include_diagnostics
             .get()
@@ -748,27 +776,34 @@ impl GoSharedState {
     /// Builds the include processor diagnostics of `p`, the frontend
     /// program of this state, once. `file_by_path` holds the slots of the
     /// program files (`VersionTables::file_by_path`).
-    fn fill_include_diagnostics(&self, p: &NewProgram, file_by_path: &FxHashMap<String, usize>) {
+    fn fill_include_diagnostics(
+        &self,
+        ast: &Ast,
+        p: &NewProgram,
+        file_by_path: &FxHashMap<String, usize>,
+    ) {
         let mut built = false;
         self.include_diagnostics.get_or_init(|| {
             built = true;
-            include_diagnostics_of(p, file_by_path)
+            include_diagnostics_of(ast, p, file_by_path)
         });
         if built && (self.check_include_diagnostics || check_version_tables()) {
-            self.assert_include_diagnostics(p);
+            self.assert_include_diagnostics(ast, p);
         }
     }
 
     /// Panics when the include processor diagnostics differ from those that
     /// Go `GetIncludeProcessorDiagnostics` reads for each program file of
     /// `p` (`include_diagnostics_of`).
-    fn assert_include_diagnostics(&self, p: &NewProgram) {
-        let collection = p.include_processor.get_diagnostics(p);
+    fn assert_include_diagnostics(&self, ast: &Ast, p: &NewProgram) {
+        let collection = p.include_processor.get_diagnostics(ast, p);
         let each_file: FxHashMap<usize, Vec<Diagnostic>> = p
             .source_files()
             .iter()
             .filter_map(|file| {
-                let diagnostics = collection.borrow_mut().get_diagnostics_for_file(file.root);
+                let diagnostics = collection
+                    .borrow_mut()
+                    .get_diagnostics_for_file(ast, file.root);
                 (!diagnostics.is_empty()).then_some((file.store, diagnostics))
             })
             .collect();
@@ -788,18 +823,23 @@ impl GoSharedState {
 // program file (editfast1). The collection keys its lists by file name, and
 // one program has one file name per path.
 fn include_diagnostics_of(
+    ast: &Ast,
     p: &NewProgram,
     file_by_path: &FxHashMap<String, usize>,
 ) -> FxHashMap<usize, Vec<Diagnostic>> {
     let files = p.source_files();
-    let mut collection = p.include_processor.get_diagnostics(p).borrow_mut();
+    let mut collection = p.include_processor.get_diagnostics(ast, p).borrow_mut();
     let names: Vec<&'static str> = collection.file_names().collect();
     names
         .into_iter()
         .filter_map(|name| {
             let file = files.get(*file_by_path.get(&p.to_path(name).0)?)?;
-            (file.file_name() == name)
-                .then(|| (file.store, collection.get_diagnostics_for_file_name(name)))
+            (file.file_name() == name).then(|| {
+                (
+                    file.store,
+                    collection.get_diagnostics_for_file_name(ast, name),
+                )
+            })
         })
         .collect()
 }
@@ -833,7 +873,7 @@ pub(super) mod tests {
     /// copy of pkg@1.0.0: a package redirect group. The second copy's path
     /// is a redirect path, and the first copy is its target. `name` names
     /// the fixture dir. The caller enters the program scope.
-    fn redirect_group_program(name: &str) -> NewProgram {
+    fn redirect_group_program(ast: &'static Ast, name: &str) -> NewProgram {
         let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let pkg = r#"{"name":"pkg","version":"1.0.0","types":"index.d.ts"}"#;
@@ -880,7 +920,7 @@ pub(super) mod tests {
             crate::frontend::compiler::test_config::input_of(&config),
             &current_directory().unwrap(),
         );
-        let np = new_program(opts);
+        let np = new_program(ast, opts);
         let _ = std::fs::remove_dir_all(&dir);
         np
     }
@@ -931,8 +971,10 @@ pub(super) mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_cache_is_built_on_first_use() {
+        let ast = Ast::registry();
         let dir = symlinked_package_project("goport-lazy-symlinks");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
         )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
@@ -973,6 +1015,7 @@ pub(super) mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_cache_finds_runtime_dependencies() {
+        let ast = Ast::registry();
         let dir = symlinked_package_project("goport-seed-symlinks");
         std::fs::write(
             format!("{dir}/package.json"),
@@ -992,6 +1035,7 @@ pub(super) mod tests {
         .unwrap();
         std::os::unix::fs::symlink("../real/dep", format!("{dir}/node_modules/dep")).unwrap();
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
         )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
@@ -1024,6 +1068,7 @@ pub(super) mod tests {
     // is refused before anything is published or bound, and the first stays.
     #[test]
     fn a_second_program_of_a_frontend_program_is_refused() {
+        let ast = Ast::registry();
         let dir = write_project(
             "goport-second-program",
             &[
@@ -1042,10 +1087,10 @@ pub(super) mod tests {
             );
             let np = {
                 let _scope = crate::core::enter_program(None);
-                Rc::new(new_program(opts))
+                Rc::new(new_program(ast, opts))
             };
-            let program = new_program_version(&np).expect("the first program");
-            let Err(refused) = new_program_version(&np) else {
+            let program = new_program_version(ast, &np).expect("the first program");
+            let Err(refused) = new_program_version(ast, &np) else {
                 panic!("the second program is not refused");
             };
             assert!(
@@ -1054,8 +1099,8 @@ pub(super) mod tests {
             );
             let scope = crate::core::enter_program(Some(program));
             let diagnostics = program
-                .source_files()
-                .flat_map(|file| get_semantic_diagnostics(file.root))
+                .source_files(ast)
+                .flat_map(|file| get_semantic_diagnostics(ast, file.root))
                 .count();
             assert_eq!(diagnostics, 0, "the first program stays");
             drop(scope);
@@ -1070,8 +1115,9 @@ pub(super) mod tests {
     // out of the program files (Go filesparser.go:455-484, the `continue`).
     #[test]
     fn redirect_paths_are_not_program_files() {
+        let ast = Ast::registry();
         let _scope = crate::core::enter_program(None);
-        let np = redirect_group_program("goport-redirect-paths");
+        let np = redirect_group_program(ast, "goport-redirect-paths");
         let redirects = np
             .redirect_files_by_path
             .as_ref()
@@ -1127,6 +1173,7 @@ pub(super) mod tests {
     // call asked the disk: lexical made 8.6M stat calls, Go 8,768.
     #[test]
     fn worker_file_exists_keeps_the_first_answer() {
+        let ast = Ast::registry();
         let dir = write_project(
             "goport-worker-file-exists",
             &[
@@ -1138,6 +1185,7 @@ pub(super) mod tests {
             ],
         );
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json")),
         )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
@@ -1176,6 +1224,7 @@ pub(super) mod tests {
     // frontend collection (`try_load_version` with the check on).
     #[test]
     fn include_diagnostics_are_built_before_the_checker_reads() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!("goport-include-diags-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1214,6 +1263,7 @@ pub(super) mod tests {
             let messages = std::thread::spawn(move || {
                 let built = || with_go(GoSharedState::include_diagnostics_built);
                 let program = try_load_version(
+                    ast,
                     crate::frontend::compiler::test_config::input_of(&config),
                     true,
                 )
@@ -1221,9 +1271,9 @@ pub(super) mod tests {
                 let scope = crate::core::enter_program(Some(program));
                 assert!(!built(), "{config}: the load built them");
                 let messages: Vec<String> = program
-                    .source_files()
-                    .flat_map(|file| get_semantic_diagnostics(file.root))
-                    .map(|d| format_diagnostic(&d))
+                    .source_files(ast)
+                    .flat_map(|file| get_semantic_diagnostics(ast, file.root))
+                    .map(|d| format_diagnostic(ast, &d))
                     .collect();
                 assert!(built(), "{config}: the check did not build them");
                 drop(scope);

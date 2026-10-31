@@ -24,7 +24,7 @@ impl<'a> Parser<'a> {
         loop {
             let span = self.parse_template_span(is_tagged_template);
             list.push(span);
-            if span.literal().kind() != SyntaxKind::TemplateMiddle {
+            if span.literal(self.ast).kind(self.ast) != SyntaxKind::TemplateMiddle {
                 break;
             }
         }
@@ -283,7 +283,7 @@ impl<'a> Parser<'a> {
         self.parse_expected(SyntaxKind::FunctionKeyword);
         let asterisk_token = self.parse_optional_token(SyntaxKind::AsteriskToken);
         let is_generator = asterisk_token.is_some();
-        let is_async = modifier_list_has_async(modifiers);
+        let is_async = modifier_list_has_async(self.ast, modifiers);
         let signature_flags = (if is_generator {
             ParseFlags::YIELD
         } else {
@@ -373,11 +373,11 @@ impl<'a> Parser<'a> {
     ) {
         // force overwrite the `.Parent` of the expression and type arguments to erase the fact that they may have originally been parsed as an ExpressionWithTypeArguments and be parented to such
         if expression.is_some() {
-            set_node_parent(expression, result);
+            set_node_parent(self.ast, expression, result);
         }
         if !type_arguments.is_nil() {
-            for a in type_arguments.nodes().iter() {
-                set_node_parent(a, result);
+            for a in type_arguments.nodes(self.ast).iter() {
+                set_node_parent(self.ast, a, result);
             }
         }
     }
@@ -400,12 +400,13 @@ impl<'a> Parser<'a> {
         );
         let mut type_arguments = NodeList::NIL;
         // Absorb type arguments into NewExpression when preceding expression is ExpressionWithTypeArguments
-        if expression.kind() == SyntaxKind::ExpressionWithTypeArguments {
-            type_arguments = expression.type_argument_list();
-            expression = expression.expression();
+        if expression.kind(self.ast) == SyntaxKind::ExpressionWithTypeArguments {
+            type_arguments = expression.type_argument_list(self.ast);
+            expression = expression.expression(self.ast);
         }
         if self.token == SyntaxKind::QuestionDotToken {
             let text = get_text_of_node_from_source_text(
+                self.ast,
                 self.source_text,
                 expression,
                 false, /*includeTrivia*/
@@ -639,19 +640,19 @@ impl<'a> Parser<'a> {
         // `overrideParentInImmediateChildren` (see there). A node of the
         // parse store has no binder flags yet, so `Flags |= flags` equals Go
         // `node.Flags = node.Flags | flags`.
-        match finish_store_node_and_parents(node, loc, flags) {
+        match finish_store_node_and_parents(self.ast, node, loc, flags) {
             FinishedStoreNode::All => {
                 #[cfg(debug_assertions)]
-                debug_check_store_parents(node);
+                debug_check_store_parents(self.ast, node);
             }
             FinishedStoreNode::LocAndFlags => {
                 self.current_parent = node;
-                set_parent_in_children_generic(node, node);
+                set_parent_in_children_generic(self.ast, node, node);
                 self.current_parent = Node::NIL;
             }
             FinishedStoreNode::NotStore => {
-                set_node_loc(node, loc);
-                set_node_flags(node, node.flags() | flags);
+                set_node_loc(self.ast, node, loc);
+                set_node_flags(self.ast, node, node.flags(self.ast) | flags);
                 self.override_parent_in_immediate_children(node);
             }
         }
@@ -674,11 +675,11 @@ impl<'a> Parser<'a> {
     pub fn override_parent_in_immediate_children(&mut self, node: Node) {
         self.current_parent = node;
         let parent = self.current_parent;
-        if set_parent_in_store_children(parent) {
+        if set_parent_in_store_children(self.ast, parent) {
             #[cfg(debug_assertions)]
-            debug_check_store_parents(parent);
+            debug_check_store_parents(self.ast, parent);
         } else {
-            set_parent_in_children_generic(node, parent);
+            set_parent_in_children_generic(self.ast, node, parent);
         }
         self.current_parent = Node::NIL;
     }
@@ -1378,12 +1379,12 @@ impl<'a> Parser<'a> {
 /// parents of the children of `parent`, and checks that it writes the same
 /// parents and links.
 #[cfg(debug_assertions)]
-fn debug_check_store_parents(parent: Node) {
-    let fast = debug_store_child_link_state(parent);
-    set_parent_in_children_generic(parent, parent);
+fn debug_check_store_parents(ast: &Ast, parent: Node) {
+    let fast = debug_store_child_link_state(ast, parent);
+    set_parent_in_children_generic(ast, parent, parent);
     debug_assert_eq!(
         fast,
-        debug_store_child_link_state(parent),
+        debug_store_child_link_state(ast, parent),
         "R3-2: the store walk differs from the generic walk"
     );
 }
@@ -1393,11 +1394,11 @@ fn debug_check_store_parents(parent: Node) {
 /// `set_parent_in_store_children` does not take.
 // PORT: Go calls the `p.setParentFromContext` closure field (set in
 // initializeClosures: `n.Parent = p.currentParent; return false`).
-fn set_parent_in_children_generic(node: Node, parent: Node) {
-    let mut links = StoreChildLinks::new(parent);
-    node.for_each_child(|n| {
-        if !links.set_parent(n) {
-            set_node_parent(n, parent);
+fn set_parent_in_children_generic(ast: &Ast, node: Node, parent: Node) {
+    let mut links = StoreChildLinks::new(ast, parent);
+    node.for_each_child(ast, |n| {
+        if !links.set_parent(ast, n) {
+            set_node_parent(ast, n, parent);
         }
         false
     });

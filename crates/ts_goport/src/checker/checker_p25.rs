@@ -307,17 +307,17 @@ impl Checker {
         // we consider the type parameter possibly referenced.
         let tp_symbol = self.ty(tp).symbol;
         if tp_symbol.is_some() && self.sym(tp_symbol).declarations.len() == 1 {
-            let container = self.sym(tp_symbol).declarations[0].parent();
+            let container = self.sym(tp_symbol).declarations[0].parent(self.ast);
             let mut n = node;
             while n != container {
                 if n.is_nil()
-                    || is_block(n)
-                    || is_conditional_type_node(n)
-                        && self.contains_reference_p25(tp, n.extends_type())
+                    || is_block(self.ast, n)
+                    || is_conditional_type_node(self.ast, n)
+                        && self.contains_reference_p25(tp, n.extends_type(self.ast))
                 {
                     return true;
                 }
-                n = n.parent();
+                n = n.parent(self.ast);
             }
             return self.contains_reference_p25(tp, node);
         }
@@ -327,28 +327,28 @@ impl Checker {
     // PORT: Go `containsReference`, the recursive closure inside
     // `isTypeParameterPossiblyReferenced`. It captures `tp`.
     fn contains_reference_p25(&mut self, tp: TypeId, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::ThisType => {
                 return self.ty(tp).as_type_parameter().is_this_type;
             }
             SyntaxKind::TypeReference => {
                 // use worker because we're looking for === equality
                 if !self.ty(tp).as_type_parameter().is_this_type
-                    && node.type_arguments().is_empty()
+                    && node.type_arguments(self.ast).is_empty()
                     && self.get_symbol_from_type_reference(node) == self.ty(tp).symbol
                 {
                     return true;
                 }
             }
             SyntaxKind::TypeQuery => {
-                let entity_name = node.expr_name();
-                let first_identifier = get_first_identifier(entity_name);
-                if !is_this_identifier(first_identifier) {
+                let entity_name = node.expr_name(self.ast);
+                let first_identifier = get_first_identifier(self.ast, entity_name);
+                if !is_this_identifier(self.ast, first_identifier) {
                     let first_identifier_symbol = self.get_resolved_symbol(first_identifier);
                     let tp_symbol = self.ty(tp).symbol;
                     let tp_declaration = self.sym(tp_symbol).declarations[0]; // There is exactly one declaration, otherwise `containsReference` is not called
-                    let tp_scope = if is_type_parameter_declaration(tp_declaration) {
-                        tp_declaration.parent() // Type parameter is a regular type parameter, e.g. foo<T>
+                    let tp_scope = if is_type_parameter_declaration(self.ast, tp_declaration) {
+                        tp_declaration.parent(self.ast) // Type parameter is a regular type parameter, e.g. foo<T>
                     } else if self.ty(tp).as_type_parameter().is_this_type {
                         tp_declaration // Type parameter is the this type, and its declaration is the class declaration.
                     } else {
@@ -358,9 +358,9 @@ impl Checker {
                         let declarations = self.sym(first_identifier_symbol).declarations.clone();
                         return declarations
                             .iter()
-                            .any(|&d| is_node_descendant_of(d, tp_scope))
+                            .any(|&d| is_node_descendant_of(self.ast, d, tp_scope))
                             || node
-                                .type_arguments()
+                                .type_arguments(self.ast)
                                 .iter()
                                 .any(|a| self.contains_reference_p25(tp, a));
                     }
@@ -368,21 +368,23 @@ impl Checker {
                 return true;
             }
             SyntaxKind::MethodDeclaration | SyntaxKind::MethodSignature => {
-                let return_type = node.type_();
-                return return_type.is_nil() && node.body().is_some()
+                let return_type = node.type_(self.ast);
+                return return_type.is_nil() && node.body(self.ast).is_some()
                     || node
-                        .type_parameters()
+                        .type_parameters(self.ast)
                         .iter()
                         .any(|p| self.contains_reference_p25(tp, p))
                     || node
-                        .parameters()
+                        .parameters(self.ast)
                         .iter()
                         .any(|p| self.contains_reference_p25(tp, p))
                     || return_type.is_some() && self.contains_reference_p25(tp, return_type);
             }
             _ => {}
         }
-        node.for_each_child(&mut |child: Node| self.contains_reference_p25(tp, child))
+        node.for_each_child(self.ast, &mut |child: Node| {
+            self.contains_reference_p25(tp, child)
+        })
     }
 
     // Go: checker/checker.go:22984 instantiateAnonymousType
@@ -392,6 +394,7 @@ impl Checker {
         m: MapperId,
         alias: Option<Rc<TypeAlias>>,
     ) -> TypeId {
+        let ast = self.ast;
         let mut m = m;
         let mut alias = alias;
         let t_object_flags = self.ty(t).object_flags;
@@ -408,7 +411,7 @@ impl Checker {
             let declaration = self.ty(t).as_mapped_type().declaration();
             self.ty_mut(result)
                 .as_mapped_type_mut()
-                .set_declaration(declaration);
+                .set_declaration(ast, declaration);
             // C.f. instantiateSignature
             let orig_type_parameter = self.get_type_parameter_from_mapped_type(t);
             let fresh_type_parameter = self.clone_type_parameter(orig_type_parameter);
@@ -811,7 +814,7 @@ impl Checker {
     pub fn get_type_parameter_from_mapped_type(&mut self, t: TypeId) -> TypeId {
         if self.ty(t).as_mapped_type().type_parameter.is_nil() {
             let declaration = self.ty(t).as_mapped_type().declaration();
-            let symbol = self.get_symbol_of_declaration(declaration.type_parameter());
+            let symbol = self.get_symbol_of_declaration(declaration.type_parameter(self.ast));
             let type_parameter = self.get_declared_type_of_type_parameter(symbol);
             self.ty_mut(t).as_mapped_type_mut().type_parameter = type_parameter;
         }
@@ -864,8 +867,8 @@ impl Checker {
     pub fn get_template_type_from_mapped_type(&mut self, t: TypeId) -> TypeId {
         if self.ty(t).as_mapped_type().template_type.is_nil() {
             let declaration = self.ty(t).as_mapped_type().declaration();
-            let template_type = if declaration.type_().is_some() {
-                let type_from_node = self.get_type_from_type_node(declaration.type_());
+            let template_type = if declaration.type_(self.ast).is_some() {
+                let type_from_node = self.get_type_from_type_node(declaration.type_(self.ast));
                 let is_optional = self
                     .get_mapped_type_modifiers(t)
                     .intersects(MappedTypeModifiers::INCLUDE_OPTIONAL);
@@ -884,8 +887,8 @@ impl Checker {
     // Go: checker/checker.go:23235 isMappedTypeWithKeyofConstraintDeclaration
     pub fn is_mapped_type_with_keyof_constraint_declaration(&self, t: TypeId) -> bool {
         let constraint_declaration = self.get_constraint_declaration_for_mapped_type(t);
-        is_type_operator_node(constraint_declaration)
-            && constraint_declaration.operator() == SyntaxKind::KeyOfKeyword
+        is_type_operator_node(self.ast, constraint_declaration)
+            && constraint_declaration.operator(self.ast) == SyntaxKind::KeyOfKeyword
     }
 
     // Go: checker/checker.go:23240 getConstraintDeclarationForMappedType
@@ -893,8 +896,8 @@ impl Checker {
         self.ty(t)
             .as_mapped_type()
             .declaration()
-            .type_parameter()
-            .constraint()
+            .type_parameter(self.ast)
+            .constraint(self.ast)
     }
 
     // Go: checker/checker.go:23244 getApparentMappedTypeKeys
@@ -1088,7 +1091,7 @@ impl Checker {
 
     // Go: checker/checker.go:23325 tryGetTypeFromTypeNode
     pub fn try_get_type_from_type_node(&mut self, node: Node) -> TypeId {
-        let type_node = node.type_();
+        let type_node = node.type_(self.ast);
         if type_node.is_some() {
             return self.get_type_from_type_node(type_node);
         }
@@ -1103,11 +1106,11 @@ impl Checker {
 
     // Go: checker/checker.go:23337 getTypeFromTypeNodeWorker
     pub fn get_type_from_type_node_worker(&mut self, node: Node) -> TypeId {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::AnyKeyword | SyntaxKind::JsDocAllType => self.any_type,
-            SyntaxKind::JsDocNonNullableType => self.get_type_from_type_node(node.type_()),
+            SyntaxKind::JsDocNonNullableType => self.get_type_from_type_node(node.type_(self.ast)),
             SyntaxKind::JsDocNullableType => {
-                let t = self.get_type_from_type_node(node.type_());
+                let t = self.get_type_from_type_node(node.type_(self.ast));
                 if self.strict_null_checks {
                     self.get_nullable_type(t, TypeFlags::NULL)
                 } else {
@@ -1115,11 +1118,11 @@ impl Checker {
                 }
             }
             SyntaxKind::JsDocVariadicType => {
-                let t = self.get_type_from_type_node(node.type_());
+                let t = self.get_type_from_type_node(node.type_(self.ast));
                 self.create_array_type(t)
             }
             SyntaxKind::JsDocOptionalType => {
-                let t = self.get_type_from_type_node(node.type_());
+                let t = self.get_type_from_type_node(node.type_(self.ast));
                 self.add_optionality(t)
             }
             SyntaxKind::UnknownKeyword => self.unknown_type,
@@ -1142,7 +1145,7 @@ impl Checker {
                 self.get_type_from_type_reference(node)
             }
             SyntaxKind::TypePredicate => {
-                if node.asserts_modifier().is_some() {
+                if node.asserts_modifier(self.ast).is_some() {
                     return self.void_type;
                 }
                 self.boolean_type
@@ -1155,7 +1158,7 @@ impl Checker {
             SyntaxKind::UnionType => self.get_type_from_union_type_node(node),
             SyntaxKind::IntersectionType => self.get_type_from_intersection_type_node(node),
             SyntaxKind::NamedTupleMember => self.get_type_from_named_tuple_type_node(node),
-            SyntaxKind::ParenthesizedType => self.get_type_from_type_node(node.type_()),
+            SyntaxKind::ParenthesizedType => self.get_type_from_type_node(node.type_(self.ast)),
             SyntaxKind::RestType => self.get_type_from_rest_type_node(node),
             SyntaxKind::FunctionType | SyntaxKind::ConstructorType | SyntaxKind::TypeLiteral => {
                 self.get_type_from_type_literal_or_function_or_constructor_type_node(node)
@@ -1183,16 +1186,18 @@ impl Checker {
     // Go: checker/checker.go:23434 getThisType
     pub fn get_this_type(&mut self, node: Node) -> TypeId {
         let container = get_this_container(
-            node,  /*includeArrowFunctions*/
+            self.ast, node,  /*includeArrowFunctions*/
             false, /*includeClassComputedPropertyName*/
             false,
         );
         if container.is_some() {
-            let parent = container.parent();
-            if parent.is_some() && (is_class_like(parent) || is_interface_declaration(parent)) {
-                if !is_static(container)
-                    && (!is_constructor_declaration(container)
-                        || is_node_descendant_of(node, container.body()))
+            let parent = container.parent(self.ast);
+            if parent.is_some()
+                && (is_class_like(self.ast, parent) || is_interface_declaration(self.ast, parent))
+            {
+                if !is_static(self.ast, container)
+                    && (!is_constructor_declaration(self.ast, container)
+                        || is_node_descendant_of(self.ast, node, container.body(self.ast)))
                 {
                     let symbol = self.get_symbol_of_declaration(parent);
                     let declared = self.get_declared_type_of_class_or_interface(symbol);
@@ -1215,11 +1220,11 @@ impl Checker {
 
     // Go: checker/checker.go:23448 getTypeFromLiteralTypeNode
     pub fn get_type_from_literal_type_node(&mut self, node: Node) -> TypeId {
-        if node.literal().kind() == SyntaxKind::NullKeyword {
+        if node.literal(self.ast).kind(self.ast) == SyntaxKind::NullKeyword {
             return self.null_type;
         }
         if self.type_node_links.get(node).resolved_type.is_nil() {
-            let t = self.check_expression(node.literal());
+            let t = self.check_expression(node.literal(self.ast));
             let resolved = self.get_regular_type_of_literal_type(t);
             self.type_node_links.get(node).resolved_type = resolved;
         }
@@ -1234,14 +1239,14 @@ impl Checker {
         if self.type_node_links.get(node).resolved_type.is_nil() {
             // Deferred resolution of members is handled by resolveObjectTypeMembers
             let alias = self.get_alias_for_type_node(node);
-            let sym = node.symbol();
+            let sym = node.symbol(self.ast);
             let resolved = if sym.is_nil() || {
                 let members = self.get_members_of_symbol(sym);
                 self.symbols.len(members) == 0 && alias.is_none()
             } {
                 self.empty_type_literal_type
             } else {
-                let t = self.new_object_type(ObjectFlags::ANONYMOUS, node.symbol());
+                let t = self.new_object_type(ObjectFlags::ANONYMOUS, node.symbol(self.ast));
                 self.ty_mut(t).alias = alias;
                 t
             };
@@ -1253,8 +1258,8 @@ impl Checker {
     // Go: checker/checker.go:23475 getTypeFromIndexedAccessTypeNode
     pub fn get_type_from_indexed_access_type_node(&mut self, node: Node) -> TypeId {
         if self.type_node_links.get(node).resolved_type.is_nil() {
-            let object_type = self.get_type_from_type_node(node.object_type());
-            let index_type = self.get_type_from_type_node(node.index_type());
+            let object_type = self.get_type_from_type_node(node.object_type(self.ast));
+            let index_type = self.get_type_from_type_node(node.index_type(self.ast));
             let potential_alias = self.get_alias_for_type_node(node);
             let resolved = self.get_indexed_access_type_ex(
                 object_type,
@@ -1271,16 +1276,17 @@ impl Checker {
     // Go: checker/checker.go:23486 getTypeFromTypeOperatorNode
     pub fn get_type_from_type_operator_node(&mut self, node: Node) -> TypeId {
         if self.type_node_links.get(node).resolved_type.is_nil() {
-            let arg_type = node.type_();
-            let resolved = match node.operator() {
+            let arg_type = node.type_(self.ast);
+            let resolved = match node.operator(self.ast) {
                 SyntaxKind::KeyOfKeyword => {
                     let t = self.get_type_from_type_node(arg_type);
                     self.get_index_type(t)
                 }
                 SyntaxKind::UniqueKeyword => {
-                    if arg_type.kind() == SyntaxKind::SymbolKeyword {
+                    if arg_type.kind(self.ast) == SyntaxKind::SymbolKeyword {
                         self.get_es_symbol_like_type_for_node(walk_up_parenthesized_types(
-                            node.parent(),
+                            self.ast,
+                            node.parent(self.ast),
                         ))
                     } else {
                         self.error_type
@@ -1296,7 +1302,7 @@ impl Checker {
 
     // Go: checker/checker.go:23508 getESSymbolLikeTypeForNode
     pub fn get_es_symbol_like_type_for_node(&mut self, node: Node) -> TypeId {
-        if is_valid_es_symbol_declaration(node) {
+        if is_valid_es_symbol_declaration(self.ast, node) {
             let symbol = self.get_symbol_of_node(node);
             if symbol.is_some() {
                 let mut unique_type = self
@@ -1329,19 +1335,20 @@ impl Checker {
             // Cache both the resolved symbol and the resolved type. The resolved symbol is needed when we check the
             // type reference in checkTypeReferenceNode.
             // handle LS queries on the `const` in `x as const` by resolving to the type of `x`
-            let resolved =
-                if is_const_type_reference(node) && is_assertion_expression(node.parent()) {
-                    self.check_expression_cached(node.parent().expression())
+            let resolved = if is_const_type_reference(self.ast, node)
+                && is_assertion_expression(self.ast, node.parent(self.ast))
+            {
+                self.check_expression_cached(node.parent(self.ast).expression(self.ast))
+            } else {
+                let t = self.get_intended_type_from_js_doc_type_reference(node);
+                if t.is_some() {
+                    t
                 } else {
-                    let t = self.get_intended_type_from_js_doc_type_reference(node);
-                    if t.is_some() {
-                        t
-                    } else {
-                        let symbol = self.get_symbol_from_type_reference(node);
-                        let t = self.get_type_reference_type(node, symbol);
-                        self.get_distributed_type_parameter(node, t)
-                    }
-                };
+                    let symbol = self.get_symbol_from_type_reference(node);
+                    let t = self.get_type_reference_type(node, symbol);
+                    self.get_distributed_type_parameter(node, t)
+                }
+            };
             self.type_node_links.get(node).resolved_type = resolved;
             return resolved;
         }
@@ -1353,11 +1360,11 @@ impl Checker {
         if self.ty(t).flags.intersects(TypeFlags::TYPE_PARAMETER)
             && !self.ty(t).as_type_parameter().is_distributed
         {
-            let mut n = node.parent();
-            while n.is_some() && !is_statement(n) {
-                if is_conditional_type_node(n) {
-                    let check_type_node = n.check_type();
-                    if is_simple_identifier_type_reference(check_type_node)
+            let mut n = node.parent(self.ast);
+            while n.is_some() && !is_statement(self.ast, n) {
+                if is_conditional_type_node(self.ast, n) {
+                    let check_type_node = n.check_type(self.ast);
+                    if is_simple_identifier_type_reference(self.ast, check_type_node)
                         && self.get_symbol_from_type_reference(check_type_node) == self.ty(t).symbol
                     {
                         // If node is contained in a distributive conditional type for the given type parameter,
@@ -1365,7 +1372,7 @@ impl Checker {
                         return self.get_distributed_type_from_type_parameter(t);
                     }
                 }
-                n = n.parent();
+                n = n.parent(self.ast);
             }
         }
         t
@@ -1397,11 +1404,13 @@ impl Checker {
 
     // Go: checker/checker.go:23582 getIntendedTypeFromJSDocTypeReference
     pub fn get_intended_type_from_js_doc_type_reference(&mut self, node: Node) -> TypeId {
-        if node.flags().intersects(NodeFlags::JS_DOC) && is_type_reference_node(node) {
-            let type_name = node.type_name();
-            if is_identifier(type_name) {
-                let type_args = node.type_arguments();
-                match type_name.text() {
+        if node.flags(self.ast).intersects(NodeFlags::JS_DOC)
+            && is_type_reference_node(self.ast, node)
+        {
+            let type_name = node.type_name(self.ast);
+            if is_identifier(self.ast, type_name) {
+                let type_args = node.type_arguments(self.ast);
+                match type_name.text(self.ast) {
                     "String" => {
                         self.check_no_type_arguments(node, SymbolId::NIL);
                         return self.string_type;
@@ -1495,7 +1504,7 @@ impl Checker {
         meaning: SymbolFlags,
         ignore_errors: bool,
     ) -> SymbolId {
-        let name = get_type_reference_name(type_reference);
+        let name = get_type_reference_name(self.ast, type_reference);
         if name.is_nil() {
             return self.unknown_symbol;
         }
@@ -1517,19 +1526,19 @@ impl Checker {
 
     // Go: checker/checker.go:23664 getUnresolvedSymbolForEntityName
     pub fn get_unresolved_symbol_for_entity_name(&mut self, name: Node) -> SymbolId {
-        let identifier = match name.kind() {
-            SyntaxKind::QualifiedName => name.right(),
-            SyntaxKind::PropertyAccessExpression => name.name(),
+        let identifier = match name.kind(self.ast) {
+            SyntaxKind::QualifiedName => name.right(self.ast),
+            SyntaxKind::PropertyAccessExpression => name.name(self.ast),
             _ => name,
         };
-        let text = identifier.text();
+        let text = identifier.text(self.ast);
         if !text.is_empty() {
-            let parent_symbol = match name.kind() {
+            let parent_symbol = match name.kind(self.ast) {
                 SyntaxKind::QualifiedName => {
-                    self.get_unresolved_symbol_for_entity_name(name.left())
+                    self.get_unresolved_symbol_for_entity_name(name.left(self.ast))
                 }
                 SyntaxKind::PropertyAccessExpression => {
-                    self.get_unresolved_symbol_for_entity_name(name.expression())
+                    self.get_unresolved_symbol_for_entity_name(name.expression(self.ast))
                 }
                 _ => SymbolId::NIL,
             };
@@ -1603,7 +1612,7 @@ impl Checker {
             .local_type_parameters()
             .to_vec();
         if !type_parameters.is_empty() {
-            let num_type_arguments = node.type_arguments().len() as i32;
+            let num_type_arguments = node.type_arguments(self.ast).len() as i32;
             let min_type_argument_count = self.get_min_type_argument_count(&type_parameters);
             if num_type_arguments < min_type_argument_count
                 || num_type_arguments > type_parameters.len() as i32
@@ -1627,7 +1636,7 @@ impl Checker {
                 );
                 return self.error_type;
             }
-            if node.kind() == SyntaxKind::TypeReference
+            if node.kind(self.ast) == SyntaxKind::TypeReference
                 && self.is_deferred_type_reference_node(
                     node,
                     num_type_arguments != type_parameters.len() as i32,
@@ -1667,8 +1676,8 @@ impl Checker {
 }
 
 // Go: checker/checker.go:23578 isSimpleIdentifierTypeReference
-pub fn is_simple_identifier_type_reference(node: Node) -> bool {
-    is_type_reference_node(node)
-        && is_identifier(node.type_name())
-        && node.type_argument_list().is_nil()
+pub fn is_simple_identifier_type_reference(ast: &Ast, node: Node) -> bool {
+    is_type_reference_node(ast, node)
+        && is_identifier(ast, node.type_name(ast))
+        && node.type_argument_list(ast).is_nil()
 }

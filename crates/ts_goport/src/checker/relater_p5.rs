@@ -885,12 +885,13 @@ impl Checker {
         let value_declaration = self.sym(unmatched_property).value_declaration;
         let source_symbol = self.ty(source).symbol;
         if value_declaration.is_some()
-            && value_declaration.name().is_some()
-            && is_private_identifier(value_declaration.name())
+            && value_declaration.name(self.ast).is_some()
+            && is_private_identifier(self.ast, value_declaration.name(self.ast))
             && source_symbol.is_some()
             && self.sym(source_symbol).flags.intersects(SymbolFlags::CLASS)
         {
-            let private_identifier_description = value_declaration.name().text().to_string();
+            let private_identifier_description =
+                value_declaration.name(self.ast).text(self.ast).to_string();
             let symbol_table_key =
                 self.private_identifier_symbol_name(source_symbol, &private_identifier_description);
             if self
@@ -925,6 +926,7 @@ impl Checker {
             let declarations = self.sym(unmatched_property).declarations.clone();
             if !declarations.is_empty() {
                 let d = create_diagnostic_for_node(
+                    self.ast,
                     declarations[0],
                     diag::X_0_is_declared_here,
                     args![prop_name],
@@ -1219,10 +1221,10 @@ impl Checker {
         if source_declaration.is_nil() || target_declaration.is_nil() {
             return true;
         }
-        let source_accessibility =
-            source_declaration.modifier_flags() & ModifierFlags::NON_PUBLIC_ACCESSIBILITY_MODIFIER;
-        let target_accessibility =
-            target_declaration.modifier_flags() & ModifierFlags::NON_PUBLIC_ACCESSIBILITY_MODIFIER;
+        let source_accessibility = source_declaration.modifier_flags(self.ast)
+            & ModifierFlags::NON_PUBLIC_ACCESSIBILITY_MODIFIER;
+        let target_accessibility = target_declaration.modifier_flags(self.ast)
+            & ModifierFlags::NON_PUBLIC_ACCESSIBILITY_MODIFIER;
         // A public, protected and private signature is assignable to a private signature.
         if target_accessibility == ModifierFlags::PRIVATE {
             return true;
@@ -1725,6 +1727,7 @@ impl Checker {
                 let target_constraint_string = self.type_to_string_exported(target);
                 let declaration = self.sym(source_symbol).declarations[0];
                 let d = new_diagnostic_for_node(
+                    self.ast,
                     declaration,
                     diag::This_type_parameter_might_need_an_extends_0_constraint,
                     args![target_constraint_string],
@@ -2122,8 +2125,9 @@ impl Checker {
             (rb.is_distributive, rb.check_type, rb.node)
         };
         is_distributive
-            && (self.is_type_parameter_possibly_referenced(check_type, node.true_type())
-                || self.is_type_parameter_possibly_referenced(check_type, node.false_type()))
+            && (self.is_type_parameter_possibly_referenced(check_type, node.true_type(self.ast))
+                || self
+                    .is_type_parameter_possibly_referenced(check_type, node.false_type(self.ast)))
     }
 }
 
@@ -2140,6 +2144,7 @@ mod distribution_dependent_tests {
     /// distributive.
     #[test]
     fn distribution_dependence_is_the_walk() {
+        let ast = Ast::registry();
         const SOURCE: &str = r#"
 declare const v: string;
 type A<T> = T extends string ? T[] : never;
@@ -2148,7 +2153,7 @@ type C<T> = T extends string ? number : boolean;
 type D<T> = T extends string ? typeof v : 0;
 type E<T> = [T] extends [string] ? T : never;
 "#;
-        let got = with_alias_types(SOURCE, |c, types| {
+        let got = with_alias_types(ast, SOURCE, |c, types| {
             types
                 .iter()
                 .map(|&t| {
@@ -2159,8 +2164,11 @@ type E<T> = [T] extends [string] ? T : never;
                         (rb.check_type, rb.node)
                     };
                     let walk = c
-                        .is_type_parameter_possibly_referenced(check_type, node.true_type())
-                        || c.is_type_parameter_possibly_referenced(check_type, node.false_type());
+                        .is_type_parameter_possibly_referenced(check_type, node.true_type(ast))
+                        || c.is_type_parameter_possibly_referenced(
+                            check_type,
+                            node.false_type(ast),
+                        );
                     let repeat = c.is_distribution_dependent(&root);
                     (first, walk, repeat)
                 })

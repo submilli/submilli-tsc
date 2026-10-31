@@ -56,10 +56,10 @@ impl Checker {
         candidates_out_array: Option<&mut Vec<SignatureId>>,
         check_mode: CheckMode,
     ) -> SignatureId {
-        if node.expression().kind() == SyntaxKind::SuperKeyword {
-            let super_type = self.check_super_expression(node.expression());
+        if node.expression(self.ast).kind(self.ast) == SyntaxKind::SuperKeyword {
+            let super_type = self.check_super_expression(node.expression(self.ast));
             if self.is_type_any(super_type) {
-                for arg in node.arguments() {
+                for arg in node.arguments(self.ast) {
                     // Still visit arguments so they get marked for visibility, etc
                     self.check_expression(arg);
                 }
@@ -68,11 +68,14 @@ impl Checker {
             if !self.is_error_type(super_type) {
                 // In super call, the candidate signatures are the matching arity signatures of the base constructor function instantiated
                 // with the type arguments specified in the extends clause.
-                let base_type_node = get_class_extends_heritage_element(get_containing_class(node));
+                let base_type_node = get_class_extends_heritage_element(
+                    self.ast,
+                    get_containing_class(self.ast, node),
+                );
                 if base_type_node.is_some() {
                     let base_constructors = self.get_instantiated_constructors_for_type_arguments(
                         super_type,
-                        &base_type_node.type_arguments().to_vec(),
+                        &base_type_node.type_arguments(self.ast).to_vec(),
                         base_type_node,
                     );
                     return self.resolve_call(
@@ -87,16 +90,17 @@ impl Checker {
             }
             return self.resolve_untyped_call(node);
         }
-        if is_import_call(node) {
+        if is_import_call(self.ast, node) {
             return self.resolve_untyped_call(node);
         }
         let call_chain_flags: SignatureFlags;
-        let mut func_type = self.check_expression(node.expression());
-        if is_call_chain(node) {
-            let non_optional_type = self.get_optional_expression_type(func_type, node.expression());
+        let mut func_type = self.check_expression(node.expression(self.ast));
+        if is_call_chain(self.ast, node) {
+            let non_optional_type =
+                self.get_optional_expression_type(func_type, node.expression(self.ast));
             if non_optional_type == func_type {
                 call_chain_flags = SignatureFlags::NONE;
-            } else if is_outermost_optional_chain(node) {
+            } else if is_outermost_optional_chain(self.ast, node) {
                 call_chain_flags = SignatureFlags::IS_OUTER_CALL_CHAIN;
             } else {
                 call_chain_flags = SignatureFlags::IS_INNER_CALL_CHAIN;
@@ -107,7 +111,7 @@ impl Checker {
         }
         func_type = self.check_non_null_type_with_reporter(
             func_type,
-            node.expression(),
+            node.expression(self.ast),
             &mut |c: &mut Checker, n: Node, facts: TypeFacts| {
                 c.report_cannot_invoke_possibly_null_or_undefined_error(n, facts)
             },
@@ -140,7 +144,7 @@ impl Checker {
             // The unknownType indicates that an error already occurred (and was reported).  No
             // need to report another error in this case.
             // PORT: Go `node.TypeArguments() != nil` is nil only when the list is nil.
-            if !self.is_error_type(func_type) && node.type_argument_list().is_some() {
+            if !self.is_error_type(func_type) && node.type_argument_list(self.ast).is_some() {
                 self.error(
                     node,
                     diag::Untyped_function_calls_may_not_accept_type_arguments,
@@ -162,23 +166,28 @@ impl Checker {
                 );
             } else {
                 let mut related_information: Option<Diagnostic> = None;
-                if node.arguments().len() == 1 {
-                    let text = source_file_text(get_source_file_of_node(node));
+                if node.arguments(self.ast).len() == 1 {
+                    let text = source_file_text(self.ast, get_source_file_of_node(self.ast, node));
                     let options = SkipTriviaOptions {
                         stop_after_line_break: true,
                         ..Default::default()
                     };
-                    let pos = skip_trivia_ex(&text, node.expression().end(), Some(&options));
+                    let pos = skip_trivia_ex(
+                        &text,
+                        node.expression(self.ast).end(self.ast),
+                        Some(&options),
+                    );
                     if is_line_break(text.as_bytes()[(pos - 1) as usize] as char) {
                         related_information = Some(create_diagnostic_for_node(
-                            node.expression(),
+                            self.ast,
+                            node.expression(self.ast),
                             diag::Are_you_missing_a_semicolon,
                             args![],
                         ));
                     }
                 }
                 self.invocation_error(
-                    node.expression(),
+                    node.expression(self.ast),
                     apparent_type,
                     SignatureKind::CALL,
                     related_information,
@@ -199,7 +208,7 @@ impl Checker {
         // propagated out and eventually turned into silentNeverType (a type that is assignable to anything and
         // from which we never make inferences).
         if check_mode.intersects(CheckMode::SKIP_GENERIC_FUNCTIONS)
-            && node.type_arguments().is_empty()
+            && node.type_arguments(self.ast).is_empty()
         {
             let mut some = false;
             for &sig in &call_signatures {
@@ -230,7 +239,7 @@ impl Checker {
         candidates_out_array: Option<&mut Vec<SignatureId>>,
         check_mode: CheckMode,
     ) -> SignatureId {
-        let mut expression_type = self.check_non_null_expression(node.expression());
+        let mut expression_type = self.check_non_null_expression(node.expression(self.ast));
         if expression_type == self.silent_never_type {
             return self.silent_never_signature;
         }
@@ -248,7 +257,7 @@ impl Checker {
         // If expressionType is of type Any, Args can be any argument
         // list and the result of the operation is of type Any.
         if self.is_type_any(expression_type) {
-            if !node.type_arguments().is_empty() {
+            if !node.type_arguments(self.ast).is_empty() {
                 self.error(
                     node,
                     diag::Untyped_function_calls_may_not_accept_type_arguments,
@@ -310,9 +319,14 @@ impl Checker {
             }
             let expression_symbol = self.ty(expression_type).symbol;
             if expression_symbol.is_some() {
-                let value_decl =
-                    get_class_like_declaration_of_symbol(&self.symbols, expression_symbol);
-                if value_decl.is_some() && has_modifier(value_decl, ModifierFlags::ABSTRACT) {
+                let value_decl = get_class_like_declaration_of_symbol(
+                    self.ast,
+                    &self.symbols,
+                    expression_symbol,
+                );
+                if value_decl.is_some()
+                    && has_modifier(self.ast, value_decl, ModifierFlags::ABSTRACT)
+                {
                     self.error(
                         node,
                         diag::Cannot_create_an_instance_of_an_abstract_class,
@@ -365,7 +379,7 @@ impl Checker {
             return signature;
         }
         self.invocation_error(
-            node.expression(),
+            node.expression(self.ast),
             expression_type,
             SignatureKind::CONSTRUCT,
             None,
@@ -386,27 +400,30 @@ impl Checker {
                 continue;
             }
             let declaration = self.sig(signature).declaration;
-            let modifiers = get_selected_modifier_flags(declaration, modifiers_mask);
+            let modifiers = get_selected_modifier_flags(self.ast, declaration, modifiers_mask);
             // (1) Public constructors and (2) constructor functions are always accessible.
-            if modifiers.0 == 0 || !is_constructor_declaration(declaration) {
+            if modifiers.0 == 0 || !is_constructor_declaration(self.ast, declaration) {
                 continue;
             }
-            let declaring_class_declaration =
-                get_class_like_declaration_of_symbol(&self.symbols, declaration.parent().symbol());
+            let declaring_class_declaration = get_class_like_declaration_of_symbol(
+                self.ast,
+                &self.symbols,
+                declaration.parent(self.ast).symbol(self.ast),
+            );
             // A private or protected constructor can only be instantiated within its own class (or a subclass, for protected)
             if !self.is_node_within_class(node, declaring_class_declaration) {
-                let containing_class = get_containing_class(node);
+                let containing_class = get_containing_class(self.ast, node);
                 if containing_class.is_some() && modifiers.intersects(ModifierFlags::PROTECTED) {
                     let containing_type = self.get_type_of_node(containing_class);
                     if self.type_has_protected_accessible_base(
-                        declaration.parent().symbol(),
+                        declaration.parent(self.ast).symbol(self.ast),
                         containing_type,
                     ) {
                         continue;
                     }
                 }
                 let declaring_class =
-                    self.get_declared_type_of_symbol(declaration.parent().symbol());
+                    self.get_declared_type_of_symbol(declaration.parent(self.ast).symbol(self.ast));
                 return Some(ConstructorAccessibilityError {
                     kind: modifiers,
                     declaring_class,
@@ -498,7 +515,7 @@ impl Checker {
         candidates_out_array: Option<&mut Vec<SignatureId>>,
         check_mode: CheckMode,
     ) -> SignatureId {
-        let tag = node.tag();
+        let tag = node.tag(self.ast);
         let tag_type = self.check_expression(tag);
         let apparent_type = self.get_apparent_type(tag_type);
         if self.is_error_type(apparent_type) {
@@ -518,7 +535,7 @@ impl Checker {
             return self.resolve_untyped_call(node);
         }
         if call_signatures.is_empty() {
-            if is_array_literal_expression(node.parent()) {
+            if is_array_literal_expression(self.ast, node.parent(self.ast)) {
                 self.error(
                     tag,
                     diag::It_is_likely_that_you_are_missing_a_comma_to_separate_these_two_template_expressions_They_form_a_tagged_template_expression_which_cannot_be_invoked,
@@ -549,7 +566,7 @@ impl Checker {
         // if rightType is an object type with a custom `[Symbol.hasInstance]` method, then it is potentially
         // valid on the right-hand side of the `instanceof` operator. This allows normal `object` types to
         // participate in `instanceof`, as per Step 2 of https://tc39.es/ecma262/#sec-instanceofoperator.
-        let right = node.right();
+        let right = node.right(self.ast);
         let right_type = self.check_expression(right);
         if !self.is_type_any(right_type) {
             let has_instance_method_type =
@@ -609,7 +626,7 @@ impl Checker {
     ) -> SignatureId {
         // PERF: portonly1 item 5. Go reads `node.Kind` as a field for each
         // test; here the kind is read once.
-        let kind = node.kind();
+        let kind = node.kind(self.ast);
         let is_tagged_template = kind == SyntaxKind::TaggedTemplateExpression;
         let is_instanceof = kind == SyntaxKind::BinaryExpression;
         let has_candidates_out_array = candidates_out_array.is_some();
@@ -621,17 +638,19 @@ impl Checker {
         // the kind read above.
         if !is_instanceof
             && !(kind == SyntaxKind::CallExpression
-                && node.expression().kind() == SyntaxKind::SuperKeyword)
+                && node.expression(self.ast).kind(self.ast) == SyntaxKind::SuperKeyword)
         {
             // PERF: deferbody1. Go assigns the list and passes it on, with no
             // copy. Here the copy and the check of an empty list are skipped:
             // `check_source_elements` of no nodes does nothing, so the test of
             // the callee's kind before it has no effect either.
-            let type_arguments = node.type_arguments();
+            let type_arguments = node.type_arguments(self.ast);
             if !type_arguments.is_empty() {
                 s.type_arguments = type_arguments.iter().collect();
                 // We already perform checking on the type arguments on the class declaration itself.
-                if is_tagged_template || node.expression().kind() != SyntaxKind::SuperKeyword {
+                if is_tagged_template
+                    || node.expression(self.ast).kind(self.ast) != SyntaxKind::SuperKeyword
+                {
                     self.check_source_elements(type_arguments);
                 }
             }
@@ -702,8 +721,8 @@ impl Checker {
         // If we are in signature help, a trailing comma indicates that we intend to provide another argument,
         // so we will only accept overloads with arity at least 1 higher than the current number of provided arguments.
         s.signature_help_trailing_comma = check_mode.intersects(CheckMode::IS_FOR_SIGNATURE_HELP)
-            && is_call_expression(node)
-            && node.argument_list().has_trailing_comma();
+            && is_call_expression(self.ast, node)
+            && node.argument_list(self.ast).has_trailing_comma(self.ast);
         // Section 4.12.1:
         // if the candidate list contains one or more signatures for which the type of each argument
         // expression is a subtype of each corresponding parameter type, the return type of the first
@@ -788,7 +807,7 @@ impl Checker {
             let declaration = self.sig(signature).declaration;
             if declaration.is_some() {
                 symbol = self.get_symbol_of_declaration(declaration);
-                parent = declaration.parent();
+                parent = declaration.parent(self.ast);
             }
             if last_symbol.is_nil() || symbol == last_symbol {
                 if last_parent.is_some() && parent == last_parent {
@@ -1054,30 +1073,30 @@ impl Checker {
         // In incomplete call we want to be lenient when we have too few arguments
         let effective_parameter_count = self.get_parameter_count(signature);
         let effective_minimum_arguments = self.get_min_argument_count(signature);
-        if is_tagged_template_expression(node) {
+        if is_tagged_template_expression(self.ast, node) {
             arg_count = args.len() as i32;
-            let template = node.template();
-            if is_template_expression(template) {
+            let template = node.template(self.ast);
+            if is_template_expression(self.ast, template) {
                 // If a tagged template expression lacks a tail literal, the call is incomplete.
                 // Specifically, a template only can end in a TemplateTail or a Missing literal.
-                let spans = template.template_spans().nodes();
+                let spans = template.template_spans(self.ast).nodes(self.ast);
                 let last_span = if spans.is_empty() {
                     Node::NIL
                 } else {
                     spans.get(spans.len() - 1)
                 };
                 // we should always have at least one span.
-                call_is_incomplete = node_is_missing(last_span.literal())
-                    || is_unterminated_literal(last_span.literal());
+                call_is_incomplete = node_is_missing(self.ast, last_span.literal(self.ast))
+                    || is_unterminated_literal(self.ast, last_span.literal(self.ast));
             } else {
                 // If the template didn't end in a backtick, or its beginning occurred right prior to EOF,
                 // then this might actually turn out to be a TemplateHead in the future;
                 // so we consider the call to be incomplete.
-                call_is_incomplete = is_unterminated_literal(template);
+                call_is_incomplete = is_unterminated_literal(self.ast, template);
             }
-        } else if is_binary_expression(node) {
+        } else if is_binary_expression(self.ast, node) {
             arg_count = 1;
-        } else if is_new_expression(node) && node.argument_list().is_nil() {
+        } else if is_new_expression(self.ast, node) && node.argument_list(self.ast).is_nil() {
             // This only happens when we have something of the form: 'new C'
             return self.get_min_argument_count(signature) == 0;
         } else {
@@ -1087,7 +1106,7 @@ impl Checker {
                 arg_count = args.len() as i32;
             }
             // If we are missing the close parenthesis, the call is incomplete.
-            call_is_incomplete = node.argument_list().end() == node.end();
+            call_is_incomplete = node.argument_list(self.ast).end(self.ast) == node.end(self.ast);
             // If a spread argument is present, check that it corresponds to a rest parameter or at least that it's in the valid range.
             let spread_arg_index = self.get_spread_argument_index(args);
             if spread_arg_index >= 0 {
@@ -1219,8 +1238,9 @@ impl Checker {
         let this_type = self.get_this_type_of_signature(signature);
         if this_type.is_some()
             && this_type != self.void_type
-            && !(is_new_expression(node)
-                || is_call_expression(node) && is_super_property(node.expression()))
+            && !(is_new_expression(self.ast, node)
+                || is_call_expression(self.ast, node)
+                    && is_super_property(self.ast, node.expression(self.ast)))
         {
             // If the called expression is not of the form `x.f` or `x["f"]`, then sourceType = voidType
             // If the signature's 'this' type is voidType, then the check is skipped -- anything is compatible.
@@ -1257,7 +1277,7 @@ impl Checker {
         }
         for i in 0..arg_count {
             let arg = args[i as usize];
-            if !is_omitted_expression(arg) {
+            if !is_omitted_expression(self.ast, arg) {
                 let param_type = self.get_type_at_position(signature, i);
                 let arg_type = self.check_expression_with_contextual_type(
                     arg,
@@ -1319,10 +1339,11 @@ impl Checker {
                         error_node =
                             self.create_synthetic_expression(node, spread_type, false, Node::NIL);
                         set_node_loc(
+                            self.ast,
                             error_node,
                             TextRange::new(
-                                args[arg_count as usize].pos(),
-                                args[args.len() - 1].end(),
+                                args[arg_count as usize].pos(self.ast),
+                                args[args.len() - 1].end(self.ast),
                             ),
                         );
                     }
@@ -1371,6 +1392,7 @@ impl Checker {
                     && self.is_type_related_to(awaited_type_of_source, target, relation)
                 {
                     diagnostic_output[0].add_related_info(Some(new_diagnostic_for_node(
+                        self.ast,
                         error_node,
                         diag::Did_you_forget_to_use_await,
                         args![],
@@ -1383,19 +1405,20 @@ impl Checker {
     // Returns the `this` argument node in calls like `x.f(...)` and `x[f](...)`. `nil` otherwise.
     // Go: checker/checker.go:9567 getThisArgumentOfCall
     pub fn get_this_argument_of_call(&self, node: Node) -> Node {
-        if is_binary_expression(node) {
-            return node.right();
+        if is_binary_expression(self.ast, node) {
+            return node.right(self.ast);
         }
         let mut expression = Node::NIL;
-        if is_call_expression(node) {
-            expression = node.expression();
-        } else if is_tagged_template_expression(node) {
-            expression = node.tag();
+        if is_call_expression(self.ast, node) {
+            expression = node.expression(self.ast);
+        } else if is_tagged_template_expression(self.ast, node) {
+            expression = node.tag(self.ast);
         }
         if expression.is_some() {
-            let callee = skip_outer_expressions(expression, OuterExpressionKinds::OEK_ALL);
-            if is_access_expression(callee) {
-                return callee.expression();
+            let callee =
+                skip_outer_expressions(self.ast, expression, OuterExpressionKinds::OEK_ALL);
+            if is_access_expression(self.ast, callee) {
+                return callee.expression(self.ast);
             }
         }
         Node::NIL
@@ -1407,9 +1430,9 @@ impl Checker {
             return self.void_type;
         }
         let this_argument_type = self.check_expression(node);
-        if is_optional_chain_root(node.parent()) {
+        if is_optional_chain_root(self.ast, node.parent(self.ast)) {
             return self.get_non_nullable_type(this_argument_type);
-        } else if is_optional_chain(node.parent()) {
+        } else if is_optional_chain(self.ast, node.parent(self.ast)) {
             return self.remove_optional_type_marker(this_argument_type);
         }
         this_argument_type

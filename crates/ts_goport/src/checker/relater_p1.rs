@@ -816,11 +816,19 @@ impl Checker {
                         .insert(key, RelationComparisonResult::FAILED);
                     return false;
                 }
-                let source_declaration =
-                    get_declaration_of_kind(&self.symbols, source_property, SyntaxKind::EnumMember);
+                let source_declaration = get_declaration_of_kind(
+                    self.ast,
+                    &self.symbols,
+                    source_property,
+                    SyntaxKind::EnumMember,
+                );
                 let source_value = self.get_enum_member_value(source_declaration).value;
-                let target_declaration =
-                    get_declaration_of_kind(&self.symbols, target_property, SyntaxKind::EnumMember);
+                let target_declaration = get_declaration_of_kind(
+                    self.ast,
+                    &self.symbols,
+                    target_property,
+                    SyntaxKind::EnumMember,
+                );
                 let target_value = self.get_enum_member_value(target_declaration).value;
                 if source_value != target_value {
                     // If we have 2 enums with *known* values that differ, they are incompatible.
@@ -996,6 +1004,7 @@ impl Checker {
             let source_string = self.type_to_string(source);
             let target_string = self.type_to_string(target);
             let diagnostic = new_diagnostic_for_node(
+                self.ast,
                 error_node,
                 diag::Excessive_complexity_comparing_types_0_and_1,
                 args![source_string, target_string],
@@ -1014,7 +1023,7 @@ impl Checker {
                     let links = self.export_type_links.get(source_symbol);
                     (links.originating_import, links.target)
                 };
-                if originating_import.is_some() && !is_import_call(originating_import) {
+                if originating_import.is_some() && !is_import_call(self.ast, originating_import) {
                     let links_target_type = self.get_type_of_symbol(links_target);
                     let helpful_retry = self.check_type_related_to(
                         links_target_type,
@@ -1024,7 +1033,7 @@ impl Checker {
                     );
                     if helpful_retry {
                         // Likely an incorrect import. Issue a helpful diagnostic to produce a quickfix to change the import
-                        r.borrow_mut().related_info.push(create_diagnostic_for_node(
+                        r.borrow_mut().related_info.push(create_diagnostic_for_node(self.ast,
                             originating_import,
                             diag::Type_originates_at_this_import_A_namespace_style_import_cannot_be_called_or_constructed_and_will_cause_a_failure_at_runtime_Consider_using_a_default_import_or_import_require_here_instead,
                             args![],
@@ -1035,6 +1044,7 @@ impl Checker {
             let diagnostic = {
                 let rb = r.borrow();
                 create_diagnostic_chain_from_error_chain(
+                    self.ast,
                     rb.error_chain.as_deref(),
                     rb.error_node,
                     rb.related_info.as_slice(),
@@ -1054,6 +1064,7 @@ impl Checker {
 // PORT: Go `*ErrorChain` is read through `Option<&ErrorChain>`; callers pass
 // `relater.error_chain.as_deref()`. A nil result is `None`.
 pub fn create_diagnostic_chain_from_error_chain(
+    ast: &Ast,
     chain: Option<&ErrorChain>,
     error_node: Node,
     related_info: &[Diagnostic],
@@ -1066,12 +1077,16 @@ pub fn create_diagnostic_chain_from_error_chain(
         chain = c.next.as_deref();
     }
     let chain = chain?;
-    let next =
-        create_diagnostic_chain_from_error_chain(chain.next.as_deref(), error_node, related_info);
+    let next = create_diagnostic_chain_from_error_chain(
+        ast,
+        chain.next.as_deref(),
+        error_node,
+        related_info,
+    );
     match next {
         None => {
             let mut diagnostic =
-                new_diagnostic_for_node(error_node, chain.message, chain.args.clone());
+                new_diagnostic_for_node(ast, error_node, chain.message, chain.args.clone());
             diagnostic.set_related_info(related_info.to_vec());
             Some(diagnostic)
         }
@@ -1196,12 +1211,14 @@ impl Checker {
         ) {
             return true;
         }
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::AsExpression | SyntaxKind::ParenthesizedExpression => {
                 // Go: `case KindAsExpression: if !IsConstAssertion(node) { break }; fallthrough`
-                if !(node.kind() == SyntaxKind::AsExpression && !is_const_assertion(node)) {
+                if !(node.kind(self.ast) == SyntaxKind::AsExpression
+                    && !is_const_assertion(self.ast, node))
+                {
                     return self.elaborate_error(
-                        node.expression(),
+                        node.expression(self.ast),
                         source,
                         target,
                         relation,
@@ -1210,10 +1227,10 @@ impl Checker {
                     );
                 }
             }
-            SyntaxKind::BinaryExpression => match node.operator_token().kind() {
+            SyntaxKind::BinaryExpression => match node.operator_token(self.ast).kind(self.ast) {
                 SyntaxKind::EqualsToken | SyntaxKind::CommaToken => {
                     return self.elaborate_error(
-                        node.right(),
+                        node.right(self.ast),
                         source,
                         target,
                         relation,
@@ -1315,6 +1332,7 @@ impl Checker {
                     diag::Did_you_mean_to_call_this_expression
                 };
                 diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                    self.ast,
                     node,
                     message,
                     args![],
@@ -1343,8 +1361,8 @@ impl Checker {
             return false;
         }
         let mut reported_error = false;
-        for prop in node.properties() {
-            if is_spread_assignment(prop) {
+        for prop in node.properties(self.ast) {
+            if is_spread_assignment(self.ast, prop) {
                 continue;
             }
             let prop_symbol = self.get_symbol_of_declaration(prop);
@@ -1356,7 +1374,7 @@ impl Checker {
             if name_type.is_nil() || self.ty(name_type).flags.intersects(TypeFlags::NEVER) {
                 continue;
             }
-            match prop.kind() {
+            match prop.kind(self.ast) {
                 SyntaxKind::SetAccessor
                 | SyntaxKind::GetAccessor
                 | SyntaxKind::MethodDeclaration
@@ -1365,7 +1383,7 @@ impl Checker {
                         source,
                         target,
                         relation,
-                        prop.name(),
+                        prop.name(self.ast),
                         Node::NIL,
                         name_type,
                         None,
@@ -1373,7 +1391,7 @@ impl Checker {
                     ) || reported_error;
                 }
                 SyntaxKind::PropertyAssignment => {
-                    let message = if is_computed_non_literal_name(prop.name()) {
+                    let message = if is_computed_non_literal_name(self.ast, prop.name(self.ast)) {
                         Some(diag::Type_of_computed_property_s_value_is_0_which_is_not_assignable_to_type_1)
                     } else {
                         None
@@ -1382,8 +1400,8 @@ impl Checker {
                         source,
                         target,
                         relation,
-                        prop.name(),
-                        prop.initializer(),
+                        prop.name(self.ast),
+                        prop.initializer(self.ast),
                         name_type,
                         message,
                         diagnostic_output.as_deref_mut(),
@@ -1421,8 +1439,8 @@ impl Checker {
             }
         }
         let mut reported_error = false;
-        for (i, element) in node.elements().iter().enumerate() {
-            if is_omitted_expression(element)
+        for (i, element) in node.elements(self.ast).iter().enumerate() {
+            if is_omitted_expression(self.ast, element)
                 || self.is_tuple_like_type(target)
                     && self
                         .get_property_of_type(target, &crate::jsnum::Number(i as f64).to_string())
@@ -1514,7 +1532,7 @@ impl Checker {
         {
             let specific_source_string = self.type_to_string(specific_source);
             let target_prop_type_string = self.type_to_string(target_prop_type);
-            diags.push(create_diagnostic_for_node(
+            diags.push(create_diagnostic_for_node(self.ast,
                 prop,
                 diag::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target,
                 args![specific_source_string, target_prop_type_string],
@@ -1581,11 +1599,13 @@ impl Checker {
                 // `SourceFileInfo.path` field.
                 if declaration.is_some()
                     && !is_source_file_default_library(
-                        &source_file_info(get_source_file_of_node(declaration)).path,
+                        &source_file_info(self.ast, get_source_file_of_node(self.ast, declaration))
+                            .path,
                     )
                 {
                     issued_elaboration = true;
                     diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                        self.ast,
                         declaration,
                         diag::The_expected_type_comes_from_this_index_signature,
                         args![],
@@ -1613,10 +1633,11 @@ impl Checker {
                 property_name = self.type_to_string(name_type);
             }
             if !is_source_file_default_library(
-                &source_file_info(get_source_file_of_node(target_node)).path,
+                &source_file_info(self.ast, get_source_file_of_node(self.ast, target_node)).path,
             ) {
                 let target_string = self.type_to_string(target);
                 diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                    self.ast,
                     target_node,
                     diag::The_expected_type_comes_from_property_0_which_is_declared_here_on_type_1,
                     args![property_name, target_string],
@@ -1687,7 +1708,12 @@ impl Checker {
         mut diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> bool {
         // Don't elaborate blocks or functions with annotated parameter types
-        if is_block(node.body()) || node.parameters().iter().any(|p| has_type(p)) {
+        if is_block(self.ast, node.body(self.ast))
+            || node
+                .parameters(self.ast)
+                .iter()
+                .any(|p| has_type(self.ast, p))
+        {
             return false;
         }
         let source_sig = self.get_single_call_signature(source);
@@ -1698,7 +1724,7 @@ impl Checker {
         if target_signatures.is_empty() {
             return false;
         }
-        let return_expression = node.body();
+        let return_expression = node.body(self.ast);
         let source_return = self.get_return_type_of_signature(source_sig);
         let mut target_return_types: Vec<TypeId> = Vec::with_capacity(target_signatures.len());
         for &sig in &target_signatures {
@@ -1740,12 +1766,13 @@ impl Checker {
             if target_symbol.is_some() && !self.sym(target_symbol).declarations.is_empty() {
                 let declaration = self.sym(target_symbol).declarations[0];
                 diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                    self.ast,
                     declaration,
                     diag::The_expected_type_comes_from_the_return_type_of_this_signature,
                     args![],
                 )));
             }
-            if !get_function_flags(node).intersects(FunctionFlags::ASYNC)
+            if !get_function_flags(self.ast, node).intersects(FunctionFlags::ASYNC)
                 && self
                     .get_type_of_property_of_type(source_return, "then")
                     .is_nil()
@@ -1758,6 +1785,7 @@ impl Checker {
                     Node::NIL, /*errorNode*/
                 ) {
                     diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                        self.ast,
                         node,
                         diag::Did_you_mean_to_mark_this_function_as_async,
                         args![],

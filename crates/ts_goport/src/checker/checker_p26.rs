@@ -10,7 +10,7 @@ impl Checker {
     // Go: checker/checker.go:23778 getTypeArgumentsFromNode
     pub fn get_type_arguments_from_node(&mut self, node: Node) -> Vec<TypeId> {
         let mut result = Vec::new();
-        for n in node.type_arguments() {
+        for n in node.type_arguments(self.ast) {
             result.push(self.get_type_from_type_node(n));
         }
         result
@@ -18,11 +18,11 @@ impl Checker {
 
     // Go: checker/checker.go:23782 checkNoTypeArguments
     pub fn check_no_type_arguments(&mut self, node: Node, symbol: SymbolId) -> bool {
-        if node.type_arguments().len() != 0 {
+        if node.type_arguments(self.ast).len() != 0 {
             let type_name = if symbol.is_some() {
                 self.symbol_to_string(symbol)
             } else {
-                declaration_name_to_string(node.type_name())
+                declaration_name_to_string(self.ast, node.type_name(self.ast))
             };
             self.error(node, diag::Type_0_is_not_generic, args![type_name]);
             return false;
@@ -42,12 +42,12 @@ impl Checker {
             return true;
         }
         if self.is_resolved_by_type_alias(node) {
-            match node.kind() {
+            match node.kind(self.ast) {
                 SyntaxKind::ArrayType => {
-                    return self.may_resolve_type_alias(node.element_type());
+                    return self.may_resolve_type_alias(node.element_type(self.ast));
                 }
                 SyntaxKind::TupleType => {
-                    for e in node.elements() {
+                    for e in node.elements(self.ast) {
                         if self.may_resolve_type_alias(e) {
                             return true;
                         }
@@ -58,7 +58,7 @@ impl Checker {
                     if has_default_type_arguments {
                         return true;
                     }
-                    for a in node.type_arguments() {
+                    for a in node.type_arguments(self.ast) {
                         if self.may_resolve_type_alias(a) {
                             return true;
                         }
@@ -77,8 +77,8 @@ impl Checker {
     // of type aliases are eagerly resolved.
     // Go: checker/checker.go:23819 isResolvedByTypeAlias
     pub fn is_resolved_by_type_alias(&self, node: Node) -> bool {
-        let parent = node.parent();
-        match parent.kind() {
+        let parent = node.parent(self.ast);
+        match parent.kind(self.ast) {
             SyntaxKind::ParenthesizedType
             | SyntaxKind::NamedTupleMember
             | SyntaxKind::TypeReference
@@ -98,25 +98,25 @@ impl Checker {
     // of a type alias.
     // Go: checker/checker.go:23833 mayResolveTypeAlias
     pub fn may_resolve_type_alias(&mut self, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::TypeReference => {
                 let s = self.resolve_type_reference_name(node, SymbolFlags::TYPE, false);
                 self.sym(s).flags.intersects(SymbolFlags::TYPE_ALIAS)
             }
             SyntaxKind::TypeQuery => true,
             SyntaxKind::TypeOperator => {
-                node.operator() != SyntaxKind::UniqueKeyword
-                    && self.may_resolve_type_alias(node.type_())
+                node.operator(self.ast) != SyntaxKind::UniqueKeyword
+                    && self.may_resolve_type_alias(node.type_(self.ast))
             }
             SyntaxKind::ParenthesizedType
             | SyntaxKind::OptionalType
-            | SyntaxKind::NamedTupleMember => self.may_resolve_type_alias(node.type_()),
+            | SyntaxKind::NamedTupleMember => self.may_resolve_type_alias(node.type_(self.ast)),
             SyntaxKind::RestType => {
-                node.type_().kind() != SyntaxKind::ArrayType
-                    || self.may_resolve_type_alias(node.type_().element_type())
+                node.type_(self.ast).kind(self.ast) != SyntaxKind::ArrayType
+                    || self.may_resolve_type_alias(node.type_(self.ast).element_type(self.ast))
             }
             SyntaxKind::UnionType | SyntaxKind::IntersectionType => {
-                for t in node.types().nodes() {
+                for t in node.types(self.ast).nodes(self.ast) {
                     if self.may_resolve_type_alias(t) {
                         return true;
                     }
@@ -124,14 +124,14 @@ impl Checker {
                 false
             }
             SyntaxKind::IndexedAccessType => {
-                self.may_resolve_type_alias(node.object_type())
-                    || self.may_resolve_type_alias(node.index_type())
+                self.may_resolve_type_alias(node.object_type(self.ast))
+                    || self.may_resolve_type_alias(node.index_type(self.ast))
             }
             SyntaxKind::ConditionalType => {
-                self.may_resolve_type_alias(node.check_type())
-                    || self.may_resolve_type_alias(node.extends_type())
-                    || self.may_resolve_type_alias(node.true_type())
-                    || self.may_resolve_type_alias(node.false_type())
+                self.may_resolve_type_alias(node.check_type(self.ast))
+                    || self.may_resolve_type_alias(node.extends_type(self.ast))
+                    || self.may_resolve_type_alias(node.true_type(self.ast))
+                    || self.may_resolve_type_alias(node.false_type(self.ast))
             }
             _ => false,
         }
@@ -207,7 +207,12 @@ impl Checker {
         // Note that the element types may contain an extra 'this' type argument that we want to ignore during normalization
         // and then just append to the normalized element types.
         let mut n = TupleNormalizer::default();
-        if !n.normalize(self, &element_types[..element_infos.len()], &element_infos) {
+        if !n.normalize(
+            self.ast,
+            self,
+            &element_types[..element_infos.len()],
+            &element_infos,
+        ) {
             return self.error_type;
         }
         if element_types.len() > element_infos.len() {
@@ -249,6 +254,7 @@ impl TupleNormalizer {
     // Go: checker/checker.go:23926 TupleNormalizer.normalize
     pub fn normalize(
         &mut self,
+        ast: &Ast,
         c: &mut Checker,
         element_types: &[TypeId],
         element_infos: &[TupleElementInfo],
@@ -279,7 +285,7 @@ impl TupleNormalizer {
                 } else if c.is_tuple_type(t) {
                     let spread_types = c.get_element_types(t);
                     if spread_types.len() + self.types.len() >= 10_000 {
-                        let message = if is_part_of_type_node(c.current_node) {
+                        let message = if is_part_of_type_node(ast, c.current_node) {
                             diag::Type_produces_a_tuple_type_that_is_too_large_to_represent
                         } else {
                             diag::Expression_produces_a_tuple_type_that_is_too_large_to_represent
@@ -575,7 +581,7 @@ impl Checker {
      */
     // Go: checker/checker.go:24142 getTypeFromTypeAliasReference
     pub fn get_type_from_type_alias_reference(&mut self, node: Node, symbol: SymbolId) -> TypeId {
-        let type_arguments = node.type_arguments();
+        let type_arguments = node.type_arguments(self.ast);
         if self
             .sym(symbol)
             .check_flags
@@ -637,7 +643,7 @@ impl Checker {
             let mut alias_type_arguments = Vec::new();
             if new_alias_symbol.is_some() {
                 alias_type_arguments = self.get_type_arguments_for_alias_symbol(new_alias_symbol);
-            } else if is_type_reference_type(node) {
+            } else if is_type_reference_type(self.ast, node) {
                 let alias_symbol = self.resolve_type_reference_name(
                     node,
                     SymbolFlags::ALIAS,
@@ -732,9 +738,9 @@ impl Checker {
             .declarations
             .iter()
             .copied()
-            .find(|&d| is_type_alias(d))
+            .find(|&d| is_type_alias(self.ast, d))
             .unwrap_or_default();
-        declaration.is_some() && get_containing_function(declaration).is_some()
+        declaration.is_some() && get_containing_function(self.ast, declaration).is_some()
     }
 
     // Go: checker/checker.go:24232 getDeclaredTypeOfSymbol
@@ -774,16 +780,16 @@ impl Checker {
 }
 
 // Go: checker/checker.go:24258 getTypeReferenceName
-pub fn get_type_reference_name(node: Node) -> Node {
-    match node.kind() {
+pub fn get_type_reference_name(ast: &Ast, node: Node) -> Node {
+    match node.kind(ast) {
         SyntaxKind::TypeReference => {
-            return node.type_name();
+            return node.type_name(ast);
         }
         SyntaxKind::ExpressionWithTypeArguments => {
             // We only support expressions that are simple qualified names. For other
             // expressions this produces nil
-            let expr = node.expression();
-            if is_entity_name_expression(expr) {
+            let expr = node.expression(ast);
+            if is_entity_name_expression(ast, expr) {
                 return expr;
             }
         }
@@ -808,13 +814,14 @@ impl Checker {
 
     // Go: checker/checker.go:24281 getAliasSymbolForTypeNode
     pub fn get_alias_symbol_for_type_node(&mut self, node: Node) -> SymbolId {
-        let mut host = node.parent();
-        while is_parenthesized_type_node(host)
-            || is_type_operator_node(host) && host.operator() == SyntaxKind::ReadonlyKeyword
+        let mut host = node.parent(self.ast);
+        while is_parenthesized_type_node(self.ast, host)
+            || is_type_operator_node(self.ast, host)
+                && host.operator(self.ast) == SyntaxKind::ReadonlyKeyword
         {
-            host = host.parent();
+            host = host.parent(self.ast);
         }
-        if is_type_alias(host) {
+        if is_type_alias(self.ast, host) {
             return self.get_symbol_of_declaration(host);
         }
         SymbolId::NIL
@@ -856,14 +863,15 @@ impl Checker {
             .iter()
             .copied()
             .find(|&d| {
-                if is_interface_declaration(d) {
+                if is_interface_declaration(self.ast, d) {
                     return true;
                 }
-                if !is_variable_declaration(d) {
+                if !is_variable_declaration(self.ast, d) {
                     return false;
                 }
-                let initializer = d.initializer();
-                initializer.is_some() && is_function_expression_or_arrow_function(initializer)
+                let initializer = d.initializer(self.ast);
+                initializer.is_some()
+                    && is_function_expression_or_arrow_function(self.ast, initializer)
             })
             .unwrap_or_default()
     }
@@ -883,11 +891,11 @@ impl Checker {
     ) -> Vec<TypeId> {
         let mut node = node;
         loop {
-            node = node.parent();
+            node = node.parent(self.ast);
             if node.is_nil() {
                 return Vec::new();
             }
-            let kind = node.kind();
+            let kind = node.kind(self.ast);
             match kind {
                 SyntaxKind::ClassDeclaration
                 | SyntaxKind::ClassExpression
@@ -908,7 +916,7 @@ impl Checker {
                         self.get_outer_type_parameters(node, include_this_types);
                     if (kind == SyntaxKind::FunctionExpression
                         || kind == SyntaxKind::ArrowFunction
-                        || is_object_literal_method(node))
+                        || is_object_literal_method(self.ast, node))
                         && self.is_context_sensitive(node)
                     {
                         let symbol = self.get_symbol_of_declaration(node);
@@ -925,7 +933,7 @@ impl Checker {
                         }
                     }
                     if kind == SyntaxKind::MappedType {
-                        let symbol = self.get_symbol_of_declaration(node.type_parameter());
+                        let symbol = self.get_symbol_of_declaration(node.type_parameter(self.ast));
                         let tp = self.get_declared_type_of_type_parameter(symbol);
                         outer_type_parameters.push(tp);
                         return outer_type_parameters;
@@ -935,8 +943,10 @@ impl Checker {
                         outer_type_parameters.extend(infer_type_parameters);
                         return outer_type_parameters;
                     }
-                    let mut outer_and_own_type_parameters =
-                        self.append_type_parameters(outer_type_parameters, node.type_parameters());
+                    let mut outer_and_own_type_parameters = self.append_type_parameters(
+                        outer_type_parameters,
+                        node.type_parameters(self.ast),
+                    );
                     let mut this_type = TypeId::NIL;
                     if include_this_types
                         && (kind == SyntaxKind::ClassDeclaration
@@ -963,7 +973,7 @@ impl Checker {
         let mut result = Vec::new();
         // PORT: Go ranges over the locals map (random order). We use the
         // symbol table insertion order; the sort below gives Go's order.
-        for symbol in self.symbols.values(node.locals()) {
+        for symbol in self.symbols.values(node.locals(self.ast)) {
             if self
                 .sym(symbol)
                 .flags
@@ -999,15 +1009,16 @@ impl Checker {
         let mut types = types;
         for &node in self.sym(symbol).declarations.clone().iter() {
             if node_kind_is(
+                self.ast,
                 node,
                 &[
                     SyntaxKind::InterfaceDeclaration,
                     SyntaxKind::ClassDeclaration,
                     SyntaxKind::ClassExpression,
                 ],
-            ) || is_type_alias(node)
+            ) || is_type_alias(self.ast, node)
             {
-                types = self.append_type_parameters(types, node.type_parameters());
+                types = self.append_type_parameters(types, node.type_parameters(self.ast));
             }
         }
         types
@@ -1063,9 +1074,9 @@ impl Checker {
                 .declarations
                 .iter()
                 .copied()
-                .find(|&d| is_type_alias_declaration(d))
+                .find(|&d| is_type_alias_declaration(self.ast, d))
                 .unwrap_or_default();
-            let type_node = declaration.type_();
+            let type_node = declaration.type_(self.ast);
             let mut t = self.get_type_from_type_node(type_node);
             if self.pop_type_resolution() {
                 let type_parameters =
@@ -1086,7 +1097,7 @@ impl Checker {
                     t = self.get_builtin_iterator_return_type();
                 }
             } else {
-                let mut error_node = declaration.name();
+                let mut error_node = declaration.name(self.ast);
                 if error_node.is_nil() {
                     error_node = declaration;
                 }
@@ -1111,9 +1122,9 @@ impl Checker {
         if !(self.declared_type_links.get(symbol).declared_type.is_some()) {
             let mut member_type_list = Vec::new();
             for &declaration in self.sym(symbol).declarations.clone().iter() {
-                if declaration.kind() == SyntaxKind::EnumDeclaration {
-                    for member in declaration.members() {
-                        if !has_dynamic_name(member) {
+                if declaration.kind(self.ast) == SyntaxKind::EnumDeclaration {
+                    for member in declaration.members(self.ast) {
+                        if !has_dynamic_name(self.ast, member) {
                             let member_symbol = self.get_symbol_of_declaration(member);
                             let value = self.get_enum_member_value(member).value;
                             let member_type = if let Some(value) = value {
@@ -1153,7 +1164,7 @@ impl Checker {
 
     // Go: checker/checker.go:24484 getEnumMemberValue
     pub fn get_enum_member_value(&mut self, node: Node) -> EvaluatorResult {
-        self.compute_enum_member_values(node.parent());
+        self.compute_enum_member_values(node.parent(self.ast));
         self.enum_member_links.get(node).value.clone()
     }
 
@@ -1191,7 +1202,7 @@ impl Checker {
             node_links.flags |= NodeCheckFlags::ENUM_VALUES_COMPUTED;
             let mut auto_value: Option<Number> = Some(Number::new(0.0));
             let mut previous = Node::NIL;
-            for member in node.members() {
+            for member in node.members(self.ast) {
                 let result = self.compute_enum_member_value(member, auto_value, previous);
                 let number_value = match &result.value {
                     Some(LiteralValue::Number(value)) => Some(*value),
@@ -1216,34 +1227,38 @@ impl Checker {
         auto_value: Option<Number>,
         previous: Node,
     ) -> EvaluatorResult {
-        if is_computed_non_literal_name(member.name()) {
+        if is_computed_non_literal_name(self.ast, member.name(self.ast)) {
             self.error(
-                member.name(),
+                member.name(self.ast),
                 diag::Computed_property_names_are_not_allowed_in_enums,
                 vec![],
             );
-        } else if is_big_int_literal(member.name()) {
+        } else if is_big_int_literal(self.ast, member.name(self.ast)) {
             self.error(
-                member.name(),
+                member.name(self.ast),
                 diag::An_enum_member_cannot_have_a_numeric_name,
                 vec![],
             );
         } else {
-            let text = get_text_of_property_name(member.name());
+            let text = get_text_of_property_name(self.ast, member.name(self.ast));
             if is_numeric_literal_name(&text) && !is_infinity_or_nan_string(&text) {
                 self.error(
-                    member.name(),
+                    member.name(self.ast),
                     diag::An_enum_member_cannot_have_a_numeric_name,
                     vec![],
                 );
             }
         }
-        if member.initializer().is_some() {
+        if member.initializer(self.ast).is_some() {
             return self.compute_constant_enum_member_value(member);
         }
         // In ambient non-const numeric enum declarations, enum members without initializers are
         // considered computed members (as opposed to having auto-incremented values).
-        if member.parent().flags().intersects(NodeFlags::AMBIENT) && !is_enum_const(member.parent())
+        if member
+            .parent(self.ast)
+            .flags(self.ast)
+            .intersects(NodeFlags::AMBIENT)
+            && !is_enum_const(self.ast, member.parent(self.ast))
         {
             return new_result(None, false, false, false);
         }
@@ -1253,7 +1268,7 @@ impl Checker {
         // occurs if the immediately preceding member is not a constant enum member.
         let Some(auto_value) = auto_value else {
             self.error(
-                member.name(),
+                member.name(self.ast),
                 diag::Enum_member_must_have_initializer,
                 vec![],
             );
@@ -1261,13 +1276,13 @@ impl Checker {
         };
         if self.compiler_options.get_isolated_modules()
             && previous.is_some()
-            && previous.initializer().is_some()
+            && previous.initializer(self.ast).is_some()
         {
             let prev_value = self.get_enum_member_value(previous);
             let prev_is_num = matches!(prev_value.value, Some(LiteralValue::Number(_)));
             if !prev_is_num || prev_value.resolved_other_files {
                 self.error(
-                    member.name(),
+                    member.name(self.ast),
                     diag::Enum_member_following_a_non_literal_numeric_member_must_have_an_initializer_when_isolatedModules_is_enabled,
                     vec![],
                 );
@@ -1278,8 +1293,8 @@ impl Checker {
 
     // Go: checker/checker.go:24567 computeConstantEnumMemberValue
     pub fn compute_constant_enum_member_value(&mut self, member: Node) -> EvaluatorResult {
-        let is_const_enum = is_enum_const(member.parent());
-        let initializer = member.initializer();
+        let is_const_enum = is_enum_const(self.ast, member.parent(self.ast));
+        let initializer = member.initializer(self.ast);
         let ev = self.evaluate.clone();
         let result = ev(self, initializer, member);
         if result.value.is_some() {
@@ -1303,8 +1318,11 @@ impl Checker {
                 if matches!(result.value, Some(LiteralValue::String(_)))
                     && !result.is_syntactically_string
                 {
-                    let member_name =
-                        format!("{}.{}", member.parent().name().text(), member.name().text());
+                    let member_name = format!(
+                        "{}.{}",
+                        member.parent(self.ast).name(self.ast).text(self.ast),
+                        member.name(self.ast).text(self.ast)
+                    );
                     self.error(
                         initializer,
                         diag::X_0_has_a_string_type_but_must_have_syntactically_recognizable_string_syntax_when_isolatedModules_is_enabled,
@@ -1318,7 +1336,11 @@ impl Checker {
                 diag::X_const_enum_member_initializers_must_be_constant_expressions,
                 vec![],
             );
-        } else if member.parent().flags().intersects(NodeFlags::AMBIENT) {
+        } else if member
+            .parent(self.ast)
+            .flags(self.ast)
+            .intersects(NodeFlags::AMBIENT)
+        {
             self.error(
                 initializer,
                 diag::In_ambient_enum_declarations_member_initializer_must_be_constant_expression,
@@ -1339,7 +1361,7 @@ impl Checker {
 
     // Go: checker/checker.go:24596 evaluateEntity
     pub fn evaluate_entity(&mut self, expr: Node, location: Node) -> EvaluatorResult {
-        match expr.kind() {
+        match expr.kind(self.ast) {
             SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression => {
                 let symbol = self.resolve_entity_name(
                     expr,
@@ -1351,11 +1373,11 @@ impl Checker {
                 if symbol.is_nil() {
                     return new_result(None, false, false, false);
                 }
-                if expr.kind() == SyntaxKind::Identifier {
-                    if is_infinity_or_nan_string(expr.text())
+                if expr.kind(self.ast) == SyntaxKind::Identifier {
+                    if is_infinity_or_nan_string(expr.text(self.ast))
                         && (symbol
                             == self.get_global_symbol(
-                                expr.text(),
+                                expr.text(self.ast),
                                 SymbolFlags::VALUE,
                                 None, /*diagnostic*/
                             ))
@@ -1364,7 +1386,9 @@ impl Checker {
                         // is more predicated on the fact that the single-file resolution *didn't* resolve to a
                         // different meaning of `Infinity` or `NaN`. Transpilers handle this no problem.
                         return new_result(
-                            Some(LiteralValue::Number(crate::jsnum::from_string(expr.text()))),
+                            Some(LiteralValue::Number(crate::jsnum::from_string(
+                                expr.text(self.ast),
+                            ))),
                             false,
                             false,
                             false,
@@ -1381,9 +1405,9 @@ impl Checker {
                 if self.is_constant_variable(symbol) {
                     let declaration = self.sym(symbol).value_declaration;
                     if declaration.is_some()
-                        && is_variable_declaration(declaration)
-                        && declaration.type_().is_nil()
-                        && declaration.initializer().is_some()
+                        && is_variable_declaration(self.ast, declaration)
+                        && declaration.type_(self.ast).is_nil()
+                        && declaration.initializer(self.ast).is_some()
                         && (location.is_nil()
                             || declaration != location
                                 && self.is_block_scoped_name_declared_before_use(
@@ -1392,10 +1416,10 @@ impl Checker {
                                 ))
                     {
                         let ev = self.evaluate.clone();
-                        let result = ev(self, declaration.initializer(), declaration);
+                        let result = ev(self, declaration.initializer(self.ast), declaration);
                         if location.is_some()
-                            && get_source_file_of_node(location)
-                                != get_source_file_of_node(declaration)
+                            && get_source_file_of_node(self.ast, location)
+                                != get_source_file_of_node(self.ast, declaration)
                         {
                             return new_result(result.value, false, true, true);
                         }
@@ -1410,9 +1434,9 @@ impl Checker {
                 new_result(None, false, false, false)
             }
             SyntaxKind::ElementAccessExpression => {
-                let root = expr.expression();
-                if is_entity_name_expression(root)
-                    && is_string_literal_like(expr.argument_expression())
+                let root = expr.expression(self.ast);
+                if is_entity_name_expression(self.ast, root)
+                    && is_string_literal_like(self.ast, expr.argument_expression(self.ast))
                 {
                     let root_symbol = self.resolve_entity_name(
                         root,
@@ -1424,7 +1448,7 @@ impl Checker {
                     if root_symbol.is_some()
                         && self.sym(root_symbol).flags.intersects(SymbolFlags::ENUM)
                     {
-                        let name = expr.argument_expression().text();
+                        let name = expr.argument_expression(self.ast).text(self.ast);
                         let exports = self.sym(root_symbol).exports;
                         let member = self.symbols.get(exports, name);
                         if member.is_some() {
@@ -1473,7 +1497,7 @@ impl Checker {
             );
         }
         let value = self.get_enum_member_value(declaration);
-        if location.parent() != declaration.parent() {
+        if location.parent(self.ast) != declaration.parent(self.ast) {
             return new_result(
                 value.value,
                 value.is_syntactically_string,
@@ -1516,9 +1540,9 @@ impl Checker {
             let resolved_type;
             if target == self.empty_generic_type {
                 resolved_type = self.empty_object_type;
-            } else if !(node.kind() == SyntaxKind::TupleType && {
+            } else if !(node.kind(self.ast) == SyntaxKind::TupleType && {
                 let mut some = false;
-                for e in node.elements() {
+                for e in node.elements(self.ast) {
                     if self.is_variadic_tuple_element(e) {
                         some = true;
                         break;
@@ -1527,7 +1551,9 @@ impl Checker {
                 some
             }) && self.is_deferred_type_reference_node(node, false)
             {
-                if node.kind() == SyntaxKind::TupleType && node.elements().len() == 0 {
+                if node.kind(self.ast) == SyntaxKind::TupleType
+                    && node.elements(self.ast).len() == 0
+                {
                     resolved_type = target;
                 } else {
                     resolved_type = self.create_deferred_type_reference(
@@ -1538,11 +1564,11 @@ impl Checker {
                     );
                 }
             } else {
-                let element_types = if node.kind() == SyntaxKind::ArrayType {
-                    vec![self.get_type_from_type_node(node.element_type())]
+                let element_types = if node.kind(self.ast) == SyntaxKind::ArrayType {
+                    vec![self.get_type_from_type_node(node.element_type(self.ast))]
                 } else {
                     let mut types = Vec::new();
-                    for e in node.elements() {
+                    for e in node.elements(self.ast) {
                         types.push(self.get_type_from_type_node(e));
                     }
                     types

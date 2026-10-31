@@ -20,7 +20,8 @@ fn new_source_file(f: &NodeFactory, statements: NodeList, end_of_file_token: Nod
 // Go: printer/printer_test.go:592 TestParenthesizeDecorator
 #[test]
 fn parenthesize_decorator() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_class_declaration(
@@ -37,14 +38,15 @@ fn parenthesize_decorator() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "@(a + b)\nclass C {\n}"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "@(a + b)\nclass C {\n}"));
 }
 
 // Go: printer/printer_test.go:624 TestParenthesizeComputedPropertyName
 #[test]
 fn parenthesize_computed_property_name() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_class_declaration(
@@ -70,14 +72,15 @@ fn parenthesize_computed_property_name() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "class C {\n    [(a, b)];\n}"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "class C {\n    [(a, b)];\n}"));
 }
 
 // Go: printer/printer_test.go:661 TestParenthesizeArrayLiteral
 #[test]
 fn parenthesize_array_literal() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_array_literal_expression(
@@ -94,14 +97,15 @@ fn parenthesize_array_literal() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "[(a, b)];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "[(a, b)];"));
 }
 
 // Go: printer/printer_test.go:691 TestParenthesizePropertyAccess1
 #[test]
 fn parenthesize_property_access1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -120,14 +124,15 @@ fn parenthesize_property_access1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b).c;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b).c;"));
 }
 
 // Go: printer/printer_test.go:719 TestParenthesizePropertyAccess2
 #[test]
 fn parenthesize_property_access2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -147,14 +152,15 @@ fn parenthesize_property_access2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a?.b).c;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a?.b).c;"));
 }
 
 // Go: printer/printer_test.go:746 TestParenthesizePropertyAccess3
 #[test]
 fn parenthesize_property_access3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -173,14 +179,15 @@ fn parenthesize_property_access3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(new a).b;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(new a).b;"));
 }
 
 // Go: printer/printer_test.go:772 TestParenthesizeElementAccess1
 #[test]
 fn parenthesize_element_access1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -199,14 +206,15 @@ fn parenthesize_element_access1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b)[c];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b)[c];"));
 }
 
 // Go: printer/printer_test.go:800 TestParenthesizeElementAccess2
 #[test]
 fn parenthesize_element_access2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -226,14 +234,15 @@ fn parenthesize_element_access2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a?.b)[c];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a?.b)[c];"));
 }
 
 // Go: printer/printer_test.go:827 TestParenthesizeElementAccess3
 #[test]
 fn parenthesize_element_access3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -252,14 +261,15 @@ fn parenthesize_element_access3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(new a)[b];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(new a)[b];"));
 }
 
 // Go: printer/printer_test.go:853 TestParenthesizeCall1
 #[test]
 fn parenthesize_call1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_call_expression(
@@ -277,14 +287,15 @@ fn parenthesize_call1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b)();"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b)();"));
 }
 
 // Go: printer/printer_test.go:882 TestParenthesizeCall2
 #[test]
 fn parenthesize_call2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_call_expression(
@@ -303,14 +314,15 @@ fn parenthesize_call2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a?.b)();"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a?.b)();"));
 }
 
 // Go: printer/printer_test.go:910 TestParenthesizeCall3
 #[test]
 fn parenthesize_call3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_call_expression(
@@ -328,14 +340,15 @@ fn parenthesize_call3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(new C)();"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(new C)();"));
 }
 
 // Go: printer/printer_test.go:937 TestParenthesizeCall4
 #[test]
 fn parenthesize_call4() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_call_expression(
@@ -352,14 +365,15 @@ fn parenthesize_call4() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "a((b, c));"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "a((b, c));"));
 }
 
 // Go: printer/printer_test.go:967 TestParenthesizeNew1
 #[test]
 fn parenthesize_new1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_new_expression(
@@ -375,14 +389,15 @@ fn parenthesize_new1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "new (a, b)();"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "new (a, b)();"));
 }
 
 // Go: printer/printer_test.go:994 TestParenthesizeNew2
 #[test]
 fn parenthesize_new2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_new_expression(
@@ -400,14 +415,15 @@ fn parenthesize_new2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "new (C());"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "new (C());"));
 }
 
 // Go: printer/printer_test.go:1021 TestParenthesizeNew3
 #[test]
 fn parenthesize_new3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_new_expression(
@@ -422,14 +438,15 @@ fn parenthesize_new3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "new C((a, b));"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "new C((a, b));"));
 }
 
 // Go: printer/printer_test.go:1049 TestParenthesizeTaggedTemplate1
 #[test]
 fn parenthesize_tagged_template1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -449,14 +466,15 @@ fn parenthesize_tagged_template1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b) ``;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b) ``;"));
 }
 
 // Go: printer/printer_test.go:1078 TestParenthesizeTaggedTemplate2
 #[test]
 fn parenthesize_tagged_template2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(
@@ -477,14 +495,15 @@ fn parenthesize_tagged_template2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a?.b) ``;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a?.b) ``;"));
 }
 
 // Go: printer/printer_test.go:1106 TestParenthesizeTypeAssertion1
 #[test]
 fn parenthesize_type_assertion1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_type_assertion(
@@ -499,14 +518,15 @@ fn parenthesize_type_assertion1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "<T>(a + b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "<T>(a + b);"));
 }
 
 // Go: printer/printer_test.go:1135 TestParenthesizeArrowFunction1
 #[test]
 fn parenthesize_arrow_function1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_arrow_function(
@@ -521,14 +541,15 @@ fn parenthesize_arrow_function1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "() => ({});"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "() => ({});"));
 }
 
 // Go: printer/printer_test.go:1163 TestParenthesizeArrowFunction2
 #[test]
 fn parenthesize_arrow_function2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_arrow_function(
@@ -548,14 +569,15 @@ fn parenthesize_arrow_function2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "() => ({}.a);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "() => ({}.a);"));
 }
 
 // Go: printer/printer_test.go:1196 TestParenthesizeDelete
 #[test]
 fn parenthesize_delete() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_delete_expression(
@@ -569,14 +591,15 @@ fn parenthesize_delete() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "delete (a + b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "delete (a + b);"));
 }
 
 // Go: printer/printer_test.go:1221 TestParenthesizeVoid
 #[test]
 fn parenthesize_void() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_void_expression(
@@ -590,14 +613,15 @@ fn parenthesize_void() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "void (a + b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "void (a + b);"));
 }
 
 // Go: printer/printer_test.go:1246 TestParenthesizeTypeOf
 #[test]
 fn parenthesize_type_of() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_type_of_expression(
@@ -611,14 +635,15 @@ fn parenthesize_type_of() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "typeof (a + b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "typeof (a + b);"));
 }
 
 // Go: printer/printer_test.go:1271 TestParenthesizeAwait
 #[test]
 fn parenthesize_await() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_await_expression(
@@ -632,14 +657,15 @@ fn parenthesize_await() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "await (a + b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "await (a + b);"));
 }
 
 // Go: printer/printer_test.go:1422 TestParenthesizeConditional1
 #[test]
 fn parenthesize_conditional1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
@@ -657,14 +683,15 @@ fn parenthesize_conditional1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b) ? c : d;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b) ? c : d;"));
 }
 
 // Go: printer/printer_test.go:1451 TestParenthesizeConditional2
 #[test]
 fn parenthesize_conditional2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
@@ -682,14 +709,15 @@ fn parenthesize_conditional2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a = b) ? c : d;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a = b) ? c : d;"));
 }
 
 // Go: printer/printer_test.go:1480 TestParenthesizeConditional3
 #[test]
 fn parenthesize_conditional3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
@@ -710,14 +738,15 @@ fn parenthesize_conditional3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(() => { }) ? a : b;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(() => { }) ? a : b;"));
 }
 
 // Go: printer/printer_test.go:1514 TestParenthesizeConditional4
 #[test]
 fn parenthesize_conditional4() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
@@ -731,14 +760,15 @@ fn parenthesize_conditional4() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(yield) ? a : b;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(yield) ? a : b;"));
 }
 
 // Go: printer/printer_test.go:1537 TestParenthesizeConditional5
 #[test]
 fn parenthesize_conditional5() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
@@ -756,14 +786,15 @@ fn parenthesize_conditional5() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "a ? (b, c) : d;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "a ? (b, c) : d;"));
 }
 
 // Go: printer/printer_test.go:1566 TestParenthesizeConditional6
 #[test]
 fn parenthesize_conditional6() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_conditional_expression(
@@ -781,14 +812,15 @@ fn parenthesize_conditional6() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "a ? b : (c, d);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "a ? b : (c, d);"));
 }
 
 // Go: printer/printer_test.go:1595 TestParenthesizeYield1
 #[test]
 fn parenthesize_yield1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_yield_expression(
@@ -803,14 +835,15 @@ fn parenthesize_yield1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "yield (a, b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "yield (a, b);"));
 }
 
 // Go: printer/printer_test.go:1625 TestParenthesizeSpreadElement1
 #[test]
 fn parenthesize_spread_element1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_array_literal_expression(
@@ -827,14 +860,15 @@ fn parenthesize_spread_element1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "[...(a, b)];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "[...(a, b)];"));
 }
 
 // Go: printer/printer_test.go:1657 TestParenthesizeSpreadElement2
 #[test]
 fn parenthesize_spread_element2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_call_expression(
@@ -854,14 +888,15 @@ fn parenthesize_spread_element2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "a(...(b, c));"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "a(...(b, c));"));
 }
 
 // Go: printer/printer_test.go:1692 TestParenthesizeSpreadElement3
 #[test]
 fn parenthesize_spread_element3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_new_expression(
@@ -879,14 +914,15 @@ fn parenthesize_spread_element3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "new a(...(b, c));"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "new a(...(b, c));"));
 }
 
 // Go: printer/printer_test.go:1725 TestParenthesizeExpressionWithTypeArguments
 #[test]
 fn parenthesize_expression_with_type_arguments() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[
@@ -903,14 +939,15 @@ fn parenthesize_expression_with_type_arguments() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b)<c>;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b)<c>;"));
 }
 
 // Go: printer/printer_test.go:1758 TestParenthesizeAsExpression
 #[test]
 fn parenthesize_as_expression() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_as_expression(
@@ -925,14 +962,15 @@ fn parenthesize_as_expression() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b) as c;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b) as c;"));
 }
 
 // Go: printer/printer_test.go:1787 TestParenthesizeSatisfiesExpression
 #[test]
 fn parenthesize_satisfies_expression() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_satisfies_expression(
@@ -947,14 +985,15 @@ fn parenthesize_satisfies_expression() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b) satisfies c;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b) satisfies c;"));
 }
 
 // Go: printer/printer_test.go:1816 TestParenthesizeNonNullExpression
 #[test]
 fn parenthesize_non_null_expression() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_non_null_expression(
@@ -969,14 +1008,15 @@ fn parenthesize_non_null_expression() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(a, b)!;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(a, b)!;"));
 }
 
 // Go: printer/printer_test.go:1842 TestParenthesizeExpressionStatement1
 #[test]
 fn parenthesize_expression_statement1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(
@@ -985,14 +1025,15 @@ fn parenthesize_expression_statement1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "({});"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "({});"));
 }
 
 // Go: printer/printer_test.go:1863 TestParenthesizeExpressionStatement2
 #[test]
 fn parenthesize_expression_statement2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_function_expression(
@@ -1007,14 +1048,15 @@ fn parenthesize_expression_statement2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "(function () { });"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "(function () { });"));
 }
 
 // Go: printer/printer_test.go:1893 TestParenthesizeExpressionStatement3
 #[test]
 fn parenthesize_expression_statement3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_expression_statement(f.new_class_expression(
@@ -1027,14 +1069,15 @@ fn parenthesize_expression_statement3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "class {\n};"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "class {\n};"));
 }
 
 // Go: printer/printer_test.go:1917 TestParenthesizeExpressionDefault1
 #[test]
 fn parenthesize_expression_default1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_export_assignment(
@@ -1052,14 +1095,15 @@ fn parenthesize_expression_default1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "export default (class {\n});"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "export default (class {\n});"));
 }
 
 // Go: printer/printer_test.go:1945 TestParenthesizeExpressionDefault2
 #[test]
 fn parenthesize_expression_default2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_export_assignment(
@@ -1079,14 +1123,20 @@ fn parenthesize_expression_default2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "export default (function () { });"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(
+        ast,
+        None,
+        file,
+        "export default (function () { });",
+    ));
 }
 
 // Go: printer/printer_test.go:1981 TestParenthesizeExpressionDefault3
 #[test]
 fn parenthesize_expression_default3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_export_assignment(
@@ -1102,14 +1152,15 @@ fn parenthesize_expression_default3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "export default (a, b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "export default (a, b);"));
 }
 
 // Go: printer/printer_test.go:2007 TestParenthesizeArrayType
 #[test]
 fn parenthesize_array_type() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1127,14 +1178,15 @@ fn parenthesize_array_type() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = (a | b)[];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = (a | b)[];"));
 }
 
 // Go: printer/printer_test.go:2036 TestParenthesizeOptionalType
 #[test]
 fn parenthesize_optional_type() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1152,14 +1204,15 @@ fn parenthesize_optional_type() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = [\n    (a | b)?\n];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = [\n    (a | b)?\n];"));
 }
 
 // Go: printer/printer_test.go:2071 TestParenthesizeUnionType1
 #[test]
 fn parenthesize_union_type1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1179,14 +1232,15 @@ fn parenthesize_union_type1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = a | (() => b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = a | (() => b);"));
 }
 
 // Go: printer/printer_test.go:2104 TestParenthesizeUnionType2
 #[test]
 fn parenthesize_union_type2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1208,14 +1262,20 @@ fn parenthesize_union_type2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = (infer a extends b) | c;"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(
+        ast,
+        None,
+        file,
+        "type _ = (infer a extends b) | c;",
+    ));
 }
 
 // Go: printer/printer_test.go:2139 TestParenthesizeIntersectionType
 #[test]
 fn parenthesize_intersection_type() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1234,14 +1294,15 @@ fn parenthesize_intersection_type() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = a & (b | c);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = a & (b | c);"));
 }
 
 // Go: printer/printer_test.go:2173 TestParenthesizeReadonlyTypeOperator1
 #[test]
 fn parenthesize_readonly_type_operator1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1260,14 +1321,15 @@ fn parenthesize_readonly_type_operator1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = readonly (a | b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = readonly (a | b);"));
 }
 
 // Go: printer/printer_test.go:2203 TestParenthesizeReadonlyTypeOperator2
 #[test]
 fn parenthesize_readonly_type_operator2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1286,14 +1348,15 @@ fn parenthesize_readonly_type_operator2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = readonly (keyof a);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = readonly (keyof a);"));
 }
 
 // Go: printer/printer_test.go:2229 TestParenthesizeKeyofTypeOperator
 #[test]
 fn parenthesize_keyof_type_operator() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1312,14 +1375,15 @@ fn parenthesize_keyof_type_operator() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = keyof (a | b);"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = keyof (a | b);"));
 }
 
 // Go: printer/printer_test.go:2259 TestParenthesizeIndexedAccessType
 #[test]
 fn parenthesize_indexed_access_type() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1338,14 +1402,15 @@ fn parenthesize_indexed_access_type() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
-    must(check_emit(None, file, "type _ = (a | b)[c];"));
+    mark_synthetic_recursive(ast, file);
+    must(check_emit(ast, None, file, "type _ = (a | b)[c];"));
 }
 
 // Go: printer/printer_test.go:2289 TestParenthesizeConditionalType1
 #[test]
 fn parenthesize_conditional_type1() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1367,8 +1432,9 @@ fn parenthesize_conditional_type1() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
+    mark_synthetic_recursive(ast, file);
     must(check_emit(
+        ast,
         None,
         file,
         "type _ = (() => a) extends b ? c : d;",
@@ -1378,7 +1444,8 @@ fn parenthesize_conditional_type1() {
 // Go: printer/printer_test.go:2320 TestParenthesizeConditionalType2
 #[test]
 fn parenthesize_conditional_type2() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1401,8 +1468,9 @@ fn parenthesize_conditional_type2() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
+    mark_synthetic_recursive(ast, file);
     must(check_emit(
+        ast,
         None,
         file,
         "type _ = a extends (b extends c ? d : e) ? f : g;",
@@ -1412,7 +1480,8 @@ fn parenthesize_conditional_type2() {
 // Go: printer/printer_test.go:2350 TestParenthesizeConditionalType3
 #[test]
 fn parenthesize_conditional_type3() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1443,8 +1512,9 @@ fn parenthesize_conditional_type3() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
+    mark_synthetic_recursive(ast, file);
     must(check_emit(
+        ast,
         None,
         file,
         "type _ = a extends () => (infer b extends c) ? d : e;",
@@ -1454,7 +1524,8 @@ fn parenthesize_conditional_type3() {
 // Go: printer/printer_test.go:2389 TestParenthesizeConditionalType4
 #[test]
 fn parenthesize_conditional_type4() {
-    let f = NodeFactory::new();
+    let ast = Ast::registry();
+    let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
         f.new_node_list(&[f.new_type_alias_declaration(
@@ -1491,8 +1562,9 @@ fn parenthesize_conditional_type4() {
         f.new_token(SyntaxKind::EndOfFile),
     );
 
-    mark_synthetic_recursive(file);
+    mark_synthetic_recursive(ast, file);
     must(check_emit(
+        ast,
         None,
         file,
         "type _ = a extends () => (infer b extends c) | d ? e : f;",
@@ -1575,6 +1647,7 @@ fn make_side(label: &str, kind: SyntaxKind, factory: &NodeFactory) -> Node {
 // Go: printer/printer_test.go:1372 TestParenthesizeBinary
 #[test]
 fn parenthesize_binary() {
+    let ast = Ast::registry();
     use SyntaxKind as K;
     // PORT: Go leaves `left` and `right` zero (ast.KindUnknown) when unset.
     // (left, operator, right, output)
@@ -1599,7 +1672,7 @@ fn parenthesize_binary() {
     let mut t = Subtests::new("TestParenthesizeBinary");
     for &(left, operator, right, output) in data {
         t.run(output, || {
-            let factory = NodeFactory::new();
+            let factory = NodeFactory::new(ast);
             let file = new_source_file(
                 &factory,
                 factory.new_node_list(&[factory.new_expression_statement(
@@ -1612,8 +1685,8 @@ fn parenthesize_binary() {
                 factory.new_token(SyntaxKind::EndOfFile),
             );
 
-            mark_synthetic_recursive(file);
-            check_emit(None, file, &format!("{output};"))
+            mark_synthetic_recursive(ast, file);
+            check_emit(ast, None, file, &format!("{output};"))
         });
     }
     t.finish();
@@ -1622,6 +1695,7 @@ fn parenthesize_binary() {
 // Go: printer/printer_test.go:2526 TestParenthesizeBinaryExpressionMixingNullishCoalescing
 #[test]
 fn parenthesize_binary_expression_mixing_nullish_coalescing() {
+    let ast = Ast::registry();
     use SyntaxKind as K;
     // (title, innerOp, outerOp, side, output)
     #[rustfmt::skip]
@@ -1642,7 +1716,7 @@ fn parenthesize_binary_expression_mixing_nullish_coalescing() {
     let mut t = Subtests::new("TestParenthesizeBinaryExpressionMixingNullishCoalescing");
     for &(title, inner_op, outer_op, side, output) in tests {
         t.run(title, || {
-            let factory = NodeFactory::new();
+            let factory = NodeFactory::new(ast);
             let outer_expr = if side == "left" {
                 let inner_expr = factory.new_binary_expression(
                     factory.new_identifier("a"),
@@ -1677,8 +1751,8 @@ fn parenthesize_binary_expression_mixing_nullish_coalescing() {
                 factory.new_token(SyntaxKind::EndOfFile),
             );
 
-            mark_synthetic_recursive(file);
-            check_emit(None, file, output)
+            mark_synthetic_recursive(ast, file);
+            check_emit(ast, None, file, output)
         });
     }
     t.finish();

@@ -33,6 +33,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use ts_goport::ast::Ast;
 
 use ts_goport::diagnostics::Category;
 use ts_goport::diagnostics::text::message_text;
@@ -195,7 +196,7 @@ impl ProjectCheck {
 
 /// The child entry (test `__project_check_child`). Returns at once unless
 /// `ProjectCheck::run` started this process.
-pub fn project_check_child_entry() {
+pub fn project_check_child_entry(ast: &'static Ast) {
     let (Some(request), Some(response)) = (
         std::env::var_os(REQUEST_ENV),
         std::env::var_os(RESPONSE_ENV),
@@ -207,7 +208,7 @@ pub fn project_check_child_entry() {
     let result = std::thread::Builder::new()
         .name("project-check".to_string())
         .stack_size(STACK_SIZE)
-        .spawn(move || check_in_process(&check))
+        .spawn(move || check_in_process(ast, &check))
         .expect("spawn the compile thread")
         .join()
         .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
@@ -216,7 +217,7 @@ pub fn project_check_child_entry() {
 }
 
 /// The check in this process (a child of its own).
-fn check_in_process(check: &ProjectCheck) -> CheckResult {
+fn check_in_process(ast: &'static Ast, check: &ProjectCheck) -> CheckResult {
     let (fs, cwd, lib_path) = if check.disk {
         // Go `osSys`: `bundled.WrapFS(osvfs.FS())` and the bundled libs.
         let cwd = normalize_path(&os_current_dir().expect("current directory"));
@@ -228,7 +229,7 @@ fn check_in_process(check: &ProjectCheck) -> CheckResult {
             TSC_LIB_PATH.to_string(),
         )
     };
-    run_check(check, fs, cwd, &lib_path)
+    run_check(ast, check, fs, cwd, &lib_path)
 }
 
 /// The map file system of `check` with the test libraries, installed as
@@ -297,7 +298,13 @@ fn read_command_line(args: &[String]) -> CommandLine {
 
 /// The check of `check` on `fs` in `cwd`, with the default libraries in
 /// `lib_path`.
-fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) -> CheckResult {
+fn run_check(
+    ast: &'static Ast,
+    check: &ProjectCheck,
+    fs: Rc<dyn Fs>,
+    cwd: String,
+    lib_path: &str,
+) -> CheckResult {
     // Go: execute/tsc.go tscCompilation, for `-p <config>` and options.
     let command_line = read_command_line(&check.args);
     let mut config_file_name = combine_paths(&cwd, &[command_line.project.as_str()]);
@@ -322,25 +329,29 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
             .extend_from_slice(format!("{text}\n").as_bytes());
     });
     let compiler_host = new_cached_fs_compiler_host(&cwd, fs.clone(), lib_path, Some(trace));
-    tsprogram::install_new_program(ProgramOptions {
-        host: compiler_host,
-        config,
-        typings_location: String::new(),
-        project_name: String::new(),
-        create_module_resolver: None,
-        skip_module_resolution: false,
-    })
+    tsprogram::install_new_program(
+        ast,
+        ProgramOptions {
+            host: compiler_host,
+            config,
+            typings_location: String::new(),
+            project_name: String::new(),
+            create_module_resolver: None,
+            skip_module_resolution: false,
+        },
+    )
     .unwrap_or_else(|message| panic!("cannot load the program: {message}"));
 
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors.
     let diagnostics = tsprogram::get_diagnostics_of_any_program(
+        ast,
         None,
-        &mut tsprogram::get_bind_diagnostics,
-        &mut tsprogram::get_semantic_diagnostics,
-        &mut tsprogram::get_global_diagnostics,
+        &mut |file| tsprogram::get_bind_diagnostics(ast, file),
+        &mut |file| tsprogram::get_semantic_diagnostics(ast, file),
+        &mut || tsprogram::get_global_diagnostics(ast),
         true,
     );
-    let diagnostics = tsprogram::sort_and_deduplicate_diagnostics(diagnostics);
+    let diagnostics = tsprogram::sort_and_deduplicate_diagnostics(ast, diagnostics);
 
     let writer: Writer = buffer.clone();
     let format_options = FormattingOptions {
@@ -350,9 +361,9 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
             use_case_sensitive_file_names: fs.use_case_sensitive_file_names(),
         },
     };
-    write_format_diagnostics_to(&writer, &diagnostics, &format_options);
+    write_format_diagnostics_to(ast, &writer, &diagnostics, &format_options);
     if command_line.explain_files {
-        tsprogram::explain_files_relative_to(&mut *writer.borrow_mut(), &cwd);
+        tsprogram::explain_files_relative_to(ast, &mut *writer.borrow_mut(), &cwd);
     }
     drop(writer);
     let output = String::from_utf8(buffer.take()).expect("the writer keeps port form text");
@@ -366,9 +377,9 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
             .iter()
             .filter(|diagnostic| diagnostic.category() == Category::Error)
             .count() as u64,
-        symbols: count(tsprogram::symbol_count()),
-        types: count(tsprogram::type_count()),
-        instantiations: count(tsprogram::instantiation_count()),
+        symbols: count(tsprogram::symbol_count(ast)),
+        types: count(tsprogram::type_count(ast)),
+        instantiations: count(tsprogram::instantiation_count(ast)),
     }
 }
 

@@ -185,11 +185,11 @@ impl Checker {
                         let declarations = self.sym(param).declarations.clone();
                         let mut some = false;
                         for d in declarations {
-                            if is_parameter_declaration(d)
-                                && d.name().is_some()
-                                && is_binding_pattern(d.name())
+                            if is_parameter_declaration(self.ast, d)
+                                && d.name(self.ast).is_some()
+                                && is_binding_pattern(self.ast, d.name(self.ast))
                             {
-                                self.enter_new_scope_bind_pattern(d.name(), &mut adds);
+                                self.enter_new_scope_bind_pattern(d.name(self.ast), &mut adds);
                                 some = true;
                                 break;
                             }
@@ -215,7 +215,7 @@ impl Checker {
                     }
                     let type_param_name = self
                         .type_parameter_to_name(b, type_param)
-                        .text()
+                        .text(self.ast)
                         .to_string();
                     adds.push((type_param_name, self.ty(type_param).symbol));
                 }
@@ -241,8 +241,8 @@ impl Checker {
     // PORT: the Go closure returns after the first element it handles, and so
     // does this method.
     fn enter_new_scope_bind_pattern(&mut self, p: Node, adds: &mut Vec<(String, SymbolId)>) {
-        if let Some(e) = p.elements().iter().next() {
-            match e.kind() {
+        if let Some(e) = p.elements(self.ast).iter().next() {
+            match e.kind(self.ast) {
                 SyntaxKind::OmittedExpression => {}
                 SyntaxKind::BindingElement => self.enter_new_scope_bind_element(e, adds),
                 _ => panic!("Unhandled binding element kind"),
@@ -252,8 +252,8 @@ impl Checker {
 
     // Go: checker/nodebuilderscopes.go:198 bindElementWorker (closure in enterNewScope)
     fn enter_new_scope_bind_element(&mut self, e: Node, adds: &mut Vec<(String, SymbolId)>) {
-        if e.name().is_some() && is_binding_pattern(e.name()) {
-            self.enter_new_scope_bind_pattern(e.name(), adds);
+        if e.name(self.ast).is_some() && is_binding_pattern(self.ast, e.name(self.ast)) {
+            self.enter_new_scope_bind_pattern(e.name(self.ast), adds);
             return;
         }
         let symbol = self.get_symbol_of_declaration(e);
@@ -279,16 +279,16 @@ impl Checker {
             existing_fake_scope = enclosing_declaration;
         }
         if existing_fake_scope.is_nil()
-            && enclosing_declaration.parent().is_some()
-            && is_fake_scope_of_kind(b, enclosing_declaration.parent(), kind)
+            && enclosing_declaration.parent(self.ast).is_some()
+            && is_fake_scope_of_kind(b, enclosing_declaration.parent(self.ast), kind)
         {
-            existing_fake_scope = enclosing_declaration.parent();
+            existing_fake_scope = enclosing_declaration.parent(self.ast);
         }
-        go_assert!(existing_fake_scope.is_nil() || is_block(existing_fake_scope));
+        go_assert!(existing_fake_scope.is_nil() || is_block(self.ast, existing_fake_scope));
 
         let mut locals = SymbolTable::NIL;
         if existing_fake_scope.is_some() {
-            locals = existing_fake_scope.locals();
+            locals = existing_fake_scope.locals(self.ast);
         }
         if locals.is_nil() {
             locals = self.symbols.new_table();
@@ -323,8 +323,8 @@ impl Checker {
                 .links
                 .get(fake_scope)
                 .fake_scope_for_signature_declaration = Some(kind.to_string());
-            set_node_locals(fake_scope, locals);
-            set_node_parent(fake_scope, enclosing_declaration);
+            set_node_locals(self.ast, fake_scope, locals);
+            set_node_parent(self.ast, fake_scope, enclosing_declaration);
             ctx.borrow_mut().enclosing_declaration = fake_scope;
             None
         } else {

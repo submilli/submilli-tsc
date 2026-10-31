@@ -1229,7 +1229,7 @@ pub fn pin_print_scope() {
 /// True when `n` is a node of the print owner: a node of the open print
 /// call.
 #[must_use]
-pub fn is_print_node(n: Node) -> bool {
+pub fn is_print_node(ast: &Ast, n: Node) -> bool {
     is_synthetic_node(n)
         && ARENA.with(|a| {
             a.borrow()
@@ -1460,7 +1460,7 @@ pub fn enter_base_synthetic_owner() -> SyntheticOwnerScope {
 /// (`free_dead_aliases`). Open it around code whose nodes a cache keeps for
 /// as long as `n` lives: lazy JSDoc.
 #[must_use = "new entries go to the file version only while the scope lives"]
-pub fn enter_file_synthetic_owner(n: Node) -> SyntheticOwnerScope {
+pub fn enter_file_synthetic_owner(ast: &Ast, n: Node) -> SyntheticOwnerScope {
     let owner = ARENA.with(|a| {
         let mut a = a.borrow_mut();
         if a.owners.is_empty() {
@@ -1552,21 +1552,21 @@ pub fn is_synthetic_node(n: Node) -> bool {
 // nodes, through their alias slots).
 #[inline]
 #[must_use]
-pub fn resolve_synthetic_id(id: crate::astdata::NodeId) -> Node {
+pub fn resolve_synthetic_id(ast: &Ast, id: crate::astdata::NodeId) -> Node {
     ARENA.with(|a| a.borrow().resolve(id.index()))
 }
 
 /// Reads the node slot of a synthetic handle.
-fn with_node<R>(n: Node, f: impl FnOnce(&SyntheticNode) -> R) -> R {
+fn with_node<R>(ast: &Ast, n: Node, f: impl FnOnce(&SyntheticNode) -> R) -> R {
     ARENA.with(|a| f(a.borrow().node_inline(n)))
 }
 
 /// Writes the node slot of a synthetic handle. Panics on a parsed node.
-fn with_node_mut<R>(n: Node, f: impl FnOnce(&mut SyntheticNode) -> R) -> R {
+fn with_node_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut SyntheticNode) -> R) -> R {
     assert!(
         is_synthetic_node(n),
         "cannot mutate a parsed node (kind {:?})",
-        n.kind()
+        n.kind(ast)
     );
     ARENA.with(|a| match a.borrow_mut().slot_mut(slot_index(n)) {
         Slot::Node(s) => f(s),
@@ -1600,7 +1600,7 @@ impl std::ops::Deref for HeldNode {
 /// the arena, so the reader can make and change synthetic nodes.
 #[cold]
 #[inline(never)]
-fn synthetic_ast_node(n: Node) -> HeldNode {
+fn synthetic_ast_node(ast: &Ast, n: Node) -> HeldNode {
     ARENA.with(|a| {
         let a = a.borrow();
         let i = a.node_inline(n).data as usize;
@@ -1626,11 +1626,11 @@ fn synthetic_ast_node(n: Node) -> HeldNode {
 // call sites, the binder's child walks among them.
 #[inline(always)]
 #[must_use]
-pub fn static_ast_node(n: Node) -> Option<NodeData<'static>> {
+pub fn static_ast_node(ast: &Ast, n: Node) -> Option<NodeData<'static>> {
     assert!(n.is_some(), "nil node dereference");
-    match frozen_store_ast_node(n) {
+    match frozen_store_ast_node(ast, n) {
         Some(node) => Some(node),
-        None => static_ast_node_slow(n),
+        None => static_ast_node_slow(ast, n),
     }
 }
 
@@ -1641,11 +1641,11 @@ pub fn static_ast_node(n: Node) -> Option<NodeData<'static>> {
 /// it). Panics for any other node.
 #[cold]
 #[inline(never)]
-fn static_ast_node_slow(n: Node) -> Option<NodeData<'static>> {
+fn static_ast_node_slow(ast: &Ast, n: Node) -> Option<NodeData<'static>> {
     if n.file_index() == SYNTHETIC_NODE_FILE {
         return None;
     }
-    match crate::ast::store::static_store_node(n) {
+    match crate::ast::store::static_store_node(ast, n) {
         StaticNode::Static(node) => Some(node),
         StaticNode::Scoped => None,
         StaticNode::NoStore => panic!("node {n:?} is not synthetic and has no store"),
@@ -1665,8 +1665,8 @@ pub type LoadedData = Option<NodeData<'static>>;
 /// freeable parse owns (see `LoadedData`). Panics on a synthetic node.
 #[inline]
 #[must_use]
-pub fn parsed_node_data(n: Node) -> LoadedData {
-    match static_ast_node(n) {
+pub fn parsed_node_data(ast: &Ast, n: Node) -> LoadedData {
+    match static_ast_node(ast, n) {
         Some(data) => Some(data),
         None => {
             assert!(
@@ -1685,13 +1685,13 @@ pub fn parsed_node_data(n: Node) -> LoadedData {
 /// store, so `f` can make and change nodes. Hot node reads use the
 /// `with_data!` macro instead.
 #[inline]
-pub fn with_ast_data<R>(n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
+pub fn with_ast_data<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
     // One call of `f`, so a small `f` is inlined (see `with_data!`).
     let scoped;
-    let data = match static_ast_node(n) {
+    let data = match static_ast_node(ast, n) {
         Some(data) => data,
         None => {
-            scoped = scoped_ast_node(n);
+            scoped = scoped_ast_node(ast, n);
             scoped.data()
         }
     };
@@ -1721,11 +1721,11 @@ impl ScopedNode {
 /// `ScopedNode` of non-nil node `n`, which has no `'static` node.
 #[cold]
 #[inline(never)]
-fn scoped_ast_node(n: Node) -> ScopedNode {
+fn scoped_ast_node(ast: &Ast, n: Node) -> ScopedNode {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        ScopedNode::Synthetic(synthetic_ast_node(n))
+        ScopedNode::Synthetic(synthetic_ast_node(ast, n))
     } else {
-        ScopedNode::Store(crate::ast::store::held_store_node(n))
+        ScopedNode::Store(crate::ast::store::held_store_node(ast, n))
     }
 }
 
@@ -1734,12 +1734,12 @@ fn scoped_ast_node(n: Node) -> ScopedNode {
 /// node is held, so `f` can make and change nodes.
 #[cold]
 #[inline(never)]
-pub fn with_scoped_ast_node<R>(n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
+pub fn with_scoped_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
     // A synthetic id is never a hot file.
-    if crate::ast::store::is_hot_store_node(n) {
-        return crate::ast::store::with_hot_store_node(n, f);
+    if crate::ast::store::is_hot_store_node(ast, n) {
+        return crate::ast::store::with_hot_store_node(ast, n, f);
     }
-    with_held_ast_node(n, f)
+    with_held_ast_node(ast, n, f)
 }
 
 /// `with_scoped_ast_node` for a node that is not of the hot file version.
@@ -1747,8 +1747,8 @@ pub fn with_scoped_ast_node<R>(n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R 
 // registers.
 #[cold]
 #[inline(never)]
-fn with_held_ast_node<R>(n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
-    f(scoped_ast_node(n).data())
+fn with_held_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
+    f(scoped_ast_node(ast, n).data())
 }
 
 /// `with_scoped_ast_node` for a field read (`with_data!`): `f` must not
@@ -1757,11 +1757,11 @@ fn with_held_ast_node<R>(n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
 /// chunk or pin clone (`ast::with_scoped_store_node`).
 #[cold]
 #[inline(never)]
-pub fn read_scoped_ast_node<R>(n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
+pub fn read_scoped_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        return f(synthetic_ast_node(n).data.view());
+        return f(synthetic_ast_node(ast, n).data.view());
     }
-    crate::ast::store::with_scoped_store_node(n, f)
+    crate::ast::store::with_scoped_store_node(ast, n, f)
 }
 
 /// `static_tier_ast_node` with the list table of the data (the `list_of!`
@@ -1769,32 +1769,33 @@ pub fn read_scoped_ast_node<R>(n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R 
 #[inline]
 #[must_use]
 pub fn static_tier_ast_node_lists(
+    ast: &Ast,
     n: Node,
 ) -> Option<(
     NodeData<'static>,
     &'static [&'static crate::ast::store::StaticList],
 )> {
     assert!(n.is_some(), "nil node dereference");
-    crate::ast::store::frozen_store_ast_node_lists(n)
+    crate::ast::store::frozen_store_ast_node_lists(ast, n)
 }
 
 /// The `NodeList` handle of list field `l` of the node data of node `n`,
 /// parsed or synthetic (astshrink1: node data names a list by its index in
 /// the list table of its owner).
 #[must_use]
-pub fn data_list(n: Node, l: crate::astdata::NodeList) -> NodeList {
+pub fn data_list(ast: &Ast, n: Node, l: crate::astdata::NodeList) -> NodeList {
     if n.file_index() == SYNTHETIC_NODE_FILE {
         return NodeList::synthetic(SyntheticList {
             index: l.index() as u32,
         });
     }
-    crate::ast::store::store_data_list(n, l)
+    crate::ast::store::store_data_list(ast, n, l)
 }
 
 /// `data_list` for a modifier list field.
 #[must_use]
-pub fn data_modifiers(n: Node, m: crate::astdata::ModifierList) -> ModifierList {
-    let list = data_list(n, m.list);
+pub fn data_modifiers(ast: &Ast, n: Node, m: crate::astdata::ModifierList) -> ModifierList {
+    let list = data_list(ast, n, m.list);
     if let Some(l) = list.static_list() {
         return ModifierList::from_static(list.file(), l);
     }
@@ -1810,9 +1811,9 @@ pub fn data_modifiers(n: Node, m: crate::astdata::ModifierList) -> ModifierList 
 /// so nil panics.
 #[inline]
 #[must_use]
-pub fn static_tier_ast_node(n: Node) -> Option<NodeData<'static>> {
+pub fn static_tier_ast_node(ast: &Ast, n: Node) -> Option<NodeData<'static>> {
     assert!(n.is_some(), "nil node dereference");
-    frozen_store_ast_node(n)
+    frozen_store_ast_node(ast, n)
 }
 
 /// `read` on the node data of node `n` when it is not a node of a static
@@ -1826,24 +1827,24 @@ pub fn static_tier_ast_node(n: Node) -> Option<NodeData<'static>> {
 // twice.
 #[cold]
 #[inline(never)]
-pub fn read_ast_node_miss<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
+pub fn read_ast_node_miss<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
     // lsshells M3f: a node of the hot file version (a synthetic id never
     // is), with the other misses out of line, so this path saves few
     // registers.
-    if crate::ast::store::is_hot_store_node(n) {
-        return crate::ast::store::with_hot_store_node(n, read);
+    if crate::ast::store::is_hot_store_node(ast, n) {
+        return crate::ast::store::with_hot_store_node(ast, n, read);
     }
-    read_ast_node_cold(n, read)
+    read_ast_node_cold(ast, n, read)
 }
 
 /// `read_ast_node_miss` for a node that is not of the hot file version.
 #[cold]
 #[inline(never)]
-fn read_ast_node_cold<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
+fn read_ast_node_cold<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        return read(synthetic_ast_node(n).data.view());
+        return read(synthetic_ast_node(ast, n).data.view());
     }
-    crate::ast::store::read_store_node_miss(n, read)
+    crate::ast::store::read_store_node_miss(ast, n, read)
 }
 
 /// `$body` with `$d` bound to the astdata data (`NodeData<'_>`) of node `$n`,
@@ -1861,14 +1862,14 @@ fn read_ast_node_cold<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
 // multiprog. To write `$body` once instead, make this
 // `with_ast_data($n, |$d| $body)`; no call site changes.
 macro_rules! with_data {
-    ($n:expr, |$d:ident| $body:expr) => {{
+    ($ast:expr, $n:expr, |$d:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::synthetic::static_tier_ast_node(n__) {
+        match $crate::ast::synthetic::static_tier_ast_node($ast, n__) {
             Some(data__) => {
                 let $d: crate::astdata::NodeData<'_> = data__;
                 $body
             }
-            None => $crate::ast::synthetic::read_ast_node_miss(n__, |data__| {
+            None => $crate::ast::synthetic::read_ast_node_miss($ast, n__, |data__| {
                 let $d: crate::astdata::NodeData<'_> = data__;
                 $body
             }),
@@ -1884,9 +1885,9 @@ pub(crate) use with_data;
 /// store node, a node that a freeable parse owns) gets it as a `ListSel`,
 /// with the id of this site (`SelectorSite`).
 macro_rules! list_of {
-    ($n:expr, |$d:ident| $body:expr) => {{
+    ($ast:expr, $n:expr, |$d:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::synthetic::static_tier_ast_node_lists(n__) {
+        match $crate::ast::synthetic::static_tier_ast_node_lists($ast, n__) {
             Some((data__, lists__)) => {
                 let $d: crate::astdata::NodeData<'static> = data__;
                 let found: Option<Option<$crate::ast::synthetic::AnyList<'static>>> = $body;
@@ -1901,7 +1902,7 @@ macro_rules! list_of {
             None => {
                 static SITE: $crate::ast::synthetic::SelectorSite =
                     $crate::ast::synthetic::SelectorSite::new();
-                $crate::ast::synthetic::scoped_node_list_of(n__, &SITE, |$d| $body)
+                $crate::ast::synthetic::scoped_node_list_of($ast, n__, &SITE, |$d| $body)
             }
         }
     }};
@@ -1910,9 +1911,9 @@ pub(crate) use list_of;
 
 /// `list_of!` for a modifier list field.
 macro_rules! modifiers_of {
-    ($n:expr, |$d:ident| $body:expr) => {{
+    ($ast:expr, $n:expr, |$d:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::synthetic::static_tier_ast_node_lists(n__) {
+        match $crate::ast::synthetic::static_tier_ast_node_lists($ast, n__) {
             Some((data__, lists__)) => {
                 let $d: crate::astdata::NodeData<'static> = data__;
                 let found: Option<Option<$crate::ast::synthetic::AnyList<'static>>> = $body;
@@ -1927,7 +1928,7 @@ macro_rules! modifiers_of {
             None => {
                 static SITE: $crate::ast::synthetic::SelectorSite =
                     $crate::ast::synthetic::SelectorSite::new();
-                $crate::ast::synthetic::scoped_modifiers_of(n__, &SITE, |$d| $body)
+                $crate::ast::synthetic::scoped_modifiers_of($ast, n__, &SITE, |$d| $body)
             }
         }
     }};
@@ -2026,12 +2027,17 @@ impl Default for SelectorSite {
 #[cold]
 #[inline(never)]
 #[must_use]
-pub fn scoped_node_list_of(n: Node, site: &SelectorSite, sel: ListSel) -> Option<NodeList> {
+pub fn scoped_node_list_of(
+    ast: &Ast,
+    n: Node,
+    site: &SelectorSite,
+    sel: ListSel,
+) -> Option<NodeList> {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        return synthetic_node_list_of(n, sel);
+        return synthetic_node_list_of(ast, n, sel);
     }
     let file = n.file_index();
-    scoped_store_list_of(n, site.id(), sel).map(|found| match found {
+    scoped_store_list_of(ast, n, site.id(), sel).map(|found| match found {
         None => NodeList::NIL,
         Some(ScopedList::Static(l)) => NodeList::from_static(file, l),
         Some(ScopedList::Store(l)) => NodeList::store(l),
@@ -2043,12 +2049,17 @@ pub fn scoped_node_list_of(n: Node, site: &SelectorSite, sel: ListSel) -> Option
 #[cold]
 #[inline(never)]
 #[must_use]
-pub fn scoped_modifiers_of(n: Node, site: &SelectorSite, sel: ListSel) -> Option<ModifierList> {
+pub fn scoped_modifiers_of(
+    ast: &Ast,
+    n: Node,
+    site: &SelectorSite,
+    sel: ListSel,
+) -> Option<ModifierList> {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        return synthetic_modifiers_of(n, sel);
+        return synthetic_modifiers_of(ast, n, sel);
     }
     let file = n.file_index();
-    scoped_store_list_of(n, site.id(), sel).map(|found| match found {
+    scoped_store_list_of(ast, n, site.id(), sel).map(|found| match found {
         None => ModifierList::NIL,
         Some(ScopedList::Static(m)) => ModifierList::from_static(file, m),
         Some(ScopedList::Store(m)) => ModifierList::store(m),
@@ -2059,8 +2070,8 @@ pub fn scoped_modifiers_of(n: Node, site: &SelectorSite, sel: ListSel) -> Option
 #[cold]
 #[inline(never)]
 #[must_use]
-pub fn synthetic_node_list_of(n: Node, sel: ListSel) -> Option<NodeList> {
-    synthetic_list_of(n, sel).map(|l| match l {
+pub fn synthetic_node_list_of(ast: &Ast, n: Node, sel: ListSel) -> Option<NodeList> {
+    synthetic_list_of(ast, n, sel).map(|l| match l {
         Some(l) => NodeList::synthetic(l),
         None => NodeList::NIL,
     })
@@ -2070,8 +2081,8 @@ pub fn synthetic_node_list_of(n: Node, sel: ListSel) -> Option<NodeList> {
 #[cold]
 #[inline(never)]
 #[must_use]
-pub fn synthetic_modifiers_of(n: Node, sel: ListSel) -> Option<ModifierList> {
-    synthetic_list_of(n, sel).map(|m| match m {
+pub fn synthetic_modifiers_of(ast: &Ast, n: Node, sel: ListSel) -> Option<ModifierList> {
+    synthetic_list_of(ast, n, sel).map(|m| match m {
         Some(m) => ModifierList::synthetic(m),
         None => ModifierList::NIL,
     })
@@ -2086,8 +2097,12 @@ pub fn synthetic_modifiers_of(n: Node, sel: ListSel) -> Option<ModifierList> {
 // version) frees. `Node::text` returns `&'static str`, so the text is
 // interned instead.
 #[must_use]
-pub fn synthetic_text(n: Node, text: impl FnOnce(NodeData<'_>) -> Option<&str>) -> &'static str {
-    read_scoped_ast_node(n, |data| match text(data) {
+pub fn synthetic_text(
+    ast: &Ast,
+    n: Node,
+    text: impl FnOnce(NodeData<'_>) -> Option<&str>,
+) -> &'static str {
+    read_scoped_ast_node(ast, n, |data| match text(data) {
         Some(s) => Name::from(s).as_str(),
         None => "",
     })
@@ -2095,27 +2110,27 @@ pub fn synthetic_text(n: Node, text: impl FnOnce(NodeData<'_>) -> Option<&str>) 
 
 /// Hook for `Node::flags` on a synthetic node.
 #[must_use]
-pub fn synthetic_flags(n: Node) -> NodeFlags {
-    with_node(n, |s| s.flags)
+pub fn synthetic_flags(ast: &Ast, n: Node) -> NodeFlags {
+    with_node(ast, n, |s| s.flags)
 }
 
 /// Hook for `Node::parent` on a synthetic node.
 #[must_use]
-pub fn synthetic_parent(n: Node) -> Node {
-    with_node(n, |s| s.parent)
+pub fn synthetic_parent(ast: &Ast, n: Node) -> Node {
+    with_node(ast, n, |s| s.parent)
 }
 
 /// Hook for `Node::loc` on a synthetic node.
 #[must_use]
-pub fn synthetic_loc(n: Node) -> TextRange {
-    with_node(n, |s| s.loc)
+pub fn synthetic_loc(ast: &Ast, n: Node) -> TextRange {
+    with_node(ast, n, |s| s.loc)
 }
 
 /// Hook for `Node::kind` on a synthetic node. It reads the kind in the
 /// slot, so it does not look up the data entry or clone its chunk
 /// (`synthetic_ast_node`).
 #[must_use]
-pub fn synthetic_kind(n: Node) -> SyntaxKind {
+pub fn synthetic_kind(ast: &Ast, n: Node) -> SyntaxKind {
     ARENA.with(|a| {
         let a = a.borrow();
         let s = a.node_inline(n);
@@ -2126,8 +2141,8 @@ pub fn synthetic_kind(n: Node) -> SyntaxKind {
 
 /// The cached `Node::subtree_facts` of synthetic node `n`, if any.
 #[must_use]
-pub fn synthetic_subtree_facts(n: Node) -> Option<SubtreeFacts> {
-    with_node(n, |s| {
+pub fn synthetic_subtree_facts(ast: &Ast, n: Node) -> Option<SubtreeFacts> {
+    with_node(ast, n, |s| {
         s.facts
             .0
             .intersects(SubtreeFacts::COMPUTED)
@@ -2136,22 +2151,24 @@ pub fn synthetic_subtree_facts(n: Node) -> Option<SubtreeFacts> {
 }
 
 /// Caches `facts` as the `Node::subtree_facts` of synthetic node `n`.
-pub fn set_synthetic_subtree_facts(n: Node, facts: SubtreeFacts) {
-    with_node_mut(n, |s| s.facts = SlotFacts(facts | SubtreeFacts::COMPUTED));
+pub fn set_synthetic_subtree_facts(ast: &Ast, n: Node, facts: SubtreeFacts) {
+    with_node_mut(ast, n, |s| {
+        s.facts = SlotFacts(facts | SubtreeFacts::COMPUTED)
+    });
 }
 
 /// Hook for `Node::bind` on a synthetic node. The data belongs to the
 /// thread, so it is read by value.
 #[must_use]
-pub fn synthetic_bind(n: Node) -> NodeBindData {
-    with_node(n, |s| s.bind.as_deref().copied().unwrap_or(EMPTY_BIND))
+pub fn synthetic_bind(ast: &Ast, n: Node) -> NodeBindData {
+    with_node(ast, n, |s| s.bind.as_deref().copied().unwrap_or(EMPTY_BIND))
 }
 
 /// Go `node.AsSyntheticExpression().Type.(*Type)`.
 #[must_use]
-pub fn synthetic_expression_type(n: Node) -> TypeId {
-    debug_assert!(n.kind() == SyntaxKind::SyntheticExpression);
-    with_node(n, |s| s.synthetic_type)
+pub fn synthetic_expression_type(ast: &Ast, n: Node) -> TypeId {
+    debug_assert!(n.kind(ast) == SyntaxKind::SyntheticExpression);
+    with_node(ast, n, |s| s.synthetic_type)
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2171,7 +2188,7 @@ pub struct SyntheticList {
 /// The list field that `sel` finds in the data of synthetic node `n`. `None`
 /// when the data has no such field; `Some(None)` when it is Go `nil`.
 #[must_use]
-pub fn synthetic_list_of(n: Node, sel: ListSel) -> Option<Option<SyntheticList>> {
+pub fn synthetic_list_of(ast: &Ast, n: Node, sel: ListSel) -> Option<Option<SyntheticList>> {
     ARENA.with(|a| {
         let a = a.borrow();
         let data = a.node_inline(n).data;
@@ -2186,7 +2203,11 @@ pub fn synthetic_list_of(n: Node, sel: ListSel) -> Option<Option<SyntheticList>>
 /// Calls `f` with the list that `list` names. The arena stays borrowed while
 /// `f` runs, so `f` must not make or change
 /// synthetic nodes.
-pub fn with_synthetic_list<R>(list: SyntheticList, f: impl FnOnce(&SyntheticListData) -> R) -> R {
+pub fn with_synthetic_list<R>(
+    ast: &Ast,
+    list: SyntheticList,
+    f: impl FnOnce(&SyntheticListData) -> R,
+) -> R {
     ARENA.with(|a| f(a.borrow().list(list)))
 }
 
@@ -2194,7 +2215,7 @@ pub fn with_synthetic_list<R>(list: SyntheticList, f: impl FnOnce(&SyntheticList
 // SIZE (inlineout1): out of line, as `synthetic_list_node`.
 #[inline(never)]
 #[must_use]
-pub fn synthetic_list_len(list: SyntheticList) -> usize {
+pub fn synthetic_list_len(ast: &Ast, list: SyntheticList) -> usize {
     ARENA.with(|a| a.borrow().list(list).nodes.len())
 }
 
@@ -2208,6 +2229,7 @@ pub fn synthetic_list_len(list: SyntheticList) -> usize {
 // node it emits at once (`Printer::emit_property_signature`).
 #[must_use]
 pub fn synthetic_children<const N: usize>(
+    ast: &Ast,
     n: Node,
     pick: impl FnOnce(NodeData<'_>) -> Option<[Option<crate::astdata::NodeId>; N]>,
 ) -> Option<[Node; N]> {
@@ -2224,7 +2246,7 @@ pub fn synthetic_children<const N: usize>(
 // once per node (`synthetic_list_node`), and `NodeList::loc` once more; the
 // printer reads both for each list it emits (`Printer::emit_list_range`).
 #[must_use]
-pub fn synthetic_list_nodes_and_loc(list: SyntheticList) -> (Vec<Node>, TextRange) {
+pub fn synthetic_list_nodes_and_loc(ast: &Ast, list: SyntheticList) -> (Vec<Node>, TextRange) {
     ARENA.with(|a| {
         let a = a.borrow();
         let l = a.list(list);
@@ -2240,7 +2262,7 @@ pub fn synthetic_list_nodes_and_loc(list: SyntheticList) -> (Vec<Node>, TextRang
 // synthetic arm of each hot `NodeSlice::get`, which a check never takes.
 #[inline(never)]
 #[must_use]
-pub fn synthetic_list_node(list: SyntheticList, i: usize) -> Node {
+pub fn synthetic_list_node(ast: &Ast, list: SyntheticList, i: usize) -> Node {
     ARENA.with(|a| {
         let a = a.borrow();
         a.resolve(a.list(list).nodes[i].index())
@@ -2257,7 +2279,7 @@ pub fn synthetic_list_eq(x: SyntheticList, y: SyntheticList) -> bool {
 /// (`NodeList::list_ptr`). It stays the same while the owner of the list
 /// lives: list chunks do not move.
 #[must_use]
-pub fn synthetic_list_ptr(list: SyntheticList) -> *const () {
+pub fn synthetic_list_ptr(ast: &Ast, list: SyntheticList) -> *const () {
     ARENA.with(|a| std::ptr::from_ref(a.borrow().list(list)).cast())
 }
 
@@ -2265,8 +2287,8 @@ pub fn synthetic_list_ptr(list: SyntheticList) -> *const () {
 /// `NodeList::with_missing_marker`): a new empty factory list at the `Loc`
 /// of `list`, with the astdata `has_trailing_comma` bit set.
 #[must_use]
-pub fn synthetic_missing_list(list: SyntheticList) -> SyntheticList {
-    let range = with_synthetic_list(list, |l| l.range);
+pub fn synthetic_missing_list(ast: &Ast, list: SyntheticList) -> SyntheticList {
+    let range = with_synthetic_list(ast, list, |l| l.range);
     push_own_list(OwnList::List(SyntheticListData {
         range,
         nodes: Vec::new(),
@@ -2295,37 +2317,37 @@ fn push_own_list_in(print: bool, list: OwnList) -> SyntheticList {
 
 /// Go `node.Parent = parent`. Works on factory nodes and on nodes of a
 /// ported-parser file that is not finished.
-pub fn set_node_parent(n: Node, parent: Node) {
-    if is_store_node(n) {
-        return set_store_node_parent(n, parent);
+pub fn set_node_parent(ast: &Ast, n: Node, parent: Node) {
+    if is_store_node(ast, n) {
+        return set_store_node_parent(ast, n, parent);
     }
-    with_node_mut(n, |s| s.parent = parent);
+    with_node_mut(ast, n, |s| s.parent = parent);
 }
 
 /// Go `node.Loc = loc`.
-pub fn set_node_loc(n: Node, loc: TextRange) {
-    if is_store_node(n) {
-        return set_store_node_loc(n, loc);
+pub fn set_node_loc(ast: &Ast, n: Node, loc: TextRange) {
+    if is_store_node(ast, n) {
+        return set_store_node_loc(ast, n, loc);
     }
-    with_node_mut(n, |s| s.loc = loc);
+    with_node_mut(ast, n, |s| s.loc = loc);
 }
 
 /// Go `node.Flags = flags`.
-pub fn set_node_flags(n: Node, flags: NodeFlags) {
-    if is_store_node(n) {
-        return set_store_node_flags(n, flags);
+pub fn set_node_flags(ast: &Ast, n: Node, flags: NodeFlags) {
+    if is_store_node(ast, n) {
+        return set_store_node_flags(ast, n, flags);
     }
-    with_node_mut(n, |s| s.flags = flags);
+    with_node_mut(ast, n, |s| s.flags = flags);
 }
 
 /// Go `node.Flags |= flags`.
 // PERF: emitast2. One arena access for a synthetic node (the factory
 // `onCreate` hook), not a flag read and a flag write.
-pub fn add_node_flags(n: Node, flags: NodeFlags) {
-    if is_store_node(n) {
-        return set_store_node_flags(n, n.flags() | flags);
+pub fn add_node_flags(ast: &Ast, n: Node, flags: NodeFlags) {
+    if is_store_node(ast, n) {
+        return set_store_node_flags(ast, n, n.flags(ast) | flags);
     }
-    with_node_mut(n, |s| s.flags |= flags);
+    with_node_mut(ast, n, |s| s.flags |= flags);
 }
 
 /// Gives synthetic node `n` a new astdata node that `f` makes from the
@@ -2333,13 +2355,14 @@ pub fn add_node_flags(n: Node, flags: NodeFlags) {
 /// before (see `SyntheticNode::data`). The new one belongs to the owner of
 /// `n`. `f` must not make or change synthetic nodes.
 fn replace_synthetic_ast_node(
+    ast: &Ast,
     n: Node,
     f: impl FnOnce(&crate::astdata::Node) -> crate::astdata::Node,
 ) {
     assert!(
         is_synthetic_node(n),
         "cannot mutate a parsed node (kind {:?})",
-        n.kind()
+        n.kind(ast)
     );
     ARENA.with(|a| {
         let mut a = a.borrow_mut();
@@ -2361,11 +2384,11 @@ fn replace_synthetic_ast_node(
 /// nodes of a ported-parser file that is not finished.
 // PORT: astdata data is shared, so the node gets a new astdata node with the
 // same kind. Writes are rare.
-pub fn replace_node_data(n: Node, data: BoxedData) {
-    if is_store_node(n) {
-        return replace_store_node_data(n, data);
+pub fn replace_node_data(ast: &Ast, n: Node, data: BoxedData) {
+    if is_store_node(ast, n) {
+        return replace_store_node_data(ast, n, data);
     }
-    replace_synthetic_ast_node(n, |old| {
+    replace_synthetic_ast_node(ast, n, |old| {
         let kind = old.kind;
         debug_assert!(
             data.view().matches_syntax_kind(kind),
@@ -2391,10 +2414,10 @@ fn new_ts_node(kind: SyntaxKind, data: BoxedData) -> crate::astdata::Node {
 /// lists get the list; other kinds (also EnumMember and FunctionType, whose
 /// data has a modifiers field) do nothing, as in Go.
 // Go: ast/ast_generated.go:11904 (n *MutableNode) SetModifiers
-pub fn set_node_modifiers(n: Node, modifiers: ModifierList) {
+pub fn set_node_modifiers(ast: &Ast, n: Node, modifiers: ModifierList) {
     // astshrink1: the list goes into the list table of the node's owner.
-    let mods = node_modifiers_value(n, modifiers);
-    let mut data = with_ast_data(n, |d| d.to_boxed());
+    let mods = node_modifiers_value(ast, n, modifiers);
+    let mut data = with_ast_data(ast, n, |d| d.to_boxed());
     match &mut data {
         BoxedData::ArrowFunction(d) => d.modifiers = mods,
         BoxedData::ClassDeclaration(d) => d.modifiers = mods,
@@ -2428,33 +2451,35 @@ pub fn set_node_modifiers(n: Node, modifiers: ModifierList) {
         BoxedData::VariableStatement(d) => d.modifiers = mods,
         _ => return,
     }
-    replace_node_data(n, data);
+    replace_node_data(ast, n, data);
 }
 
 /// Changes the binder data of a factory node: Go
 /// `node.FlowNodeData().FlowNode = f`, `node.AsX().Symbol = s`, ...
-pub fn update_node_bind(n: Node, f: impl FnOnce(&mut NodeBindData)) {
-    with_node_mut(n, |s| f(s.bind.get_or_insert_with(|| Box::new(EMPTY_BIND))));
+pub fn update_node_bind(ast: &Ast, n: Node, f: impl FnOnce(&mut NodeBindData)) {
+    with_node_mut(ast, n, |s| {
+        f(s.bind.get_or_insert_with(|| Box::new(EMPTY_BIND)))
+    });
 }
 
 /// Go `node.FlowNodeData().FlowNode = flow`.
-pub fn set_node_flow_node(n: Node, flow: FlowNodeId) {
-    update_node_bind(n, |b| b.flow_node = flow);
+pub fn set_node_flow_node(ast: &Ast, n: Node, flow: FlowNodeId) {
+    update_node_bind(ast, n, |b| b.flow_node = flow);
 }
 
 /// Go `node.AsX().Symbol = symbol` (declaration data).
-pub fn set_node_symbol(n: Node, symbol: SymbolId) {
-    update_node_bind(n, |b| b.symbol = symbol);
+pub fn set_node_symbol(ast: &Ast, n: Node, symbol: SymbolId) {
+    update_node_bind(ast, n, |b| b.symbol = symbol);
 }
 
 /// Go `node.AsX().LocalSymbol = symbol`.
-pub fn set_node_local_symbol(n: Node, symbol: SymbolId) {
-    update_node_bind(n, |b| b.local_symbol = symbol);
+pub fn set_node_local_symbol(ast: &Ast, n: Node, symbol: SymbolId) {
+    update_node_bind(ast, n, |b| b.local_symbol = symbol);
 }
 
 /// Go `node.AsX().Locals = locals`.
-pub fn set_node_locals(n: Node, locals: SymbolTable) {
-    update_node_bind(n, |b| b.locals = locals);
+pub fn set_node_locals(ast: &Ast, n: Node, locals: SymbolTable) {
+    update_node_bind(ast, n, |b| b.locals = locals);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2504,8 +2529,8 @@ fn alloc_synthetic_node_in(print: bool, kind: SyntaxKind, data: BoxedData) -> No
 }
 
 /// Sets the Go `SyntheticExpression.Type` of a new node.
-pub(crate) fn set_synthetic_expression_type(n: Node, t: TypeId) {
-    with_node_mut(n, |s| s.synthetic_type = t);
+pub(crate) fn set_synthetic_expression_type(ast: &Ast, n: Node, t: TypeId) {
+    with_node_mut(ast, n, |s| s.synthetic_type = t);
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2513,20 +2538,24 @@ pub(crate) fn set_synthetic_expression_type(n: Node, t: TypeId) {
 // ──────────────────────────────────────────────────────────────────────
 
 /// Attaches the Go `ast.SourceFile` fields to a new factory SourceFile.
-pub(crate) fn set_synthetic_source_file_data(n: Node, data: SyntheticSourceFileData) {
-    debug_assert!(n.kind() == SyntaxKind::SourceFile);
-    with_node_mut(n, |s| s.source_file = Some(Box::new(data)));
+pub(crate) fn set_synthetic_source_file_data(ast: &Ast, n: Node, data: SyntheticSourceFileData) {
+    debug_assert!(n.kind(ast) == SyntaxKind::SourceFile);
+    with_node_mut(ast, n, |s| s.source_file = Some(Box::new(data)));
 }
 
 /// True when `n` is a SourceFile that the factory made.
 #[must_use]
-pub fn is_synthetic_source_file(n: Node) -> bool {
-    is_synthetic_node(n) && with_node(n, |s| s.source_file.is_some())
+pub fn is_synthetic_source_file(ast: &Ast, n: Node) -> bool {
+    is_synthetic_node(n) && with_node(ast, n, |s| s.source_file.is_some())
 }
 
 /// Reads the Go `ast.SourceFile` fields of a factory SourceFile.
-pub fn with_synthetic_source_file<R>(n: Node, f: impl FnOnce(&SyntheticSourceFileData) -> R) -> R {
-    with_node(n, |s| {
+pub fn with_synthetic_source_file<R>(
+    ast: &Ast,
+    n: Node,
+    f: impl FnOnce(&SyntheticSourceFileData) -> R,
+) -> R {
+    with_node(ast, n, |s| {
         f(s.source_file
             .as_deref()
             .expect("node is not a factory SourceFile"))
@@ -2537,10 +2566,11 @@ pub fn with_synthetic_source_file<R>(n: Node, f: impl FnOnce(&SyntheticSourceFil
 /// (`file.AsSourceFile().IsDeclarationFile = true`, ...). Panics on a
 /// parsed SourceFile (see the module comment).
 pub fn update_synthetic_source_file<R>(
+    ast: &Ast,
     n: Node,
     f: impl FnOnce(&mut SyntheticSourceFileData) -> R,
 ) -> R {
-    with_node_mut(n, |s| {
+    with_node_mut(ast, n, |s| {
         f(s.source_file
             .as_deref_mut()
             .expect("node is not a factory SourceFile"))
@@ -2549,14 +2579,14 @@ pub fn update_synthetic_source_file<R>(
 
 /// Go `file.Text()` of a factory SourceFile.
 #[must_use]
-pub fn synthetic_source_file_text(n: Node) -> FileText {
-    with_synthetic_source_file(n, |d| d.text.clone())
+pub fn synthetic_source_file_text(ast: &Ast, n: Node) -> FileText {
+    with_synthetic_source_file(ast, n, |d| d.text.clone())
 }
 
 /// Go `file.FileName()` of a factory SourceFile.
 #[must_use]
-pub fn synthetic_source_file_file_name(n: Node) -> &'static str {
-    with_synthetic_source_file(n, |d| d.file_name)
+pub fn synthetic_source_file_file_name(ast: &Ast, n: Node) -> &'static str {
+    with_synthetic_source_file(ast, n, |d| d.file_name)
 }
 
 /// Go `file.AsSourceFile().ReferencedFiles`, `TypeReferenceDirectives` and
@@ -2565,15 +2595,15 @@ pub fn synthetic_source_file_file_name(n: Node) -> &'static str {
 // PORT: `SourceFileInfo` is `&'static` for parsed files only, so readers that
 // must also see a factory SourceFile use this copy.
 #[must_use]
-pub fn source_file_parser_fields(file: Node) -> SyntheticSourceFileData {
+pub fn source_file_parser_fields(ast: &Ast, file: Node) -> SyntheticSourceFileData {
     if is_synthetic_node(file) {
-        return with_synthetic_source_file(file, Clone::clone);
+        return with_synthetic_source_file(ast, file, Clone::clone);
     }
-    let info = source_file_info(file);
+    let info = source_file_info(ast, file);
     SyntheticSourceFileData {
-        file_name: source_file_file_name(file),
+        file_name: source_file_file_name(ast, file),
         path: info.path.clone(),
-        text: source_file_text(file),
+        text: source_file_text(ast, file),
         script_kind: info.script_kind,
         is_declaration_file: info.is_declaration_file,
         uses_uri_style_node_core_modules: info.uses_uri_style_node_core_modules,
@@ -2592,10 +2622,10 @@ pub fn source_file_parser_fields(file: Node) -> SyntheticSourceFileData {
 // Go: ast/ast.go:2719 (node *SourceFile) copyFrom
 /// Copies the parser fields of `other` (parsed or factory-made) to the
 /// factory SourceFile `node`.
-pub fn source_file_copy_from(node: Node, other: Node) {
+pub fn source_file_copy_from(ast: &Ast, node: Node, other: Node) {
     // Do not copy fields set by NewSourceFile (Text, FileName, Path, or Statements)
-    let o = source_file_parser_fields(other);
-    update_synthetic_source_file(node, |d| {
+    let o = source_file_parser_fields(ast, other);
+    update_synthetic_source_file(ast, node, |d| {
         d.script_kind = o.script_kind;
         d.is_declaration_file = o.is_declaration_file;
         d.uses_uri_style_node_core_modules = o.uses_uri_style_node_core_modules;
@@ -2609,7 +2639,7 @@ pub fn source_file_copy_from(node: Node, other: Node) {
         d.lib_reference_directives = o.lib_reference_directives;
         d.external_module_indicator = o.external_module_indicator;
     });
-    set_node_flags(node, node.flags() | other.flags());
+    set_node_flags(ast, node, node.flags(ast) | other.flags(ast));
 }
 
 /// The synthetic-space id that stands for `n` inside synthetic `NodeData`.
@@ -2620,7 +2650,7 @@ pub fn source_file_copy_from(node: Node, other: Node) {
 // target never takes it.
 #[inline(never)]
 #[must_use]
-pub fn synthetic_child_id(n: Node) -> crate::astdata::NodeId {
+pub fn synthetic_child_id(ast: &Ast, n: Node) -> crate::astdata::NodeId {
     if n.is_nil() {
         return crate::astdata::NodeId::new(NIL_SLOT);
     }
@@ -2641,11 +2671,11 @@ pub fn synthetic_child_id(n: Node) -> crate::astdata::NodeId {
 
 /// Like `synthetic_child_id`, for astdata fields that are `Option<NodeId>`.
 #[must_use]
-pub fn synthetic_opt_child_id(n: Node) -> Option<crate::astdata::NodeId> {
+pub fn synthetic_opt_child_id(ast: &Ast, n: Node) -> Option<crate::astdata::NodeId> {
     if n.is_nil() {
         None
     } else {
-        Some(synthetic_child_id(n))
+        Some(synthetic_child_id(ast, n))
     }
 }
 
@@ -2665,6 +2695,7 @@ fn ts_range(loc: TextRange) -> crate::astdata::text::TextRange {
 
 /// The synthetic list over `nodes` at `loc`.
 fn ts_list(
+    ast: &Ast,
     nodes: &[Node],
     loc: TextRange,
     has_trailing_comma: bool,
@@ -2672,7 +2703,7 @@ fn ts_list(
 ) -> SyntheticListData {
     SyntheticListData {
         range: ts_range(loc),
-        nodes: nodes.iter().map(|&n| synthetic_child_id(n)).collect(),
+        nodes: nodes.iter().map(|&n| synthetic_child_id(ast, n)).collect(),
         has_trailing_comma,
         flags,
     }
@@ -2682,8 +2713,8 @@ fn ts_list(
 // PORT: Go list `Loc` is mutable; here a synthetic list fixes its `Loc` at
 // creation. Callers that set `list.Loc` later pass it here instead.
 #[must_use]
-pub fn new_synthetic_node_list(nodes: &[Node], loc: TextRange) -> NodeList {
-    new_synthetic_node_list_in(false, nodes, loc)
+pub fn new_synthetic_node_list(ast: &Ast, nodes: &[Node], loc: TextRange) -> NodeList {
+    new_synthetic_node_list_in(ast, false, nodes, loc)
 }
 
 /// `new_synthetic_node_list`; with `print` (a to-string factory), in a
@@ -2692,23 +2723,39 @@ pub fn new_synthetic_node_list(nodes: &[Node], loc: TextRange) -> NodeList {
 // SIZE (inlineout1): out of line, as `alloc_synthetic_node_in`.
 #[inline(never)]
 #[must_use]
-pub fn new_synthetic_node_list_in(print: bool, nodes: &[Node], loc: TextRange) -> NodeList {
-    let list = ts_list(nodes, loc, false, crate::astdata::ModifierFlags::default());
+pub fn new_synthetic_node_list_in(
+    ast: &Ast,
+    print: bool,
+    nodes: &[Node],
+    loc: TextRange,
+) -> NodeList {
+    let list = ts_list(
+        ast,
+        nodes,
+        loc,
+        false,
+        crate::astdata::ModifierFlags::default(),
+    );
     NodeList::synthetic(push_own_list_in(print, OwnList::List(list)))
 }
 
 /// Go `f.NewModifierList(nodes)` with a given `Loc`. `modifier_flags()` in
 /// node.rs recomputes `ModifiersToFlags(nodes)`, as the Go factory does.
 #[must_use]
-pub fn new_synthetic_modifier_list(nodes: &[Node], loc: TextRange) -> ModifierList {
-    new_synthetic_modifier_list_in(false, nodes, loc)
+pub fn new_synthetic_modifier_list(ast: &Ast, nodes: &[Node], loc: TextRange) -> ModifierList {
+    new_synthetic_modifier_list_in(ast, false, nodes, loc)
 }
 
 /// `new_synthetic_modifier_list` (`print`: see `new_synthetic_node_list_in`).
 #[must_use]
-pub fn new_synthetic_modifier_list_in(print: bool, nodes: &[Node], loc: TextRange) -> ModifierList {
-    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(nodes).0 as u32);
-    let list = ts_list(nodes, loc, false, flags);
+pub fn new_synthetic_modifier_list_in(
+    ast: &Ast,
+    print: bool,
+    nodes: &[Node],
+    loc: TextRange,
+) -> ModifierList {
+    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, nodes).0 as u32);
+    let list = ts_list(ast, nodes, loc, false, flags);
     ModifierList::synthetic(push_own_list_in(print, OwnList::List(list)))
 }
 
@@ -2723,24 +2770,29 @@ pub fn new_synthetic_modifier_list_in(print: bool, nodes: &[Node], loc: TextRang
 // SIZE (inlineout1): out of line, as `alloc_synthetic_node_in`.
 #[inline(never)]
 #[must_use]
-pub fn synthetic_list_value(print: bool, list: NodeList) -> Option<crate::astdata::NodeList> {
-    let copy = list_copy(list)?;
+pub fn synthetic_list_value(
+    ast: &Ast,
+    print: bool,
+    list: NodeList,
+) -> Option<crate::astdata::NodeList> {
+    let copy = list_copy(ast, list)?;
     Some(own_list_field(print, copy))
 }
 
 /// The list that a list value copies, or `None` for Go `nil`.
-fn list_copy(list: NodeList) -> Option<SyntheticListData> {
+fn list_copy(ast: &Ast, list: NodeList) -> Option<SyntheticListData> {
     if list.is_nil() {
         return None;
     }
     Some(match list.synthetic_list() {
-        Some(l) => with_synthetic_list(l, SyntheticListData::clone),
+        Some(l) => with_synthetic_list(ast, l, SyntheticListData::clone),
         None => {
-            let nodes = list.nodes().to_vec();
+            let nodes = list.nodes(ast).to_vec();
             ts_list(
+                ast,
                 &nodes,
-                list.loc(),
-                list.stored_trailing_comma(),
+                list.loc(ast),
+                list.stored_trailing_comma(ast),
                 crate::astdata::ModifierFlags::default(),
             )
         }
@@ -2753,9 +2805,13 @@ fn list_copy(list: NodeList) -> Option<SyntheticListData> {
 // SIZE (inlineout1): out of line, as `alloc_synthetic_node_in`.
 #[inline(never)]
 #[must_use]
-pub fn synthetic_req_list_value(print: bool, list: NodeList) -> crate::astdata::NodeList {
-    synthetic_list_value(print, list).unwrap_or_else(|| {
-        let empty = ts_list(&[], TextRange::undefined(), false, Default::default());
+pub fn synthetic_req_list_value(
+    ast: &Ast,
+    print: bool,
+    list: NodeList,
+) -> crate::astdata::NodeList {
+    synthetic_list_value(ast, print, list).unwrap_or_else(|| {
+        let empty = ts_list(ast, &[], TextRange::undefined(), false, Default::default());
         own_list_field(print, empty)
     })
 }
@@ -2764,10 +2820,11 @@ pub fn synthetic_req_list_value(print: bool, list: NodeList) -> crate::astdata::
 /// `synthetic_list_value`).
 #[must_use]
 pub fn synthetic_modifiers_value(
+    ast: &Ast,
     print: bool,
     modifiers: ModifierList,
 ) -> Option<crate::astdata::ModifierList> {
-    let copy = modifiers_copy(modifiers)?;
+    let copy = modifiers_copy(ast, modifiers)?;
     Some(crate::astdata::ModifierList {
         list: own_list_field(print, copy),
     })
@@ -2783,19 +2840,20 @@ pub fn synthetic_modifiers_value(
 /// A modifiers field of the new data of node `n` (`set_node_modifiers`).
 #[must_use]
 pub fn node_modifiers_value(
+    ast: &Ast,
     n: Node,
     modifiers: ModifierList,
 ) -> Option<crate::astdata::ModifierList> {
-    if is_store_node(n) {
-        return crate::ast::store::store_modifiers_value(n.file_index(), modifiers);
+    if is_store_node(ast, n) {
+        return crate::ast::store::store_modifiers_value(ast, n.file_index(), modifiers);
     }
     Some(crate::astdata::ModifierList {
-        list: push_node_owner_list(n, modifiers_copy(modifiers)?),
+        list: push_node_owner_list(ast, n, modifiers_copy(ast, modifiers)?),
     })
 }
 
 /// Adds `list` to the arena in the owner of synthetic node `n`.
-fn push_node_owner_list(n: Node, list: SyntheticListData) -> crate::astdata::NodeList {
+fn push_node_owner_list(ast: &Ast, n: Node, list: SyntheticListData) -> crate::astdata::NodeList {
     let index = ARENA.with(|a| {
         let mut a = a.borrow_mut();
         let owner = a.slot_owner(slot_index(n));
@@ -2805,19 +2863,20 @@ fn push_node_owner_list(n: Node, list: SyntheticListData) -> crate::astdata::Nod
 }
 
 /// The list that a modifier list value copies, or `None` for Go `nil`.
-fn modifiers_copy(modifiers: ModifierList) -> Option<SyntheticListData> {
+fn modifiers_copy(ast: &Ast, modifiers: ModifierList) -> Option<SyntheticListData> {
     if modifiers.is_nil() {
         return None;
     }
     Some(match modifiers.synthetic_list() {
-        Some(m) => with_synthetic_list(m, SyntheticListData::clone),
+        Some(m) => with_synthetic_list(ast, m, SyntheticListData::clone),
         None => {
-            let nodes = modifiers.nodes().to_vec();
+            let nodes = modifiers.nodes(ast).to_vec();
             ts_list(
+                ast,
                 &nodes,
-                modifiers.loc(),
-                modifiers.node_list().stored_trailing_comma(),
-                crate::astdata::ModifierFlags(modifiers_to_flags(&nodes).0 as u32),
+                modifiers.loc(ast),
+                modifiers.node_list().stored_trailing_comma(ast),
+                crate::astdata::ModifierFlags(modifiers_to_flags(ast, &nodes).0 as u32),
             )
         }
     })
@@ -2836,27 +2895,28 @@ mod tests {
     // the nodes it made.
     #[test]
     fn synthetic_lists_keep_go_pointer_identity_until_freed() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let a = f.new_identifier("a");
             let statements = f.new_node_list(&[a]);
             let block = f.new_block(statements, false);
 
             // Reads of one list field give one list. The node data holds a
             // copy of the factory list (`synthetic_list_value`).
-            let read = block.statement_list();
-            assert_eq!(read, block.statement_list());
-            assert_eq!(read.list_ptr(), block.statement_list().list_ptr());
+            let read = block.statement_list(ast);
+            assert_eq!(read, block.statement_list(ast));
+            assert_eq!(read.list_ptr(ast), block.statement_list(ast).list_ptr(ast));
             assert_ne!(read, statements);
-            assert_eq!(read.nodes().to_vec(), vec![a]);
-            assert_eq!(a.text(), "a");
+            assert_eq!(read.nodes(ast).to_vec(), vec![a]);
+            assert_eq!(a.text(ast), "a");
 
             // A data write of a copy of the data keeps the list: node data
             // names its list by index (astshrink1), as a Go struct copy keeps
             // its `*NodeList` pointer. The old handle still reads the list.
-            replace_node_data(block, with_ast_data(block, |d| d.to_boxed()));
-            assert_eq!(block.statement_list(), read);
-            assert_eq!(read.nodes().get(0), a);
+            replace_node_data(ast, block, with_ast_data(ast, block, |d| d.to_boxed()));
+            assert_eq!(block.statement_list(ast), read);
+            assert_eq!(read.nodes(ast).get(0), a);
 
             assert!(synthetic_slot_count() > 1);
             free_synthetic_nodes();
@@ -2870,23 +2930,24 @@ mod tests {
     // earlier entry, and a read that holds a node can make more nodes.
     #[test]
     fn synthetic_entries_stay_in_place_across_chunks() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let first = f.new_identifier("first");
             let list = f.new_node_list(&[first]);
-            let ptr = list.list_ptr();
-            let last = with_ast_data(first, |_| {
+            let ptr = list.list_ptr(ast);
+            let last = with_ast_data(ast, first, |_| {
                 let mut last = NodeList::NIL;
                 for i in 0..2 * DATA_CHUNK.max(LIST_CHUNK) {
                     last = f.new_node_list(&[f.new_identifier(format!("n{i}"))]);
                 }
                 last
             });
-            assert_eq!(list.list_ptr(), ptr);
-            assert_eq!(list.nodes().to_vec(), vec![first]);
-            assert_eq!(first.text(), "first");
+            assert_eq!(list.list_ptr(ast), ptr);
+            assert_eq!(list.nodes(ast).to_vec(), vec![first]);
+            assert_eq!(first.text(ast), "first");
             let last_text = format!("n{}", 2 * DATA_CHUNK.max(LIST_CHUNK) - 1);
-            assert_eq!(last.nodes().get(0).text(), last_text);
+            assert_eq!(last.nodes(ast).get(0).text(ast), last_text);
 
             free_synthetic_nodes();
         })
@@ -2908,13 +2969,14 @@ mod tests {
     // a new index.
     #[test]
     fn program_owner_frees_its_entries() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
             let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
                 id: next_program_id(),
                 options: std::sync::Arc::default(),
                 state: std::sync::OnceLock::new(),
             }));
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let base = f.new_identifier("base");
             let base_slots = synthetic_live_slot_count();
 
@@ -2924,28 +2986,31 @@ mod tests {
                 let statement = f.new_expression_statement(base);
                 let list = f.new_node_list(&[statement]);
                 let block = f.new_block(list, false);
-                assert_eq!(block.statement_list(), block.statement_list());
-                assert_eq!(block.statement_list().nodes().to_vec(), vec![statement]);
-                assert_eq!(list.nodes().to_vec(), vec![statement]);
+                assert_eq!(block.statement_list(ast), block.statement_list(ast));
+                assert_eq!(
+                    block.statement_list(ast).nodes(ast).to_vec(),
+                    vec![statement]
+                );
+                assert_eq!(list.nodes(ast).to_vec(), vec![statement]);
                 // A data write goes to the owner of the node: the base.
-                replace_node_data(base, with_ast_data(base, |d| d.to_boxed()));
+                replace_node_data(ast, base, with_ast_data(ast, base, |d| d.to_boxed()));
                 assert!(synthetic_live_slot_count() > base_slots);
                 (statement, list, block)
             };
             free_synthetic_owner(program.id);
 
             assert_eq!(synthetic_live_slot_count(), base_slots);
-            assert_eq!(base.text(), "base");
-            let freed = std::panic::catch_unwind(|| block.kind())
+            assert_eq!(base.text(ast), "base");
+            let freed = std::panic::catch_unwind(|| block.kind(ast))
                 .expect_err("a node of a freed owner is read");
             assert_eq!(panic_message(&*freed), Some(FREED));
             let freed =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.nodes().to_vec()))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.nodes(ast).to_vec()))
                     .expect_err("a list of a freed owner is read");
             assert_eq!(panic_message(&*freed), Some(FREED));
             let fresh = f.new_identifier("fresh");
             assert!(fresh != statement && fresh != block);
-            assert_eq!(fresh.text(), "fresh");
+            assert_eq!(fresh.text(ast), "fresh");
 
             free_synthetic_nodes();
         })
@@ -2958,6 +3023,7 @@ mod tests {
     // `drop_garbage` (`gostd::local::drop_after_pause`).
     #[test]
     fn owner_chunks_wait_for_drop_garbage_after_a_client_pause() {
+        let ast = Ast::registry();
         use crate::gostd::local;
         std::thread::spawn(|| {
             let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
@@ -2967,7 +3033,7 @@ mod tests {
             }));
             local::keep_garbage();
             local::note_message_gap(std::time::Duration::from_millis(20));
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let base = f.new_identifier("base");
             let base_slots = synthetic_live_slot_count();
 
@@ -2979,10 +3045,10 @@ mod tests {
             free_synthetic_owner(program.id);
 
             assert_eq!(synthetic_live_slot_count(), base_slots);
-            let freed = std::panic::catch_unwind(|| owned.kind())
+            let freed = std::panic::catch_unwind(|| owned.kind(ast))
                 .expect_err("a node of a freed owner is read");
             assert_eq!(panic_message(&*freed), Some(FREED));
-            assert_eq!(base.text(), "base");
+            assert_eq!(base.text(ast), "base");
             assert_eq!(local::garbage_len(), 1, "the chunks do not wait");
             local::drop_garbage(|| false);
             assert_eq!(local::garbage_len(), 0);
@@ -2998,8 +3064,9 @@ mod tests {
     // case (a type parameter) gets the list.
     #[test]
     fn set_node_modifiers_skips_the_kinds_that_go_skips() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let mods = f.new_modifier_list(&[f.new_modifier(SyntaxKind::ExportKeyword)]);
             let member = f.new_enum_member(f.new_identifier("a"), Node::NIL);
             let any = f.new_keyword_type_node(SyntaxKind::AnyKeyword);
@@ -3012,11 +3079,11 @@ mod tests {
                 Node::NIL,
             );
             for n in [member, function_type, t] {
-                set_node_modifiers(n, mods);
+                set_node_modifiers(ast, n, mods);
             }
-            assert!(member.modifiers().is_nil());
-            assert!(function_type.modifiers().is_nil());
-            assert_eq!(t.modifiers().nodes().len(), 1);
+            assert!(member.modifiers(ast).is_nil());
+            assert!(function_type.modifiers(ast).is_nil());
+            assert_eq!(t.modifiers(ast).nodes(ast).len(), 1);
             free_synthetic_nodes();
         })
         .join()
@@ -3030,13 +3097,14 @@ mod tests {
     // after that file version or program version is freed.
     #[test]
     fn set_node_modifiers_puts_the_list_in_the_node_owner() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
             let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
                 id: next_program_id(),
                 options: std::sync::Arc::default(),
                 state: std::sync::OnceLock::new(),
             }));
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let export = f.new_modifier(SyntaxKind::ExportKeyword);
             let mods = f.new_modifier_list(&[export]);
             let member = |name: &str| {
@@ -3053,7 +3121,7 @@ mod tests {
             open_synthetic_owner(program.id);
             let program_node = {
                 let _program = enter_program(Some(program));
-                set_node_modifiers(in_program, mods);
+                set_node_modifiers(ast, in_program, mods);
                 let program_node = member("c");
                 // A file scope of a freeable file version (`alias_owner`).
                 let file = u32::MAX;
@@ -3063,22 +3131,25 @@ mod tests {
                 });
                 {
                     let _file = enter_owner_scope(OwnerKey::File(file));
-                    set_node_modifiers(in_file, mods);
-                    set_node_modifiers(program_node, mods);
+                    set_node_modifiers(ast, in_file, mods);
+                    set_node_modifiers(ast, program_node, mods);
                 }
                 // The file version dies (`free_dead_aliases`).
                 ARENA.with(|a| a.borrow_mut().free_file_owner(file));
                 program_node
             };
-            let read = |n: Node| read_panic(|| n.modifiers().nodes().to_vec());
+            let read = |n: Node| read_panic(|| n.modifiers(ast).nodes(ast).to_vec());
             assert_eq!(read(in_file), None);
-            assert_eq!(in_file.modifiers().nodes().to_vec(), vec![export]);
+            assert_eq!(in_file.modifiers(ast).nodes(ast).to_vec(), vec![export]);
             assert_eq!(read(program_node), None);
-            assert_eq!(program_node.modifiers().nodes().to_vec(), vec![export]);
+            assert_eq!(
+                program_node.modifiers(ast).nodes(ast).to_vec(),
+                vec![export]
+            );
 
             free_synthetic_owner(program.id);
             assert_eq!(read(in_program), None);
-            assert_eq!(in_program.modifiers().nodes().to_vec(), vec![export]);
+            assert_eq!(in_program.modifiers(ast).nodes(ast).to_vec(), vec![export]);
             free_synthetic_nodes();
         })
         .join()
@@ -3105,10 +3176,11 @@ mod tests {
     // factories and of earlier calls stay, and a handle is never used again.
     #[test]
     fn print_scope_frees_the_nodes_of_its_call() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let printer = NodeFactory::new();
+            let printer = NodeFactory::new(ast);
             printer.set_print_owned();
-            let plain = NodeFactory::new();
+            let plain = NodeFactory::new(ast);
             let before = printer.new_identifier("before");
 
             enter_print_scope();
@@ -3117,35 +3189,38 @@ mod tests {
             let block = printer.new_block(list, false);
             let cloned = printer.new_synthetic_node_list(&[a], TextRange::new(-1, -1));
             let other = plain.new_identifier("other");
-            assert!(is_print_node(a) && is_print_node(block));
-            assert!(!is_print_node(before) && !is_print_node(other));
-            assert_eq!(block.statement_list().nodes().to_vec(), vec![a, before]);
+            assert!(is_print_node(ast, a) && is_print_node(ast, block));
+            assert!(!is_print_node(ast, before) && !is_print_node(ast, other));
+            assert_eq!(
+                block.statement_list(ast).nodes(ast).to_vec(),
+                vec![a, before]
+            );
             let ranges = exit_print_scope().expect("an unpinned call frees");
 
             let freed: Vec<Node> = print_range_nodes(&ranges).collect();
             assert_eq!(freed, vec![a, block]);
-            for read in [read_panic(|| a.text()), read_panic(|| block.kind())] {
+            for read in [read_panic(|| a.text(ast)), read_panic(|| block.kind(ast))] {
                 assert_eq!(read.as_deref(), Some(PRINT_FREED));
             }
             assert_eq!(
-                read_panic(|| list.nodes().to_vec()).as_deref(),
+                read_panic(|| list.nodes(ast).to_vec()).as_deref(),
                 Some(PRINT_FREED)
             );
             assert_eq!(
-                read_panic(|| cloned.nodes().to_vec()).as_deref(),
+                read_panic(|| cloned.nodes(ast).to_vec()).as_deref(),
                 Some(PRINT_FREED)
             );
-            assert_eq!(before.text(), "before");
-            assert_eq!(other.text(), "other");
+            assert_eq!(before.text(ast), "before");
+            assert_eq!(other.text(ast), "other");
 
             // Outside a scope the to-string factory makes ordinary nodes.
             let after = printer.new_identifier("after");
-            assert!(!is_print_node(after));
+            assert!(!is_print_node(ast, after));
             enter_print_scope();
             let b = printer.new_identifier("b");
             assert!(b != a && b != block && b != after);
             exit_print_scope();
-            assert_eq!(after.text(), "after");
+            assert_eq!(after.text(ast), "after");
             free_synthetic_nodes();
         })
         .join()
@@ -3157,8 +3232,9 @@ mod tests {
     // in the same data chunk.
     #[test]
     fn a_pinned_print_scope_keeps_its_nodes() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let printer = NodeFactory::new();
+            let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             enter_print_scope();
             let gone = printer.new_identifier("gone");
@@ -3169,19 +3245,19 @@ mod tests {
             let list = printer.new_node_list(&[kept]);
             pin_print_scope();
             assert_eq!(exit_print_scope(), None);
-            assert!(!is_print_node(kept));
+            assert!(!is_print_node(ast, kept));
             assert_eq!(print_chunk_counts(), (0, 0, 0));
-            assert_eq!(kept.text(), "kept");
-            assert_eq!(list.nodes().to_vec(), vec![kept]);
-            assert_eq!(read_panic(|| gone.text()).as_deref(), Some(PRINT_FREED));
+            assert_eq!(kept.text(ast), "kept");
+            assert_eq!(list.nodes(ast).to_vec(), vec![kept]);
+            assert_eq!(read_panic(|| gone.text(ast)).as_deref(), Some(PRINT_FREED));
 
             // The next call starts new chunks, and the base keeps filling its own.
             enter_print_scope();
             let next = printer.new_identifier("next");
             exit_print_scope();
-            assert!(read_panic(|| next.text()).is_some());
+            assert!(read_panic(|| next.text(ast)).is_some());
             let base = printer.new_identifier("base");
-            assert_eq!(base.text(), "base");
+            assert_eq!(base.text(ast), "base");
             free_synthetic_nodes();
         })
         .join()
@@ -3192,15 +3268,16 @@ mod tests {
     // outermost scope ends.
     #[test]
     fn nested_print_scopes_free_at_the_outermost_end() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let printer = NodeFactory::new();
+            let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             enter_print_scope();
             let outer = printer.new_identifier("outer");
             enter_print_scope();
             let inner = printer.new_identifier("inner");
             assert_eq!(exit_print_scope(), None);
-            assert_eq!(inner.text(), "inner");
+            assert_eq!(inner.text(ast), "inner");
             let late = printer.new_identifier("late");
             let ranges = exit_print_scope().expect("the outermost scope frees");
             assert_eq!(
@@ -3208,7 +3285,7 @@ mod tests {
                 vec![outer, inner, late]
             );
             for n in [outer, inner, late] {
-                assert!(read_panic(|| n.text()).is_some());
+                assert!(read_panic(|| n.text(ast)).is_some());
             }
             free_synthetic_nodes();
         })
@@ -3220,8 +3297,9 @@ mod tests {
     // chunks go, and the print owner keeps one chunk per table.
     #[test]
     fn print_scopes_free_full_chunks() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let printer = NodeFactory::new();
+            let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             let mut last = Vec::new();
             for i in 0..3 * SLOT_CHUNK {
@@ -3229,12 +3307,12 @@ mod tests {
                 let id = printer.new_identifier(format!("n{i}"));
                 let list = printer.new_node_list(&[id, id]);
                 last = vec![printer.new_type_literal_node(list)];
-                assert_eq!(list.nodes().len(), 2);
+                assert_eq!(list.nodes(ast).len(), 2);
                 exit_print_scope().expect("an unpinned call frees");
                 assert!(print_chunk_counts().0 <= 1);
             }
             assert_eq!(print_chunk_counts(), (1, 1, 1));
-            assert!(read_panic(|| last[0].kind()).is_some());
+            assert!(read_panic(|| last[0].kind(ast)).is_some());
             // Freed slots stay in the kept chunk; the rest went.
             assert!(synthetic_live_slot_count() <= 1 + SLOT_CHUNK);
             free_synthetic_nodes();
@@ -3246,6 +3324,7 @@ mod tests {
     // A scope that ends while its call panics keeps the call's nodes.
     #[test]
     fn a_print_scope_that_unwinds_keeps_its_nodes() {
+        let ast = Ast::registry();
         struct Scope;
         impl Drop for Scope {
             fn drop(&mut self) {
@@ -3253,7 +3332,7 @@ mod tests {
             }
         }
         std::thread::spawn(|| {
-            let printer = NodeFactory::new();
+            let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             let made = std::cell::Cell::new(Node::NIL);
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3263,7 +3342,7 @@ mod tests {
                 panic!("in a to-string call");
             }));
             assert!(caught.is_err());
-            assert_eq!(made.get().text(), "made");
+            assert_eq!(made.get().text(ast), "made");
             free_synthetic_nodes();
         })
         .join()
@@ -3402,8 +3481,9 @@ mod tests {
     // which is below the base.
     #[test]
     fn freed_program_chunks_leave_the_tables() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let kept = f.new_identifier("kept");
             let programs = FREED_PROGRAMS;
             let freed = free_program_versions(&f, programs);
@@ -3439,10 +3519,10 @@ mod tests {
                 assert_eq!(a.slots.len(), programs + 1);
                 assert!(a.slots.far.contains_key(&kept_chunk));
             });
-            assert_eq!(kept.text(), "kept");
-            assert!(read_panic(|| freed.text().to_string()).is_some_and(|m| m.contains(FREED)));
+            assert_eq!(kept.text(ast), "kept");
+            assert!(read_panic(|| freed.text(ast).to_string()).is_some_and(|m| m.contains(FREED)));
             let new = f.new_identifier("new");
-            assert_eq!(new.text(), "new");
+            assert_eq!(new.text(ast), "new");
             assert_eq!(
                 slot_index(new) / SLOT_CHUNK,
                 kept_chunk,
@@ -3463,10 +3543,11 @@ mod tests {
     // call panic, and the print owner keeps one chunk per table.
     #[test]
     fn a_print_chunk_in_far_fills_and_goes_at_the_print_exit() {
+        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let printer = NodeFactory::new();
+            let printer = NodeFactory::new(ast);
             printer.set_print_owned();
-            let f = NodeFactory::new();
+            let f = NodeFactory::new(ast);
             let kept = f.new_identifier("kept");
             enter_print_scope();
             printer.new_identifier("first");
@@ -3504,12 +3585,12 @@ mod tests {
                 a.datas.assert_live();
             });
             for n in [nodes[0], nodes[nodes.len() - 1]] {
-                assert!(read_panic(|| n.text().to_string()).is_some());
+                assert!(read_panic(|| n.text(ast).to_string()).is_some());
             }
-            assert_eq!(kept.text(), "kept");
+            assert_eq!(kept.text(ast), "kept");
             enter_print_scope();
             let next = printer.new_identifier("next");
-            assert_eq!(next.text(), "next");
+            assert_eq!(next.text(ast), "next");
             exit_print_scope();
             free_synthetic_nodes();
         })

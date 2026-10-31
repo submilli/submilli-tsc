@@ -39,6 +39,7 @@ const UNPORTED_PREFIX: &str = "unported Go code";
 /// Runs the driver with `args`. Returns the exit code. It prints nothing
 /// on stdout.
 pub fn main(args: &[String], _stdout: &mut String) -> i32 {
+    let ast = Ast::registry();
     let (mut project, mut out_dir) = (None, None);
     let mut iter = args.iter().cloned();
     while let Some(arg) = iter.next() {
@@ -56,7 +57,7 @@ pub fn main(args: &[String], _stdout: &mut String) -> i32 {
         return 1;
     };
     install_panic_hook();
-    match catch_unwind(AssertUnwindSafe(|| run(&project, &out_dir))) {
+    match catch_unwind(AssertUnwindSafe(|| run(ast, &project, &out_dir))) {
         Ok(code) => code,
         Err(payload) if print_go_panic(payload.as_ref()) => {
             for (name, count) in unported_report() {
@@ -128,25 +129,26 @@ fn guard<T: Default>(f: impl FnOnce() -> T) -> T {
 /// program.GetBindDiagnostics, program.GetSemanticDiagnostics)`, with the
 /// same per-file guards as `goport`. A file whose check panics gets a new
 /// checker, as in `goport`, so the walk sees the `goport` checker state.
-fn collect_all_diagnostics() -> Vec<Diagnostic> {
+fn collect_all_diagnostics(ast: &'static Ast) -> Vec<Diagnostic> {
     get_diagnostics_of_any_program(
+        ast,
         None, // #4699: Go nil files
-        &mut |file| guard(|| get_bind_diagnostics(file)),
-        &mut |file| collect_checker_diagnostics_with(file, check_file_guarded),
-        &mut || guard(get_global_diagnostics),
+        &mut |file| guard(|| get_bind_diagnostics(ast, file)),
+        &mut |file| collect_checker_diagnostics_with(ast, file, check_file_guarded),
+        &mut || guard(|| get_global_diagnostics(ast)),
         true, // #64452: Go `program.(*Program)` ok
     )
 }
 
-fn check_file_guarded(checker: &mut Checker, file: Node) -> Vec<Diagnostic> {
+fn check_file_guarded(ast: &'static Ast, checker: &mut Checker, file: Node) -> Vec<Diagnostic> {
     match catch_unwind(AssertUnwindSafe(|| {
-        get_semantic_diagnostics_with_checker(checker, file)
+        get_semantic_diagnostics_with_checker(ast, checker, file)
     })) {
         Ok(diagnostics) => diagnostics,
         Err(payload) => {
             note_panic(resume_go_panic(payload).as_ref());
             let index = (checker.id - 1) as usize;
-            *checker = Checker::new(index);
+            *checker = Checker::new(ast, index);
             Vec::new()
         }
     }
@@ -202,9 +204,9 @@ struct Unit {
     name: String,
 }
 
-fn run(project: &str, out_dir: &str) -> i32 {
+fn run(ast: &'static Ast, project: &str, out_dir: &str) -> i32 {
     let program = match catch_unwind(AssertUnwindSafe(|| {
-        try_load_version(super::report::project_input(project))
+        try_load_version(ast, super::report::project_input(project))
     })) {
         Ok(Ok(program)) => program,
         Ok(Err(message)) => {
@@ -226,29 +228,29 @@ fn run(project: &str, out_dir: &str) -> i32 {
     // in this scope.
     let _scope = enter_program(Some(program));
 
-    let diagnostics = guard(collect_all_diagnostics);
+    let diagnostics = guard(|| collect_all_diagnostics(ast));
     let had_error_baseline = !diagnostics.is_empty();
 
     let dir = project_dir(project);
-    let units: Vec<Unit> = source_files()
+    let units: Vec<Unit> = source_files(ast)
         .into_iter()
-        .filter(|&f| !is_source_file_default_library(&source_file_info(f).path))
+        .filter(|&f| !is_source_file_default_library(&source_file_info(ast, f).path))
         .map(|f| {
-            let file_name = source_file_file_name(f);
+            let file_name = source_file_file_name(ast, f);
             let header = relative_path(&dir, file_name);
             Unit {
                 name: header.replace('/', "!"),
                 header,
                 file: TestFile {
                     unit_name: file_name.to_string(),
-                    content: source_file_text(f).to_string(),
+                    content: source_file_text(ast, f).to_string(),
                 },
             }
         })
         .collect();
 
     std::fs::create_dir_all(os_path(out_dir)).expect("create output directory");
-    let mut walker = new_type_writer_walker(had_error_baseline);
+    let mut walker = new_type_writer_walker(ast, had_error_baseline);
     walker.catch_panics = true;
     for is_symbol in [false, true] {
         let ext = if is_symbol { ".symbols" } else { ".types" };

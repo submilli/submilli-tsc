@@ -34,10 +34,10 @@ impl std::fmt::Debug for NodeFactoryHooks {
 // Go: ast/ast.go:102 updateNode
 /// Copies `Flags` and `Loc` from `original` to a new `updated` node and runs
 /// the `OnUpdate` hook.
-pub fn update_node(updated: Node, original: Node, hooks: &NodeFactoryHooks) -> Node {
+pub fn update_node(ast: &Ast, updated: Node, original: Node, hooks: &NodeFactoryHooks) -> Node {
     if updated != original {
-        set_node_flags(updated, original.flags());
-        set_node_loc(updated, original.loc());
+        set_node_flags(ast, updated, original.flags(ast));
+        set_node_loc(ast, updated, original.loc(ast));
         if let Some(on_update) = &hooks.on_update {
             on_update(updated, original);
         }
@@ -48,16 +48,22 @@ pub fn update_node(updated: Node, original: Node, hooks: &NodeFactoryHooks) -> N
 impl NodeFactory {
     // Go: ast/ast_generated.go:731 UpdateQualifiedName
     pub fn update_qualified_name(&self, node: Node, left: Node, right: Node) -> Node {
-        if left != node.left() || right != node.right() {
-            return update_node(self.new_qualified_name(left, right), node, self.hooks());
+        if left != node.left(self.ast) || right != node.right(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_qualified_name(left, right),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:775 UpdateComputedPropertyName
     pub fn update_computed_property_name(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
+        if expression != node.expression(self.ast) {
             return update_node(
+                self.ast,
                 self.new_computed_property_name(expression),
                 node,
                 self.hooks(),
@@ -68,8 +74,8 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:818 UpdateDecorator
     pub fn update_decorator(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_decorator(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(self.ast, self.new_decorator(expression), node, self.hooks());
         }
         node
     }
@@ -82,11 +88,12 @@ impl NodeFactory {
         then_statement: Node,
         else_statement: Node,
     ) -> Node {
-        if expression != node.expression()
-            || then_statement != node.then_statement()
-            || else_statement != node.else_statement()
+        if expression != node.expression(self.ast)
+            || then_statement != node.then_statement(self.ast)
+            || else_statement != node.else_statement(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_if_statement(expression, then_statement, else_statement),
                 node,
                 self.hooks(),
@@ -97,8 +104,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:928 UpdateDoStatement
     pub fn update_do_statement(&self, node: Node, statement: Node, expression: Node) -> Node {
-        if statement != node.statement() || expression != node.expression() {
+        if statement != node.statement(self.ast) || expression != node.expression(self.ast) {
             return update_node(
+                self.ast,
                 self.new_do_statement(statement, expression),
                 node,
                 self.hooks(),
@@ -109,8 +117,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:973 UpdateWhileStatement
     pub fn update_while_statement(&self, node: Node, expression: Node, statement: Node) -> Node {
-        if expression != node.expression() || statement != node.statement() {
+        if expression != node.expression(self.ast) || statement != node.statement(self.ast) {
             return update_node(
+                self.ast,
                 self.new_while_statement(expression, statement),
                 node,
                 self.hooks(),
@@ -128,12 +137,13 @@ impl NodeFactory {
         incrementor: Node,
         statement: Node,
     ) -> Node {
-        if initializer != node.initializer()
-            || condition != node.condition()
-            || incrementor != node.incrementor()
-            || statement != node.statement()
+        if initializer != node.initializer(self.ast)
+            || condition != node.condition(self.ast)
+            || incrementor != node.incrementor(self.ast)
+            || statement != node.statement(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_for_statement(initializer, condition, incrementor, statement),
                 node,
                 self.hooks(),
@@ -151,14 +161,15 @@ impl NodeFactory {
         expression: Node,
         statement: Node,
     ) -> Node {
-        if await_modifier != node.await_modifier()
-            || initializer != node.initializer()
-            || expression != node.expression()
-            || statement != node.statement()
+        if await_modifier != node.await_modifier(self.ast)
+            || initializer != node.initializer(self.ast)
+            || expression != node.expression(self.ast)
+            || statement != node.statement(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_for_in_or_of_statement(
-                    node.kind(),
+                    node.kind(self.ast),
                     await_modifier,
                     initializer,
                     expression,
@@ -173,32 +184,48 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1129 UpdateBreakStatement
     pub fn update_break_statement(&self, node: Node, label: Node) -> Node {
-        if label != node.label() {
-            return update_node(self.new_break_statement(label), node, self.hooks());
+        if label != node.label(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_break_statement(label),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:1167 UpdateContinueStatement
     pub fn update_continue_statement(&self, node: Node, label: Node) -> Node {
-        if label != node.label() {
-            return update_node(self.new_continue_statement(label), node, self.hooks());
+        if label != node.label(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_continue_statement(label),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:1206 UpdateReturnStatement
     pub fn update_return_statement(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_return_statement(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_return_statement(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:1247 UpdateWithStatement
     pub fn update_with_statement(&self, node: Node, expression: Node, statement: Node) -> Node {
-        if expression != node.expression() || statement != node.statement() {
+        if expression != node.expression(self.ast) || statement != node.statement(self.ast) {
             return update_node(
+                self.ast,
                 self.new_with_statement(expression, statement),
                 node,
                 self.hooks(),
@@ -209,8 +236,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1293 UpdateSwitchStatement
     pub fn update_switch_statement(&self, node: Node, expression: Node, case_block: Node) -> Node {
-        if expression != node.expression() || case_block != node.case_block() {
+        if expression != node.expression(self.ast) || case_block != node.case_block(self.ast) {
             return update_node(
+                self.ast,
                 self.new_switch_statement(expression, case_block),
                 node,
                 self.hooks(),
@@ -221,8 +249,8 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1338 UpdateCaseBlock
     pub fn update_case_block(&self, node: Node, clauses: NodeList) -> Node {
-        if clauses != node.clauses() {
-            return update_node(self.new_case_block(clauses), node, self.hooks());
+        if clauses != node.clauses(self.ast) {
+            return update_node(self.ast, self.new_case_block(clauses), node, self.hooks());
         }
         node
     }
@@ -234,9 +262,10 @@ impl NodeFactory {
         expression: Node,
         statements: NodeList,
     ) -> Node {
-        if expression != node.expression() || statements != node.statement_list() {
+        if expression != node.expression(self.ast) || statements != node.statement_list(self.ast) {
             return update_node(
-                self.new_case_or_default_clause(node.kind(), expression, statements),
+                self.ast,
+                self.new_case_or_default_clause(node.kind(self.ast), expression, statements),
                 node,
                 self.hooks(),
             );
@@ -246,8 +275,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1437 UpdateThrowStatement
     pub fn update_throw_statement(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_throw_statement(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_throw_statement(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -260,11 +294,12 @@ impl NodeFactory {
         catch_clause: Node,
         finally_block: Node,
     ) -> Node {
-        if try_block != node.try_block()
-            || catch_clause != node.catch_clause()
-            || finally_block != node.finally_block()
+        if try_block != node.try_block(self.ast)
+            || catch_clause != node.catch_clause(self.ast)
+            || finally_block != node.finally_block(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_try_statement(try_block, catch_clause, finally_block),
                 node,
                 self.hooks(),
@@ -275,8 +310,11 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1532 UpdateCatchClause
     pub fn update_catch_clause(&self, node: Node, variable_declaration: Node, block: Node) -> Node {
-        if variable_declaration != node.variable_declaration() || block != node.block() {
+        if variable_declaration != node.variable_declaration(self.ast)
+            || block != node.block(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_catch_clause(variable_declaration, block),
                 node,
                 self.hooks(),
@@ -287,8 +325,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1593 UpdateLabeledStatement
     pub fn update_labeled_statement(&self, node: Node, label: Node, statement: Node) -> Node {
-        if label != node.label() || statement != node.statement() {
+        if label != node.label(self.ast) || statement != node.statement(self.ast) {
             return update_node(
+                self.ast,
                 self.new_labeled_statement(label, statement),
                 node,
                 self.hooks(),
@@ -299,8 +338,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1636 UpdateExpressionStatement
     pub fn update_expression_statement(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
+        if expression != node.expression(self.ast) {
             return update_node(
+                self.ast,
                 self.new_expression_statement(expression),
                 node,
                 self.hooks(),
@@ -311,8 +351,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1682 UpdateBlock
     pub fn update_block(&self, node: Node, statements: NodeList, multi_line: bool) -> Node {
-        if statements != node.statement_list() || multi_line != node.multi_line() {
-            return update_node(self.new_block(statements, multi_line), node, self.hooks());
+        if statements != node.statement_list(self.ast) || multi_line != node.multi_line(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_block(statements, multi_line),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -324,8 +369,11 @@ impl NodeFactory {
         modifiers: ModifierList,
         declaration_list: Node,
     ) -> Node {
-        if modifiers != node.modifiers() || declaration_list != node.declaration_list() {
+        if modifiers != node.modifiers(self.ast)
+            || declaration_list != node.declaration_list(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_variable_statement(modifiers, declaration_list),
                 node,
                 self.hooks(),
@@ -343,12 +391,13 @@ impl NodeFactory {
         type_node: Node,
         initializer: Node,
     ) -> Node {
-        if name != node.name()
-            || exclamation_token != node.exclamation_token()
-            || type_node != node.type_()
-            || initializer != node.initializer()
+        if name != node.name(self.ast)
+            || exclamation_token != node.exclamation_token(self.ast)
+            || type_node != node.type_(self.ast)
+            || initializer != node.initializer(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_variable_declaration(name, exclamation_token, type_node, initializer),
                 node,
                 self.hooks(),
@@ -364,8 +413,9 @@ impl NodeFactory {
         declarations: NodeList,
         flags: NodeFlags,
     ) -> Node {
-        if declarations != node.declarations() || flags != node.flags() {
+        if declarations != node.declarations(self.ast) || flags != node.flags(self.ast) {
             return update_node(
+                self.ast,
                 self.new_variable_declaration_list(declarations, flags),
                 node,
                 self.hooks(),
@@ -376,9 +426,10 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:1866 UpdateBindingPattern
     pub fn update_binding_pattern(&self, node: Node, elements: NodeList) -> Node {
-        if elements != node.element_list() {
+        if elements != node.element_list(self.ast) {
             return update_node(
-                self.new_binding_pattern(node.kind(), elements),
+                self.ast,
+                self.new_binding_pattern(node.kind(self.ast), elements),
                 node,
                 self.hooks(),
             );
@@ -397,14 +448,15 @@ impl NodeFactory {
         type_node: Node,
         initializer: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || dot_dot_dot_token != node.dot_dot_dot_token()
-            || name != node.name()
-            || question_token != node.question_token()
-            || type_node != node.type_()
-            || initializer != node.initializer()
+        if modifiers != node.modifiers(self.ast)
+            || dot_dot_dot_token != node.dot_dot_dot_token(self.ast)
+            || name != node.name(self.ast)
+            || question_token != node.question_token(self.ast)
+            || type_node != node.type_(self.ast)
+            || initializer != node.initializer(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_parameter_declaration(
                     modifiers,
                     dot_dot_dot_token,
@@ -429,12 +481,13 @@ impl NodeFactory {
         name: Node,
         initializer: Node,
     ) -> Node {
-        if dot_dot_dot_token != node.dot_dot_dot_token()
-            || property_name != node.property_name()
-            || name != node.name()
-            || initializer != node.initializer()
+        if dot_dot_dot_token != node.dot_dot_dot_token(self.ast)
+            || property_name != node.property_name(self.ast)
+            || name != node.name(self.ast)
+            || initializer != node.initializer(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_binding_element(dot_dot_dot_token, property_name, name, initializer),
                 node,
                 self.hooks(),
@@ -445,8 +498,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2023 UpdateMissingDeclaration
     pub fn update_missing_declaration(&self, node: Node, modifiers: ModifierList) -> Node {
-        if modifiers != node.modifiers() {
-            return update_node(self.new_missing_declaration(modifiers), node, self.hooks());
+        if modifiers != node.modifiers(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_missing_declaration(modifiers),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -463,15 +521,16 @@ impl NodeFactory {
         type_node: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || asterisk_token != node.asterisk_token()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || asterisk_token != node.asterisk_token(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_function_declaration(
                     modifiers,
                     asterisk_token,
@@ -498,13 +557,14 @@ impl NodeFactory {
         heritage_clauses: NodeList,
         members: NodeList,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || heritage_clauses != node.heritage_clauses()
-            || members != node.member_list()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || heritage_clauses != node.heritage_clauses(self.ast)
+            || members != node.member_list(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_class_declaration(
                     modifiers,
                     name,
@@ -529,13 +589,14 @@ impl NodeFactory {
         heritage_clauses: NodeList,
         members: NodeList,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || heritage_clauses != node.heritage_clauses()
-            || members != node.member_list()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || heritage_clauses != node.heritage_clauses(self.ast)
+            || members != node.member_list(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_class_expression(
                     modifiers,
                     name,
@@ -552,8 +613,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2228 UpdateHeritageClause
     pub fn update_heritage_clause(&self, node: Node, token: SyntaxKind, types: NodeList) -> Node {
-        if token != node.token() || types != node.types() {
-            return update_node(self.new_heritage_clause(token, types), node, self.hooks());
+        if token != node.token(self.ast) || types != node.types(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_heritage_clause(token, types),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -568,13 +634,14 @@ impl NodeFactory {
         heritage_clauses: NodeList,
         members: NodeList,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || heritage_clauses != node.heritage_clauses()
-            || members != node.member_list()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || heritage_clauses != node.heritage_clauses(self.ast)
+            || members != node.member_list(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_interface_declaration(
                     modifiers,
                     name,
@@ -598,14 +665,15 @@ impl NodeFactory {
         type_parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || type_node != node.type_()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
-            match node.kind() {
+            match node.kind(self.ast) {
                 SyntaxKind::TypeAliasDeclaration => {
                     return update_node(
+                        self.ast,
                         self.new_type_alias_declaration(
                             modifiers,
                             name,
@@ -618,7 +686,7 @@ impl NodeFactory {
                 }
                 _ => panic!(
                     "unexpected kind in UpdateTypeAliasDeclaration: {:?}",
-                    node.kind()
+                    node.kind(self.ast)
                 ),
             }
         }
@@ -627,8 +695,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2409 UpdateEnumMember
     pub fn update_enum_member(&self, node: Node, name: Node, initializer: Node) -> Node {
-        if name != node.name() || initializer != node.initializer() {
-            return update_node(self.new_enum_member(name, initializer), node, self.hooks());
+        if name != node.name(self.ast) || initializer != node.initializer(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_enum_member(name, initializer),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -641,8 +714,12 @@ impl NodeFactory {
         name: Node,
         members: NodeList,
     ) -> Node {
-        if modifiers != node.modifiers() || name != node.name() || members != node.member_list() {
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || members != node.member_list(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_enum_declaration(modifiers, name, members),
                 node,
                 self.hooks(),
@@ -653,8 +730,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2501 UpdateModuleBlock
     pub fn update_module_block(&self, node: Node, statements: NodeList) -> Node {
-        if statements != node.statement_list() {
-            return update_node(self.new_module_block(statements), node, self.hooks());
+        if statements != node.statement_list(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_module_block(statements),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -668,14 +750,15 @@ impl NodeFactory {
         module_specifier: Node,
         attributes: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || import_clause != node.import_clause()
-            || module_specifier != node.module_specifier()
-            || attributes != node.attributes()
+        if modifiers != node.modifiers(self.ast)
+            || import_clause != node.import_clause(self.ast)
+            || module_specifier != node.module_specifier(self.ast)
+            || attributes != node.attributes(self.ast)
         {
-            match node.kind() {
+            match node.kind(self.ast) {
                 SyntaxKind::ImportDeclaration => {
                     return update_node(
+                        self.ast,
                         self.new_import_declaration(
                             modifiers,
                             import_clause,
@@ -688,7 +771,7 @@ impl NodeFactory {
                 }
                 _ => panic!(
                     "unexpected kind in UpdateImportDeclaration: {:?}",
-                    node.kind()
+                    node.kind(self.ast)
                 ),
             }
         }
@@ -697,8 +780,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2670 UpdateExternalModuleReference
     pub fn update_external_module_reference(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
+        if expression != node.expression(self.ast) {
             return update_node(
+                self.ast,
                 self.new_external_module_reference(expression),
                 node,
                 self.hooks(),
@@ -709,16 +793,26 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2714 UpdateNamespaceImport
     pub fn update_namespace_import(&self, node: Node, name: Node) -> Node {
-        if name != node.name() {
-            return update_node(self.new_namespace_import(name), node, self.hooks());
+        if name != node.name(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_namespace_import(name),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:2761 UpdateNamedImports
     pub fn update_named_imports(&self, node: Node, elements: NodeList) -> Node {
-        if elements != node.element_list() {
-            return update_node(self.new_named_imports(elements), node, self.hooks());
+        if elements != node.element_list(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_named_imports(elements),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -731,11 +825,12 @@ impl NodeFactory {
         is_export_equals: bool,
         expression: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || is_export_equals != node.is_export_equals()
-            || expression != node.expression()
+        if modifiers != node.modifiers(self.ast)
+            || is_export_equals != node.is_export_equals(self.ast)
+            || expression != node.expression(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_export_assignment(modifiers, is_export_equals, expression),
                 node,
                 self.hooks(),
@@ -751,8 +846,9 @@ impl NodeFactory {
         modifiers: ModifierList,
         name: Node,
     ) -> Node {
-        if modifiers != node.modifiers() || name != node.name() {
+        if modifiers != node.modifiers(self.ast) || name != node.name(self.ast) {
             return update_node(
+                self.ast,
                 self.new_namespace_export_declaration(modifiers, name),
                 node,
                 self.hooks(),
@@ -763,16 +859,26 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:2896 UpdateNamespaceExport
     pub fn update_namespace_export(&self, node: Node, name: Node) -> Node {
-        if name != node.name() {
-            return update_node(self.new_namespace_export(name), node, self.hooks());
+        if name != node.name(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_namespace_export(name),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:2943 UpdateNamedExports
     pub fn update_named_exports(&self, node: Node, elements: NodeList) -> Node {
-        if elements != node.element_list() {
-            return update_node(self.new_named_exports(elements), node, self.hooks());
+        if elements != node.element_list(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_named_exports(elements),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -785,11 +891,12 @@ impl NodeFactory {
         property_name: Node,
         name: Node,
     ) -> Node {
-        if is_type_only != node.is_type_only()
-            || property_name != node.property_name()
-            || name != node.name()
+        if is_type_only != node.is_type_only(self.ast)
+            || property_name != node.property_name(self.ast)
+            || name != node.name(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_export_specifier(is_type_only, property_name, name),
                 node,
                 self.hooks(),
@@ -806,11 +913,12 @@ impl NodeFactory {
         parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
+        if type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_call_signature_declaration(type_parameters, parameters, type_node),
                 node,
                 self.hooks(),
@@ -827,11 +935,12 @@ impl NodeFactory {
         parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
+        if type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_construct_signature_declaration(type_parameters, parameters, type_node),
                 node,
                 self.hooks(),
@@ -850,13 +959,14 @@ impl NodeFactory {
         type_node: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_constructor_declaration(
                     modifiers,
                     type_parameters,
@@ -882,14 +992,15 @@ impl NodeFactory {
         type_node: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_get_accessor_declaration(
                     modifiers,
                     name,
@@ -916,14 +1027,15 @@ impl NodeFactory {
         type_node: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_set_accessor_declaration(
                     modifiers,
                     name,
@@ -947,11 +1059,12 @@ impl NodeFactory {
         parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
+        if modifiers != node.modifiers(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_index_signature_declaration(modifiers, parameters, type_node),
                 node,
                 self.hooks(),
@@ -971,14 +1084,15 @@ impl NodeFactory {
         parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || postfix_token != node.postfix_token()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || postfix_token != node.postfix_token(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_method_signature_declaration(
                     modifiers,
                     name,
@@ -1007,16 +1121,17 @@ impl NodeFactory {
         type_node: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || asterisk_token != node.asterisk_token()
-            || name != node.name()
-            || postfix_token != node.postfix_token()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || asterisk_token != node.asterisk_token(self.ast)
+            || name != node.name(self.ast)
+            || postfix_token != node.postfix_token(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_method_declaration(
                     modifiers,
                     asterisk_token,
@@ -1044,13 +1159,14 @@ impl NodeFactory {
         type_node: Node,
         initializer: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || postfix_token != node.postfix_token()
-            || type_node != node.type_()
-            || initializer != node.initializer()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || postfix_token != node.postfix_token(self.ast)
+            || type_node != node.type_(self.ast)
+            || initializer != node.initializer(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_property_signature_declaration(
                     modifiers,
                     name,
@@ -1075,13 +1191,14 @@ impl NodeFactory {
         type_node: Node,
         initializer: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || postfix_token != node.postfix_token()
-            || type_node != node.type_()
-            || initializer != node.initializer()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || postfix_token != node.postfix_token(self.ast)
+            || type_node != node.type_(self.ast)
+            || initializer != node.initializer(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_property_declaration(
                     modifiers,
                     name,
@@ -1103,8 +1220,9 @@ impl NodeFactory {
         modifiers: ModifierList,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers() || body != node.body() {
+        if modifiers != node.modifiers(self.ast) || body != node.body(self.ast) {
             return update_node(
+                self.ast,
                 self.new_class_static_block_declaration(modifiers, body),
                 node,
                 self.hooks(),
@@ -1121,8 +1239,12 @@ impl NodeFactory {
         operator_token: Node,
         right: Node,
     ) -> Node {
-        if left != node.left() || operator_token != node.operator_token() || right != node.right() {
+        if left != node.left(self.ast)
+            || operator_token != node.operator_token(self.ast)
+            || right != node.right(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_binary_expression(left, operator_token, right),
                 node,
                 self.hooks(),
@@ -1138,8 +1260,9 @@ impl NodeFactory {
         operator: SyntaxKind,
         operand: Node,
     ) -> Node {
-        if operator != node.operator() || operand != node.operand() {
+        if operator != node.operator(self.ast) || operand != node.operand(self.ast) {
             return update_node(
+                self.ast,
                 self.new_prefix_unary_expression(operator, operand),
                 node,
                 self.hooks(),
@@ -1155,8 +1278,9 @@ impl NodeFactory {
         operand: Node,
         operator: SyntaxKind,
     ) -> Node {
-        if operand != node.operand() || operator != node.operator() {
+        if operand != node.operand(self.ast) || operator != node.operator(self.ast) {
             return update_node(
+                self.ast,
                 self.new_postfix_unary_expression(operand, operator),
                 node,
                 self.hooks(),
@@ -1172,8 +1296,11 @@ impl NodeFactory {
         asterisk_token: Node,
         expression: Node,
     ) -> Node {
-        if asterisk_token != node.asterisk_token() || expression != node.expression() {
+        if asterisk_token != node.asterisk_token(self.ast)
+            || expression != node.expression(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_yield_expression(asterisk_token, expression),
                 node,
                 self.hooks(),
@@ -1193,14 +1320,15 @@ impl NodeFactory {
         equals_greater_than_token: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
-            || equals_greater_than_token != node.equals_greater_than_token()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
+            || equals_greater_than_token != node.equals_greater_than_token(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_arrow_function(
                     modifiers,
                     type_parameters,
@@ -1228,15 +1356,16 @@ impl NodeFactory {
         type_node: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || asterisk_token != node.asterisk_token()
-            || name != node.name()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || asterisk_token != node.asterisk_token(self.ast)
+            || name != node.name(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_function_expression(
                     modifiers,
                     asterisk_token,
@@ -1255,8 +1384,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:4095 UpdateAsExpression
     pub fn update_as_expression(&self, node: Node, expression: Node, type_node: Node) -> Node {
-        if expression != node.expression() || type_node != node.type_() {
+        if expression != node.expression(self.ast) || type_node != node.type_(self.ast) {
             return update_node(
+                self.ast,
                 self.new_as_expression(expression, type_node),
                 node,
                 self.hooks(),
@@ -1272,8 +1402,9 @@ impl NodeFactory {
         expression: Node,
         type_node: Node,
     ) -> Node {
-        if expression != node.expression() || type_node != node.type_() {
+        if expression != node.expression(self.ast) || type_node != node.type_(self.ast) {
             return update_node(
+                self.ast,
                 self.new_satisfies_expression(expression, type_node),
                 node,
                 self.hooks(),
@@ -1292,13 +1423,14 @@ impl NodeFactory {
         colon_token: Node,
         when_false: Node,
     ) -> Node {
-        if condition != node.condition()
-            || question_token != node.question_token()
-            || when_true != node.when_true()
-            || colon_token != node.colon_token()
-            || when_false != node.when_false()
+        if condition != node.condition(self.ast)
+            || question_token != node.question_token(self.ast)
+            || when_true != node.when_true(self.ast)
+            || colon_token != node.colon_token(self.ast)
+            || when_false != node.when_false(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_conditional_expression(
                     condition,
                     question_token,
@@ -1322,12 +1454,13 @@ impl NodeFactory {
         name: Node,
         flags: NodeFlags,
     ) -> Node {
-        if expression != node.expression()
-            || question_dot_token != node.question_dot_token()
-            || name != node.name()
-            || flags != node.flags()
+        if expression != node.expression(self.ast)
+            || question_dot_token != node.question_dot_token(self.ast)
+            || name != node.name(self.ast)
+            || flags != node.flags(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_property_access_expression(expression, question_dot_token, name, flags),
                 node,
                 self.hooks(),
@@ -1345,12 +1478,13 @@ impl NodeFactory {
         argument_expression: Node,
         flags: NodeFlags,
     ) -> Node {
-        if expression != node.expression()
-            || question_dot_token != node.question_dot_token()
-            || argument_expression != node.argument_expression()
-            || flags != node.flags()
+        if expression != node.expression(self.ast)
+            || question_dot_token != node.question_dot_token(self.ast)
+            || argument_expression != node.argument_expression(self.ast)
+            || flags != node.flags(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_element_access_expression(
                     expression,
                     question_dot_token,
@@ -1374,13 +1508,14 @@ impl NodeFactory {
         arguments: NodeList,
         flags: NodeFlags,
     ) -> Node {
-        if expression != node.expression()
-            || question_dot_token != node.question_dot_token()
-            || type_arguments != node.type_argument_list()
-            || arguments != node.argument_list()
-            || flags != node.flags()
+        if expression != node.expression(self.ast)
+            || question_dot_token != node.question_dot_token(self.ast)
+            || type_arguments != node.type_argument_list(self.ast)
+            || arguments != node.argument_list(self.ast)
+            || flags != node.flags(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_call_expression(
                     expression,
                     question_dot_token,
@@ -1403,11 +1538,12 @@ impl NodeFactory {
         type_arguments: NodeList,
         arguments: NodeList,
     ) -> Node {
-        if expression != node.expression()
-            || type_arguments != node.type_argument_list()
-            || arguments != node.argument_list()
+        if expression != node.expression(self.ast)
+            || type_arguments != node.type_argument_list(self.ast)
+            || arguments != node.argument_list(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_new_expression(expression, type_arguments, arguments),
                 node,
                 self.hooks(),
@@ -1418,8 +1554,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:4432 UpdateMetaProperty
     pub fn update_meta_property(&self, node: Node, keyword_token: SyntaxKind, name: Node) -> Node {
-        if keyword_token != node.keyword_token() || name != node.name() {
+        if keyword_token != node.keyword_token(self.ast) || name != node.name(self.ast) {
             return update_node(
+                self.ast,
                 self.new_meta_property(keyword_token, name),
                 node,
                 self.hooks(),
@@ -1435,8 +1572,9 @@ impl NodeFactory {
         expression: Node,
         flags: NodeFlags,
     ) -> Node {
-        if expression != node.expression() || flags != node.flags() {
+        if expression != node.expression(self.ast) || flags != node.flags(self.ast) {
             return update_node(
+                self.ast,
                 self.new_non_null_expression(expression, flags),
                 node,
                 self.hooks(),
@@ -1447,8 +1585,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:4514 UpdateSpreadElement
     pub fn update_spread_element(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_spread_element(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_spread_element(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -1460,8 +1603,9 @@ impl NodeFactory {
         head: Node,
         template_spans: NodeList,
     ) -> Node {
-        if head != node.head() || template_spans != node.template_spans() {
+        if head != node.head(self.ast) || template_spans != node.template_spans(self.ast) {
             return update_node(
+                self.ast,
                 self.new_template_expression(head, template_spans),
                 node,
                 self.hooks(),
@@ -1472,8 +1616,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:4600 UpdateTemplateSpan
     pub fn update_template_span(&self, node: Node, expression: Node, literal: Node) -> Node {
-        if expression != node.expression() || literal != node.literal() {
+        if expression != node.expression(self.ast) || literal != node.literal(self.ast) {
             return update_node(
+                self.ast,
                 self.new_template_span(expression, literal),
                 node,
                 self.hooks(),
@@ -1492,13 +1637,14 @@ impl NodeFactory {
         template: Node,
         flags: NodeFlags,
     ) -> Node {
-        if tag != node.tag()
-            || question_dot_token != node.question_dot_token()
-            || type_arguments != node.type_argument_list()
-            || template != node.template()
-            || flags != node.flags()
+        if tag != node.tag(self.ast)
+            || question_dot_token != node.question_dot_token(self.ast)
+            || type_arguments != node.type_argument_list(self.ast)
+            || template != node.template(self.ast)
+            || flags != node.flags(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_tagged_template_expression(
                     tag,
                     question_dot_token,
@@ -1515,8 +1661,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:4693 UpdateParenthesizedExpression
     pub fn update_parenthesized_expression(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
+        if expression != node.expression(self.ast) {
             return update_node(
+                self.ast,
                 self.new_parenthesized_expression(expression),
                 node,
                 self.hooks(),
@@ -1532,8 +1679,9 @@ impl NodeFactory {
         elements: NodeList,
         multi_line: bool,
     ) -> Node {
-        if elements != node.element_list() || multi_line != node.multi_line() {
+        if elements != node.element_list(self.ast) || multi_line != node.multi_line(self.ast) {
             return update_node(
+                self.ast,
                 self.new_array_literal_expression(elements, multi_line),
                 node,
                 self.hooks(),
@@ -1549,8 +1697,9 @@ impl NodeFactory {
         properties: NodeList,
         multi_line: bool,
     ) -> Node {
-        if properties != node.property_list() || multi_line != node.multi_line() {
+        if properties != node.property_list(self.ast) || multi_line != node.multi_line(self.ast) {
             return update_node(
+                self.ast,
                 self.new_object_literal_expression(properties, multi_line),
                 node,
                 self.hooks(),
@@ -1561,8 +1710,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:4828 UpdateSpreadAssignment
     pub fn update_spread_assignment(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_spread_assignment(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_spread_assignment(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -1576,12 +1730,13 @@ impl NodeFactory {
         postfix_token: Node,
         initializer: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || postfix_token != node.postfix_token()
-            || initializer != node.initializer()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || postfix_token != node.postfix_token(self.ast)
+            || initializer != node.initializer(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_property_assignment(modifiers, name, postfix_token, initializer),
                 node,
                 self.hooks(),
@@ -1600,13 +1755,14 @@ impl NodeFactory {
         equals_token: Node,
         object_assignment_initializer: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || postfix_token != node.postfix_token()
-            || equals_token != node.equals_token()
-            || object_assignment_initializer != node.object_assignment_initializer()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || postfix_token != node.postfix_token(self.ast)
+            || equals_token != node.equals_token(self.ast)
+            || object_assignment_initializer != node.object_assignment_initializer(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_shorthand_property_assignment(
                     modifiers,
                     name,
@@ -1623,40 +1779,61 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:4979 UpdateDeleteExpression
     pub fn update_delete_expression(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_delete_expression(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_delete_expression(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:5021 UpdateTypeOfExpression
     pub fn update_type_of_expression(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_type_of_expression(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_type_of_expression(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:5063 UpdateVoidExpression
     pub fn update_void_expression(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_void_expression(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_void_expression(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:5105 UpdateAwaitExpression
     pub fn update_await_expression(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
-            return update_node(self.new_await_expression(expression), node, self.hooks());
+        if expression != node.expression(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_await_expression(expression),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:5145 UpdateTypeAssertion
     pub fn update_type_assertion(&self, node: Node, type_node: Node, expression: Node) -> Node {
-        if type_node != node.type_() || expression != node.expression() {
+        if type_node != node.type_(self.ast) || expression != node.expression(self.ast) {
             return update_node(
+                self.ast,
                 self.new_type_assertion(type_node, expression),
                 node,
                 self.hooks(),
@@ -1667,16 +1844,26 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:5212 UpdateUnionTypeNode
     pub fn update_union_type_node(&self, node: Node, types: NodeList) -> Node {
-        if types != node.types() {
-            return update_node(self.new_union_type_node(types), node, self.hooks());
+        if types != node.types(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_union_type_node(types),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:5249 UpdateIntersectionTypeNode
     pub fn update_intersection_type_node(&self, node: Node, types: NodeList) -> Node {
-        if types != node.types() {
-            return update_node(self.new_intersection_type_node(types), node, self.hooks());
+        if types != node.types(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_intersection_type_node(types),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -1690,12 +1877,13 @@ impl NodeFactory {
         true_type: Node,
         false_type: Node,
     ) -> Node {
-        if check_type != node.check_type()
-            || extends_type != node.extends_type()
-            || true_type != node.true_type()
-            || false_type != node.false_type()
+        if check_type != node.check_type(self.ast)
+            || extends_type != node.extends_type(self.ast)
+            || true_type != node.true_type(self.ast)
+            || false_type != node.false_type(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_conditional_type_node(check_type, extends_type, true_type, false_type),
                 node,
                 self.hooks(),
@@ -1711,8 +1899,9 @@ impl NodeFactory {
         operator: SyntaxKind,
         type_node: Node,
     ) -> Node {
-        if operator != node.operator() || type_node != node.type_() {
+        if operator != node.operator(self.ast) || type_node != node.type_(self.ast) {
             return update_node(
+                self.ast,
                 self.new_type_operator_node(operator, type_node),
                 node,
                 self.hooks(),
@@ -1723,16 +1912,26 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:5375 UpdateInferTypeNode
     pub fn update_infer_type_node(&self, node: Node, type_parameter: Node) -> Node {
-        if type_parameter != node.type_parameter() {
-            return update_node(self.new_infer_type_node(type_parameter), node, self.hooks());
+        if type_parameter != node.type_parameter(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_infer_type_node(type_parameter),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:5413 UpdateArrayTypeNode
     pub fn update_array_type_node(&self, node: Node, element_type: Node) -> Node {
-        if element_type != node.element_type() {
-            return update_node(self.new_array_type_node(element_type), node, self.hooks());
+        if element_type != node.element_type(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_array_type_node(element_type),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -1744,8 +1943,9 @@ impl NodeFactory {
         object_type: Node,
         index_type: Node,
     ) -> Node {
-        if object_type != node.object_type() || index_type != node.index_type() {
+        if object_type != node.object_type(self.ast) || index_type != node.index_type(self.ast) {
             return update_node(
+                self.ast,
                 self.new_indexed_access_type_node(object_type, index_type),
                 node,
                 self.hooks(),
@@ -1761,8 +1961,11 @@ impl NodeFactory {
         type_name: Node,
         type_arguments: NodeList,
     ) -> Node {
-        if type_name != node.type_name() || type_arguments != node.type_argument_list() {
+        if type_name != node.type_name(self.ast)
+            || type_arguments != node.type_argument_list(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_type_reference_node(type_name, type_arguments),
                 node,
                 self.hooks(),
@@ -1778,8 +1981,11 @@ impl NodeFactory {
         expression: Node,
         type_arguments: NodeList,
     ) -> Node {
-        if expression != node.expression() || type_arguments != node.type_argument_list() {
+        if expression != node.expression(self.ast)
+            || type_arguments != node.type_argument_list(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_expression_with_type_arguments(expression, type_arguments),
                 node,
                 self.hooks(),
@@ -1790,8 +1996,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:5571 UpdateLiteralTypeNode
     pub fn update_literal_type_node(&self, node: Node, literal: Node) -> Node {
-        if literal != node.literal() {
-            return update_node(self.new_literal_type_node(literal), node, self.hooks());
+        if literal != node.literal(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_literal_type_node(literal),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -1804,11 +2015,12 @@ impl NodeFactory {
         parameter_name: Node,
         type_node: Node,
     ) -> Node {
-        if asserts_modifier != node.asserts_modifier()
-            || parameter_name != node.parameter_name()
-            || type_node != node.type_()
+        if asserts_modifier != node.asserts_modifier(self.ast)
+            || parameter_name != node.parameter_name(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_type_predicate_node(asserts_modifier, parameter_name, type_node),
                 node,
                 self.hooks(),
@@ -1819,8 +2031,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:5675 UpdateImportAttribute
     pub fn update_import_attribute(&self, node: Node, name: Node, value: Node) -> Node {
-        if name != node.name() || value != node.value() {
-            return update_node(self.new_import_attribute(name, value), node, self.hooks());
+        if name != node.name(self.ast) || value != node.value(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_import_attribute(name, value),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -1833,11 +2050,12 @@ impl NodeFactory {
         attributes: NodeList,
         multi_line: bool,
     ) -> Node {
-        if token != node.token()
-            || attributes != import_attributes_list(node)
-            || multi_line != node.multi_line()
+        if token != node.token(self.ast)
+            || attributes != import_attributes_list(self.ast, node)
+            || multi_line != node.multi_line(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_import_attributes(token, attributes, multi_line),
                 node,
                 self.hooks(),
@@ -1853,8 +2071,11 @@ impl NodeFactory {
         expr_name: Node,
         type_arguments: NodeList,
     ) -> Node {
-        if expr_name != node.expr_name() || type_arguments != node.type_argument_list() {
+        if expr_name != node.expr_name(self.ast)
+            || type_arguments != node.type_argument_list(self.ast)
+        {
             return update_node(
+                self.ast,
                 self.new_type_query_node(expr_name, type_arguments),
                 node,
                 self.hooks(),
@@ -1874,14 +2095,15 @@ impl NodeFactory {
         type_node: Node,
         members: NodeList,
     ) -> Node {
-        if readonly_token != node.readonly_token()
-            || type_parameter != node.type_parameter()
-            || name_type != node.name_type()
-            || question_token != node.question_token()
-            || type_node != node.type_()
-            || members != node.member_list()
+        if readonly_token != node.readonly_token(self.ast)
+            || type_parameter != node.type_parameter(self.ast)
+            || name_type != node.name_type(self.ast)
+            || question_token != node.question_token(self.ast)
+            || type_node != node.type_(self.ast)
+            || members != node.member_list(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_mapped_type_node(
                     readonly_token,
                     type_parameter,
@@ -1899,16 +2121,26 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:5864 UpdateTypeLiteralNode
     pub fn update_type_literal_node(&self, node: Node, members: NodeList) -> Node {
-        if members != node.member_list() {
-            return update_node(self.new_type_literal_node(members), node, self.hooks());
+        if members != node.member_list(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_type_literal_node(members),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:5902 UpdateTupleTypeNode
     pub fn update_tuple_type_node(&self, node: Node, elements: NodeList) -> Node {
-        if elements != node.element_list() {
-            return update_node(self.new_tuple_type_node(elements), node, self.hooks());
+        if elements != node.element_list(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_tuple_type_node(elements),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -1922,12 +2154,13 @@ impl NodeFactory {
         question_token: Node,
         type_node: Node,
     ) -> Node {
-        if dot_dot_dot_token != node.dot_dot_dot_token()
-            || name != node.name()
-            || question_token != node.question_token()
-            || type_node != node.type_()
+        if dot_dot_dot_token != node.dot_dot_dot_token(self.ast)
+            || name != node.name(self.ast)
+            || question_token != node.question_token(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_named_tuple_member(dot_dot_dot_token, name, question_token, type_node),
                 node,
                 self.hooks(),
@@ -1938,24 +2171,35 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:5992 UpdateOptionalTypeNode
     pub fn update_optional_type_node(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
-            return update_node(self.new_optional_type_node(type_node), node, self.hooks());
+        if type_node != node.type_(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_optional_type_node(type_node),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:6030 UpdateRestTypeNode
     pub fn update_rest_type_node(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
-            return update_node(self.new_rest_type_node(type_node), node, self.hooks());
+        if type_node != node.type_(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_rest_type_node(type_node),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:6068 UpdateParenthesizedTypeNode
     pub fn update_parenthesized_type_node(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
+        if type_node != node.type_(self.ast) {
             return update_node(
+                self.ast,
                 self.new_parenthesized_type_node(type_node),
                 node,
                 self.hooks(),
@@ -1972,11 +2216,12 @@ impl NodeFactory {
         parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
+        if type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_function_type_node(type_parameters, parameters, type_node),
                 node,
                 self.hooks(),
@@ -1994,12 +2239,13 @@ impl NodeFactory {
         parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
+        if modifiers != node.modifiers(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_constructor_type_node(modifiers, type_parameters, parameters, type_node),
                 node,
                 self.hooks(),
@@ -2015,8 +2261,9 @@ impl NodeFactory {
         head: Node,
         template_spans: NodeList,
     ) -> Node {
-        if head != node.head() || template_spans != node.template_spans() {
+        if head != node.head(self.ast) || template_spans != node.template_spans(self.ast) {
             return update_node(
+                self.ast,
                 self.new_template_literal_type_node(head, template_spans),
                 node,
                 self.hooks(),
@@ -2032,8 +2279,9 @@ impl NodeFactory {
         type_node: Node,
         literal: Node,
     ) -> Node {
-        if type_node != node.type_() || literal != node.literal() {
+        if type_node != node.type_(self.ast) || literal != node.literal(self.ast) {
             return update_node(
+                self.ast,
                 self.new_template_literal_type_span(type_node, literal),
                 node,
                 self.hooks(),
@@ -2050,11 +2298,12 @@ impl NodeFactory {
         is_spread: bool,
         tuple_name_source: Node,
     ) -> Node {
-        if type_node != synthetic_expression_type(node)
-            || is_spread != node.is_spread()
-            || tuple_name_source != node.tuple_name_source()
+        if type_node != synthetic_expression_type(self.ast, node)
+            || is_spread != node.is_spread(self.ast)
+            || tuple_name_source != node.tuple_name_source(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_synthetic_expression(type_node, is_spread, tuple_name_source),
                 node,
                 self.hooks(),
@@ -2065,8 +2314,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:6388 UpdatePartiallyEmittedExpression
     pub fn update_partially_emitted_expression(&self, node: Node, expression: Node) -> Node {
-        if expression != node.expression() {
+        if expression != node.expression(self.ast) {
             return update_node(
+                self.ast,
                 self.new_partially_emitted_expression(expression),
                 node,
                 self.hooks(),
@@ -2079,24 +2329,25 @@ impl NodeFactory {
     // PORT: Go `core.Same` (slice identity) becomes element equality. The visitor passes the
     // unchanged children when `core.SameMap` would return the original slice.
     pub fn update_syntax_list(&self, node: Node, children: &[Node]) -> Node {
-        if children != syntax_list_children(node).as_slice() {
-            return update_node(self.new_syntax_list(children), node, self.hooks());
+        if children != syntax_list_children(self.ast, node).as_slice() {
+            return update_node(self.ast, self.new_syntax_list(children), node, self.hooks());
         }
         node
     }
 
     // Go: ast/ast_generated.go:6960 UpdateJSDoc
     pub fn update_js_doc(&self, node: Node, comment: NodeList, tags: NodeList) -> Node {
-        if comment != node.comment() || tags != node.tags() {
-            return update_node(self.new_js_doc(comment, tags), node, self.hooks());
+        if comment != node.comment(self.ast) || tags != node.tags(self.ast) {
+            return update_node(self.ast, self.new_js_doc(comment, tags), node, self.hooks());
         }
         node
     }
 
     // Go: ast/ast_generated.go:6998 UpdateJSDocTypeExpression
     pub fn update_js_doc_type_expression(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
+        if type_node != node.type_(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_type_expression(type_node),
                 node,
                 self.hooks(),
@@ -2107,8 +2358,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:7036 UpdateJSDocNonNullableType
     pub fn update_js_doc_non_nullable_type(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
+        if type_node != node.type_(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_non_nullable_type(type_node),
                 node,
                 self.hooks(),
@@ -2119,24 +2371,39 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:7074 UpdateJSDocNullableType
     pub fn update_js_doc_nullable_type(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
-            return update_node(self.new_js_doc_nullable_type(type_node), node, self.hooks());
+        if type_node != node.type_(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_js_doc_nullable_type(type_node),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:7133 UpdateJSDocVariadicType
     pub fn update_js_doc_variadic_type(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
-            return update_node(self.new_js_doc_variadic_type(type_node), node, self.hooks());
+        if type_node != node.type_(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_js_doc_variadic_type(type_node),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
 
     // Go: ast/ast_generated.go:7171 UpdateJSDocOptionalType
     pub fn update_js_doc_optional_type(&self, node: Node, type_node: Node) -> Node {
-        if type_node != node.type_() {
-            return update_node(self.new_js_doc_optional_type(type_node), node, self.hooks());
+        if type_node != node.type_(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_js_doc_optional_type(type_node),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -2149,11 +2416,12 @@ impl NodeFactory {
         type_expression: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_type_tag(tag_name, type_expression, comment),
                 node,
                 self.hooks(),
@@ -2164,8 +2432,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:7249 UpdateJSDocUnknownTag
     pub fn update_js_doc_unknown_tag(&self, node: Node, tag_name: Node, comment: NodeList) -> Node {
-        if tag_name != node.tag_name() || comment != node.comment() {
+        if tag_name != node.tag_name(self.ast) || comment != node.comment(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_unknown_tag(tag_name, comment),
                 node,
                 self.hooks(),
@@ -2183,12 +2452,13 @@ impl NodeFactory {
         type_parameters: NodeList,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || constraint != node.constraint()
-            || type_parameters != node.type_parameter_list()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || constraint != node.constraint(self.ast)
+            || type_parameters != node.type_parameter_list(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_template_tag(tag_name, constraint, type_parameters, comment),
                 node,
                 self.hooks(),
@@ -2205,11 +2475,12 @@ impl NodeFactory {
         type_expression: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_return_tag(tag_name, type_expression, comment),
                 node,
                 self.hooks(),
@@ -2220,8 +2491,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:7372 UpdateJSDocPublicTag
     pub fn update_js_doc_public_tag(&self, node: Node, tag_name: Node, comment: NodeList) -> Node {
-        if tag_name != node.tag_name() || comment != node.comment() {
+        if tag_name != node.tag_name(self.ast) || comment != node.comment(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_public_tag(tag_name, comment),
                 node,
                 self.hooks(),
@@ -2232,8 +2504,9 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:7410 UpdateJSDocPrivateTag
     pub fn update_js_doc_private_tag(&self, node: Node, tag_name: Node, comment: NodeList) -> Node {
-        if tag_name != node.tag_name() || comment != node.comment() {
+        if tag_name != node.tag_name(self.ast) || comment != node.comment(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_private_tag(tag_name, comment),
                 node,
                 self.hooks(),
@@ -2249,8 +2522,9 @@ impl NodeFactory {
         tag_name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name() || comment != node.comment() {
+        if tag_name != node.tag_name(self.ast) || comment != node.comment(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_protected_tag(tag_name, comment),
                 node,
                 self.hooks(),
@@ -2266,8 +2540,9 @@ impl NodeFactory {
         tag_name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name() || comment != node.comment() {
+        if tag_name != node.tag_name(self.ast) || comment != node.comment(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_readonly_tag(tag_name, comment),
                 node,
                 self.hooks(),
@@ -2283,8 +2558,9 @@ impl NodeFactory {
         tag_name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name() || comment != node.comment() {
+        if tag_name != node.tag_name(self.ast) || comment != node.comment(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_override_tag(tag_name, comment),
                 node,
                 self.hooks(),
@@ -2300,8 +2576,9 @@ impl NodeFactory {
         tag_name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name() || comment != node.comment() {
+        if tag_name != node.tag_name(self.ast) || comment != node.comment(self.ast) {
             return update_node(
+                self.ast,
                 self.new_js_doc_deprecated_tag(tag_name, comment),
                 node,
                 self.hooks(),
@@ -2318,11 +2595,12 @@ impl NodeFactory {
         name_expression: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || name_expression != node.name_expression()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || name_expression != node.name_expression(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_see_tag(tag_name, name_expression, comment),
                 node,
                 self.hooks(),
@@ -2339,11 +2617,12 @@ impl NodeFactory {
         class_name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || class_name != node.class_name()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || class_name != node.class_name(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_implements_tag(tag_name, class_name, comment),
                 node,
                 self.hooks(),
@@ -2360,11 +2639,12 @@ impl NodeFactory {
         class_name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || class_name != node.class_name()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || class_name != node.class_name(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_augments_tag(tag_name, class_name, comment),
                 node,
                 self.hooks(),
@@ -2381,11 +2661,12 @@ impl NodeFactory {
         type_expression: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_satisfies_tag(tag_name, type_expression, comment),
                 node,
                 self.hooks(),
@@ -2402,11 +2683,12 @@ impl NodeFactory {
         type_expression: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_throws_tag(tag_name, type_expression, comment),
                 node,
                 self.hooks(),
@@ -2423,11 +2705,12 @@ impl NodeFactory {
         type_expression: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_this_tag(tag_name, type_expression, comment),
                 node,
                 self.hooks(),
@@ -2446,13 +2729,14 @@ impl NodeFactory {
         attributes: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || import_clause != node.import_clause()
-            || module_specifier != node.module_specifier()
-            || attributes != node.attributes()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || import_clause != node.import_clause(self.ast)
+            || module_specifier != node.module_specifier(self.ast)
+            || attributes != node.attributes(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_import_tag(
                     tag_name,
                     import_clause,
@@ -2476,12 +2760,13 @@ impl NodeFactory {
         name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || name != node.name()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || name != node.name(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_callback_tag(tag_name, type_expression, name, comment),
                 node,
                 self.hooks(),
@@ -2498,11 +2783,12 @@ impl NodeFactory {
         type_expression: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_overload_tag(tag_name, type_expression, comment),
                 node,
                 self.hooks(),
@@ -2520,12 +2806,13 @@ impl NodeFactory {
         name: Node,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || type_expression != node.type_expression()
-            || name != node.name()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || name != node.name(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_typedef_tag(tag_name, type_expression, name, comment),
                 node,
                 self.hooks(),
@@ -2542,11 +2829,12 @@ impl NodeFactory {
         parameters: NodeList,
         type_node: Node,
     ) -> Node {
-        if type_parameters != node.type_parameter_list()
-            || parameters != node.parameter_list()
-            || type_node != node.type_()
+        if type_parameters != node.type_parameter_list(self.ast)
+            || parameters != node.parameter_list(self.ast)
+            || type_node != node.type_(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_signature(type_parameters, parameters, type_node),
                 node,
                 self.hooks(),
@@ -2557,8 +2845,13 @@ impl NodeFactory {
 
     // Go: ast/ast_generated.go:8067 UpdateJSDocNameReference
     pub fn update_js_doc_name_reference(&self, node: Node, name: Node) -> Node {
-        if name != node.name() {
-            return update_node(self.new_js_doc_name_reference(name), node, self.hooks());
+        if name != node.name(self.ast) {
+            return update_node(
+                self.ast,
+                self.new_js_doc_name_reference(name),
+                node,
+                self.hooks(),
+            );
         }
         node
     }
@@ -2573,13 +2866,14 @@ impl NodeFactory {
         attributes: Node,
         body: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || keyword != node.keyword()
-            || name != node.name()
-            || attributes != node.attributes()
-            || body != node.body()
+        if modifiers != node.modifiers(self.ast)
+            || keyword != node.keyword(self.ast)
+            || name != node.name(self.ast)
+            || attributes != node.attributes(self.ast)
+            || body != node.body(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_module_declaration(modifiers, keyword, name, attributes, body),
                 node,
                 self.hooks(),
@@ -2597,12 +2891,13 @@ impl NodeFactory {
         name: Node,
         module_reference: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || is_type_only != node.is_type_only()
-            || name != node.name()
-            || module_reference != node.module_reference()
+        if modifiers != node.modifiers(self.ast)
+            || is_type_only != node.is_type_only(self.ast)
+            || name != node.name(self.ast)
+            || module_reference != node.module_reference(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_import_equals_declaration(modifiers, is_type_only, name, module_reference),
                 node,
                 self.hooks(),
@@ -2621,13 +2916,14 @@ impl NodeFactory {
         module_specifier: Node,
         attributes: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || is_type_only != node.is_type_only()
-            || export_clause != node.export_clause()
-            || module_specifier != node.module_specifier()
-            || attributes != node.attributes()
+        if modifiers != node.modifiers(self.ast)
+            || is_type_only != node.is_type_only(self.ast)
+            || export_clause != node.export_clause(self.ast)
+            || module_specifier != node.module_specifier(self.ast)
+            || attributes != node.attributes(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_export_declaration(
                     modifiers,
                     is_type_only,
@@ -2652,13 +2948,14 @@ impl NodeFactory {
         qualifier: Node,
         type_arguments: NodeList,
     ) -> Node {
-        if is_type_of != node.is_type_of()
-            || argument != node.argument()
-            || attributes != node.attributes()
-            || qualifier != node.qualifier()
-            || type_arguments != node.type_argument_list()
+        if is_type_of != node.is_type_of(self.ast)
+            || argument != node.argument(self.ast)
+            || attributes != node.attributes(self.ast)
+            || qualifier != node.qualifier(self.ast)
+            || type_arguments != node.type_argument_list(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_import_type_node(
                     is_type_of,
                     argument,
@@ -2681,11 +2978,12 @@ impl NodeFactory {
         name: Node,
         named_bindings: Node,
     ) -> Node {
-        if phase_modifier != node.phase_modifier()
-            || name != node.name()
-            || named_bindings != node.named_bindings()
+        if phase_modifier != node.phase_modifier(self.ast)
+            || name != node.name(self.ast)
+            || named_bindings != node.named_bindings(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_import_clause(phase_modifier, name, named_bindings),
                 node,
                 self.hooks(),
@@ -2702,11 +3000,12 @@ impl NodeFactory {
         property_name: Node,
         name: Node,
     ) -> Node {
-        if is_type_only != node.is_type_only()
-            || property_name != node.property_name()
-            || name != node.name()
+        if is_type_only != node.is_type_only(self.ast)
+            || property_name != node.property_name(self.ast)
+            || name != node.name(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_import_specifier(is_type_only, property_name, name),
                 node,
                 self.hooks(),
@@ -2718,9 +3017,10 @@ impl NodeFactory {
     // Go: ast/ast_generated.go:8448 UpdateJSDocLink
     // PORT: Go `text []string` and `core.Same`; astdata stores the link text as one string, compared by value.
     pub fn update_js_doc_link(&self, node: Node, name: Node, text: &str) -> Node {
-        if name != node.name() || text != node.text() {
+        if name != node.name(self.ast) || text != node.text(self.ast) {
             // PORT: Go passes the `[]string` text; here the one joined string.
             return update_node(
+                self.ast,
                 self.new_js_doc_link(name, vec![text.to_string()]),
                 node,
                 self.hooks(),
@@ -2732,9 +3032,10 @@ impl NodeFactory {
     // Go: ast/ast_generated.go:8492 UpdateJSDocLinkPlain
     // PORT: Go `text []string` and `core.Same`; astdata stores the link text as one string, compared by value.
     pub fn update_js_doc_link_plain(&self, node: Node, name: Node, text: &str) -> Node {
-        if name != node.name() || text != node.text() {
+        if name != node.name(self.ast) || text != node.text(self.ast) {
             // PORT: Go passes the `[]string` text; here the one joined string.
             return update_node(
+                self.ast,
                 self.new_js_doc_link_plain(name, vec![text.to_string()]),
                 node,
                 self.hooks(),
@@ -2746,9 +3047,10 @@ impl NodeFactory {
     // Go: ast/ast_generated.go:8536 UpdateJSDocLinkCode
     // PORT: Go `text []string` and `core.Same`; astdata stores the link text as one string, compared by value.
     pub fn update_js_doc_link_code(&self, node: Node, name: Node, text: &str) -> Node {
-        if name != node.name() || text != node.text() {
+        if name != node.name(self.ast) || text != node.text(self.ast) {
             // PORT: Go passes the `[]string` text; here the one joined string.
             return update_node(
+                self.ast,
                 self.new_js_doc_link_code(name, vec![text.to_string()]),
                 node,
                 self.hooks(),
@@ -2767,13 +3069,14 @@ impl NodeFactory {
         expression: Node,
         default_type: Node,
     ) -> Node {
-        if modifiers != node.modifiers()
-            || name != node.name()
-            || constraint != node.constraint()
-            || expression != node.expression()
-            || default_type != node.default_type()
+        if modifiers != node.modifiers(self.ast)
+            || name != node.name(self.ast)
+            || constraint != node.constraint(self.ast)
+            || expression != node.expression(self.ast)
+            || default_type != node.default_type(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_type_parameter_declaration(
                     modifiers,
                     name,
@@ -2795,8 +3098,9 @@ impl NodeFactory {
         expression: Node,
         this_arg: Node,
     ) -> Node {
-        if expression != node.expression() || this_arg != node.this_arg() {
+        if expression != node.expression(self.ast) || this_arg != node.this_arg(self.ast) {
             return update_node(
+                self.ast,
                 self.new_synthetic_reference_expression(expression, this_arg),
                 node,
                 self.hooks(),
@@ -2814,10 +3118,11 @@ impl NodeFactory {
         jsdoc_property_tags: &[Node],
         is_array_type: bool,
     ) -> Node {
-        if jsdoc_property_tags != node.js_doc_property_tags().as_slice()
-            || is_array_type != node.is_array_type()
+        if jsdoc_property_tags != node.js_doc_property_tags(self.ast).as_slice()
+            || is_array_type != node.is_array_type(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_type_literal(jsdoc_property_tags, is_array_type),
                 node,
                 self.hooks(),
@@ -2837,16 +3142,17 @@ impl NodeFactory {
         is_name_first: bool,
         comment: NodeList,
     ) -> Node {
-        if tag_name != node.tag_name()
-            || name != node.name()
-            || is_bracketed != node.is_bracketed()
-            || type_expression != node.type_expression()
-            || is_name_first != node.is_name_first()
-            || comment != node.comment()
+        if tag_name != node.tag_name(self.ast)
+            || name != node.name(self.ast)
+            || is_bracketed != node.is_bracketed(self.ast)
+            || type_expression != node.type_expression(self.ast)
+            || is_name_first != node.is_name_first(self.ast)
+            || comment != node.comment(self.ast)
         {
             return update_node(
+                self.ast,
                 self.new_js_doc_parameter_or_property_tag(
-                    node.kind(),
+                    node.kind(self.ast),
                     tag_name,
                     name,
                     is_bracketed,
@@ -2868,9 +3174,11 @@ impl NodeFactory {
         statements: NodeList,
         end_of_file_token: Node,
     ) -> Node {
-        if statements != node.statement_list() || end_of_file_token != node.end_of_file_token() {
+        if statements != node.statement_list(self.ast)
+            || end_of_file_token != node.end_of_file_token(self.ast)
+        {
             let updated = self.new_source_file_from(node, statements, end_of_file_token);
-            return update_node(updated, node, self.hooks());
+            return update_node(self.ast, updated, node, self.hooks());
         }
         node
     }
@@ -2879,10 +3187,10 @@ impl NodeFactory {
 /// Go `node.AsImportAttributes().Attributes`.
 // PORT: `Node::attribute_list` returns the same handle but gives NIL for other
 // kinds; this keeps Go's panic from `AsImportAttributes`.
-pub(crate) fn import_attributes_list(node: Node) -> NodeList {
-    crate::ast::synthetic::list_of!(node, |d| match d {
+pub(crate) fn import_attributes_list(ast: &Ast, node: Node) -> NodeList {
+    crate::ast::synthetic::list_of!(ast, node, |d| match d {
         crate::astdata::NodeData::ImportAttributes(d) => Some(Some(AnyList::Nodes(&d.attributes))),
         _ => None,
     })
-    .unwrap_or_else(|| panic!("AsImportAttributes called on {:?}", node.kind()))
+    .unwrap_or_else(|| panic!("AsImportAttributes called on {:?}", node.kind(ast)))
 }

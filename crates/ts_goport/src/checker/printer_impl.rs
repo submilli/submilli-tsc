@@ -54,8 +54,9 @@ impl Drop for VerbosityRestore {
 }
 
 // Go: checker/printer.go:13 createPrinterWithDefaults
-pub fn create_printer_with_defaults(emit_context: Rc<EmitContext>) -> Printer {
+pub fn create_printer_with_defaults(ast: &'static Ast, emit_context: Rc<EmitContext>) -> Printer {
     new_printer(
+        ast,
         PrinterOptions::default(),
         PrintHandlers::default(),
         Some(emit_context),
@@ -63,8 +64,12 @@ pub fn create_printer_with_defaults(emit_context: Rc<EmitContext>) -> Printer {
 }
 
 // Go: checker/printer.go:17 createPrinterWithRemoveComments
-pub fn create_printer_with_remove_comments(emit_context: Rc<EmitContext>) -> Printer {
+pub fn create_printer_with_remove_comments(
+    ast: &'static Ast,
+    emit_context: Rc<EmitContext>,
+) -> Printer {
     new_printer(
+        ast,
         PrinterOptions {
             remove_comments: true,
             ..Default::default()
@@ -76,9 +81,11 @@ pub fn create_printer_with_remove_comments(emit_context: Rc<EmitContext>) -> Pri
 
 // Go: checker/printer.go:21 createPrinterWithRemoveCommentsOmitTrailingSemicolon
 pub fn create_printer_with_remove_comments_omit_trailing_semicolon(
+    ast: &'static Ast,
     emit_context: Rc<EmitContext>,
 ) -> Printer {
     new_printer(
+        ast,
         PrinterOptions {
             remove_comments: true,
             omit_trailing_semicolon: true,
@@ -91,9 +98,11 @@ pub fn create_printer_with_remove_comments_omit_trailing_semicolon(
 
 // Go: checker/printer.go:28 createPrinterWithRemoveCommentsOmitTrailingSemicolonNeverAsciiEscape
 pub fn create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_escape(
+    ast: &'static Ast,
     emit_context: Rc<EmitContext>,
 ) -> Printer {
     new_printer(
+        ast,
         PrinterOptions {
             remove_comments: true,
             omit_trailing_semicolon: true,
@@ -107,9 +116,11 @@ pub fn create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_e
 
 // Go: checker/printer.go:36 createPrinterWithRemoveCommentsNeverAsciiEscape
 pub fn create_printer_with_remove_comments_never_ascii_escape(
+    ast: &'static Ast,
     emit_context: Rc<EmitContext>,
 ) -> Printer {
     new_printer(
+        ast,
         PrinterOptions {
             remove_comments: true,
             never_ascii_escape: true,
@@ -128,9 +139,9 @@ pub fn to_node_builder_flags(flags: TypeFormatFlags) -> NodeBuilderFlags {
 // PORT: Go `ast.GetSourceFileOfNode(enclosingDeclaration)` guarded by a nil
 // check appears in every entry point. `get_source_file_of_node` panics on
 // nil, so the guard is kept at each call through this helper.
-fn source_file_of_enclosing(enclosing_declaration: Node) -> Node {
+fn source_file_of_enclosing(ast: &Ast, enclosing_declaration: Node) -> Node {
     if enclosing_declaration.is_some() {
-        get_source_file_of_node(enclosing_declaration)
+        get_source_file_of_node(ast, enclosing_declaration)
     } else {
         Node::NIL
     }
@@ -226,11 +237,11 @@ impl Checker {
         // Otherwise, we always strip comments out.
         let emit_context = node_builder.borrow().emit_context();
         let mut p = if t == self.unresolved_type {
-            create_printer_with_defaults(emit_context)
+            create_printer_with_defaults(self.ast, emit_context)
         } else {
-            create_printer_with_remove_comments(emit_context)
+            create_printer_with_remove_comments(self.ast, emit_context)
         };
-        let source_file = source_file_of_enclosing(enclosing_declaration);
+        let source_file = source_file_of_enclosing(self.ast, enclosing_declaration);
         p.write_exported(type_node, source_file, writer.clone());
         // PERF: printfast1. Go `writer.String()` hands out the builder's
         // bytes with no copy (strings.Builder); the writer is not used again.
@@ -308,17 +319,18 @@ impl Checker {
         let node_builder = self.get_node_builder();
         // Go `defer release()`: the nodes of this call are freed when it ends.
         let _print = PrintScope::open(&node_builder);
-        let source_file = source_file_of_enclosing(enclosing_declaration);
+        let source_file = source_file_of_enclosing(self.ast, enclosing_declaration);
         let emit_context = node_builder.borrow().emit_context();
         // add neverAsciiEscape for GH#39027
         let mut printer_ = if enclosing_declaration.is_some()
-            && enclosing_declaration.kind() == SyntaxKind::SourceFile
+            && enclosing_declaration.kind(self.ast) == SyntaxKind::SourceFile
         {
             create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_escape(
+                self.ast,
                 emit_context,
             )
         } else {
-            create_printer_with_remove_comments_omit_trailing_semicolon(emit_context)
+            create_printer_with_remove_comments_omit_trailing_semicolon(self.ast, emit_context)
         };
 
         let entity = if flags.intersects(SymbolFormatFlags::ALLOW_ANY_NODE_KIND) {
@@ -397,9 +409,10 @@ impl Checker {
         );
         let emit_context = node_builder.borrow().emit_context();
         let mut p = create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_escape(
+            self.ast,
             emit_context,
         );
-        let source_file = source_file_of_enclosing(enclosing_declaration);
+        let source_file = source_file_of_enclosing(self.ast, enclosing_declaration);
         if flags.intersects(TypeFormatFlags::MULTILINE_OBJECT_LITERALS) {
             let writer = Rc::new(RefCell::new(new_text_writer("\n", 0)));
             let inner: Rc<RefCell<dyn EmitTextWriter>> = writer.clone();
@@ -447,8 +460,8 @@ impl Checker {
             None,
         ); // TODO: GH#18217
         let emit_context = node_builder.borrow().emit_context();
-        let mut printer_ = create_printer_with_remove_comments(emit_context);
-        let source_file = source_file_of_enclosing(enclosing_declaration);
+        let mut printer_ = create_printer_with_remove_comments(self.ast, emit_context);
+        let source_file = source_file_of_enclosing(self.ast, enclosing_declaration);
         let inner: Rc<RefCell<dyn EmitTextWriter>> = writer.clone();
         printer_.write_exported(predicate, source_file, inner);
         let text = writer.borrow().string();
@@ -570,10 +583,10 @@ impl Checker {
             String::new()
         } else {
             let emit_context = node_builder.borrow().emit_context();
-            let mut p = create_printer_with_remove_comments(emit_context);
+            let mut p = create_printer_with_remove_comments(self.ast, emit_context);
             let value_declaration = self.sym(symbol).value_declaration;
             let source_file = if value_declaration.is_some() {
-                get_source_file_of_node(value_declaration)
+                get_source_file_of_node(self.ast, value_declaration)
             } else {
                 Node::NIL
             };
@@ -616,8 +629,8 @@ impl Checker {
             self.type_to_string_exported(t)
         } else {
             let emit_context = node_builder.borrow().emit_context();
-            let mut p = create_printer_with_remove_comments(emit_context);
-            let source_file = source_file_of_enclosing(enclosing_declaration);
+            let mut p = create_printer_with_remove_comments(self.ast, emit_context);
+            let source_file = source_file_of_enclosing(self.ast, enclosing_declaration);
             p.emit(type_param_node, source_file)
         };
         result
@@ -763,8 +776,9 @@ mod print_scope_tests {
     /// read of it panics.
     #[test]
     fn a_cached_type_pins_its_print_call() {
+        let ast = Ast::registry();
         const SOURCE: &str = "type U = { a: 1 } | string;\n";
-        let got = with_alias_types(SOURCE, |c, types| {
+        let got = with_alias_types(ast, SOURCE, |c, types| {
             let object = *types
                 .iter()
                 .find(|&&t| c.ty(t).flags.intersects(TypeFlags::OBJECT))
@@ -780,7 +794,7 @@ mod print_scope_tests {
                 .unwrap_or_default();
             let kept: Vec<(bool, SyntaxKind)> = cached
                 .iter()
-                .map(|&n| (is_print_node(n), n.kind()))
+                .map(|&n| (is_print_node(ast, n), n.kind(ast)))
                 .collect();
             let second = c.type_to_string_enclosing(object, declaration);
             (first, second, kept)

@@ -14,15 +14,16 @@ use ts_goport::program::{note_parsed_source_file, publish_parsed_files};
 // Its parse diagnostics, tokens and syntax can be read.
 // PORT: no `jsx` parameter: JSX is deleted (R-11), so the file is always
 // `/main.ts` (Go `/main.tsx` for `jsx` true).
-pub(crate) fn parse_type_script(text: &str) -> Node {
-    parse_type_script_file(text).root
+pub(crate) fn parse_type_script(ast: &'static Ast, text: &str) -> Node {
+    parse_type_script_file(ast, text).root
 }
 
 /// `parse_type_script` with the whole parse result (Go reads fields such as
 /// `ExternalModuleIndicator` from the returned `*ast.SourceFile`).
-pub(crate) fn parse_type_script_file(text: &str) -> ParsedSourceFile {
+pub(crate) fn parse_type_script_file(ast: &'static Ast, text: &str) -> ParsedSourceFile {
     let file_name = "/main.ts";
     parse_source_file(
+        ast,
         &SourceFileParseOptions {
             file_name: file_name.to_string(),
             path: Path(file_name.to_string()),
@@ -40,10 +41,10 @@ pub(crate) fn parse_type_script_file(text: &str) -> ParsedSourceFile {
 // such step). Publishing is process-wide, and a store parsed on another
 // thread at the same time could get the same file id, so only a test in a
 // child process of its own (`childprog::in_child`) may call this.
-pub(crate) fn parse_type_script_published(text: &str) -> Node {
-    let parsed = Rc::new(parse_type_script_file(text));
-    note_parsed_source_file(&parsed);
-    publish_parsed_files("/");
+pub(crate) fn parse_type_script_published(ast: &'static Ast, text: &str) -> Node {
+    let parsed = Rc::new(parse_type_script_file(ast, text));
+    note_parsed_source_file(ast, &parsed);
+    publish_parsed_files(ast, "/");
     parsed.root
 }
 
@@ -51,20 +52,20 @@ pub(crate) fn parse_type_script_published(text: &str) -> Node {
 /// of the parse diagnostics of `file`, or None when there are none.
 // PORT: the text is only a failure message; the port's plain formatter is
 // used.
-fn format_parse_diagnostics(file: Node) -> Option<String> {
-    let diagnostics = source_file_diagnostics(file);
+fn format_parse_diagnostics(ast: &Ast, file: Node) -> Option<String> {
+    let diagnostics = source_file_diagnostics(ast, file);
     if diagnostics.is_empty() {
         return None;
     }
     let mut b = String::new();
-    ts_goport::program::write_format_diagnostics(&mut b, &diagnostics);
+    ts_goport::program::write_format_diagnostics(ast, &mut b, &diagnostics);
     Some(b)
 }
 
 // Go: testutil/parsetestutil/parsetestutil.go:25 CheckDiagnostics
 /// Asserts that the given file has no parse diagnostics.
-pub(crate) fn check_diagnostics(file: Node) -> Result<(), String> {
-    match format_parse_diagnostics(file) {
+pub(crate) fn check_diagnostics(ast: &Ast, file: Node) -> Result<(), String> {
+    match format_parse_diagnostics(ast, file) {
         Some(text) => Err(text),
         None => Ok(()),
     }
@@ -72,8 +73,12 @@ pub(crate) fn check_diagnostics(file: Node) -> Result<(), String> {
 
 // Go: testutil/parsetestutil/parsetestutil.go:37 CheckDiagnosticsMessage
 /// Asserts that the given file has no parse diagnostics and asserts the given message.
-pub(crate) fn check_diagnostics_message(file: Node, message: &str) -> Result<(), String> {
-    match format_parse_diagnostics(file) {
+pub(crate) fn check_diagnostics_message(
+    ast: &Ast,
+    file: Node,
+    message: &str,
+) -> Result<(), String> {
+    match format_parse_diagnostics(ast, file) {
         Some(text) => Err(format!("{message}{text}")),
         None => Ok(()),
     }
@@ -86,23 +91,24 @@ pub(crate) fn check_diagnostics_message(file: Node, message: &str) -> Result<(),
 // (see `ast::factory::new_node_list_with_loc`), so the list hooks cannot
 // write it. The Go tests call this only on factory trees, whose lists
 // already have an undefined `Loc`.
-pub(crate) fn mark_synthetic_recursive(node: Node) {
+pub(crate) fn mark_synthetic_recursive(ast: &'static Ast, node: Node) {
     let hooks = NodeVisitorHooks::<()> {
         visit_node: Some(Rc::new(|node: Node, v: &mut _| {
             if node.is_some() {
-                set_node_loc(node, TextRange::undefined());
+                set_node_loc(ast, node, TextRange::undefined());
             }
             v.visit_node(node)
         })),
         visit_token: Some(Rc::new(|node: Node, v: &mut _| {
             if node.is_some() {
-                set_node_loc(node, TextRange::undefined());
+                set_node_loc(ast, node, TextRange::undefined());
             }
             v.visit_node(node)
         })),
         ..Default::default()
     };
     let mut v = new_node_visitor(
+        ast,
         |node: Node, v: &mut _| v.visit_each_child(node),
         None,
         hooks,

@@ -84,7 +84,7 @@ impl Checker {
                 let decls = self.sym(symbol).declarations.clone();
                 if decls
                     .iter()
-                    .any(|&d| has_non_global_augmentation_external_module_symbol(d))
+                    .any(|&d| has_non_global_augmentation_external_module_symbol(self.ast, d))
                 {
                     if should_compute_aliases_to_make_visible {
                         early_module_bail = true;
@@ -250,7 +250,7 @@ impl Checker {
         if enclosing_declaration.is_nil() {
             return Vec::new();
         }
-        let containing_file = get_source_file_of_node(enclosing_declaration);
+        let containing_file = get_source_file_of_node(self.ast, enclosing_declaration);
         // PORT: Go keys `extendedContainersByFile` by the node id of the file.
         // The Rust link keys by the file `Node` handle, which is the same identity.
         let id = containing_file;
@@ -267,7 +267,7 @@ impl Checker {
             }
         }
         let mut results: Vec<SymbolId> = Vec::new();
-        let imports = source_file_info(containing_file).imports.clone();
+        let imports = source_file_info(self.ast, containing_file).imports.clone();
         // PERF: not in Go. Go runs the import loop again on each call whose
         // earlier loop found nothing (it keeps only a non-empty result). For
         // the same symbol and enclosing declaration the loop reads only
@@ -284,7 +284,7 @@ impl Checker {
         {
             // Try to make an import using an import already in the enclosing file, if possible
             for import_ref in imports {
-                if node_is_synthesized(import_ref) {
+                if node_is_synthesized(self.ast, import_ref) {
                     // Synthetic names can't be resolved by `resolveExternalModuleName` - they'll cause a debug assert if they error
                     continue;
                 }
@@ -372,14 +372,14 @@ impl Checker {
 
     // Go: checker/symbolaccessibility.go:253 buildExternalModuleContainerIndex (ts#64469)
     pub fn build_external_module_container_index(&mut self) {
-        let files = source_files();
+        let files = source_files(self.ast);
         self.external_module_containers = Some(Box::new(ExternalModuleContainerIndex {
             complete: false,
             containers_by_target: FxHashMap::default(),
             module_order: FxHashMap::with_capacity_and_hasher(files.len(), Default::default()),
         }));
         for file in files {
-            if !is_external_module(file) {
+            if !is_external_module(self.ast, file) {
                 continue;
             }
             let container = self.get_symbol_of_declaration(file);
@@ -414,8 +414,8 @@ impl Checker {
     // The search that getAlternativeContainingModules made before ts#64469.
     pub fn scan_external_module_containers(&mut self, symbol: SymbolId) -> Vec<SymbolId> {
         let mut containers = Vec::new();
-        for file in source_files() {
-            if !is_external_module(file) {
+        for file in source_files(self.ast) {
+            if !is_external_module(self.ast, file) {
                 continue;
             }
             let container = self.get_symbol_of_declaration(file);
@@ -444,15 +444,16 @@ impl Checker {
         let Some(&first_decl) = self.sym(symbol).declarations.first() else {
             return SymbolId::NIL;
         };
-        let parent = first_decl.parent();
+        let parent = first_decl.parent(self.ast);
         if parent.is_nil() {
             return SymbolId::NIL;
         }
-        if !is_variable_declaration(parent) {
+        if !is_variable_declaration(self.ast, parent) {
             return SymbolId::NIL;
         }
-        if is_object_literal_expression(first_decl) && first_decl == parent.initializer()
-            || is_type_literal_node(first_decl) && first_decl == parent.type_()
+        if is_object_literal_expression(self.ast, first_decl)
+            && first_decl == parent.initializer(self.ast)
+            || is_type_literal_node(self.ast, first_decl) && first_decl == parent.type_(self.ast)
         {
             return self.get_symbol_of_declaration(parent);
         }
@@ -461,7 +462,9 @@ impl Checker {
 
     // Go: checker/symbolaccessibility.go:315 getExternalModuleContainer
     pub fn get_external_module_container(&mut self, declaration: Node) -> SymbolId {
-        let node = find_ancestor(declaration, has_external_module_symbol);
+        let node = find_ancestor(self.ast, declaration, |n| {
+            has_external_module_symbol(self.ast, n)
+        });
         if node.is_nil() {
             return SymbolId::NIL;
         }
@@ -521,10 +524,10 @@ impl Checker {
         let mut candidates: Vec<SymbolId> = Vec::new();
         let decls = self.sym(symbol).declarations.clone();
         for d in decls {
-            let d_parent = d.parent();
-            if !is_ambient_module(d) && d_parent.is_some() {
+            let d_parent = d.parent(self.ast);
+            if !is_ambient_module(self.ast, d) && d_parent.is_some() {
                 // direct children of a module
-                if has_non_global_augmentation_external_module_symbol(d_parent) {
+                if has_non_global_augmentation_external_module_symbol(self.ast, d_parent) {
                     let sym = self.get_symbol_of_declaration(d_parent);
                     if sym.is_some() && !candidates.contains(&sym) {
                         candidates.push(sym);
@@ -532,37 +535,37 @@ impl Checker {
                     continue;
                 }
                 // export ='d member of an ambient module
-                if is_module_block(d_parent) && d_parent.parent().is_some() && {
-                    let s = self.get_symbol_of_declaration(d_parent.parent());
+                if is_module_block(self.ast, d_parent) && d_parent.parent(self.ast).is_some() && {
+                    let s = self.get_symbol_of_declaration(d_parent.parent(self.ast));
                     self.resolve_external_module_symbol(s, false) == symbol
                 } {
-                    let sym = self.get_symbol_of_declaration(d_parent.parent());
+                    let sym = self.get_symbol_of_declaration(d_parent.parent(self.ast));
                     if sym.is_some() && !candidates.contains(&sym) {
                         candidates.push(sym);
                     }
                     continue;
                 }
             }
-            if is_class_expression(d)
-                && is_binary_expression(d_parent)
-                && d_parent.operator_token().kind() == SyntaxKind::EqualsToken
-                && is_access_expression(d_parent.left())
-                && is_entity_name_expression(d_parent.left().expression())
+            if is_class_expression(self.ast, d)
+                && is_binary_expression(self.ast, d_parent)
+                && d_parent.operator_token(self.ast).kind(self.ast) == SyntaxKind::EqualsToken
+                && is_access_expression(self.ast, d_parent.left(self.ast))
+                && is_entity_name_expression(self.ast, d_parent.left(self.ast).expression(self.ast))
             {
-                let left = d_parent.left();
-                if is_module_exports_access_expression(left)
-                    || is_exports_identifier(left.expression())
+                let left = d_parent.left(self.ast);
+                if is_module_exports_access_expression(self.ast, left)
+                    || is_exports_identifier(self.ast, left.expression(self.ast))
                 {
-                    let sym = self.get_symbol_of_declaration(get_source_file_of_node(d));
+                    let sym = self.get_symbol_of_declaration(get_source_file_of_node(self.ast, d));
                     if sym.is_some() && !candidates.contains(&sym) {
                         candidates.push(sym);
                     }
                     continue;
                 }
-                self.check_expression_cached(left.expression());
+                self.check_expression_cached(left.expression(self.ast));
                 let sym = self
                     .symbol_node_links
-                    .get(left.expression())
+                    .get(left.expression(self.ast))
                     .resolved_symbol;
                 if sym.is_some() && !candidates.contains(&sym) {
                     candidates.push(sym);
@@ -687,7 +690,7 @@ impl Checker {
         if ctx.symbol.is_nil() {
             return Vec::new();
         }
-        if is_property_or_method_declaration_symbol(&self.symbols, ctx.symbol) {
+        if is_property_or_method_declaration_symbol(self.ast, &self.symbols, ctx.symbol) {
             return Vec::new();
         }
         // Go from enclosingDeclaration to the first scope we check, so the cache is keyed off the scope and thus shared more
@@ -845,13 +848,13 @@ impl Checker {
             // for every non-default, non-export= alias symbol in scope, check if it refers to or can chain to the target symbol
             if s_name != INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
                 && s_name != INTERNAL_SYMBOL_NAME_DEFAULT
-                && !(is_umd_export_symbol(&self.symbols, symbol_from_symbol_table)
+                && !(is_umd_export_symbol(self.ast, &self.symbols, symbol_from_symbol_table)
                     && ctx.enclosing_declaration.is_some()
-                    && is_external_module(get_source_file_of_node(ctx.enclosing_declaration)))
+                    && is_external_module(self.ast, get_source_file_of_node(self.ast, ctx.enclosing_declaration)))
                 // If `!useOnlyExternalAliasing`, we can use any type of alias to get the name
-                && (!ctx.use_only_external_aliasing || s_decls.iter().any(|&d| is_external_module_import_equals_declaration(d)))
+                && (!ctx.use_only_external_aliasing || s_decls.iter().any(|&d| is_external_module_import_equals_declaration(self.ast, d)))
                 // If we're looking up a local name to reference directly, omit namespace reexports, otherwise when we're trawling through an export list to make a dotted name, we can keep it
-                && (is_local_name_lookup && !s_decls.iter().any(|&d| is_namespace_reexport_declaration(d)) || !is_local_name_lookup)
+                && (is_local_name_lookup && !s_decls.iter().any(|&d| is_namespace_reexport_declaration(self.ast, d)) || !is_local_name_lookup)
                 // While exports are generally considered to be in scope, export-specifier declared symbols are _not_
                 // See similar comment in `resolveName` for details
                 && (ignore_qualification
@@ -1003,7 +1006,7 @@ impl Checker {
         let decls = self.sym(symbol_from_symbol_table).declarations.clone();
         !decls
             .iter()
-            .any(|&d| has_non_global_augmentation_external_module_symbol(d))
+            .any(|&d| has_non_global_augmentation_external_module_symbol(self.ast, d))
             && (ignore_qualification || {
                 let merged = self.get_merged_symbol(symbol_from_symbol_table);
                 self.can_qualify_symbol(ctx, merged, ctx.meaning)
@@ -1066,6 +1069,7 @@ impl Checker {
                     .flags
                     .intersects(SymbolFlags::ALIAS)
                     && get_declaration_of_kind(
+                        self.ast,
                         &c.symbols,
                         symbol_from_symbol_table,
                         SyntaxKind::ExportSpecifier,
@@ -1109,13 +1113,13 @@ impl Checker {
         let mut location = enclosing_declaration;
         while location.is_some() {
             // Locals of a source file are not in scope (because they get merged into the global symbol table)
-            if can_have_locals(location)
-                && location.locals().is_some()
-                && !is_global_source_file(location)
+            if can_have_locals(self.ast, location)
+                && location.locals(self.ast).is_some()
+                && !is_global_source_file(self.ast, location)
             {
                 if callback(
                     self,
-                    location.locals(),
+                    location.locals(self.ast),
                     SymbolTableID::from_locals(location),
                     false,
                     true,
@@ -1124,9 +1128,11 @@ impl Checker {
                     return true;
                 }
             }
-            match location.kind() {
+            match location.kind(self.ast) {
                 SyntaxKind::SourceFile | SyntaxKind::ModuleDeclaration => {
-                    if !(is_source_file(location) && !is_external_module(location)) {
+                    if !(is_source_file(self.ast, location)
+                        && !is_external_module(self.ast, location))
+                    {
                         let sym = self.get_symbol_of_declaration(location);
                         let exports = self.sym(sym).exports;
                         if callback(
@@ -1179,7 +1185,8 @@ impl Checker {
                     // Class expression names (e.g., `B` in `class B {}`) are not stored in any
                     // scope table — the binder uses bindAnonymousDeclaration. Expose the name
                     // binding here so getAccessibleSymbolChain can resolve self-references.
-                    if is_class_expression(location) && location.name().is_some() {
+                    if is_class_expression(self.ast, location) && location.name(self.ast).is_some()
+                    {
                         let name_table = self.get_class_expression_name_table(location);
                         if name_table.is_some()
                             && callback(
@@ -1197,7 +1204,7 @@ impl Checker {
                 }
                 _ => {}
             }
-            location = location.parent();
+            location = location.parent(self.ast);
         }
 
         let globals = self.globals;
@@ -1222,7 +1229,7 @@ impl Checker {
             return table;
         }
         let class_symbol = self.get_symbol_of_declaration(location);
-        let name_text = location.name().text();
+        let name_text = location.name(self.ast).text(self.ast);
         if name_text.is_empty() || class_symbol.is_nil() {
             return SymbolTable::NIL;
         }
@@ -1325,9 +1332,9 @@ impl Checker {
 }
 
 // Go: checker/symbolaccessibility.go:106 hasNonGlobalAugmentationExternalModuleSymbol
-pub fn has_non_global_augmentation_external_module_symbol(declaration: Node) -> bool {
-    is_module_with_string_literal_name(declaration)
-        || (declaration.kind() == SyntaxKind::SourceFile && is_external_module(declaration))
+pub fn has_non_global_augmentation_external_module_symbol(ast: &Ast, declaration: Node) -> bool {
+    is_module_with_string_literal_name(ast, declaration)
+        || (declaration.kind(ast) == SyntaxKind::SourceFile && is_external_module(ast, declaration))
 }
 
 // Go: checker/symbolaccessibility.go:110 getQualifiedLeftMeaning
@@ -1340,9 +1347,9 @@ pub fn get_qualified_left_meaning(right_meaning: SymbolFlags) -> SymbolFlags {
 }
 
 // Go: checker/symbolaccessibility.go:311 hasExternalModuleSymbol
-pub fn has_external_module_symbol(declaration: Node) -> bool {
-    is_ambient_module(declaration)
-        || (declaration.kind() == SyntaxKind::SourceFile && is_external_module(declaration))
+pub fn has_external_module_symbol(ast: &Ast, declaration: Node) -> bool {
+    is_ambient_module(ast, declaration)
+        || (declaration.kind(ast) == SyntaxKind::SourceFile && is_external_module(ast, declaration))
 }
 
 // Go: checker/symbolaccessibility.go:453 accessibleSymbolChainContext
@@ -1409,26 +1416,30 @@ impl SymbolTableID {
 }
 
 // Go: checker/symbolaccessibility.go:674 isUMDExportSymbol
-pub fn is_umd_export_symbol(symbols: &SymbolArena, symbol: SymbolId) -> bool {
+pub fn is_umd_export_symbol(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> bool {
     symbol.is_some()
         && symbols
             .sym(symbol)
             .declarations
             .first()
-            .is_some_and(|&d| d.is_some() && is_namespace_export_declaration(d))
+            .is_some_and(|&d| d.is_some() && is_namespace_export_declaration(ast, d))
 }
 
 // Go: checker/symbolaccessibility.go:678 isNamespaceReexportDeclaration
-pub fn is_namespace_reexport_declaration(node: Node) -> bool {
-    is_namespace_export(node) && node.parent().module_specifier().is_some()
+pub fn is_namespace_reexport_declaration(ast: &Ast, node: Node) -> bool {
+    is_namespace_export(ast, node) && node.parent(ast).module_specifier(ast).is_some()
 }
 
 // Go: checker/symbolaccessibility.go:801 isPropertyOrMethodDeclarationSymbol
-pub fn is_property_or_method_declaration_symbol(symbols: &SymbolArena, symbol: SymbolId) -> bool {
+pub fn is_property_or_method_declaration_symbol(
+    ast: &Ast,
+    symbols: &SymbolArena,
+    symbol: SymbolId,
+) -> bool {
     let decls = &symbols.sym(symbol).declarations;
     if !decls.is_empty() {
         for declaration in decls {
-            match declaration.kind() {
+            match declaration.kind(ast) {
                 SyntaxKind::PropertyDeclaration
                 | SyntaxKind::MethodDeclaration
                 | SyntaxKind::GetAccessor

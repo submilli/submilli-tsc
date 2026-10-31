@@ -76,7 +76,7 @@ impl Checker {
     // Returns true if the given expression contains (at any level of nesting) a function or arrow expression
     // that is subject to contextual typing.
     pub fn is_context_sensitive(&mut self, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::FunctionExpression
             | SyntaxKind::ArrowFunction
             | SyntaxKind::MethodDeclaration
@@ -85,32 +85,36 @@ impl Checker {
             }
             SyntaxKind::ObjectLiteralExpression => {
                 return node
-                    .properties()
+                    .properties(self.ast)
                     .iter()
                     .any(|p| self.is_context_sensitive(p));
             }
             SyntaxKind::ArrayLiteralExpression => {
-                return node.elements().iter().any(|e| self.is_context_sensitive(e));
+                return node
+                    .elements(self.ast)
+                    .iter()
+                    .any(|e| self.is_context_sensitive(e));
             }
             SyntaxKind::ConditionalExpression => {
-                return self.is_context_sensitive(node.when_true())
-                    || self.is_context_sensitive(node.when_false());
+                return self.is_context_sensitive(node.when_true(self.ast))
+                    || self.is_context_sensitive(node.when_false(self.ast));
             }
             SyntaxKind::BinaryExpression => {
                 return node_kind_is(
-                    node.operator_token(),
+                    self.ast,
+                    node.operator_token(self.ast),
                     &[SyntaxKind::BarBarToken, SyntaxKind::QuestionQuestionToken],
-                ) && (self.is_context_sensitive(node.left())
-                    || self.is_context_sensitive(node.right()));
+                ) && (self.is_context_sensitive(node.left(self.ast))
+                    || self.is_context_sensitive(node.right(self.ast)));
             }
             SyntaxKind::PropertyAssignment => {
-                return self.is_context_sensitive(node.initializer());
+                return self.is_context_sensitive(node.initializer(self.ast));
             }
             SyntaxKind::ParenthesizedExpression => {
-                return self.is_context_sensitive(node.expression());
+                return self.is_context_sensitive(node.expression(self.ast));
             }
             SyntaxKind::YieldExpression => {
-                let expression = node.expression();
+                let expression = node.expression(self.ast);
                 return expression.is_some() && self.is_context_sensitive(expression);
             }
             _ => {}
@@ -120,34 +124,35 @@ impl Checker {
 
     // Go: checker/checker.go:31575 isContextSensitiveFunctionLikeDeclaration
     pub fn is_context_sensitive_function_like_declaration(&mut self, node: Node) -> bool {
-        has_context_sensitive_parameters(node)
+        has_context_sensitive_parameters(self.ast, node)
             || self.has_context_sensitive_return_expression(node)
             || self.has_context_sensitive_yield_expression(node)
     }
 
     // Go: checker/checker.go:31579 hasContextSensitiveReturnExpression
     pub fn has_context_sensitive_return_expression(&mut self, node: Node) -> bool {
-        if !node.type_parameters().is_empty() || node.type_().is_some() {
+        if !node.type_parameters(self.ast).is_empty() || node.type_(self.ast).is_some() {
             // PORT: Go `node.TypeParameters() != nil`; NodeSlice is empty when nil.
             return false;
         }
-        let body = node.body();
+        let body = node.body(self.ast);
         if body.is_nil() {
             return false;
         }
-        if !is_block(body) {
+        if !is_block(self.ast, body) {
             return self.is_context_sensitive(body);
         }
-        for_each_return_statement(body, |statement: Node| -> bool {
-            statement.expression().is_some() && self.is_context_sensitive(statement.expression())
+        for_each_return_statement(self.ast, body, |statement: Node| -> bool {
+            statement.expression(self.ast).is_some()
+                && self.is_context_sensitive(statement.expression(self.ast))
         })
     }
 
     // Go: checker/checker.go:31595 hasContextSensitiveYieldExpression
     pub fn has_context_sensitive_yield_expression(&mut self, node: Node) -> bool {
-        get_function_flags(node).intersects(FunctionFlags::GENERATOR)
-            && node.body().is_some()
-            && for_each_yield_expression(node.body(), &mut |e: Node| -> bool {
+        get_function_flags(self.ast, node).intersects(FunctionFlags::GENERATOR)
+            && node.body(self.ast).is_some()
+            && for_each_yield_expression(self.ast, node.body(self.ast), &mut |e: Node| -> bool {
                 self.is_context_sensitive(e)
             })
     }
@@ -167,7 +172,7 @@ impl Checker {
     pub fn get_inference_context(&self, node: Node) -> InferenceContextId {
         // Go: `slices.Backward` (ts#63902).
         for v in self.inference_context_infos.iter().rev() {
-            if is_node_descendant_of(node, v.node) {
+            if is_node_descendant_of(self.ast, node, v.node) {
                 return v.context;
             }
         }
@@ -870,7 +875,7 @@ impl Checker {
                 if this_type_for_error.is_some() {
                     let type_string = self.type_to_string_exported(t);
                     let this_string = self.type_to_string_exported(this_type_for_error);
-                    diagnostic = Some(new_diagnostic_for_node(
+                    diagnostic = Some(new_diagnostic_for_node(self.ast,
                         error_node,
                         diag::The_this_context_of_type_0_is_not_assignable_to_method_s_this_of_type_1,
                         args![type_string, this_string],
@@ -880,7 +885,7 @@ impl Checker {
                 let message =
                     diagnostic_message.expect("diagnostic message required with error node");
                 self.add_diagnostic(new_diagnostic_chain_for_node(
-                    diagnostic, error_node, message, args,
+                    self.ast, diagnostic, error_node, message, args,
                 ));
             }
             return TypeId::NIL;
@@ -1021,18 +1026,18 @@ impl Checker {
     // Go: checker/checker.go:32115 isSomeSymbolAssigned
     // Check if a parameter or catch variable (or their bindings elements) is assigned anywhere
     pub fn is_some_symbol_assigned(&mut self, root_declaration: Node) -> bool {
-        self.is_some_symbol_assigned_worker(root_declaration.name())
+        self.is_some_symbol_assigned_worker(root_declaration.name(self.ast))
     }
 
     // Go: checker/checker.go:32119 isSomeSymbolAssignedWorker
     pub fn is_some_symbol_assigned_worker(&mut self, node: Node) -> bool {
-        if node.kind() == SyntaxKind::Identifier {
-            let symbol = self.get_symbol_of_declaration(node.parent());
+        if node.kind(self.ast) == SyntaxKind::Identifier {
+            let symbol = self.get_symbol_of_declaration(node.parent(self.ast));
             return self.is_symbol_assigned(symbol);
         }
-        node.elements()
-            .iter()
-            .any(|e| e.name().is_some() && self.is_some_symbol_assigned_worker(e.name()))
+        node.elements(self.ast).iter().any(|e| {
+            e.name(self.ast).is_some() && self.is_some_symbol_assigned_worker(e.name(self.ast))
+        })
     }
 
     // Go: checker/checker.go:32128 getTargetType
@@ -1081,23 +1086,24 @@ impl Checker {
 
     // Go: checker/checker.go:32153 isConstraintPosition
     pub fn is_constraint_position(&mut self, t: TypeId, node: Node) -> bool {
-        let parent = node.parent();
+        let parent = node.parent(self.ast);
         // In an element access obj[x], we consider obj to be in a constraint position, except when obj is of
         // a generic type without a nullable constraint and x is a generic type. This is because when both obj
         // and x are of generic types T and K, we want the resulting type to be T[K].
-        if is_property_access_expression(parent) || is_qualified_name(parent) {
+        if is_property_access_expression(self.ast, parent) || is_qualified_name(self.ast, parent) {
             return true;
         }
-        if (is_call_expression(parent) || is_new_expression(parent)) && parent.expression() == node
+        if (is_call_expression(self.ast, parent) || is_new_expression(self.ast, parent))
+            && parent.expression(self.ast) == node
         {
             return true;
         }
-        is_element_access_expression(parent)
-            && parent.expression() == node
+        is_element_access_expression(self.ast, parent)
+            && parent.expression(self.ast) == node
             && !(self.some_type(t, &mut |c: &mut Checker, t: TypeId| {
                 c.is_generic_type_without_nullable_constraint(t)
             }) && {
-                let index_type = self.get_type_of_expression(parent.argument_expression());
+                let index_type = self.get_type_of_expression(parent.argument_expression(self.ast));
                 self.is_generic_index_type(index_type)
             })
     }
@@ -1139,9 +1145,9 @@ impl Checker {
         // If check mode has `CheckMode.RestBindingElement`, we skip binding pattern contextual types,
         // as we want the type of a rest element to be generic when possible.
         // PORT: Go also excludes a JSX tag name (JSX is deleted, R-11).
-        if is_identifier(node)
-            || is_property_access_expression(node)
-            || is_element_access_expression(node)
+        if is_identifier(self.ast, node)
+            || is_property_access_expression(self.ast, node)
+            || is_element_access_expression(self.ast, node)
         {
             let context_flags = if check_mode.intersects(CheckMode::REST_BINDING_ELEMENT) {
                 ContextFlags::SKIP_BINDING_PATTERNS
@@ -1231,54 +1237,60 @@ impl Checker {
     // caller calls it out of line.
     #[inline(never)]
     pub fn get_symbol_at_location(&mut self, node: Node, ignore_errors: bool) -> SymbolId {
-        let node_ref = NodeRef::new(node);
-        let kind = node_ref.kind();
+        let node_ref = NodeRef::new(self.ast, node);
+        let kind = node_ref.kind(self.ast);
         if kind == SyntaxKind::SourceFile {
-            if is_external_module(node) {
-                return self.get_merged_symbol(node.symbol());
+            if is_external_module(self.ast, node) {
+                return self.get_merged_symbol(node.symbol(self.ast));
             }
             return SymbolId::NIL;
         }
-        let parent_ref = node_ref.parent();
-        let grand_parent_ref = parent_ref.parent();
+        let parent_ref = node_ref.parent(self.ast);
+        let grand_parent_ref = parent_ref.parent(self.ast);
         let parent = parent_ref.node();
         let grand_parent = grand_parent_ref.node();
 
-        if node_ref.flags().intersects(NodeFlags::IN_WITH_STATEMENT) {
+        if node_ref
+            .flags(self.ast)
+            .intersects(NodeFlags::IN_WITH_STATEMENT)
+        {
             // We cannot answer semantic questions within a with block, do not proceed any further
             return SymbolId::NIL;
         }
 
-        if is_declaration_name_or_import_property_name_ref(node_ref) {
+        if is_declaration_name_or_import_property_name_ref(self.ast, node_ref) {
             // This is a declaration, call getSymbolOfNode
             let parent_symbol = self.get_symbol_of_declaration(parent);
             if matches!(
-                parent_ref.kind(),
+                parent_ref.kind(self.ast),
                 SyntaxKind::ImportSpecifier | SyntaxKind::ExportSpecifier
-            ) && parent.property_name() == node
+            ) && parent.property_name(self.ast) == node
             {
                 return self.get_immediate_aliased_symbol(parent_symbol);
             }
             return parent_symbol;
-        } else if is_literal_computed_property_declaration_name_ref(node_ref) {
+        } else if is_literal_computed_property_declaration_name_ref(self.ast, node_ref) {
             return self.get_symbol_of_declaration(grand_parent);
         }
 
         if kind == SyntaxKind::Identifier {
-            if is_in_right_side_of_import_or_export_assignment_ref(node_ref) {
+            if is_in_right_side_of_import_or_export_assignment_ref(self.ast, node_ref) {
                 return self.get_symbol_of_name_or_property_access_expression(node);
-            } else if parent_ref.kind() == SyntaxKind::BindingElement
-                && grand_parent_ref.kind() == SyntaxKind::ObjectBindingPattern
-                && node == parent.property_name()
+            } else if parent_ref.kind(self.ast) == SyntaxKind::BindingElement
+                && grand_parent_ref.kind(self.ast) == SyntaxKind::ObjectBindingPattern
+                && node == parent.property_name(self.ast)
             {
                 let type_of_pattern = self.get_type_of_node(grand_parent);
-                let property_declaration = self.get_property_of_type(type_of_pattern, node.text());
+                let property_declaration =
+                    self.get_property_of_type(type_of_pattern, node.text(self.ast));
                 if property_declaration.is_some() {
                     return property_declaration;
                 }
-            } else if parent_ref.kind() == SyntaxKind::MetaProperty && parent_ref.name() == node {
-                let keyword_token = parent.keyword_token();
-                if keyword_token == SyntaxKind::NewKeyword && node.text() == "target" {
+            } else if parent_ref.kind(self.ast) == SyntaxKind::MetaProperty
+                && parent_ref.name(self.ast) == node
+            {
+                let keyword_token = parent.keyword_token(self.ast);
+                if keyword_token == SyntaxKind::NewKeyword && node.text(self.ast) == "target" {
                     // `target` in `new.target`
                     let t = self.check_new_target_meta_property(parent);
                     return self.ty(t).symbol;
@@ -1287,20 +1299,27 @@ impl Checker {
                 // we have a fake expression type made for other reasons already, whose transient `meta`
                 // member should more exactly be the kind of (declarationless) symbol we want.
                 // (See #44364 and #45031 for relevant implementation PRs)
-                if keyword_token == SyntaxKind::ImportKeyword && node.text() == "meta" {
+                if keyword_token == SyntaxKind::ImportKeyword && node.text(self.ast) == "meta" {
                     let t = self.get_global_import_meta_expression_type();
                     let members = self.ty(t).as_object_type().structured.members;
                     return self.symbols.get(members, "meta");
                 }
                 // no other meta properties are valid syntax, thus no others should have symbols
                 return SymbolId::NIL;
-            } else if parent_ref.kind() == SyntaxKind::JsDocParameterTag
-                && parent_ref.name() == node
+            } else if parent_ref.kind(self.ast) == SyntaxKind::JsDocParameterTag
+                && parent_ref.name(self.ast) == node
             {
-                let fn_ = get_node_at_position(get_source_file_of_node(node), node.pos(), false);
-                if fn_.is_some() && is_function_like(fn_) {
-                    for param in fn_.parameters() {
-                        if is_identifier(param.name()) && param.name().text() == node.text() {
+                let fn_ = get_node_at_position(
+                    self.ast,
+                    get_source_file_of_node(self.ast, node),
+                    node.pos(self.ast),
+                    false,
+                );
+                if fn_.is_some() && is_function_like(self.ast, fn_) {
+                    for param in fn_.parameters(self.ast) {
+                        if is_identifier(self.ast, param.name(self.ast))
+                            && param.name(self.ast).text(self.ast) == node.text(self.ast)
+                        {
                             return self.get_symbol_of_node(param);
                         }
                     }
@@ -1322,7 +1341,7 @@ impl Checker {
                         | SyntaxKind::PrivateIdentifier
                         | SyntaxKind::PropertyAccessExpression
                         | SyntaxKind::QualifiedName
-                ) && !is_this_in_type_query(node)
+                ) && !is_this_in_type_query(self.ast, node)
                 {
                     return self.get_symbol_of_name_or_property_access_expression(node);
                 }
@@ -1331,14 +1350,14 @@ impl Checker {
                         node, false, /*includeArrowFunctions*/
                         false, /*includeClassComputedPropertyName*/
                     );
-                    if is_function_like(container) {
+                    if is_function_like(self.ast, container) {
                         let sig = self.get_signature_from_declaration(container);
                         let this_parameter = self.sig(sig).this_parameter;
                         if this_parameter.is_some() {
                             return this_parameter;
                         }
                     }
-                    if is_in_expression_context(node) {
+                    if is_in_expression_context(self.ast, node) {
                         let t = self.check_expression(node);
                         return self.ty(t).symbol;
                     }
@@ -1354,9 +1373,9 @@ impl Checker {
                 // constructor keyword for an overload, should take us to the definition if it exist
                 let constructor_declaration = parent;
                 if constructor_declaration.is_some()
-                    && constructor_declaration.kind() == SyntaxKind::Constructor
+                    && constructor_declaration.kind(self.ast) == SyntaxKind::Constructor
                 {
-                    return constructor_declaration.parent().symbol();
+                    return constructor_declaration.parent(self.ast).symbol(self.ast);
                 }
                 SymbolId::NIL
             }
@@ -1368,16 +1387,18 @@ impl Checker {
                     // 1). import x = require("./mo/*gotToDefinitionHere*/d")
                     // 2). External module name in an import declaration
                     // 3). type A = import("./f/*gotToDefinitionHere*/oo")
-                    if (is_external_module_import_equals_declaration(grand_parent)
-                        && get_external_module_import_equals_declaration_expression(grand_parent)
-                            == node)
-                        || ((parent.kind() == SyntaxKind::ImportDeclaration
-                            || parent.kind() == SyntaxKind::ExportDeclaration)
-                            && get_external_module_name(parent) == node)
-                        || is_import_call(parent)
-                        || (is_literal_type_node(parent)
-                            && is_literal_import_type_node(grand_parent)
-                            && grand_parent.argument() == parent)
+                    if (is_external_module_import_equals_declaration(self.ast, grand_parent)
+                        && get_external_module_import_equals_declaration_expression(
+                            self.ast,
+                            grand_parent,
+                        ) == node)
+                        || ((parent.kind(self.ast) == SyntaxKind::ImportDeclaration
+                            || parent.kind(self.ast) == SyntaxKind::ExportDeclaration)
+                            && get_external_module_name(self.ast, parent) == node)
+                        || is_import_call(self.ast, parent)
+                        || (is_literal_type_node(self.ast, parent)
+                            && is_literal_import_type_node(self.ast, grand_parent)
+                            && grand_parent.argument(self.ast) == parent)
                     {
                         let import_attributes_type =
                             self.get_import_attributes_type_for_module_specifier(node);
@@ -1391,55 +1412,60 @@ impl Checker {
                 }
                 // index access
                 let mut object_type = TypeId::NIL;
-                if is_element_access_expression(parent) {
-                    if parent.argument_expression() == node {
-                        object_type = self.get_type_of_expression(parent.expression());
+                if is_element_access_expression(self.ast, parent) {
+                    if parent.argument_expression(self.ast) == node {
+                        object_type = self.get_type_of_expression(parent.expression(self.ast));
                     }
-                } else if is_literal_type_node(parent) && is_indexed_access_type_node(grand_parent)
+                } else if is_literal_type_node(self.ast, parent)
+                    && is_indexed_access_type_node(self.ast, grand_parent)
                 {
-                    object_type = self.get_type_from_type_node(grand_parent.object_type());
+                    object_type = self.get_type_from_type_node(grand_parent.object_type(self.ast));
                 }
 
                 if object_type.is_some() {
-                    return self.get_property_of_type(object_type, node.text());
+                    return self.get_property_of_type(object_type, node.text(self.ast));
                 }
                 SymbolId::NIL
             }
             SyntaxKind::DefaultKeyword
             | SyntaxKind::FunctionKeyword
             | SyntaxKind::EqualsGreaterThanToken
-            | SyntaxKind::ClassKeyword => self.get_symbol_of_node(node.parent()),
+            | SyntaxKind::ClassKeyword => self.get_symbol_of_node(node.parent(self.ast)),
             SyntaxKind::ImportType => {
-                if is_literal_import_type_node(node) {
-                    return self.get_symbol_at_location(node.argument().literal(), ignore_errors);
+                if is_literal_import_type_node(self.ast, node) {
+                    return self.get_symbol_at_location(
+                        node.argument(self.ast).literal(self.ast),
+                        ignore_errors,
+                    );
                 }
                 SymbolId::NIL
             }
             SyntaxKind::ExportKeyword => {
-                if is_export_assignment(parent) {
-                    if parent.symbol().is_nil() {
+                if is_export_assignment(self.ast, parent) {
+                    if parent.symbol(self.ast).is_nil() {
                         panic!("Symbol should be defined");
                     }
-                    return parent.symbol();
+                    return parent.symbol(self.ast);
                 }
                 SymbolId::NIL
             }
             SyntaxKind::ImportKeyword | SyntaxKind::NewKeyword => {
                 // PORT: Go `fallthrough` from ImportKeyword into NewKeyword.
                 // ts#63915, Go N' checker.go:32282
-                if kind == SyntaxKind::ImportKeyword && is_import_phase_meta_property(node.parent())
+                if kind == SyntaxKind::ImportKeyword
+                    && is_import_phase_meta_property(self.ast, node.parent(self.ast))
                 {
                     return SymbolId::NIL;
                 }
-                if is_meta_property(parent) {
+                if is_meta_property(self.ast, parent) {
                     let t = self.check_meta_property_keyword(parent);
                     return self.ty(t).symbol;
                 }
                 SymbolId::NIL
             }
             SyntaxKind::InstanceOfKeyword => {
-                if is_binary_expression(parent) {
-                    let t = self.get_type_of_expression(parent.right());
+                if is_binary_expression(self.ast, parent) {
+                    let t = self.get_type_of_expression(parent.right(self.ast));
                     let has_instance_method_type =
                         self.get_symbol_has_instance_method_of_object_type(t);
                     if has_instance_method_type.is_some()
@@ -1470,6 +1496,7 @@ mod tests {
     /// and runs `f` on the checker of `a.ts` with the type of each alias, in
     /// order.
     fn with_alias_types<R: Send + 'static>(
+        ast: &'static Ast,
         label: &str,
         aliases: &[&str],
         strict: bool,
@@ -1499,21 +1526,22 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let file = program
-            .source_files()
+            .source_files(ast)
             .find(|file| file.info.file_name.ends_with("/a.ts"))
             .expect("a.ts is not in the program")
             .root;
-        let result = crate::program::with_type_checker_for_file(file, move |checker| {
+        let result = crate::program::with_type_checker_for_file(ast, file, move |checker| {
             let types: Vec<TypeId> = file
-                .statements()
+                .statements(ast)
                 .iter()
-                .map(|alias| checker.get_type_from_type_node(alias.type_()))
+                .map(|alias| checker.get_type_from_type_node(alias.type_(ast)))
                 .collect();
             f(checker, &types)
         });
@@ -1530,9 +1558,10 @@ mod tests {
     /// gives its own type, and "c" makes a new type once.
     #[test]
     fn string_literal_types_compare_values_in_a_hash_bucket() {
+        let ast = Ast::registry();
         use std::hash::BuildHasher;
         let aliases = [r#""a""#, r#""b""#];
-        let got = with_alias_types("strlit_bucket", &aliases, true, |checker, types| {
+        let got = with_alias_types(ast, "strlit_bucket", &aliases, true, |checker, types| {
             let (a, b) = (types[0], types[1]);
             assert_eq!(checker.get_string_literal_type("a"), a);
             assert_eq!(checker.get_string_literal_type("b"), b);
@@ -1561,12 +1590,13 @@ mod tests {
     /// constituents in its loop.
     #[test]
     fn maybe_type_of_kind_looks_into_nested_constituents() {
+        let ast = Ast::registry();
         let aliases = [
             "(string & { a: 1 }) | { b: 1 }",
             "{ a: 1 } | { b: 1 }",
             "number | { b: 1 }",
         ];
-        let got = with_alias_types("maybe_kind", &aliases, true, |checker, types| {
+        let got = with_alias_types(ast, "maybe_kind", &aliases, true, |checker, types| {
             types
                 .iter()
                 .map(|&t| {
@@ -1586,6 +1616,7 @@ mod tests {
     /// union and intersection constituents in its own loops.
     #[test]
     fn type_facts_match_go_arms() {
+        let ast = Ast::registry();
         type F = TypeFacts;
         let object = |strict: bool| {
             if strict {
@@ -1682,7 +1713,7 @@ mod tests {
         ];
         let aliases: Vec<&str> = cases.iter().map(|case| case.0).collect();
         for strict in [true, false] {
-            let got = with_alias_types("type_facts", &aliases, strict, |checker, types| {
+            let got = with_alias_types(ast, "type_facts", &aliases, strict, |checker, types| {
                 types
                     .iter()
                     .map(|&t| checker.get_type_facts(t, TypeFacts::ALL))
@@ -1706,6 +1737,7 @@ mod tests {
     /// caller that needs no object facts.
     #[test]
     fn intersection_type_facts_match_go() {
+        let ast = Ast::registry();
         type F = TypeFacts;
         let aliases = [
             r#"{ __kind: "name" } & string"#,
@@ -1736,17 +1768,23 @@ mod tests {
             let objects = ((object_for_needs & F::OR_FACTS_MASK)
                 | (object_for_needs & F::AND_FACTS_MASK))
                 & needs;
-            let got = with_alias_types("isect_facts", &aliases, strict, move |checker, types| {
-                vec![
-                    checker.get_type_facts(types[0], F::ALL),
-                    checker.get_intersection_type_facts(types[1], F::ALL),
-                    // The base constraint of the intersection is
-                    // `{ a: 1 } & string`.
-                    checker.get_type_facts(types[1], F::ALL),
-                    checker.get_type_facts(types[2], F::ALL),
-                    checker.get_type_facts(types[2], needs),
-                ]
-            });
+            let got = with_alias_types(
+                ast,
+                "isect_facts",
+                &aliases,
+                strict,
+                move |checker, types| {
+                    vec![
+                        checker.get_type_facts(types[0], F::ALL),
+                        checker.get_intersection_type_facts(types[1], F::ALL),
+                        // The base constraint of the intersection is
+                        // `{ a: 1 } & string`.
+                        checker.get_type_facts(types[1], F::ALL),
+                        checker.get_type_facts(types[2], F::ALL),
+                        checker.get_type_facts(types[2], needs),
+                    ]
+                },
+            );
             assert_eq!(
                 got,
                 [string, both, string, object, objects],
@@ -1761,13 +1799,14 @@ mod tests {
     /// intersection (its own constraint).
     #[test]
     fn base_constraint_of_type_when_resolved() {
+        let ast = Ast::registry();
         let aliases = [
             "<X extends string> = X",
             "<X> = X",
             "<X extends Y, Y extends X> = X",
             "{ a: 1 } & { b: 2 }",
         ];
-        let got = with_alias_types("base_constraint", &aliases, true, |checker, types| {
+        let got = with_alias_types(ast, "base_constraint", &aliases, true, |checker, types| {
             let string_type = checker.string_type;
             types
                 .iter()

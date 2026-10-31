@@ -27,7 +27,7 @@
 //!   reachable through Go `*Node` methods, so they are not generated.
 
 // Node data is read with `with_data!` (Go reads node fields without a
-// context; we reach the parsed arena through the installed program). A
+// context; here each read takes `ast`, which reaches the parsed arena). A
 // child field reads with `with_child_ids!`, which also gives the child ids
 // of the node from the same registry lookup.
 use crate::ast::node::with_child_ids;
@@ -37,10 +37,10 @@ use crate::prelude::*;
 
 /// Go panics with a failed type assertion when `AsX()` gets the wrong kind.
 #[cold]
-fn field_panic(n: Node, field: &str) -> ! {
+fn field_panic(ast: &Ast, n: Node, field: &str) -> ! {
     panic!(
         "ast field {field} does not exist on node kind {:?}",
-        n.kind()
+        n.kind(ast)
     )
 }
 
@@ -52,40 +52,40 @@ impl Node {
     // Go: ast/ast_generated.go:164 AsteriskToken
     /// Go `node.AsX().AsteriskToken` for: FunctionDeclaration, ConstructorDeclaration, GetAccessorDeclaration, SetAccessorDeclaration, MethodDeclaration, YieldExpression, ArrowFunction, FunctionExpression, ModuleDeclaration.
     #[must_use]
-    pub fn asterisk_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::FunctionDeclaration(d) => ids.opt(d.asterisk_token),
-            NodeData::ConstructorDeclaration(d) => ids.opt(d.asterisk_token),
-            NodeData::GetAccessorDeclaration(d) => ids.opt(d.asterisk_token),
-            NodeData::SetAccessorDeclaration(d) => ids.opt(d.asterisk_token),
-            NodeData::MethodDeclaration(d) => ids.opt(d.asterisk_token),
-            NodeData::YieldExpression(d) => ids.opt(d.asterisk_token),
-            NodeData::ArrowFunction(d) => ids.opt(d.asterisk_token),
-            NodeData::FunctionExpression(d) => ids.opt(d.asterisk_token),
-            NodeData::ModuleDeclaration(d) => ids.opt(d.asterisk_token),
-            _ => field_panic(self, "AsteriskToken"),
+    pub fn asterisk_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::FunctionDeclaration(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::ConstructorDeclaration(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::GetAccessorDeclaration(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::SetAccessorDeclaration(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::MethodDeclaration(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::YieldExpression(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::ArrowFunction(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::FunctionExpression(d) => ids.opt(ast, d.asterisk_token),
+            NodeData::ModuleDeclaration(d) => ids.opt(ast, d.asterisk_token),
+            _ => field_panic(ast, self, "AsteriskToken"),
         })
     }
 
     // Go: ast/ast_generated.go:181 HeritageClauses
     /// Go `node.AsX().HeritageClauses` for: ClassDeclaration, ClassExpression, InterfaceDeclaration.
     #[must_use]
-    pub fn heritage_clauses(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn heritage_clauses(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::ClassDeclaration(d) => Some(d.heritage_clauses.as_ref().map(AnyList::Nodes)),
             NodeData::ClassExpression(d) => Some(d.heritage_clauses.as_ref().map(AnyList::Nodes)),
             NodeData::InterfaceDeclaration(d) =>
                 Some(d.heritage_clauses.as_ref().map(AnyList::Nodes)),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(self, "HeritageClauses"))
+        .unwrap_or_else(|| field_panic(ast, self, "HeritageClauses"))
     }
 
     // Go: ast/ast_generated.go:187 TokenFlags
     /// Go `node.AsX().TokenFlags` for: StringLiteral, NumericLiteral, BigIntLiteral, RegularExpressionLiteral, NoSubstitutionTemplateLiteral, TemplateHead, TemplateMiddle, TemplateTail.
     #[must_use]
-    pub fn token_flags(self) -> TokenFlags {
-        with_data!(self, |d| match d {
+    pub fn token_flags(self, ast: &Ast) -> TokenFlags {
+        with_data!(ast, self, |d| match d {
             NodeData::StringLiteral(d) => TokenFlags(d.token_flags.0 as i32),
             NodeData::NumericLiteral(d) => TokenFlags(d.token_flags.0 as i32),
             NodeData::BigIntLiteral(d) => TokenFlags(d.token_flags.0 as i32),
@@ -94,41 +94,41 @@ impl Node {
             NodeData::TemplateHead(d) => TokenFlags(d.token_flags.0 as i32),
             NodeData::TemplateMiddle(d) => TokenFlags(d.token_flags.0 as i32),
             NodeData::TemplateTail(d) => TokenFlags(d.token_flags.0 as i32),
-            _ => field_panic(self, "TokenFlags"),
+            _ => field_panic(ast, self, "TokenFlags"),
         })
     }
 
     // Go: ast/ast_generated.go:198 TemplateFlags
     /// Go `node.AsX().TemplateFlags` for: NoSubstitutionTemplateLiteral, TemplateHead, TemplateMiddle, TemplateTail.
     #[must_use]
-    pub fn template_flags(self) -> TokenFlags {
-        with_data!(self, |d| match d {
+    pub fn template_flags(self, ast: &Ast) -> TokenFlags {
+        with_data!(ast, self, |d| match d {
             NodeData::NoSubstitutionTemplateLiteral(d) => TokenFlags(d.template_flags.0 as i32),
             NodeData::TemplateHead(d) => TokenFlags(d.template_flags.0 as i32),
             NodeData::TemplateMiddle(d) => TokenFlags(d.template_flags.0 as i32),
             NodeData::TemplateTail(d) => TokenFlags(d.template_flags.0 as i32),
-            _ => field_panic(self, "TemplateFlags"),
+            _ => field_panic(ast, self, "TemplateFlags"),
         })
     }
 
     // Go: ast/ast_generated.go:2218 Types
     /// Go `node.AsX().Types` for: HeritageClause, UnionTypeNode, IntersectionTypeNode.
     #[must_use]
-    pub fn types(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn types(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::HeritageClause(d) => Some(Some(AnyList::Nodes(&d.types))),
             NodeData::UnionTypeNode(d) => Some(Some(AnyList::Nodes(&d.types))),
             NodeData::IntersectionTypeNode(d) => Some(Some(AnyList::Nodes(&d.types))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(self, "Types"))
+        .unwrap_or_else(|| field_panic(ast, self, "Types"))
     }
 
     // Go: ast/ast_generated.go:6949 Comment
     /// Go `node.AsX().Comment` for: JSDoc, JSDocTypeTag, JSDocUnknownTag, JSDocTemplateTag, JSDocReturnTag, JSDocPublicTag, JSDocPrivateTag, JSDocProtectedTag, JSDocReadonlyTag, JSDocOverrideTag, JSDocDeprecatedTag, JSDocSeeTag, JSDocImplementsTag, JSDocAugmentsTag, JSDocSatisfiesTag, JSDocThrowsTag, JSDocThisTag, JSDocImportTag, JSDocCallbackTag, JSDocOverloadTag, JSDocTypedefTag, JSDocParameterOrPropertyTag.
     #[must_use]
-    pub fn comment(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn comment(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::JsDoc(d) => Some(Some(AnyList::Nodes(&d.comment))),
             NodeData::JsDocTypeTag(d) => Some(d.comment.as_ref().map(AnyList::Nodes)),
             NodeData::JsDocUnknownTag(d) => Some(d.comment.as_ref().map(AnyList::Nodes)),
@@ -154,101 +154,101 @@ impl Node {
                 Some(d.comment.as_ref().map(AnyList::Nodes)),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(self, "Comment"))
+        .unwrap_or_else(|| field_panic(ast, self, "Comment"))
     }
 
     // Go: ast/ast_generated.go:720 Left
     /// Go `node.AsX().Left` for: QualifiedName, BinaryExpression.
     #[must_use]
-    pub fn left(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::QualifiedName(d) => ids.node(d.left),
-            NodeData::BinaryExpression(d) => ids.node(d.left),
-            _ => field_panic(self, "Left"),
+    pub fn left(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::QualifiedName(d) => ids.node(ast, d.left),
+            NodeData::BinaryExpression(d) => ids.node(ast, d.left),
+            _ => field_panic(ast, self, "Left"),
         })
     }
 
     // Go: ast/ast_generated.go:721 Right
     /// Go `node.AsX().Right` for: QualifiedName, BinaryExpression.
     #[must_use]
-    pub fn right(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::QualifiedName(d) => ids.node(d.right),
-            NodeData::BinaryExpression(d) => ids.node(d.right),
-            _ => field_panic(self, "Right"),
+    pub fn right(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::QualifiedName(d) => ids.node(ast, d.right),
+            NodeData::BinaryExpression(d) => ids.node(ast, d.right),
+            _ => field_panic(ast, self, "Right"),
         })
     }
 
     // Go: ast/ast_generated.go:870 ThenStatement
     /// Go `node.AsX().ThenStatement` for: IfStatement.
     #[must_use]
-    pub fn then_statement(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::IfStatement(d) => ids.node(d.then_statement),
-            _ => field_panic(self, "ThenStatement"),
+    pub fn then_statement(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::IfStatement(d) => ids.node(ast, d.then_statement),
+            _ => field_panic(ast, self, "ThenStatement"),
         })
     }
 
     // Go: ast/ast_generated.go:871 ElseStatement
     /// Go `node.AsX().ElseStatement` for: IfStatement.
     #[must_use]
-    pub fn else_statement(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::IfStatement(d) => ids.opt(d.else_statement),
-            _ => field_panic(self, "ElseStatement"),
+    pub fn else_statement(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::IfStatement(d) => ids.opt(ast, d.else_statement),
+            _ => field_panic(ast, self, "ElseStatement"),
         })
     }
 
     // Go: ast/ast_generated.go:1010 Condition
     /// Go `node.AsX().Condition` for: ForStatement, ConditionalExpression.
     #[must_use]
-    pub fn condition(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ForStatement(d) => ids.opt(d.condition),
-            NodeData::ConditionalExpression(d) => ids.node(d.condition),
-            _ => field_panic(self, "Condition"),
+    pub fn condition(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ForStatement(d) => ids.opt(ast, d.condition),
+            NodeData::ConditionalExpression(d) => ids.node(ast, d.condition),
+            _ => field_panic(ast, self, "Condition"),
         })
     }
 
     // Go: ast/ast_generated.go:1011 Incrementor
     /// Go `node.AsX().Incrementor` for: ForStatement.
     #[must_use]
-    pub fn incrementor(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ForStatement(d) => ids.opt(d.incrementor),
-            _ => field_panic(self, "Incrementor"),
+    pub fn incrementor(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ForStatement(d) => ids.opt(ast, d.incrementor),
+            _ => field_panic(ast, self, "Incrementor"),
         })
     }
 
     // Go: ast/ast_generated.go:1064 AwaitModifier
     /// Go `node.AsX().AwaitModifier` for: ForInOrOfStatement.
     #[must_use]
-    pub fn await_modifier(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ForInOrOfStatement(d) => ids.opt(d.await_modifier),
-            _ => field_panic(self, "AwaitModifier"),
+    pub fn await_modifier(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ForInOrOfStatement(d) => ids.opt(ast, d.await_modifier),
+            _ => field_panic(ast, self, "AwaitModifier"),
         })
     }
 
     // Go: ast/ast_generated.go:1283 CaseBlock
     /// Go `node.AsX().CaseBlock` for: SwitchStatement.
     #[must_use]
-    pub fn case_block(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::SwitchStatement(d) => ids.node(d.case_block),
-            _ => field_panic(self, "CaseBlock"),
+    pub fn case_block(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::SwitchStatement(d) => ids.node(ast, d.case_block),
+            _ => field_panic(ast, self, "CaseBlock"),
         })
     }
 
     // Go: ast/ast_generated.go:1329 Clauses
     /// Go `node.AsX().Clauses` for: CaseBlock.
     #[must_use]
-    pub fn clauses(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn clauses(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::CaseBlock(d) => Some(Some(AnyList::Nodes(&d.clauses))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(self, "Clauses"))
+        .unwrap_or_else(|| field_panic(ast, self, "Clauses"))
     }
 
     // Go: ast/ast_generated.go:1374 FallthroughFlowNode
@@ -258,392 +258,392 @@ impl Node {
     /// `bindCaseBlock` (binder_p3.rs) stores it in the clause's `flow_node`
     /// slot. The astdata value is not a Go flow node id and is not read.
     #[must_use]
-    pub fn fallthrough_flow_node(self) -> FlowNodeId {
-        with_data!(self, |d| match d {
-            NodeData::CaseOrDefaultClause(_) => self.flow_node(),
-            _ => field_panic(self, "FallthroughFlowNode"),
+    pub fn fallthrough_flow_node(self, ast: &Ast) -> FlowNodeId {
+        with_data!(ast, self, |d| match d {
+            NodeData::CaseOrDefaultClause(_) => self.flow_node(ast),
+            _ => field_panic(ast, self, "FallthroughFlowNode"),
         })
     }
 
     // Go: ast/ast_generated.go:1471 TryBlock
     /// Go `node.AsX().TryBlock` for: TryStatement.
     #[must_use]
-    pub fn try_block(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TryStatement(d) => ids.node(d.try_block),
-            _ => field_panic(self, "TryBlock"),
+    pub fn try_block(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TryStatement(d) => ids.node(ast, d.try_block),
+            _ => field_panic(ast, self, "TryBlock"),
         })
     }
 
     // Go: ast/ast_generated.go:1472 CatchClause
     /// Go `node.AsX().CatchClause` for: TryStatement.
     #[must_use]
-    pub fn catch_clause(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TryStatement(d) => ids.opt(d.catch_clause),
-            _ => field_panic(self, "CatchClause"),
+    pub fn catch_clause(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TryStatement(d) => ids.opt(ast, d.catch_clause),
+            _ => field_panic(ast, self, "CatchClause"),
         })
     }
 
     // Go: ast/ast_generated.go:1473 FinallyBlock
     /// Go `node.AsX().FinallyBlock` for: TryStatement.
     #[must_use]
-    pub fn finally_block(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TryStatement(d) => ids.opt(d.finally_block),
-            _ => field_panic(self, "FinallyBlock"),
+    pub fn finally_block(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TryStatement(d) => ids.opt(ast, d.finally_block),
+            _ => field_panic(ast, self, "FinallyBlock"),
         })
     }
 
     // Go: ast/ast_generated.go:1521 VariableDeclaration
     /// Go `node.AsX().VariableDeclaration` for: CatchClause.
     #[must_use]
-    pub fn variable_declaration(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::CatchClause(d) => ids.opt(d.variable_declaration),
-            _ => field_panic(self, "VariableDeclaration"),
+    pub fn variable_declaration(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::CatchClause(d) => ids.opt(ast, d.variable_declaration),
+            _ => field_panic(ast, self, "VariableDeclaration"),
         })
     }
 
     // Go: ast/ast_generated.go:1522 Block
     /// Go `node.AsX().Block` for: CatchClause.
     #[must_use]
-    pub fn block(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::CatchClause(d) => ids.node(d.block),
-            _ => field_panic(self, "Block"),
+    pub fn block(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::CatchClause(d) => ids.node(ast, d.block),
+            _ => field_panic(ast, self, "Block"),
         })
     }
 
     // Go: ast/ast_generated.go:1672 MultiLine
     /// Go `node.AsX().MultiLine` for: Block, ArrayLiteralExpression, ObjectLiteralExpression, ImportAttributes.
     #[must_use]
-    pub fn multi_line(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn multi_line(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::Block(d) => d.multi_line,
             NodeData::ArrayLiteralExpression(d) => d.multi_line,
             NodeData::ObjectLiteralExpression(d) => d.multi_line,
             NodeData::ImportAttributes(d) => d.multi_line,
-            _ => field_panic(self, "MultiLine"),
+            _ => field_panic(ast, self, "MultiLine"),
         })
     }
 
     // Go: ast/ast_generated.go:1717 DeclarationList
     /// Go `node.AsX().DeclarationList` for: VariableStatement.
     #[must_use]
-    pub fn declaration_list(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::VariableStatement(d) => ids.node(d.declaration_list),
-            _ => field_panic(self, "DeclarationList"),
+    pub fn declaration_list(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::VariableStatement(d) => ids.node(ast, d.declaration_list),
+            _ => field_panic(ast, self, "DeclarationList"),
         })
     }
 
     // Go: ast/ast_generated.go:1760 ExclamationToken
     /// Go `node.AsX().ExclamationToken` for: VariableDeclaration.
     #[must_use]
-    pub fn exclamation_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::VariableDeclaration(d) => ids.opt(d.exclamation_token),
-            _ => field_panic(self, "ExclamationToken"),
+    pub fn exclamation_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::VariableDeclaration(d) => ids.opt(ast, d.exclamation_token),
+            _ => field_panic(ast, self, "ExclamationToken"),
         })
     }
 
     // Go: ast/ast_generated.go:1811 Declarations
     /// Go `node.AsX().Declarations` for: VariableDeclarationList.
     #[must_use]
-    pub fn declarations(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn declarations(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::VariableDeclarationList(d) => Some(Some(AnyList::Nodes(&d.declarations))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(self, "Declarations"))
+        .unwrap_or_else(|| field_panic(ast, self, "Declarations"))
     }
 
     // Go: ast/ast_generated.go:1902 DotDotDotToken
     /// Go `node.AsX().DotDotDotToken` for: ParameterDeclaration, BindingElement, NamedTupleMember.
     #[must_use]
-    pub fn dot_dot_dot_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ParameterDeclaration(d) => ids.opt(d.dot_dot_dot_token),
-            NodeData::BindingElement(d) => ids.opt(d.dot_dot_dot_token),
+    pub fn dot_dot_dot_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ParameterDeclaration(d) => ids.opt(ast, d.dot_dot_dot_token),
+            NodeData::BindingElement(d) => ids.opt(ast, d.dot_dot_dot_token),
             // PORT: an array binding hole, Go `BindingElement` with nil fields.
-            NodeData::OmittedExpression(_) if self.kind() == SyntaxKind::BindingElement => {
+            NodeData::OmittedExpression(_) if self.kind(ast) == SyntaxKind::BindingElement => {
                 Node::NIL
             }
-            NodeData::NamedTupleMember(d) => ids.opt(d.dot_dot_dot_token),
-            _ => field_panic(self, "DotDotDotToken"),
+            NodeData::NamedTupleMember(d) => ids.opt(ast, d.dot_dot_dot_token),
+            _ => field_panic(ast, self, "DotDotDotToken"),
         })
     }
 
     // Go: ast/ast_generated.go:2217 Token
     /// Go `node.AsX().Token` for: HeritageClause, ImportAttributes.
     #[must_use]
-    pub fn token(self) -> SyntaxKind {
-        with_data!(self, |d| match d {
+    pub fn token(self, ast: &Ast) -> SyntaxKind {
+        with_data!(ast, self, |d| match d {
             NodeData::HeritageClause(d) => d.token,
             NodeData::ImportAttributes(d) => d.token,
-            _ => field_panic(self, "Token"),
+            _ => field_panic(ast, self, "Token"),
         })
     }
 
     // Go: ast/ast_generated.go:2797 IsExportEquals
     /// Go `node.AsX().IsExportEquals` for: ExportAssignment.
     #[must_use]
-    pub fn is_export_equals(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn is_export_equals(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::ExportAssignment(d) => d.is_export_equals,
-            _ => field_panic(self, "IsExportEquals"),
+            _ => field_panic(ast, self, "IsExportEquals"),
         })
     }
 
     // Go: ast/ast_generated.go:3792 OperatorToken
     /// Go `node.AsX().OperatorToken` for: BinaryExpression.
     #[must_use]
-    pub fn operator_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::BinaryExpression(d) => ids.node(d.operator_token),
-            _ => field_panic(self, "OperatorToken"),
+    pub fn operator_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::BinaryExpression(d) => ids.node(ast, d.operator_token),
+            _ => field_panic(ast, self, "OperatorToken"),
         })
     }
 
     // Go: ast/ast_generated.go:3839 Operator
     /// Go `node.AsX().Operator` for: PrefixUnaryExpression, PostfixUnaryExpression, TypeOperatorNode.
     #[must_use]
-    pub fn operator(self) -> SyntaxKind {
-        with_data!(self, |d| match d {
+    pub fn operator(self, ast: &Ast) -> SyntaxKind {
+        with_data!(ast, self, |d| match d {
             NodeData::PrefixUnaryExpression(d) => d.operator,
             NodeData::PostfixUnaryExpression(d) => d.operator,
             NodeData::TypeOperatorNode(d) => d.operator,
-            _ => field_panic(self, "Operator"),
+            _ => field_panic(ast, self, "Operator"),
         })
     }
 
     // Go: ast/ast_generated.go:3840 Operand
     /// Go `node.AsX().Operand` for: PrefixUnaryExpression, PostfixUnaryExpression.
     #[must_use]
-    pub fn operand(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::PrefixUnaryExpression(d) => ids.node(d.operand),
-            NodeData::PostfixUnaryExpression(d) => ids.node(d.operand),
-            _ => field_panic(self, "Operand"),
+    pub fn operand(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::PrefixUnaryExpression(d) => ids.node(ast, d.operand),
+            NodeData::PostfixUnaryExpression(d) => ids.node(ast, d.operand),
+            _ => field_panic(ast, self, "Operand"),
         })
     }
 
     // Go: ast/ast_generated.go:3972 EqualsGreaterThanToken
     /// Go `node.AsX().EqualsGreaterThanToken` for: ArrowFunction.
     #[must_use]
-    pub fn equals_greater_than_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ArrowFunction(d) => ids.node(d.equals_greater_than_token),
-            _ => field_panic(self, "EqualsGreaterThanToken"),
+    pub fn equals_greater_than_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ArrowFunction(d) => ids.node(ast, d.equals_greater_than_token),
+            _ => field_panic(ast, self, "EqualsGreaterThanToken"),
         })
     }
 
     // Go: ast/ast_generated.go:4167 WhenTrue
     /// Go `node.AsX().WhenTrue` for: ConditionalExpression.
     #[must_use]
-    pub fn when_true(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ConditionalExpression(d) => ids.node(d.when_true),
-            _ => field_panic(self, "WhenTrue"),
+    pub fn when_true(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ConditionalExpression(d) => ids.node(ast, d.when_true),
+            _ => field_panic(ast, self, "WhenTrue"),
         })
     }
 
     // Go: ast/ast_generated.go:4168 ColonToken
     /// Go `node.AsX().ColonToken` for: ConditionalExpression.
     #[must_use]
-    pub fn colon_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ConditionalExpression(d) => ids.node(d.colon_token),
-            _ => field_panic(self, "ColonToken"),
+    pub fn colon_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ConditionalExpression(d) => ids.node(ast, d.colon_token),
+            _ => field_panic(ast, self, "ColonToken"),
         })
     }
 
     // Go: ast/ast_generated.go:4169 WhenFalse
     /// Go `node.AsX().WhenFalse` for: ConditionalExpression.
     #[must_use]
-    pub fn when_false(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ConditionalExpression(d) => ids.node(d.when_false),
-            _ => field_panic(self, "WhenFalse"),
+    pub fn when_false(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ConditionalExpression(d) => ids.node(ast, d.when_false),
+            _ => field_panic(ast, self, "WhenFalse"),
         })
     }
 
     // Go: ast/ast_generated.go:4277 ArgumentExpression
     /// Go `node.AsX().ArgumentExpression` for: ElementAccessExpression.
     #[must_use]
-    pub fn argument_expression(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ElementAccessExpression(d) => ids.node(d.argument_expression),
-            _ => field_panic(self, "ArgumentExpression"),
+    pub fn argument_expression(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ElementAccessExpression(d) => ids.node(ast, d.argument_expression),
+            _ => field_panic(ast, self, "ArgumentExpression"),
         })
     }
 
     // Go: ast/ast_generated.go:4421 KeywordToken
     /// Go `node.AsX().KeywordToken` for: MetaProperty.
     #[must_use]
-    pub fn keyword_token(self) -> SyntaxKind {
-        with_data!(self, |d| match d {
+    pub fn keyword_token(self, ast: &Ast) -> SyntaxKind {
+        with_data!(ast, self, |d| match d {
             NodeData::MetaProperty(d) => d.keyword_token,
-            _ => field_panic(self, "KeywordToken"),
+            _ => field_panic(ast, self, "KeywordToken"),
         })
     }
 
     // Go: ast/ast_generated.go:4544 Head
     /// Go `node.AsX().Head` for: TemplateExpression, TemplateLiteralTypeNode.
     #[must_use]
-    pub fn head(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TemplateExpression(d) => ids.node(d.head),
-            NodeData::TemplateLiteralTypeNode(d) => ids.node(d.head),
-            _ => field_panic(self, "Head"),
+    pub fn head(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TemplateExpression(d) => ids.node(ast, d.head),
+            NodeData::TemplateLiteralTypeNode(d) => ids.node(ast, d.head),
+            _ => field_panic(ast, self, "Head"),
         })
     }
 
     // Go: ast/ast_generated.go:4545 TemplateSpans
     /// Go `node.AsX().TemplateSpans` for: TemplateExpression, TemplateLiteralTypeNode.
     #[must_use]
-    pub fn template_spans(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn template_spans(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::TemplateExpression(d) => Some(Some(AnyList::Nodes(&d.template_spans))),
             NodeData::TemplateLiteralTypeNode(d) => Some(Some(AnyList::Nodes(&d.template_spans))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(self, "TemplateSpans"))
+        .unwrap_or_else(|| field_panic(ast, self, "TemplateSpans"))
     }
 
     // Go: ast/ast_generated.go:4590 Literal
     /// Go `node.AsX().Literal` for: TemplateSpan, LiteralTypeNode, TemplateLiteralTypeSpan.
     #[must_use]
-    pub fn literal(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TemplateSpan(d) => ids.node(d.literal),
-            NodeData::LiteralTypeNode(d) => ids.node(d.literal),
-            NodeData::TemplateLiteralTypeSpan(d) => ids.node(d.literal),
-            _ => field_panic(self, "Literal"),
+    pub fn literal(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TemplateSpan(d) => ids.node(ast, d.literal),
+            NodeData::LiteralTypeNode(d) => ids.node(ast, d.literal),
+            NodeData::TemplateLiteralTypeSpan(d) => ids.node(ast, d.literal),
+            _ => field_panic(ast, self, "Literal"),
         })
     }
 
     // Go: ast/ast_generated.go:4635 Tag
     /// Go `node.AsX().Tag` for: TaggedTemplateExpression.
     #[must_use]
-    pub fn tag(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TaggedTemplateExpression(d) => ids.node(d.tag),
-            _ => field_panic(self, "Tag"),
+    pub fn tag(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TaggedTemplateExpression(d) => ids.node(ast, d.tag),
+            _ => field_panic(ast, self, "Tag"),
         })
     }
 
     // Go: ast/ast_generated.go:4638 Template
     /// Go `node.AsX().Template` for: TaggedTemplateExpression.
     #[must_use]
-    pub fn template(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TaggedTemplateExpression(d) => ids.node(d.template),
-            _ => field_panic(self, "Template"),
+    pub fn template(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TaggedTemplateExpression(d) => ids.node(ast, d.template),
+            _ => field_panic(ast, self, "Template"),
         })
     }
 
     // Go: ast/ast_generated.go:4917 EqualsToken
     /// Go `node.AsX().EqualsToken` for: ShorthandPropertyAssignment.
     #[must_use]
-    pub fn equals_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ShorthandPropertyAssignment(d) => ids.opt(d.equals_token),
-            _ => field_panic(self, "EqualsToken"),
+    pub fn equals_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ShorthandPropertyAssignment(d) => ids.opt(ast, d.equals_token),
+            _ => field_panic(ast, self, "EqualsToken"),
         })
     }
 
     // Go: ast/ast_generated.go:4918 ObjectAssignmentInitializer
     /// Go `node.AsX().ObjectAssignmentInitializer` for: ShorthandPropertyAssignment.
     #[must_use]
-    pub fn object_assignment_initializer(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
+    pub fn object_assignment_initializer(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ShorthandPropertyAssignment(d) => {
-                ids.opt(d.object_assignment_initializer)
+                ids.opt(ast, d.object_assignment_initializer)
             }
-            _ => field_panic(self, "ObjectAssignmentInitializer"),
+            _ => field_panic(ast, self, "ObjectAssignmentInitializer"),
         })
     }
 
     // Go: ast/ast_generated.go:5279 CheckType
     /// Go `node.AsX().CheckType` for: ConditionalTypeNode.
     #[must_use]
-    pub fn check_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ConditionalTypeNode(d) => ids.node(d.check_type),
-            _ => field_panic(self, "CheckType"),
+    pub fn check_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ConditionalTypeNode(d) => ids.node(ast, d.check_type),
+            _ => field_panic(ast, self, "CheckType"),
         })
     }
 
     // Go: ast/ast_generated.go:5280 ExtendsType
     /// Go `node.AsX().ExtendsType` for: ConditionalTypeNode.
     #[must_use]
-    pub fn extends_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ConditionalTypeNode(d) => ids.node(d.extends_type),
-            _ => field_panic(self, "ExtendsType"),
+    pub fn extends_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ConditionalTypeNode(d) => ids.node(ast, d.extends_type),
+            _ => field_panic(ast, self, "ExtendsType"),
         })
     }
 
     // Go: ast/ast_generated.go:5281 TrueType
     /// Go `node.AsX().TrueType` for: ConditionalTypeNode.
     #[must_use]
-    pub fn true_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ConditionalTypeNode(d) => ids.node(d.true_type),
-            _ => field_panic(self, "TrueType"),
+    pub fn true_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ConditionalTypeNode(d) => ids.node(ast, d.true_type),
+            _ => field_panic(ast, self, "TrueType"),
         })
     }
 
     // Go: ast/ast_generated.go:5282 FalseType
     /// Go `node.AsX().FalseType` for: ConditionalTypeNode.
     #[must_use]
-    pub fn false_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ConditionalTypeNode(d) => ids.node(d.false_type),
-            _ => field_panic(self, "FalseType"),
+    pub fn false_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ConditionalTypeNode(d) => ids.node(ast, d.false_type),
+            _ => field_panic(ast, self, "FalseType"),
         })
     }
 
     // Go: ast/ast_generated.go:5366 TypeParameter
     /// Go `node.AsX().TypeParameter` for: InferTypeNode, MappedTypeNode.
     #[must_use]
-    pub fn type_parameter(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::InferTypeNode(d) => ids.node(d.type_parameter),
-            NodeData::MappedTypeNode(d) => ids.node(d.type_parameter),
-            _ => field_panic(self, "TypeParameter"),
+    pub fn type_parameter(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::InferTypeNode(d) => ids.node(ast, d.type_parameter),
+            NodeData::MappedTypeNode(d) => ids.node(ast, d.type_parameter),
+            _ => field_panic(ast, self, "TypeParameter"),
         })
     }
 
     // Go: ast/ast_generated.go:5404 ElementType
     /// Go `node.AsX().ElementType` for: ArrayTypeNode.
     #[must_use]
-    pub fn element_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ArrayTypeNode(d) => ids.node(d.element_type),
-            _ => field_panic(self, "ElementType"),
+    pub fn element_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ArrayTypeNode(d) => ids.node(ast, d.element_type),
+            _ => field_panic(ast, self, "ElementType"),
         })
     }
 
     // Go: ast/ast_generated.go:5442 ObjectType
     /// Go `node.AsX().ObjectType` for: IndexedAccessTypeNode.
     #[must_use]
-    pub fn object_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::IndexedAccessTypeNode(d) => ids.node(d.object_type),
-            _ => field_panic(self, "ObjectType"),
+    pub fn object_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::IndexedAccessTypeNode(d) => ids.node(ast, d.object_type),
+            _ => field_panic(ast, self, "ObjectType"),
         })
     }
 
     // Go: ast/ast_generated.go:5443 IndexType
     /// Go `node.AsX().IndexType` for: IndexedAccessTypeNode.
     #[must_use]
-    pub fn index_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::IndexedAccessTypeNode(d) => ids.node(d.index_type),
-            _ => field_panic(self, "IndexType"),
+    pub fn index_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::IndexedAccessTypeNode(d) => ids.node(ast, d.index_type),
+            _ => field_panic(ast, self, "IndexType"),
         })
     }
 
@@ -654,285 +654,285 @@ impl Node {
     // (`frozen_store_child`), as `Node::name` does. Other kinds take the
     // data path, which panics like Go.
     #[must_use]
-    pub fn type_name(self) -> Node {
-        if let Some(type_name) = frozen_store_child(self, StoreChild::TypeName) {
+    pub fn type_name(self, ast: &Ast) -> Node {
+        if let Some(type_name) = frozen_store_child(ast, self, StoreChild::TypeName) {
             debug_assert!(
-                with_data!(self, |d| matches!(d, NodeData::TypeReferenceNode(d)
-                    if Node::new(self.file_index(), d.type_name) == type_name)),
+                with_data!(ast, self, |d| matches!(d, NodeData::TypeReferenceNode(d)
+                    if Node::new(ast, self.file_index(), d.type_name) == type_name)),
                 "C2 type name column"
             );
             return type_name;
         }
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TypeReferenceNode(d) => ids.node(d.type_name),
-            _ => field_panic(self, "TypeName"),
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TypeReferenceNode(d) => ids.node(ast, d.type_name),
+            _ => field_panic(ast, self, "TypeName"),
         })
     }
 
     // Go: ast/ast_generated.go:5621 AssertsModifier
     /// Go `node.AsX().AssertsModifier` for: TypePredicateNode.
     #[must_use]
-    pub fn asserts_modifier(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TypePredicateNode(d) => ids.opt(d.asserts_modifier),
-            _ => field_panic(self, "AssertsModifier"),
+    pub fn asserts_modifier(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TypePredicateNode(d) => ids.opt(ast, d.asserts_modifier),
+            _ => field_panic(ast, self, "AssertsModifier"),
         })
     }
 
     // Go: ast/ast_generated.go:5622 ParameterName
     /// Go `node.AsX().ParameterName` for: TypePredicateNode.
     #[must_use]
-    pub fn parameter_name(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TypePredicateNode(d) => ids.node(d.parameter_name),
-            _ => field_panic(self, "ParameterName"),
+    pub fn parameter_name(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TypePredicateNode(d) => ids.node(ast, d.parameter_name),
+            _ => field_panic(ast, self, "ParameterName"),
         })
     }
 
     // Go: ast/ast_generated.go:5665 Value
     /// Go `node.AsX().Value` for: ImportAttribute.
     #[must_use]
-    pub fn value(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ImportAttribute(d) => ids.node(d.value),
-            _ => field_panic(self, "Value"),
+    pub fn value(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ImportAttribute(d) => ids.node(ast, d.value),
+            _ => field_panic(ast, self, "Value"),
         })
     }
 
     // Go: ast/ast_generated.go:5760 ExprName
     /// Go `node.AsX().ExprName` for: TypeQueryNode.
     #[must_use]
-    pub fn expr_name(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TypeQueryNode(d) => ids.node(d.expr_name),
-            _ => field_panic(self, "ExprName"),
+    pub fn expr_name(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TypeQueryNode(d) => ids.node(ast, d.expr_name),
+            _ => field_panic(ast, self, "ExprName"),
         })
     }
 
     // Go: ast/ast_generated.go:5801 ReadonlyToken
     /// Go `node.AsX().ReadonlyToken` for: MappedTypeNode.
     #[must_use]
-    pub fn readonly_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::MappedTypeNode(d) => ids.opt(d.readonly_token),
-            _ => field_panic(self, "ReadonlyToken"),
+    pub fn readonly_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::MappedTypeNode(d) => ids.opt(ast, d.readonly_token),
+            _ => field_panic(ast, self, "ReadonlyToken"),
         })
     }
 
     // Go: ast/ast_generated.go:5803 NameType
     /// Go `node.AsX().NameType` for: MappedTypeNode.
     #[must_use]
-    pub fn name_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::MappedTypeNode(d) => ids.opt(d.name_type),
-            _ => field_panic(self, "NameType"),
+    pub fn name_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::MappedTypeNode(d) => ids.opt(ast, d.name_type),
+            _ => field_panic(ast, self, "NameType"),
         })
     }
 
     // Go: ast/ast_generated.go:6338 IsSpread
     /// Go `node.AsX().IsSpread` for: SyntheticExpression.
     #[must_use]
-    pub fn is_spread(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn is_spread(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::SyntheticExpression(d) => d.is_spread,
-            _ => field_panic(self, "IsSpread"),
+            _ => field_panic(ast, self, "IsSpread"),
         })
     }
 
     // Go: ast/ast_generated.go:6339 TupleNameSource
     /// Go `node.AsX().TupleNameSource` for: SyntheticExpression.
     #[must_use]
-    pub fn tuple_name_source(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::SyntheticExpression(d) => ids.opt(d.tuple_name_source),
-            _ => field_panic(self, "TupleNameSource"),
+    pub fn tuple_name_source(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::SyntheticExpression(d) => ids.opt(ast, d.tuple_name_source),
+            _ => field_panic(ast, self, "TupleNameSource"),
         })
     }
 
     // Go: ast/ast_generated.go:6950 Tags
     /// Go `node.AsX().Tags` for: JSDoc.
     #[must_use]
-    pub fn tags(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn tags(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::JsDoc(d) => Some(d.tags.as_ref().map(AnyList::Nodes)),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(self, "Tags"))
+        .unwrap_or_else(|| field_panic(ast, self, "Tags"))
     }
 
     // Go: ast/ast_generated.go:7278 Constraint
     /// Go `node.AsX().Constraint` for: JSDocTemplateTag, TypeParameterDeclaration.
     #[must_use]
-    pub fn constraint(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::JsDocTemplateTag(d) => ids.node(d.constraint),
-            NodeData::TypeParameterDeclaration(d) => ids.opt(d.constraint),
-            _ => field_panic(self, "Constraint"),
+    pub fn constraint(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::JsDocTemplateTag(d) => ids.node(ast, d.constraint),
+            NodeData::TypeParameterDeclaration(d) => ids.opt(ast, d.constraint),
+            _ => field_panic(ast, self, "Constraint"),
         })
     }
 
     // Go: ast/ast_generated.go:7591 NameExpression
     /// Go `node.AsX().NameExpression` for: JSDocSeeTag.
     #[must_use]
-    pub fn name_expression(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::JsDocSeeTag(d) => ids.node(d.name_expression),
-            _ => field_panic(self, "NameExpression"),
+    pub fn name_expression(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::JsDocSeeTag(d) => ids.node(ast, d.name_expression),
+            _ => field_panic(ast, self, "NameExpression"),
         })
     }
 
     // Go: ast/ast_generated.go:8115 Keyword
     /// Go `node.AsX().Keyword` for: ModuleDeclaration.
     #[must_use]
-    pub fn keyword(self) -> SyntaxKind {
-        with_data!(self, |d| match d {
+    pub fn keyword(self, ast: &Ast) -> SyntaxKind {
+        with_data!(ast, self, |d| match d {
             NodeData::ModuleDeclaration(d) => d.keyword,
-            _ => field_panic(self, "Keyword"),
+            _ => field_panic(ast, self, "Keyword"),
         })
     }
 
     // Go: ast/ast_generated.go:8172 ModuleReference
     /// Go `node.AsX().ModuleReference` for: ImportEqualsDeclaration.
     #[must_use]
-    pub fn module_reference(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ImportEqualsDeclaration(d) => ids.node(d.module_reference),
-            _ => field_panic(self, "ModuleReference"),
+    pub fn module_reference(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ImportEqualsDeclaration(d) => ids.node(ast, d.module_reference),
+            _ => field_panic(ast, self, "ModuleReference"),
         })
     }
 
     // Go: ast/ast_generated.go:8221 ExportClause
     /// Go `node.AsX().ExportClause` for: ExportDeclaration.
     #[must_use]
-    pub fn export_clause(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ExportDeclaration(d) => ids.opt(d.export_clause),
-            _ => field_panic(self, "ExportClause"),
+    pub fn export_clause(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ExportDeclaration(d) => ids.opt(ast, d.export_clause),
+            _ => field_panic(ast, self, "ExportClause"),
         })
     }
 
     // Go: ast/ast_generated.go:8268 IsTypeOf
     /// Go `node.AsX().IsTypeOf` for: ImportTypeNode.
     #[must_use]
-    pub fn is_type_of(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn is_type_of(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::ImportTypeNode(d) => d.is_type_of,
-            _ => field_panic(self, "IsTypeOf"),
+            _ => field_panic(ast, self, "IsTypeOf"),
         })
     }
 
     // Go: ast/ast_generated.go:8269 Argument
     /// Go `node.AsX().Argument` for: ImportTypeNode.
     #[must_use]
-    pub fn argument(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ImportTypeNode(d) => ids.node(d.argument),
-            _ => field_panic(self, "Argument"),
+    pub fn argument(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ImportTypeNode(d) => ids.node(ast, d.argument),
+            _ => field_panic(ast, self, "Argument"),
         })
     }
 
     // Go: ast/ast_generated.go:8271 Qualifier
     /// Go `node.AsX().Qualifier` for: ImportTypeNode.
     #[must_use]
-    pub fn qualifier(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ImportTypeNode(d) => ids.opt(d.qualifier),
-            _ => field_panic(self, "Qualifier"),
+    pub fn qualifier(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ImportTypeNode(d) => ids.opt(ast, d.qualifier),
+            _ => field_panic(ast, self, "Qualifier"),
         })
     }
 
     // Go: ast/ast_generated.go:8319 PhaseModifier
     /// Go `node.AsX().PhaseModifier` for: ImportClause.
     #[must_use]
-    pub fn phase_modifier(self) -> SyntaxKind {
-        with_data!(self, |d| match d {
+    pub fn phase_modifier(self, ast: &Ast) -> SyntaxKind {
+        with_data!(ast, self, |d| match d {
             NodeData::ImportClause(d) => d.phase_modifier.unwrap_or(SyntaxKind::Unknown),
-            _ => field_panic(self, "PhaseModifier"),
+            _ => field_panic(ast, self, "PhaseModifier"),
         })
     }
 
     // Go: ast/ast_generated.go:8321 NamedBindings
     /// Go `node.AsX().NamedBindings` for: ImportClause.
     #[must_use]
-    pub fn named_bindings(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::ImportClause(d) => ids.opt(d.named_bindings),
-            _ => field_panic(self, "NamedBindings"),
+    pub fn named_bindings(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::ImportClause(d) => ids.opt(ast, d.named_bindings),
+            _ => field_panic(ast, self, "NamedBindings"),
         })
     }
 
     // Go: ast/ast_generated.go:8575 DefaultType
     /// Go `node.AsX().DefaultType` for: TypeParameterDeclaration.
     #[must_use]
-    pub fn default_type(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::TypeParameterDeclaration(d) => ids.opt(d.default_type),
-            _ => field_panic(self, "DefaultType"),
+    pub fn default_type(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::TypeParameterDeclaration(d) => ids.opt(ast, d.default_type),
+            _ => field_panic(ast, self, "DefaultType"),
         })
     }
 
     // Go: ast/ast_generated.go:8626 ThisArg
     /// Go `node.AsX().ThisArg` for: SyntheticReferenceExpression.
     #[must_use]
-    pub fn this_arg(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::SyntheticReferenceExpression(d) => ids.node(d.this_arg),
-            _ => field_panic(self, "ThisArg"),
+    pub fn this_arg(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::SyntheticReferenceExpression(d) => ids.node(ast, d.this_arg),
+            _ => field_panic(ast, self, "ThisArg"),
         })
     }
 
     // Go: ast/ast_generated.go:8671 JSDocPropertyTags
     /// Go `node.AsX().JSDocPropertyTags` for: JSDocTypeLiteral.
     #[must_use]
-    pub fn js_doc_property_tags(self) -> Vec<Node> {
-        with_child_ids!(self, |d, ids| match d {
+    pub fn js_doc_property_tags(self, ast: &Ast) -> Vec<Node> {
+        with_child_ids!(ast, self, |d, ids| match d {
             NodeData::JsDocTypeLiteral(d) => d
                 .js_doc_property_tags
                 .as_ref()
                 .map_or_else(Vec::new, |tags| {
-                    tags.iter().map(|&id| ids.node(id)).collect()
+                    tags.iter().map(|&id| ids.node(ast, id)).collect()
                 }),
-            _ => field_panic(self, "JSDocPropertyTags"),
+            _ => field_panic(ast, self, "JSDocPropertyTags"),
         })
     }
 
     // Go: ast/ast_generated.go:8672 IsArrayType
     /// Go `node.AsX().IsArrayType` for: JSDocTypeLiteral.
     #[must_use]
-    pub fn is_array_type(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn is_array_type(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::JsDocTypeLiteral(d) => d.is_array_type,
-            _ => field_panic(self, "IsArrayType"),
+            _ => field_panic(ast, self, "IsArrayType"),
         })
     }
 
     // Go: ast/ast_generated.go:8713 IsBracketed
     /// Go `node.AsX().IsBracketed` for: JSDocParameterOrPropertyTag.
     #[must_use]
-    pub fn is_bracketed(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn is_bracketed(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::JsDocParameterOrPropertyTag(d) => d.is_bracketed,
-            _ => field_panic(self, "IsBracketed"),
+            _ => field_panic(ast, self, "IsBracketed"),
         })
     }
 
     // Go: ast/ast_generated.go:8715 IsNameFirst
     /// Go `node.AsX().IsNameFirst` for: JSDocParameterOrPropertyTag.
     #[must_use]
-    pub fn is_name_first(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn is_name_first(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::JsDocParameterOrPropertyTag(d) => d.is_name_first,
-            _ => field_panic(self, "IsNameFirst"),
+            _ => field_panic(ast, self, "IsNameFirst"),
         })
     }
 
     // Go: ast/ast.go:2383 EndOfFileToken
     /// Go `node.AsX().EndOfFileToken` for: SourceFile.
     #[must_use]
-    pub fn end_of_file_token(self) -> Node {
-        with_child_ids!(self, |d, ids| match d {
-            NodeData::SourceFile(d) => ids.node(d.end_of_file_token),
-            _ => field_panic(self, "EndOfFileToken"),
+    pub fn end_of_file_token(self, ast: &Ast) -> Node {
+        with_child_ids!(ast, self, |d, ids| match d {
+            NodeData::SourceFile(d) => ids.node(ast, d.end_of_file_token),
+            _ => field_panic(ast, self, "EndOfFileToken"),
         })
     }
 }
@@ -947,492 +947,493 @@ impl Node {
 // order), so this checks the range.
 #[inline]
 #[must_use]
-pub fn is_token(node: Node) -> bool {
-    (SyntaxKind::Unknown as u16..=SyntaxKind::SourceKeyword as u16).contains(&(node.kind() as u16))
+pub fn is_token(ast: &Ast, node: Node) -> bool {
+    (SyntaxKind::Unknown as u16..=SyntaxKind::SourceKeyword as u16)
+        .contains(&(node.kind(ast) as u16))
 }
 
 // Go: ast/ast_generated.go:684 IsIdentifier
 #[inline]
 #[must_use]
-pub fn is_identifier(node: Node) -> bool {
-    node.kind() == SyntaxKind::Identifier
+pub fn is_identifier(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::Identifier
 }
 
 // Go: ast/ast_generated.go:708 IsPrivateIdentifier
 #[inline]
 #[must_use]
-pub fn is_private_identifier(node: Node) -> bool {
-    node.kind() == SyntaxKind::PrivateIdentifier
+pub fn is_private_identifier(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PrivateIdentifier
 }
 
 // Go: ast/ast_generated.go:755 IsQualifiedName
 #[inline]
 #[must_use]
-pub fn is_qualified_name(node: Node) -> bool {
-    node.kind() == SyntaxKind::QualifiedName
+pub fn is_qualified_name(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::QualifiedName
 }
 
 // Go: ast/ast_generated.go:798 IsComputedPropertyName
 #[inline]
 #[must_use]
-pub fn is_computed_property_name(node: Node) -> bool {
-    node.kind() == SyntaxKind::ComputedPropertyName
+pub fn is_computed_property_name(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ComputedPropertyName
 }
 
 // Go: ast/ast_generated.go:837 IsDecorator
 #[inline]
 #[must_use]
-pub fn is_decorator(node: Node) -> bool {
-    node.kind() == SyntaxKind::Decorator
+pub fn is_decorator(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::Decorator
 }
 
 // Go: ast/ast_generated.go:858 IsEmptyStatement
 #[inline]
 #[must_use]
-pub fn is_empty_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::EmptyStatement
+pub fn is_empty_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::EmptyStatement
 }
 
 // Go: ast/ast_generated.go:907 IsIfStatement
 #[inline]
 #[must_use]
-pub fn is_if_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::IfStatement
+pub fn is_if_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::IfStatement
 }
 
 // Go: ast/ast_generated.go:952 IsDoStatement
 #[inline]
 #[must_use]
-pub fn is_do_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::DoStatement
+pub fn is_do_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::DoStatement
 }
 
 // Go: ast/ast_generated.go:997 IsWhileStatement
 #[inline]
 #[must_use]
-pub fn is_while_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::WhileStatement
+pub fn is_while_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::WhileStatement
 }
 
 // Go: ast/ast_generated.go:1052 IsForStatement
 #[inline]
 #[must_use]
-pub fn is_for_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::ForStatement
+pub fn is_for_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ForStatement
 }
 
 // Go: ast/ast_generated.go:1106 IsForInStatement
 #[inline]
 #[must_use]
-pub fn is_for_in_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::ForInStatement
+pub fn is_for_in_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ForInStatement
 }
 
 // Go: ast/ast_generated.go:1110 IsForOfStatement
 #[inline]
 #[must_use]
-pub fn is_for_of_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::ForOfStatement
+pub fn is_for_of_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ForOfStatement
 }
 
 // Go: ast/ast_generated.go:1148 IsBreakStatement
 #[inline]
 #[must_use]
-pub fn is_break_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::BreakStatement
+pub fn is_break_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::BreakStatement
 }
 
 // Go: ast/ast_generated.go:1186 IsContinueStatement
 #[inline]
 #[must_use]
-pub fn is_continue_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::ContinueStatement
+pub fn is_continue_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ContinueStatement
 }
 
 // Go: ast/ast_generated.go:1225 IsReturnStatement
 #[inline]
 #[must_use]
-pub fn is_return_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::ReturnStatement
+pub fn is_return_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ReturnStatement
 }
 
 // Go: ast/ast_generated.go:1271 IsWithStatement
 #[inline]
 #[must_use]
-pub fn is_with_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::WithStatement
+pub fn is_with_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::WithStatement
 }
 
 // Go: ast/ast_generated.go:1317 IsSwitchStatement
 #[inline]
 #[must_use]
-pub fn is_switch_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::SwitchStatement
+pub fn is_switch_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SwitchStatement
 }
 
 // Go: ast/ast_generated.go:1361 IsCaseBlock
 #[inline]
 #[must_use]
-pub fn is_case_block(node: Node) -> bool {
-    node.kind() == SyntaxKind::CaseBlock
+pub fn is_case_block(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::CaseBlock
 }
 
 // Go: ast/ast_generated.go:1413 IsCaseClause
 #[inline]
 #[must_use]
-pub fn is_case_clause(node: Node) -> bool {
-    node.kind() == SyntaxKind::CaseClause
+pub fn is_case_clause(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::CaseClause
 }
 
 // Go: ast/ast_generated.go:1417 IsDefaultClause
 #[inline]
 #[must_use]
-pub fn is_default_clause(node: Node) -> bool {
-    node.kind() == SyntaxKind::DefaultClause
+pub fn is_default_clause(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::DefaultClause
 }
 
 // Go: ast/ast_generated.go:1460 IsThrowStatement
 #[inline]
 #[must_use]
-pub fn is_throw_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::ThrowStatement
+pub fn is_throw_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ThrowStatement
 }
 
 // Go: ast/ast_generated.go:1509 IsTryStatement
 #[inline]
 #[must_use]
-pub fn is_try_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::TryStatement
+pub fn is_try_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TryStatement
 }
 
 // Go: ast/ast_generated.go:1551 IsCatchClause
 #[inline]
 #[must_use]
-pub fn is_catch_clause(node: Node) -> bool {
-    node.kind() == SyntaxKind::CatchClause
+pub fn is_catch_clause(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::CatchClause
 }
 
 // Go: ast/ast_generated.go:1572 IsDebuggerStatement
 #[inline]
 #[must_use]
-pub fn is_debugger_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::DebuggerStatement
+pub fn is_debugger_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::DebuggerStatement
 }
 
 // Go: ast/ast_generated.go:1617 IsLabeledStatement
 #[inline]
 #[must_use]
-pub fn is_labeled_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::LabeledStatement
+pub fn is_labeled_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::LabeledStatement
 }
 
 // Go: ast/ast_generated.go:1659 IsExpressionStatement
 #[inline]
 #[must_use]
-pub fn is_expression_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExpressionStatement
+pub fn is_expression_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExpressionStatement
 }
 
 // Go: ast/ast_generated.go:1705 IsBlock
 #[inline]
 #[must_use]
-pub fn is_block(node: Node) -> bool {
-    node.kind() == SyntaxKind::Block
+pub fn is_block(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::Block
 }
 
 // Go: ast/ast_generated.go:1746 IsVariableStatement
 #[inline]
 #[must_use]
-pub fn is_variable_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::VariableStatement
+pub fn is_variable_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::VariableStatement
 }
 
 // Go: ast/ast_generated.go:1800 IsVariableDeclaration
 #[inline]
 #[must_use]
-pub fn is_variable_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::VariableDeclaration
+pub fn is_variable_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::VariableDeclaration
 }
 
 // Go: ast/ast_generated.go:1841 IsVariableDeclarationList
 #[inline]
 #[must_use]
-pub fn is_variable_declaration_list(node: Node) -> bool {
-    node.kind() == SyntaxKind::VariableDeclarationList
+pub fn is_variable_declaration_list(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::VariableDeclarationList
 }
 
 // Go: ast/ast_generated.go:1885 IsObjectBindingPattern
 #[inline]
 #[must_use]
-pub fn is_object_binding_pattern(node: Node) -> bool {
-    node.kind() == SyntaxKind::ObjectBindingPattern
+pub fn is_object_binding_pattern(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ObjectBindingPattern
 }
 
 // Go: ast/ast_generated.go:1889 IsArrayBindingPattern
 #[inline]
 #[must_use]
-pub fn is_array_binding_pattern(node: Node) -> bool {
-    node.kind() == SyntaxKind::ArrayBindingPattern
+pub fn is_array_binding_pattern(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ArrayBindingPattern
 }
 
 // Go: ast/ast_generated.go:1948 IsParameterDeclaration
 #[inline]
 #[must_use]
-pub fn is_parameter_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::Parameter
+pub fn is_parameter_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::Parameter
 }
 
 // Go: ast/ast_generated.go:2003 IsBindingElement
 #[inline]
 #[must_use]
-pub fn is_binding_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::BindingElement
+pub fn is_binding_element(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::BindingElement
 }
 
 // Go: ast/ast_generated.go:2042 IsMissingDeclaration
 #[inline]
 #[must_use]
-pub fn is_missing_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::MissingDeclaration
+pub fn is_missing_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::MissingDeclaration
 }
 
 // Go: ast/ast_generated.go:2104 IsFunctionDeclaration
 #[inline]
 #[must_use]
-pub fn is_function_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::FunctionDeclaration
+pub fn is_function_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::FunctionDeclaration
 }
 
 // Go: ast/ast_generated.go:2155 IsClassDeclaration
 #[inline]
 #[must_use]
-pub fn is_class_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ClassDeclaration
+pub fn is_class_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ClassDeclaration
 }
 
 // Go: ast/ast_generated.go:2206 IsClassExpression
 #[inline]
 #[must_use]
-pub fn is_class_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::ClassExpression
+pub fn is_class_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ClassExpression
 }
 
 // Go: ast/ast_generated.go:2247 IsHeritageClause
 #[inline]
 #[must_use]
-pub fn is_heritage_clause(node: Node) -> bool {
-    node.kind() == SyntaxKind::HeritageClause
+pub fn is_heritage_clause(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::HeritageClause
 }
 
 // Go: ast/ast_generated.go:2304 IsInterfaceDeclaration
 #[inline]
 #[must_use]
-pub fn is_interface_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::InterfaceDeclaration
+pub fn is_interface_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::InterfaceDeclaration
 }
 
 // Go: ast/ast_generated.go:2382 IsTypeAliasDeclaration
 #[inline]
 #[must_use]
-pub fn is_type_alias_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeAliasDeclaration
+pub fn is_type_alias_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeAliasDeclaration
 }
 
 // Go: ast/ast_generated.go:2432 IsEnumMember
 #[inline]
 #[must_use]
-pub fn is_enum_member(node: Node) -> bool {
-    node.kind() == SyntaxKind::EnumMember
+pub fn is_enum_member(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::EnumMember
 }
 
 // Go: ast/ast_generated.go:2481 IsEnumDeclaration
 #[inline]
 #[must_use]
-pub fn is_enum_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::EnumDeclaration
+pub fn is_enum_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::EnumDeclaration
 }
 
 // Go: ast/ast_generated.go:2524 IsModuleBlock
 #[inline]
 #[must_use]
-pub fn is_module_block(node: Node) -> bool {
-    node.kind() == SyntaxKind::ModuleBlock
+pub fn is_module_block(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ModuleBlock
 }
 
 // Go: ast/ast_generated.go:2545 IsNotEmittedStatement
 #[inline]
 #[must_use]
-pub fn is_not_emitted_statement(node: Node) -> bool {
-    node.kind() == SyntaxKind::NotEmittedStatement
+pub fn is_not_emitted_statement(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NotEmittedStatement
 }
 
 // Go: ast/ast_generated.go:2568 IsNotEmittedTypeElement
 #[inline]
 #[must_use]
-pub fn is_not_emitted_type_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::NotEmittedTypeElement
+pub fn is_not_emitted_type_element(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NotEmittedTypeElement
 }
 
 // Go: ast/ast_generated.go:2647 IsImportDeclaration
 #[inline]
 #[must_use]
-pub fn is_import_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportDeclaration
+pub fn is_import_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ImportDeclaration
 }
 
 // Go: ast/ast_generated.go:2693 IsExternalModuleReference
 #[inline]
 #[must_use]
-pub fn is_external_module_reference(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExternalModuleReference
+pub fn is_external_module_reference(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExternalModuleReference
 }
 
 // Go: ast/ast_generated.go:2741 IsNamespaceImport
 #[inline]
 #[must_use]
-pub fn is_namespace_import(node: Node) -> bool {
-    node.kind() == SyntaxKind::NamespaceImport
+pub fn is_namespace_import(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NamespaceImport
 }
 
 // Go: ast/ast_generated.go:2784 IsNamedImports
 #[inline]
 #[must_use]
-pub fn is_named_imports(node: Node) -> bool {
-    node.kind() == SyntaxKind::NamedImports
+pub fn is_named_imports(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NamedImports
 }
 
 // Go: ast/ast_generated.go:2830 IsExportAssignment
 #[inline]
 #[must_use]
-pub fn is_export_assignment(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExportAssignment
+pub fn is_export_assignment(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExportAssignment
 }
 
 // Go: ast/ast_generated.go:2876 IsNamespaceExportDeclaration
 #[inline]
 #[must_use]
-pub fn is_namespace_export_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::NamespaceExportDeclaration
+pub fn is_namespace_export_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NamespaceExportDeclaration
 }
 
 // Go: ast/ast_generated.go:2923 IsNamespaceExport
 #[inline]
 #[must_use]
-pub fn is_namespace_export(node: Node) -> bool {
-    node.kind() == SyntaxKind::NamespaceExport
+pub fn is_namespace_export(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NamespaceExport
 }
 
 // Go: ast/ast_generated.go:2966 IsNamedExports
 #[inline]
 #[must_use]
-pub fn is_named_exports(node: Node) -> bool {
-    node.kind() == SyntaxKind::NamedExports
+pub fn is_named_exports(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NamedExports
 }
 
 // Go: ast/ast_generated.go:3015 IsExportSpecifier
 #[inline]
 #[must_use]
-pub fn is_export_specifier(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExportSpecifier
+pub fn is_export_specifier(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExportSpecifier
 }
 
 // Go: ast/ast_generated.go:3058 IsCallSignatureDeclaration
 #[inline]
 #[must_use]
-pub fn is_call_signature_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::CallSignature
+pub fn is_call_signature_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::CallSignature
 }
 
 // Go: ast/ast_generated.go:3101 IsConstructSignatureDeclaration
 #[inline]
 #[must_use]
-pub fn is_construct_signature_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ConstructSignature
+pub fn is_construct_signature_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ConstructSignature
 }
 
 // Go: ast/ast_generated.go:3154 IsConstructorDeclaration
 #[inline]
 #[must_use]
-pub fn is_constructor_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::Constructor
+pub fn is_constructor_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::Constructor
 }
 
 // Go: ast/ast_generated.go:3207 IsGetAccessorDeclaration
 #[inline]
 #[must_use]
-pub fn is_get_accessor_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::GetAccessor
+pub fn is_get_accessor_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::GetAccessor
 }
 
 // Go: ast/ast_generated.go:3260 IsSetAccessorDeclaration
 #[inline]
 #[must_use]
-pub fn is_set_accessor_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::SetAccessor
+pub fn is_set_accessor_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SetAccessor
 }
 
 // Go: ast/ast_generated.go:3305 IsIndexSignatureDeclaration
 #[inline]
 #[must_use]
-pub fn is_index_signature_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::IndexSignature
+pub fn is_index_signature_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::IndexSignature
 }
 
 // Go: ast/ast_generated.go:3361 IsMethodSignatureDeclaration
 #[inline]
 #[must_use]
-pub fn is_method_signature_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::MethodSignature
+pub fn is_method_signature_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::MethodSignature
 }
 
 // Go: ast/ast_generated.go:3425 IsMethodDeclaration
 #[inline]
 #[must_use]
-pub fn is_method_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::MethodDeclaration
+pub fn is_method_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::MethodDeclaration
 }
 
 // Go: ast/ast_generated.go:3480 IsPropertySignatureDeclaration
 #[inline]
 #[must_use]
-pub fn is_property_signature_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::PropertySignature
+pub fn is_property_signature_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PropertySignature
 }
 
 // Go: ast/ast_generated.go:3535 IsPropertyDeclaration
 #[inline]
 #[must_use]
-pub fn is_property_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::PropertyDeclaration
+pub fn is_property_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PropertyDeclaration
 }
 
 // Go: ast/ast_generated.go:3558 IsSemicolonClassElement
 #[inline]
 #[must_use]
-pub fn is_semicolon_class_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::SemicolonClassElement
+pub fn is_semicolon_class_element(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SemicolonClassElement
 }
 
 // Go: ast/ast_generated.go:3603 IsClassStaticBlockDeclaration
 #[inline]
 #[must_use]
-pub fn is_class_static_block_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ClassStaticBlockDeclaration
+pub fn is_class_static_block_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ClassStaticBlockDeclaration
 }
 
 // Go: ast/ast_generated.go:3624 IsOmittedExpression
 #[inline]
 #[must_use]
-pub fn is_omitted_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::OmittedExpression
+pub fn is_omitted_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::OmittedExpression
 }
 
 // Go: ast/ast_generated.go:3651 IsKeywordExpression
 #[inline]
 #[must_use]
-pub fn is_keyword_expression(node: Node) -> bool {
+pub fn is_keyword_expression(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::NullKeyword
             | SyntaxKind::TrueKeyword
             | SyntaxKind::FalseKeyword
@@ -1445,247 +1446,247 @@ pub fn is_keyword_expression(node: Node) -> bool {
 // Go: ast/ast_generated.go:3679 IsStringLiteral
 #[inline]
 #[must_use]
-pub fn is_string_literal(node: Node) -> bool {
-    node.kind() == SyntaxKind::StringLiteral
+pub fn is_string_literal(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::StringLiteral
 }
 
 // Go: ast/ast_generated.go:3703 IsNumericLiteral
 #[inline]
 #[must_use]
-pub fn is_numeric_literal(node: Node) -> bool {
-    node.kind() == SyntaxKind::NumericLiteral
+pub fn is_numeric_literal(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NumericLiteral
 }
 
 // Go: ast/ast_generated.go:3727 IsBigIntLiteral
 #[inline]
 #[must_use]
-pub fn is_big_int_literal(node: Node) -> bool {
-    node.kind() == SyntaxKind::BigIntLiteral
+pub fn is_big_int_literal(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::BigIntLiteral
 }
 
 // Go: ast/ast_generated.go:3751 IsRegularExpressionLiteral
 #[inline]
 #[must_use]
-pub fn is_regular_expression_literal(node: Node) -> bool {
-    node.kind() == SyntaxKind::RegularExpressionLiteral
+pub fn is_regular_expression_literal(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::RegularExpressionLiteral
 }
 
 // Go: ast/ast_generated.go:3777 IsNoSubstitutionTemplateLiteral
 #[inline]
 #[must_use]
-pub fn is_no_substitution_template_literal(node: Node) -> bool {
-    node.kind() == SyntaxKind::NoSubstitutionTemplateLiteral
+pub fn is_no_substitution_template_literal(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NoSubstitutionTemplateLiteral
 }
 
 // Go: ast/ast_generated.go:3829 IsBinaryExpression
 #[inline]
 #[must_use]
-pub fn is_binary_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::BinaryExpression
+pub fn is_binary_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::BinaryExpression
 }
 
 // Go: ast/ast_generated.go:3873 IsPrefixUnaryExpression
 #[inline]
 #[must_use]
-pub fn is_prefix_unary_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::PrefixUnaryExpression
+pub fn is_prefix_unary_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PrefixUnaryExpression
 }
 
 // Go: ast/ast_generated.go:3917 IsPostfixUnaryExpression
 #[inline]
 #[must_use]
-pub fn is_postfix_unary_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::PostfixUnaryExpression
+pub fn is_postfix_unary_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PostfixUnaryExpression
 }
 
 // Go: ast/ast_generated.go:3957 IsYieldExpression
 #[inline]
 #[must_use]
-pub fn is_yield_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::YieldExpression
+pub fn is_yield_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::YieldExpression
 }
 
 // Go: ast/ast_generated.go:4012 IsArrowFunction
 #[inline]
 #[must_use]
-pub fn is_arrow_function(node: Node) -> bool {
-    node.kind() == SyntaxKind::ArrowFunction
+pub fn is_arrow_function(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ArrowFunction
 }
 
 // Go: ast/ast_generated.go:4074 IsFunctionExpression
 #[inline]
 #[must_use]
-pub fn is_function_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::FunctionExpression
+pub fn is_function_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::FunctionExpression
 }
 
 // Go: ast/ast_generated.go:4154 IsSatisfiesExpression
 #[inline]
 #[must_use]
-pub fn is_satisfies_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::SatisfiesExpression
+pub fn is_satisfies_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SatisfiesExpression
 }
 
 // Go: ast/ast_generated.go:4213 IsConditionalExpression
 #[inline]
 #[must_use]
-pub fn is_conditional_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::ConditionalExpression
+pub fn is_conditional_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ConditionalExpression
 }
 
 // Go: ast/ast_generated.go:4263 IsPropertyAccessExpression
 #[inline]
 #[must_use]
-pub fn is_property_access_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::PropertyAccessExpression
+pub fn is_property_access_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PropertyAccessExpression
 }
 
 // Go: ast/ast_generated.go:4315 IsElementAccessExpression
 #[inline]
 #[must_use]
-pub fn is_element_access_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::ElementAccessExpression
+pub fn is_element_access_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ElementAccessExpression
 }
 
 // Go: ast/ast_generated.go:4366 IsCallExpression
 #[inline]
 #[must_use]
-pub fn is_call_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::CallExpression
+pub fn is_call_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::CallExpression
 }
 
 // Go: ast/ast_generated.go:4409 IsNewExpression
 #[inline]
 #[must_use]
-pub fn is_new_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::NewExpression
+pub fn is_new_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NewExpression
 }
 
 // Go: ast/ast_generated.go:4455 IsMetaProperty
 #[inline]
 #[must_use]
-pub fn is_meta_property(node: Node) -> bool {
-    node.kind() == SyntaxKind::MetaProperty
+pub fn is_meta_property(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::MetaProperty
 }
 
 // Go: ast/ast_generated.go:4495 IsNonNullExpression
 #[inline]
 #[must_use]
-pub fn is_non_null_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::NonNullExpression
+pub fn is_non_null_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NonNullExpression
 }
 
 // Go: ast/ast_generated.go:4533 IsSpreadElement
 #[inline]
 #[must_use]
-pub fn is_spread_element(node: Node) -> bool {
-    node.kind() == SyntaxKind::SpreadElement
+pub fn is_spread_element(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SpreadElement
 }
 
 // Go: ast/ast_generated.go:4579 IsTemplateExpression
 #[inline]
 #[must_use]
-pub fn is_template_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::TemplateExpression
+pub fn is_template_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TemplateExpression
 }
 
 // Go: ast/ast_generated.go:4624 IsTemplateSpan
 #[inline]
 #[must_use]
-pub fn is_template_span(node: Node) -> bool {
-    node.kind() == SyntaxKind::TemplateSpan
+pub fn is_template_span(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TemplateSpan
 }
 
 // Go: ast/ast_generated.go:4674 IsTaggedTemplateExpression
 #[inline]
 #[must_use]
-pub fn is_tagged_template_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::TaggedTemplateExpression
+pub fn is_tagged_template_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TaggedTemplateExpression
 }
 
 // Go: ast/ast_generated.go:4716 IsParenthesizedExpression
 #[inline]
 #[must_use]
-pub fn is_parenthesized_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::ParenthesizedExpression
+pub fn is_parenthesized_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ParenthesizedExpression
 }
 
 // Go: ast/ast_generated.go:4761 IsArrayLiteralExpression
 #[inline]
 #[must_use]
-pub fn is_array_literal_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::ArrayLiteralExpression
+pub fn is_array_literal_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ArrayLiteralExpression
 }
 
 // Go: ast/ast_generated.go:4807 IsObjectLiteralExpression
 #[inline]
 #[must_use]
-pub fn is_object_literal_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::ObjectLiteralExpression
+pub fn is_object_literal_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ObjectLiteralExpression
 }
 
 // Go: ast/ast_generated.go:4847 IsSpreadAssignment
 #[inline]
 #[must_use]
-pub fn is_spread_assignment(node: Node) -> bool {
-    node.kind() == SyntaxKind::SpreadAssignment
+pub fn is_spread_assignment(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SpreadAssignment
 }
 
 // Go: ast/ast_generated.go:4902 IsPropertyAssignment
 #[inline]
 #[must_use]
-pub fn is_property_assignment(node: Node) -> bool {
-    node.kind() == SyntaxKind::PropertyAssignment
+pub fn is_property_assignment(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PropertyAssignment
 }
 
 // Go: ast/ast_generated.go:4960 IsShorthandPropertyAssignment
 #[inline]
 #[must_use]
-pub fn is_shorthand_property_assignment(node: Node) -> bool {
-    node.kind() == SyntaxKind::ShorthandPropertyAssignment
+pub fn is_shorthand_property_assignment(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ShorthandPropertyAssignment
 }
 
 // Go: ast/ast_generated.go:5002 IsDeleteExpression
 #[inline]
 #[must_use]
-pub fn is_delete_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::DeleteExpression
+pub fn is_delete_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::DeleteExpression
 }
 
 // Go: ast/ast_generated.go:5044 IsTypeOfExpression
 #[inline]
 #[must_use]
-pub fn is_type_of_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeOfExpression
+pub fn is_type_of_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeOfExpression
 }
 
 // Go: ast/ast_generated.go:5086 IsVoidExpression
 #[inline]
 #[must_use]
-pub fn is_void_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::VoidExpression
+pub fn is_void_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::VoidExpression
 }
 
 // Go: ast/ast_generated.go:5124 IsAwaitExpression
 #[inline]
 #[must_use]
-pub fn is_await_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::AwaitExpression
+pub fn is_await_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::AwaitExpression
 }
 
 // Go: ast/ast_generated.go:5164 IsTypeAssertion
 #[inline]
 #[must_use]
-pub fn is_type_assertion(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeAssertionExpression
+pub fn is_type_assertion(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeAssertionExpression
 }
 
 // Go: ast/ast_generated.go:5190 IsKeywordTypeNode
 #[inline]
 #[must_use]
-pub fn is_keyword_type_node(node: Node) -> bool {
+pub fn is_keyword_type_node(ast: &Ast, node: Node) -> bool {
     matches!(
-        node.kind(),
+        node.kind(ast),
         SyntaxKind::AnyKeyword
             | SyntaxKind::BigIntKeyword
             | SyntaxKind::BooleanKeyword
@@ -1704,519 +1705,519 @@ pub fn is_keyword_type_node(node: Node) -> bool {
 // Go: ast/ast_generated.go:5231 IsUnionTypeNode
 #[inline]
 #[must_use]
-pub fn is_union_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::UnionType
+pub fn is_union_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::UnionType
 }
 
 // Go: ast/ast_generated.go:5268 IsIntersectionTypeNode
 #[inline]
 #[must_use]
-pub fn is_intersection_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::IntersectionType
+pub fn is_intersection_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::IntersectionType
 }
 
 // Go: ast/ast_generated.go:5316 IsConditionalTypeNode
 #[inline]
 #[must_use]
-pub fn is_conditional_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::ConditionalType
+pub fn is_conditional_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ConditionalType
 }
 
 // Go: ast/ast_generated.go:5356 IsTypeOperatorNode
 #[inline]
 #[must_use]
-pub fn is_type_operator_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeOperator
+pub fn is_type_operator_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeOperator
 }
 
 // Go: ast/ast_generated.go:5394 IsInferTypeNode
 #[inline]
 #[must_use]
-pub fn is_infer_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::InferType
+pub fn is_infer_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::InferType
 }
 
 // Go: ast/ast_generated.go:5432 IsArrayTypeNode
 #[inline]
 #[must_use]
-pub fn is_array_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::ArrayType
+pub fn is_array_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ArrayType
 }
 
 // Go: ast/ast_generated.go:5472 IsIndexedAccessTypeNode
 #[inline]
 #[must_use]
-pub fn is_indexed_access_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::IndexedAccessType
+pub fn is_indexed_access_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::IndexedAccessType
 }
 
 // Go: ast/ast_generated.go:5511 IsTypeReferenceNode
 #[inline]
 #[must_use]
-pub fn is_type_reference_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeReference
+pub fn is_type_reference_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeReference
 }
 
 // Go: ast/ast_generated.go:5552 IsExpressionWithTypeArguments
 #[inline]
 #[must_use]
-pub fn is_expression_with_type_arguments(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExpressionWithTypeArguments
+pub fn is_expression_with_type_arguments(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExpressionWithTypeArguments
 }
 
 // Go: ast/ast_generated.go:5590 IsLiteralTypeNode
 #[inline]
 #[must_use]
-pub fn is_literal_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::LiteralType
+pub fn is_literal_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::LiteralType
 }
 
 // Go: ast/ast_generated.go:5611 IsThisTypeNode
 #[inline]
 #[must_use]
-pub fn is_this_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::ThisType
+pub fn is_this_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ThisType
 }
 
 // Go: ast/ast_generated.go:5653 IsTypePredicateNode
 #[inline]
 #[must_use]
-pub fn is_type_predicate_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypePredicate
+pub fn is_type_predicate_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypePredicate
 }
 
 // Go: ast/ast_generated.go:5703 IsImportAttribute
 #[inline]
 #[must_use]
-pub fn is_import_attribute(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportAttribute
+pub fn is_import_attribute(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ImportAttribute
 }
 
 // Go: ast/ast_generated.go:5750 IsImportAttributes
 #[inline]
 #[must_use]
-pub fn is_import_attributes(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportAttributes
+pub fn is_import_attributes(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ImportAttributes
 }
 
 // Go: ast/ast_generated.go:5789 IsTypeQueryNode
 #[inline]
 #[must_use]
-pub fn is_type_query_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeQuery
+pub fn is_type_query_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeQuery
 }
 
 // Go: ast/ast_generated.go:5844 IsMappedTypeNode
 #[inline]
 #[must_use]
-pub fn is_mapped_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::MappedType
+pub fn is_mapped_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::MappedType
 }
 
 // Go: ast/ast_generated.go:5883 IsTypeLiteralNode
 #[inline]
 #[must_use]
-pub fn is_type_literal_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeLiteral
+pub fn is_type_literal_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeLiteral
 }
 
 // Go: ast/ast_generated.go:5921 IsTupleTypeNode
 #[inline]
 #[must_use]
-pub fn is_tuple_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::TupleType
+pub fn is_tuple_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TupleType
 }
 
 // Go: ast/ast_generated.go:5973 IsNamedTupleMember
 #[inline]
 #[must_use]
-pub fn is_named_tuple_member(node: Node) -> bool {
-    node.kind() == SyntaxKind::NamedTupleMember
+pub fn is_named_tuple_member(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::NamedTupleMember
 }
 
 // Go: ast/ast_generated.go:6011 IsOptionalTypeNode
 #[inline]
 #[must_use]
-pub fn is_optional_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::OptionalType
+pub fn is_optional_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::OptionalType
 }
 
 // Go: ast/ast_generated.go:6049 IsRestTypeNode
 #[inline]
 #[must_use]
-pub fn is_rest_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::RestType
+pub fn is_rest_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::RestType
 }
 
 // Go: ast/ast_generated.go:6087 IsParenthesizedTypeNode
 #[inline]
 #[must_use]
-pub fn is_parenthesized_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::ParenthesizedType
+pub fn is_parenthesized_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ParenthesizedType
 }
 
 // Go: ast/ast_generated.go:6126 IsFunctionTypeNode
 #[inline]
 #[must_use]
-pub fn is_function_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::FunctionType
+pub fn is_function_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::FunctionType
 }
 
 // Go: ast/ast_generated.go:6169 IsConstructorTypeNode
 #[inline]
 #[must_use]
-pub fn is_constructor_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::ConstructorType
+pub fn is_constructor_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ConstructorType
 }
 
 // Go: ast/ast_generated.go:6195 IsTemplateHead
 #[inline]
 #[must_use]
-pub fn is_template_head(node: Node) -> bool {
-    node.kind() == SyntaxKind::TemplateHead
+pub fn is_template_head(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TemplateHead
 }
 
 // Go: ast/ast_generated.go:6221 IsTemplateMiddle
 #[inline]
 #[must_use]
-pub fn is_template_middle(node: Node) -> bool {
-    node.kind() == SyntaxKind::TemplateMiddle
+pub fn is_template_middle(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TemplateMiddle
 }
 
 // Go: ast/ast_generated.go:6247 IsTemplateTail
 #[inline]
 #[must_use]
-pub fn is_template_tail(node: Node) -> bool {
-    node.kind() == SyntaxKind::TemplateTail
+pub fn is_template_tail(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TemplateTail
 }
 
 // Go: ast/ast_generated.go:6287 IsTemplateLiteralTypeNode
 #[inline]
 #[must_use]
-pub fn is_template_literal_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::TemplateLiteralType
+pub fn is_template_literal_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TemplateLiteralType
 }
 
 // Go: ast/ast_generated.go:6327 IsTemplateLiteralTypeSpan
 #[inline]
 #[must_use]
-pub fn is_template_literal_type_span(node: Node) -> bool {
-    node.kind() == SyntaxKind::TemplateLiteralTypeSpan
+pub fn is_template_literal_type_span(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TemplateLiteralTypeSpan
 }
 
 // Go: ast/ast_generated.go:6369 IsSyntheticExpression
 #[inline]
 #[must_use]
-pub fn is_synthetic_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::SyntheticExpression
+pub fn is_synthetic_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SyntheticExpression
 }
 
 // Go: ast/ast_generated.go:6411 IsPartiallyEmittedExpression
 #[inline]
 #[must_use]
-pub fn is_partially_emitted_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::PartiallyEmittedExpression
+pub fn is_partially_emitted_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PartiallyEmittedExpression
 }
 
 // Go: ast/ast_generated.go:6939 IsSyntaxList
 #[inline]
 #[must_use]
-pub fn is_syntax_list(node: Node) -> bool {
-    node.kind() == SyntaxKind::SyntaxList
+pub fn is_syntax_list(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SyntaxList
 }
 
 // Go: ast/ast_generated.go:6979 IsJSDoc
 #[inline]
 #[must_use]
-pub fn is_js_doc(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDoc
+pub fn is_js_doc(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDoc
 }
 
 // Go: ast/ast_generated.go:7017 IsJSDocTypeExpression
 #[inline]
 #[must_use]
-pub fn is_js_doc_type_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocTypeExpression
+pub fn is_js_doc_type_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocTypeExpression
 }
 
 // Go: ast/ast_generated.go:7055 IsJSDocNonNullableType
 #[inline]
 #[must_use]
-pub fn is_js_doc_non_nullable_type(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocNonNullableType
+pub fn is_js_doc_non_nullable_type(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocNonNullableType
 }
 
 // Go: ast/ast_generated.go:7093 IsJSDocNullableType
 #[inline]
 #[must_use]
-pub fn is_js_doc_nullable_type(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocNullableType
+pub fn is_js_doc_nullable_type(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocNullableType
 }
 
 // Go: ast/ast_generated.go:7114 IsJSDocAllType
 #[inline]
 #[must_use]
-pub fn is_js_doc_all_type(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocAllType
+pub fn is_js_doc_all_type(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocAllType
 }
 
 // Go: ast/ast_generated.go:7152 IsJSDocVariadicType
 #[inline]
 #[must_use]
-pub fn is_js_doc_variadic_type(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocVariadicType
+pub fn is_js_doc_variadic_type(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocVariadicType
 }
 
 // Go: ast/ast_generated.go:7190 IsJSDocOptionalType
 #[inline]
 #[must_use]
-pub fn is_js_doc_optional_type(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocOptionalType
+pub fn is_js_doc_optional_type(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocOptionalType
 }
 
 // Go: ast/ast_generated.go:7230 IsJSDocTypeTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_type_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocTypeTag
+pub fn is_js_doc_type_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocTypeTag
 }
 
 // Go: ast/ast_generated.go:7268 IsJSDocUnknownTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_unknown_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocUnknownTag
+pub fn is_js_doc_unknown_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocUnknownTag
 }
 
 // Go: ast/ast_generated.go:7353 IsJSDocReturnTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_return_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocReturnTag
+pub fn is_js_doc_return_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocReturnTag
 }
 
 // Go: ast/ast_generated.go:7391 IsJSDocPublicTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_public_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocPublicTag
+pub fn is_js_doc_public_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocPublicTag
 }
 
 // Go: ast/ast_generated.go:7429 IsJSDocPrivateTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_private_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocPrivateTag
+pub fn is_js_doc_private_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocPrivateTag
 }
 
 // Go: ast/ast_generated.go:7467 IsJSDocProtectedTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_protected_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocProtectedTag
+pub fn is_js_doc_protected_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocProtectedTag
 }
 
 // Go: ast/ast_generated.go:7505 IsJSDocReadonlyTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_readonly_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocReadonlyTag
+pub fn is_js_doc_readonly_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocReadonlyTag
 }
 
 // Go: ast/ast_generated.go:7543 IsJSDocOverrideTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_override_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocOverrideTag
+pub fn is_js_doc_override_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocOverrideTag
 }
 
 // Go: ast/ast_generated.go:7581 IsJSDocDeprecatedTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_deprecated_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocDeprecatedTag
+pub fn is_js_doc_deprecated_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocDeprecatedTag
 }
 
 // Go: ast/ast_generated.go:7621 IsJSDocSeeTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_see_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocSeeTag
+pub fn is_js_doc_see_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocSeeTag
 }
 
 // Go: ast/ast_generated.go:7661 IsJSDocImplementsTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_implements_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocImplementsTag
+pub fn is_js_doc_implements_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocImplementsTag
 }
 
 // Go: ast/ast_generated.go:7701 IsJSDocAugmentsTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_augments_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocAugmentsTag
+pub fn is_js_doc_augments_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocAugmentsTag
 }
 
 // Go: ast/ast_generated.go:7781 IsJSDocThrowsTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_throws_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocThrowsTag
+pub fn is_js_doc_throws_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocThrowsTag
 }
 
 // Go: ast/ast_generated.go:7821 IsJSDocThisTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_this_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocThisTag
+pub fn is_js_doc_this_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocThisTag
 }
 
 // Go: ast/ast_generated.go:7869 IsJSDocImportTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_import_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocImportTag
+pub fn is_js_doc_import_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocImportTag
 }
 
 // Go: ast/ast_generated.go:7958 IsJSDocOverloadTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_overload_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocOverloadTag
+pub fn is_js_doc_overload_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocOverloadTag
 }
 
 // Go: ast/ast_generated.go:8007 IsJSDocTypedefTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_typedef_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocTypedefTag
+pub fn is_js_doc_typedef_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocTypedefTag
 }
 
 // Go: ast/ast_generated.go:8048 IsJSDocSignature
 #[inline]
 #[must_use]
-pub fn is_js_doc_signature(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocSignature
+pub fn is_js_doc_signature(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocSignature
 }
 
 // Go: ast/ast_generated.go:8090 IsJSDocNameReference
 #[inline]
 #[must_use]
-pub fn is_js_doc_name_reference(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocNameReference
+pub fn is_js_doc_name_reference(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocNameReference
 }
 
 // Go: ast/ast_generated.go:8098 IsSourceFile
 #[inline]
 #[must_use]
-pub fn is_source_file(node: Node) -> bool {
-    node.kind() == SyntaxKind::SourceFile
+pub fn is_source_file(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SourceFile
 }
 
 // Go: ast/ast_generated.go:8156 IsModuleDeclaration
 #[inline]
 #[must_use]
-pub fn is_module_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ModuleDeclaration
+pub fn is_module_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ModuleDeclaration
 }
 
 // Go: ast/ast_generated.go:8207 IsImportEqualsDeclaration
 #[inline]
 #[must_use]
-pub fn is_import_equals_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportEqualsDeclaration
+pub fn is_import_equals_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ImportEqualsDeclaration
 }
 
 // Go: ast/ast_generated.go:8258 IsExportDeclaration
 #[inline]
 #[must_use]
-pub fn is_export_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExportDeclaration
+pub fn is_export_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExportDeclaration
 }
 
 // Go: ast/ast_generated.go:8306 IsImportTypeNode
 #[inline]
 #[must_use]
-pub fn is_import_type_node(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportType
+pub fn is_import_type_node(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ImportType
 }
 
 // Go: ast/ast_generated.go:8355 IsImportClause
 #[inline]
 #[must_use]
-pub fn is_import_clause(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportClause
+pub fn is_import_clause(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ImportClause
 }
 
 // Go: ast/ast_generated.go:8404 IsImportSpecifier
 #[inline]
 #[must_use]
-pub fn is_import_specifier(node: Node) -> bool {
-    node.kind() == SyntaxKind::ImportSpecifier
+pub fn is_import_specifier(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ImportSpecifier
 }
 
 // Go: ast/ast_generated.go:8427 IsJSDocText
 #[inline]
 #[must_use]
-pub fn is_js_doc_text(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocText
+pub fn is_js_doc_text(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocText
 }
 
 // Go: ast/ast_generated.go:8471 IsJSDocLink
 #[inline]
 #[must_use]
-pub fn is_js_doc_link(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocLink
+pub fn is_js_doc_link(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocLink
 }
 
 // Go: ast/ast_generated.go:8515 IsJSDocLinkPlain
 #[inline]
 #[must_use]
-pub fn is_js_doc_link_plain(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocLinkPlain
+pub fn is_js_doc_link_plain(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocLinkPlain
 }
 
 // Go: ast/ast_generated.go:8559 IsJSDocLinkCode
 #[inline]
 #[must_use]
-pub fn is_js_doc_link_code(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocLinkCode
+pub fn is_js_doc_link_code(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocLinkCode
 }
 
 // Go: ast/ast_generated.go:8615 IsTypeParameterDeclaration
 #[inline]
 #[must_use]
-pub fn is_type_parameter_declaration(node: Node) -> bool {
-    node.kind() == SyntaxKind::TypeParameter
+pub fn is_type_parameter_declaration(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::TypeParameter
 }
 
 // Go: ast/ast_generated.go:8660 IsSyntheticReferenceExpression
 #[inline]
 #[must_use]
-pub fn is_synthetic_reference_expression(node: Node) -> bool {
-    node.kind() == SyntaxKind::SyntheticReferenceExpression
+pub fn is_synthetic_reference_expression(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::SyntheticReferenceExpression
 }
 
 // Go: ast/ast_generated.go:8702 IsJSDocTypeLiteral
 #[inline]
 #[must_use]
-pub fn is_js_doc_type_literal(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocTypeLiteral
+pub fn is_js_doc_type_literal(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocTypeLiteral
 }
 
 // Go: ast/ast_generated.go:8757 IsJSDocParameterTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_parameter_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocParameterTag
+pub fn is_js_doc_parameter_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocParameterTag
 }
 
 // Go: ast/ast_generated.go:8761 IsJSDocPropertyTag
 #[inline]
 #[must_use]
-pub fn is_js_doc_property_tag(node: Node) -> bool {
-    node.kind() == SyntaxKind::JsDocPropertyTag
+pub fn is_js_doc_property_tag(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::JsDocPropertyTag
 }
 
 // Go: ast/ast_generated.go:13537 IsTriviaKind

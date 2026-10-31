@@ -1239,12 +1239,12 @@ impl Checker {
                 if self.sym(prop).name.is_default_symbol_name() {
                     t = self.get_string_literal_type("default");
                 } else {
-                    let name = get_name_of_declaration(self.sym(prop).value_declaration);
+                    let name = get_name_of_declaration(self.ast, self.sym(prop).value_declaration);
                     if name.is_some() {
                         t = self.get_literal_type_from_property_name(name);
                     }
                     if t.is_nil() && !self.is_known_symbol(prop) {
-                        let prop_name = symbol_name(&self.symbols, prop);
+                        let prop_name = symbol_name(self.ast, &self.symbols, prop);
                         t = self.get_string_literal_type(&prop_name);
                     }
                 }
@@ -1258,24 +1258,24 @@ impl Checker {
 
     // Go: checker/checker.go:27374 getLiteralTypeFromPropertyName
     pub fn get_literal_type_from_property_name(&mut self, name: Node) -> TypeId {
-        if is_private_identifier(name) {
+        if is_private_identifier(self.ast, name) {
             return self.never_type;
         }
-        if is_numeric_literal(name) {
+        if is_numeric_literal(self.ast, name) {
             let t = self.check_expression(name);
             return self.get_regular_type_of_literal_type(t);
         }
-        if is_computed_property_name(name) {
+        if is_computed_property_name(self.ast, name) {
             let t = self.check_computed_property_name(name);
             return self.get_regular_type_of_literal_type(t);
         }
         // Borrowed text: get_string_literal_type makes the String key only
         // when the literal type is new.
-        let property_name = property_name_text(name);
+        let property_name = property_name_text(self.ast, name);
         if property_name != INTERNAL_SYMBOL_NAME_MISSING {
             return self.get_string_literal_type(&property_name);
         }
-        if is_expression(name) {
+        if is_expression(self.ast, name) {
             let t = self.check_expression(name);
             return self.get_regular_type_of_literal_type(t);
         }
@@ -1295,14 +1295,14 @@ impl Checker {
 }
 
 // Go: checker/checker.go:27401 isInvalidComputedPropertyName
-pub fn is_invalid_computed_property_name(node: Node) -> bool {
-    let grandparent = node.parent().parent();
-    (is_type_literal_node(grandparent)
-        || is_class_like(grandparent)
-        || is_interface_declaration(grandparent))
-        && is_binary_expression(node.expression())
-        && node.expression().operator_token().kind() == SyntaxKind::InKeyword
-        && !is_accessor(node.parent())
+pub fn is_invalid_computed_property_name(ast: &Ast, node: Node) -> bool {
+    let grandparent = node.parent(ast).parent(ast);
+    (is_type_literal_node(ast, grandparent)
+        || is_class_like(ast, grandparent)
+        || is_interface_declaration(ast, grandparent))
+        && is_binary_expression(ast, node.expression(ast))
+        && node.expression(ast).operator_token(ast).kind(ast) == SyntaxKind::InKeyword
+        && !is_accessor(ast, node.parent(ast))
 }
 
 impl Checker {
@@ -1310,11 +1310,11 @@ impl Checker {
     // PORT: Go holds a pointer to the links; here each access reads
     // `self.type_node_links.get(node)` again.
     pub fn check_computed_property_name(&mut self, node: Node) -> TypeId {
-        let expression = node.expression();
+        let expression = node.expression(self.ast);
         if self.type_node_links.get(node).resolved_type.is_nil() {
             let circular_constraint_type = self.circular_constraint_type;
             self.type_node_links.get(node).resolved_type = circular_constraint_type;
-            if is_invalid_computed_property_name(node) {
+            if is_invalid_computed_property_name(self.ast, node) {
                 let error_type = self.error_type;
                 self.type_node_links.get(node).resolved_type = error_type;
                 return error_type;

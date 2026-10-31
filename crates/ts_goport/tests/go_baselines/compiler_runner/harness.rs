@@ -98,6 +98,7 @@ pub fn skip(message: String) -> ! {
 
 // Go: harnessutil.go:81 CompileFiles
 pub fn compile_files(
+    ast: &'static Ast,
     input_files: &[TestFile],
     other_files: &[TestFile],
     test_config: Option<&TestConfiguration>,
@@ -106,6 +107,7 @@ pub fn compile_files(
 ) -> CompilationResult {
     let (options, harness_options) = options_of_config(test_config, current_directory);
     compile_files_ex(
+        ast,
         input_files,
         other_files,
         &harness_options,
@@ -146,6 +148,7 @@ pub fn options_of_config(
 
 // Go: harnessutil.go:115 CompileFilesEx
 pub fn compile_files_ex(
+    ast: &'static Ast,
     input_files: &[TestFile],
     other_files: &[TestFile],
     harness_options: &HarnessOptions,
@@ -245,7 +248,7 @@ pub fn compile_files_ex(
         Some(tracer_bytes),
     )));
     let host = create_compiler_host(current_directory, tracer.clone());
-    let mut result = compile_files_with_host(host, config, harness_options, options);
+    let mut result = compile_files_with_host(ast, host, config, harness_options, options);
     result.symlinks = symlinks.clone();
     result.trace = tracer.borrow().string();
     result
@@ -530,6 +533,7 @@ fn create_compiler_host(
 
 // Go: harnessutil.go:602 compileFilesWithHost
 fn compile_files_with_host(
+    ast: &'static Ast,
     host: Rc<dyn CompilerHost>,
     config: Rc<ProgramInput>,
     harness_options: &HarnessOptions,
@@ -548,16 +552,21 @@ fn compile_files_with_host(
         config.library.clone(),
         config.base_directory.clone(),
     ));
-    let pre_program = create_program(host.clone(), pre_config);
+    let pre_program = create_program(ast, host.clone(), pre_config);
     let pre_errors = {
         let _scope = enter_program(Some(pre_program));
-        tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(harness_options))
+        tsprogram::sort_and_deduplicate_diagnostics(
+            ast,
+            get_program_like_diagnostics(ast, harness_options),
+        )
     };
 
-    let post_program = create_program(host, config);
+    let post_program = create_program(ast, host, config);
     let _scope = enter_program(Some(post_program));
-    let post_errors =
-        tsprogram::sort_and_deduplicate_diagnostics(get_program_like_diagnostics(harness_options));
+    let post_errors = tsprogram::sort_and_deduplicate_diagnostics(
+        ast,
+        get_program_like_diagnostics(ast, harness_options),
+    );
 
     let errors = if post_errors.len() != pre_errors.len() {
         let (longer_errors, shorter_errors) = if pre_errors.len() > post_errors.len() {
@@ -576,7 +585,7 @@ fn compile_files_with_host(
         for d in longer_errors {
             let matched = shorter_errors
                 .iter()
-                .any(|d2| ts_goport::ast::compare_diagnostics(d, d2) == 0);
+                .any(|d2| ts_goport::ast::compare_diagnostics(ast, d, d2) == 0);
             if !matched {
                 diag.add_related_info(Some(d.clone()));
             }
@@ -591,6 +600,7 @@ fn compile_files_with_host(
     // ts#64159 (harnessutil.go:695): the result's current directory is the
     // harness option, not the host's.
     new_compilation_result(
+        ast,
         harness_options.current_directory.clone(),
         use_case_sensitive_file_names,
         post_program,
@@ -608,15 +618,18 @@ fn compile_files_with_host(
 /// declarations) went with declaration emit (DEL-003), so both read the
 /// same list in the same order.
 // PORT: Go writes these lines out twice, for `preProgram` and `postProgram`.
-fn get_program_like_diagnostics(harness_options: &HarnessOptions) -> Vec<Diagnostic> {
+fn get_program_like_diagnostics(
+    ast: &'static Ast,
+    harness_options: &HarnessOptions,
+) -> Vec<Diagnostic> {
     let capture_suggestions = harness_options.capture_suggestions;
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    diagnostics.extend(tsprogram::get_program_diagnostics());
-    diagnostics.extend(tsprogram::get_syntactic_diagnostics(Node::NIL));
-    diagnostics.extend(tsprogram::get_semantic_diagnostics(Node::NIL));
-    diagnostics.extend(tsprogram::get_global_diagnostics());
+    diagnostics.extend(tsprogram::get_program_diagnostics(ast));
+    diagnostics.extend(tsprogram::get_syntactic_diagnostics(ast, Node::NIL));
+    diagnostics.extend(tsprogram::get_semantic_diagnostics(ast, Node::NIL));
+    diagnostics.extend(tsprogram::get_global_diagnostics(ast));
     if capture_suggestions {
-        diagnostics.extend(tsprogram::get_suggestion_diagnostics(Node::NIL));
+        diagnostics.extend(tsprogram::get_suggestion_diagnostics(ast, Node::NIL));
     }
     diagnostics
 }
@@ -676,6 +689,7 @@ pub struct CompilationResult {
 
 // Go: harnessutil.go:724 newCompilationResult
 fn new_compilation_result(
+    ast: &Ast,
     current_directory: String,
     use_case_sensitive_file_names: bool,
     program: &'static GoProgram,
@@ -698,11 +712,11 @@ fn new_compilation_result(
     };
 
     // The inputs in program order.
-    for source_file in tsprogram::source_files() {
-        let file_name = source_file_file_name(source_file).to_string();
+    for source_file in tsprogram::source_files(ast) {
+        let file_name = source_file_file_name(ast, source_file).to_string();
         let input = TestFile {
             unit_name: file_name.clone(),
-            content: source_file_text(source_file).to_string(),
+            content: source_file_text(ast, source_file).to_string(),
         };
         c.inputs.push(input);
     }
@@ -728,18 +742,19 @@ impl CompilationResult {
     }
 
     /// Go `Program.GetSourceFile(fileName).FileName()`, or `None`.
-    pub fn source_file_name(&self, file_name: &str) -> Option<String> {
+    pub fn source_file_name(&self, ast: &Ast, file_name: &str) -> Option<String> {
         let _scope = self.enter_program_only();
-        let file = tsprogram::get_source_file(file_name);
+        let file = tsprogram::get_source_file(ast, file_name);
         file.is_some()
-            .then(|| source_file_file_name(file).to_string())
+            .then(|| source_file_file_name(ast, file).to_string())
     }
 
     /// Go `Program.GetSourceFile(fileName).Text()`, or `None`.
-    pub fn source_file_text(&self, file_name: &str) -> Option<String> {
+    pub fn source_file_text(&self, ast: &Ast, file_name: &str) -> Option<String> {
         let _scope = self.enter_program_only();
-        let file = tsprogram::get_source_file(file_name);
-        file.is_some().then(|| source_file_text(file).to_string())
+        let file = tsprogram::get_source_file(ast, file_name);
+        file.is_some()
+            .then(|| source_file_text(ast, file).to_string())
     }
 
     // Go: harnessutil.go:870 Inputs
@@ -758,7 +773,11 @@ impl CompilationResult {
 // configuration through the plain program. No result changes: every corpus
 // entry, the `incremental` configurations included, equals the base's
 // (D-038 C).
-fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ProgramInput>) -> &'static GoProgram {
+fn create_program(
+    ast: &'static Ast,
+    host: Rc<dyn CompilerHost>,
+    config: Rc<ProgramInput>,
+) -> &'static GoProgram {
     // PORT: Go passes `SingleThreaded: testutil.TestProgramIsSingleThreaded()`
     // (true unless TS_TEST_PROGRAM_SINGLE_THREADED says otherwise or the
     // race detector runs). Every program is single-threaded here (D-005),
@@ -775,9 +794,9 @@ fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ProgramInput>) -> &'sta
     // program version (see the module comment).
     let np = {
         let _scope = enter_program(None);
-        Rc::new(new_program(program_options))
+        Rc::new(new_program(ast, program_options))
     };
-    tsprogram::new_program_version(&np).expect("a load gives new files")
+    tsprogram::new_program_version(ast, &np).expect("a load gives new files")
 }
 
 // Go: harnessutil.go:987 EnumerateFiles

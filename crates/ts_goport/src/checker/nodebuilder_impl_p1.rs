@@ -215,6 +215,7 @@ pub const NO_TRUNCATION_MAXIMUM_TRUNCATION_LENGTH: i32 = 1_000_000;
 // Go: checker/nodebuilderimpl.go:126 newNodeBuilderImpl
 #[must_use]
 pub fn new_node_builder_impl(
+    ast: &'static Ast,
     ch: &Checker,
     e: Rc<EmitContext>,
     id_to_symbol: Option<FxHashMap<Node, SymbolId>>,
@@ -222,7 +223,7 @@ pub fn new_node_builder_impl(
     let id_to_symbol = id_to_symbol.unwrap_or_default();
     NodeBuilderImpl {
         e,
-        pc: new_pseudo_checker(ch.strict_null_checks, ch.exact_optional_property_types),
+        pc: new_pseudo_checker(ast, ch.strict_null_checks, ch.exact_optional_property_types),
         links: LinkStore::default(),
         symbol_links: LinkStore::default(),
         ctx: nil_context(ch.program),
@@ -251,20 +252,20 @@ fn p1_add_length(b: &Rc<RefCell<NodeBuilderImpl>>, n: usize) {
 }
 
 // Go: checker/nodebuilderimpl.go:326 getAccessStack
-fn get_access_stack(ref_: Node) -> Vec<Node> {
-    let mut state = ref_.type_name();
+fn get_access_stack(ast: &Ast, ref_: Node) -> Vec<Node> {
+    let mut state = ref_.type_name(ast);
     let mut ids: Vec<Node> = Vec::new();
-    while !is_identifier(state) {
-        ids.insert(0, state.right());
-        state = state.left();
+    while !is_identifier(ast, state) {
+        ids.insert(0, state.right(ast));
+        state = state.left(ast);
     }
     ids.insert(0, state);
     ids
 }
 
 // Go: checker/nodebuilderimpl.go:464 isIdentifierTypeReference
-fn is_identifier_type_reference(node: Node) -> bool {
-    is_type_reference_node(node) && is_identifier(node.type_name())
+fn is_identifier_type_reference(ast: &Ast, node: Node) -> bool {
+    is_type_reference_node(ast, node) && is_identifier(ast, node.type_name(ast))
 }
 
 // Go: checker/nodebuilderimpl.go:468 arrayIsHomogeneous
@@ -282,9 +283,9 @@ fn array_is_homogeneous<T>(array: &[T], comparer: impl Fn(&T, &T) -> bool) -> bo
 }
 
 // Go: checker/nodebuilderimpl.go:746 getTopmostIndexedAccessType
-fn get_topmost_indexed_access_type(node: Node) -> Node {
-    if is_indexed_access_type_node(node.object_type()) {
-        return get_topmost_indexed_access_type(node.object_type());
+fn get_topmost_indexed_access_type(ast: &Ast, node: Node) -> Node {
+    if is_indexed_access_type_node(ast, node.object_type(ast)) {
+        return get_topmost_indexed_access_type(ast, node.object_type(ast));
     }
     node
 }
@@ -313,8 +314,8 @@ fn starts_with_square_bracket(str: &str) -> bool {
 }
 
 // Go: checker/nodebuilderimpl.go:933 isDefaultBindingContext
-fn is_default_binding_context(location: Node) -> bool {
-    location.kind() == SyntaxKind::SourceFile || is_ambient_module(location)
+fn is_default_binding_context(ast: &Ast, location: Node) -> bool {
+    location.kind(ast) == SyntaxKind::SourceFile || is_ambient_module(ast, location)
 }
 
 impl Checker {
@@ -515,15 +516,15 @@ impl Checker {
     ) -> Node {
         let e = p1_e(b);
         let f = e.factory();
-        if is_import_type_node(root) {
+        if is_import_type_node(self.ast, root) {
             // first shift type arguments
 
             // !!! In the old emitter, an Identifier could have type arguments for use with quickinfo:
             // (see the Go source for the elided code)
             // !!! Without the above, nested type args are silently elided
             // then move qualifiers
-            let ids = get_access_stack(ref_);
-            let mut qualifier = root.qualifier();
+            let ids = get_access_stack(self.ast, ref_);
+            let mut qualifier = root.qualifier(self.ast);
             for id in ids {
                 if qualifier.is_some() {
                     qualifier = f.new_qualified_name(qualifier, id);
@@ -533,34 +534,38 @@ impl Checker {
             }
             return f.update_import_type_node(
                 root,
-                root.is_type_of(),
-                root.argument(),
-                root.attributes(),
+                root.is_type_of(self.ast),
+                root.argument(self.ast),
+                root.attributes(self.ast),
                 qualifier,
-                ref_.type_argument_list(),
+                ref_.type_argument_list(self.ast),
             );
-        } else if is_type_reference_node(root) {
-            let type_arguments = root.type_argument_list();
+        } else if is_type_reference_node(self.ast, root) {
+            let type_arguments = root.type_argument_list(self.ast);
             if p1_flags(b).intersects(NodeBuilderFlags::USE_INSTANTIATION_EXPRESSIONS)
                 && type_arguments.is_some()
-                && !type_arguments.nodes().is_empty()
+                && !type_arguments.nodes(self.ast).is_empty()
             {
-                let access = self.create_access_expression(b, root.type_name());
+                let access = self.create_access_expression(b, root.type_name(self.ast));
                 let mut expr =
                     self.create_expression_with_type_arguments(b, access, type_arguments);
-                for id in get_access_stack(ref_) {
+                for id in get_access_stack(self.ast, ref_) {
                     expr = f.new_property_access_expression(expr, Node::NIL, id, NodeFlags::NONE);
                 }
                 return expr;
             }
-            let mut type_name = root.type_name();
-            for id in get_access_stack(ref_) {
+            let mut type_name = root.type_name(self.ast);
+            for id in get_access_stack(self.ast, ref_) {
                 type_name = f.new_qualified_name(type_name, id);
             }
-            return f.update_type_reference_node(root, type_name, ref_.type_argument_list());
+            return f.update_type_reference_node(
+                root,
+                type_name,
+                ref_.type_argument_list(self.ast),
+            );
         }
         let mut expr = self.create_access_expression(b, root);
-        for id in get_access_stack(ref_) {
+        for id in get_access_stack(self.ast, ref_) {
             expr = f.new_property_access_expression(expr, Node::NIL, id, NodeFlags::NONE);
         }
         expr
@@ -692,9 +697,9 @@ impl Checker {
             if type_node.is_some() {
                 result.push(type_node);
                 if let Some(seen_names) = seen_names.as_mut() {
-                    if is_identifier_type_reference(type_node) {
+                    if is_identifier_type_reference(self.ast, type_node) {
                         seen_names
-                            .entry(type_node.type_name().text().to_string())
+                            .entry(type_node.type_name(self.ast).text(self.ast).to_string())
                             .or_default()
                             .push((t, result.len() - 1));
                     }
@@ -786,7 +791,7 @@ impl Checker {
         let enclosing_file = b.borrow().ctx.borrow().enclosing_file;
         if range_.is_some()
             && enclosing_file.is_some()
-            && enclosing_file == get_source_file_of_node(range_)
+            && enclosing_file == get_source_file_of_node(self.ast, range_)
         {
             // Copy comments to node for declaration emit
             p1_e(b).assign_comment_range(node, range_);
@@ -809,7 +814,7 @@ impl Checker {
         }
         // !!!
         // used to be hasEffectiveQuestionToken for JSDoc
-        if is_optional_declaration(annotated_declaration) {
+        if is_optional_declaration(self.ast, annotated_declaration) {
             return self.get_type_with_facts(t, TypeFacts::NE_UNDEFINED) == type_from_type_node;
         }
         false
@@ -832,7 +837,7 @@ impl Checker {
         _b: &Rc<RefCell<NodeBuilderImpl>>,
         node: Node,
     ) -> SymbolId {
-        if node.is_nil() || node.parent().is_nil() {
+        if node.is_nil() || node.parent(self.ast).is_nil() {
             return SymbolId::NIL;
         }
         self.get_type_from_type_node(node);
@@ -854,7 +859,7 @@ impl Checker {
         if !self.ty(t).object_flags.intersects(ObjectFlags::REFERENCE) {
             return true;
         }
-        if !is_type_reference_node(existing) {
+        if !is_type_reference_node(self.ast, existing) {
             return true;
         }
 
@@ -877,7 +882,7 @@ impl Checker {
             .type_parameters()
             .to_vec();
         let min = self.get_min_type_argument_count(&type_parameters);
-        existing.type_arguments().len() as i64 >= i64::from(min)
+        existing.type_arguments(self.ast).len() as i64 >= i64::from(min)
     }
 
     // Go: checker/nodebuilderimpl.go:549 tryReuseExistingNonParameterTypeNode
@@ -974,8 +979,8 @@ impl Checker {
         {
             let value_declaration = self.sym(symbol).value_declaration;
             if value_declaration.is_some() {
-                let name = get_name_of_declaration(value_declaration);
-                if name.is_some() && is_computed_property_name(name) {
+                let name = get_name_of_declaration(self.ast, value_declaration);
+                if name.is_some() && is_computed_property_name(self.ast, name) {
                     return name;
                 }
             }
@@ -1103,7 +1108,7 @@ impl Checker {
             .sym(chain[0])
             .declarations
             .iter()
-            .any(|&d| has_non_global_augmentation_external_module_symbol(d))
+            .any(|&d| has_non_global_augmentation_external_module_symbol(self.ast, d))
         {
             // module is root, must use `ImportTypeNode`
             let mut non_root_parts = Node::NIL;
@@ -1145,7 +1150,7 @@ impl Checker {
             let lit =
                 f.new_literal_type_node(self.nb_new_string_literal(b, &specifier_result.specifier));
             p1_add_length(b, go_len(&specifier_result.specifier) + 10); // specifier + import("")
-            if non_root_parts.is_nil() || is_entity_name(non_root_parts) {
+            if non_root_parts.is_nil() || is_entity_name(self.ast, non_root_parts) {
                 // !!! TODO: smuggle type arguments out
                 // const lastId = isIdentifier(nonRootParts) ? nonRootParts : nonRootParts.right;
                 // setIdentifierTypeArguments(lastId, /*typeArguments*/ undefined);
@@ -1158,8 +1163,8 @@ impl Checker {
                 );
             }
 
-            let split_node = get_topmost_indexed_access_type(non_root_parts);
-            let qualifier = split_node.object_type().type_name();
+            let split_node = get_topmost_indexed_access_type(self.ast, non_root_parts);
+            let qualifier = split_node.object_type(self.ast).type_name(self.ast);
             return f.new_indexed_access_type_node(
                 f.new_import_type_node(
                     is_type_of,
@@ -1168,25 +1173,25 @@ impl Checker {
                     qualifier,
                     type_parameter_nodes,
                 ),
-                split_node.index_type(),
+                split_node.index_type(self.ast),
             );
         }
 
         let entity_name =
             self.create_access_from_symbol_chain(b, &chain, chain.len() - 1, 0, type_arguments);
-        if is_indexed_access_type_node(entity_name) {
+        if is_indexed_access_type_node(self.ast, entity_name) {
             return entity_name; // Indexed accesses can never be `typeof`
         }
-        if is_entity_name(entity_name) {
+        if is_entity_name(self.ast, entity_name) {
             if is_type_of {
                 return f.new_type_query_node(entity_name, NodeList::NIL);
             }
             return f.new_type_reference_node(entity_name, type_arguments);
         }
-        if is_type_of && is_expression_with_type_arguments(entity_name) {
+        if is_type_of && is_expression_with_type_arguments(self.ast, entity_name) {
             return f.new_type_query_node(
-                f.deep_clone_node(entity_name.expression()),
-                entity_name.type_argument_list(),
+                f.deep_clone_node(entity_name.expression(self.ast)),
+                entity_name.type_argument_list(self.ast),
             );
         }
         entity_name
@@ -1267,7 +1272,7 @@ impl Checker {
                     // `getNameOfSymbolAsWritten` below
                     // (nodebuilderimpl.go:796-815).
                     if !symbol_name.is_empty()
-                        && let Some(go_name) = go_private_name(&self.symbols, symbol)
+                        && let Some(go_name) = go_private_name(self.ast, &self.symbols, symbol)
                     {
                         symbol_name = go_name;
                     }
@@ -1278,14 +1283,14 @@ impl Checker {
         if symbol_name.is_empty() {
             let mut name = Node::NIL;
             for &d in &self.sym(symbol).declarations {
-                name = get_name_of_declaration(d);
+                name = get_name_of_declaration(self.ast, d);
                 if name.is_some() {
                     break;
                 }
             }
             if name.is_some()
-                && is_computed_property_name(name)
-                && is_entity_name(name.expression())
+                && is_computed_property_name(self.ast, name)
+                && is_entity_name(self.ast, name.expression(self.ast))
             {
                 // PORT: Go passes `index-1`, which is -1 when index is 0 and
                 // then panics on the index. The `usize` subtraction panics too.
@@ -1296,10 +1301,10 @@ impl Checker {
                     stopper,
                     override_type_arguments,
                 );
-                if is_entity_name(lhs) {
+                if is_entity_name(self.ast, lhs) {
                     return f.new_indexed_access_type_node(
                         f.new_parenthesized_type_node(f.new_type_query_node(lhs, NodeList::NIL)),
-                        f.new_type_query_node(name.expression(), NodeList::NIL),
+                        f.new_type_query_node(name.expression(self.ast), NodeList::NIL),
                     );
                 }
                 return lhs;
@@ -1326,7 +1331,7 @@ impl Checker {
                     stopper,
                     override_type_arguments,
                 );
-                if is_indexed_access_type_node(lhs) {
+                if is_indexed_access_type_node(self.ast, lhs) {
                     let lit = self.nb_new_string_literal(b, &symbol_name);
                     return f.new_indexed_access_type_node(lhs, f.new_literal_type_node(lit));
                 }
@@ -1350,8 +1355,9 @@ impl Checker {
                 override_type_arguments,
             );
             if !p1_flags(b).intersects(NodeBuilderFlags::USE_INSTANTIATION_EXPRESSIONS)
-                || is_entity_name(lhs)
-                    && (type_parameter_nodes.is_nil() || type_parameter_nodes.nodes().is_empty())
+                || is_entity_name(self.ast, lhs)
+                    && (type_parameter_nodes.is_nil()
+                        || type_parameter_nodes.nodes(self.ast).is_empty())
             {
                 return f.new_qualified_name(lhs, identifier);
             }
@@ -1421,7 +1427,7 @@ impl Checker {
                 .sym(symbol)
                 .declarations
                 .iter()
-                .any(|&d| has_non_global_augmentation_external_module_symbol(d))
+                .any(|&d| has_non_global_augmentation_external_module_symbol(self.ast, d))
         {
             let specifier_result =
                 self.get_specifier_for_module_symbol(b, symbol, ResolutionMode::NONE);
@@ -1555,15 +1561,15 @@ impl Checker {
                 || declarations.is_empty()
                 // if not in the same binding context (source file, module declaration), it must print as `default`
                 || (enclosing_declaration.is_some()
-                    && find_ancestor(declarations[0], is_default_binding_context)
-                        != find_ancestor(enclosing_declaration, is_default_binding_context)))
+                    && find_ancestor(self.ast, declarations[0], |n| is_default_binding_context(self.ast, n))
+                        != find_ancestor(self.ast, enclosing_declaration, |n| is_default_binding_context(self.ast, n))))
         {
             return "default".to_string();
         }
         if !declarations.is_empty() {
             let name = declarations
                 .iter()
-                .map(|&d| get_name_of_declaration(d))
+                .map(|&d| get_name_of_declaration(self.ast, d))
                 .find(|n| n.is_some())
                 .unwrap_or(Node::NIL); // Try using a declaration with a name, first
             if name.is_some() {
@@ -1571,7 +1577,7 @@ impl Checker {
                 // if ast.IsCallExpression(declaration) && ast.IsBindableObjectDefinePropertyCall(declaration) {
                 // 	return symbol.Name
                 // }
-                if is_computed_property_name(name)
+                if is_computed_property_name(self.ast, name)
                     && !self.sym(symbol).check_flags.intersects(CheckFlags::LATE)
                 {
                     if self.value_symbol_links.has_by_id(&self.symbols, symbol) {
@@ -1592,17 +1598,20 @@ impl Checker {
                         }
                     }
                 }
-                return declaration_name_to_string(name);
+                return declaration_name_to_string(self.ast, name);
             }
             let declaration = declarations[0]; // Declaration may be nameless, but we'll try anyway
-            if declaration.parent().is_some()
-                && declaration.parent().kind() == SyntaxKind::VariableDeclaration
+            if declaration.parent(self.ast).is_some()
+                && declaration.parent(self.ast).kind(self.ast) == SyntaxKind::VariableDeclaration
             {
-                return declaration_name_to_string(declaration.parent().name());
+                return declaration_name_to_string(
+                    self.ast,
+                    declaration.parent(self.ast).name(self.ast),
+                );
             }
-            if is_class_expression(declaration)
-                || is_function_expression(declaration)
-                || is_arrow_function(declaration)
+            if is_class_expression(self.ast, declaration)
+                || is_function_expression(self.ast, declaration)
+                || is_arrow_function(self.ast, declaration)
             {
                 // PORT: Go checks `b.ctx != nil`. The Rust context always exists.
                 {
@@ -1616,7 +1625,7 @@ impl Checker {
                         c.encountered_error = true;
                     }
                 }
-                match declaration.kind() {
+                match declaration.kind(self.ast) {
                     SyntaxKind::ClassExpression => return "(Anonymous class)".to_string(),
                     SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction => {
                         return "(Anonymous function)".to_string();

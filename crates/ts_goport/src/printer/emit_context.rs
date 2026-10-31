@@ -25,8 +25,8 @@ pub type EmitHelperRef = &'static EmitHelper;
 // PORT: Go mutates the context through a pointer that many objects share.
 // Here the context is shared as `Rc<EmitContext>`, so each field is a
 // `RefCell`. Methods never hold a borrow across a factory or visitor call.
-#[derive(Default)]
 pub struct EmitContext {
+    pub(crate) ast: &'static Ast,
     /// Go `Factory`. Required. The NodeFactory to use to create new nodes.
     // PORT: the printer factory holds a `Weak<EmitContext>` and the context
     // holds the factory, as in Go. The factory is set once after the `Rc`
@@ -77,9 +77,9 @@ impl std::ops::Deref for EmitContextFactory {
 
 // Go: printer/emitcontext.go:44 NewEmitContext
 #[must_use]
-pub fn new_emit_context() -> Rc<EmitContext> {
-    let c = Rc::new(EmitContext::default());
-    let factory = NodeFactory::new(&c);
+pub fn new_emit_context(ast: &'static Ast) -> Rc<EmitContext> {
+    let c = Rc::new(EmitContext::new(ast));
+    let factory = NodeFactory::new(ast, &c);
     if c.factory.0.set(factory).is_err() {
         unreachable!("EmitContext factory set twice");
     }
@@ -87,6 +87,23 @@ pub fn new_emit_context() -> Rc<EmitContext> {
 }
 
 impl EmitContext {
+    /// A context with every field at its zero value.
+    fn new(ast: &'static Ast) -> Self {
+        Self {
+            ast,
+            factory: Default::default(),
+            auto_generate: Default::default(),
+            text_source: Default::default(),
+            original: Default::default(),
+            emit_nodes: Default::default(),
+            assigned_name: Default::default(),
+            class_this: Default::default(),
+            var_scope_stack: Default::default(),
+            let_scope_stack: Default::default(),
+            emit_helpers: Default::default(),
+        }
+    }
+
     /// Go `c.Factory`.
     #[must_use]
     pub fn factory(&self) -> &NodeFactory {
@@ -95,7 +112,7 @@ impl EmitContext {
 
     // Go: printer/emitcontext.go:50 onCreate
     pub(crate) fn on_create(&self, node: Node) {
-        crate::ast::synthetic::add_node_flags(node, NodeFlags::SYNTHESIZED);
+        crate::ast::synthetic::add_node_flags(self.ast, node, NodeFlags::SYNTHESIZED);
     }
 
     // Go: printer/emitcontext.go:54 onUpdate
@@ -106,7 +123,7 @@ impl EmitContext {
     // Go: printer/emitcontext.go:58 onClone
     pub(crate) fn on_clone(&self, updated: Node, original: Node) {
         self.set_original(updated, original);
-        if is_identifier(updated) || is_private_identifier(updated) {
+        if is_identifier(self.ast, updated) || is_private_identifier(self.ast, updated) {
             let auto_generate = self.auto_generate.borrow().get(&original).cloned();
             if let Some(auto_generate_copy) = auto_generate {
                 self.auto_generate
@@ -129,8 +146,9 @@ impl EmitContext {
         ctx: C,
     ) -> NodeVisitor<'a, C> {
         let mut visitor = new_node_visitor(
+            self.ast,
             visit,
-            Some(&self.factory().ast),
+            Some(&self.factory().base),
             NodeVisitorHooks::default(),
             ctx,
         );
@@ -145,8 +163,9 @@ impl EmitContext {
         ctx: C,
     ) -> NodeVisitor<'a, C> {
         let mut visitor = crate::ast::visitor::new_node_visitor_ref(
+            self.ast,
             visit,
-            Some(&self.factory().ast),
+            Some(&self.factory().base),
             NodeVisitorHooks::default(),
             ctx,
         );
@@ -211,7 +230,7 @@ impl EmitContext {
     // Invokes c.EndVariableEnvironment() and merges the results into `statements`
     pub fn end_and_merge_variable_environment_list(&self, statements: NodeList) -> NodeList {
         let nodes: Vec<Node> = if statements.is_some() {
-            statements.nodes().to_vec()
+            statements.nodes(self.ast).to_vec()
         } else {
             Vec::new()
         };
@@ -219,7 +238,7 @@ impl EmitContext {
         let (result, changed) = self.end_and_merge_variable_environment_(&nodes);
         if changed {
             // PORT: Go `list := NewNodeList(result); list.Loc = statements.Loc`.
-            return new_synthetic_node_list(&result, statements.loc());
+            return new_synthetic_node_list(self.ast, &result, statements.loc(self.ast));
         }
 
         statements
@@ -319,7 +338,7 @@ impl EmitContext {
     // Invokes c.EndLexicalEnvironment() and merges the results into `statements`
     pub fn end_and_merge_lexical_environment_list(&self, statements: NodeList) -> NodeList {
         let nodes: Vec<Node> = if statements.is_some() {
-            statements.nodes().to_vec()
+            statements.nodes(self.ast).to_vec()
         } else {
             Vec::new()
         };
@@ -327,7 +346,7 @@ impl EmitContext {
         let (result, changed) = self.end_and_merge_lexical_environment_(&nodes);
         if changed {
             // PORT: Go `list := NewNodeList(result); list.Loc = statements.Loc`.
-            return new_synthetic_node_list(&result, statements.loc());
+            return new_synthetic_node_list(self.ast, &result, statements.loc(self.ast));
         }
 
         statements
@@ -369,10 +388,11 @@ impl EmitContext {
     // Go: printer/emitcontext.go:224 MergeEnvironmentList
     // Merges declarations produced by c.EndVariableEnvironment() or c.EndLexicalEnvironment() into a statement list
     pub fn merge_environment_list(&self, statements: NodeList, declarations: &[Node]) -> NodeList {
-        let (result, changed) = self.merge_environment_(&statements.nodes().to_vec(), declarations);
+        let (result, changed) =
+            self.merge_environment_(&statements.nodes(self.ast).to_vec(), declarations);
         if changed {
             // PORT: Go `list := NewNodeList(result); list.Loc = statements.Loc`.
-            return new_synthetic_node_list(&result, statements.loc());
+            return new_synthetic_node_list(self.ast, &result, statements.loc(self.ast));
         }
         statements
     }
@@ -422,7 +442,8 @@ impl EmitContext {
         let mut changed = false;
 
         // find standard prologues on left in the following order: standard directives, hoisted functions, hoisted variables, other custom
-        let left_standard_prologue_end = find_span_end(statements, is_prologue_directive, 0);
+        let left_standard_prologue_end =
+            find_span_end(statements, |n| is_prologue_directive(self.ast, n), 0);
         let left_hoisted_functions_end = find_span_end_with_emit_context(
             self,
             statements,
@@ -437,7 +458,8 @@ impl EmitContext {
         );
 
         // find standard prologues on right in the following order: standard directives, hoisted functions, hoisted variables, other custom
-        let right_standard_prologue_end = find_span_end(declarations, is_prologue_directive, 0);
+        let right_standard_prologue_end =
+            find_span_end(declarations, |n| is_prologue_directive(self.ast, n), 0);
         let right_hoisted_functions_end = find_span_end_with_emit_context(
             self,
             declarations,
@@ -514,11 +536,17 @@ impl EmitContext {
                 let mut left_prologues: FxHashSet<String> = FxHashSet::default();
                 for i in 0..left_standard_prologue_end as usize {
                     let left_prologue = statements[i];
-                    left_prologues.insert(left_prologue.expression().text().to_string());
+                    left_prologues.insert(
+                        left_prologue
+                            .expression(self.ast)
+                            .text(self.ast)
+                            .to_string(),
+                    );
                 }
                 for i in (0..right_standard_prologue_end as usize).rev() {
                     let right_prologue = declarations[i];
-                    if !left_prologues.contains(right_prologue.expression().text()) {
+                    if !left_prologues.contains(right_prologue.expression(self.ast).text(self.ast))
+                    {
                         left.insert(0, right_prologue);
                         changed = true;
                     }
@@ -536,19 +564,19 @@ impl EmitContext {
 
     // Go: printer/emitcontext.go:337 isHoistedFunction
     fn is_hoisted_function(&self, node: Node) -> bool {
-        self.is_custom_prologue(node) && is_function_declaration(node)
+        self.is_custom_prologue(node) && is_function_declaration(self.ast, node)
     }
 
     // Go: printer/emitcontext.go:345 isHoistedVariableStatement
     fn is_hoisted_variable_statement(&self, node: Node) -> bool {
         self.is_custom_prologue(node)
-            && is_variable_statement(node)
+            && is_variable_statement(self.ast, node)
             && node
-                .declaration_list()
-                .declarations()
-                .nodes()
+                .declaration_list(self.ast)
+                .declarations(self.ast)
+                .nodes(self.ast)
                 .iter()
-                .all(is_hoisted_variable)
+                .all(|n| is_hoisted_variable(self.ast, n))
     }
 
     //
@@ -609,7 +637,7 @@ impl EmitContext {
         let mut original = self.original(node);
         while original.is_some() {
             node = original;
-            if is_member_name(node) {
+            if is_member_name(self.ast, node) {
                 // if "node" is a different generated name (having a different "autoGenerateId"), use it and stop traversing.
                 let auto_generate = self.auto_generate.borrow().get(&node).cloned();
                 let Some(auto_generate) = auto_generate else {
@@ -700,7 +728,7 @@ impl EmitContext {
     #[must_use]
     pub fn parse_node(&self, node: Node) -> Node {
         let node = self.most_original(node);
-        if node.is_some() && is_parse_tree_node(node) {
+        if node.is_some() && is_parse_tree_node(self.ast, node) {
             return node;
         }
         Node::NIL
@@ -721,13 +749,13 @@ impl EmitContext {
             return false;
         }
         let source_file = self.most_original(source_file);
-        !source_file_has_identifier(source_file, name)
+        !source_file_has_identifier(self.ast, source_file, name)
     }
 }
 
 // Go: printer/emitcontext.go:341 isHoistedVariable
-fn is_hoisted_variable(node: Node) -> bool {
-    is_identifier(node.name()) && node.initializer().is_nil()
+fn is_hoisted_variable(ast: &Ast, node: Node) -> bool {
+    is_identifier(ast, node.name(ast)) && node.initializer(ast).is_nil()
 }
 
 /// Go `AutoGenerateOptions`.
@@ -899,7 +927,7 @@ impl EmitContext {
                 return emit_node.comment_range;
             }
         }
-        node.loc()
+        node.loc(self.ast)
     }
 
     // Go: printer/emitcontext.go:590 SetCommentRange
@@ -926,7 +954,7 @@ impl EmitContext {
                 return emit_node.source_map_range;
             }
         }
-        node.loc()
+        node.loc(self.ast)
     }
 
     // Go: printer/emitcontext.go:610 SetSourceMapRange
@@ -1139,12 +1167,12 @@ impl EmitContext {
     // Go: printer/emitcontext.go:762 IsCallToHelper
     #[must_use]
     pub fn is_call_to_helper(&self, first_segment: Node, helper_name: &str) -> bool {
-        is_call_expression(first_segment)
-            && is_identifier(first_segment.expression())
+        is_call_expression(self.ast, first_segment)
+            && is_identifier(self.ast, first_segment.expression(self.ast))
             && self
-                .emit_flags(first_segment.expression())
+                .emit_flags(first_segment.expression(self.ast))
                 .intersects(EmitFlags::HELPER_NAME)
-            && first_segment.expression().text() == helper_name
+            && first_segment.expression(self.ast).text(self.ast) == helper_name
     }
 
     //
@@ -1200,7 +1228,7 @@ impl EmitContext {
             return node_list;
         }
         let mut result: Option<Vec<Node>> = None;
-        let nodes = node_list.nodes().to_vec();
+        let nodes = node_list.nodes(self.ast).to_vec();
         for (i, &parameter) in nodes.iter().enumerate() {
             let updated = self.add_default_value_assignment_if_needed(parameter);
             if updated != parameter {
@@ -1209,7 +1237,7 @@ impl EmitContext {
         }
         if let Some(result) = result {
             // PORT: Go `res := NewNodeList(result); res.Loc = nodeList.Loc`.
-            return new_synthetic_node_list(&result, node_list.loc());
+            return new_synthetic_node_list(self.ast, &result, node_list.loc(self.ast));
         }
         node_list
     }
@@ -1218,15 +1246,15 @@ impl EmitContext {
     fn add_default_value_assignment_if_needed(&self, parameter: Node) -> Node {
         // A rest parameter cannot have a binding pattern or an initializer,
         // so let's just ignore it.
-        if parameter.dot_dot_dot_token().is_some() {
+        if parameter.dot_dot_dot_token(self.ast).is_some() {
             return parameter;
-        } else if is_binding_pattern(parameter.name()) {
+        } else if is_binding_pattern(self.ast, parameter.name(self.ast)) {
             return self.add_default_value_assignment_for_binding_pattern(parameter);
-        } else if parameter.initializer().is_some() {
+        } else if parameter.initializer(self.ast).is_some() {
             return self.add_default_value_assignment_for_initializer(
                 parameter,
-                parameter.name(),
-                parameter.initializer(),
+                parameter.name(self.ast),
+                parameter.initializer(self.ast),
             );
         }
         parameter
@@ -1235,14 +1263,14 @@ impl EmitContext {
     // Go: printer/emitcontext.go:835 addDefaultValueAssignmentForBindingPattern
     fn add_default_value_assignment_for_binding_pattern(&self, parameter: Node) -> Node {
         let f = self.factory();
-        let init_node = if parameter.initializer().is_some() {
+        let init_node = if parameter.initializer(self.ast).is_some() {
             f.new_conditional_expression(
                 f.new_strict_equality_expression(
                     f.new_generated_name_for_node(parameter),
                     f.new_void_zero_expression(),
                 ),
                 f.new_token(SyntaxKind::QuestionToken),
-                parameter.initializer(),
+                parameter.initializer(self.ast),
                 f.new_token(SyntaxKind::ColonToken),
                 f.new_generated_name_for_node(parameter),
             )
@@ -1253,9 +1281,9 @@ impl EmitContext {
             ModifierList::NIL,
             f.new_variable_declaration_list(
                 f.new_node_list(&[f.new_variable_declaration(
-                    parameter.name(),
+                    parameter.name(self.ast),
                     Node::NIL,
-                    parameter.type_(),
+                    parameter.type_(self.ast),
                     init_node,
                 )]),
                 NodeFlags::NONE,
@@ -1263,11 +1291,11 @@ impl EmitContext {
         ));
         f.update_parameter_declaration(
             parameter,
-            parameter.modifiers(),
-            parameter.dot_dot_dot_token(),
+            parameter.modifiers(self.ast),
+            parameter.dot_dot_dot_token(self.ast),
             f.new_generated_name_for_node(parameter),
-            parameter.question_token(),
-            parameter.type_(),
+            parameter.question_token(self.ast),
+            parameter.type_(self.ast),
             Node::NIL,
         )
     }
@@ -1287,13 +1315,13 @@ impl EmitContext {
         let name_clone = f.clone_node(name);
         self.add_emit_flags(name_clone, EmitFlags::NO_SOURCE_MAP);
         let init_assignment = f.new_assignment_expression(name_clone, initializer);
-        set_node_loc(init_assignment, parameter.loc());
+        set_node_loc(self.ast, init_assignment, parameter.loc(self.ast));
         self.add_emit_flags(init_assignment, EmitFlags::NO_COMMENTS);
         let init_block = f.new_block(
             f.new_node_list(&[f.new_expression_statement(init_assignment)]),
             false,
         );
-        set_node_loc(init_block, parameter.loc());
+        set_node_loc(self.ast, init_block, parameter.loc(self.ast));
         self.add_emit_flags(
             init_block,
             EmitFlags::SINGLE_LINE
@@ -1308,11 +1336,11 @@ impl EmitContext {
         ));
         f.update_parameter_declaration(
             parameter,
-            parameter.modifiers(),
-            parameter.dot_dot_dot_token(),
-            parameter.name(),
-            parameter.question_token(),
-            parameter.type_(),
+            parameter.modifiers(self.ast),
+            parameter.dot_dot_dot_token(self.ast),
+            parameter.name(self.ast),
+            parameter.question_token(self.ast),
+            parameter.type_(self.ast),
             Node::NIL,
         )
     }
@@ -1332,17 +1360,17 @@ impl EmitContext {
 
     // Go: printer/emitcontext.go:909 ConvertToFunctionBlock
     pub fn convert_to_function_block(&self, node: Node, multi_line: bool) -> Node {
-        if is_block(node) {
+        if is_block(self.ast, node) {
             return node;
         }
         let f = self.factory();
         let return_statement = f.new_return_statement(node);
-        set_node_loc(return_statement, node.loc());
+        set_node_loc(self.ast, return_statement, node.loc(self.ast));
         // PORT: Go sets `statements.Loc` after `NewNodeList`. A list `Loc` is
         // fixed when the list is made, so it is made with the loc.
-        let statements = f.new_node_list_with_loc(&[return_statement], node.loc());
+        let statements = f.new_node_list_with_loc(&[return_statement], node.loc(self.ast));
         let block = f.new_block(statements, multi_line);
-        set_node_loc(block, node.loc());
+        set_node_loc(self.ast, block, node.loc(self.ast));
         block
     }
 
@@ -1360,20 +1388,20 @@ impl EmitContext {
             return f.new_block(f.new_node_list(&declarations), true /*multiLine*/);
         }
 
-        if !is_block(updated) {
+        if !is_block(self.ast, updated) {
             self.add_emit_flags(updated, EmitFlags::NO_COMMENTS);
             let block = self.convert_to_function_block(updated, false /*multiLine*/);
             return f.update_block(
                 block,
-                self.merge_environment_list(block.statement_list(), &declarations),
-                block.multi_line(),
+                self.merge_environment_list(block.statement_list(self.ast), &declarations),
+                block.multi_line(self.ast),
             );
         }
 
         f.update_block(
             updated,
-            self.merge_environment_list(updated.statement_list(), &declarations),
-            updated.multi_line(),
+            self.merge_environment_list(updated.statement_list(self.ast), &declarations),
+            updated.multi_line(self.ast),
         )
     }
 
@@ -1392,11 +1420,14 @@ impl EmitContext {
         let mut statements = self.end_lexical_environment();
         if !statements.is_empty() {
             let f = self.factory();
-            if is_block(updated) {
-                statements.extend(updated.statements().iter());
-                let statements_list =
-                    new_synthetic_node_list(&statements, updated.statement_list().loc());
-                return f.update_block(updated, statements_list, updated.multi_line());
+            if is_block(self.ast, updated) {
+                statements.extend(updated.statements(self.ast).iter());
+                let statements_list = new_synthetic_node_list(
+                    self.ast,
+                    &statements,
+                    updated.statement_list(self.ast).loc(self.ast),
+                );
+                return f.update_block(updated, statements_list, updated.multi_line(self.ast));
             }
             statements.push(updated);
             return f.new_block(f.new_node_list(&statements), true /*multiLine*/);
@@ -1415,9 +1446,9 @@ impl EmitContext {
             return Node::NIL;
         }
         let embedded_statement = visitor.visit_embedded_statement(node);
-        if embedded_statement.is_nil() || is_not_emitted_statement(embedded_statement) {
+        if embedded_statement.is_nil() || is_not_emitted_statement(self.ast, embedded_statement) {
             let empty_statement = visitor.factory().new_empty_statement();
-            set_node_loc(empty_statement, node.loc());
+            set_node_loc(self.ast, empty_statement, node.loc(self.ast));
             self.set_original(empty_statement, node);
             self.assign_comment_range(empty_statement, node);
             return empty_statement;
@@ -1527,7 +1558,7 @@ impl EmitContext {
     // Go: printer/emitcontext.go:1040 NewNotEmittedStatement
     pub fn new_not_emitted_statement(&self, node: Node) -> Node {
         let statement = self.factory().new_not_emitted_statement();
-        set_node_loc(statement, node.loc());
+        set_node_loc(self.ast, statement, node.loc(self.ast));
         self.set_original(statement, node);
         self.assign_comment_range(statement, node);
         statement

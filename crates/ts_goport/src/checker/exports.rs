@@ -546,11 +546,12 @@ impl Checker {
 
     // Go: checker/exports.go:386 RequiresAddingImplicitUndefined
     pub fn requires_adding_implicit_undefined_exported(&mut self, node: Node) -> bool {
-        let mut enclosing_declaration = find_ancestor(node, is_declaration);
+        let mut enclosing_declaration =
+            find_ancestor(self.ast, node, |n| is_declaration(self.ast, n));
         if enclosing_declaration.is_nil() {
-            enclosing_declaration = get_source_file_of_node(node);
+            enclosing_declaration = get_source_file_of_node(self.ast, node);
         }
-        let symbol = node.symbol();
+        let symbol = node.symbol(self.ast);
         if symbol.is_nil() {
             return false;
         }

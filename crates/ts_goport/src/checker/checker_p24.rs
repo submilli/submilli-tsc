@@ -497,7 +497,7 @@ impl Checker {
             let clone = self.create_symbol_with_type(single_prop, single_prop_type);
             let value_declaration = self.sym(single_prop).value_declaration;
             if value_declaration.is_some() {
-                let parent = self.sym(value_declaration.symbol()).parent;
+                let parent = self.sym(value_declaration.symbol(self.ast)).parent;
                 self.sym_mut(clone).parent = parent;
             }
             // PORT: Go reads the links of `clone` before it gets the write
@@ -597,7 +597,7 @@ impl Checker {
         if !has_non_uniform_value_declaration && first_value_declaration.is_some() {
             self.sym_mut(result).value_declaration = first_value_declaration;
             // Inherit information about parent type.
-            let parent = self.sym(first_value_declaration.symbol()).parent;
+            let parent = self.sym(first_value_declaration.symbol(self.ast)).parent;
             self.sym_mut(result).parent = parent;
         }
         {
@@ -732,7 +732,7 @@ impl Checker {
                     .ty(object_type)
                     .as_mapped_type()
                     .declaration()
-                    .name_type()
+                    .name_type(self.ast)
                     .is_nil();
         }
         false
@@ -816,7 +816,7 @@ impl Checker {
                 .ty(target)
                 .as_mapped_type()
                 .declaration()
-                .name_type()
+                .name_type(self.ast)
                 .is_nil()
         {
             // We have a homomorphic mapped type or an instantiation of a homomorphic mapped type, i.e. a type
@@ -1161,7 +1161,7 @@ impl Checker {
                 let type_string =
                     self.type_to_string_ex(t, Node::NIL, TypeFormatFlags::NO_TYPE_REDUCTION, None);
                 let prop_string = self.symbol_to_string(never_prop);
-                return Some(new_diagnostic_chain_for_node(
+                return Some(new_diagnostic_chain_for_node(self.ast,
                     chain,
                     node,
                     diag::The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents,
@@ -1182,7 +1182,7 @@ impl Checker {
                 let type_string =
                     self.type_to_string_ex(t, Node::NIL, TypeFormatFlags::NO_TYPE_REDUCTION, None);
                 let prop_string = self.symbol_to_string(private_prop);
-                return Some(new_diagnostic_chain_for_node(
+                return Some(new_diagnostic_chain_for_node(self.ast,
                     chain,
                     node,
                     diag::The_intersection_0_was_reduced_to_never_because_property_1_exists_in_multiple_constituents_and_is_private_in_some,
@@ -1351,7 +1351,7 @@ impl Checker {
             let mut type_arguments: Vec<TypeId> = Vec::new();
             let node = self.ty(t).as_type_reference().node;
             if node.is_some() {
-                match node.kind() {
+                match node.kind(self.ast) {
                     SyntaxKind::TypeReference => {
                         let outer = self
                             .ty(target)
@@ -1368,10 +1368,11 @@ impl Checker {
                         type_arguments.extend(effective);
                     }
                     SyntaxKind::ArrayType => {
-                        type_arguments = vec![self.get_type_from_type_node(node.element_type())];
+                        type_arguments =
+                            vec![self.get_type_from_type_node(node.element_type(self.ast))];
                     }
                     SyntaxKind::TupleType => {
-                        for e in node.elements() {
+                        for e in node.elements(self.ast) {
                             let et = self.get_type_from_type_node(e);
                             type_arguments.push(et);
                         }
@@ -1441,7 +1442,7 @@ impl Checker {
         type_parameters: &[TypeId],
     ) -> Vec<TypeId> {
         let mut type_arguments: Vec<TypeId> = Vec::new();
-        for a in node.type_arguments() {
+        for a in node.type_arguments(self.ast) {
             let at = self.get_type_from_type_node(a);
             type_arguments.push(at);
         }
@@ -1465,11 +1466,9 @@ impl Checker {
     pub fn has_type_parameter_default(&self, t: TypeId) -> bool {
         let symbol = self.ty(t).symbol;
         symbol.is_some()
-            && self
-                .sym(symbol)
-                .declarations
-                .iter()
-                .any(|&d| is_type_parameter_declaration(d) && d.default_type().is_some())
+            && self.sym(symbol).declarations.iter().any(|&d| {
+                is_type_parameter_declaration(self.ast, d) && d.default_type(self.ast).is_some()
+            })
     }
 
     // Go: checker/checker.go:22451 fillMissingTypeArguments
@@ -1565,8 +1564,8 @@ impl Checker {
                 if symbol.is_some() {
                     let mut default_declaration = Node::NIL;
                     for &decl in &self.sym(symbol).declarations {
-                        if is_type_parameter_declaration(decl) {
-                            let d = decl.default_type();
+                        if is_type_parameter_declaration(self.ast, decl) {
+                            let d = decl.default_type(self.ast);
                             if d.is_some() {
                                 default_declaration = d;
                                 break;
@@ -1660,7 +1659,12 @@ impl Checker {
         // ranges for each member. They do not change during the loop, so they
         // are read once here and each member range is tested against them.
         if is_class_or_interface_container {
-            container_ranges.extend(self.sym(container).declarations.iter().map(|d| d.loc()));
+            container_ranges.extend(
+                self.sym(container)
+                    .declarations
+                    .iter()
+                    .map(|d| d.loc(self.ast)),
+            );
         }
         let mut last_file = (Node::NIL, 0);
         for &symbol in candidates.iter() {
@@ -1777,7 +1781,7 @@ impl Checker {
             self.sym(container)
                 .declarations
                 .iter()
-                .map(|d| d.loc())
+                .map(|d| d.loc(self.ast))
                 .collect()
         } else {
             Vec::new()
@@ -1821,7 +1825,7 @@ impl Checker {
             for &d in &self.sym(container).declarations {
                 // PORT: Go `core.TextRange.ContainedBy` is the `TextRange`
                 // method `contained_by`.
-                if declaration.loc().contained_by(d.loc()) {
+                if declaration.loc(self.ast).contained_by(d.loc(self.ast)) {
                     return true;
                 }
             }
@@ -1838,7 +1842,7 @@ impl Checker {
     ) -> bool {
         let declaration = self.sym(symbol).value_declaration;
         if declaration.is_some() {
-            let range = declaration.loc();
+            let range = declaration.loc(self.ast);
             return container_ranges.iter().any(|&d| range.contained_by(d));
         }
         false
@@ -2180,15 +2184,20 @@ impl Checker {
         if let Some(alias) = self.ty(t).alias.as_deref() {
             if alias.type_arguments.is_empty() {
                 let declaration = get_declaration_of_kind(
+                    self.ast,
                     &self.symbols,
                     alias.symbol,
                     SyntaxKind::TypeAliasDeclaration,
                 );
                 return declaration.is_some()
-                    && find_ancestor_or_quit(declaration.parent(), |n: Node| match n.kind() {
-                        SyntaxKind::SourceFile => FindAncestorResult::FIND_ANCESTOR_TRUE,
-                        SyntaxKind::ModuleDeclaration => FindAncestorResult::FIND_ANCESTOR_FALSE,
-                        _ => FindAncestorResult::FIND_ANCESTOR_QUIT,
+                    && find_ancestor_or_quit(self.ast, declaration.parent(self.ast), |n: Node| {
+                        match n.kind(self.ast) {
+                            SyntaxKind::SourceFile => FindAncestorResult::FIND_ANCESTOR_TRUE,
+                            SyntaxKind::ModuleDeclaration => {
+                                FindAncestorResult::FIND_ANCESTOR_FALSE
+                            }
+                            _ => FindAncestorResult::FIND_ANCESTOR_QUIT,
+                        }
                     })
                     .is_some();
             }
@@ -2509,11 +2518,12 @@ mod tests {
     /// `resolvedProperties` are `== nil` tests).
     #[test]
     fn empty_resolved_lists_are_not_nil() {
+        let ast = Ast::registry();
         const SOURCE: &str = r#"
 type E = [];
 type I<T, U> = T & U;
 "#;
-        let got = with_alias_types(SOURCE, |c, types| {
+        let got = with_alias_types(ast, SOURCE, |c, types| {
             let (e, i) = (types[0], types[1]);
             let nil = |c: &Checker| {
                 [
@@ -2543,6 +2553,7 @@ type I<T, U> = T & U;
     /// and the property cache of the intersection has no `m`.
     #[test]
     fn never_reduction_tests_names_in_first_seen_order() {
+        let ast = Ast::registry();
         const SOURCE: &str = r#"
 interface A { m(): string; kind: "a" }
 interface B { m(): number; kind: "b" }
@@ -2551,7 +2562,7 @@ interface D { kind: "d"; m(): number }
 type MK = A & B;
 type KM = C & D;
 "#;
-        let got = with_alias_types(SOURCE, |c, types| {
+        let got = with_alias_types(ast, SOURCE, |c, types| {
             types[..2]
                 .iter()
                 .map(|&i| {
@@ -2578,7 +2589,8 @@ type KM = C & D;
     /// dropped; a map that held 4,096 is kept.
     #[test]
     fn temporary_property_counts() {
-        let got = with_alias_types("type T = {};", |c, _| {
+        let ast = Ast::registry();
+        let got = with_alias_types(ast, "type T = {};", |c, _| {
             c.free_property_counts.clear();
             let (first, second) = (10, 20);
             let mut outer = c.get_temporary_property_counts();
@@ -2652,7 +2664,8 @@ type KM = C & D;
     /// empty: the free list is the same.
     #[test]
     fn intersection_reduction_reentrancy() {
-        let got = with_alias_types("type T = {};", |c, _| {
+        let ast = Ast::registry();
+        let got = with_alias_types(ast, "type T = {};", |c, _| {
             c.free_property_counts.clear();
             let property = c.new_symbol(SymbolFlags::PROPERTY, "value");
             let members = c.create_symbol_table(&[property]);
@@ -2708,6 +2721,7 @@ type KM = C & D;
     /// `getApplicableIndexInfoForName`, checker.go:19419, per member).
     #[test]
     fn reduced_apparent_types_and_index_members_of_union_properties() {
+        let ast = Ast::registry();
         const SOURCE: &str = r#"
 interface A { a: string }
 interface B { [k: string]: number }
@@ -2720,7 +2734,7 @@ type H<T> = { [K in keyof T]: T[K] };
 type HA = H<string[]>;
 type I = A & M;
 "#;
-        let got = with_alias_types(SOURCE, |c, types| {
+        let got = with_alias_types(ast, SOURCE, |c, types| {
             let same: Vec<bool> = types
                 .iter()
                 .map(|&t| {

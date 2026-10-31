@@ -48,12 +48,14 @@ mod test_project;
 mod typesyms;
 
 use drivers::run_driver;
+use ts_goport::ast::Ast;
 
 /// The child entry of the drivers (see `drivers`). Returns at once unless a
 /// test started this process to run a driver.
 #[test]
 fn __driver_child() {
-    drivers::child_entry();
+    let ast = Ast::registry();
+    drivers::child_entry(ast);
 }
 
 const FIXTURE: &str = concat!(

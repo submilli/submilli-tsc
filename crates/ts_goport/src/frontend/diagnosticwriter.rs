@@ -62,27 +62,27 @@ pub enum FileLike {
 impl FileLike {
     /// Go `FileLike.FileName`.
     #[must_use]
-    pub fn file_name(&self) -> &str {
+    pub fn file_name(&self, ast: &Ast) -> &str {
         match self {
-            FileLike::Source(file) => source_file_file_name(*file),
+            FileLike::Source(file) => source_file_file_name(ast, *file),
             FileLike::Original(file) => file.file_name,
         }
     }
 
     /// Go `FileLike.Text`.
     #[must_use]
-    pub fn text(&self) -> FileText {
+    pub fn text(&self, ast: &Ast) -> FileText {
         match self {
-            FileLike::Source(file) => source_file_text(*file),
+            FileLike::Source(file) => source_file_text(ast, *file),
             FileLike::Original(file) => file.text.clone(),
         }
     }
 
     /// Go `FileLike.ECMALineMap`.
     #[must_use]
-    pub fn ecma_line_map(&self) -> LineMapRef<'_> {
+    pub fn ecma_line_map(&self, ast: &Ast) -> LineMapRef<'_> {
         match self {
-            FileLike::Source(file) => LineMapRef::File(get_ecma_line_starts(*file)),
+            FileLike::Source(file) => LineMapRef::File(get_ecma_line_starts(ast, *file)),
             FileLike::Original(file) => LineMapRef::Original(&file.line_map),
         }
     }
@@ -154,15 +154,16 @@ impl<'a> AstDiagnostic<'a> {
     // with an external source (`Source() != ""`) still renders against the
     // original text, which is the file's text now: a new `FileLike` per call,
     // as Go's `newOriginalTextFile`, so the error summary keys each apart.
-    pub fn file(self) -> Option<FileLike> {
+    pub fn file(self, ast: &Ast) -> Option<FileLike> {
         let file = self.0.file;
         if file.is_nil() {
             return None;
         }
         if !self.0.source().is_empty() {
             return Some(FileLike::Original(new_original_text_file(
+                ast,
                 file,
-                source_file_file_name(file),
+                source_file_file_name(ast, file),
             )));
         }
         Some(FileLike::Source(file))
@@ -219,8 +220,8 @@ pub struct OriginalTextFile {
 
 // Go: diagnosticwriter/diagnosticwriter.go:131 newOriginalTextFile (tsgo#4712, ts#63936)
 // PORT: Go's `OriginalText()` is the file's text without a content mapper.
-fn new_original_text_file(file: Node, file_name: &'static str) -> Rc<OriginalTextFile> {
-    let text = source_file_text(file);
+fn new_original_text_file(ast: &Ast, file: Node, file_name: &'static str) -> Rc<OriginalTextFile> {
+    let text = source_file_text(ast, file);
     Rc::new(OriginalTextFile {
         file_name,
         line_map: compute_ecma_line_starts(&text),
@@ -231,8 +232,8 @@ fn new_original_text_file(file: Node, file_name: &'static str) -> Rc<OriginalTex
 // Go: scanner/scanner.go:2677 GetECMALineOfPosition
 // PORT: Go takes an `ast.SourceFileLike`. The Rust scanner function takes a
 // file node, so this is its code on a `FileLike`.
-fn get_ecma_line_of_file_position(file: &FileLike, pos: i32) -> i32 {
-    compute_line_of_position(&file.ecma_line_map(), pos)
+fn get_ecma_line_of_file_position(ast: &Ast, file: &FileLike, pos: i32) -> i32 {
+    compute_line_of_position(&file.ecma_line_map(ast), pos)
 }
 
 // Go: scanner/scanner.go:2685 GetECMALineAndUTF16CharacterOfPosition
@@ -240,10 +241,14 @@ fn get_ecma_line_of_file_position(file: &FileLike, pos: i32) -> i32 {
 // `scanner_util::ecma_line_and_utf16_character_of_text_position` (a `pos`
 // inside a char, and the Go panics for a `pos` out of the text) on a
 // `FileLike`.
-pub fn get_ecma_line_and_utf16_character_of_file_position(file: &FileLike, pos: i32) -> (i32, i32) {
+pub fn get_ecma_line_and_utf16_character_of_file_position(
+    ast: &Ast,
+    file: &FileLike,
+    pos: i32,
+) -> (i32, i32) {
     crate::scanner_util::ecma_line_and_utf16_character_of_text_position(
-        &file.ecma_line_map(),
-        &file.text(),
+        &file.ecma_line_map(ast),
+        &file.text(ast),
         pos,
     )
 }
@@ -270,15 +275,17 @@ const ELLIPSIS: &str = "...";
 
 // Go: diagnosticwriter/diagnosticwriter.go:237 FormatDiagnosticWithColorAndContext
 pub fn format_diagnostic_with_color_and_context(
+    ast: &Ast,
     output: &Writer,
     diagnostic: &Diagnostic,
     format_opts: &FormattingOptions,
 ) {
     let diagnostic = AstDiagnostic(diagnostic);
-    let file = diagnostic.file();
+    let file = diagnostic.file(ast);
     if let Some(file) = &file {
         let pos = diagnostic.pos();
         write_location(
+            ast,
             output,
             file.clone(),
             pos,
@@ -309,6 +316,7 @@ pub fn format_diagnostic_with_color_and_context(
     if let Some(file) = snippet_file {
         write_str(output, &format_opts.new_line);
         write_code_snippet(
+            ast,
             output,
             file,
             diagnostic.pos(),
@@ -321,11 +329,12 @@ pub fn format_diagnostic_with_color_and_context(
     }
 
     for related_information in diagnostic.related_information() {
-        if let Some(file) = related_information.file() {
+        if let Some(file) = related_information.file(ast) {
             write_str(output, &format_opts.new_line);
             write_str(output, "  ");
             let pos = related_information.pos();
             write_location(
+                ast,
                 output,
                 file.clone(),
                 pos,
@@ -339,6 +348,7 @@ pub fn format_diagnostic_with_color_and_context(
                 &format_opts.new_line,
             );
             write_code_snippet(
+                ast,
                 output,
                 &file,
                 pos,
@@ -354,6 +364,7 @@ pub fn format_diagnostic_with_color_and_context(
 
 // Go: diagnosticwriter/diagnosticwriter.go:272 writeCodeSnippet
 fn write_code_snippet(
+    ast: &Ast,
     writer: &Writer,
     source_file: &FileLike,
     start: i32,
@@ -363,7 +374,7 @@ fn write_code_snippet(
     format_opts: &FormattingOptions,
 ) {
     let (first_line, first_line_char) =
-        get_ecma_line_and_utf16_character_of_file_position(source_file, start);
+        get_ecma_line_and_utf16_character_of_file_position(ast, source_file, start);
     // Go `start+length` is a Go int. `length` is the wrapped int32 length
     // of a bad range from a `.tsbuildinfo` (`Len`), so the sum can pass the
     // int32 range: then Go panics in `text[lineMap[line]:pos]`.
@@ -374,15 +385,15 @@ fn write_code_snippet(
     // a wrapped Go sum is past it.
     let end = i64::from(start) + i64::from(length);
     let (last_line, mut last_line_char) = match i32::try_from(end) {
-        Ok(end) => get_ecma_line_and_utf16_character_of_file_position(source_file, end),
+        Ok(end) => get_ecma_line_and_utf16_character_of_file_position(ast, source_file, end),
         Err(_) => {
-            let text = source_file.text();
+            let text = source_file.text(ast);
             let end = start.wrapping_add(length);
             let go_start = crate::scanner_util::go_byte_offset(&text, start);
             let go_end = crate::scanner_util::go_byte_offset(&text, end);
             let go_sum = i64::from(go_start) + i64::from(go_end.wrapping_sub(go_start));
             if go_sum == i64::from(go_end) {
-                get_ecma_line_and_utf16_character_of_file_position(source_file, end)
+                get_ecma_line_and_utf16_character_of_file_position(ast, source_file, end)
             } else {
                 crate::scanner_util::panic_past_text(&text, go_sum)
             }
@@ -392,8 +403,8 @@ fn write_code_snippet(
         last_line_char += 1; // When length is zero, squiggle the character right after the start position.
     }
 
-    let text = source_file.text();
-    let last_line_of_file = get_ecma_line_of_file_position(source_file, text.len() as i32);
+    let text = source_file.text(ast);
+    let last_line_of_file = get_ecma_line_of_file_position(ast, source_file, text.len() as i32);
 
     let has_more_than_five_lines = last_line - first_line >= 4;
     let mut gutter_width = (last_line + 1).to_string().len() as i32;
@@ -418,7 +429,7 @@ fn write_code_snippet(
         }
 
         // Go scanner.GetECMAPositionOfLineAndByteOffset
-        let line_starts = &*source_file.ecma_line_map();
+        let line_starts = &*source_file.ecma_line_map(ast);
         let line_start = compute_position_of_line_and_byte_offset(line_starts, i, 0);
         let line_end = if i < last_line_of_file {
             compute_position_of_line_and_byte_offset(line_starts, i + 1, 0)
@@ -542,6 +553,7 @@ fn write_with_style_and_reset(output: &Writer, text: &str, format_style: &str) {
 // Go: diagnosticwriter/diagnosticwriter.go:417 WriteLocation
 // PORT: `file` is a `FileLike` or a source file node.
 pub fn write_location(
+    ast: &Ast,
     output: &Writer,
     file: impl Into<FileLike>,
     pos: i32,
@@ -549,12 +561,13 @@ pub fn write_location(
     write_with_style_and_reset: FormattedWriter,
 ) {
     let file = file.into();
-    let (first_line, first_char) = get_ecma_line_and_utf16_character_of_file_position(&file, pos);
+    let (first_line, first_char) =
+        get_ecma_line_and_utf16_character_of_file_position(ast, &file, pos);
     let relative_file_name = match format_opts {
         Some(format_opts) => {
-            convert_to_relative_path(file.file_name(), &format_opts.compare_paths_options)
+            convert_to_relative_path(file.file_name(ast), &format_opts.compare_paths_options)
         }
-        None => file.file_name().to_string(),
+        None => file.file_name(ast).to_string(),
     };
 
     write_with_style_and_reset(output, &relative_file_name, FOREGROUND_COLOR_ESCAPE_CYAN);
@@ -585,13 +598,14 @@ struct ErrorSummary<'a> {
 
 // Go: diagnosticwriter/diagnosticwriter.go:442 WriteErrorSummaryText
 pub fn write_error_summary_text(
+    ast: &Ast,
     output: &Writer,
     all_diagnostics: &[Diagnostic],
     format_opts: &FormattingOptions,
 ) {
     // Roughly corresponds to 'getErrorSummaryText' from watch.ts
 
-    let error_summary = get_error_summary(all_diagnostics);
+    let error_summary = get_error_summary(ast, all_diagnostics);
     let total_error_count = error_summary.total_error_count;
     if total_error_count == 0 {
         return;
@@ -599,6 +613,7 @@ pub fn write_error_summary_text(
 
     let first_file = error_summary.sorted_files.first();
     let first_file_name = pretty_path_for_file_error(
+        ast,
         first_file,
         first_file
             .and_then(|file| error_summary.errors_by_file.get(file))
@@ -636,7 +651,7 @@ pub fn write_error_summary_text(
     write_str(output, &format_opts.new_line);
     write_str(output, &format_opts.new_line);
     if num_erroring_files > 1 {
-        write_tabular_errors_display(output, &error_summary, format_opts);
+        write_tabular_errors_display(ast, output, &error_summary, format_opts);
         write_str(output, &format_opts.new_line);
     }
 }
@@ -645,7 +660,7 @@ pub fn write_error_summary_text(
 // PORT: Go calls `File()` twice for each diagnostic. For a content-mapped
 // file each call makes a new `originalTextFile`, so each such diagnostic has
 // its own entry (tsgo#4712). One call per diagnostic gives the same entries.
-fn get_error_summary(diags: &[Diagnostic]) -> ErrorSummary<'_> {
+fn get_error_summary<'d>(ast: &Ast, diags: &'d [Diagnostic]) -> ErrorSummary<'d> {
     let mut total_error_count = 0;
     let mut global_errors = Vec::new();
     let mut errors_by_file: FxHashMap<FileLike, Vec<&Diagnostic>> = FxHashMap::default();
@@ -658,7 +673,7 @@ fn get_error_summary(diags: &[Diagnostic]) -> ErrorSummary<'_> {
         }
 
         total_error_count += 1;
-        match AstDiagnostic(diagnostic).file() {
+        match AstDiagnostic(diagnostic).file(ast) {
             None => {
                 global_errors.push(diagnostic);
             }
@@ -680,7 +695,7 @@ fn get_error_summary(diags: &[Diagnostic]) -> ErrorSummary<'_> {
     // (same name) come in any order. Here the sort starts from diagnostic
     // order.
     crate::gostd::slices::sort_func(&mut sorted_files, |a, b| {
-        compare_go_bytes(a.file_name(), b.file_name()) as i32
+        compare_go_bytes(a.file_name(ast), b.file_name(ast)) as i32
     });
 
     ErrorSummary {
@@ -693,6 +708,7 @@ fn get_error_summary(diags: &[Diagnostic]) -> ErrorSummary<'_> {
 
 // Go: diagnosticwriter/diagnosticwriter.go:524 writeTabularErrorsDisplay
 fn write_tabular_errors_display(
+    ast: &Ast,
     output: &Writer,
     error_summary: &ErrorSummary<'_>,
     format_opts: &FormattingOptions,
@@ -730,7 +746,7 @@ fn write_tabular_errors_display(
         );
         write_str(
             output,
-            &pretty_path_for_file_error(Some(file), file_errors, format_opts),
+            &pretty_path_for_file_error(ast, Some(file), file_errors, format_opts),
         );
         write_str(output, &format_opts.new_line);
     }
@@ -738,6 +754,7 @@ fn write_tabular_errors_display(
 
 // Go: diagnosticwriter/diagnosticwriter.go:555 prettyPathForFileError
 fn pretty_path_for_file_error(
+    ast: &Ast,
     file: Option<&FileLike>,
     file_errors: &[&Diagnostic],
     format_opts: &FormattingOptions,
@@ -748,12 +765,13 @@ fn pretty_path_for_file_error(
     if file_errors.is_empty() {
         return String::new();
     }
-    let line = get_ecma_line_of_file_position(file, AstDiagnostic(file_errors[0]).pos());
-    let mut file_name = file.file_name().to_string();
+    let line = get_ecma_line_of_file_position(ast, file, AstDiagnostic(file_errors[0]).pos());
+    let mut file_name = file.file_name(ast).to_string();
     if path_is_absolute(&file_name)
         && path_is_absolute(&format_opts.compare_paths_options.current_directory)
     {
-        file_name = convert_to_relative_path(file.file_name(), &format_opts.compare_paths_options);
+        file_name =
+            convert_to_relative_path(file.file_name(ast), &format_opts.compare_paths_options);
     }
     format!(
         "{}{}:{}{}",
@@ -766,15 +784,16 @@ fn pretty_path_for_file_error(
 
 // Go: diagnosticwriter/diagnosticwriter.go:576 WriteFormatDiagnostic
 pub fn write_format_diagnostic(
+    ast: &Ast,
     output: &Writer,
     diagnostic: &Diagnostic,
     format_opts: &FormattingOptions,
 ) {
     let wrapped = AstDiagnostic(diagnostic);
-    if let Some(file) = wrapped.file() {
+    if let Some(file) = wrapped.file(ast) {
         let (line, character) =
-            get_ecma_line_and_utf16_character_of_file_position(&file, wrapped.pos());
-        let file_name = file.file_name();
+            get_ecma_line_and_utf16_character_of_file_position(ast, &file, wrapped.pos());
+        let file_name = file.file_name(ast);
         let relative_file_name =
             convert_to_relative_path(file_name, &format_opts.compare_paths_options);
         write_str(
@@ -798,12 +817,13 @@ pub fn write_format_diagnostic(
 
 // Go: diagnosticwriter/diagnosticwriter.go:570 WriteFormatDiagnostics
 pub fn write_format_diagnostics_to(
+    ast: &Ast,
     output: &Writer,
     diagnostics: &[Diagnostic],
     format_opts: &FormattingOptions,
 ) {
     for diagnostic in diagnostics {
-        write_format_diagnostic(output, diagnostic, format_opts);
+        write_format_diagnostic(ast, output, diagnostic, format_opts);
     }
 }
 

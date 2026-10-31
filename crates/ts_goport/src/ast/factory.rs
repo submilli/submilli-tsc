@@ -25,8 +25,9 @@ use crate::prelude::*;
 // `ast/update.rs`; only the printer's emit context sets them. The counters use
 // `Cell` so a shared `&NodeFactory` can create nodes while the checker is
 // borrowed.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct NodeFactory {
+    pub(crate) ast: &'static Ast,
     hooks: NodeFactoryHooks,
     node_count: std::cell::Cell<usize>,
     text_count: std::cell::Cell<usize>,
@@ -60,17 +61,24 @@ const NO_TOKEN_FLAGS: crate::astdata::TokenFlags = crate::astdata::TokenFlags(0)
 
 impl NodeFactory {
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(ast: &'static Ast) -> Self {
+        Self {
+            ast,
+            hooks: NodeFactoryHooks::default(),
+            node_count: std::cell::Cell::default(),
+            text_count: std::cell::Cell::default(),
+            target: NodeFactoryTarget::default(),
+            print_owned: std::cell::Cell::default(),
+        }
     }
 
     /// The parser's factory: new nodes and lists go into node store `store`
     /// (`new_file_store`).
     #[must_use]
-    pub fn for_file(store: usize) -> Self {
+    pub fn for_file(ast: &'static Ast, store: usize) -> Self {
         Self {
             target: NodeFactoryTarget::File(store),
-            ..Self::default()
+            ..Self::new(ast)
         }
     }
 
@@ -87,13 +95,23 @@ impl NodeFactory {
     /// current owner, like `ast::synthetic::new_synthetic_node_list`.
     #[must_use]
     pub fn new_synthetic_node_list(&self, nodes: &[Node], loc: TextRange) -> NodeList {
-        crate::ast::synthetic::new_synthetic_node_list_in(self.print_owned.get(), nodes, loc)
+        crate::ast::synthetic::new_synthetic_node_list_in(
+            self.ast,
+            self.print_owned.get(),
+            nodes,
+            loc,
+        )
     }
 
     /// `new_synthetic_node_list` for a modifier list.
     #[must_use]
     pub fn new_synthetic_modifier_list(&self, nodes: &[Node], loc: TextRange) -> ModifierList {
-        crate::ast::synthetic::new_synthetic_modifier_list_in(self.print_owned.get(), nodes, loc)
+        crate::ast::synthetic::new_synthetic_modifier_list_in(
+            self.ast,
+            self.print_owned.get(),
+            nodes,
+            loc,
+        )
     }
 
     /// Where this factory puts new nodes.
@@ -105,49 +123,55 @@ impl NodeFactory {
     /// Target-space id of a required child.
     pub(crate) fn id(&self, n: Node) -> crate::astdata::NodeId {
         match self.target {
-            NodeFactoryTarget::Synthetic => synthetic_child_id(n),
-            NodeFactoryTarget::File(store) => store_child_id(store, n),
+            NodeFactoryTarget::Synthetic => synthetic_child_id(self.ast, n),
+            NodeFactoryTarget::File(store) => store_child_id(self.ast, store, n),
         }
     }
 
     /// Target-space id of an optional child.
     pub(crate) fn oid(&self, n: Node) -> Option<crate::astdata::NodeId> {
         match self.target {
-            NodeFactoryTarget::Synthetic => synthetic_opt_child_id(n),
-            NodeFactoryTarget::File(store) => store_opt_child_id(store, n),
+            NodeFactoryTarget::Synthetic => synthetic_opt_child_id(self.ast, n),
+            NodeFactoryTarget::File(store) => store_opt_child_id(self.ast, store, n),
         }
     }
 
     /// A required list field.
     pub(crate) fn req_list(&self, l: NodeList) -> crate::astdata::NodeList {
         match self.target {
-            NodeFactoryTarget::Synthetic => synthetic_req_list_value(self.print_owned.get(), l),
-            NodeFactoryTarget::File(store) => store_req_list_value(store, l),
+            NodeFactoryTarget::Synthetic => {
+                synthetic_req_list_value(self.ast, self.print_owned.get(), l)
+            }
+            NodeFactoryTarget::File(store) => store_req_list_value(self.ast, store, l),
         }
     }
 
     /// An optional list field.
     pub(crate) fn opt_list(&self, l: NodeList) -> Option<crate::astdata::NodeList> {
         match self.target {
-            NodeFactoryTarget::Synthetic => synthetic_list_value(self.print_owned.get(), l),
-            NodeFactoryTarget::File(store) => store_list_value(store, l),
+            NodeFactoryTarget::Synthetic => {
+                synthetic_list_value(self.ast, self.print_owned.get(), l)
+            }
+            NodeFactoryTarget::File(store) => store_list_value(self.ast, store, l),
         }
     }
 
     /// A modifiers field.
     pub(crate) fn mods(&self, m: ModifierList) -> Option<crate::astdata::ModifierList> {
         match self.target {
-            NodeFactoryTarget::Synthetic => synthetic_modifiers_value(self.print_owned.get(), m),
-            NodeFactoryTarget::File(store) => store_modifiers_value(store, m),
+            NodeFactoryTarget::Synthetic => {
+                synthetic_modifiers_value(self.ast, self.print_owned.get(), m)
+            }
+            NodeFactoryTarget::File(store) => store_modifiers_value(self.ast, store, m),
         }
     }
 
     // Go: ast/ast.go:72 NewNodeFactory
     #[must_use]
-    pub fn new_with_hooks(hooks: NodeFactoryHooks) -> Self {
+    pub fn new_with_hooks(ast: &'static Ast, hooks: NodeFactoryHooks) -> Self {
         Self {
             hooks,
-            ..Self::default()
+            ..Self::new(ast)
         }
     }
 
@@ -168,7 +192,7 @@ impl NodeFactory {
                 crate::ast::synthetic::alloc_synthetic_print_node(kind, data.into_boxed())
             }
             NodeFactoryTarget::Synthetic => alloc_synthetic_node(kind, data.into_boxed()),
-            NodeFactoryTarget::File(store) => alloc_store_node(store, kind, data),
+            NodeFactoryTarget::File(store) => alloc_store_node(self.ast, store, kind, data),
         };
         // Go: ast.go:79
         if let Some(h) = &self.hooks.on_create {
@@ -206,7 +230,7 @@ impl NodeFactory {
         self.node_count.set(self.node_count.get().wrapping_add(1));
         #[cfg(debug_assertions)]
         debug_assert_shared_name_data(kind, data(String::new()).view());
-        let node = alloc_store_shared_name_node(store, kind, text.as_ref());
+        let node = alloc_store_shared_name_node(self.ast, store, kind, text.as_ref());
         // Go: ast.go:79
         if let Some(h) = &self.hooks.on_create {
             h(node);
@@ -221,7 +245,11 @@ impl NodeFactory {
     fn new_chain_node<T: AstData>(&self, kind: SyntaxKind, data: T, flags: NodeFlags) -> Node {
         let node = self.new_node(kind, data);
         if flags.intersects(NodeFlags::OPTIONAL_CHAIN) {
-            set_node_flags(node, node.flags() | NodeFlags::OPTIONAL_CHAIN);
+            set_node_flags(
+                self.ast,
+                node,
+                node.flags(self.ast) | NodeFlags::OPTIONAL_CHAIN,
+            );
         }
         node
     }
@@ -280,6 +308,7 @@ impl NodeFactory {
         );
         if self.target == NodeFactoryTarget::Synthetic {
             set_synthetic_source_file_data(
+                self.ast,
                 node,
                 SyntheticSourceFileData {
                     file_name,
@@ -303,16 +332,18 @@ impl NodeFactory {
         end_of_file_token: Node,
     ) -> Node {
         let (file_name, path, text) = if is_synthetic_node(node) {
-            with_synthetic_source_file(node, |d| (d.file_name, d.path.clone(), d.text.clone()))
+            with_synthetic_source_file(self.ast, node, |d| {
+                (d.file_name, d.path.clone(), d.text.clone())
+            })
         } else {
             (
-                source_file_file_name(node),
-                source_file_info(node).path.clone(),
-                source_file_text(node),
+                source_file_file_name(self.ast, node),
+                source_file_info(self.ast, node).path.clone(),
+                source_file_text(self.ast, node),
             )
         };
         let updated = self.new_source_file(file_name, &path, text, statements, end_of_file_token);
-        source_file_copy_from(updated, node);
+        source_file_copy_from(self.ast, updated, node);
         updated
     }
 
@@ -332,11 +363,12 @@ impl NodeFactory {
     pub fn new_node_list_with_loc(&self, nodes: &[Node], loc: TextRange) -> NodeList {
         match self.target {
             NodeFactoryTarget::Synthetic => crate::ast::synthetic::new_synthetic_node_list_in(
+                self.ast,
                 self.print_owned.get(),
                 nodes,
                 loc,
             ),
-            NodeFactoryTarget::File(store) => new_store_node_list(store, nodes, loc),
+            NodeFactoryTarget::File(store) => new_store_node_list(self.ast, store, nodes, loc),
         }
     }
 
@@ -352,11 +384,12 @@ impl NodeFactory {
     pub fn new_modifier_list_with_loc(&self, nodes: &[Node], loc: TextRange) -> ModifierList {
         match self.target {
             NodeFactoryTarget::Synthetic => crate::ast::synthetic::new_synthetic_modifier_list_in(
+                self.ast,
                 self.print_owned.get(),
                 nodes,
                 loc,
             ),
-            NodeFactoryTarget::File(store) => new_store_modifier_list(store, nodes, loc),
+            NodeFactoryTarget::File(store) => new_store_modifier_list(self.ast, store, nodes, loc),
         }
     }
 
@@ -1760,7 +1793,7 @@ impl NodeFactory {
                 type_: crate::astdata::OpaqueValue,
             },
         );
-        set_synthetic_expression_type(node, type_);
+        set_synthetic_expression_type(self.ast, node, type_);
         node
     }
 
@@ -1960,7 +1993,7 @@ impl NodeFactory {
                 declarations: self.req_list(declarations),
             },
         );
-        set_node_flags(node, flags);
+        set_node_flags(self.ast, node, flags);
         node
     }
 
@@ -2024,7 +2057,8 @@ mod tests {
 
     #[test]
     fn factory_nodes_read_like_go_nodes() {
-        let f = NodeFactory::new();
+        let ast = Ast::registry();
+        let f = NodeFactory::new(ast);
         let this = f.new_keyword_expression(SyntaxKind::ThisKeyword);
         let name = f.new_identifier("x");
         let access = f.new_property_access_expression(
@@ -2035,45 +2069,47 @@ mod tests {
         );
 
         // Go `newNode`: undefined loc, nil parent, and only OptionalChain kept.
-        assert_eq!(access.kind(), SyntaxKind::PropertyAccessExpression);
-        assert_eq!(access.flags(), NodeFlags::OPTIONAL_CHAIN);
-        assert_eq!(access.loc(), TextRange::undefined());
-        assert!(access.parent().is_nil());
+        assert_eq!(access.kind(ast), SyntaxKind::PropertyAccessExpression);
+        assert_eq!(access.flags(ast), NodeFlags::OPTIONAL_CHAIN);
+        assert_eq!(access.loc(ast), TextRange::undefined());
+        assert!(access.parent(ast).is_nil());
         // Children keep their identity, like Go pointers.
-        assert_eq!(access.expression(), this);
-        assert_eq!(access.name(), name);
-        assert_eq!(name.text(), "x");
+        assert_eq!(access.expression(ast), this);
+        assert_eq!(access.name(ast), name);
+        assert_eq!(name.text(ast), "x");
 
         // Go field writes after creation.
-        set_node_parent(this, access);
-        assert_eq!(this.parent(), access);
-        set_node_loc(access, TextRange::new(3, 7));
-        assert_eq!(access.pos(), 3);
+        set_node_parent(ast, this, access);
+        assert_eq!(this.parent(ast), access);
+        set_node_loc(ast, access, TextRange::new(3, 7));
+        assert_eq!(access.pos(ast), 3);
 
         // Go nil in a field that ts_ast requires still reads as nil.
         let sig =
             f.new_index_signature_declaration(ModifierList::NIL, f.new_node_list(&[]), Node::NIL);
-        assert!(sig.type_().is_nil());
+        assert!(sig.type_(ast).is_nil());
         assert_eq!(f.node_count(), 4);
         assert_eq!(f.text_count(), 1);
     }
 
     #[test]
     fn literal_flags_are_masked_like_go() {
-        let f = NodeFactory::new();
+        let ast = Ast::registry();
+        let f = NodeFactory::new(ast);
         let s = f.new_string_literal("a", TokenFlags(-1));
-        assert_eq!(s.token_flags(), TokenFlags::STRING_LITERAL_FLAGS);
+        assert_eq!(s.token_flags(ast), TokenFlags::STRING_LITERAL_FLAGS);
         let list = f.new_node_list(&[s]);
-        assert_eq!(list.loc(), TextRange::undefined());
-        assert_eq!(list.nodes().get(0), s);
+        assert_eq!(list.loc(ast), TextRange::undefined());
+        assert_eq!(list.nodes(ast).get(0), s);
     }
 
     #[test]
     fn synthetic_expression_keeps_its_type() {
-        let f = NodeFactory::new();
+        let ast = Ast::registry();
+        let f = NodeFactory::new(ast);
         let e = f.new_synthetic_expression(TypeId(42), true, Node::NIL);
-        assert_eq!(synthetic_expression_type(e), TypeId(42));
-        assert!(e.is_spread());
-        assert!(e.tuple_name_source().is_nil());
+        assert_eq!(synthetic_expression_type(ast, e), TypeId(42));
+        assert!(e.is_spread(ast));
+        assert!(e.tuple_name_source(ast).is_nil());
     }
 }

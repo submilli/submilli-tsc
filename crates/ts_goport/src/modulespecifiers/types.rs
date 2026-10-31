@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 // Go: modulespecifiers/types.go:13 SourceFileForSpecifierGeneration
 pub trait SourceFileForSpecifierGeneration {
-    fn path(&self) -> tspath::Path;
-    fn file_name(&self) -> String;
-    fn imports(&self) -> Vec<Node>;
+    fn path(&self, ast: &Ast) -> tspath::Path;
+    fn file_name(&self, ast: &Ast) -> String;
+    fn imports(&self, ast: &Ast) -> Vec<Node>;
     // PORT: Go passes the same value to host methods that take an
     // `ast.HasFileName`. Host methods here take the source file node.
     fn node(&self) -> Node;
@@ -19,16 +19,16 @@ pub trait SourceFileForSpecifierGeneration {
 
 /// Go `*ast.SourceFile` implements `SourceFileForSpecifierGeneration`.
 impl SourceFileForSpecifierGeneration for Node {
-    fn path(&self) -> tspath::Path {
-        tspath::Path(source_file_info(*self).path.clone())
+    fn path(&self, ast: &Ast) -> tspath::Path {
+        tspath::Path(source_file_info(ast, *self).path.clone())
     }
 
-    fn file_name(&self) -> String {
-        source_file_file_name(*self).to_string()
+    fn file_name(&self, ast: &Ast) -> String {
+        source_file_file_name(ast, *self).to_string()
     }
 
-    fn imports(&self) -> Vec<Node> {
-        source_file_imports(*self).iter().collect()
+    fn imports(&self, ast: &Ast) -> Vec<Node> {
+        source_file_imports(ast, *self).iter().collect()
     }
 
     fn node(&self) -> Node {
@@ -123,13 +123,19 @@ pub trait ModuleSpecifierGenerationHost {
 
     fn get_nearest_ancestor_directory_with_package_json(&self, dirname: &str) -> String;
     fn get_package_json_info(&self, pkg_json_path: &str) -> Option<Arc<InfoCacheEntry>>;
-    fn get_default_resolution_mode_for_file(&self, file: Node) -> ResolutionMode;
+    fn get_default_resolution_mode_for_file(&self, ast: &Ast, file: Node) -> ResolutionMode;
     fn get_resolved_module_from_module_specifier(
         &self,
+        ast: &Ast,
         file: Node,
         module_specifier: Node,
     ) -> Option<ResolvedModule>;
-    fn get_mode_for_usage_location(&self, file: Node, module_specifier: Node) -> ResolutionMode;
+    fn get_mode_for_usage_location(
+        &self,
+        ast: &Ast,
+        file: Node,
+        module_specifier: Node,
+    ) -> ResolutionMode;
 }
 
 // Go: modulespecifiers/types.go:72 ImportModuleSpecifierPreference

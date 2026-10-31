@@ -77,17 +77,18 @@ const EXCLUSIVELY_PREFIXED_NODE_CORE_MODULES: [&str; 5] = [
 ];
 
 // Go: parser/references.go:11 collectExternalModuleReferences
-pub fn collect_external_module_references(file: &mut ParsedSourceFile) {
+pub fn collect_external_module_references(ast: &'static Ast, file: &mut ParsedSourceFile) {
     let root = file.root;
-    for node in root.statements().iter() {
-        collect_module_references(file, node, false /*inAmbientModule*/);
+    for node in root.statements(ast).iter() {
+        collect_module_references(ast, file, node, false /*inAmbientModule*/);
     }
 
     if root
-        .flags()
+        .flags(ast)
         .intersects(NodeFlags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT)
     {
         for_each_dynamic_import_or_require_call(
+            ast,
             root,
             true, /*includeTypeSpaceImports*/
             true, /*requireStringLiteralLikeArgument*/
@@ -101,14 +102,19 @@ pub fn collect_external_module_references(file: &mut ParsedSourceFile) {
 }
 
 // Go: parser/references.go:24 collectModuleReferences
-fn collect_module_references(file: &mut ParsedSourceFile, node: Node, in_ambient_module: bool) {
-    if is_any_import_or_re_export(node) {
-        let module_name_expr = get_external_module_name(node);
+fn collect_module_references(
+    ast: &Ast,
+    file: &mut ParsedSourceFile,
+    node: Node,
+    in_ambient_module: bool,
+) {
+    if is_any_import_or_re_export(ast, node) {
+        let module_name_expr = get_external_module_name(ast, node);
         // TypeScript 1.0 spec (April 2014): 12.1.6
         // An ExternalImportDeclaration in an AmbientExternalModuleDeclaration may reference other external modules
         // only through top - level external module names. Relative external module names are not permitted.
-        if module_name_expr.is_some() && is_string_literal(module_name_expr) {
-            let module_name = module_name_expr.text();
+        if module_name_expr.is_some() && is_string_literal(ast, module_name_expr) {
+            let module_name = module_name_expr.text(ast);
             if !module_name.is_empty()
                 && (!in_ambient_module || !is_external_module_name_relative(module_name))
             {
@@ -134,13 +140,13 @@ fn collect_module_references(file: &mut ParsedSourceFile, node: Node, in_ambient
         }
         return;
     }
-    if is_module_declaration(node)
-        && is_ambient_module(node)
+    if is_module_declaration(ast, node)
+        && is_ambient_module(ast, node)
         && (in_ambient_module
-            || has_syntactic_modifier(node, ModifierFlags::AMBIENT)
+            || has_syntactic_modifier(ast, node, ModifierFlags::AMBIENT)
             || file.is_declaration_file)
     {
-        let name_text = node.name().text();
+        let name_text = node.name(ast).text(ast);
         // Ambient module declarations can be interpreted as augmentations for some existing external modules.
         // This will happen in two cases:
         // - if current file is external module then module augmentation is a ambient module declaration defined in the top level scope
@@ -151,7 +157,7 @@ fn collect_module_references(file: &mut ParsedSourceFile, node: Node, in_ambient
         if file.external_module_indicator.is_some()
             || (in_ambient_module && !is_external_module_name_relative(name_text))
         {
-            file.module_augmentations.push(node.name());
+            file.module_augmentations.push(node.name(ast));
         } else if !in_ambient_module {
             file.ambient_module_names.push(name_text.to_string());
             // An AmbientExternalModuleDeclaration declares an external module.
@@ -159,10 +165,10 @@ fn collect_module_references(file: &mut ParsedSourceFile, node: Node, in_ambient
             // The StringLiteral must specify a top - level external module name.
             // Relative external module names are not permitted
             // NOTE: body of ambient module is always a module block, if it exists
-            let body = node.body();
+            let body = node.body(ast);
             if body.is_some() {
-                for statement in body.statements().iter() {
-                    collect_module_references(file, statement, true /*inAmbientModule*/);
+                for statement in body.statements(ast).iter() {
+                    collect_module_references(ast, file, statement, true /*inAmbientModule*/);
                 }
             }
         }

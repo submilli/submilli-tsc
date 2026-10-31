@@ -46,7 +46,8 @@ const USAGE: &str = "usage: live_programs live <out-dir> check:<tsconfig>...
 /// Runs the driver with `args`; `stdout` gets what it prints. Returns the
 /// exit code (a failed check panics).
 pub fn main(args: &[String], stdout: &mut String) -> i32 {
-    match run(args, stdout) {
+    let ast = Ast::registry();
+    match run(ast, args, stdout) {
         Ok(()) => 0,
         Err(message) => {
             eprintln!("live_programs: {message}\n{USAGE}");
@@ -56,7 +57,7 @@ pub fn main(args: &[String], stdout: &mut String) -> i32 {
 }
 
 /// Reads the command line and runs one mode. `Err` is a usage error.
-fn run(args: &[String], stdout: &mut String) -> Result<(), String> {
+fn run(ast: &'static Ast, args: &[String], stdout: &mut String) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["live", out, projects @ ..] if !projects.is_empty() => {
@@ -67,9 +68,9 @@ fn run(args: &[String], stdout: &mut String) -> Result<(), String> {
                     _ => Err(format!("bad project {project}")),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            live(Path::new(out), &projects, stdout);
+            live(ast, Path::new(out), &projects, stdout);
         }
-        ["release", out, p, q] => release(Path::new(out), p, q, stdout),
+        ["release", out, p, q] => release(ast, Path::new(out), p, q, stdout),
         _ => return Err(format!("wrong arguments {args:?}")),
     }
     Ok(())
@@ -89,15 +90,15 @@ struct Live {
 }
 
 /// The `live` mode. Each step number matches the file comment.
-fn live(out: &Path, projects: &[String], stdout: &mut String) {
+fn live(ast: &'static Ast, out: &Path, projects: &[String], stdout: &mut String) {
     let lives: Vec<Live> = projects
         .iter()
         .enumerate()
-        .map(|(i, config)| load_live(&out.join(i.to_string()), config))
+        .map(|(i, config)| load_live(ast, &out.join(i.to_string()), config))
         .collect();
 
     // 1.
-    let first: Vec<Report> = lives.iter().map(report).collect();
+    let first: Vec<Report> = lives.iter().map(|live| report(ast, live)).collect();
     for (live, report) in lives.iter().zip(&first) {
         write(&live.dir.join("report.txt"), &report.stdout);
         write(
@@ -107,7 +108,7 @@ fn live(out: &Path, projects: &[String], stdout: &mut String) {
     }
 
     // 2.
-    let settled: Vec<Report> = lives.iter().map(report).collect();
+    let settled: Vec<Report> = lives.iter().map(|live| report(ast, live)).collect();
     for ((live, first), settled) in lives.iter().zip(&first).zip(&settled) {
         if settled != first {
             write_second_report(live, settled);
@@ -119,7 +120,7 @@ fn live(out: &Path, projects: &[String], stdout: &mut String) {
         }
     }
     for (live, expected) in lives.iter().zip(&settled).rev() {
-        let again = report(live);
+        let again = report(ast, live);
         if again != *expected {
             write_second_report(live, &again);
             panic!(
@@ -131,7 +132,7 @@ fn live(out: &Path, projects: &[String], stdout: &mut String) {
     }
 
     // 3.
-    let checkers = check_on_this_thread(&lives);
+    let checkers = check_on_this_thread(ast, &lives);
 
     // 4.
     let arenas: Vec<LiveArena> = lives
@@ -169,9 +170,9 @@ fn write_second_report(live: &Live, report: &Report) {
 }
 
 /// Loads `config` as a new program version with the `goport` options.
-fn load_live(dir: &Path, config: &str) -> Live {
+fn load_live(ast: &'static Ast, dir: &Path, config: &str) -> Live {
     create_dir(dir);
-    let program = super::report::load(config);
+    let program = super::report::load(ast, config);
     Live {
         program,
         dir: dir.to_path_buf(),
@@ -181,12 +182,15 @@ fn load_live(dir: &Path, config: &str) -> Live {
 /// Step 3 of `live`: two checkers of each program on this thread, which
 /// check the files of every program by turns. Returns the checkers, each
 /// in a box (a `Checker` is too large for an array on the stack).
-fn check_on_this_thread(lives: &[Live]) -> Vec<[Box<Checker>; 2]> {
+fn check_on_this_thread(ast: &'static Ast, lives: &[Live]) -> Vec<[Box<Checker>; 2]> {
     let mut checkers: Vec<[Box<Checker>; 2]> = lives
         .iter()
         .map(|live| {
             let _scope = enter_program(Some(live.program));
-            [Box::new(Checker::new(0)), Box::new(Checker::new(1))]
+            [
+                Box::new(Checker::new(ast, 0)),
+                Box::new(Checker::new(ast, 1)),
+            ]
         })
         .collect();
     let mut texts: Vec<[String; 2]> = vec![[String::new(), String::new()]; lives.len()];
@@ -202,7 +206,7 @@ fn check_on_this_thread(lives: &[Live]) -> Vec<[Box<Checker>; 2]> {
             };
             let _scope = enter_program(Some(live.program));
             for (checker, text) in pair.iter_mut().zip(text.iter_mut()) {
-                check_file(checker, go_file(file).root, text);
+                check_file(ast, checker, go_file(ast, file).root, text);
             }
         }
     }
@@ -223,20 +227,20 @@ fn check_on_this_thread(lives: &[Live]) -> Vec<[Box<Checker>; 2]> {
 }
 
 /// Step 3 of `live` for one checker and one file of the current program.
-fn check_file(checker: &mut Checker, file: Node, text: &mut String) {
-    let info = source_file_info(file);
+fn check_file(ast: &'static Ast, checker: &mut Checker, file: Node, text: &mut String) {
+    let info = source_file_info(ast, file);
     let _ = writeln!(text, "== {}", info.file_name);
-    for diagnostic in get_semantic_diagnostics_with_checker(checker, file) {
-        let _ = writeln!(text, "{}", format_diagnostic(&diagnostic));
+    for diagnostic in get_semantic_diagnostics_with_checker(ast, checker, file) {
+        let _ = writeln!(text, "{}", format_diagnostic(ast, &diagnostic));
     }
     if info.is_declaration_file {
         return;
     }
-    for statement in file.statements() {
-        if !is_variable_statement(statement) {
+    for statement in file.statements(ast) {
+        if !is_variable_statement(ast, statement) {
             continue;
         }
-        for declaration in statement.declaration_list().declarations().nodes() {
+        for declaration in statement.declaration_list(ast).declarations(ast).nodes(ast) {
             let symbol = checker.get_symbol_of_declaration(declaration);
             let t = checker.get_type_of_symbol(symbol);
             // Without `UseAliasDefinedOutsideCurrentScope`, a type that the
@@ -302,10 +306,10 @@ fn symbol_at(index: usize) -> SymbolId {
 }
 
 /// The `release` mode.
-fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
+fn release(ast: &'static Ast, out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
     create_dir(out);
-    let p = load_check(p_config);
-    let p_first = report_check(p);
+    let p = load_check(ast, p_config);
+    let p_first = report_check(ast, p);
     write(&out.join("p.txt"), &p_first.0);
     write(&out.join("p.status"), p_first.1.to_string().as_bytes());
 
@@ -318,24 +322,26 @@ fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
         .name("second-loading-thread".to_string())
         .stack_size(ts_goport::program::COMPILE_STACK_BYTES)
         .spawn(move || {
-            let q = load_check(&q_config);
-            let q_first = report_check(q);
+            let q = load_check(ast, &q_config);
+            let q_first = report_check(ast, q);
             write(&q_out.join("q.txt"), &q_first.0);
             write(&q_out.join("q.status"), q_first.1.to_string().as_bytes());
             let scope = enter_program(Some(q));
             let file = go_file(
+                ast,
                 *q.source_file_order()
                     .last()
                     .expect("the second program has files"),
             )
             .root;
-            let before =
-                with_type_checker_for_file(file, move |checker| diagnostics_text(checker, file));
+            let before = with_type_checker_for_file(ast, file, move |checker| {
+                diagnostics_text(ast, checker, file)
+            });
             // This check holds the checker of Q while P is released.
-            let during = with_type_checker_for_file(file, move |checker| {
+            let during = with_type_checker_for_file(ast, file, move |checker| {
                 busy_sender.send(()).expect("the first thread waits");
                 released.recv().expect("the first thread releases P");
-                diagnostics_text(checker, file)
+                diagnostics_text(ast, checker, file)
             });
             assert!(
                 before == during,
@@ -343,7 +349,7 @@ fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
             );
             drop(scope);
             assert!(
-                report_check(q) == q_first,
+                report_check(ast, q) == q_first,
                 "a report of Q changed after P was released"
             );
             release_program(q);
@@ -353,7 +359,7 @@ fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
     busy.recv().expect("Q's job starts");
     // P works while a job of Q waits on Q's pool.
     assert!(
-        report_check(p) == p_first,
+        report_check(ast, p) == p_first,
         "a report of P changed while Q was live"
     );
     release_program(p);
@@ -367,26 +373,26 @@ fn release(out: &Path, p_config: &str, q_config: &str, stdout: &mut String) {
 
 /// The formatted semantic diagnostics of `file`, with the checker of its
 /// program.
-fn diagnostics_text(checker: &mut Checker, file: Node) -> String {
-    get_semantic_diagnostics_with_checker(checker, file)
+fn diagnostics_text(ast: &'static Ast, checker: &mut Checker, file: Node) -> String {
+    get_semantic_diagnostics_with_checker(ast, checker, file)
         .iter()
-        .map(|diagnostic| format_diagnostic(diagnostic) + "\n")
+        .map(|diagnostic| format_diagnostic(ast, diagnostic) + "\n")
         .collect()
 }
 
 /// A new program version of `config` with the `goport` options.
-fn load_check(config: &str) -> &'static GoProgram {
-    super::report::load(config)
+fn load_check(ast: &'static Ast, config: &str) -> &'static GoProgram {
+    super::report::load(ast, config)
 }
 
 /// The `goport -p` stdout and exit code of `p`.
-fn report_check(p: &'static GoProgram) -> (Vec<u8>, i32) {
-    super::report::report(p)
+fn report_check(ast: &'static Ast, p: &'static GoProgram) -> (Vec<u8>, i32) {
+    super::report::report(ast, p)
 }
 
 /// The report of `live.program` (`report::report`).
-fn report(live: &Live) -> Report {
-    let (stdout, status) = super::report::report(live.program);
+fn report(ast: &'static Ast, live: &Live) -> Report {
+    let (stdout, status) = super::report::report(ast, live.program);
     Report { stdout, status }
 }
 

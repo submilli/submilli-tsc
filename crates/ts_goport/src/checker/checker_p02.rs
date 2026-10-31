@@ -27,8 +27,8 @@ impl Checker {
     pub fn count_global_symbols(&self, files: &[Node]) -> i32 {
         let mut count = 0;
         for &file in files {
-            if !is_external_module(file) {
-                count += self.symbols.len(file.locals()) as i32;
+            if !is_external_module(self.ast, file) {
+                count += self.symbols.len(file.locals(self.ast)) as i32;
             }
         }
         count
@@ -195,9 +195,9 @@ impl Checker {
                     .declarations
                     .iter()
                     .copied()
-                    .find(|&d| is_type_alias_declaration(d))
+                    .find(|&d| is_type_alias_declaration(self.ast, d))
                     .unwrap_or(Node::NIL);
-                let symbol_name = symbol_name(&self.symbols, symbol);
+                let symbol_name = symbol_name(self.ast, &self.symbols, symbol);
                 self.error(
                     decl,
                     diag::Global_type_0_must_have_1_type_parameter_s,
@@ -241,7 +241,7 @@ impl Checker {
                 }
                 if report_errors {
                     let decl = self.get_global_type_declaration(symbol);
-                    let symbol_name = symbol_name(&self.symbols, symbol);
+                    let symbol_name = symbol_name(self.ast, &self.symbols, symbol);
                     self.error(
                         decl,
                         diag::Global_type_0_must_have_1_type_parameter_s,
@@ -250,7 +250,7 @@ impl Checker {
                 }
             } else if report_errors {
                 let decl = self.get_global_type_declaration(symbol);
-                let symbol_name = symbol_name(&self.symbols, symbol);
+                let symbol_name = symbol_name(self.ast, &self.symbols, symbol);
                 self.error(
                     decl,
                     diag::Global_type_0_must_be_a_class_or_interface_type,
@@ -269,7 +269,7 @@ impl Checker {
     // symbol arena, so it is a `Checker` method.
     pub fn get_global_type_declaration(&self, symbol: SymbolId) -> Node {
         for &declaration in &self.sym(symbol).declarations {
-            match declaration.kind() {
+            match declaration.kind(self.ast) {
                 SyntaxKind::ClassDeclaration
                 | SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::EnumDeclaration
@@ -394,20 +394,21 @@ impl Checker {
         let files = self.files.clone();
         let mut augmentations: Vec<Vec<Node>> = Vec::with_capacity(files.len());
         for &file in &files {
-            if !is_external_module(file) {
+            if !is_external_module(self.ast, file) {
                 // It is an error for a non-external-module (i.e. script) to declare its own `globalThis`.
-                let file_global_this_symbol = self.symbols.get(file.locals(), "globalThis");
+                let file_global_this_symbol = self.symbols.get(file.locals(self.ast), "globalThis");
                 if file_global_this_symbol.is_some() {
                     let declarations = self.sym(file_global_this_symbol).declarations.clone();
                     for d in declarations {
                         self.add_diagnostic(new_diagnostic_for_node(
+                            self.ast,
                             d,
                             diag::Declaration_name_conflicts_with_built_in_global_identifier_0,
                             args!["globalThis"],
                         ));
                     }
                 }
-                for symbol in self.symbols.values(file.locals()) {
+                for symbol in self.symbols.values(file.locals(self.ast)) {
                     // We defer merging of global ambient module declarations since they may require other global symbols
                     // and types to be resolved. See https://github.com/microsoft/typescript-go/issues/2953.
                     if self.sym(symbol).flags.intersects(SymbolFlags::MODULE)
@@ -420,7 +421,7 @@ impl Checker {
                 }
             }
             {
-                let bind = file_bind_data(file);
+                let bind = file_bind_data(self.ast, file);
                 let modules = &bind.pattern_ambient_modules;
                 self.pattern_ambient_modules.extend(modules.iter().cloned());
                 self.pattern_ambient_module_go_bytes
@@ -431,10 +432,17 @@ impl Checker {
                         )
                     }));
             }
-            augmentations.push(source_file_info(file).module_augmentations.clone());
-            if file.symbol().is_some() {
+            augmentations.push(
+                source_file_info(self.ast, file)
+                    .module_augmentations
+                    .clone(),
+            );
+            if file.symbol(self.ast).is_some() {
                 // Merge in UMD exports with first-in-wins semantics (see #9771)
-                for (name, symbol) in self.symbols.entries(file_bind_data(file).global_exports) {
+                for (name, symbol) in self
+                    .symbols
+                    .entries(file_bind_data(self.ast, file).global_exports)
+                {
                     if self.symbols.get_name(self.globals, &name).is_nil() {
                         self.symbols.set(self.globals, name, symbol);
                     }
@@ -451,7 +459,7 @@ impl Checker {
             for &augmentation in list {
                 // Merge 'global' module augmentations. This needs to be done after global symbol table is initialized to
                 // make sure that all ambient modules are indexed
-                if is_global_scope_augmentation(augmentation.parent()) {
+                if is_global_scope_augmentation(self.ast, augmentation.parent(self.ast)) {
                     self.merge_module_augmentation(augmentation);
                 }
             }
@@ -533,7 +541,7 @@ impl Checker {
         // this needs to be done after global symbol table is initialized to make sure that all ambient modules are indexed
         for list in &augmentations {
             for &augmentation in list {
-                if !is_global_scope_augmentation(augmentation.parent()) {
+                if !is_global_scope_augmentation(self.ast, augmentation.parent(self.ast)) {
                     self.merge_module_augmentation(augmentation);
                     // PERF (propfilt1): the merge can add names to the
                     // members of Object or Function in place.
@@ -625,15 +633,15 @@ impl Checker {
 
     // Go: checker/checker.go:1462 mergeModuleAugmentation
     pub fn merge_module_augmentation(&mut self, module_name: Node) {
-        let module_node = module_name.parent();
-        let module_augmentation_symbol = module_node.symbol();
+        let module_node = module_name.parent(self.ast);
+        let module_augmentation_symbol = module_node.symbol(self.ast);
         if self.sym(module_augmentation_symbol).declarations[0] != module_node {
             // this is a combined symbol for multiple augmentations within the same file.
             // its symbol already has accumulated information for all declarations
             // so we need to add it just once - do the work only for first declaration
             return;
         }
-        if is_global_scope_augmentation(module_node) {
+        if is_global_scope_augmentation(self.ast, module_node) {
             let globals = self.globals;
             let exports = self.sym(module_augmentation_symbol).exports;
             self.merge_symbol_table(
@@ -647,9 +655,9 @@ impl Checker {
             // do not validate names of augmentations that are defined in ambient context
             let mut module_not_found_error: Option<&'static Message> = None;
             if !module_name
-                .parent()
-                .parent()
-                .flags()
+                .parent(self.ast)
+                .parent(self.ast)
+                .flags(self.ast)
                 .intersects(NodeFlags::AMBIENT)
             {
                 module_not_found_error =
@@ -694,12 +702,13 @@ impl Checker {
                         &mut self.symbols,
                         &mut self.pattern_ambient_module_augmentations,
                     );
-                    self.symbols.set(table, module_name.text(), merged);
+                    self.symbols.set(table, module_name.text(self.ast), merged);
                     let targets = get_symbol_table(
                         &mut self.symbols,
                         &mut self.pattern_ambient_module_augmentation_targets,
                     );
-                    self.symbols.set(targets, module_name.text(), main_module);
+                    self.symbols
+                        .set(targets, module_name.text(self.ast), main_module);
                 } else {
                     let main_exports = self.sym(main_module).exports;
                     let augmentation_exports = self.sym(module_augmentation_symbol).exports;
@@ -733,7 +742,7 @@ impl Checker {
                 self.error(
                     module_name,
                     diag::Cannot_augment_module_0_because_it_resolves_to_a_non_module_entity,
-                    args![module_name.text()],
+                    args![module_name.text(self.ast)],
                 );
             }
         }
@@ -746,8 +755,9 @@ impl Checker {
         if target_symbol.is_some() {
             let declarations = self.sym(target_symbol).declarations.clone();
             for declaration in declarations {
-                if !is_type_declaration(declaration) {
+                if !is_type_declaration(self.ast, declaration) {
                     self.add_diagnostic(create_diagnostic_for_node(
+                        self.ast,
                         declaration,
                         diag::Declaration_name_conflicts_with_built_in_global_identifier_0,
                         args![name],
@@ -839,6 +849,7 @@ impl Checker {
             },
         );
         NameResolver {
+            ast: self.ast,
             compiler_options: std::sync::Arc::clone(&self.compiler_options),
             get_symbol_of_declaration: Some(get_symbol_of_declaration),
             error: Some(error),
@@ -889,6 +900,7 @@ impl Checker {
                 c.get_requires_scope_change_cache(node)
             });
         NameResolver {
+            ast: self.ast,
             compiler_options: std::sync::Arc::clone(&self.compiler_options),
             get_symbol_of_declaration: Some(get_symbol_of_declaration),
             error: Some(error),
@@ -941,10 +953,12 @@ impl Checker {
             // to a local variable in the constructor where the code will be emitted. Note that this is actually allowed
             // with emitStandardClassFields because the scope semantics are different.
             let prop = property_with_invalid_initializer;
-            let prop_type = prop.type_();
+            let prop_type = prop.type_(self.ast);
             let message = if error_location.is_some()
                 && prop_type.is_some()
-                && prop_type.loc().contains_inclusive(error_location.pos())
+                && prop_type
+                    .loc(self.ast)
+                    .contains_inclusive(error_location.pos(self.ast))
             {
                 diag::Type_of_instance_member_variable_0_cannot_reference_identifier_1_declared_in_the_constructor
             } else {
@@ -953,7 +967,10 @@ impl Checker {
             self.error(
                 error_location,
                 message,
-                args![declaration_name_to_string(prop.name()), name],
+                args![
+                    declaration_name_to_string(self.ast, prop.name(self.ast)),
+                    name
+                ],
             );
             return true;
         }
@@ -966,10 +983,10 @@ impl Checker {
         error_location: Node,
         name: &str,
     ) -> bool {
-        if !is_identifier(error_location)
-            || error_location.text() != name
-            || is_type_reference_identifier(error_location)
-            || is_in_type_query(error_location)
+        if !is_identifier(self.ast, error_location)
+            || error_location.text(self.ast) != name
+            || is_type_reference_identifier(self.ast, error_location)
+            || is_in_type_query(self.ast, error_location)
         {
             return false;
         }
@@ -979,9 +996,9 @@ impl Checker {
             false, /*includeClassComputedPropertyName*/
         );
         let mut location = container;
-        while location.parent().is_some() {
-            if is_class_like(location.parent()) {
-                let class_symbol = self.get_symbol_of_declaration(location.parent());
+        while location.parent(self.ast).is_some() {
+            if is_class_like(self.ast, location.parent(self.ast)) {
+                let class_symbol = self.get_symbol_of_declaration(location.parent(self.ast));
                 if class_symbol.is_nil() {
                     break;
                 }
@@ -998,7 +1015,7 @@ impl Checker {
                 }
                 // No static member is present.
                 // Check if we're in an instance method and look for a relevant instance member.
-                if location == container && !is_static(location) {
+                if location == container && !is_static(self.ast, location) {
                     let declared_type = self.get_declared_type_of_symbol(class_symbol);
                     let instance_type = self.ty(declared_type).as_interface_type().this_type;
                     // TODO: GH#18217
@@ -1012,7 +1029,7 @@ impl Checker {
                     }
                 }
             }
-            location = location.parent();
+            location = location.parent(self.ast);
         }
         false
     }
@@ -1027,11 +1044,11 @@ impl Checker {
     ) {
         // The `const` in a `const` assertion (`x as const`) is a syntactic marker, not a real
         // type reference, and must never be resolved or reported as an unresolvable name.
-        if is_const_type_reference_name(error_location) {
+        if is_const_type_reference_name(self.ast, error_location) {
             return;
         }
         if error_location.is_some()
-            && (error_location.parent().kind() == SyntaxKind::JsDocLink
+            && (error_location.parent(self.ast).kind(self.ast) == SyntaxKind::JsDocLink
                 || self.check_and_report_error_for_missing_prefix(error_location, name)
                 || self.check_and_report_error_for_extending_interface(error_location)
                 || self.check_and_report_error_for_using_type_as_namespace(
@@ -1060,10 +1077,10 @@ impl Checker {
         }
         let mut declaration_name = name.to_string();
         if error_location.is_some()
-            && is_identifier(error_location)
-            && error_location.text() == name
+            && is_identifier(self.ast, error_location)
+            && error_location.text(self.ast) == name
         {
-            declaration_name = declaration_name_to_string(error_location); // use escape sequences from original file
+            declaration_name = declaration_name_to_string(self.ast, error_location); // use escape sequences from original file
         }
         // Report missing lib first
         let suggested_lib = self.get_suggested_lib_for_non_existent_name(name);
@@ -1081,8 +1098,8 @@ impl Checker {
         if suggestion.is_some() && {
             let value_declaration = self.sym(suggestion).value_declaration;
             !(value_declaration.is_some()
-                && is_ambient_module(value_declaration)
-                && is_global_scope_augmentation(value_declaration))
+                && is_ambient_module(self.ast, value_declaration)
+                && is_global_scope_augmentation(self.ast, value_declaration))
         } {
             let suggestion_name = self.symbol_to_string(suggestion);
             let message = if meaning == SymbolFlags::NAMESPACE {
@@ -1091,6 +1108,7 @@ impl Checker {
                 diag::Cannot_find_name_0_Did_you_mean_1
             };
             let mut diagnostic = new_diagnostic_for_node(
+                self.ast,
                 error_location,
                 message,
                 args![declaration_name, suggestion_name],
@@ -1098,6 +1116,7 @@ impl Checker {
             let value_declaration = self.sym(suggestion).value_declaration;
             if value_declaration.is_some() {
                 diagnostic.add_related_info(Some(new_diagnostic_for_node(
+                    self.ast,
                     value_declaration,
                     diag::X_0_is_declared_here,
                     args![suggestion_name],
@@ -1134,13 +1153,13 @@ impl Checker {
             );
             let symbol = self.resolve_symbol(resolved);
             if symbol.is_some() {
-                let parent = error_location.parent();
-                if is_qualified_name(parent) {
+                let parent = error_location.parent(self.ast);
+                if is_qualified_name(self.ast, parent) {
                     debug_assert!(
-                        parent.left() == error_location,
+                        parent.left(self.ast) == error_location,
                         "Should only be resolving left side of qualified name as a namespace"
                     );
-                    let prop_name = parent.right().text();
+                    let prop_name = parent.right(self.ast).text(self.ast);
                     let declared_type = self.get_declared_type_of_symbol(symbol);
                     let prop_type = self.get_property_of_type(declared_type, prop_name);
                     if prop_type.is_some() {
@@ -1170,7 +1189,7 @@ impl Checker {
         name: &str,
     ) -> bool {
         if is_primitive_type_name(name)
-            && error_location.parent().kind() == SyntaxKind::ExportSpecifier
+            && error_location.parent(self.ast).kind(self.ast) == SyntaxKind::ExportSpecifier
         {
             self.error(
                 error_location,
@@ -1211,7 +1230,7 @@ impl Checker {
             if symbol.is_some() {
                 // `export = ns` may legitimately reference a namespace; checkExportAssignment decides
                 // whether that is an error, so don't report "cannot use namespace as a value" here.
-                if !is_export_assignment_expression_name(error_location) {
+                if !is_export_assignment_expression_name(self.ast, error_location) {
                     self.error(
                         error_location,
                         diag::Cannot_use_namespace_0_as_a_value,
@@ -1253,13 +1272,13 @@ impl Checker {
     ) -> bool {
         if meaning.intersects(SymbolFlags::VALUE) {
             if is_primitive_type_name(name) {
-                let grandparent = error_location.parent().parent();
+                let grandparent = error_location.parent(self.ast).parent(self.ast);
                 if grandparent.is_some()
-                    && grandparent.parent().is_some()
-                    && is_heritage_clause(grandparent)
+                    && grandparent.parent(self.ast).is_some()
+                    && is_heritage_clause(self.ast, grandparent)
                 {
-                    let heritage_kind = grandparent.token();
-                    let container_kind = grandparent.parent().kind();
+                    let heritage_kind = grandparent.token(self.ast);
+                    let container_kind = grandparent.parent(self.ast).kind(self.ast);
                     if container_kind == SyntaxKind::InterfaceDeclaration
                         && heritage_kind == SyntaxKind::ExtendsKeyword
                     {
@@ -1268,7 +1287,7 @@ impl Checker {
                             diag::An_interface_cannot_extend_a_primitive_type_like_0_It_can_only_extend_other_named_object_types,
                             args![name],
                         );
-                    } else if is_class_like(grandparent.parent())
+                    } else if is_class_like(self.ast, grandparent.parent(self.ast))
                         && heritage_kind == SyntaxKind::ExtendsKeyword
                     {
                         self.error(
@@ -1276,7 +1295,7 @@ impl Checker {
                             diag::A_class_cannot_extend_a_primitive_type_like_0_Classes_can_only_extend_constructable_values,
                             args![name],
                         );
-                    } else if is_class_like(grandparent.parent())
+                    } else if is_class_like(self.ast, grandparent.parent(self.ast))
                         && heritage_kind == SyntaxKind::ImplementsKeyword
                     {
                         self.error(
@@ -1310,7 +1329,7 @@ impl Checker {
                 if !all_flags.intersects(SymbolFlags::VALUE) {
                     // `export = SomeType` may legitimately reference a type-only name; checkExportAssignment
                     // decides whether that is an error, so don't report "used as a value" here.
-                    if is_export_assignment_expression_name(error_location) {
+                    if is_export_assignment_expression_name(self.ast, error_location) {
                         return true;
                     }
                     if is_es2015_or_later_constructor_name(name) {
@@ -1350,12 +1369,14 @@ impl Checker {
     pub fn maybe_mapped_type(&mut self, node: Node, symbol: SymbolId) -> bool {
         let mut node = node;
         loop {
-            node = node.parent();
-            if !(is_computed_property_name(node) || is_property_signature_declaration(node)) {
+            node = node.parent(self.ast);
+            if !(is_computed_property_name(self.ast, node)
+                || is_property_signature_declaration(self.ast, node))
+            {
                 break;
             }
         }
-        if is_type_literal_node(node) && node.members().len() == 1 {
+        if is_type_literal_node(self.ast, node) && node.members(self.ast).len() == 1 {
             let t = self.get_declared_type_of_symbol(symbol);
             return self.ty(t).flags.intersects(TypeFlags::UNION)
                 && self.all_types_assignable_to_kind_ex(
@@ -1630,9 +1651,9 @@ impl Checker {
         let candidate_name: &'static str = {
             let s = self.sym(candidate);
             if s.value_declaration.is_some()
-                && is_private_identifier_class_element_declaration(s.value_declaration)
+                && is_private_identifier_class_element_declaration(self.ast, s.value_declaration)
             {
-                s.value_declaration.name().text()
+                s.value_declaration.name(self.ast).text(self.ast)
             } else {
                 s.name.as_str()
             }
@@ -1671,8 +1692,8 @@ impl Checker {
     ) {
         let name = self.sym(result).name.clone();
         let is_in_external_module = last_location.is_some()
-            && is_source_file(last_location)
-            && is_external_module(last_location);
+            && is_source_file(self.ast, last_location)
+            && is_external_module(self.ast, last_location);
         // Only check for block-scoped variable if we have an error location and are looking for the
         // name with variable meaning
         //      For example,
@@ -1699,14 +1720,15 @@ impl Checker {
         // If we're in an external module, we can't reference value symbols created from UMD export declarations
         if is_in_external_module
             && (meaning & SymbolFlags::VALUE) == SymbolFlags::VALUE
-            && !error_location.flags().intersects(NodeFlags::JS_DOC)
+            && !error_location.flags(self.ast).intersects(NodeFlags::JS_DOC)
         {
             let merged = self.get_merged_symbol(result);
             let declarations = self.sym(merged).declarations.clone();
             if !declarations.is_empty()
                 && declarations.iter().all(|&d| {
-                    is_namespace_export_declaration(d)
-                        || is_source_file(d) && file_bind_data(d).global_exports.is_some()
+                    is_namespace_export_declaration(self.ast, d)
+                        || is_source_file(self.ast, d)
+                            && file_bind_data(self.ast, d).global_exports.is_some()
                 })
             {
                 self.error_or_suggestion(
@@ -1725,31 +1747,34 @@ impl Checker {
         {
             let late_bound = self.get_late_bound_symbol(result);
             let candidate = self.get_merged_symbol(late_bound);
-            let root = get_root_declaration(assoc);
+            let root = get_root_declaration(self.ast, assoc);
             // A parameter initializer or binding pattern initializer within a parameter cannot refer to itself
             if candidate == self.get_symbol_of_declaration(assoc) {
                 self.error(
                     error_location,
                     diag::Parameter_0_cannot_reference_itself,
-                    args![declaration_name_to_string(assoc.name())],
+                    args![declaration_name_to_string(self.ast, assoc.name(self.ast))],
                 );
             } else {
                 let candidate_value_declaration = self.sym(candidate).value_declaration;
                 if candidate_value_declaration.is_some()
-                    && candidate_value_declaration.pos() > assoc.pos()
-                    && root.parent().locals().is_some()
+                    && candidate_value_declaration.pos(self.ast) > assoc.pos(self.ast)
+                    && root.parent(self.ast).locals(self.ast).is_some()
                     && {
                         let candidate_name = self.sym(candidate).name.clone();
-                        self.get_symbol(root.parent().locals(), &candidate_name, meaning)
-                            == candidate
+                        self.get_symbol(
+                            root.parent(self.ast).locals(self.ast),
+                            &candidate_name,
+                            meaning,
+                        ) == candidate
                     }
                 {
                     self.error(
                         error_location,
                         diag::Parameter_0_cannot_reference_identifier_1_declared_after_it,
                         args![
-                            declaration_name_to_string(assoc.name()),
-                            declaration_name_to_string(error_location)
+                            declaration_name_to_string(self.ast, assoc.name(self.ast)),
+                            declaration_name_to_string(self.ast, error_location)
                         ],
                     );
                 }
@@ -1759,12 +1784,13 @@ impl Checker {
             && meaning.intersects(SymbolFlags::VALUE)
             && self.sym(result).flags.intersects(SymbolFlags::ALIAS)
             && !self.sym(result).flags.intersects(SymbolFlags::VALUE)
-            && !is_valid_type_only_alias_use_site(error_location)
+            && !is_valid_type_only_alias_use_site(self.ast, error_location)
         {
             let type_only_declaration =
                 self.get_type_only_alias_declaration_ex(result, SymbolFlags::VALUE);
             if type_only_declaration.is_some() {
                 let message = if node_kind_is(
+                    self.ast,
                     type_only_declaration,
                     &[
                         SyntaxKind::ExportSpecifier,
@@ -1778,7 +1804,8 @@ impl Checker {
                 };
                 // PORT: Go passes the diagnostic returned by `c.error` and mutates it
                 // in place. Here it is built, given the related info, then added.
-                let diagnostic = new_diagnostic_for_node(error_location, message, args![name]);
+                let diagnostic =
+                    new_diagnostic_for_node(self.ast, error_location, message, args![name]);
                 let diagnostic = self.add_type_only_declaration_related_info(
                     diagnostic,
                     type_only_declaration,
@@ -1797,9 +1824,9 @@ impl Checker {
             let globals = self.globals;
             let is_global = self.get_symbol(globals, &name, meaning) == result;
             let mut non_value_symbol = SymbolId::NIL;
-            if is_global && is_source_file(last_location) {
+            if is_global && is_source_file(self.ast, last_location) {
                 non_value_symbol =
-                    self.get_symbol(last_location.locals(), &name, !SymbolFlags::VALUE);
+                    self.get_symbol(last_location.locals(self.ast), &name, !SymbolFlags::VALUE);
             }
             if non_value_symbol.is_some() {
                 let import_decl = self
@@ -1809,6 +1836,7 @@ impl Checker {
                     .copied()
                     .find(|&d| {
                         node_kind_is(
+                            self.ast,
                             d,
                             &[
                                 SyntaxKind::ImportSpecifier,
@@ -1819,7 +1847,8 @@ impl Checker {
                         )
                     })
                     .unwrap_or(Node::NIL);
-                if import_decl.is_some() && !is_type_only_import_declaration(import_decl) {
+                if import_decl.is_some() && !is_type_only_import_declaration(self.ast, import_decl)
+                {
                     self.error(
                         import_decl,
                         diag::Import_0_conflicts_with_global_value_used_in_this_file_so_must_be_declared_with_a_type_only_import_when_isolatedModules_is_enabled,
@@ -1851,33 +1880,43 @@ impl Checker {
             .declarations
             .iter()
             .copied()
-            .find(|&d| is_block_or_catch_scoped(d) || is_class_like(d) || is_enum_declaration(d))
+            .find(|&d| {
+                is_block_or_catch_scoped(self.ast, d)
+                    || is_class_like(self.ast, d)
+                    || is_enum_declaration(self.ast, d)
+            })
             .unwrap_or(Node::NIL);
         if declaration.is_nil() {
             panic!("checkResolvedBlockScopedVariable could not find block-scoped declaration");
         }
-        if !declaration.flags().intersects(NodeFlags::AMBIENT)
+        if !declaration.flags(self.ast).intersects(NodeFlags::AMBIENT)
             && !self.is_block_scoped_name_declared_before_use(declaration, error_location)
         {
             // PORT: Go keeps the `*ast.Diagnostic` returned by `c.error` and adds
             // related info afterwards. Here the diagnostic is built, finished,
             // then added.
             let mut diagnostic: Option<Diagnostic> = None;
-            let declaration_name = declaration_name_to_string(get_name_of_declaration(declaration));
+            let declaration_name = declaration_name_to_string(
+                self.ast,
+                get_name_of_declaration(self.ast, declaration),
+            );
             if result_flags.intersects(SymbolFlags::BLOCK_SCOPED_VARIABLE) {
                 diagnostic = Some(new_diagnostic_for_node(
+                    self.ast,
                     error_location,
                     diag::Block_scoped_variable_0_used_before_its_declaration,
                     args![declaration_name],
                 ));
             } else if result_flags.intersects(SymbolFlags::CLASS) {
                 diagnostic = Some(new_diagnostic_for_node(
+                    self.ast,
                     error_location,
                     diag::Class_0_used_before_its_declaration,
                     args![declaration_name],
                 ));
             } else if result_flags.intersects(SymbolFlags::REGULAR_ENUM) {
                 diagnostic = Some(new_diagnostic_for_node(
+                    self.ast,
                     error_location,
                     diag::Enum_0_used_before_its_declaration,
                     args![declaration_name],
@@ -1886,6 +1925,7 @@ impl Checker {
                 debug_assert!(result_flags.intersects(SymbolFlags::CONST_ENUM));
                 if self.compiler_options.get_isolated_modules() {
                     diagnostic = Some(new_diagnostic_for_node(
+                        self.ast,
                         error_location,
                         diag::Enum_0_used_before_its_declaration,
                         args![declaration_name],
@@ -1894,6 +1934,7 @@ impl Checker {
             }
             if let Some(mut diagnostic) = diagnostic {
                 diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                    self.ast,
                     declaration,
                     diag::X_0_is_declared_here,
                     args![declaration_name],
@@ -1909,15 +1950,15 @@ impl Checker {
         declaration: Node,
         usage: Node,
     ) -> bool {
-        let declaration_file = get_source_file_of_node(declaration);
-        let use_file = get_source_file_of_node(usage);
+        let declaration_file = get_source_file_of_node(self.ast, declaration);
+        let use_file = get_source_file_of_node(self.ast, usage);
         if declaration_file != use_file {
             // nodes are in different files and order cannot be determined
             return true;
         }
         // deferred usage in a type context is always OK regardless of the usage position:
-        if usage.flags().intersects(NodeFlags::JS_DOC)
-            || is_in_type_query(usage)
+        if usage.flags(self.ast).intersects(NodeFlags::JS_DOC)
+            || is_in_type_query(self.ast, usage)
             || self.is_in_ambient_or_type_node(usage)
         {
             return true;
@@ -1925,60 +1966,70 @@ impl Checker {
         // PERF: Go reads `declContainer` before the two early returns above.
         // It is a walk up the parents that changes nothing, so it is read
         // after them.
-        let decl_container = get_enclosing_block_scope_container(declaration);
-        if declaration.pos() <= usage.pos()
-            && !(is_property_declaration(declaration)
-                && is_this_property(usage.parent())
-                && declaration.initializer().is_nil()
-                && !is_exclamation_token(declaration.postfix_token()))
+        let decl_container = get_enclosing_block_scope_container(self.ast, declaration);
+        if declaration.pos(self.ast) <= usage.pos(self.ast)
+            && !(is_property_declaration(self.ast, declaration)
+                && is_this_property(self.ast, usage.parent(self.ast))
+                && declaration.initializer(self.ast).is_nil()
+                && !is_exclamation_token(self.ast, declaration.postfix_token(self.ast)))
         {
             // declaration is before usage
-            if declaration.kind() == SyntaxKind::BindingElement {
+            if declaration.kind(self.ast) == SyntaxKind::BindingElement {
                 // still might be illegal if declaration and usage are both binding elements (eg var [a = b, b = b] = [1, 2])
-                let error_binding_element = find_ancestor_kind(usage, SyntaxKind::BindingElement);
+                let error_binding_element =
+                    find_ancestor_kind(self.ast, usage, SyntaxKind::BindingElement);
                 if error_binding_element.is_some() {
-                    return find_ancestor(error_binding_element, is_binding_element)
-                        != find_ancestor(declaration, is_binding_element)
-                        || declaration.pos() < error_binding_element.pos();
+                    return find_ancestor(self.ast, error_binding_element, |n| {
+                        is_binding_element(self.ast, n)
+                    }) != find_ancestor(self.ast, declaration, |n| {
+                        is_binding_element(self.ast, n)
+                    }) || declaration.pos(self.ast) < error_binding_element.pos(self.ast);
                 }
                 // or it might be illegal if usage happens before parent variable is declared (eg var [a] = a)
                 return self.is_block_scoped_name_declared_before_use(
-                    find_ancestor_kind(declaration, SyntaxKind::VariableDeclaration),
+                    find_ancestor_kind(self.ast, declaration, SyntaxKind::VariableDeclaration),
                     usage,
                 );
-            } else if declaration.kind() == SyntaxKind::VariableDeclaration {
+            } else if declaration.kind(self.ast) == SyntaxKind::VariableDeclaration {
                 // still might be illegal if usage is in the initializer of the variable declaration (eg var a = a)
                 return !is_immediately_used_in_initializer_of_block_scoped_variable(
+                    self.ast,
                     declaration,
                     usage,
                     decl_container,
                 );
-            } else if is_class_like(declaration) {
+            } else if is_class_like(self.ast, declaration) {
                 // still might be illegal if the usage is within a computed property name in the class (eg class A { static p = "a"; [A.p]() {} })
                 let mut container = usage;
                 while container.is_some() && container != declaration {
-                    if is_computed_property_name(container)
-                        && container.parent().parent() == declaration
+                    if is_computed_property_name(self.ast, container)
+                        && container.parent(self.ast).parent(self.ast) == declaration
                     {
                         break;
                     }
-                    container = container.parent();
+                    container = container.parent(self.ast);
                 }
                 if container.is_nil() || container == declaration {
                     return true;
                 }
                 return false;
-            } else if is_property_declaration(declaration) {
+            } else if is_property_declaration(self.ast, declaration) {
                 // still might be illegal if a self-referencing property initializer (eg private x = this.x)
                 return !is_property_immediately_referenced_within_declaration(
+                    self.ast,
                     declaration,
                     usage,
                     false, /*stopAtAnyPropertyDeclaration*/
                 );
-            } else if is_parameter_property_declaration(declaration, declaration.parent()) {
+            } else if is_parameter_property_declaration(
+                self.ast,
+                declaration,
+                declaration.parent(self.ast),
+            ) {
                 // foo = this.bar is illegal in emitStandardClassFields when bar is a parameter property
                 return !(self.emit_standard_class_fields
-                    && get_containing_class(declaration) == get_containing_class(usage)
+                    && get_containing_class(self.ast, declaration)
+                        == get_containing_class(self.ast, usage)
                     && self.is_used_in_function_or_instance_property(
                         usage,
                         declaration,
@@ -1994,23 +2045,29 @@ impl Checker {
         //    (except when emitStandardClassFields: true and the reference is to a parameter property)
         // 4. inside a static property initializer, a reference to a static method in the same class
         // 5. inside a TS export= declaration (since we will move the export statement during emit to avoid TDZ)
-        if is_export_specifier(usage.parent())
-            || is_export_assignment(usage.parent()) && usage.parent().is_export_equals()
+        if is_export_specifier(self.ast, usage.parent(self.ast))
+            || is_export_assignment(self.ast, usage.parent(self.ast))
+                && usage.parent(self.ast).is_export_equals(self.ast)
         {
             // export specifiers do not use the variable, they only make it available for use
             return true;
         }
         // When resolving symbols for exports, the `usage` location passed in can be the export site directly
-        if is_export_assignment(usage) && usage.is_export_equals() {
+        if is_export_assignment(self.ast, usage) && usage.is_export_equals(self.ast) {
             return true;
         }
         if self.is_used_in_function_or_instance_property(usage, declaration, decl_container) {
             if self.emit_standard_class_fields
-                && get_containing_class(declaration).is_some()
-                && (is_property_declaration(declaration)
-                    || is_parameter_property_declaration(declaration, declaration.parent()))
+                && get_containing_class(self.ast, declaration).is_some()
+                && (is_property_declaration(self.ast, declaration)
+                    || is_parameter_property_declaration(
+                        self.ast,
+                        declaration,
+                        declaration.parent(self.ast),
+                    ))
             {
                 return !is_property_immediately_referenced_within_declaration(
+                    self.ast,
                     declaration,
                     usage,
                     true, /*stopAtAnyPropertyDeclaration*/
@@ -2028,47 +2085,52 @@ impl Checker {
         declaration: Node,
         decl_container: Node,
     ) -> bool {
-        find_ancestor_or_quit(usage, |current: Node| -> FindAncestorResult {
+        find_ancestor_or_quit(self.ast, usage, |current: Node| -> FindAncestorResult {
             if current == decl_container {
                 return FindAncestorResult::FIND_ANCESTOR_QUIT;
             }
-            if is_function_like(current) {
+            if is_function_like(self.ast, current) {
                 return to_find_ancestor_result(
-                    get_immediately_invoked_function_expression(current).is_nil(),
+                    get_immediately_invoked_function_expression(self.ast, current).is_nil(),
                 );
             }
-            if is_class_static_block_declaration(current) {
-                return to_find_ancestor_result(declaration.pos() < usage.pos());
+            if is_class_static_block_declaration(self.ast, current) {
+                return to_find_ancestor_result(declaration.pos(self.ast) < usage.pos(self.ast));
             }
 
-            if current.parent().is_some() && is_property_declaration(current.parent()) {
-                let property_declaration = current.parent();
-                let initializer_of_property = property_declaration.initializer() == current;
+            if current.parent(self.ast).is_some()
+                && is_property_declaration(self.ast, current.parent(self.ast))
+            {
+                let property_declaration = current.parent(self.ast);
+                let initializer_of_property = property_declaration.initializer(self.ast) == current;
                 if initializer_of_property {
-                    if is_static(current.parent()) {
-                        if is_method_declaration(declaration) {
+                    if is_static(self.ast, current.parent(self.ast)) {
+                        if is_method_declaration(self.ast, declaration) {
                             return FindAncestorResult::FIND_ANCESTOR_TRUE;
                         }
-                        if is_property_declaration(declaration)
-                            && get_containing_class(usage) == get_containing_class(declaration)
+                        if is_property_declaration(self.ast, declaration)
+                            && get_containing_class(self.ast, usage)
+                                == get_containing_class(self.ast, declaration)
                         {
-                            let prop_name = declaration.name();
-                            if is_identifier(prop_name) || is_private_identifier(prop_name) {
+                            let prop_name = declaration.name(self.ast);
+                            if is_identifier(self.ast, prop_name)
+                                || is_private_identifier(self.ast, prop_name)
+                            {
                                 let declaration_symbol =
                                     self.get_symbol_of_declaration(declaration);
                                 let t = self.get_type_of_symbol(declaration_symbol);
                                 let static_blocks: Vec<Node> = declaration
-                                    .parent()
-                                    .members()
+                                    .parent(self.ast)
+                                    .members(self.ast)
                                     .iter()
-                                    .filter(|&m| is_class_static_block_declaration(m))
+                                    .filter(|&m| is_class_static_block_declaration(self.ast, m))
                                     .collect();
                                 if self.is_property_initialized_in_static_blocks(
                                     prop_name,
                                     t,
                                     &static_blocks,
-                                    declaration.parent().pos(),
-                                    current.pos(),
+                                    declaration.parent(self.ast).pos(self.ast),
+                                    current.pos(self.ast),
                                 ) {
                                     return FindAncestorResult::FIND_ANCESTOR_TRUE;
                                 }
@@ -2076,9 +2138,11 @@ impl Checker {
                         }
                     } else {
                         let is_declaration_instance_property =
-                            is_property_declaration(declaration) && !is_static(declaration);
+                            is_property_declaration(self.ast, declaration)
+                                && !is_static(self.ast, declaration);
                         if !is_declaration_instance_property
-                            || get_containing_class(usage) != get_containing_class(declaration)
+                            || get_containing_class(self.ast, usage)
+                                != get_containing_class(self.ast, declaration)
                         {
                             return FindAncestorResult::FIND_ANCESTOR_TRUE;
                         }

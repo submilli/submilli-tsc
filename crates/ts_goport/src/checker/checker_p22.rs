@@ -235,11 +235,11 @@ impl Checker {
         let mut property_symbols: Vec<SymbolId> = Vec::new();
         let declarations = self.sym(index_symbol).declarations.clone();
         for &declaration in declarations.iter() {
-            if is_index_signature_declaration(declaration) {
-                let parameters = declaration.parameters();
-                let return_type_node = declaration.type_();
+            if is_index_signature_declaration(self.ast, declaration) {
+                let parameters = declaration.parameters(self.ast);
+                let return_type_node = declaration.type_(self.ast);
                 if parameters.len() == 1 {
-                    let type_node = parameters.get(0).type_();
+                    let type_node = parameters.get(0).type_(self.ast);
                     if type_node.is_some() {
                         let mut value_type = self.any_type;
                         if return_type_node.is_some() {
@@ -253,7 +253,7 @@ impl Checker {
                                 let index_info = c.new_index_info(
                                     key_type,
                                     value_type,
-                                    has_modifier(declaration, ModifierFlags::READONLY),
+                                    has_modifier(self.ast, declaration, ModifierFlags::READONLY),
                                     declaration,
                                     &[],
                                 );
@@ -263,13 +263,13 @@ impl Checker {
                     }
                 }
             } else if self.has_late_bindable_index_signature(declaration) {
-                let decl_name = if is_binary_expression(declaration) {
-                    declaration.left()
+                let decl_name = if is_binary_expression(self.ast, declaration) {
+                    declaration.left(self.ast)
                 } else {
-                    declaration.name()
+                    declaration.name(self.ast)
                 };
-                let key_type = if is_element_access_expression(decl_name) {
-                    self.check_expression_cached(decl_name.argument_expression())
+                let key_type = if is_element_access_expression(self.ast, decl_name) {
+                    self.check_expression_cached(decl_name.argument_expression(self.ast))
                 } else {
                     self.check_computed_property_name(decl_name)
                 };
@@ -283,21 +283,21 @@ impl Checker {
                     let es_symbol_type = self.es_symbol_type;
                     if self.is_type_assignable_to(key_type, number_type) {
                         has_computed_number_property = true;
-                        if !has_readonly_modifier(declaration) {
+                        if !has_readonly_modifier(self.ast, declaration) {
                             readonly_computed_number_property = false;
                         }
                     } else if self.is_type_assignable_to(key_type, es_symbol_type) {
                         has_computed_symbol_property = true;
-                        if !has_readonly_modifier(declaration) {
+                        if !has_readonly_modifier(self.ast, declaration) {
                             readonly_computed_symbol_property = false;
                         }
                     } else {
                         has_computed_string_property = true;
-                        if !has_readonly_modifier(declaration) {
+                        if !has_readonly_modifier(self.ast, declaration) {
                             readonly_computed_string_property = false;
                         }
                     }
-                    property_symbols.push(declaration.symbol());
+                    property_symbols.push(declaration.symbol(self.ast));
                 }
             }
         }
@@ -390,8 +390,8 @@ impl Checker {
             return true;
         }
         if let Some(&decl) = self.sym(symbol).declarations.first() {
-            let name = decl.name();
-            if !(name.is_some() && is_computed_property_name(name)) {
+            let name = decl.name(self.ast);
+            if !(name.is_some() && is_computed_property_name(self.ast, name)) {
                 return false;
             }
             let t = self.check_computed_property_name(name);
@@ -406,7 +406,7 @@ impl Checker {
             return true;
         }
         if let Some(&decl) = self.sym(symbol).declarations.first() {
-            let name = decl.name();
+            let name = decl.name(self.ast);
             return name.is_some() && self.is_numeric_name(name);
         }
         false
@@ -415,18 +415,18 @@ impl Checker {
     // Go: checker/checker.go:20199 isSymbolWithComputedName
     pub fn is_symbol_with_computed_name(&self, symbol: SymbolId) -> bool {
         if let Some(&decl) = self.sym(symbol).declarations.first() {
-            let name = decl.name();
-            return name.is_some() && is_computed_property_name(name);
+            let name = decl.name(self.ast);
+            return name.is_some() && is_computed_property_name(self.ast, name);
         }
         false
     }
 
     // Go: checker/checker.go:20207 isNumericName
     pub fn is_numeric_name(&mut self, name: Node) -> bool {
-        match name.kind() {
+        match name.kind(self.ast) {
             SyntaxKind::ComputedPropertyName => return self.is_numeric_computed_name(name),
             SyntaxKind::Identifier | SyntaxKind::NumericLiteral | SyntaxKind::StringLiteral => {
-                return is_numeric_literal_name(name.text());
+                return is_numeric_literal_name(name.text(self.ast));
             }
             _ => {}
         }
@@ -492,17 +492,17 @@ impl Checker {
         let mut result: Vec<SignatureId> = Vec::new();
         let declarations = self.sym(symbol).declarations.clone();
         for (i, &decl) in declarations.iter().enumerate() {
-            if !is_function_like(decl) {
+            if !is_function_like(self.ast, decl) {
                 continue;
             }
             // Don't include signature if node is the implementation of an overloaded function. A node is considered
             // an implementation node if it has a body and the previous node is of the same kind and immediately
             // precedes the implementation node (i.e. has the same parent and ends where the implementation starts).
-            if i > 0 && decl.body().is_some() {
+            if i > 0 && decl.body(self.ast).is_some() {
                 let previous = declarations[i - 1];
-                if decl.parent() == previous.parent()
-                    && decl.kind() == previous.kind()
-                    && decl.pos() == previous.end()
+                if decl.parent(self.ast) == previous.parent(self.ast)
+                    && decl.kind(self.ast) == previous.kind(self.ast)
+                    && decl.pos(self.ast) == previous.end(self.ast)
                 {
                     continue;
                 }
@@ -523,7 +523,7 @@ impl Checker {
         // that is not function-like (the API can pass any node). The port's
         // nil list reads as empty, so it would make and register a
         // signature. Nothing before Go's first read has a side effect.
-        let parameter_list = declaration.parameter_list();
+        let parameter_list = declaration.parameter_list(self.ast);
         if parameter_list.is_nil() {
             // Go loads `FunctionLikeData().Parameters` of the nil data (offset 0x18): addr=0x18
             // (ast.go:200).
@@ -534,25 +534,25 @@ impl Checker {
         // one is an AST store read, so they are read once: `params` for the
         // untyped test, the loop and `hasRestParameter`, `kind` for the kind
         // tests (`ast.IsXxx(declaration)`).
-        let params = parameter_list.nodes();
-        let kind = declaration.kind();
+        let params = parameter_list.nodes(self.ast);
+        let kind = declaration.kind(self.ast);
         let mut parameters: Vec<SymbolId> = Vec::new();
         let mut flags = SignatureFlags::NONE;
         let mut this_parameter = SymbolId::NIL;
         let mut min_argument_count: i32 = 0;
         let mut has_this_parameter = false;
-        let iife = get_immediately_invoked_function_expression(declaration);
+        let iife = get_immediately_invoked_function_expression(self.ast, declaration);
         for (i, param) in params.iter().enumerate() {
-            let param_node_symbol = param.symbol();
+            let param_node_symbol = param.symbol(self.ast);
             let mut param_symbol = param_node_symbol;
-            let type_node = param.type_();
+            let type_node = param.type_(self.ast);
             // Include parameter symbol instead of property symbol in the signature
             if param_symbol.is_some()
                 && self
                     .sym(param_symbol)
                     .flags
                     .intersects(SymbolFlags::PROPERTY)
-                && !is_binding_pattern(param.name())
+                && !is_binding_pattern(self.ast, param.name(self.ast))
             {
                 let name = self.sym(param_symbol).name.clone();
                 let resolve_name = self.resolve_name.clone();
@@ -573,15 +573,15 @@ impl Checker {
             } else {
                 parameters.push(param_symbol);
             }
-            if type_node.is_some() && type_node.kind() == SyntaxKind::LiteralType {
+            if type_node.is_some() && type_node.kind(self.ast) == SyntaxKind::LiteralType {
                 flags |= SignatureFlags::HAS_LITERAL_TYPES;
             }
             // Record a new minimum argument count if this is not an optional parameter
-            let is_optional_parameter = is_optional_declaration(param)
-                || param.initializer().is_some()
-                || is_rest_parameter(param)
+            let is_optional_parameter = is_optional_declaration(self.ast, param)
+                || param.initializer(self.ast).is_some()
+                || is_rest_parameter(self.ast, param)
                 || iife.is_some()
-                    && parameters.len() > iife.arguments().len()
+                    && parameters.len() > iife.arguments(self.ast).len()
                     && type_node.is_nil();
             if !is_optional_parameter {
                 min_argument_count = parameters.len() as i32;
@@ -598,14 +598,14 @@ impl Checker {
                 SyntaxKind::GetAccessor
             };
             let symbol = self.get_symbol_of_declaration(declaration);
-            let other = get_declaration_of_kind(&self.symbols, symbol, other_kind);
+            let other = get_declaration_of_kind(self.ast, &self.symbols, symbol, other_kind);
             if other.is_some() {
                 this_parameter = self.get_annotated_accessor_this_parameter(other);
             }
         }
         let mut class_type = TypeId::NIL;
         if kind == SyntaxKind::Constructor {
-            let merged = self.get_merged_symbol(declaration.parent().symbol());
+            let merged = self.get_merged_symbol(declaration.parent(self.ast).symbol(self.ast));
             class_type = self.get_declared_type_of_class_or_interface(merged);
         }
         let (type_parameters, type_parameters_origin) = if class_type.is_some() {
@@ -622,7 +622,10 @@ impl Checker {
             self.get_type_parameters_from_declaration_ex(declaration)
         };
         // Go `hasRestParameter(declaration)` on the list read above.
-        if params.last().is_some_and(is_rest_parameter) {
+        if params
+            .last()
+            .is_some_and(|n| is_rest_parameter(self.ast, n))
+        {
             flags |= SignatureFlags::HAS_REST_PARAMETER;
         }
         if kind == SyntaxKind::ConstructorType
@@ -632,9 +635,13 @@ impl Checker {
             flags |= SignatureFlags::CONSTRUCT;
         }
         if kind == SyntaxKind::ConstructorType
-            && has_syntactic_modifier(declaration, ModifierFlags::ABSTRACT)
+            && has_syntactic_modifier(self.ast, declaration, ModifierFlags::ABSTRACT)
             || kind == SyntaxKind::Constructor
-                && has_syntactic_modifier(declaration.parent(), ModifierFlags::ABSTRACT)
+                && has_syntactic_modifier(
+                    self.ast,
+                    declaration.parent(self.ast),
+                    ModifierFlags::ABSTRACT,
+                )
         {
             flags |= SignatureFlags::ABSTRACT;
         }
@@ -666,8 +673,8 @@ impl Checker {
         declaration: Node,
     ) -> (Vec<TypeId>, u32) {
         let mut result: Vec<TypeId> = Vec::new();
-        for node in declaration.type_parameters().iter() {
-            let t = self.get_declared_type_of_type_parameter(node.symbol());
+        for node in declaration.type_parameters(self.ast).iter() {
+            let t = self.get_declared_type_of_type_parameter(node.symbol(self.ast));
             append_if_unique_p22(&mut result, t);
         }
         (result, 0)
@@ -677,20 +684,20 @@ impl Checker {
     pub fn get_annotated_accessor_this_parameter(&mut self, accessor: Node) -> SymbolId {
         let parameter = self.get_accessor_this_parameter(accessor);
         if parameter.is_some() {
-            return parameter.symbol();
+            return parameter.symbol(self.ast);
         }
         SymbolId::NIL
     }
 
     // Go: checker/checker.go:20367 getAccessorThisParameter
     pub fn get_accessor_this_parameter(&self, accessor: Node) -> Node {
-        let expected = if is_get_accessor_declaration(accessor) {
+        let expected = if is_get_accessor_declaration(self.ast, accessor) {
             1
         } else {
             2
         };
-        if accessor.parameters().len() == expected {
-            return get_this_parameter(accessor);
+        if accessor.parameters(self.ast).len() == expected {
+            return get_this_parameter(self.ast, accessor);
         }
         Node::NIL
     }
@@ -700,7 +707,7 @@ impl Checker {
      */
     // Go: checker/checker.go:20377 hasBindableName
     pub fn has_bindable_name(&mut self, node: Node) -> bool {
-        !has_dynamic_name(node) || self.has_late_bindable_name(node)
+        !has_dynamic_name(self.ast, node) || self.has_late_bindable_name(node)
     }
 
     /**
@@ -708,7 +715,7 @@ impl Checker {
      */
     // Go: checker/checker.go:20384 hasLateBindableName
     pub fn has_late_bindable_name(&mut self, node: Node) -> bool {
-        let name = get_name_of_declaration(node);
+        let name = get_name_of_declaration(self.ast, node);
         name.is_some() && self.is_late_bindable_name(name)
     }
 
@@ -722,33 +729,33 @@ impl Checker {
      */
     // Go: checker/checker.go:20397 isLateBindableName
     pub fn is_late_bindable_name(&mut self, node: Node) -> bool {
-        if !is_late_bindable_ast(node) {
+        if !is_late_bindable_ast(self.ast, node) {
             return false;
         }
-        if is_computed_property_name(node) {
+        if is_computed_property_name(self.ast, node) {
             let t = self.check_computed_property_name(node);
             return self.is_type_usable_as_property_name(t);
         }
-        let t = self.check_expression_cached(node.argument_expression());
+        let t = self.check_expression_cached(node.argument_expression(self.ast));
         self.is_type_usable_as_property_name(t)
     }
 
     // Go: checker/checker.go:20407 hasLateBindableIndexSignature
     pub fn has_late_bindable_index_signature(&mut self, node: Node) -> bool {
-        let name = get_name_of_declaration(node);
+        let name = get_name_of_declaration(self.ast, node);
         name.is_some() && self.is_late_bindable_index_signature(name)
     }
 
     // Go: checker/checker.go:20412 isLateBindableIndexSignature
     pub fn is_late_bindable_index_signature(&mut self, node: Node) -> bool {
-        if !is_late_bindable_ast(node) {
+        if !is_late_bindable_ast(self.ast, node) {
             return false;
         }
-        if is_computed_property_name(node) {
+        if is_computed_property_name(self.ast, node) {
             let t = self.check_computed_property_name(node);
             return self.is_type_usable_as_index_signature_declaration(t);
         }
-        let t = self.check_expression_cached(node.argument_expression());
+        let t = self.check_expression_cached(node.argument_expression(self.ast));
         self.is_type_usable_as_index_signature_declaration(t)
     }
 
@@ -760,14 +767,14 @@ impl Checker {
 }
 
 // Go: checker/checker.go:20426 isLateBindableAST
-pub fn is_late_bindable_ast(node: Node) -> bool {
+pub fn is_late_bindable_ast(ast: &Ast, node: Node) -> bool {
     let mut expr = Node::NIL;
-    if is_computed_property_name(node) {
-        expr = node.expression();
-    } else if is_element_access_expression(node) {
-        expr = node.argument_expression();
+    if is_computed_property_name(ast, node) {
+        expr = node.expression(ast);
+    } else if is_element_access_expression(ast, node) {
+        expr = node.argument_expression(ast);
     }
-    expr.is_some() && is_entity_name_expression(expr)
+    expr.is_some() && is_entity_name_expression(ast, expr)
 }
 
 impl Checker {
@@ -804,7 +811,7 @@ impl Checker {
         } else {
             t = self.get_return_type_from_annotation(declaration);
             if t.is_nil() {
-                if !node_is_missing(declaration.body()) {
+                if !node_is_missing(self.ast, declaration.body(self.ast)) {
                     t = self.get_return_type_from_body(declaration, CheckMode::NORMAL);
                 } else {
                     t = self.any_type;
@@ -819,7 +826,7 @@ impl Checker {
         }
         if !self.pop_type_resolution() {
             if declaration.is_some() {
-                let type_node = declaration.type_();
+                let type_node = declaration.type_(self.ast);
                 if type_node.is_some() {
                     self.error(
                         type_node,
@@ -827,12 +834,12 @@ impl Checker {
                         args![],
                     );
                 } else if self.no_implicit_any {
-                    let name = get_name_of_declaration(declaration);
+                    let name = get_name_of_declaration(self.ast, declaration);
                     if name.is_some() {
                         self.error(
                             name,
                             diag::X_0_implicitly_has_return_type_any_because_it_does_not_have_a_return_type_annotation_and_is_referenced_directly_or_indirectly_in_one_of_its_return_expressions,
-                            args![declaration_name_to_string(name)],
+                            args![declaration_name_to_string(self.ast, name)],
                         );
                     } else {
                         self.error(
@@ -861,18 +868,19 @@ impl Checker {
 
     // Go: checker/checker.go:20494 getReturnTypeFromAnnotation
     pub fn get_return_type_from_annotation(&mut self, declaration: Node) -> TypeId {
-        if is_constructor_declaration(declaration) {
-            let merged = self.get_merged_symbol(declaration.parent().symbol());
+        if is_constructor_declaration(self.ast, declaration) {
+            let merged = self.get_merged_symbol(declaration.parent(self.ast).symbol(self.ast));
             return self.get_declared_type_of_class_or_interface(merged);
         }
-        let return_type = declaration.type_();
+        let return_type = declaration.type_(self.ast);
         if return_type.is_some() {
             return self.get_type_from_type_node(return_type);
         }
-        if is_get_accessor_declaration(declaration) && self.has_bindable_name(declaration) {
+        if is_get_accessor_declaration(self.ast, declaration) && self.has_bindable_name(declaration)
+        {
             let symbol = self.get_symbol_of_declaration(declaration);
             let set_accessor =
-                get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::SetAccessor);
+                get_declaration_of_kind(self.ast, &self.symbols, symbol, SyntaxKind::SetAccessor);
             return self.get_annotated_accessor_type(set_accessor);
         }
         TypeId::NIL
@@ -890,12 +898,12 @@ impl Checker {
     // Go: checker/checker.go:20542 getAnnotatedAccessorTypeNode
     pub fn get_annotated_accessor_type_node(&self, accessor: Node) -> Node {
         if accessor.is_some() {
-            match accessor.kind() {
+            match accessor.kind(self.ast) {
                 SyntaxKind::GetAccessor | SyntaxKind::PropertyDeclaration => {
-                    return accessor.type_();
+                    return accessor.type_(self.ast);
                 }
                 SyntaxKind::SetAccessor => {
-                    return get_effective_set_accessor_type_annotation_node(accessor);
+                    return get_effective_set_accessor_type_annotation_node(self.ast, accessor);
                 }
                 _ => {}
             }
@@ -905,10 +913,10 @@ impl Checker {
 }
 
 // Go: checker/checker.go:20554 getEffectiveSetAccessorTypeAnnotationNode
-pub fn get_effective_set_accessor_type_annotation_node(node: Node) -> Node {
-    let param = get_set_accessor_value_parameter(node);
+pub fn get_effective_set_accessor_type_annotation_node(ast: &Ast, node: Node) -> Node {
+    let param = get_set_accessor_value_parameter(ast, node);
     if param.is_some() {
-        return param.type_();
+        return param.type_(ast);
     }
     Node::NIL
 }
@@ -916,18 +924,18 @@ pub fn get_effective_set_accessor_type_annotation_node(node: Node) -> Node {
 impl Checker {
     // Go: checker/checker.go:20562 getReturnTypeFromBody
     pub fn get_return_type_from_body(&mut self, fn_: Node, check_mode: CheckMode) -> TypeId {
-        let body = fn_.body();
+        let body = fn_.body(self.ast);
         if body.is_nil() {
             return self.error_type;
         }
-        let function_flags = get_function_flags(fn_);
+        let function_flags = get_function_flags(self.ast, fn_);
         let is_async = function_flags.intersects(FunctionFlags::ASYNC);
         let is_generator = function_flags.intersects(FunctionFlags::GENERATOR);
         let mut return_type = TypeId::NIL;
         let mut yield_type = TypeId::NIL;
         let mut next_type = TypeId::NIL;
         let mut fallback_return_type = self.void_type;
-        if !is_block(body) {
+        if !is_block(self.ast, body) {
             return_type = self.check_expression_cached_ex(
                 body,
                 check_mode.without(CheckMode::SKIP_GENERIC_FUNCTIONS),
@@ -1115,68 +1123,77 @@ impl Checker {
         fn_: Node,
         check_mode: CheckMode,
     ) -> (Vec<TypeId>, bool) {
-        let function_flags = get_function_flags(fn_);
+        let function_flags = get_function_flags(self.ast, fn_);
         let mut aggregated_types: Vec<TypeId> = Vec::new();
         let mut has_return_with_no_expression = self.function_has_implicit_return(fn_);
         let mut has_return_of_type_never = false;
-        for_each_return_statement(fn_.body(), &mut |return_statement: Node| -> bool {
-            let mut expr = return_statement.expression();
-            if expr.is_nil() {
-                has_return_with_no_expression = true;
-                return false;
-            }
-            expr = skip_parentheses(expr);
-            // Bare calls to this same function don't contribute to inference
-            // and `return await` is also safe to unwrap here
-            if function_flags.intersects(FunctionFlags::ASYNC) && is_await_expression(expr) {
-                expr = skip_parentheses(expr.expression());
-            }
-            // PORT: the Go `&&` chain is split so each call runs only when Go would run it.
-            let mut is_bare_self_call = false;
-            if is_call_expression(expr) && is_identifier(expr.expression()) {
-                let callee_type = self.check_expression_cached(expr.expression());
-                let merged = self.get_merged_symbol(fn_.symbol());
-                if self.ty(callee_type).symbol == merged
-                    && (!is_function_expression_or_arrow_function(
-                        self.sym(fn_.symbol()).value_declaration,
-                    ) || self.is_constant_reference(expr.expression()))
-                {
-                    is_bare_self_call = true;
+        for_each_return_statement(
+            self.ast,
+            fn_.body(self.ast),
+            &mut |return_statement: Node| -> bool {
+                let mut expr = return_statement.expression(self.ast);
+                if expr.is_nil() {
+                    has_return_with_no_expression = true;
+                    return false;
                 }
-            }
-            if is_bare_self_call {
-                has_return_of_type_never = true;
-                return false;
-            }
-            let mut t = self.check_expression_cached_ex(
-                expr,
-                check_mode.without(CheckMode::SKIP_GENERIC_FUNCTIONS),
-            );
-            if function_flags.intersects(FunctionFlags::ASYNC) {
-                // From within an async function you can return either a non-promise value or a promise. Any
-                // Promise/A+ compatible implementation will always assimilate any foreign promise, so the
-                // return type of the body should be unwrapped to its awaited type, which should be wrapped in
-                // the native Promise<T> type by the caller.
-                let awaited = self.check_awaited_type(
+                expr = skip_parentheses(self.ast, expr);
+                // Bare calls to this same function don't contribute to inference
+                // and `return await` is also safe to unwrap here
+                if function_flags.intersects(FunctionFlags::ASYNC)
+                    && is_await_expression(self.ast, expr)
+                {
+                    expr = skip_parentheses(self.ast, expr.expression(self.ast));
+                }
+                // PORT: the Go `&&` chain is split so each call runs only when Go would run it.
+                let mut is_bare_self_call = false;
+                if is_call_expression(self.ast, expr)
+                    && is_identifier(self.ast, expr.expression(self.ast))
+                {
+                    let callee_type = self.check_expression_cached(expr.expression(self.ast));
+                    let merged = self.get_merged_symbol(fn_.symbol(self.ast));
+                    if self.ty(callee_type).symbol == merged
+                        && (!is_function_expression_or_arrow_function(
+                            self.ast,
+                            self.sym(fn_.symbol(self.ast)).value_declaration,
+                        ) || self.is_constant_reference(expr.expression(self.ast)))
+                    {
+                        is_bare_self_call = true;
+                    }
+                }
+                if is_bare_self_call {
+                    has_return_of_type_never = true;
+                    return false;
+                }
+                let mut t = self.check_expression_cached_ex(
+                    expr,
+                    check_mode.without(CheckMode::SKIP_GENERIC_FUNCTIONS),
+                );
+                if function_flags.intersects(FunctionFlags::ASYNC) {
+                    // From within an async function you can return either a non-promise value or a promise. Any
+                    // Promise/A+ compatible implementation will always assimilate any foreign promise, so the
+                    // return type of the body should be unwrapped to its awaited type, which should be wrapped in
+                    // the native Promise<T> type by the caller.
+                    let awaited = self.check_awaited_type(
                     t,
                     false, /*withAlias*/
                     fn_,
                     diag::The_return_type_of_an_async_function_must_either_be_a_valid_promise_or_must_not_contain_a_callable_then_member,
                 );
-                t = self.unwrap_awaited_type(awaited);
-            }
-            if self.ty(t).flags.intersects(TypeFlags::NEVER) {
-                has_return_of_type_never = true;
-            }
-            if self.is_const_context(expr) {
-                t = self.get_regular_type_of_literal_type(t);
-            }
-            append_if_unique_p22(&mut aggregated_types, t);
-            false
-        });
+                    t = self.unwrap_awaited_type(awaited);
+                }
+                if self.ty(t).flags.intersects(TypeFlags::NEVER) {
+                    has_return_of_type_never = true;
+                }
+                if self.is_const_context(expr) {
+                    t = self.get_regular_type_of_literal_type(t);
+                }
+                append_if_unique_p22(&mut aggregated_types, t);
+                false
+            },
+        );
         if aggregated_types.is_empty()
             && !has_return_with_no_expression
-            && (has_return_of_type_never || may_return_never(fn_))
+            && (has_return_of_type_never || may_return_never(self.ast, fn_))
         {
             return (Vec::new(), true);
         }
@@ -1190,16 +1207,16 @@ impl Checker {
 
     // Go: checker/checker.go:20743 functionHasImplicitReturn
     pub fn function_has_implicit_return(&mut self, fn_: Node) -> bool {
-        let end_flow_node = fn_.end_flow_node();
+        let end_flow_node = fn_.end_flow_node(self.ast);
         end_flow_node.is_some() && self.is_reachable_flow_node(end_flow_node)
     }
 }
 
 // Go: checker/checker.go:20748 mayReturnNever
-pub fn may_return_never(fn_: Node) -> bool {
-    match fn_.kind() {
+pub fn may_return_never(ast: &Ast, fn_: Node) -> bool {
+    match fn_.kind(ast) {
         SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction => return true,
-        SyntaxKind::MethodDeclaration => return is_object_literal_expression(fn_.parent()),
+        SyntaxKind::MethodDeclaration => return is_object_literal_expression(ast, fn_.parent(ast)),
         _ => {}
     }
     false
@@ -1214,47 +1231,53 @@ impl Checker {
     ) -> (Vec<TypeId>, Vec<TypeId>) {
         let mut yield_types: Vec<TypeId> = Vec::new();
         let mut next_types: Vec<TypeId> = Vec::new();
-        let is_async = get_function_flags(fn_).intersects(FunctionFlags::ASYNC);
-        for_each_yield_expression(fn_.body(), &mut |yield_expr: Node| -> bool {
-            let mut yield_expr_type = self.undefined_widening_type;
-            if yield_expr.expression().is_some() {
-                yield_expr_type = self.check_expression_ex(
-                    yield_expr.expression(),
-                    check_mode.without(CheckMode::SKIP_GENERIC_FUNCTIONS),
-                );
-            }
-            if yield_expr.expression().is_some() && self.is_const_context(yield_expr.expression()) {
-                yield_expr_type = self.get_regular_type_of_literal_type(yield_expr_type);
-            }
-            let any_type = self.any_type;
-            let yielded = self.get_yielded_type_of_yield_expression(
-                yield_expr,
-                yield_expr_type,
-                any_type,
-                is_async,
-            );
-            append_if_unique_p22(&mut yield_types, yielded);
-            let next_type: TypeId;
-            if yield_expr.asterisk_token().is_some() {
-                let use_ = if is_async {
-                    IterationUse::ASYNC_YIELD_STAR
-                } else {
-                    IterationUse::YIELD_STAR
-                };
-                let iteration_types = self.get_iteration_types_of_iterable(
+        let is_async = get_function_flags(self.ast, fn_).intersects(FunctionFlags::ASYNC);
+        for_each_yield_expression(
+            self.ast,
+            fn_.body(self.ast),
+            &mut |yield_expr: Node| -> bool {
+                let mut yield_expr_type = self.undefined_widening_type;
+                if yield_expr.expression(self.ast).is_some() {
+                    yield_expr_type = self.check_expression_ex(
+                        yield_expr.expression(self.ast),
+                        check_mode.without(CheckMode::SKIP_GENERIC_FUNCTIONS),
+                    );
+                }
+                if yield_expr.expression(self.ast).is_some()
+                    && self.is_const_context(yield_expr.expression(self.ast))
+                {
+                    yield_expr_type = self.get_regular_type_of_literal_type(yield_expr_type);
+                }
+                let any_type = self.any_type;
+                let yielded = self.get_yielded_type_of_yield_expression(
+                    yield_expr,
                     yield_expr_type,
-                    use_,
-                    yield_expr.expression(),
+                    any_type,
+                    is_async,
                 );
-                next_type = iteration_types.next_type;
-            } else {
-                next_type = self.get_contextual_type(yield_expr, ContextFlags::NONE);
-            }
-            if next_type.is_some() {
-                append_if_unique_p22(&mut next_types, next_type);
-            }
-            false
-        });
+                append_if_unique_p22(&mut yield_types, yielded);
+                let next_type: TypeId;
+                if yield_expr.asterisk_token(self.ast).is_some() {
+                    let use_ = if is_async {
+                        IterationUse::ASYNC_YIELD_STAR
+                    } else {
+                        IterationUse::YIELD_STAR
+                    };
+                    let iteration_types = self.get_iteration_types_of_iterable(
+                        yield_expr_type,
+                        use_,
+                        yield_expr.expression(self.ast),
+                    );
+                    next_type = iteration_types.next_type;
+                } else {
+                    next_type = self.get_contextual_type(yield_expr, ContextFlags::NONE);
+                }
+                if next_type.is_some() {
+                    append_if_unique_p22(&mut next_types, next_type);
+                }
+                false
+            },
+        );
         (yield_types, next_types)
     }
 
@@ -1294,7 +1317,7 @@ impl Checker {
     pub fn create_promise_return_type(&mut self, fn_: Node, promised_type: TypeId) -> TypeId {
         let promise_type = self.create_promise_type(promised_type);
         if promise_type == self.unknown_type {
-            let message: &'static Message = if is_import_call(fn_) {
+            let message: &'static Message = if is_import_call(self.ast, fn_) {
                 diag::A_dynamic_import_call_returns_a_Promise_Make_sure_you_have_a_declaration_for_Promise_or_include_ES2015_in_your_lib_option
             } else {
                 diag::An_async_function_or_method_must_return_a_Promise_Make_sure_you_have_a_declaration_for_Promise_or_include_ES2015_in_your_lib_option
@@ -1305,7 +1328,7 @@ impl Checker {
         let get_global_promise_constructor_symbol =
             self.get_global_promise_constructor_symbol.clone();
         if get_global_promise_constructor_symbol(self).is_nil() {
-            let message: &'static Message = if is_import_call(fn_) {
+            let message: &'static Message = if is_import_call(self.ast, fn_) {
                 diag::A_dynamic_import_call_in_ES5_requires_the_Promise_constructor_Make_sure_you_have_a_declaration_for_the_Promise_constructor_or_include_ES2015_in_your_lib_option
             } else {
                 diag::An_async_function_or_method_in_ES5_requires_the_Promise_constructor_Make_sure_you_have_a_declaration_for_the_Promise_constructor_or_include_ES2015_in_your_lib_option

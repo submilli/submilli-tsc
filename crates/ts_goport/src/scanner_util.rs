@@ -1255,81 +1255,90 @@ pub fn get_shebang(text: &str) -> String {
 }
 
 // Go: scanner/scanner.go:2515 ScanTokenAtPosition
-pub fn scan_token_at_position(source_file: Node, pos: i32) -> SyntaxKind {
-    let sf_text = source_file_text(source_file);
+pub fn scan_token_at_position(ast: &Ast, source_file: Node, pos: i32) -> SyntaxKind {
+    let sf_text = source_file_text(ast, source_file);
     let s = get_scanner_for_source_file(&sf_text, pos);
     s.token()
 }
 
 // Go: scanner/scanner.go:2520 GetRangeOfTokenAtPosition
-pub fn get_range_of_token_at_position(source_file: Node, pos: i32) -> TextRange {
-    let sf_text = source_file_text(source_file);
+pub fn get_range_of_token_at_position(ast: &Ast, source_file: Node, pos: i32) -> TextRange {
+    let sf_text = source_file_text(ast, source_file);
     let s = get_scanner_for_source_file(&sf_text, pos);
     TextRange::new(s.token_start(), s.token_end())
 }
 
 // Go: scanner/scanner.go:2525 GetTokenPosOfNode
-pub fn get_token_pos_of_node(node: Node, source_file: Node, include_js_doc: bool) -> i32 {
+pub fn get_token_pos_of_node(
+    ast: &'static Ast,
+    node: Node,
+    source_file: Node,
+    include_js_doc: bool,
+) -> i32 {
     // With nodes that have no width (i.e. 'Missing' nodes), we actually *don't*
     // want to skip trivia because this will launch us forward to the next token.
-    if node_is_missing(node) {
-        return node.pos();
+    if node_is_missing(ast, node) {
+        return node.pos(ast);
     }
-    if is_js_doc_node(node) {
+    if is_js_doc_node(ast, node) {
         return skip_trivia_ex(
-            &source_file_text(source_file),
-            node.pos(),
+            &source_file_text(ast, source_file),
+            node.pos(ast),
             Some(&SkipTriviaOptions {
                 stop_at_comments: true,
                 ..SkipTriviaOptions::default()
             }),
         );
     }
-    if include_js_doc && !node.js_doc(source_file).is_empty() {
+    if include_js_doc && !node.js_doc(ast, source_file).is_empty() {
         return get_token_pos_of_node(
-            node.js_doc(source_file).get(0),
+            ast,
+            node.js_doc(ast, source_file).get(0),
             source_file,
             false, /*includeJSDoc*/
         );
     }
     skip_trivia_ex(
-        &source_file_text(source_file),
-        node.pos(),
+        &source_file_text(ast, source_file),
+        node.pos(ast),
         Some(&SkipTriviaOptions {
-            in_js_doc: node.flags().intersects(NodeFlags::JS_DOC),
+            in_js_doc: node.flags(ast).intersects(NodeFlags::JS_DOC),
             ..SkipTriviaOptions::default()
         }),
     )
 }
 
 // Go: scanner/scanner.go:2541 getErrorRangeForArrowFunction
-fn get_error_range_for_arrow_function(source_file: Node, node: Node) -> TextRange {
-    let pos = skip_trivia(&source_file_text(source_file), node.pos());
-    let body = node.body();
-    if body.is_some() && body.kind() == SyntaxKind::Block {
-        let start_line = get_ecma_line_of_position(source_file, body.pos());
-        let end_line = get_ecma_line_of_position(source_file, body.end());
+fn get_error_range_for_arrow_function(ast: &Ast, source_file: Node, node: Node) -> TextRange {
+    let pos = skip_trivia(&source_file_text(ast, source_file), node.pos(ast));
+    let body = node.body(ast);
+    if body.is_some() && body.kind(ast) == SyntaxKind::Block {
+        let start_line = get_ecma_line_of_position(ast, source_file, body.pos(ast));
+        let end_line = get_ecma_line_of_position(ast, source_file, body.end(ast));
         if start_line < end_line {
             // The arrow function spans multiple lines, make the error span be the first line, inclusive.
-            return TextRange::new(pos, get_ecma_end_line_position(source_file, start_line) + 1);
+            return TextRange::new(
+                pos,
+                get_ecma_end_line_position(ast, source_file, start_line) + 1,
+            );
         }
     }
-    TextRange::new(pos, node.end())
+    TextRange::new(pos, node.end(ast))
 }
 
 // Go: scanner/scanner.go:2587 GetErrorRangeForNode
-pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
+pub fn get_error_range_for_node(ast: &Ast, source_file: Node, node: Node) -> TextRange {
     let mut error_node = node;
     // PORT: the Go `fallthrough` from FunctionDeclaration/MethodDeclaration
     // into the declaration-name case is a flag here.
     let mut use_declaration_name = false;
-    match node.kind() {
+    match node.kind(ast) {
         SyntaxKind::SourceFile => {
-            let pos = skip_trivia(&source_file_text(source_file), 0);
-            if pos as usize == source_file_text(source_file).len() {
+            let pos = skip_trivia(&source_file_text(ast, source_file), 0);
+            if pos as usize == source_file_text(ast, source_file).len() {
                 return TextRange::new(0, 0);
             }
-            return get_range_of_token_at_position(source_file, pos);
+            return get_range_of_token_at_position(ast, source_file, pos);
         }
         // This list is a work in progress. Add missing node kinds to improve their error spans
         SyntaxKind::FunctionDeclaration | SyntaxKind::MethodDeclaration => {
@@ -1352,31 +1361,34 @@ pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
             use_declaration_name = true;
         }
         SyntaxKind::ClassExpression => {
-            error_node = node.name();
+            error_node = node.name(ast);
         }
         SyntaxKind::ArrowFunction => {
-            return get_error_range_for_arrow_function(source_file, node);
+            return get_error_range_for_arrow_function(ast, source_file, node);
         }
         SyntaxKind::CaseClause | SyntaxKind::DefaultClause => {
-            let start = skip_trivia(&source_file_text(source_file), node.pos());
-            let mut end = node.end();
-            let statements = node.statements();
+            let start = skip_trivia(&source_file_text(ast, source_file), node.pos(ast));
+            let mut end = node.end(ast);
+            let statements = node.statements(ast);
             if !statements.is_empty() {
-                end = statements.get(0).pos();
+                end = statements.get(0).pos(ast);
             }
             return TextRange::new(start, end);
         }
         SyntaxKind::ReturnStatement | SyntaxKind::YieldExpression => {
-            let pos = skip_trivia(&source_file_text(source_file), node.pos());
-            return get_range_of_token_at_position(source_file, pos);
+            let pos = skip_trivia(&source_file_text(ast, source_file), node.pos(ast));
+            return get_range_of_token_at_position(ast, source_file, pos);
         }
         SyntaxKind::SatisfiesExpression => {
-            let pos = skip_trivia(&source_file_text(source_file), node.expression().end());
-            return get_range_of_token_at_position(source_file, pos);
+            let pos = skip_trivia(
+                &source_file_text(ast, source_file),
+                node.expression(ast).end(ast),
+            );
+            return get_range_of_token_at_position(ast, source_file, pos);
         }
         SyntaxKind::Constructor => {
-            let sf_text = source_file_text(source_file);
-            let mut scanner = get_scanner_for_source_file(&sf_text, node.pos());
+            let sf_text = source_file_text(ast, source_file);
+            let mut scanner = get_scanner_for_source_file(&sf_text, node.pos(ast));
             let start = scanner.token_start();
             while scanner.token() != SyntaxKind::ConstructorKeyword
                 && scanner.token() != SyntaxKind::StringLiteral
@@ -1389,18 +1401,18 @@ pub fn get_error_range_for_node(source_file: Node, node: Node) -> TextRange {
         _ => {}
     }
     if use_declaration_name {
-        error_node = get_name_of_declaration(node);
+        error_node = get_name_of_declaration(ast, node);
     }
     if error_node.is_nil() {
         // If we don't have a better node, then just set the error on the first token of
         // construct.
-        return get_range_of_token_at_position(source_file, node.pos());
+        return get_range_of_token_at_position(ast, source_file, node.pos(ast));
     }
-    let mut pos = error_node.pos();
-    if !node_is_missing(error_node) {
-        pos = skip_trivia(&source_file_text(source_file), pos);
+    let mut pos = error_node.pos(ast);
+    if !node_is_missing(ast, error_node) {
+        pos = skip_trivia(&source_file_text(ast, source_file), pos);
     }
-    TextRange::new(pos, error_node.end())
+    TextRange::new(pos, error_node.end(ast))
 }
 
 // Go: scanner/scanner.go:2655 ComputeLineOfPosition
@@ -1435,7 +1447,7 @@ thread_local! {
 // per-thread cache keyed by the file index. A synthetic (transformed) source
 // file uses a per-thread cache keyed by its node. The map of a freeable file
 // version is in its store, so the guard pins the version (lsshells M3b).
-pub fn get_ecma_line_starts(source_file: Node) -> FileRef<[i32]> {
+pub fn get_ecma_line_starts(ast: &Ast, source_file: Node) -> FileRef<[i32]> {
     // All synthetic nodes share one file index, so a transformed (synthetic)
     // source file must not use the file index cache.
     if is_synthetic_node(source_file) {
@@ -1444,20 +1456,24 @@ pub fn get_ecma_line_starts(source_file: Node) -> FileRef<[i32]> {
         {
             return FileRef::Static(line_map);
         }
-        let line_map: &'static [i32] =
-            Vec::leak(compute_ecma_line_starts(&source_file_text(source_file)));
+        let line_map: &'static [i32] = Vec::leak(compute_ecma_line_starts(&source_file_text(
+            ast,
+            source_file,
+        )));
         SYNTHETIC_ECMA_LINE_MAPS.with(|maps| maps.borrow_mut().insert(source_file, line_map));
         return FileRef::Static(line_map);
     }
     let file_index = source_file.file_index();
-    if let Some(line_map) = crate::ast::store::frozen_file_ecma_line_starts(file_index) {
+    if let Some(line_map) = crate::ast::store::frozen_file_ecma_line_starts(ast, file_index) {
         return line_map;
     }
     if let Some(line_map) = ECMA_LINE_MAPS.with(|maps| maps.borrow().get(&file_index).copied()) {
         return FileRef::Static(line_map);
     }
-    let line_map: &'static [i32] =
-        Vec::leak(compute_ecma_line_starts(&source_file_text(source_file)));
+    let line_map: &'static [i32] = Vec::leak(compute_ecma_line_starts(&source_file_text(
+        ast,
+        source_file,
+    )));
     ECMA_LINE_MAPS.with(|maps| maps.borrow_mut().insert(file_index, line_map));
     FileRef::Static(line_map)
 }
@@ -1467,23 +1483,24 @@ pub fn get_ecma_line_starts(source_file: Node) -> FileRef<[i32]> {
 // PERF: lsshells M3 repair. A `FileRef` guard of a freeable file version
 // clones and drops its `Arc`; the position reads of the edited file are
 // frequent.
-fn with_ecma_line_starts<R>(source_file: Node, read: impl FnOnce(&[i32]) -> R) -> R {
+fn with_ecma_line_starts<R>(ast: &Ast, source_file: Node, read: impl FnOnce(&[i32]) -> R) -> R {
     let mut read = Some(read);
     if !is_synthetic_node(source_file)
-        && let Some(result) =
-            crate::ast::store::with_frozen_file_ecma_line_starts(source_file.file_index(), |map| {
-                (read.take().expect("the line map is read once"))(map)
-            })
+        && let Some(result) = crate::ast::store::with_frozen_file_ecma_line_starts(
+            ast,
+            source_file.file_index(),
+            |map| (read.take().expect("the line map is read once"))(map),
+        )
     {
         return result;
     }
     let read = read.take().expect("the line map is read once");
-    read(&get_ecma_line_starts(source_file))
+    read(&get_ecma_line_starts(ast, source_file))
 }
 
 // Go: scanner/scanner.go:2676 GetECMALineOfPosition
-pub fn get_ecma_line_of_position(source_file: Node, pos: i32) -> i32 {
-    with_ecma_line_starts(source_file, |line_map| {
+pub fn get_ecma_line_of_position(ast: &Ast, source_file: Node, pos: i32) -> i32 {
+    with_ecma_line_starts(ast, source_file, |line_map| {
         compute_line_of_position(line_map, pos)
     })
 }
@@ -1496,14 +1513,23 @@ pub fn get_ecma_line_of_position(source_file: Node, pos: i32) -> i32 {
 // a real U+FFFD as three single bytes in a non-Unicode pattern, as Go does,
 // and reports errors there. Go `range` reads each byte of the cut char as
 // one RuneError, which is one UTF-16 unit.
-pub fn get_ecma_line_and_utf16_character_of_position(source_file: Node, pos: i32) -> (i32, i32) {
+pub fn get_ecma_line_and_utf16_character_of_position(
+    ast: &Ast,
+    source_file: Node,
+    pos: i32,
+) -> (i32, i32) {
     // The panics of a bad `pos` come after the read, outside the line map
     // pin (`with_ecma_line_starts`).
-    let (line, line_start) = with_ecma_line_starts(source_file, |line_map| {
+    let (line, line_start) = with_ecma_line_starts(ast, source_file, |line_map| {
         let line = compute_line_of_position(line_map, pos);
         (line, usize::try_from(line).map_or(0, |line| line_map[line]))
     });
-    ecma_utf16_character_of_line_position(&source_file_text(source_file), line, line_start, pos)
+    ecma_utf16_character_of_line_position(
+        &source_file_text(ast, source_file),
+        line,
+        line_start,
+        pos,
+    )
 }
 
 /// The Go panic of `text[i:pos]` (the slice in Go
@@ -1561,8 +1587,12 @@ fn ecma_utf16_character_of_line_position(
 // Go: scanner/scanner.go:2695 GetECMALineAndByteOffsetOfPosition
 // GetECMALineAndByteOffsetOfPosition returns the 0-based line number and the
 // raw UTF-8 byte offset from the start of that line for the given byte position.
-pub fn get_ecma_line_and_byte_offset_of_position(source_file: Node, pos: i32) -> (i32, i32) {
-    with_ecma_line_starts(source_file, |line_map| {
+pub fn get_ecma_line_and_byte_offset_of_position(
+    ast: &Ast,
+    source_file: Node,
+    pos: i32,
+) -> (i32, i32) {
+    with_ecma_line_starts(ast, source_file, |line_map| {
         let line = compute_line_of_position(line_map, pos);
         let byte_offset = pos - line_map[line as usize];
         (line, byte_offset)
@@ -1570,9 +1600,9 @@ pub fn get_ecma_line_and_byte_offset_of_position(source_file: Node, pos: i32) ->
 }
 
 // Go: scanner/scanner.go:2702 GetECMAEndLinePosition
-pub fn get_ecma_end_line_position(source_file: Node, line: i32) -> i32 {
-    let text = source_file_text(source_file);
-    let mut pos = get_ecma_line_starts(source_file)[line as usize] as usize;
+pub fn get_ecma_end_line_position(ast: &Ast, source_file: Node, line: i32) -> i32 {
+    let text = source_file_text(ast, source_file);
+    let mut pos = get_ecma_line_starts(ast, source_file)[line as usize] as usize;
     loop {
         let (ch, size) = decode_rune_at(&text, pos);
         if size == 0 || is_line_break(ch) {
@@ -1611,33 +1641,39 @@ fn token_is_identifier_or_keyword(token: SyntaxKind) -> bool {
 }
 
 // Go: scanner/utilities.go:18 IdentifierToKeywordKind
-pub fn identifier_to_keyword_kind(node: Node) -> SyntaxKind {
-    text_to_keyword(node.text())
+pub fn identifier_to_keyword_kind(ast: &Ast, node: Node) -> SyntaxKind {
+    text_to_keyword(node.text(ast))
 }
 
 // Go: scanner/utilities.go:22 GetSourceTextOfNodeFromSourceFile
 pub fn get_source_text_of_node_from_source_file(
+    ast: &Ast,
     source_file: Node,
     node: Node,
     include_trivia: bool,
 ) -> String {
-    get_text_of_node_from_source_text(&source_file_text(source_file), node, include_trivia)
+    get_text_of_node_from_source_text(
+        ast,
+        &source_file_text(ast, source_file),
+        node,
+        include_trivia,
+    )
 }
 
 // Go: scanner/utilities.go:26 isJSDocTypeExpressionOrChild
-fn is_js_doc_type_expression_or_child(node: Node) -> bool {
-    if is_js_doc_type_expression(node) {
+fn is_js_doc_type_expression_or_child(ast: &Ast, node: Node) -> bool {
+    if is_js_doc_type_expression(ast, node) {
         return true;
     }
-    if !node.flags().intersects(NodeFlags::JS_DOC) {
+    if !node.flags(ast).intersects(NodeFlags::JS_DOC) {
         return false;
     }
     let mut current = node;
     while current.is_some() {
-        if is_type_node(current) {
+        if is_type_node(ast, current) {
             return true;
         }
-        current = current.parent();
+        current = current.parent(ast);
     }
     false
 }
@@ -1676,47 +1712,49 @@ fn strip_leading_js_doc_comment(line: &str) -> &str {
 
 // Go: scanner/utilities.go:72 GetTextOfNodeFromSourceText
 pub fn get_text_of_node_from_source_text(
+    ast: &Ast,
     source_text: &str,
     node: Node,
     include_trivia: bool,
 ) -> String {
-    if node_is_missing(node) {
+    if node_is_missing(ast, node) {
         return String::new();
     }
-    let mut pos = node.pos();
+    let mut pos = node.pos(ast);
     if !include_trivia {
         pos = skip_trivia(source_text, pos);
     }
     // PORT: a node of a JSDoc comment that ends the file inside a char can
     // start or end inside that char (parser `jsdoc_text_cut`). Go slices the
     // bytes there; `go_cut_slice` keeps the cut bytes as Go does.
-    let mut text = go_cut_slice(source_text, pos as usize, node.end() as usize);
-    if is_js_doc_type_expression_or_child(node) {
+    let mut text = go_cut_slice(source_text, pos as usize, node.end(ast) as usize);
+    if is_js_doc_type_expression_or_child(ast, node) {
         text = Cow::Owned(normalize_js_doc_type_source_text(&text));
     }
     text.into_owned()
 }
 
 // Go: scanner/utilities.go:102 GetTextOfNode
-pub fn get_text_of_node(node: Node) -> String {
+pub fn get_text_of_node(ast: &Ast, node: Node) -> String {
     get_source_text_of_node_from_source_file(
-        get_source_file_of_node(node),
+        ast,
+        get_source_file_of_node(ast, node),
         node,
         false, /*includeTrivia*/
     )
 }
 
 // Go: scanner/utilities.go:106 GetTextOfJSDocComment
-pub fn get_text_of_js_doc_comment(comment: NodeList) -> String {
+pub fn get_text_of_js_doc_comment(ast: &Ast, comment: NodeList) -> String {
     if comment.is_nil() {
         return String::new();
     }
     let mut b = String::new();
-    for n in comment.nodes().iter() {
-        match n.kind() {
-            SyntaxKind::JsDocText => b.push_str(n.text()),
+    for n in comment.nodes(ast).iter() {
+        match n.kind(ast) {
+            SyntaxKind::JsDocText => b.push_str(n.text(ast)),
             SyntaxKind::JsDocLink | SyntaxKind::JsDocLinkCode | SyntaxKind::JsDocLinkPlain => {
-                b.push_str(&get_text_of_node(n));
+                b.push_str(&get_text_of_node(ast, n));
             }
             _ => {}
         }
@@ -1726,11 +1764,11 @@ pub fn get_text_of_js_doc_comment(comment: NodeList) -> String {
 }
 
 // Go: scanner/utilities.go:122 DeclarationNameToString
-pub fn declaration_name_to_string(name: Node) -> String {
-    if name.is_nil() || name.pos() == name.end() {
+pub fn declaration_name_to_string(ast: &Ast, name: Node) -> String {
+    if name.is_nil() || name.pos(ast) == name.end(ast) {
         return "(Missing)".to_string();
     }
-    get_text_of_node(name)
+    get_text_of_node(ast, name)
 }
 
 // Go: scanner/utilities.go:129 IsIdentifierText
@@ -4504,8 +4542,10 @@ mod position_panic_tests {
     // Go, not with a Rust index panic.
     #[test]
     fn a_position_out_of_the_text_panics_as_go() {
+        let ast = Ast::registry();
         let text = "let a = 1;\nlet é = 2;\n";
         let file = parse_source_file(
+            ast,
             &SourceFileParseOptions {
                 file_name: "/a.ts".to_string(),
                 path: Path("/a.ts".to_string()),
@@ -4518,7 +4558,7 @@ mod position_panic_tests {
         let line_map = compute_ecma_line_starts(text);
         let both = |pos: i32| {
             let node = go_panic_text(move || {
-                get_ecma_line_and_utf16_character_of_position(file, pos);
+                get_ecma_line_and_utf16_character_of_position(ast, file, pos);
             });
             let line_map = line_map.clone();
             let plain = go_panic_text(move || {
@@ -4533,7 +4573,7 @@ mod position_panic_tests {
             "runtime error: slice bounds out of range [:30] with length 23"
         );
         assert_eq!(
-            get_ecma_line_and_utf16_character_of_position(file, 23),
+            get_ecma_line_and_utf16_character_of_position(ast, file, 23),
             (2, 0)
         );
         assert_eq!(

@@ -18,13 +18,16 @@ use crate::frontend::prelude::*;
 /// same header twice. Any other node takes those two reads.
 // PERF: parsefast2. Go reads two fields; each read is a store access here.
 #[inline]
-pub(crate) fn parsed_kind_and_flags(node: Node) -> (SyntaxKind, NodeFlags) {
-    match crate::ast::active_store_header(node) {
+pub(crate) fn parsed_kind_and_flags(ast: &Ast, node: Node) -> (SyntaxKind, NodeFlags) {
+    match crate::ast::active_store_header(ast, node) {
         Some(header) => {
-            debug_assert_eq!((header.kind, header.flags), (node.kind(), node.flags()));
+            debug_assert_eq!(
+                (header.kind, header.flags),
+                (node.kind(ast), node.flags(ast))
+            );
             (header.kind, header.flags)
         }
-        None => (node.kind(), node.flags()),
+        None => (node.kind(ast), node.flags(ast)),
     }
 }
 
@@ -39,12 +42,13 @@ pub(crate) fn parsed_kind_and_flags(node: Node) -> (SyntaxKind, NodeFlags) {
 // PORT: Go appends to the `commentRanges` slice and filters it in place
 // (`slices.DeleteFunc`). Here the vector is taken by value and returned.
 pub fn get_js_doc_comment_ranges(
+    ast: &Ast,
     f: &NodeFactory,
     mut comment_ranges: Vec<CommentRange>,
     node: Node,
     text: &str,
 ) -> Vec<CommentRange> {
-    match node.kind() {
+    match node.kind(ast) {
         SyntaxKind::Parameter
         | SyntaxKind::TypeParameter
         | SyntaxKind::FunctionExpression
@@ -52,11 +56,11 @@ pub fn get_js_doc_comment_ranges(
         | SyntaxKind::ParenthesizedExpression
         | SyntaxKind::VariableDeclaration
         | SyntaxKind::ExportSpecifier => {
-            comment_ranges.extend(get_trailing_comment_ranges(f, text, node.pos()));
-            comment_ranges.extend(get_leading_comment_ranges(f, text, node.pos()));
+            comment_ranges.extend(get_trailing_comment_ranges(f, text, node.pos(ast)));
+            comment_ranges.extend(get_leading_comment_ranges(f, text, node.pos(ast)));
         }
         _ => {
-            comment_ranges.extend(get_leading_comment_ranges(f, text, node.pos()));
+            comment_ranges.extend(get_leading_comment_ranges(f, text, node.pos(ast)));
         }
     }
     // Keep if the comment starts with '/**' but not if it is '/**/'
@@ -64,7 +68,7 @@ pub fn get_js_doc_comment_ranges(
     comment_ranges.retain(|comment| {
         let comment_start = comment.pos();
         let comment_len = comment.end() - comment_start;
-        !(comment.end() > node.end()
+        !(comment.end() > node.end(ast)
             || comment_len < 4
             || bytes[(comment_start + 1) as usize] != b'*'
             || bytes[(comment_start + 2) as usize] != b'*'
@@ -145,10 +149,11 @@ fn is_file_forced_to_be_module_by_format(file_name: &str, metadata: &SourceFileM
 // PORT: Go takes `*ast.SourceFile`. The SourceFile fields live in
 // `ParsedSourceFile` (plan contract 6).
 pub fn set_external_module_indicator(
+    ast: &Ast,
     file: &mut ParsedSourceFile,
     opts: ExternalModuleIndicatorOptions,
 ) {
-    file.external_module_indicator = get_external_module_indicator(file, opts);
+    file.external_module_indicator = get_external_module_indicator(ast, file, opts);
 }
 
 thread_local! {
@@ -167,6 +172,7 @@ pub(crate) fn module_indicator_options_read() -> bool {
 
 // Go: ast/parseoptions.go:60 getExternalModuleIndicator
 fn get_external_module_indicator(
+    ast: &Ast,
     file: &ParsedSourceFile,
     opts: ExternalModuleIndicatorOptions,
 ) -> Node {
@@ -174,7 +180,7 @@ fn get_external_module_indicator(
         return Node::NIL;
     }
 
-    let node = is_file_probably_external_module(file.root);
+    let node = is_file_probably_external_module(ast, file.root);
     if node.is_some() {
         return node;
     }
@@ -193,46 +199,46 @@ fn get_external_module_indicator(
 
 // Go: ast/parseoptions.go:86 isFileProbablyExternalModule
 // PORT: takes the SourceFile node.
-fn is_file_probably_external_module(source_file: Node) -> Node {
-    for statement in source_file.statements().iter() {
-        if is_an_external_module_indicator_node(statement) {
+fn is_file_probably_external_module(ast: &Ast, source_file: Node) -> Node {
+    for statement in source_file.statements(ast).iter() {
+        if is_an_external_module_indicator_node(ast, statement) {
             return statement;
         }
     }
-    get_import_meta_if_necessary(source_file)
+    get_import_meta_if_necessary(ast, source_file)
 }
 
 // Go: ast/parseoptions.go:95 isAnExternalModuleIndicatorNode
-fn is_an_external_module_indicator_node(node: Node) -> bool {
-    has_syntactic_modifier(node, ModifierFlags::EXPORT)
-        || is_import_equals_declaration(node)
-            && is_external_module_reference(node.module_reference())
-        || is_import_declaration(node)
-        || is_export_assignment(node)
-        || is_export_declaration(node)
+fn is_an_external_module_indicator_node(ast: &Ast, node: Node) -> bool {
+    has_syntactic_modifier(ast, node, ModifierFlags::EXPORT)
+        || is_import_equals_declaration(ast, node)
+            && is_external_module_reference(ast, node.module_reference(ast))
+        || is_import_declaration(ast, node)
+        || is_export_assignment(ast, node)
+        || is_export_declaration(ast, node)
 }
 
 // Go: ast/parseoptions.go:101 getImportMetaIfNecessary
-fn get_import_meta_if_necessary(source_file: Node) -> Node {
+fn get_import_meta_if_necessary(ast: &Ast, source_file: Node) -> Node {
     if source_file
-        .flags()
+        .flags(ast)
         .intersects(NodeFlags::POSSIBLY_CONTAINS_IMPORT_META)
     {
-        return find_child_node(source_file, is_import_meta);
+        return find_child_node(ast, source_file, is_import_meta);
     }
     Node::NIL
 }
 
 // Go: ast/parseoptions.go:108 findChildNode
-fn find_child_node(root: Node, check: fn(Node) -> bool) -> Node {
-    fn visit(node: Node, check: fn(Node) -> bool, result: &mut Node) -> bool {
-        if check(node) {
+fn find_child_node(ast: &Ast, root: Node, check: fn(&Ast, Node) -> bool) -> Node {
+    fn visit(ast: &Ast, node: Node, check: fn(&Ast, Node) -> bool, result: &mut Node) -> bool {
+        if check(ast, node) {
             *result = node;
             return true;
         }
-        node.for_each_child(|child| visit(child, check, result))
+        node.for_each_child(ast, |child| visit(ast, child, check, result))
     }
     let mut result = Node::NIL;
-    visit(root, check, &mut result);
+    visit(ast, root, check, &mut result);
     result
 }

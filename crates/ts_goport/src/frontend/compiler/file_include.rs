@@ -110,14 +110,15 @@ pub struct ReferenceFileLocation {
 impl ReferenceFileLocation {
     // Go: fileInclude.go:52 (*referenceFileLocation).text
     #[must_use]
-    pub fn text(&self) -> String {
+    pub fn text(&self, ast: &Ast) -> String {
         if !self.node.is_nil() {
-            if !node_is_synthesized(self.node) {
+            if !node_is_synthesized(ast, self.node) {
                 let text = self.file.text();
-                text[skip_trivia(text, self.node.loc().pos()) as usize..self.node.end() as usize]
+                text[skip_trivia(text, self.node.loc(ast).pos()) as usize
+                    ..self.node.end(ast) as usize]
                     .to_string()
             } else {
-                format!("\"{}\"", self.node.text())
+                format!("\"{}\"", self.node.text(ast))
             }
         } else {
             let range = self
@@ -131,13 +132,21 @@ impl ReferenceFileLocation {
 
     // Go: fileInclude.go:64 (*referenceFileLocation).diagnosticAt
     #[must_use]
-    pub fn diagnostic_at(&self, message: &'static Message, args: Vec<String>) -> Diagnostic {
+    pub fn diagnostic_at(
+        &self,
+        ast: &Ast,
+        message: &'static Message,
+        args: Vec<String>,
+    ) -> Diagnostic {
         if !self.node.is_nil() {
             new_diagnostic(
                 self.file.root,
                 TextRange::new(
-                    skip_trivia(&source_file_text(self.file.root), self.node.loc().pos()),
-                    self.node.end(),
+                    skip_trivia(
+                        &source_file_text(ast, self.file.root),
+                        self.node.loc(ast).pos(),
+                    ),
+                    self.node.end(ast),
                 ),
                 message,
                 args,
@@ -192,7 +201,11 @@ impl FileIncludeReason {
     // PORT: Go dereferences a nil file or resolution and panics; `expect`
     // does the same.
     #[must_use]
-    pub fn get_referenced_location(&self, program: &NewProgram) -> ReferenceFileLocation {
+    pub fn get_referenced_location(
+        &self,
+        ast: &Ast,
+        program: &NewProgram,
+    ) -> ReferenceFileLocation {
         let ref_ = self.as_referenced_file_data();
         let file = program
             .get_source_file_by_path(&ref_.file)
@@ -205,7 +218,7 @@ impl FileIncludeReason {
                 } else {
                     let mut aug_index = file.imports.len();
                     for imp in &file.module_augmentations {
-                        if imp.kind() == SyntaxKind::StringLiteral {
+                        if imp.kind(ast) == SyntaxKind::StringLiteral {
                             if aug_index == ref_.index {
                                 specifier = *imp;
                                 break;
@@ -215,7 +228,7 @@ impl FileIncludeReason {
                     }
                 }
                 let resolution = program
-                    .get_resolved_module_from_module_specifier(&*file, specifier)
+                    .get_resolved_module_from_module_specifier(ast, &*file, specifier)
                     .expect("import reason without a resolved module");
                 ReferenceFileLocation {
                     file,
@@ -265,6 +278,7 @@ impl FileIncludeReason {
     // (processingDiagnostic.go:95). The key holds `relative_to`.
     pub fn to_diagnostic(
         &self,
+        ast: &Ast,
         program: &NewProgram,
         relative_file_name: bool,
         relative_to: &str,
@@ -279,7 +293,7 @@ impl FileIncludeReason {
             return diagnostic.clone();
         }
         // PORT: the borrow is released while the diagnostic is computed.
-        let diagnostic = self.compute_diagnostic(program, &|file_name: &str| {
+        let diagnostic = self.compute_diagnostic(ast, program, &|file_name: &str| {
             if relative_file_name {
                 return relative_file_name_from_directory(relative_to, file_name, program);
             }
@@ -296,11 +310,12 @@ impl FileIncludeReason {
     #[must_use]
     pub fn compute_diagnostic(
         &self,
+        ast: &Ast,
         program: &NewProgram,
         to_file_name: &dyn Fn(&str) -> String,
     ) -> Diagnostic {
         if self.is_referenced_file() {
-            return self.compute_reference_file_diagnostic(program, to_file_name);
+            return self.compute_reference_file_diagnostic(ast, program, to_file_name);
         }
         match self.kind {
             FileIncludeKind::ROOT_FILE => {
@@ -345,14 +360,15 @@ impl FileIncludeReason {
     #[must_use]
     pub fn compute_reference_file_diagnostic(
         &self,
+        ast: &Ast,
         program: &NewProgram,
         to_file_name: &dyn Fn(&str) -> String,
     ) -> Diagnostic {
         let reference_location = program
             .processed_files
             .include_processor
-            .get_reference_location(self, program);
-        let reference_text = reference_location.text();
+            .get_reference_location(ast, self, program);
+        let reference_text = reference_location.text(ast);
         let file_name = to_file_name(reference_location.file.file_name());
         let has_package_id = !reference_location.package_id.name.is_empty();
         match self.kind {
@@ -405,9 +421,9 @@ impl FileIncludeReason {
     // Go: fileInclude.go:258 (*FileIncludeReason).toRelatedInfo
     // PORT: Go nil is `None`.
     #[must_use]
-    pub fn to_related_info(&self, program: &NewProgram) -> Option<Diagnostic> {
+    pub fn to_related_info(&self, ast: &Ast, program: &NewProgram) -> Option<Diagnostic> {
         if self.is_referenced_file() {
-            return self.compute_reference_file_related_info(program);
+            return self.compute_reference_file_related_info(ast, program);
         }
         // PORT: Go's other reasons point into the configuration file; there
         // is none (D-049).
@@ -416,24 +432,36 @@ impl FileIncludeReason {
 
     // Go: fileInclude.go:303 (*FileIncludeReason).computeReferenceFileRelatedInfo
     #[must_use]
-    pub fn compute_reference_file_related_info(&self, program: &NewProgram) -> Option<Diagnostic> {
+    pub fn compute_reference_file_related_info(
+        &self,
+        ast: &Ast,
+        program: &NewProgram,
+    ) -> Option<Diagnostic> {
         let reference_location = program
             .processed_files
             .include_processor
-            .get_reference_location(self, program);
+            .get_reference_location(ast, self, program);
         Some(match self.kind {
-            FileIncludeKind::IMPORT => {
-                reference_location.diagnostic_at(diag::File_is_included_via_import_here, args![])
-            }
-            FileIncludeKind::REFERENCE_FILE => {
-                reference_location.diagnostic_at(diag::File_is_included_via_reference_here, args![])
-            }
+            FileIncludeKind::IMPORT => reference_location.diagnostic_at(
+                ast,
+                diag::File_is_included_via_import_here,
+                args![],
+            ),
+            FileIncludeKind::REFERENCE_FILE => reference_location.diagnostic_at(
+                ast,
+                diag::File_is_included_via_reference_here,
+                args![],
+            ),
             FileIncludeKind::TYPE_REFERENCE_DIRECTIVE => reference_location.diagnostic_at(
+                ast,
                 diag::File_is_included_via_type_library_reference_here,
                 args![],
             ),
-            FileIncludeKind::LIB_REFERENCE_DIRECTIVE => reference_location
-                .diagnostic_at(diag::File_is_included_via_library_reference_here, args![]),
+            FileIncludeKind::LIB_REFERENCE_DIRECTIVE => reference_location.diagnostic_at(
+                ast,
+                diag::File_is_included_via_library_reference_here,
+                args![],
+            ),
             _ => panic!("unknown reason: {}", self.kind.0),
         })
     }

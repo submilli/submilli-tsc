@@ -14,6 +14,7 @@ use super::util::*;
 // PORT: `checker` is `&mut` because the Rust checker methods take `&mut self`.
 #[allow(clippy::too_many_arguments)]
 pub fn get_module_specifiers(
+    ast: &'static Ast,
     module_symbol: SymbolId,
     checker: &mut dyn CheckerShape,
     compiler_options: &CompilerOptions,
@@ -24,6 +25,7 @@ pub fn get_module_specifiers(
     for_auto_imports: bool,
 ) -> ModuleSpecifiersResult {
     get_module_specifiers_with_info(
+        ast,
         module_symbol,
         checker,
         compiler_options,
@@ -38,6 +40,7 @@ pub fn get_module_specifiers(
 // Go: modulespecifiers/specifiers.go:41 GetModuleSpecifiersWithInfo
 #[allow(clippy::too_many_arguments)]
 pub fn get_module_specifiers_with_info(
+    ast: &'static Ast,
     module_symbol: SymbolId,
     checker: &mut dyn CheckerShape,
     compiler_options: &CompilerOptions,
@@ -47,7 +50,7 @@ pub fn get_module_specifiers_with_info(
     options: ModuleSpecifierOptions,
     for_auto_imports: bool,
 ) -> ModuleSpecifiersResult {
-    let ambient = try_get_module_name_from_ambient_module(module_symbol, checker);
+    let ambient = try_get_module_name_from_ambient_module(ast, module_symbol, checker);
     if !ambient.name.is_empty() {
         if for_auto_imports
             && is_excluded_by_regex(
@@ -68,7 +71,7 @@ pub fn get_module_specifiers_with_info(
         };
     }
 
-    let module_source_file = get_source_file_of_module(checker.symbols(), module_symbol);
+    let module_source_file = get_source_file_of_module(ast, checker.symbols(), module_symbol);
     if module_source_file.is_nil() {
         return ModuleSpecifiersResult::default();
     }
@@ -77,9 +80,10 @@ pub fn get_module_specifiers_with_info(
     // output of a project reference
     // (`GetSourceOfProjectReferenceIfOutputIncluded`); DEL-012 deleted
     // project references.
-    let module_file_name = source_file_info(module_source_file).file_name.clone();
+    let module_file_name = source_file_info(ast, module_source_file).file_name.clone();
 
     let (specifiers, kind) = get_module_specifiers_for_file_with_info(
+        ast,
         importing_source_file,
         &module_file_name,
         compiler_options,
@@ -97,6 +101,7 @@ pub fn get_module_specifiers_with_info(
 
 // Go: modulespecifiers/specifiers.go:79 GetModuleSpecifiersForFileWithInfo
 pub fn get_module_specifiers_for_file_with_info(
+    ast: &'static Ast,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
     module_file_name: &str,
     compiler_options: &CompilerOptions,
@@ -108,7 +113,7 @@ pub fn get_module_specifiers_for_file_with_info(
     // PORT: see `GetSourceOfProjectReferenceIfOutputIncluded` above.
     let module_paths = get_all_module_paths_worker(
         &get_info(
-            &source_file_info(importing_source_file.node()).file_name,
+            &source_file_info(ast, importing_source_file.node()).file_name,
             host,
         ),
         module_file_name,
@@ -118,6 +123,7 @@ pub fn get_module_specifiers_for_file_with_info(
     );
 
     compute_module_specifiers(
+        ast,
         &module_paths,
         compiler_options,
         importing_source_file,
@@ -137,17 +143,18 @@ struct AmbientModuleInfo {
 
 // Go: modulespecifiers/specifiers.go:112 tryGetModuleNameFromAmbientModule
 fn try_get_module_name_from_ambient_module(
+    ast: &Ast,
     module_symbol: SymbolId,
     checker: &mut dyn CheckerShape,
 ) -> AmbientModuleInfo {
     let declarations = checker.symbols().sym(module_symbol).declarations.clone();
     for decl in &declarations {
-        if is_module_with_string_literal_name(*decl)
-            && (!is_module_augmentation_external(*decl)
-                || !tspath::is_external_module_name_relative(decl.name().text()))
+        if is_module_with_string_literal_name(ast, *decl)
+            && (!is_module_augmentation_external(ast, *decl)
+                || !tspath::is_external_module_name_relative(decl.name(ast).text(ast)))
         {
             return AmbientModuleInfo {
-                name: decl.name().text().to_string(),
+                name: decl.name(ast).text(ast).to_string(),
                 symbol: module_symbol,
             };
         }
@@ -164,21 +171,22 @@ fn try_get_module_name_from_ambient_module(
      */
     // `import {c} from "m";` is valid, in which case, `moduleSymbol` is "ns", but the module name should be "m"
     for d in declarations {
-        if !is_module_declaration(d) {
+        if !is_module_declaration(ast, d) {
             continue;
         }
 
-        let possible_container = find_ancestor(d, is_module_with_string_literal_name);
+        let possible_container =
+            find_ancestor(ast, d, |n| is_module_with_string_literal_name(ast, n));
         if possible_container.is_nil()
-            || possible_container.parent().is_nil()
-            || !is_source_file(possible_container.parent())
+            || possible_container.parent(ast).is_nil()
+            || !is_source_file(ast, possible_container.parent(ast))
         {
             continue;
         }
 
         let symbols = checker.symbols();
         let sym = symbols.get(
-            symbols.sym(possible_container.symbol()).exports,
+            symbols.sym(possible_container.symbol(ast)).exports,
             INTERNAL_SYMBOL_NAME_EXPORT_EQUALS,
         );
         if sym.is_nil() {
@@ -186,11 +194,12 @@ fn try_get_module_name_from_ambient_module(
         }
         let export_assignment_decl = symbols.sym(sym).value_declaration;
         if export_assignment_decl.is_nil()
-            || export_assignment_decl.kind() != SyntaxKind::ExportAssignment
+            || export_assignment_decl.kind(ast) != SyntaxKind::ExportAssignment
         {
             continue;
         }
-        let mut export_symbol = checker.get_symbol_at_location(export_assignment_decl.expression());
+        let mut export_symbol =
+            checker.get_symbol_at_location(export_assignment_decl.expression(ast));
         if export_symbol.is_nil() {
             continue;
         }
@@ -203,10 +212,10 @@ fn try_get_module_name_from_ambient_module(
             export_symbol = checker.get_aliased_symbol(export_symbol);
         }
         // TODO: Possible strada bug - isn't this insufficient in the presence of merge symbols?
-        if export_symbol == d.symbol() {
+        if export_symbol == d.symbol(ast) {
             return AmbientModuleInfo {
-                name: possible_container.name().text().to_string(),
-                symbol: possible_container.symbol(),
+                name: possible_container.name(ast).text(ast).to_string(),
+                symbol: possible_container.symbol(ast),
             };
         }
     }
@@ -442,6 +451,7 @@ pub fn get_each_file_name_of_module(
 
 // Go: modulespecifiers/specifiers.go:352 computeModuleSpecifiers
 fn compute_module_specifiers(
+    ast: &'static Ast,
     module_paths: &[ModulePath],
     compiler_options: &CompilerOptions,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
@@ -450,8 +460,9 @@ fn compute_module_specifiers(
     options: ModuleSpecifierOptions,
     for_auto_import: bool,
 ) -> (Vec<String>, ResultKind) {
-    let info = get_info(&importing_source_file.file_name(), host);
+    let info = get_info(&importing_source_file.file_name(ast), host);
     let preferences = get_module_specifier_preferences(
+        ast,
         user_preferences,
         compiler_options,
         importing_source_file,
@@ -459,7 +470,7 @@ fn compute_module_specifiers(
     );
 
     let mut existing_specifier = String::new();
-    let imports = importing_source_file.imports();
+    let imports = importing_source_file.imports(ast);
     for module_path in module_paths {
         let target_path = tspath::to_path(
             &module_path.file_name,
@@ -469,6 +480,7 @@ fn compute_module_specifiers(
         let mut existing_import = Node::NIL;
         for import_specifier in &imports {
             let resolved_module = host.get_resolved_module_from_module_specifier(
+                ast,
                 importing_source_file.node(),
                 *import_specifier,
             );
@@ -482,17 +494,20 @@ fn compute_module_specifiers(
         }
         if existing_import.is_some() {
             if preferences.relative_preference == RelativePreferenceKind::NonRelative
-                && tspath::path_is_relative(existing_import.text())
+                && tspath::path_is_relative(existing_import.text(ast))
             {
                 // If the preference is for non-relative and the module specifier is relative, ignore it
                 continue;
             }
-            let existing_mode =
-                host.get_mode_for_usage_location(importing_source_file.node(), existing_import);
+            let existing_mode = host.get_mode_for_usage_location(
+                ast,
+                importing_source_file.node(),
+                existing_import,
+            );
             let mut target_mode = options.override_import_mode;
             if target_mode == RESOLUTION_MODE_NONE {
                 target_mode =
-                    host.get_default_resolution_mode_for_file(importing_source_file.node());
+                    host.get_default_resolution_mode_for_file(ast, importing_source_file.node());
             }
             if existing_mode != target_mode
                 && existing_mode != RESOLUTION_MODE_NONE
@@ -501,7 +516,7 @@ fn compute_module_specifiers(
                 // If the candidate import mode doesn't match the mode we're generating for, don't consider it
                 continue;
             }
-            existing_specifier = existing_import.text().to_string();
+            existing_specifier = existing_import.text(ast).to_string();
             break;
         }
     }
@@ -528,6 +543,7 @@ fn compute_module_specifiers(
         let mut specifier = String::new();
         if module_path.is_in_node_modules {
             specifier = try_get_module_name_as_node_module(
+                ast,
                 module_path,
                 &info,
                 importing_source_file,
@@ -546,7 +562,8 @@ fn compute_module_specifiers(
 
         let mut import_mode = options.override_import_mode;
         if import_mode == RESOLUTION_MODE_NONE {
-            import_mode = host.get_default_resolution_mode_for_file(importing_source_file.node());
+            import_mode =
+                host.get_default_resolution_mode_for_file(ast, importing_source_file.node());
         }
         let local = get_local_module_specifier(
             &module_path.file_name,
@@ -963,6 +980,7 @@ fn try_get_module_name_from_root_dirs(
 // Go: modulespecifiers/specifiers.go:745 tryGetModuleNameAsNodeModule
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_get_module_name_as_node_module(
+    ast: &'static Ast,
     path_obj: &ModulePath,
     info: &Info,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
@@ -1005,7 +1023,7 @@ pub(crate) fn try_get_module_name_as_node_module(
 
     // Simplify the full file path to something that can be resolved by Node.
     let preferences =
-        get_module_specifier_preferences(user_preferences, options, importing_source_file, "");
+        get_module_specifier_preferences(ast, user_preferences, options, importing_source_file, "");
     let allowed_endings = (preferences.get_allowed_endings_in_preferred_order)();
 
     let mut module_specifier = path_obj.file_name.clone();
@@ -1030,6 +1048,7 @@ pub(crate) fn try_get_module_name_as_node_module(
             current_parts.package_root_index = package_root_index;
             // If the module could be imported by a directory name, use that directory's name
             let pkg_json_results = try_directory_with_package_json(
+                ast,
                 current_parts,
                 parts.package_root_index,
                 path_obj,
@@ -1100,6 +1119,7 @@ struct PkgJsonDirAttemptResult {
 // ts#64544: `package_base_root_index` is the package root of the module
 // (`parts.PackageRootIndex` before the loop), for the index file name check.
 fn try_directory_with_package_json(
+    ast: &Ast,
     parts: NodeModulePathParts,
     package_base_root_index: isize,
     path_obj: &ModulePath,
@@ -1139,7 +1159,7 @@ fn try_directory_with_package_json(
 
     let mut import_mode = override_mode;
     if import_mode == RESOLUTION_MODE_NONE {
-        import_mode = host.get_default_resolution_mode_for_file(importing_source_file.node());
+        import_mode = host.get_default_resolution_mode_for_file(ast, importing_source_file.node());
     }
 
     let package_json_content = package_json.get_contents();
@@ -1896,6 +1916,7 @@ fn try_get_module_name_from_exports_or_imports(
 // just to get its `impliedNodeFormat` and to detect certain preferences from existing import module
 // specifiers.
 pub fn get_module_specifier(
+    ast: &'static Ast,
     compiler_options: &CompilerOptions,
     host: &dyn ModuleSpecifierGenerationHost,
     importing_source_file: Node, // !!! | FutureSourceFile
@@ -1905,6 +1926,7 @@ pub fn get_module_specifier(
     options: ModuleSpecifierOptions,
 ) -> String {
     get_module_specifier_with_preferences(
+        ast,
         compiler_options,
         host,
         importing_source_file,
@@ -1919,6 +1941,7 @@ pub fn get_module_specifier(
 // Go: modulespecifiers/specifiers.go:1390 UpdateModuleSpecifier
 #[allow(clippy::too_many_arguments)]
 pub fn update_module_specifier(
+    ast: &'static Ast,
     compiler_options: &CompilerOptions,
     host: &dyn ModuleSpecifierGenerationHost,
     importing_source_file: Node,
@@ -1929,6 +1952,7 @@ pub fn update_module_specifier(
     options: ModuleSpecifierOptions,
 ) -> String {
     get_module_specifier_with_preferences(
+        ast,
         compiler_options,
         host,
         importing_source_file,
@@ -1943,6 +1967,7 @@ pub fn update_module_specifier(
 // Go: modulespecifiers/specifiers.go:1412 getModuleSpecifierWithPreferences
 #[allow(clippy::too_many_arguments)]
 fn get_module_specifier_with_preferences(
+    ast: &'static Ast,
     compiler_options: &CompilerOptions,
     host: &dyn ModuleSpecifierGenerationHost,
     importing_source_file: Node, // !!! | FutureSourceFile
@@ -1962,6 +1987,7 @@ fn get_module_specifier_with_preferences(
         options,
     );
     let preferences = get_module_specifier_preferences(
+        ast,
         user_preferences,
         compiler_options,
         &importing_source_file,
@@ -1970,11 +1996,12 @@ fn get_module_specifier_with_preferences(
 
     let mut resolution_mode = options.override_import_mode;
     if resolution_mode == RESOLUTION_MODE_NONE {
-        resolution_mode = host.get_default_resolution_mode_for_file(importing_source_file);
+        resolution_mode = host.get_default_resolution_mode_for_file(ast, importing_source_file);
     }
 
     for module_path in &module_paths {
         let first_defined = try_get_module_name_as_node_module(
+            ast,
             module_path,
             &info,
             &importing_source_file,
@@ -2038,11 +2065,12 @@ mod tests {
         fn get_package_json_info(&self, _pkg_json_path: &str) -> Option<Arc<InfoCacheEntry>> {
             unreachable!()
         }
-        fn get_default_resolution_mode_for_file(&self, _file: Node) -> ResolutionMode {
+        fn get_default_resolution_mode_for_file(&self, ast: &Ast, _file: Node) -> ResolutionMode {
             unreachable!()
         }
         fn get_resolved_module_from_module_specifier(
             &self,
+            ast: &Ast,
             _file: Node,
             _module_specifier: Node,
         ) -> Option<ResolvedModule> {
@@ -2050,6 +2078,7 @@ mod tests {
         }
         fn get_mode_for_usage_location(
             &self,
+            ast: &Ast,
             _file: Node,
             _module_specifier: Node,
         ) -> ResolutionMode {

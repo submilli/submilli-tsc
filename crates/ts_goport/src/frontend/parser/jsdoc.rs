@@ -34,28 +34,29 @@ use crate::frontend::prelude::*;
 // the heap like any other node). Go `getParser`/`putParser` pooling is not
 // ported.
 pub fn parse_js_doc_for_node(
+    ast: &'static Ast,
     opts: &SourceFileParseOptions,
     source_text: &str,
     script_kind: ScriptKind,
     node: Node,
 ) -> Vec<Node> {
     let jsdoc_cut_text = std::cell::OnceCell::new();
-    let mut p = new_parser();
+    let mut p = new_parser(ast);
     p.initialize_state(opts, source_text, script_kind);
     p.jsdoc_cut_text = Some(&jsdoc_cut_text);
-    p.factory = NodeFactory::new();
-    let ranges = get_js_doc_comment_ranges(&p.factory, Vec::new(), node, p.source_text);
+    p.factory = NodeFactory::new(ast);
+    let ranges = get_js_doc_comment_ranges(ast, &p.factory, Vec::new(), node, p.source_text);
     if ranges.is_empty() {
         return Vec::new();
     }
     let mut jsdoc: Vec<Node> = Vec::with_capacity(ranges.len());
-    let mut pos = node.pos();
+    let mut pos = node.pos(ast);
     for comment in &ranges {
         let parsed = p.parse_js_doc_comment(node, comment.pos(), comment.end(), pos);
         if !parsed.is_nil() {
-            set_node_parent(parsed, node);
+            set_node_parent(ast, parsed, node);
             jsdoc.push(parsed);
-            pos = parsed.end();
+            pos = parsed.end(ast);
         }
     }
     jsdoc
@@ -208,21 +209,22 @@ pub struct JsDocDiscard {
 
 /// True when the caller of the speculative parse `site` discards its result
 /// `tag` and rewinds (`name`: the name argument of a child tag parse).
-fn js_doc_tag_is_discarded(site: JsDocSpeculation, tag: Node, name: Node) -> bool {
+fn js_doc_tag_is_discarded(ast: &Ast, site: JsDocSpeculation, tag: Node, name: Node) -> bool {
     match site {
-        JsDocSpeculation::SignatureTag => tag.kind() != SyntaxKind::JsDocReturnTag,
-        JsDocSpeculation::ChildTag(_) => tag.is_nil() || is_other_child_tag(tag, name),
+        JsDocSpeculation::SignatureTag => tag.kind(ast) != SyntaxKind::JsDocReturnTag,
+        JsDocSpeculation::ChildTag(_) => tag.is_nil() || is_other_child_tag(ast, tag, name),
     }
 }
 
 /// Go `parseChildParameterOrPropertyTag`: true when `child` is a parameter
 /// or property tag that is not a child of `name`.
-fn is_other_child_tag(child: Node, name: Node) -> bool {
+fn is_other_child_tag(ast: &Ast, child: Node, name: Node) -> bool {
     !child.is_nil()
         && !name.is_nil()
-        && (child.kind() == SyntaxKind::JsDocParameterTag
-            || child.kind() == SyntaxKind::JsDocPropertyTag)
-        && (is_identifier(child.name()) || !texts_equal(name, child.name().left()))
+        && (child.kind(ast) == SyntaxKind::JsDocParameterTag
+            || child.kind(ast) == SyntaxKind::JsDocPropertyTag)
+        && (is_identifier(ast, child.name(ast))
+            || !texts_equal(ast, name, child.name(ast).left(ast)))
 }
 
 impl<'a> Parser<'a> {
@@ -256,11 +258,12 @@ impl<'a> Parser<'a> {
         // contains @see/@link (needed for unused-identifier checks).
         // @deprecated is detected via cheap text scan to set PossiblyContainsDeprecatedTag;
         // callers must confirm via JSDoc lookup.
-        set_node_flags(node, node.flags() | NodeFlags::HAS_JS_DOC);
+        set_node_flags(self.ast, node, node.flags(self.ast) | NodeFlags::HAS_JS_DOC);
         if info & JSDOC_SCANNER_INFO_HAS_DEPRECATED != 0 {
             set_node_flags(
+                self.ast,
                 node,
-                node.flags() | NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG,
+                node.flags(self.ast) | NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG,
             );
         }
         if info & JSDOC_SCANNER_INFO_HAS_SEE_OR_LINK == 0 {
@@ -268,29 +271,31 @@ impl<'a> Parser<'a> {
         }
         // Fall through to eager parse for @see/@link
 
-        let ranges = get_js_doc_comment_ranges(&self.factory, Vec::new(), node, self.source_text);
+        let ranges =
+            get_js_doc_comment_ranges(self.ast, &self.factory, Vec::new(), node, self.source_text);
 
         // Should only be called once per node
         self.has_deprecated_tag = false;
         let mut jsdoc: Vec<Node> = Vec::with_capacity(ranges.len());
-        let mut pos = node.pos();
+        let mut pos = node.pos(self.ast);
         for comment in &ranges {
             let parsed = self.parse_js_doc_comment(node, comment.pos(), comment.end(), pos);
             if !parsed.is_nil() {
-                set_node_parent(parsed, node);
+                set_node_parent(self.ast, parsed, node);
                 jsdoc.push(parsed);
-                pos = parsed.end();
+                pos = parsed.end(self.ast);
             }
         }
         if !jsdoc.is_empty() {
-            if !node.flags().intersects(NodeFlags::HAS_JS_DOC) {
-                set_node_flags(node, node.flags() | NodeFlags::HAS_JS_DOC);
+            if !node.flags(self.ast).intersects(NodeFlags::HAS_JS_DOC) {
+                set_node_flags(self.ast, node, node.flags(self.ast) | NodeFlags::HAS_JS_DOC);
             }
             if self.has_deprecated_tag {
                 self.has_deprecated_tag = false;
                 set_node_flags(
+                    self.ast,
                     node,
-                    node.flags() | NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG,
+                    node.flags(self.ast) | NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG,
                 );
             }
             self.jsdoc_infos.push(JsDocInfo {
@@ -509,10 +514,10 @@ impl<'a> Parser<'a> {
                         }
                         let tag = self.parse_tag(&tags, indent);
                         if tags_pos == -1 {
-                            tags_pos = tag.pos();
+                            tags_pos = tag.pos(self.ast);
                         }
                         tags.push(tag);
-                        tags_end = tag.end();
+                        tags_end = tag.end(self.ast);
                         // NOTE: According to usejsdoc.org, a tag goes to end of line, except the last tag.
                         // Real-world comments may break this rule, so "BeginningOfLine" will not be a real line beginning
                         // for malformed examples like `/** @param {string} x @returns {number} the length */`
@@ -747,7 +752,7 @@ impl<'a> Parser<'a> {
         let tag_name = self.parse_js_doc_identifier_name(Some(diag::Identifier_expected));
         let indent_text = self.skip_whitespace_or_asterisk();
 
-        let tag = match tag_name.text() {
+        let tag = match tag_name.text(self.ast) {
             "implements" => self.parse_implements_tag(start, tag_name, margin, indent_text),
             "augments" | "extends" => self.parse_augments_tag(start, tag_name, margin, indent_text),
             "public" => self.parse_simple_tag(
@@ -1224,7 +1229,7 @@ impl<'a> Parser<'a> {
         indent: i32,
     ) -> Node {
         if !type_expression.is_nil()
-            && is_object_or_object_array_type_reference(type_expression.type_())
+            && is_object_or_object_array_type_reference(self.ast, type_expression.type_(self.ast))
         {
             let pos = self.node_pos();
             let mut children: Vec<Node> = Vec::new();
@@ -1235,13 +1240,13 @@ impl<'a> Parser<'a> {
                     self.rewind(state);
                     break;
                 }
-                match child.kind() {
+                match child.kind(self.ast) {
                     SyntaxKind::JsDocParameterTag | SyntaxKind::JsDocPropertyTag => {
                         children.push(child)
                     }
                     SyntaxKind::JsDocTemplateTag => {
                         self.parse_error_at_range(
-                            child.tag_name().loc(),
+                            child.tag_name(self.ast).loc(self.ast),
                             diag::A_JSDoc_template_tag_may_not_follow_a_typedef_callback_or_overload_tag,
                             vec![],
                         );
@@ -1251,7 +1256,8 @@ impl<'a> Parser<'a> {
             }
             // PORT: Go checks `children != nil`; it is non-nil only after an append.
             if !children.is_empty() {
-                let is_array_type = type_expression.type_().kind() == SyntaxKind::ArrayType;
+                let is_array_type =
+                    type_expression.type_(self.ast).kind(self.ast) == SyntaxKind::ArrayType;
                 let l = self
                     .factory
                     .new_js_doc_type_literal(&children, is_array_type);
@@ -1272,13 +1278,16 @@ impl<'a> Parser<'a> {
         indent: i32,
         indent_text: &'a str,
     ) -> Node {
-        if previous_tags.iter().any(|&t| is_js_doc_return_tag(t)) {
+        if previous_tags
+            .iter()
+            .any(|&t| is_js_doc_return_tag(self.ast, t))
+        {
             let end = self.scanner.token_start();
             self.parse_error_at(
-                tag_name.pos(),
+                tag_name.pos(self.ast),
                 end,
                 diag::X_0_tag_already_specified,
-                args![tag_name.text()],
+                args![tag_name.text(self.ast)],
             );
         }
 
@@ -1302,13 +1311,16 @@ impl<'a> Parser<'a> {
         indent: i32,
         indent_text: &'a str,
     ) -> Node {
-        if previous_tags.iter().any(|&t| is_js_doc_type_tag(t)) {
+        if previous_tags
+            .iter()
+            .any(|&t| is_js_doc_type_tag(self.ast, t))
+        {
             let end = self.scanner.token_start();
             self.parse_error_at(
-                tag_name.pos(),
+                tag_name.pos(self.ast),
                 end,
                 diag::X_0_tag_already_specified,
-                args![tag_name.text()],
+                args![tag_name.text(self.ast)],
             );
         }
 
@@ -1538,16 +1550,19 @@ impl<'a> Parser<'a> {
             );
             if nested {
                 set_node_flags(
+                    self.ast,
                     js_doc_namespace_node,
-                    js_doc_namespace_node.flags() | NodeFlags::NESTED_NAMESPACE,
+                    js_doc_namespace_node.flags(self.ast) | NodeFlags::NESTED_NAMESPACE,
                 );
             }
             return self.finish_node(js_doc_namespace_node, start);
         }
         if nested {
             set_node_flags(
+                self.ast,
                 type_name_or_namespace_name,
-                type_name_or_namespace_name.flags() | NodeFlags::IDENTIFIER_IS_IN_JS_DOC_NAMESPACE,
+                type_name_or_namespace_name.flags(self.ast)
+                    | NodeFlags::IDENTIFIER_IS_IN_JS_DOC_NAMESPACE,
             );
         }
         type_name_or_namespace_name
@@ -1573,7 +1588,7 @@ impl<'a> Parser<'a> {
         let mut end = -1;
         let mut has_children = false;
         if type_expression.is_nil()
-            || is_object_or_object_array_type_reference(type_expression.type_())
+            || is_object_or_object_array_type_reference(self.ast, type_expression.type_(self.ast))
         {
             let mut child_type_tag = Node::NIL;
             let mut jsdoc_property_tags: Vec<Node> = Vec::new();
@@ -1585,10 +1600,10 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 has_children = true;
-                match child.kind() {
+                match child.kind(self.ast) {
                     SyntaxKind::JsDocTemplateTag => {
                         self.parse_error_at_range(
-                            child.tag_name().loc(),
+                            child.tag_name(self.ast).loc(self.ast),
                             diag::A_JSDoc_template_tag_may_not_follow_a_typedef_callback_or_overload_tag,
                             vec![],
                         );
@@ -1624,42 +1639,43 @@ impl<'a> Parser<'a> {
             }
             if has_children {
                 let is_array_type = !type_expression.is_nil()
-                    && type_expression.type_().kind() == SyntaxKind::ArrayType;
+                    && type_expression.type_(self.ast).kind(self.ast) == SyntaxKind::ArrayType;
                 let jsdoc_type_literal = self
                     .factory
                     .new_js_doc_type_literal(&jsdoc_property_tags, is_array_type);
                 if !child_type_tag.is_nil()
-                    && !child_type_tag.type_expression().is_nil()
+                    && !child_type_tag.type_expression(self.ast).is_nil()
                     && !is_object_or_object_array_type_reference(
-                        child_type_tag.type_expression().type_(),
+                        self.ast,
+                        child_type_tag.type_expression(self.ast).type_(self.ast),
                     )
                 {
-                    type_expression = child_type_tag.type_expression();
+                    type_expression = child_type_tag.type_expression(self.ast);
                 } else {
                     // !!! This differs from Strada but prevents a crash
                     let pos = if let Some(first) = jsdoc_property_tags.first() {
-                        first.pos()
+                        first.pos(self.ast)
                     } else {
                         start
                     };
                     type_expression = self.finish_node(jsdoc_type_literal, pos);
                 }
-                end = type_expression.end();
+                end = type_expression.end(self.ast);
             }
         }
 
         // Only include the characters between the name end and the next token if a comment was actually parsed out - otherwise it's just whitespace
         if end == -1 {
             end = if has_children && !type_expression.is_nil() {
-                type_expression.end()
+                type_expression.end(self.ast)
             } else if !comment.is_nil() {
                 self.node_pos()
             } else if !full_name.is_nil() {
-                full_name.end()
+                full_name.end(self.ast)
             } else if !type_expression.is_nil() {
-                type_expression.end()
+                type_expression.end(self.ast)
             } else {
-                tag_name.end()
+                tag_name.end(self.ast)
             };
         }
 
@@ -1673,7 +1689,7 @@ impl<'a> Parser<'a> {
         let typedef_tag = self.finish_node_with_end(n, start, end);
         if !type_expression.is_nil() {
             // forcibly overwrite parent potentially set by inner type expression parse
-            set_node_parent(type_expression, typedef_tag);
+            set_node_parent(self.ast, type_expression, typedef_tag);
         }
         typedef_tag
     }
@@ -1693,9 +1709,9 @@ impl<'a> Parser<'a> {
                 self.rewind(state);
                 break;
             }
-            if child.kind() == SyntaxKind::JsDocTemplateTag {
+            if child.kind(self.ast) == SyntaxKind::JsDocTemplateTag {
                 self.parse_error_at_range(
-                    child.tag_name().loc(),
+                    child.tag_name(self.ast).loc(self.ast),
                     diag::A_JSDoc_template_tag_may_not_follow_a_typedef_callback_or_overload_tag,
                     vec![],
                 );
@@ -1753,7 +1769,7 @@ impl<'a> Parser<'a> {
         let replay = true;
         if replay
             && let Some(d) = self.jsdoc_discards.get(&key).copied()
-            && js_doc_tag_is_discarded(site, d.result, name)
+            && js_doc_tag_is_discarded(self.ast, site, d.result, name)
         {
             self.factory.add_counts(d.node_count, d.text_count);
             // Go `int` wraps (see `program::identifier_count`).
@@ -1776,7 +1792,7 @@ impl<'a> Parser<'a> {
         let sets_deprecated_tag = self.has_deprecated_tag;
         self.has_deprecated_tag |= had_deprecated_tag;
         if replay
-            && js_doc_tag_is_discarded(site, result, name)
+            && js_doc_tag_is_discarded(self.ast, site, result, name)
             && self.not_parenthesized_arrow.len() == arrows
             && self.possible_await_spans.len() == await_spans
         {
@@ -1801,7 +1817,7 @@ impl<'a> Parser<'a> {
         let state = self.mark();
         if self.parse_optional_jsdoc(SyntaxKind::AtToken) {
             let tag = self.speculate_js_doc_tag(JsDocSpeculation::SignatureTag, indent, Node::NIL);
-            if tag.kind() == SyntaxKind::JsDocReturnTag {
+            if tag.kind(self.ast) == SyntaxKind::JsDocReturnTag {
                 return_tag = tag;
             }
         }
@@ -1837,7 +1853,7 @@ impl<'a> Parser<'a> {
         let end = if !comment.is_nil() {
             self.node_pos()
         } else {
-            type_expression.end()
+            type_expression.end(self.ast)
         };
         let n = self
             .factory
@@ -1863,7 +1879,7 @@ impl<'a> Parser<'a> {
         let end = if !comment.is_nil() {
             self.node_pos()
         } else {
-            type_expression.end()
+            type_expression.end(self.ast)
         };
         let n = self
             .factory
@@ -1895,7 +1911,7 @@ impl<'a> Parser<'a> {
                             indent,
                             name,
                         );
-                        if is_other_child_tag(child, name) {
+                        if is_other_child_tag(self.ast, child, name) {
                             return Node::NIL;
                         }
                         return child;
@@ -1935,7 +1951,7 @@ impl<'a> Parser<'a> {
         let tag_name = self.parse_js_doc_identifier_name(Some(diag::Identifier_expected));
         let indent_text = self.skip_whitespace_or_asterisk();
         let t: PropertyLikeParse;
-        match tag_name.text() {
+        match tag_name.text(self.ast) {
             "type" => {
                 if target == PROPERTY_LIKE_PARSE_PROPERTY {
                     return self.parse_type_tag(&[], start, tag_name, -1, "");
@@ -1980,7 +1996,7 @@ impl<'a> Parser<'a> {
             self.parse_expected(SyntaxKind::CloseBracketToken);
         }
 
-        if node_is_missing(name) {
+        if node_is_missing(self.ast, name) {
             return Node::NIL;
         }
         let n = self.factory.new_type_parameter_declaration(
@@ -2069,7 +2085,7 @@ impl<'a> Parser<'a> {
             if self.parse_optional(SyntaxKind::OpenBracketToken) {
                 self.parse_expected(SyntaxKind::CloseBracketToken);
             }
-            let pos = entity.pos();
+            let pos = entity.pos(self.ast);
             let q = self.factory.new_qualified_name(entity, name);
             entity = self.finish_node(q, pos);
         }
@@ -2137,16 +2153,18 @@ fn is_js_doc_link_tag(kind: &str) -> bool {
 }
 
 // Go: jsdoc.go:818 isObjectOrObjectArrayTypeReference
-fn is_object_or_object_array_type_reference(node: Node) -> bool {
-    match node.kind() {
+fn is_object_or_object_array_type_reference(ast: &Ast, node: Node) -> bool {
+    match node.kind(ast) {
         SyntaxKind::ObjectKeyword => true,
-        SyntaxKind::ArrayType => is_object_or_object_array_type_reference(node.element_type()),
+        SyntaxKind::ArrayType => {
+            is_object_or_object_array_type_reference(ast, node.element_type(ast))
+        }
         _ => {
-            if is_type_reference_node(node) {
-                let type_name = node.type_name();
-                return is_identifier(type_name)
-                    && type_name.text() == "Object"
-                    && node.type_argument_list().is_nil();
+            if is_type_reference_node(ast, node) {
+                let type_name = node.type_name(ast);
+                return is_identifier(ast, type_name)
+                    && type_name.text(ast) == "Object"
+                    && node.type_argument_list(ast).is_nil();
             }
             false
         }
@@ -2154,16 +2172,19 @@ fn is_object_or_object_array_type_reference(node: Node) -> bool {
 }
 
 // Go: jsdoc.go:1174 textsEqual
-fn texts_equal(mut a: Node, mut b: Node) -> bool {
-    while !is_identifier(a) || !is_identifier(b) {
-        if !is_identifier(a) && !is_identifier(b) && a.right().text() == b.right().text() {
-            a = a.left();
-            b = b.left();
+fn texts_equal(ast: &Ast, mut a: Node, mut b: Node) -> bool {
+    while !is_identifier(ast, a) || !is_identifier(ast, b) {
+        if !is_identifier(ast, a)
+            && !is_identifier(ast, b)
+            && a.right(ast).text(ast) == b.right(ast).text(ast)
+        {
+            a = a.left(ast);
+            b = b.left(ast);
         } else {
             return false;
         }
     }
-    a.text() == b.text()
+    a.text(ast) == b.text(ast)
 }
 
 #[cfg(test)]
@@ -2182,38 +2203,45 @@ mod tests {
 
     /// The node tree of `n` (kind, range, flags, lists) with its eager
     /// JSDoc, as the astdump tool writes it.
-    fn dump(file: &ParsedSourceFile, n: Node, depth: usize, out: &mut String) {
+    fn dump(ast: &Ast, file: &ParsedSourceFile, n: Node, depth: usize, out: &mut String) {
         let mut lists = String::new();
         let mut children = Vec::new();
         n.for_each_child_and_lists(
+            ast,
             &mut |c| {
                 children.push(c);
                 false
             },
             &mut |l, is_mod| {
-                let tc = if l.has_trailing_comma() { ",tc" } else { "" };
+                let tc = if l.has_trailing_comma(ast) { ",tc" } else { "" };
                 let m = if is_mod { "M" } else { "L" };
-                lists += &format!(" {m}{}-{}:{}{tc}", l.pos(), l.end(), l.nodes().len());
+                lists += &format!(
+                    " {m}{}-{}:{}{tc}",
+                    l.pos(ast),
+                    l.end(ast),
+                    l.nodes(ast).len()
+                );
             },
         );
-        let (pos, end, flags) = (n.pos(), n.end(), n.flags().0);
-        *out += &format!("{depth} {:?} {pos} {end} {flags:x}{lists}\n", n.kind());
+        let (pos, end, flags) = (n.pos(ast), n.end(ast), n.flags(ast).0);
+        *out += &format!("{depth} {:?} {pos} {end} {flags:x}{lists}\n", n.kind(ast));
         for &j in file.jsdoc_cache.get(&n).into_iter().flatten() {
             *out += "@";
-            dump(file, j, depth + 1, out);
+            dump(ast, file, j, depth + 1, out);
         }
         for c in children {
-            dump(file, c, depth + 1, out);
+            dump(ast, file, c, depth + 1, out);
         }
     }
 
     /// The tree, the diagnostics and the Go counts of a parse of `text`.
     /// A `@see` tag makes the parse read each JSDoc comment at once (Go
     /// `withJSDoc`); it is otherwise lazy.
-    fn parse(text: &str, replay: bool) -> String {
+    fn parse(ast: &'static Ast, text: &str, replay: bool) -> String {
         NO_REPLAY.set(!replay);
         let text = text.replace("/**", "/** @see S ");
         let file = parse_source_file(
+            ast,
             &SourceFileParseOptions {
                 file_name: "/a.ts".to_string(),
                 path: Path("/a.ts".to_string()),
@@ -2230,7 +2258,7 @@ mod tests {
         for d in &file.diagnostics {
             out += &format!("diag {} {} {} {:?}\n", d.pos, d.end, d.code, d.message_args);
         }
-        dump(&file, file.root, 0, &mut out);
+        dump(ast, &file, file.root, 0, &mut out);
         out
     }
 
@@ -2238,6 +2266,7 @@ mod tests {
     /// diagnostics and counts (Go parses each speculative tag again).
     #[test]
     fn replayed_speculative_jsdoc_tags_match_a_full_parse() {
+        let ast = Ast::registry();
         let tags = |tag: &str, n: usize| (0..n).map(|_| tag).collect::<Vec<_>>().join(" ");
         let cases = [
             format!("/** {} */\nfunction f() {{}}\n", tags("@overload", 7)),
@@ -2276,7 +2305,7 @@ mod tests {
             ),
         ];
         for text in &cases {
-            assert_eq!(parse(text, true), parse(text, false), "{text}");
+            assert_eq!(parse(ast, text, true), parse(ast, text, false), "{text}");
         }
     }
 
@@ -2289,6 +2318,7 @@ mod tests {
     /// --extendedDiagnostics`: 71, Go 70).
     #[test]
     fn replay_reads_the_not_parenthesized_arrow_set() {
+        let ast = Ast::registry();
         // Parse 1: the true side of `c ? ... : ...` allows `in`. The arrow
         // `(y): U => ...` parses its body, then fails at the `;`. Parse 2:
         // the false side keeps the DisallowIn of the `for` initializer, and
@@ -2299,7 +2329,7 @@ mod tests {
             /** @overload @overload @param {number} [z = (a = b in 1) => g] */\n\
             function f() {}\n\
             }, w = s in 1) => 0 ;;); }) {}\n";
-        assert_eq!(parse(text, true), parse(text, false));
+        assert_eq!(parse(ast, text, true), parse(ast, text, false));
     }
 
     /// The cut of a closed comment keeps no bytes and allocates nothing

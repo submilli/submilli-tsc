@@ -381,6 +381,7 @@ pub fn precompute_options(inputs: &CompilerTestInputs) -> TestOptions {
 
 // Go: compiler_runner.go:229 newCompilerTest (CompileFiles and the result)
 pub fn new_compiler_test(
+    ast: &'static Ast,
     test_name: &str,
     filename: &str,
     inputs: CompilerTestInputs,
@@ -393,6 +394,7 @@ pub fn new_compiler_test(
     );
 
     let result = compile_files(
+        ast,
         &inputs.to_be_compiled,
         &inputs.other_files,
         inputs.harness_config.as_ref(),
@@ -494,7 +496,13 @@ impl CompilerTest {
     }
 
     // Go: compiler_runner.go:341 verifyDiagnostics
-    pub fn verify_diagnostics(&self, report: Report<'_>, suite_name: &str, is_submodule: bool) {
+    pub fn verify_diagnostics(
+        &self,
+        ast: &Ast,
+        report: Report<'_>,
+        suite_name: &str,
+        is_submodule: bool,
+    ) {
         run_subtest(
             report,
             "error",
@@ -515,6 +523,7 @@ impl CompilerTest {
                 // their diagnostics here (tsgo#4712); DEL-001 deleted the
                 // content mappers.
                 tsbaseline::do_error_baseline(
+                    ast,
                     &self.configured_name,
                     &files,
                     &diagnostics,
@@ -542,6 +551,7 @@ impl CompilerTest {
     // Go: compiler_runner.go:479 verifyTypesAndSymbols
     pub fn verify_types_and_symbols(
         &self,
+        ast: &'static Ast,
         report: Report<'_>,
         suite_name: &str,
         is_submodule: bool,
@@ -557,14 +567,18 @@ impl CompilerTest {
             .chain(&self.other_files)
             .filter(|f| {
                 // ts#64159 (compiler_runner.go:488)
-                tsprogram::get_source_file(&to_rooted_path(&f.unit_name, &self.current_directory))
-                    .is_some()
+                tsprogram::get_source_file(
+                    ast,
+                    &to_rooted_path(&f.unit_name, &self.current_directory),
+                )
+                .is_some()
             })
             .cloned()
             .collect();
 
         let header = self.header(is_submodule);
         let results = tsbaseline::do_type_and_symbol_baseline(
+            ast,
             &self.configured_name,
             &header,
             &all_files,
@@ -624,14 +638,15 @@ impl CompilerTest {
     }
 
     // Go: compiler_runner.go:529 verifyUnionOrdering
-    pub fn verify_union_ordering(&self, report: Report<'_>) {
+    pub fn verify_union_ordering(&self, ast: &'static Ast, report: Report<'_>) {
         run_subtest(report, "unionordering", "Panic on union ordering", || {
             let _scope = self.result.enter();
-            let failures: Vec<String> =
-                tsprogram::for_each_checker_parallel(|_, checker| check_union_ordering(checker))
-                    .into_iter()
-                    .flatten()
-                    .collect();
+            let failures: Vec<String> = tsprogram::for_each_checker_parallel(ast, |_, checker| {
+                check_union_ordering(checker)
+            })
+            .into_iter()
+            .flatten()
+            .collect();
             if failures.is_empty() {
                 Ok(())
             } else {
@@ -641,19 +656,19 @@ impl CompilerTest {
     }
 
     // Go: compiler_runner.go:554 verifyParentPointers
-    pub fn verify_parent_pointers(&self, report: Report<'_>) {
+    pub fn verify_parent_pointers(&self, ast: &Ast, report: Report<'_>) {
         run_subtest(
             report,
             "parentpointers",
             "Panic on source file parent pointers",
             || {
                 let _scope = self.result.enter();
-                for f in tsprogram::source_files() {
-                    if tsprogram::is_source_file_default_library(&source_file_info(f).path) {
+                for f in tsprogram::source_files(ast) {
+                    if tsprogram::is_source_file_default_library(&source_file_info(ast, f).path) {
                         continue;
                     }
                     let mut parent = f;
-                    verify_parent_pointers_of(f, &mut parent)?;
+                    verify_parent_pointers_of(ast, f, &mut parent)?;
                 }
                 Ok(())
             },
@@ -662,21 +677,21 @@ impl CompilerTest {
 }
 
 /// The children of `node` under the Go `verifier` of `verifyParentPointers`.
-fn verify_parent_pointers_of(node: Node, parent: &mut Node) -> Result<(), String> {
+fn verify_parent_pointers_of(ast: &Ast, node: Node, parent: &mut Node) -> Result<(), String> {
     let mut failure: Option<String> = None;
-    node.for_each_child(|n| {
+    node.for_each_child(ast, |n| {
         if failure.is_some() || n.is_nil() {
             return false;
         }
-        if n.parent().is_nil() {
+        if n.parent(ast).is_nil() {
             failure = Some("parent node does not exist".to_string());
             return true;
         }
-        if n.parent() != *parent {
-            let elab = if !node_is_synthesized(n) {
-                let file = get_source_file_of_node(n);
-                source_file_text(file)
-                    .get(n.pos() as usize..n.end() as usize)
+        if n.parent(ast) != *parent {
+            let elab = if !node_is_synthesized(ast, n) {
+                let file = get_source_file_of_node(ast, n);
+                source_file_text(ast, file)
+                    .get(n.pos(ast) as usize..n.end(ast) as usize)
                     .unwrap_or("")
                     .to_string()
             } else {
@@ -684,13 +699,13 @@ fn verify_parent_pointers_of(node: Node, parent: &mut Node) -> Result<(), String
             };
             failure = Some(format!(
                 "parent node does not match traversed parent: {:?}: {elab}",
-                n.kind()
+                n.kind(ast)
             ));
             return true;
         }
         let old_parent = *parent;
         *parent = n;
-        if let Err(err) = verify_parent_pointers_of(n, parent) {
+        if let Err(err) = verify_parent_pointers_of(ast, n, parent) {
             failure = Some(err);
         }
         *parent = old_parent;
@@ -916,7 +931,7 @@ pub fn enumerate_config_cases(
 // PORT: the child side of one case. Each Go subtest reports through
 // `report`; `compile` is the Go test itself (its `RecoverAndFail` covers
 // `newCompilerTest`), and `config` reports a skipped configuration.
-pub fn run_single_config_test(case: &ConfigCase, report: Report<'_>) {
+pub fn run_single_config_test(ast: &'static Ast, case: &ConfigCase, report: Report<'_>) {
     let test = get_compiler_file_based_test(&case.filename);
     let config = match &case.configuration {
         Some(name) => {
@@ -946,6 +961,7 @@ pub fn run_single_config_test(case: &ConfigCase, report: Report<'_>) {
             return Err(unsupported);
         }
         Ok(new_compiler_test(
+            ast,
             &case.test_name,
             &test.filename,
             inputs,
@@ -982,9 +998,9 @@ pub fn run_single_config_test(case: &ConfigCase, report: Report<'_>) {
 
     let suite = case.suite;
     let is_submodule = case.is_submodule;
-    compiler_test.verify_diagnostics(report, suite, is_submodule);
-    compiler_test.verify_types_and_symbols(report, suite, is_submodule);
+    compiler_test.verify_diagnostics(ast, report, suite, is_submodule);
+    compiler_test.verify_types_and_symbols(ast, report, suite, is_submodule);
     compiler_test.verify_module_resolution(report, suite, is_submodule);
-    compiler_test.verify_union_ordering(report);
-    compiler_test.verify_parent_pointers(report);
+    compiler_test.verify_union_ordering(ast, report);
+    compiler_test.verify_parent_pointers(ast, report);
 }

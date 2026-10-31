@@ -3,11 +3,11 @@
 //! typescript-go `internal/ast/ast.go` (and `internal/core/text.go` for
 //! `TextRange`).
 //!
-//! Go reads the AST without a context. So do we: every method reaches the
-//! parsed astdata arena through the file registry (`ast/store.rs`
-//! `go_file`). Nodes of a ported-parser file are
-//! read from its node store (`ast/store.rs`), and factory nodes from the
-//! synthetic arena (`ast/synthetic.rs`).
+//! Go reads the AST without a context. Here every read takes `ast: &Ast` as
+//! the first parameter after the receiver (`docs/architecture.md`), and reaches
+//! the parsed astdata arena through it (`ast/store.rs` `go_file`). Nodes of a
+//! ported-parser file are read from its node store (`ast/store.rs`), and
+//! factory nodes from the synthetic arena (`ast/synthetic.rs`).
 //!
 //! PORT: Go methods that panic with "Unhandled case in Node.X" return nil,
 //! an empty list or "" here (docs/architecture.md "AST reads"). They also cover every node
@@ -49,16 +49,16 @@ macro_rules! sel_field {
 }
 
 /// Go `nil` for an optional child.
-fn opt(file: usize, id: Option<crate::astdata::NodeId>) -> Node {
+fn opt(ast: &Ast, file: usize, id: Option<crate::astdata::NodeId>) -> Node {
     match id {
-        Some(id) => Node::new(file, id),
+        Some(id) => Node::new(ast, file, id),
         None => Node::NIL,
     }
 }
 
 /// A required child.
-fn req(file: usize, id: crate::astdata::NodeId) -> Node {
-    Node::new(file, id)
+fn req(ast: &Ast, file: usize, id: crate::astdata::NodeId) -> Node {
+    Node::new(ast, file, id)
 }
 
 /// A list read from the data of node `n`, parsed or synthetic, as a
@@ -73,23 +73,23 @@ struct DataList {
 
 impl DataList {
     /// A required list.
-    fn req(n: Node, l: &crate::astdata::NodeList) -> Self {
+    fn req(ast: &Ast, n: Node, l: &crate::astdata::NodeList) -> Self {
         Self {
-            list: data_list(n, *l),
+            list: data_list(ast, n, *l),
         }
     }
 
     /// An optional list.
-    fn opt(n: Node, l: &Option<crate::astdata::NodeList>) -> Self {
+    fn opt(ast: &Ast, n: Node, l: &Option<crate::astdata::NodeList>) -> Self {
         Self {
-            list: l.map_or(NodeList::NIL, |l| data_list(n, l)),
+            list: l.map_or(NodeList::NIL, |l| data_list(ast, n, l)),
         }
     }
 
     /// The list of an optional modifier list.
-    fn mods(n: Node, m: &Option<crate::astdata::ModifierList>) -> Self {
+    fn mods(ast: &Ast, n: Node, m: &Option<crate::astdata::ModifierList>) -> Self {
         Self {
-            list: m.map_or(NodeList::NIL, |m| data_list(n, m.list)),
+            list: m.map_or(NodeList::NIL, |m| data_list(ast, n, m.list)),
         }
     }
 
@@ -100,16 +100,20 @@ impl DataList {
 
     /// The nodes of the list, in order, as `NodeList::nodes` gives them.
     /// Empty when nil.
-    fn nodes(self) -> NodeSliceIter {
-        self.list.nodes().iter()
+    fn nodes(self, ast: &Ast) -> NodeSliceIter<'_> {
+        self.list.nodes(ast).iter()
     }
 }
 
 /// `ModifierList::modifier_flags` of modifier list field `m` of the data of
 /// node `n` (store or synthetic).
-fn in_place_modifier_flags(n: Node, m: &Option<crate::astdata::ModifierList>) -> ModifierFlags {
+fn in_place_modifier_flags(
+    ast: &Ast,
+    n: Node,
+    m: &Option<crate::astdata::ModifierList>,
+) -> ModifierFlags {
     m.map_or(ModifierFlags::NONE, |m| {
-        data_modifiers(n, m).modifier_flags()
+        data_modifiers(ast, n, m).modifier_flags(ast)
     })
 }
 
@@ -256,8 +260,8 @@ macro_rules! variant_has_kind {
 // also the kind of nil and alias slots, so it takes the data path, which
 // keeps its panics.
 macro_rules! kind_lacks_data {
-    ($n:expr, [$($v:ident),+]) => {
-        match frozen_store_kind($n) {
+    ($ast:expr, $n:expr, [$($v:ident),+]) => {
+        match frozen_store_kind($ast, $n) {
             Some(kind) => kind != SyntaxKind::Unknown $(&& !variant_has_kind!($v, kind))+,
             None => false,
         }
@@ -292,14 +296,14 @@ macro_rules! kind_lacks_variants {
 /// read of a node that is not a published store node with node data
 /// (`FrozenNode::data`).
 #[inline]
-pub(crate) fn read_data_miss<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
+pub(crate) fn read_data_miss<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
     assert!(n.is_some(), "nil node dereference");
-    crate::ast::synthetic::read_ast_node_miss(n, read)
+    crate::ast::synthetic::read_ast_node_miss(ast, n, read)
 }
 
-/// Go field read by node data variant. Each arm lists `NodeData` variants,
-/// binds the variant data to `$d` and the node's file to `$file`, and
-/// evaluates `$e`. Other variants give `$def`.
+/// Go field read by node data variant, with the context `$ast`. Each arm lists
+/// `NodeData` variants, binds the variant data to `$d` and the node's file to
+/// `$file`, and evaluates `$e`. Other variants give `$def`.
 ///
 /// PERF: a published store node whose kind fits no listed variant gives `$def`
 /// from its node record (`kind_lacks_data!`), without the pointer
@@ -309,17 +313,17 @@ pub(crate) fn read_data_miss<R>(n: Node, read: impl FnOnce(NodeData<'_>) -> R) -
 // `with_data!`), and the `OnceLock` acquire load of each stops LLVM from
 // merging them. Go reads `n.Kind` and `n.data` from one struct.
 macro_rules! by_data {
-    ($n:expr, $def:expr, $([$($v:ident),+ $(,)?] => |$file:ident, $d:ident| $e:expr),+ $(,)?) => {{
+    ($ast:expr, $n:expr, $def:expr, $([$($v:ident),+ $(,)?] => |$file:ident, $d:ident| $e:expr),+ $(,)?) => {{
         let node: Node = $n;
-        let frozen = frozen_store_node(node);
+        let frozen = frozen_store_node($ast, node);
         match frozen {
             Some(f) if kind_lacks_variants!(f.kind(), [$($($v),+),+]) => {
-                debug_assert!(!with_data!(node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
+                debug_assert!(!with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
                 $def
             }
             _ => match frozen.and_then(FrozenNode::data) {
                 Some(d) => match_data!(node.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+),
-                None => read_data_miss(node, |d| {
+                None => read_data_miss($ast, node, |d| {
                     match_data!(node.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+)
                 }),
             },
@@ -333,19 +337,19 @@ macro_rules! by_data {
 // PERF: noderead2. `by_data!` and then `Node::new` for the child were two
 // registry lookups (three before `by_data!` shared one).
 macro_rules! by_child_ids {
-    ($n:expr, $def:expr, $([$($v:ident),+ $(,)?] => |$ids:ident, $d:ident| $e:expr),+ $(,)?) => {{
+    ($ast:expr, $n:expr, $def:expr, $([$($v:ident),+ $(,)?] => |$ids:ident, $d:ident| $e:expr),+ $(,)?) => {{
         let node: Node = $n;
-        let frozen = frozen_store_node(node);
+        let frozen = frozen_store_node($ast, node);
         match frozen {
             Some(f) if kind_lacks_variants!(f.kind(), [$($($v),+),+]) => {
-                debug_assert!(!with_data!(node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
+                debug_assert!(!with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
                 $def
             }
             _ => match frozen.and_then(|f| Some((f.data()?, f.ids()))) {
                 Some((d, ids)) => {
                     match_ids!(ChildIds::Frozen(ids), d, $def, $([$($v),+] => |$ids, $d| $e),+)
                 }
-                None => read_data_miss(node, |d| {
+                None => read_data_miss($ast, node, |d| {
                     let ids = ChildIds::File(node.file_index());
                     match_ids!(ids, d, $def, $([$($v),+] => |$ids, $d| $e),+)
                 }),
@@ -376,12 +380,12 @@ macro_rules! match_ids {
 // PERF: noderead2. One registry lookup for the kind test, the node data and
 // the list table, as in `by_data!`.
 macro_rules! list_by_data {
-    ($n:expr, $of:ident, $def:expr, $([$($v:ident),+ $(,)?] => $how:ident $field:ident),+ $(,)?) => {{
+    ($ast:expr, $n:expr, $of:ident, $def:expr, $([$($v:ident),+ $(,)?] => $how:ident $field:ident),+ $(,)?) => {{
         let node: Node = $n;
-        let frozen = frozen_store_node(node);
+        let frozen = frozen_store_node($ast, node);
         match frozen {
             Some(f) if kind_lacks_variants!(f.kind(), [$($($v),+),+]) => $def,
-            _ => frozen_list_of!($of, node, frozen, |d| match d {
+            _ => frozen_list_of!($of, $ast, node, frozen, |d| match d {
                 $($(NodeData::$v(d) => Some(sel_field!($how, d.$field)),)+)+
                 _ => None,
             })
@@ -395,13 +399,13 @@ macro_rules! list_by_data {
 /// and the list table of a published store node come from that lookup. Any
 /// other node reads through `$of!`.
 macro_rules! frozen_list_of {
-    (list_of, $n:expr, $frozen:expr, |$d:ident| $body:expr) => {
-        frozen_list_of!(@read list_of, $n, $frozen, |$d| $body, NodeList, nodes)
+    (list_of, $ast:expr, $n:expr, $frozen:expr, |$d:ident| $body:expr) => {
+        frozen_list_of!(@read list_of, $ast, $n, $frozen, |$d| $body, NodeList, nodes)
     };
-    (modifiers_of, $n:expr, $frozen:expr, |$d:ident| $body:expr) => {
-        frozen_list_of!(@read modifiers_of, $n, $frozen, |$d| $body, ModifierList, modifiers)
+    (modifiers_of, $ast:expr, $n:expr, $frozen:expr, |$d:ident| $body:expr) => {
+        frozen_list_of!(@read modifiers_of, $ast, $n, $frozen, |$d| $body, ModifierList, modifiers)
     };
-    (@read $of:ident, $n:expr, $frozen:expr, |$d:ident| $body:expr, $list:ident, $as:ident) => {{
+    (@read $of:ident, $ast:expr, $n:expr, $frozen:expr, |$d:ident| $body:expr, $list:ident, $as:ident) => {{
         let n__: Node = $n;
         let frozen__: Option<FrozenNode> = $frozen;
         match frozen__.and_then(|f| Some((f.data()?, f.lists()))) {
@@ -416,7 +420,7 @@ macro_rules! frozen_list_of {
                     )
                 })
             }
-            None => $of!(n__, |$d| $body),
+            None => $of!($ast, n__, |$d| $body),
         }
     }};
 }
@@ -434,26 +438,26 @@ pub(crate) enum ChildIds {
 impl ChildIds {
     /// `Node::new(file, id)`.
     #[inline(always)]
-    pub(crate) fn node(self, id: crate::astdata::NodeId) -> Node {
+    pub(crate) fn node(self, ast: &Ast, id: crate::astdata::NodeId) -> Node {
         match self {
             ChildIds::Frozen(ids) => {
                 let n = ids.node(id);
                 #[cfg(debug_assertions)]
                 {
                     let (FrozenIds::Direct { base } | FrozenIds::Records { base, .. }) = ids;
-                    debug_assert_eq!(n, Node::new((base >> 32) as usize, id), "ChildIds");
+                    debug_assert_eq!(n, Node::new(ast, (base >> 32) as usize, id), "ChildIds");
                 }
                 n
             }
-            ChildIds::File(file) => Node::new(file, id),
+            ChildIds::File(file) => Node::new(ast, file, id),
         }
     }
 
     /// Go `nil` for an optional child, else `node`.
     #[inline(always)]
-    pub(crate) fn opt(self, id: Option<crate::astdata::NodeId>) -> Node {
+    pub(crate) fn opt(self, ast: &Ast, id: Option<crate::astdata::NodeId>) -> Node {
         match id {
-            Some(id) => self.node(id),
+            Some(id) => self.node(ast, id),
             None => Node::NIL,
         }
     }
@@ -464,8 +468,8 @@ impl ChildIds {
 /// accessors). For a hot site that reads a few fields of one node.
 #[inline]
 #[must_use]
-pub fn frozen_data_ids(n: Node) -> Option<(NodeData<'static>, FrozenIds)> {
-    let f = frozen_store_node(n)?;
+pub fn frozen_data_ids(ast: &Ast, n: Node) -> Option<(NodeData<'static>, FrozenIds)> {
+    let f = frozen_store_node(ast, n)?;
     Some((f.data()?, f.ids()))
 }
 
@@ -475,15 +479,15 @@ pub fn frozen_data_ids(n: Node) -> Option<(NodeData<'static>, FrozenIds)> {
 // PERF: noderead2. `with_data!` and then `Node::new` for the child were
 // two registry lookups for a Go `n.AsX().Field` read.
 macro_rules! with_child_ids {
-    ($n:expr, |$d:ident, $ids:ident| $body:expr) => {{
+    ($ast:expr, $n:expr, |$d:ident, $ids:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::frozen_store_node(n__).and_then(|f| Some((f.data()?, f.ids()))) {
+        match $crate::ast::frozen_store_node($ast, n__).and_then(|f| Some((f.data()?, f.ids()))) {
             Some((data__, ids__)) => {
                 let $d: $crate::astdata::NodeData<'_> = data__;
                 let $ids = $crate::ast::ChildIds::Frozen(ids__);
                 $body
             }
-            None => $crate::ast::read_data_miss(n__, |data__| {
+            None => $crate::ast::read_data_miss($ast, n__, |data__| {
                 let $d: $crate::astdata::NodeData<'_> = data__;
                 let $ids = $crate::ast::ChildIds::File(n__.file_index());
                 $body
@@ -494,13 +498,14 @@ macro_rules! with_child_ids {
 pub(crate) use with_child_ids;
 
 /// True when `d` is the data of parsed node `n` (the `_in` debug checks).
-fn is_data_of(d: NodeData<'_>, n: Node) -> bool {
-    static_ast_node(n).is_some_and(|data| d.same(data))
+fn is_data_of(ast: &Ast, d: NodeData<'_>, n: Node) -> bool {
+    static_ast_node(ast, n).is_some_and(|data| d.same(data))
 }
 
 /// Defines one Go field accessor as two `Node` methods from one arm list:
-/// `$name(self)` reads the node like `by_data!`, and `$name_in(self, d)`
-/// reads `d`, the data of the same node, which the caller already loaded
+/// `$name(self, $ast)` reads the node like `by_data!`, and
+/// `$name_in(self, $ast, d)` reads `d`, the data of the same node, which the
+/// caller already loaded
 /// with `parsed_node_data`. `$n` names the node in the arms. The arms are
 /// those of `by_data!`. With `d` `None` (a node that a freeable parse owns,
 /// lsshells M3c, `LoadedData`) `$name_in` is `$name`.
@@ -512,26 +517,26 @@ fn is_data_of(d: NodeData<'_>, n: Node) -> bool {
 macro_rules! data_accessor {
     (
         $(#[$attr:meta])*
-        $vis:vis fn $name:ident, $name_in:ident($n:ident) -> $ty:ty {
+        $vis:vis fn $name:ident, $name_in:ident($ast:ident, $n:ident) -> $ty:ty {
             $def:expr,
             $([$($v:ident),+ $(,)?] => |$file:ident, $d:ident| $e:expr),+ $(,)?
         }
     ) => {
         $(#[$attr])*
         #[must_use]
-        $vis fn $name(self) -> $ty {
+        $vis fn $name(self, $ast: &Ast) -> $ty {
             let $n: Node = self;
-            by_data!($n, $def, $([$($v),+] => |$file, $d| $e),+)
+            by_data!($ast, $n, $def, $([$($v),+] => |$file, $d| $e),+)
         }
 
         #[doc = concat!("`Node::", stringify!($name), "` on `d`, the data of this node that the caller already loaded with `parsed_node_data` (see `data_accessor!`).")]
         #[must_use]
-        $vis fn $name_in(self, d: LoadedData) -> $ty {
+        $vis fn $name_in(self, $ast: &Ast, d: LoadedData) -> $ty {
             let Some(d) = d else {
-                return self.$name();
+                return self.$name($ast);
             };
             let $n: Node = self;
-            debug_assert!(is_data_of(d, $n), "data of another node");
+            debug_assert!(is_data_of($ast, d, $n), "data of another node");
             match_data!($n.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+)
         }
     };
@@ -590,23 +595,23 @@ macro_rules! modifiers_variants {
 macro_rules! modifiers_accessor {
     ([$($v:ident),+ $(,)?]) => {
         #[must_use]
-        pub fn modifiers(self) -> ModifierList {
-            list_by_data!(self, modifiers_of, ModifierList::NIL, [$($v),+] => mods modifiers)
+        pub fn modifiers(self, ast: &Ast) -> ModifierList {
+            list_by_data!(ast, self, modifiers_of, ModifierList::NIL, [$($v),+] => mods modifiers)
         }
 
         /// `Node::modifiers` on `d`, the data of this node that the caller
         /// already loaded with `parsed_node_data` (see `data_accessor!`).
         #[must_use]
-        pub fn modifiers_in(self, d: LoadedData) -> ModifierList {
+        pub fn modifiers_in(self, ast: &Ast, d: LoadedData) -> ModifierList {
             let Some(d) = d else {
-                return self.modifiers();
+                return self.modifiers(ast);
             };
-            debug_assert!(is_data_of(d, self), "data of another node");
+            debug_assert!(is_data_of(ast, d, self), "data of another node");
             match_data!(
                 self.file_index(),
                 d,
                 ModifierList::NIL,
-                [$($v),+] => |_f, d| d.modifiers.map_or(ModifierList::NIL, |m| data_modifiers(self, m))
+                [$($v),+] => |_f, d| d.modifiers.map_or(ModifierList::NIL, |m| data_modifiers(ast, self, m))
             )
         }
     };
@@ -658,7 +663,9 @@ pub(crate) fn store_node_modifier_bits(
 // to the tokens `$pre`, which end with a comma. The braces let the call
 // expand to items (in `impl Node`) as well as to an expression. Each arm
 // lists `NodeData` variants and reads the field with `$opt` (a field that
-// can be nil) or `$req` (a required field). The accessors and the store
+// can be nil) or `$req` (a required field), which get `$cx` first: the
+// context for an accessor, `()` for the store column, which reads no node.
+// The accessors and the store
 // column (`store_node_children`) both take the arms from here, so they
 // agree by construction. The special arms (QualifiedName,
 // CaseOrDefaultClause) stay with the accessors; the column marks those
@@ -666,7 +673,7 @@ pub(crate) fn store_node_modifier_bits(
 
 /// The plain arms of Go `Name()` (see above).
 macro_rules! name_arms {
-    ($mac:ident!($($pre:tt)*), $opt:ident, $req:ident) => {
+    ($mac:ident!($($pre:tt)*), $cx:tt, $opt:ident, $req:ident) => {
         $mac! {
             $($pre)*
             [
@@ -681,7 +688,7 @@ macro_rules! name_arms {
                 JsDocLinkCode,
                 JsDocLinkPlain,
                 JsDocTypedefTag,
-            ] => |f, d| $opt(f, d.name),
+            ] => |f, d| $opt($cx, f, d.name),
             [
                 EnumDeclaration,
                 EnumMember,
@@ -711,7 +718,7 @@ macro_rules! name_arms {
                 TypeAliasDeclaration,
                 TypeParameterDeclaration,
                 VariableDeclaration,
-            ] => |f, d| $req(f, d.name),
+            ] => |f, d| $req($cx, f, d.name),
         }
     };
 }
@@ -720,7 +727,7 @@ macro_rules! name_arms {
 // PORT: also covers TypeParameterDeclaration and SyntheticReferenceExpression,
 // whose Go `Expression` fields have no generated accessor.
 macro_rules! expression_arms {
-    ($mac:ident!($($pre:tt)*), $opt:ident, $req:ident) => {
+    ($mac:ident!($($pre:tt)*), $cx:tt, $opt:ident, $req:ident) => {
         $mac! {
             $($pre)*
             [
@@ -755,19 +762,19 @@ macro_rules! expression_arms {
                 ExportAssignment,
                 Decorator,
                 SyntheticReferenceExpression,
-            ] => |f, d| $req(f, d.expression),
+            ] => |f, d| $req($cx, f, d.expression),
             [
                 YieldExpression,
                 ReturnStatement,
                 TypeParameterDeclaration,
-            ] => |f, d| $opt(f, d.expression),
+            ] => |f, d| $opt($cx, f, d.expression),
         }
     };
 }
 
 /// The arms of Go `PostfixToken()` (see above).
 macro_rules! postfix_arms {
-    ($mac:ident!($($pre:tt)*), $opt:ident) => {
+    ($mac:ident!($($pre:tt)*), $cx:tt, $opt:ident) => {
         $mac! {
             $($pre)*
             [
@@ -780,7 +787,7 @@ macro_rules! postfix_arms {
                 EnumMember,
                 GetAccessorDeclaration,
                 SetAccessorDeclaration,
-            ] => |f, d| $opt(f, d.postfix_token),
+            ] => |f, d| $opt($cx, f, d.postfix_token),
         }
     };
 }
@@ -788,15 +795,15 @@ macro_rules! postfix_arms {
 /// The arms of the node's own Go `QuestionToken` field, the first step of
 /// Go `QuestionToken()` (see above).
 macro_rules! question_arms {
-    ($mac:ident!($($pre:tt)*), $opt:ident, $req:ident) => {
+    ($mac:ident!($($pre:tt)*), $cx:tt, $opt:ident, $req:ident) => {
         $mac! {
             $($pre)*
             [
                 ParameterDeclaration,
                 MappedTypeNode,
                 NamedTupleMember,
-            ] => |f, d| $opt(f, d.question_token),
-            [ConditionalExpression] => |f, d| $req(f, d.question_token),
+            ] => |f, d| $opt($cx, f, d.question_token),
+            [ConditionalExpression] => |f, d| $req($cx, f, d.question_token),
         }
     };
 }
@@ -810,11 +817,11 @@ macro_rules! question_arms {
 // PORT: also covers JsDocVariadicType, whose Go `Type` field has no
 // generated accessor.
 macro_rules! type_arms {
-    ($mac:ident!($($pre:tt)*), $opt:ident, $req:ident) => {
+    ($mac:ident!($($pre:tt)*), $cx:tt, $opt:ident, $req:ident) => {
         $mac! {
             $($pre)*
-            [JsDocParameterOrPropertyTag] => |f, d| $opt(f, d.type_expression),
-            [IndexSignatureDeclaration] => |f, d| $req(f, d.type_),
+            [JsDocParameterOrPropertyTag] => |f, d| $opt($cx, f, d.type_expression),
+            [IndexSignatureDeclaration] => |f, d| $req($cx, f, d.type_),
             [
                 VariableDeclaration,
                 ParameterDeclaration,
@@ -834,7 +841,7 @@ macro_rules! type_arms {
                 MethodSignatureDeclaration,
                 FunctionTypeNode,
                 ConstructorTypeNode,
-            ] => |f, d| $opt(f, d.type_),
+            ] => |f, d| $opt($cx, f, d.type_),
             [
                 PropertySignatureDeclaration,
                 ParenthesizedTypeNode,
@@ -852,14 +859,14 @@ macro_rules! type_arms {
                 JsDocNonNullableType,
                 JsDocOptionalType,
                 JsDocVariadicType,
-            ] => |f, d| $req(f, d.type_),
+            ] => |f, d| $req($cx, f, d.type_),
         }
     };
 }
 
 /// The arms of Go `Initializer()` (see above).
 macro_rules! initializer_arms {
-    ($mac:ident!($($pre:tt)*), $opt:ident, $req:ident) => {
+    ($mac:ident!($($pre:tt)*), $cx:tt, $opt:ident, $req:ident) => {
         $mac! {
             $($pre)*
             [
@@ -869,12 +876,12 @@ macro_rules! initializer_arms {
                 PropertyDeclaration,
                 EnumMember,
                 ForStatement,
-            ] => |f, d| $opt(f, d.initializer),
+            ] => |f, d| $opt($cx, f, d.initializer),
             [
                 PropertySignatureDeclaration,
                 PropertyAssignment,
                 ForInOrOfStatement,
-            ] => |f, d| $req(f, d.initializer),
+            ] => |f, d| $req($cx, f, d.initializer),
         }
     };
 }
@@ -901,9 +908,9 @@ macro_rules! type_arguments_arms {
 /// `Node::initializer_data` and `Node::initializer_data_in`: Go
 /// `Initializer()` from the node data, over the `initializer_arms!` arms.
 macro_rules! initializer_data_accessor {
-    ($($arms:tt)*) => {
+    ($ast:ident; $($arms:tt)*) => {
         data_accessor! {
-            fn initializer_data, initializer_data_in(n) -> Node {
+            fn initializer_data, initializer_data_in($ast, n) -> Node {
                 Node::NIL,
                 $($arms)*
             }
@@ -920,15 +927,16 @@ macro_rules! other_column_match {
     (@expression $data:expr, $expr_opt:ident, $expr_req:ident, $postfix:ident, $q_opt:ident, $q_req:ident) => {
         expression_arms!(
             other_column_match!(@postfix $data, $postfix, $q_opt, $q_req,),
+            (),
             $expr_opt,
             $expr_req
         )
     };
     (@postfix $data:expr, $postfix:ident, $q_opt:ident, $q_req:ident, $($arms:tt)*) => {
-        postfix_arms!(other_column_match!(@question $data, $q_opt, $q_req, $($arms)*), $postfix)
+        postfix_arms!(other_column_match!(@question $data, $q_opt, $q_req, $($arms)*), (), $postfix)
     };
     (@question $data:expr, $q_opt:ident, $q_req:ident, $($arms:tt)*) => {
-        question_arms!(other_column_match!(@match $data, $($arms)*), $q_opt, $q_req)
+        question_arms!(other_column_match!(@match $data, $($arms)*), (), $q_opt, $q_req)
     };
     (@match $data:expr, $($arms:tt)*) => {
         match_data!(
@@ -954,14 +962,14 @@ macro_rules! other_column_match {
 // called `name_data` out of line too. A published store node takes the
 // store column and never calls it.
 macro_rules! name_data_accessor {
-    ($($arms:tt)*) => {
+    ($ast:ident; $($arms:tt)*) => {
         data_accessor! {
             #[inline(never)]
-            fn name_data, name_data_in(n) -> Node {
+            fn name_data, name_data_in($ast, n) -> Node {
                 Node::NIL,
                 // PORT: a QualifiedName that Go parses as a PropertyAccessExpression.
-                [QualifiedName] => |f, d| if n.kind() == SyntaxKind::PropertyAccessExpression {
-                    req(f, d.right)
+                [QualifiedName] => |f, d| if n.kind($ast) == SyntaxKind::PropertyAccessExpression {
+                    req($ast, f, d.right)
                 } else {
                     Node::NIL
                 },
@@ -974,9 +982,9 @@ macro_rules! name_data_accessor {
 /// `Node::postfix_token_data` and `Node::postfix_token_data_in`: Go
 /// `PostfixToken()` from the node data, over the `postfix_arms!` arms.
 macro_rules! postfix_token_data_accessor {
-    ($($arms:tt)*) => {
+    ($ast:ident; $($arms:tt)*) => {
         data_accessor! {
-            fn postfix_token_data, postfix_token_data_in(n) -> Node {
+            fn postfix_token_data, postfix_token_data_in($ast, n) -> Node {
                 Node::NIL,
                 $($arms)*
             }
@@ -989,9 +997,9 @@ macro_rules! postfix_token_data_accessor {
 /// `None` for kinds without that field (the first step of Go
 /// `QuestionToken`).
 macro_rules! own_question_token_accessor {
-    ($($arms:tt)*) => {
+    ($ast:ident; $($arms:tt)*) => {
         data_accessor! {
-            fn own_question_token, own_question_token_in(n) -> Option<Node> {
+            fn own_question_token, own_question_token_in($ast, n) -> Option<Node> {
                 None,
                 $($arms)*
             }
@@ -1000,13 +1008,13 @@ macro_rules! own_question_token_accessor {
 }
 
 /// `Some(opt(file, id))`, for `own_question_token`.
-fn some_opt(file: usize, id: Option<crate::astdata::NodeId>) -> Option<Node> {
-    Some(opt(file, id))
+fn some_opt(ast: &Ast, file: usize, id: Option<crate::astdata::NodeId>) -> Option<Node> {
+    Some(opt(ast, file, id))
 }
 
 /// `Some(req(file, id))`, for `own_question_token`.
-fn some_req(file: usize, id: crate::astdata::NodeId) -> Option<Node> {
-    Some(req(file, id))
+fn some_req(ast: &Ast, file: usize, id: crate::astdata::NodeId) -> Option<Node> {
+    Some(req(ast, file, id))
 }
 
 /// The `list_of!` selector result of an optional type argument list field,
@@ -1058,18 +1066,20 @@ pub(crate) fn store_node_children(kind: SyntaxKind, data: NodeData<'_>) -> SlotC
 
 /// `store_node_children` for node data `data`.
 fn store_node_children_from_data(data: NodeData<'_>) -> SlotChildren {
-    let id_opt = |_: usize, id: Option<crate::astdata::NodeId>| Some(column_opt_id(id));
-    let id_req = |_: usize, id: crate::astdata::NodeId| Some(column_req_id(id));
+    let id_opt = |_: (), _: usize, id: Option<crate::astdata::NodeId>| Some(column_opt_id(id));
+    let id_req = |_: (), _: usize, id: crate::astdata::NodeId| Some(column_req_id(id));
     let name = name_arms!(
         match_data!(0, data, Some(0), [QualifiedName] => |_f, _d| None,),
+        (),
         id_opt,
         id_req
     );
     let tagged_opt = |tag: u32| {
-        move |_: usize, id: Option<crate::astdata::NodeId>| Some((tag, column_opt_id(id)))
+        move |_: (), _: usize, id: Option<crate::astdata::NodeId>| Some((tag, column_opt_id(id)))
     };
-    let tagged_req =
-        |tag: u32| move |_: usize, id: crate::astdata::NodeId| Some((tag, column_req_id(id)));
+    let tagged_req = |tag: u32| {
+        move |_: (), _: usize, id: crate::astdata::NodeId| Some((tag, column_req_id(id)))
+    };
     let (expr_opt, expr_req) = (
         tagged_opt(SlotChildren::TAG_EXPRESSION),
         tagged_req(SlotChildren::TAG_EXPRESSION),
@@ -1084,8 +1094,8 @@ fn store_node_children_from_data(data: NodeData<'_>) -> SlotChildren {
     // have both a type and an initializer, so each field has its own match.
     // The column holds the one that is set; only a node where both are set
     // keeps its initializer in the data (`TYPED_TYPE_WITH_INITIALIZER`).
-    let type_id = type_arms!(match_data!(0, data, None,), id_opt, id_req);
-    let initializer_id = initializer_arms!(match_data!(0, data, None,), id_opt, id_req);
+    let type_id = type_arms!(match_data!(0, data, None,), (), id_opt, id_req);
+    let initializer_id = initializer_arms!(match_data!(0, data, None,), (), id_opt, id_req);
     let typed = match (type_id, initializer_id) {
         (Some(ty), Some(init)) if ty != 0 && init != 0 => {
             (SlotChildren::TYPED_TYPE_WITH_INITIALIZER, ty)
@@ -1319,26 +1329,26 @@ fn text_range_of(r: &crate::astdata::text::TextRange) -> TextRange {
 // data text that is not empty is the text: synthetic and cloned nodes
 // keep it, and a store slot whose data has one has that name.
 #[inline]
-fn name_node_text(n: Node, text: &'static str) -> &'static str {
+fn name_node_text(ast: &Ast, n: Node, text: &'static str) -> &'static str {
     if !text.is_empty() {
         return text;
     }
-    store_identifier_name(n).map_or("", |name| name.as_str())
+    store_identifier_name(ast, n).map_or("", |name| name.as_str())
 }
 
 /// `name_node_text` for data text `text` that is not `'static` (a node that
 /// a freeable parse owns, lsshells M3c, or a factory node): a text that is
 /// not empty is interned.
-fn scoped_name_text(n: Node, text: &str) -> &'static str {
+fn scoped_name_text(ast: &Ast, n: Node, text: &str) -> &'static str {
     if !text.is_empty() {
         return Name::from(text).as_str();
     }
-    store_identifier_name(n).map_or("", |name| name.as_str())
+    store_identifier_name(ast, n).map_or("", |name| name.as_str())
 }
 
 /// The last step of Go `QuestionToken`: the postfix token when it is `?`.
-fn question_of_postfix(postfix: Node) -> Node {
-    if postfix.is_some() && postfix.kind() == SyntaxKind::QuestionToken {
+fn question_of_postfix(ast: &Ast, postfix: Node) -> Node {
+    if postfix.is_some() && postfix.kind(ast) == SyntaxKind::QuestionToken {
         return postfix;
     }
     Node::NIL
@@ -1352,45 +1362,62 @@ fn question_of_postfix(postfix: Node) -> Node {
 /// `Node`s that lives for the process, or at a list of this thread's
 /// synthetic arena. The default value is Go `nil`.
 #[derive(Clone, Copy, Debug)]
-pub struct NodeSlice(SliceRepr);
+pub struct NodeSlice<'a>(SliceRepr<'a>);
 
+/// The variants that read a store or an arena at each use carry the context:
+/// an iterator's `next` has no parameter to take it from.
 #[derive(Clone, Copy, Debug)]
-enum SliceRepr {
+enum SliceRepr<'a> {
     /// Ts_ast ids in `file`.
     Ids {
+        ast: &'a Ast,
         file: u32,
         ids: &'static [crate::astdata::NodeId],
     },
     /// Nodes that live for the process.
     Nodes(&'static [Node]),
     /// The `len` nodes of a list of this thread's synthetic arena.
-    Synthetic { list: SyntheticList, len: u32 },
+    Synthetic {
+        ast: &'a Ast,
+        list: SyntheticList,
+        len: u32,
+    },
     /// A list of `len` nodes of freeable file version `file` (lsshells M3b),
     /// read at each use (`file_list_node`): Go `SourceFile.Imports()` when
     /// `host` is nil (`NodeSlice::from_file_imports`), else the eager JSDoc
     /// of `host` in its JSDoc cache (`NodeSlice::from_file_js_doc`; before
     /// the publish, the cache of its store, lsshells M3c). A published list
     /// does not change, so its length is kept here.
-    FileList { file: u32, len: u32, host: Node },
+    FileList {
+        ast: &'a Ast,
+        file: u32,
+        len: u32,
+        host: Node,
+    },
     /// The `len` nodes of a list of a store that owns its nodes (a freeable
     /// parse, lsshells M3c), read at each use (`with_store_list`).
-    Store { list: StoreList, len: u32 },
+    Store {
+        ast: &'a Ast,
+        list: StoreList,
+        len: u32,
+    },
 }
 
-impl Default for NodeSlice {
+impl Default for NodeSlice<'_> {
     fn default() -> Self {
         Self::NIL
     }
 }
 
-impl NodeSlice {
+impl<'a> NodeSlice<'a> {
     /// Go `nil`.
     pub const NIL: Self = Self(SliceRepr::Nodes(&[]));
 
     /// A slice over astdata ids in `file`.
     #[must_use]
-    pub fn from_ids(file: usize, ids: &'static [crate::astdata::NodeId]) -> Self {
+    pub fn from_ids(ast: &'a Ast, file: usize, ids: &'static [crate::astdata::NodeId]) -> Self {
         Self(SliceRepr::Ids {
+            ast,
             file: file as u32,
             ids,
         })
@@ -1406,23 +1433,24 @@ impl NodeSlice {
     /// at each use, for a file whose info is not `'static` (a freeable file
     /// version). A use after the version dies panics.
     #[must_use]
-    pub fn from_file_imports(file: usize) -> Self {
-        Self::from_file_list(file, Node::NIL)
+    pub fn from_file_imports(ast: &'a Ast, file: usize) -> Self {
+        Self::from_file_list(ast, file, Node::NIL)
     }
 
     /// The JSDoc cache entry of `host` in published file `file`, read at
     /// each use (see `from_file_imports`). `host` must be in the cache.
     #[must_use]
-    pub fn from_file_js_doc(file: usize, host: Node) -> Self {
+    pub fn from_file_js_doc(ast: &'a Ast, file: usize, host: Node) -> Self {
         debug_assert!(host.is_some());
-        Self::from_file_list(file, host)
+        Self::from_file_list(ast, file, host)
     }
 
     /// `SliceRepr::FileList` of `file` and `host`.
-    fn from_file_list(file: usize, host: Node) -> Self {
+    fn from_file_list(ast: &'a Ast, file: usize, host: Node) -> Self {
         Self(SliceRepr::FileList {
+            ast,
             file: file as u32,
-            len: file_list_len(file, host) as u32,
+            len: file_list_len(ast, file, host) as u32,
             host,
         })
     }
@@ -1430,19 +1458,21 @@ impl NodeSlice {
     /// The nodes of list `list` of a store that owns its nodes (lsshells
     /// M3c).
     #[must_use]
-    pub fn from_store(list: StoreList) -> Self {
+    pub fn from_store(ast: &'a Ast, list: StoreList) -> Self {
         Self(SliceRepr::Store {
+            ast,
             list,
-            len: list.len() as u32,
+            len: list.len(ast) as u32,
         })
     }
 
     /// The nodes of a list of this thread's synthetic arena.
     #[must_use]
-    pub fn from_synthetic(list: SyntheticList) -> Self {
+    pub fn from_synthetic(ast: &'a Ast, list: SyntheticList) -> Self {
         Self(SliceRepr::Synthetic {
+            ast,
             list,
-            len: synthetic_list_len(list) as u32,
+            len: synthetic_list_len(ast, list) as u32,
         })
     }
 
@@ -1468,17 +1498,19 @@ impl NodeSlice {
     #[must_use]
     pub fn get(self, i: usize) -> Node {
         match self.0 {
-            SliceRepr::Ids { file, ids } => Node::new(file as usize, ids[i]),
+            SliceRepr::Ids { ast, file, ids } => Node::new(ast, file as usize, ids[i]),
             SliceRepr::Nodes(nodes) => nodes[i],
-            SliceRepr::Synthetic { list, len } => {
+            SliceRepr::Synthetic { ast, list, len } => {
                 assert!(
                     i < len as usize,
                     "index {i} out of range for a slice of {len}"
                 );
-                synthetic_list_node(list, i)
+                synthetic_list_node(ast, list, i)
             }
-            SliceRepr::FileList { file, host, .. } => file_list_node(file as usize, host, i),
-            SliceRepr::Store { list, .. } => store_list_node(list, i),
+            SliceRepr::FileList {
+                ast, file, host, ..
+            } => file_list_node(ast, file as usize, host, i),
+            SliceRepr::Store { ast, list, .. } => store_list_node(ast, list, i),
         }
     }
 
@@ -1502,12 +1534,12 @@ impl NodeSlice {
 
     #[must_use]
     #[inline]
-    pub fn iter(self) -> NodeSliceIter {
+    pub fn iter(self) -> NodeSliceIter<'a> {
         let ids = match self.0 {
             SliceRepr::Nodes(nodes) => SliceIds::Nodes(nodes),
             // An empty slice reads no node, so it needs no store lookup.
             SliceRepr::Ids { ids, .. } if ids.is_empty() => SliceIds::Nodes(&[]),
-            SliceRepr::Ids { file, ids } => match frozen_store_ids(file as usize) {
+            SliceRepr::Ids { ast, file, ids } => match frozen_store_ids(ast, file as usize) {
                 Some(frozen) => SliceIds::Frozen(ids, frozen),
                 None => SliceIds::Slow,
             },
@@ -1516,10 +1548,10 @@ impl NodeSlice {
             SliceRepr::Store { len: 0, .. } => SliceIds::Nodes(&[]),
             // lsshells M3f: a short list is read once into the iterator; a
             // longer one is read at each step. Neither copies to the heap.
-            SliceRepr::Store { list, len } if len as usize <= INLINE_NODES => {
-                SliceIds::Inline(store_list_first_nodes(list))
+            SliceRepr::Store { ast, list, len } if len as usize <= INLINE_NODES => {
+                SliceIds::Inline(store_list_first_nodes(ast, list))
             }
-            SliceRepr::Store { list, .. } => SliceIds::Store(list),
+            SliceRepr::Store { ast, list, .. } => SliceIds::Store(ast, list),
         };
         NodeSliceIter {
             slice: self,
@@ -1536,8 +1568,8 @@ impl NodeSlice {
 }
 
 /// The length of the list of `SliceRepr::FileList { file, host }`.
-fn file_list_len(file: usize, host: Node) -> usize {
-    let published = crate::ast::try_with_go_file(file, |g| {
+fn file_list_len(ast: &Ast, file: usize, host: Node) -> usize {
+    let published = crate::ast::try_with_go_file(ast, file, |g| {
         if host.is_nil() {
             g.info.imports.len()
         } else {
@@ -1546,7 +1578,7 @@ fn file_list_len(file: usize, host: Node) -> usize {
     });
     // lsshells M3c: the JSDoc of a store that owns its nodes, before the
     // publish.
-    published.unwrap_or_else(|| owned_store_js_doc(file, host, <[Node]>::len))
+    published.unwrap_or_else(|| owned_store_js_doc(ast, file, host, <[Node]>::len))
 }
 
 /// `read` on the JSDoc cache entry of `host` in unpublished store `file`,
@@ -1554,8 +1586,8 @@ fn file_list_len(file: usize, host: Node) -> usize {
 /// other file.
 #[cold]
 #[inline(never)]
-fn owned_store_js_doc<R>(file: usize, host: Node, read: impl FnOnce(&[Node]) -> R) -> R {
-    match with_owned_store_js_doc(file, host, read) {
+fn owned_store_js_doc<R>(ast: &Ast, file: usize, host: Node, read: impl FnOnce(&[Node]) -> R) -> R {
+    match with_owned_store_js_doc(ast, file, host, read) {
         Some(result) => result,
         None => panic!("file {file} is not published"),
     }
@@ -1567,15 +1599,15 @@ fn owned_store_js_doc<R>(file: usize, host: Node, read: impl FnOnce(&[Node]) -> 
 // inline code for the other variants.
 #[cold]
 #[inline(never)]
-fn file_list_node(file: usize, host: Node, i: usize) -> Node {
-    let published = crate::ast::try_with_go_file(file, |g| {
+fn file_list_node(ast: &Ast, file: usize, host: Node, i: usize) -> Node {
+    let published = crate::ast::try_with_go_file(ast, file, |g| {
         if host.is_nil() {
             g.info.imports[i]
         } else {
             g.info.jsdoc_cache[&host][i]
         }
     });
-    published.unwrap_or_else(|| owned_store_js_doc(file, host, |jsdocs| jsdocs[i]))
+    published.unwrap_or_else(|| owned_store_js_doc(ast, file, host, |jsdocs| jsdocs[i]))
 }
 
 /// The most nodes of a store list that `NodeSliceIter` reads once
@@ -1600,9 +1632,9 @@ thread_local! {
 /// its end).
 #[cold]
 #[inline(never)]
-fn store_list_first_nodes(list: StoreList) -> [Node; INLINE_NODES] {
-    if !crate::ast::is_hot_file(list.file()) {
-        return read_store_list_first_nodes(list);
+fn store_list_first_nodes(ast: &Ast, list: StoreList) -> [Node; INLINE_NODES] {
+    if !crate::ast::is_hot_file(ast, list.file()) {
+        return read_store_list_first_nodes(ast, list);
     }
     let slot = list.hash_slot(HOT_LIST_NODE_SLOTS);
     let hit = HOT_LIST_NODES
@@ -1615,7 +1647,7 @@ fn store_list_first_nodes(list: StoreList) -> [Node; INLINE_NODES] {
     if let Some(nodes) = hit {
         return nodes;
     }
-    let nodes = read_store_list_first_nodes(list);
+    let nodes = read_store_list_first_nodes(ast, list);
     let _ = HOT_LIST_NODES.try_with(|lists| {
         if let Ok(mut lists) = lists.try_borrow_mut() {
             lists[slot] = (Some(list), nodes);
@@ -1625,12 +1657,12 @@ fn store_list_first_nodes(list: StoreList) -> [Node; INLINE_NODES] {
 }
 
 /// `store_list_first_nodes`, read from the store.
-fn read_store_list_first_nodes(list: StoreList) -> [Node; INLINE_NODES] {
+fn read_store_list_first_nodes(ast: &Ast, list: StoreList) -> [Node; INLINE_NODES] {
     let file = list.file();
     let mut nodes = [Node::NIL; INLINE_NODES];
-    with_store_list(list, |l| {
+    with_store_list(ast, list, |l| {
         for (node, &id) in nodes.iter_mut().zip(l.ids()) {
-            *node = Node::new(file, id);
+            *node = Node::new(ast, file, id);
         }
     });
     nodes
@@ -1640,26 +1672,26 @@ fn read_store_list_first_nodes(list: StoreList) -> [Node; INLINE_NODES] {
 /// range, like Go.
 #[cold]
 #[inline(never)]
-fn store_list_node(list: StoreList, i: usize) -> Node {
-    let id = with_store_list(list, |l| l.ids()[i]);
-    Node::new(list.file(), id)
+fn store_list_node(ast: &Ast, list: StoreList, i: usize) -> Node {
+    let id = with_store_list(ast, list, |l| l.ids()[i]);
+    Node::new(ast, list.file(), id)
 }
 
-// PERF: 24 bytes. The synthetic list is a variant of `SyntheticList`, whose
-// tag and index fit next to the length.
-const _: () = assert!(std::mem::size_of::<NodeSlice>() == 24);
+// PERF: 32 bytes with the context, and 24 without it. The synthetic list is a
+// variant of `SyntheticList`, whose tag and index fit next to the length.
+const _: () = assert!(std::mem::size_of::<NodeSlice<'static>>() == 32);
 
 /// How a `NodeSliceIter` turns position `i` into a node, read once for the
 /// whole loop.
 #[derive(Clone, Copy, Debug)]
-enum SliceIds {
+enum SliceIds<'a> {
     /// The nodes of the slice (`NodeSlice::from_nodes`).
     Nodes(&'static [Node]),
     /// The ids of the slice, of a frozen store (`frozen_store_ids`).
     Frozen(&'static [crate::astdata::NodeId], FrozenIds),
     /// A list of a store that owns its nodes, read at each step
     /// (`store_list_node`, lsshells M3f).
-    Store(StoreList),
+    Store(&'a Ast, StoreList),
     /// The nodes of a short list of a store that owns its nodes, read once
     /// (`store_list_first_nodes`, lsshells M3f).
     Inline([Node; INLINE_NODES]),
@@ -1670,14 +1702,14 @@ enum SliceIds {
 
 /// Iterator over a `NodeSlice`. Yields `Node` by value.
 #[derive(Clone, Debug)]
-pub struct NodeSliceIter {
-    slice: NodeSlice,
-    ids: SliceIds,
+pub struct NodeSliceIter<'a> {
+    slice: NodeSlice<'a>,
+    ids: SliceIds<'a>,
     front: usize,
     back: usize,
 }
 
-impl NodeSliceIter {
+impl NodeSliceIter<'_> {
     /// `self.slice.get(i)`, without the per-node store lookup of a published store.
     // PERF: U1 (c). The store facts are read once in `NodeSlice::iter`. For
     // an alias-free store (most stores) each id then becomes its handle with
@@ -1691,14 +1723,14 @@ impl NodeSliceIter {
                 debug_assert_eq!(n, self.slice.get(i));
                 n
             }
-            &SliceIds::Store(list) => store_list_node(list, i),
+            &SliceIds::Store(ast, list) => store_list_node(ast, list, i),
             SliceIds::Inline(nodes) => nodes[i],
             SliceIds::Slow => self.slice.get(i),
         }
     }
 }
 
-impl Iterator for NodeSliceIter {
+impl Iterator for NodeSliceIter<'_> {
     type Item = Node;
 
     fn next(&mut self) -> Option<Node> {
@@ -1716,7 +1748,7 @@ impl Iterator for NodeSliceIter {
     }
 }
 
-impl DoubleEndedIterator for NodeSliceIter {
+impl DoubleEndedIterator for NodeSliceIter<'_> {
     fn next_back(&mut self) -> Option<Node> {
         if self.front >= self.back {
             return None;
@@ -1726,22 +1758,22 @@ impl DoubleEndedIterator for NodeSliceIter {
     }
 }
 
-impl ExactSizeIterator for NodeSliceIter {}
+impl ExactSizeIterator for NodeSliceIter<'_> {}
 
-impl IntoIterator for NodeSlice {
+impl<'a> IntoIterator for NodeSlice<'a> {
     type Item = Node;
-    type IntoIter = NodeSliceIter;
+    type IntoIter = NodeSliceIter<'a>;
 
-    fn into_iter(self) -> NodeSliceIter {
+    fn into_iter(self) -> NodeSliceIter<'a> {
         self.iter()
     }
 }
 
-impl IntoIterator for &NodeSlice {
+impl<'a> IntoIterator for &NodeSlice<'a> {
     type Item = Node;
-    type IntoIter = NodeSliceIter;
+    type IntoIter = NodeSliceIter<'a>;
 
-    fn into_iter(self) -> NodeSliceIter {
+    fn into_iter(self) -> NodeSliceIter<'a> {
         self.iter()
     }
 }
@@ -1921,12 +1953,12 @@ impl NodeList {
     /// nodes while that store lives (lsshells M3c): an address can repeat
     /// after the store is freed, so keep it only for keys of one request.
     #[must_use]
-    pub fn list_ptr(self) -> Option<*const ()> {
+    pub fn list_ptr(self, ast: &Ast) -> Option<*const ()> {
         match self.0 {
             ListRef::Nil => None,
             ListRef::Ts { list, .. } => Some(std::ptr::from_ref(list).cast()),
-            ListRef::Store(list) => Some(with_store_list(list, |l| l.ptr())),
-            ListRef::Own { index } => Some(synthetic_list_ptr(SyntheticList { index })),
+            ListRef::Store(list) => Some(with_store_list(ast, list, |l| l.ptr())),
+            ListRef::Own { index } => Some(synthetic_list_ptr(ast, SyntheticList { index })),
         }
     }
 
@@ -1936,13 +1968,13 @@ impl NodeList {
     /// the missing-list marker (`with_missing_marker`), and synthetic copies
     /// keep it.
     #[must_use]
-    pub fn stored_trailing_comma(self) -> bool {
+    pub fn stored_trailing_comma(self, ast: &Ast) -> bool {
         match self.0 {
             ListRef::Nil => false,
             ListRef::Ts { list, .. } => list.has_trailing_comma(),
             ListRef::Store(list) => list.stored_trailing_comma(),
             ListRef::Own { index } => {
-                with_synthetic_list(SyntheticList { index }, |l| l.has_trailing_comma)
+                with_synthetic_list(ast, SyntheticList { index }, |l| l.has_trailing_comma)
             }
         }
     }
@@ -1951,21 +1983,25 @@ impl NodeList {
     /// (empty) list, with the astdata `has_trailing_comma` bit set, the marker
     /// that parser.rs `is_missing_node_list` reads. Go `nil` stays nil.
     #[must_use]
-    pub fn with_missing_marker(self) -> NodeList {
+    pub fn with_missing_marker(self, ast: &Ast) -> NodeList {
         match self.0 {
             ListRef::Nil => self,
             ListRef::Ts { file, list } => Self::from_static(
                 file as usize,
-                new_static_missing_list(file as usize, list.range),
+                new_static_missing_list(ast, file as usize, list.range),
             ),
             // lsshells M3c: the store that owns its nodes keeps the list.
             ListRef::Store(list) => {
-                let range = with_store_list(list, |l| l.range());
-                Self(ListRef::Store(new_store_missing_list(list.file(), range)))
+                let range = with_store_list(ast, list, |l| l.range());
+                Self(ListRef::Store(new_store_missing_list(
+                    ast,
+                    list.file(),
+                    range,
+                )))
             }
             // A factory parse (lazy JSDoc): the thread's arena owns the list.
             ListRef::Own { index } => {
-                Self::synthetic(synthetic_missing_list(SyntheticList { index }))
+                Self::synthetic(synthetic_missing_list(ast, SyntheticList { index }))
             }
         }
     }
@@ -1991,18 +2027,18 @@ impl NodeList {
 
     /// Go `list.Nodes`. Empty when nil.
     #[must_use]
-    pub fn nodes(self) -> NodeSlice {
+    pub fn nodes(self, ast: &Ast) -> NodeSlice<'_> {
         match self.0 {
-            ListRef::Ts { file, list } => NodeSlice::from_ids(file as usize, list.nodes),
+            ListRef::Ts { file, list } => NodeSlice::from_ids(ast, file as usize, list.nodes),
             ListRef::Nil => NodeSlice::NIL,
-            ListRef::Store(list) => NodeSlice::from_store(list),
-            ListRef::Own { index } => NodeSlice::from_synthetic(SyntheticList { index }),
+            ListRef::Store(list) => NodeSlice::from_store(ast, list),
+            ListRef::Own { index } => NodeSlice::from_synthetic(ast, SyntheticList { index }),
         }
     }
 
     /// Go `list.Loc`. Panics when nil, like Go.
     #[must_use]
-    pub fn loc(self) -> TextRange {
+    pub fn loc(self, ast: &Ast) -> TextRange {
         match self.0 {
             ListRef::Nil => panic!("nil NodeList dereference"),
             // Store lists hold the Go `Loc`.
@@ -2011,36 +2047,36 @@ impl NodeList {
                 text_range_of(&list.range)
             }
             ListRef::Store(list) => {
-                let range = with_store_list(list, |l| l.range());
+                let range = with_store_list(ast, list, |l| l.range());
                 assert!(!is_nil_list_range(&range), "nil NodeList dereference");
                 text_range_of(&range)
             }
             // A synthetic list holds the Go `Loc`.
             ListRef::Own { index } => {
-                with_synthetic_list(SyntheticList { index }, |l| text_range_of(&l.range))
+                with_synthetic_list(ast, SyntheticList { index }, |l| text_range_of(&l.range))
             }
         }
     }
 
     // Go: ast.go:135 Pos
     #[must_use]
-    pub fn pos(self) -> i32 {
-        self.loc().pos()
+    pub fn pos(self, ast: &Ast) -> i32 {
+        self.loc(ast).pos()
     }
 
     // Go: ast.go:136 End
     #[must_use]
-    pub fn end(self) -> i32 {
-        self.loc().end()
+    pub fn end(self, ast: &Ast) -> i32 {
+        self.loc(ast).end()
     }
 
     // Go: ast.go:138 HasTrailingComma
     #[must_use]
-    pub fn has_trailing_comma(self) -> bool {
-        let nodes = self.nodes();
+    pub fn has_trailing_comma(self, ast: &Ast) -> bool {
+        let nodes = self.nodes(ast);
         match nodes.last() {
             None => false,
-            Some(last) => last.end() < self.end(),
+            Some(last) => last.end(ast) < self.end(ast),
         }
     }
 }
@@ -2140,23 +2176,23 @@ impl ModifierList {
 
     /// Go `modifiers.Nodes`. Empty when nil.
     #[must_use]
-    pub fn nodes(self) -> NodeSlice {
-        self.0.nodes()
+    pub fn nodes(self, ast: &Ast) -> NodeSlice<'_> {
+        self.0.nodes(ast)
     }
 
     #[must_use]
-    pub fn pos(self) -> i32 {
-        self.0.pos()
+    pub fn pos(self, ast: &Ast) -> i32 {
+        self.0.pos(ast)
     }
 
     #[must_use]
-    pub fn end(self) -> i32 {
-        self.0.end()
+    pub fn end(self, ast: &Ast) -> i32 {
+        self.0.end(ast)
     }
 
     #[must_use]
-    pub fn loc(self) -> TextRange {
-        self.0.loc()
+    pub fn loc(self, ast: &Ast) -> TextRange {
+        self.0.loc(ast)
     }
 
     // Go: ast.go:156 ModifierList.ModifierFlags (set at ast.go:163)
@@ -2166,13 +2202,13 @@ impl ModifierList {
     // `new_synthetic_modifier_list` and the `*_modifiers_value` copies), so
     // they read it like Go does instead of walking the modifier nodes.
     #[must_use]
-    pub fn modifier_flags(self) -> ModifierFlags {
+    pub fn modifier_flags(self, ast: &Ast) -> ModifierFlags {
         match self.0.0 {
             ListRef::Nil => ModifierFlags::NONE,
             ListRef::Ts { list, .. } => ModifierFlags(list.modifier_flags().0),
-            ListRef::Store(list) => with_store_list(list, |l| l.modifier_flags()),
+            ListRef::Store(list) => with_store_list(ast, list, |l| l.modifier_flags()),
             ListRef::Own { index } => {
-                with_synthetic_list(SyntheticList { index }, |l| ModifierFlags(l.flags.0))
+                with_synthetic_list(ast, SyntheticList { index }, |l| ModifierFlags(l.flags.0))
             }
         }
     }
@@ -2201,17 +2237,17 @@ fn visit_nodes(v: &mut dyn FnMut(Node) -> bool, nodes: NodeSlice) -> bool {
 }
 
 // Go: ast.go:48 visitNodeList
-fn visit_node_list(v: &mut dyn FnMut(Node) -> bool, node_list: NodeList) -> bool {
+fn visit_node_list(ast: &Ast, v: &mut dyn FnMut(Node) -> bool, node_list: NodeList) -> bool {
     if node_list.is_some() {
-        return visit_nodes(v, node_list.nodes());
+        return visit_nodes(v, node_list.nodes(ast));
     }
     false
 }
 
 // Go: ast.go:55 visitModifiers
-fn visit_modifiers(v: &mut dyn FnMut(Node) -> bool, modifiers: ModifierList) -> bool {
+fn visit_modifiers(ast: &Ast, v: &mut dyn FnMut(Node) -> bool, modifiers: ModifierList) -> bool {
     if modifiers.is_some() {
-        return visit_nodes(v, modifiers.nodes());
+        return visit_nodes(v, modifiers.nodes(ast));
     }
     false
 }
@@ -2263,18 +2299,18 @@ fn facts_file_key(n: Node) -> Node {
 /// of its file (`static_facts_word`, factscol1b), a factory node in its
 /// arena slot (emitast1 F1), any other node in `SUBTREE_FACTS`.
 #[cfg(test)]
-fn cached_subtree_facts(n: Node) -> Option<SubtreeFacts> {
-    if let Some(word) = super::store::static_facts_word(n) {
+fn cached_subtree_facts(ast: &Ast, n: Node) -> Option<SubtreeFacts> {
+    if let Some(word) = super::store::static_facts_word(ast, n) {
         return computed_facts(SubtreeFacts(word.load(Ordering::Relaxed)));
     }
-    cached_unpublished_subtree_facts(n)
+    cached_unpublished_subtree_facts(ast, n)
 }
 
 /// `cached_subtree_facts` for a node with no facts column.
 #[inline(never)]
-fn cached_unpublished_subtree_facts(n: Node) -> Option<SubtreeFacts> {
+fn cached_unpublished_subtree_facts(ast: &Ast, n: Node) -> Option<SubtreeFacts> {
     if is_synthetic_node(n) {
-        return synthetic_subtree_facts(n);
+        return synthetic_subtree_facts(ast, n);
     }
     let index = facts_index(n);
     if index >= FACTS_COLUMN_LIMIT {
@@ -2295,9 +2331,9 @@ fn computed_facts(facts: SubtreeFacts) -> Option<SubtreeFacts> {
 /// Caches `facts` as the `Node::subtree_facts` of `n`, a node with no facts
 /// column (`cached_unpublished_subtree_facts`).
 #[inline(never)]
-fn cache_unpublished_subtree_facts(n: Node, facts: SubtreeFacts) {
+fn cache_unpublished_subtree_facts(ast: &Ast, n: Node, facts: SubtreeFacts) {
     if is_synthetic_node(n) {
-        return set_synthetic_subtree_facts(n, facts);
+        return set_synthetic_subtree_facts(ast, n, facts);
     }
     let index = facts_index(n);
     if index >= FACTS_COLUMN_LIMIT {
@@ -2322,27 +2358,27 @@ impl Node {
     /// other nodes take `kind_slow`.
     #[inline]
     #[must_use]
-    pub fn kind(self) -> SyntaxKind {
-        match frozen_store_kind(self) {
+    pub fn kind(self, ast: &Ast) -> SyntaxKind {
+        match frozen_store_kind(ast, self) {
             Some(kind) => kind,
-            None => self.kind_slow(),
+            None => self.kind_slow(ast),
         }
     }
 
     #[inline(never)]
-    fn kind_slow(self) -> SyntaxKind {
+    fn kind_slow(self, ast: &Ast) -> SyntaxKind {
         // PERF: perf15 S0. A synthetic node reads its kind in the arena, with
         // no store lookup and no data chunk clone (`synthetic_kind`).
         if is_synthetic_node(self) {
-            return synthetic_kind(self);
+            return synthetic_kind(ast, self);
         }
         // PERF: storefast1. A node of the file this thread parses reads its
         // kind column, with no whole header (as `flags_slow`).
-        if let Some(kind) = active_store_kind(self) {
+        if let Some(kind) = active_store_kind(ast, self) {
             return kind;
         }
         // A store node holds the Go kind in its header.
-        if let Some(h) = try_store_header(self) {
+        if let Some(h) = try_store_header(ast, self) {
             return h.kind;
         }
         // Go reads the kind of a nil node.
@@ -2358,10 +2394,10 @@ impl Node {
     // (`bind_store_records`), so a published store node reads one word.
     #[inline]
     #[must_use]
-    pub fn flags(self) -> NodeFlags {
-        match frozen_store_flags(self) {
+    pub fn flags(self, ast: &Ast) -> NodeFlags {
+        match frozen_store_flags(ast, self) {
             Some(flags) => flags,
-            None => self.flags_slow(),
+            None => self.flags_slow(ast),
         }
     }
 
@@ -2375,35 +2411,35 @@ impl Node {
     // is now the same read as `Node::flags() & mask`.
     #[inline]
     #[must_use]
-    pub fn parser_flags(self, mask: NodeFlags) -> NodeFlags {
+    pub fn parser_flags(self, ast: &Ast, mask: NodeFlags) -> NodeFlags {
         debug_assert!(
             !mask.intersects(BINDER_ADDED_FLAGS),
             "parser_flags mask {:#x} has binder bits",
             mask.bits()
         );
-        match frozen_store_flags(self) {
+        match frozen_store_flags(ast, self) {
             Some(flags) => {
-                debug_assert_eq!(flags & mask, self.flags() & mask);
+                debug_assert_eq!(flags & mask, self.flags(ast) & mask);
                 flags & mask
             }
             // `Node::flags` after its record missed.
-            None => self.flags_slow() & mask,
+            None => self.flags_slow(ast) & mask,
         }
     }
 
     #[inline(never)]
-    fn flags_slow(self) -> NodeFlags {
+    fn flags_slow(self, ast: &Ast) -> NodeFlags {
         // PERF: a node of the file this thread parses (query Q8). No
         // program holds that file yet, so there are no binder flags and no
         // `FROZEN` or program check is needed.
         // PERF: storefast1. Only the flags word of its record.
-        if let Some(flags) = active_store_flags(self) {
+        if let Some(flags) = active_store_flags(ast, self) {
             return flags;
         }
         if is_synthetic_node(self) {
-            return synthetic_flags(self);
+            return synthetic_flags(ast, self);
         }
-        if let Some(h) = try_store_header(self) {
+        if let Some(h) = try_store_header(ast, self) {
             // The parser reads flags before the file is published. The bind
             // of a published file ORs its flags into the record.
             return h.flags;
@@ -2414,19 +2450,19 @@ impl Node {
     /// Go `node.Parent`.
     #[inline]
     #[must_use]
-    pub fn parent(self) -> Node {
-        match frozen_store_parent(self) {
+    pub fn parent(self, ast: &Ast) -> Node {
+        match frozen_store_parent(ast, self) {
             Some(parent) => parent,
-            None => self.parent_slow(),
+            None => self.parent_slow(ast),
         }
     }
 
     #[inline(never)]
-    fn parent_slow(self) -> Node {
+    fn parent_slow(self, ast: &Ast) -> Node {
         if is_synthetic_node(self) {
-            return synthetic_parent(self);
+            return synthetic_parent(ast, self);
         }
-        if let Some(h) = try_store_header(self) {
+        if let Some(h) = try_store_header(ast, self) {
             return h.parent;
         }
         unreachable!("node {self:?} is not synthetic and has no store")
@@ -2435,19 +2471,19 @@ impl Node {
     /// Go `node.Loc`.
     #[inline]
     #[must_use]
-    pub fn loc(self) -> TextRange {
-        match frozen_store_loc(self) {
+    pub fn loc(self, ast: &Ast) -> TextRange {
+        match frozen_store_loc(ast, self) {
             Some(loc) => loc,
-            None => self.loc_slow(),
+            None => self.loc_slow(ast),
         }
     }
 
     #[inline(never)]
-    fn loc_slow(self) -> TextRange {
+    fn loc_slow(self, ast: &Ast) -> TextRange {
         if is_synthetic_node(self) {
-            return synthetic_loc(self);
+            return synthetic_loc(ast, self);
         }
-        if let Some(h) = try_store_header(self) {
+        if let Some(h) = try_store_header(ast, self) {
             return h.loc;
         }
         unreachable!("node {self:?} is not synthetic and has no store")
@@ -2455,21 +2491,21 @@ impl Node {
 
     // Go: ast.go:189 Pos
     #[must_use]
-    pub fn pos(self) -> i32 {
-        self.loc().pos()
+    pub fn pos(self, ast: &Ast) -> i32 {
+        self.loc(ast).pos()
     }
 
     // Go: ast.go:190 End
     #[must_use]
-    pub fn end(self) -> i32 {
-        self.loc().end()
+    pub fn end(self, ast: &Ast) -> i32 {
+        self.loc(ast).end()
     }
 
     /// The published file that holds this node. The guard pins a freeable
     /// file version while it lives (see `ast::go_file`).
     #[must_use]
-    pub fn go_file(self) -> FileRef<GoFile> {
-        crate::ast::go_file(self.file_index())
+    pub fn go_file(self, ast: &Ast) -> FileRef<GoFile> {
+        crate::ast::go_file(ast, self.file_index())
     }
 
     // Go: ast_generated.go:11710 Name
@@ -2477,31 +2513,31 @@ impl Node {
     // store column (`frozen_store_child`), not from its node data. Debug
     // builds compare it with the data read.
     #[must_use]
-    pub fn name(self) -> Node {
-        match frozen_store_child(self, StoreChild::Name) {
+    pub fn name(self, ast: &Ast) -> Node {
+        match frozen_store_child(ast, self, StoreChild::Name) {
             Some(name) => {
-                debug_assert_eq!(name, self.name_data(), "U4 name column");
+                debug_assert_eq!(name, self.name_data(ast), "U4 name column");
                 name
             }
-            None => self.name_data(),
+            None => self.name_data(ast),
         }
     }
 
     /// `Node::name` on `d`, the data of this node that the caller already
     /// loaded with `parsed_node_data` (see `data_accessor!`).
     #[must_use]
-    pub fn name_in(self, d: LoadedData) -> Node {
-        match frozen_store_child(self, StoreChild::Name) {
+    pub fn name_in(self, ast: &Ast, d: LoadedData) -> Node {
+        match frozen_store_child(ast, self, StoreChild::Name) {
             Some(name) => {
-                debug_assert_eq!(name, self.name_data_in(d), "U4 name column");
+                debug_assert_eq!(name, self.name_data_in(ast, d), "U4 name column");
                 name
             }
-            None => self.name_data_in(d),
+            None => self.name_data_in(ast, d),
         }
     }
 
     // `name_data` and `name_data_in`: Go `Name()` from the node data.
-    name_arms!(name_data_accessor!(), opt, req);
+    name_arms!(name_data_accessor!(ast;), ast, opt, req);
 
     // Go: ast_generated.go:11835 Modifiers
     modifiers_variants!(modifiers_accessor! {});
@@ -2510,8 +2546,8 @@ impl Node {
     /// Go `FunctionLikeData().Parameters`. Nil for other nodes.
     // PORT: Go dereferences a nil FunctionLikeData here; we return nil.
     #[must_use]
-    pub fn parameter_list(self) -> NodeList {
-        list_by_data!(
+    pub fn parameter_list(self, ast: &Ast) -> NodeList {
+        list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -2536,16 +2572,16 @@ impl Node {
 
     // Go: ast.go:201 Parameters
     #[must_use]
-    pub fn parameters(self) -> NodeSlice {
-        self.parameter_list().nodes()
+    pub fn parameters(self, ast: &Ast) -> NodeSlice<'_> {
+        self.parameter_list(ast).nodes(ast)
     }
 
     // Go: ast_generated.go:9856 SubtreeFacts
     /// Go `node.SubtreeFacts()`: cached for a `CompositeBase` kind, computed
     /// on each call for any other kind (`subtree_facts_with_data`).
     #[must_use]
-    pub fn subtree_facts(self) -> SubtreeFacts {
-        with_data!(self, |d| subtree_facts_with_data(self, d))
+    pub fn subtree_facts(self, ast: &Ast) -> SubtreeFacts {
+        with_data!(ast, self, |d| subtree_facts_with_data(ast, self, d))
     }
 
     // Go: ast.go:215 Symbol
@@ -2555,17 +2591,17 @@ impl Node {
     // PERF: AST node records, step 2. The symbol of a published store node
     // is in its record (`frozen_store_symbol`).
     #[must_use]
-    pub fn symbol(self) -> SymbolId {
-        match frozen_store_symbol(self) {
+    pub fn symbol(self, ast: &Ast) -> SymbolId {
+        match frozen_store_symbol(ast, self) {
             Some(symbol) => symbol,
-            None => self.bind_miss().symbol,
+            None => self.bind_miss(ast).symbol,
         }
     }
 
     // Go: ast.go:223 LocalSymbol
     #[must_use]
-    pub fn local_symbol(self) -> SymbolId {
-        self.bind_extra(|e| e.local_symbol)
+    pub fn local_symbol(self, ast: &Ast) -> SymbolId {
+        self.bind_extra(ast, |e| e.local_symbol)
     }
 
     // Go: ast.go:231 Locals
@@ -2574,23 +2610,23 @@ impl Node {
     // the kind table, without the binder data lookup. The binder sets locals
     // only on locals containers (debug_asserts in binder_p1 and binder_p2).
     #[must_use]
-    pub fn locals(self) -> SymbolTable {
-        if locals_container_variants!(kind_lacks_data! { self, }) {
-            debug_assert!(self.bind_extra(|e| e.locals.is_nil()));
+    pub fn locals(self, ast: &Ast) -> SymbolTable {
+        if locals_container_variants!(kind_lacks_data! { ast, self, }) {
+            debug_assert!(self.bind_extra(ast, |e| e.locals.is_nil()));
             return SymbolTable::NIL;
         }
-        self.bind_extra(|e| e.locals)
+        self.bind_extra(ast, |e| e.locals)
     }
 
     /// Go `LocalsContainerData().NextContainer`.
     // PERF: U1 (d), as `locals`.
     #[must_use]
-    pub fn next_container(self) -> Node {
-        if locals_container_variants!(kind_lacks_data! { self, }) {
-            debug_assert!(self.bind_extra(|e| e.next_container.is_nil()));
+    pub fn next_container(self, ast: &Ast) -> Node {
+        if locals_container_variants!(kind_lacks_data! { ast, self, }) {
+            debug_assert!(self.bind_extra(ast, |e| e.next_container.is_nil()));
             return Node::NIL;
         }
-        self.bind_extra(|e| e.next_container)
+        self.bind_extra(ast, |e| e.next_container)
     }
 
     /// Go `FlowNodeData().FlowNode`.
@@ -2599,27 +2635,27 @@ impl Node {
     // the same file). astmem1 P3: a node with an extras entry
     // (`BIND_EXTRA`) has it there.
     #[must_use]
-    pub fn flow_node(self) -> FlowNodeId {
-        match frozen_store_bind_word(self) {
+    pub fn flow_node(self, ast: &Ast) -> FlowNodeId {
+        match frozen_store_bind_word(ast, self) {
             Some(0) => FlowNodeId::NIL,
             Some(word) if word & BIND_EXTRA == 0 => {
                 FlowNodeId((self.0 & !0xffff_ffff) | u64::from(word))
             }
-            Some(_) => self.bind_extra(|e| e.flow_node),
-            None => self.bind_miss().flow_node,
+            Some(_) => self.bind_extra(ast, |e| e.flow_node),
+            None => self.bind_miss(ast).flow_node,
         }
     }
 
     /// Go `EndFlowNode` of a function-like or module node.
     #[must_use]
-    pub fn end_flow_node(self) -> FlowNodeId {
-        self.bind_extra(|e| e.end_flow_node)
+    pub fn end_flow_node(self, ast: &Ast) -> FlowNodeId {
+        self.bind_extra(ast, |e| e.end_flow_node)
     }
 
     /// Go `ReturnFlowNode` of a function-like node or class static block.
     #[must_use]
-    pub fn return_flow_node(self) -> FlowNodeId {
-        self.bind_extra(|e| e.return_flow_node)
+    pub fn return_flow_node(self, ast: &Ast) -> FlowNodeId {
+        self.bind_extra(ast, |e| e.return_flow_node)
     }
 
     /// AST node records, step 2: reads one field of the binder fields of
@@ -2629,17 +2665,17 @@ impl Node {
     // PERF: AST node records, step 3. The record and the `GoFile` of a
     // static file come from one block lookup (`frozen_store_bind_and_file`).
     #[inline]
-    fn bind_extra<T>(self, field: impl FnOnce(&NodeBindExtra) -> T) -> T {
-        match frozen_store_bind_and_file(self) {
+    fn bind_extra<T>(self, ast: &Ast, field: impl FnOnce(&NodeBindExtra) -> T) -> T {
+        match frozen_store_bind_and_file(ast, self) {
             Some((word, go_file)) if word & BIND_EXTRA != 0 => {
                 let extra = word & !BIND_EXTRA;
                 match go_file {
                     Some(go_file) => field(node_extra_in(go_file, extra)),
-                    None => self.bind_extra_slow(extra, field),
+                    None => self.bind_extra_slow(ast, extra, field),
                 }
             }
             Some(_) => field(&NodeBindExtra::NONE),
-            None => field(&NodeBindExtra::of(&self.bind_miss())),
+            None => field(&NodeBindExtra::of(&self.bind_miss(ast))),
         }
     }
 
@@ -2647,12 +2683,19 @@ impl Node {
     /// `GoFile` (the hot file version first).
     #[cold]
     #[inline(never)]
-    fn bind_extra_slow<T>(self, extra: u32, field: impl FnOnce(&NodeBindExtra) -> T) -> T {
+    fn bind_extra_slow<T>(
+        self,
+        ast: &Ast,
+        extra: u32,
+        field: impl FnOnce(&NodeBindExtra) -> T,
+    ) -> T {
         let file = self.file_index();
-        if crate::ast::is_hot_file(file) {
-            return crate::ast::with_hot_go_file(|go_file| field(node_extra_in(go_file, extra)));
+        if crate::ast::is_hot_file(ast, file) {
+            return crate::ast::with_hot_go_file(ast, |go_file| {
+                field(node_extra_in(go_file, extra))
+            });
         }
-        crate::ast::with_go_file(file, |go_file| field(node_extra_in(go_file, extra)))
+        crate::ast::with_go_file(ast, file, |go_file| field(node_extra_in(go_file, extra)))
     }
 
     /// AST node records, step 2: the binder data of a node that has no
@@ -2661,11 +2704,11 @@ impl Node {
     /// for a store node of a file that is not published.
     #[cold]
     #[inline(never)]
-    fn bind_miss(self) -> NodeBindData {
+    fn bind_miss(self, ast: &Ast) -> NodeBindData {
         if is_synthetic_node(self) {
-            return synthetic_bind(self);
+            return synthetic_bind(ast, self);
         }
-        crate::ast::with_go_file(self.file_index(), |go_file| {
+        crate::ast::with_go_file(ast, self.file_index(), |go_file| {
             debug_assert!(
                 go_file.node_bind.get().is_none(),
                 "a bound file with no published records"
@@ -2712,10 +2755,10 @@ impl FlowNodeId {
     // a freeable file version is out of line (`get_flow_slow`). The
     // checker reads its synthetic flow nodes itself (`Checker::flow_ref`).
     #[must_use]
-    pub fn get_flow(self) -> FlowRef {
-        match self.static_flow() {
+    pub fn get_flow(self, ast: &Ast) -> FlowRef {
+        match self.static_flow(ast) {
             Some(data) => FlowRef::File(FileRef::Static(data)),
-            None => self.get_flow_slow(),
+            None => self.get_flow_slow(ast),
         }
     }
 
@@ -2729,10 +2772,10 @@ impl FlowNodeId {
     // instructions in them (lsshells/m3/M3b/prof p7). This gives R134's
     // `&'static FlowNode` for a static file.
     #[inline]
-    pub fn get_flow_in(self, guard: &mut Option<FlowRef>) -> &FlowNode {
-        match self.static_flow() {
+    pub fn get_flow_in<'g>(self, ast: &Ast, guard: &'g mut Option<FlowRef>) -> &'g FlowNode {
+        match self.static_flow(ast) {
             Some(data) => data,
-            None => self.get_flow_in_slow(guard),
+            None => self.get_flow_in_slow(ast, guard),
         }
     }
 
@@ -2744,7 +2787,7 @@ impl FlowNodeId {
     // the version (two atomic writes per step).
     #[cold]
     #[inline(never)]
-    fn get_flow_in_slow(self, guard: &mut Option<FlowRef>) -> &FlowNode {
+    fn get_flow_in_slow<'g>(self, ast: &Ast, guard: &'g mut Option<FlowRef>) -> &'g FlowNode {
         let file = self.file_index();
         match guard {
             Some(FlowRef::File(FileRef::Pinned { version, key, get }))
@@ -2753,7 +2796,7 @@ impl FlowNodeId {
                 *key = self.local_index();
                 *get = flow_node_in;
             }
-            _ => *guard = Some(self.get_flow_slow()),
+            _ => *guard = Some(self.get_flow_slow(ast)),
         }
         guard.as_deref().expect("the guard is set")
     }
@@ -2761,17 +2804,17 @@ impl FlowNodeId {
     /// The flow node of a static file (a static publish), or `None` for a
     /// freeable file version.
     #[inline]
-    fn static_flow(self) -> Option<&'static FlowNode> {
+    fn static_flow(self, ast: &Ast) -> Option<&'static FlowNode> {
         assert!(self.is_some(), "nil flow node dereference");
-        let g = crate::ast::static_go_file(self.file_index())?;
+        let g = crate::ast::static_go_file(ast, self.file_index())?;
         Some(&flow_nodes_of(g)[self.local_index()])
     }
 
     /// `get_flow` for a flow node of a freeable file version.
     #[cold]
     #[inline(never)]
-    fn get_flow_slow(self) -> FlowRef {
-        match crate::ast::go_file(self.file_index()) {
+    fn get_flow_slow(self, ast: &Ast) -> FlowRef {
+        match crate::ast::go_file(ast, self.file_index()) {
             FileRef::Static(g) => {
                 FlowRef::File(FileRef::Static(&flow_nodes_of(g)[self.local_index()]))
             }
@@ -2793,9 +2836,9 @@ fn flow_node_in(version: &FileVersion, index: usize) -> &FlowNode {
 /// Go `file.AsSourceFile()` fields that the parser and program set. The
 /// guard pins a freeable file version while it lives (see `ast::go_file`).
 #[must_use]
-pub fn source_file_info(file: Node) -> FileRef<crate::program::SourceFileInfo> {
-    let file = published_source_file(file);
-    crate::ast::file_version::go_file_ref!(file.file_index(), 0, |g, _key| g.info)
+pub fn source_file_info(ast: &Ast, file: Node) -> FileRef<crate::program::SourceFileInfo> {
+    let file = published_source_file(ast, file);
+    crate::ast::file_version::go_file_ref!(ast, file.file_index(), 0, |g, _key| g.info)
 }
 
 /// Runs `read` on `source_file_info(file)` with no guard: a freeable file
@@ -2807,21 +2850,22 @@ pub fn source_file_info(file: Node) -> FileRef<crate::program::SourceFileInfo> {
 // this.
 #[inline]
 pub fn with_source_file_info<R>(
+    ast: &Ast,
     file: Node,
     read: impl FnOnce(&crate::program::SourceFileInfo) -> R,
 ) -> R {
-    let file = published_source_file(file);
-    crate::ast::with_go_file(file.file_index(), |g| read(&g.info))
+    let file = published_source_file(ast, file);
+    crate::ast::with_go_file(ast, file.file_index(), |g| read(&g.info))
 }
 
 /// The published SourceFile whose info `source_file_info(file)` reads:
 /// `file`, or for a factory SourceFile the parsed file with its path.
 // PORT: Go SourceFile.copyFrom copies the parsed fields onto a factory
 // SourceFile. Here a factory SourceFile reads the parsed file with its path.
-fn published_source_file(file: Node) -> Node {
+fn published_source_file(ast: &Ast, file: Node) -> Node {
     if is_synthetic_node(file) {
-        let path = with_synthetic_source_file(file, |d| d.path.clone());
-        return crate::program::get_source_file_by_path(&path);
+        let path = with_synthetic_source_file(ast, file, |d| d.path.clone());
+        return crate::program::get_source_file_by_path(ast, &path);
     }
     file
 }
@@ -2829,8 +2873,8 @@ fn published_source_file(file: Node) -> Node {
 /// Go `file.AsSourceFile()` fields that the binder sets. The guard pins a
 /// freeable file version while it lives (see `ast::go_file`).
 #[must_use]
-pub fn file_bind_data(file: Node) -> FileRef<FileBindData> {
-    crate::ast::file_version::go_file_ref!(file.file_index(), 0, |g, _key| *g
+pub fn file_bind_data(ast: &Ast, file: Node) -> FileRef<FileBindData> {
+    crate::ast::file_version::go_file_ref!(ast, file.file_index(), 0, |g, _key| *g
         .file_bind
         .get()
         .expect("source file is not bound"))
@@ -2843,9 +2887,9 @@ pub fn file_bind_data(file: Node) -> FileRef<FileBindData> {
 /// Go `AsCaseOrDefaultClause().Expression`. Nil for a default clause.
 // PORT: astdata stores a required expression id on both clause kinds. Go
 // leaves it nil for `default:`, so the kind decides.
-fn case_expression(n: Node, file: usize, id: crate::astdata::NodeId) -> Node {
-    if n.kind() == SyntaxKind::CaseClause {
-        req(file, id)
+fn case_expression(ast: &Ast, n: Node, file: usize, id: crate::astdata::NodeId) -> Node {
+    if n.kind(ast) == SyntaxKind::CaseClause {
+        req(ast, file, id)
     } else {
         Node::NIL
     }
@@ -2854,7 +2898,7 @@ fn case_expression(n: Node, file: usize, id: crate::astdata::NodeId) -> Node {
 /// Caches a string that Go builds on each call, so `text()` can return
 /// `&'static str`. The text is interned (`Name`), so the texts of the
 /// factory nodes of released programs are kept once, not per node.
-fn joined_text(n: Node, build: impl FnOnce() -> String) -> &'static str {
+fn joined_text(ast: &Ast, n: Node, build: impl FnOnce() -> String) -> &'static str {
     if let Some(s) = JOINED_TEXT.with(|c| c.borrow().get(&n).copied()) {
         return s;
     }
@@ -2868,8 +2912,8 @@ impl Node {
     // PORT: also covers ClassStaticBlockDeclaration, whose Go `Body` field
     // has no generated accessor.
     #[must_use]
-    pub fn body(self) -> Node {
-        by_child_ids!(
+    pub fn body(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
             [
@@ -2879,38 +2923,38 @@ impl Node {
                 SetAccessorDeclaration,
                 ConstructorDeclaration,
                 ModuleDeclaration,
-            ] => |ids, d| ids.opt(d.body),
+            ] => |ids, d| ids.opt(ast, d.body),
             [
                 FunctionExpression,
                 ArrowFunction,
                 ClassStaticBlockDeclaration,
-            ] => |ids, d| ids.node(d.body),
+            ] => |ids, d| ids.node(ast, d.body),
         )
     }
 
     // Go: ast.go:247 Text
     // PORT: other kinds give "" instead of a panic.
     #[must_use]
-    pub fn text(self) -> &'static str {
-        let Some(data) = static_ast_node(self) else {
-            return self.scoped_node_text();
+    pub fn text(self, ast: &Ast) -> &'static str {
+        let Some(data) = static_ast_node(ast, self) else {
+            return self.scoped_node_text(ast);
         };
         match data {
-            NodeData::Identifier(d) => name_node_text(self, &d.text),
-            NodeData::PrivateIdentifier(d) => name_node_text(self, &d.text),
+            NodeData::Identifier(d) => name_node_text(ast, self, &d.text),
+            NodeData::PrivateIdentifier(d) => name_node_text(ast, self, &d.text),
             NodeData::StringLiteral(d) => &d.text,
             NodeData::NumericLiteral(d) => &d.text,
             NodeData::BigIntLiteral(d) => &d.text,
-            NodeData::MetaProperty(_) => self.name().text(),
+            NodeData::MetaProperty(_) => self.name(ast).text(ast),
             NodeData::NoSubstitutionTemplateLiteral(d) => &d.text,
             NodeData::TemplateHead(d) => &d.text,
             NodeData::TemplateMiddle(d) => &d.text,
             NodeData::TemplateTail(d) => &d.text,
             NodeData::RegularExpressionLiteral(d) => &d.text,
-            NodeData::JsDocText(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsDocLink(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsDocLinkCode(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsDocLinkPlain(d) => joined_text(self, || d.text.concat()),
+            NodeData::JsDocText(d) => joined_text(ast, self, || d.text.concat()),
+            NodeData::JsDocLink(d) => joined_text(ast, self, || d.text.concat()),
+            NodeData::JsDocLinkCode(d) => joined_text(ast, self, || d.text.concat()),
+            NodeData::JsDocLinkPlain(d) => joined_text(ast, self, || d.text.concat()),
             _ => "",
         }
     }
@@ -2924,11 +2968,11 @@ impl Node {
     // reads the texts of the edited file many times.
     #[cold]
     #[inline(never)]
-    fn scoped_node_text(self) -> &'static str {
+    fn scoped_node_text(self, ast: &Ast) -> &'static str {
         // An Identifier or PrivateIdentifier of a published store has its
         // text in the kids of its node shell (`name_node_text`), with
         // no data read.
-        if let Some(name) = frozen_store_text_name(self) {
+        if let Some(name) = frozen_store_text_name(ast, self) {
             return name.as_str();
         }
         let synthetic = is_synthetic_node(self);
@@ -2937,29 +2981,29 @@ impl Node {
         }
         let file = self.file_index();
         let interned = |text: &str| -> &'static str { Name::from(text).as_str() };
-        let text = read_scoped_ast_node(self, |data| match data {
+        let text = read_scoped_ast_node(ast, self, |data| match data {
             // A store Identifier keeps its text in its name word
             // (`name_node_text`); a synthetic one in its data.
-            NodeData::Identifier(d) => scoped_name_text(self, &d.text),
-            NodeData::PrivateIdentifier(d) => scoped_name_text(self, &d.text),
+            NodeData::Identifier(d) => scoped_name_text(ast, self, &d.text),
+            NodeData::PrivateIdentifier(d) => scoped_name_text(ast, self, &d.text),
             NodeData::StringLiteral(d) => interned(d.text.as_str()),
             NodeData::NumericLiteral(d) => interned(d.text.as_str()),
             NodeData::BigIntLiteral(d) => interned(d.text.as_str()),
-            NodeData::MetaProperty(_) => self.name().text(),
+            NodeData::MetaProperty(_) => self.name(ast).text(ast),
             NodeData::NoSubstitutionTemplateLiteral(d) => interned(d.text.as_str()),
             NodeData::TemplateHead(d) => interned(d.text.as_str()),
             NodeData::TemplateMiddle(d) => interned(d.text.as_str()),
             NodeData::TemplateTail(d) => interned(d.text.as_str()),
             NodeData::RegularExpressionLiteral(d) => interned(d.text.as_str()),
-            NodeData::JsDocText(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsDocLink(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsDocLinkCode(d) => joined_text(self, || d.text.concat()),
-            NodeData::JsDocLinkPlain(d) => joined_text(self, || d.text.concat()),
+            NodeData::JsDocText(d) => joined_text(ast, self, || d.text.concat()),
+            NodeData::JsDocLink(d) => joined_text(ast, self, || d.text.concat()),
+            NodeData::JsDocLinkCode(d) => joined_text(ast, self, || d.text.concat()),
+            NodeData::JsDocLinkPlain(d) => joined_text(ast, self, || d.text.concat()),
             _ => "",
         });
         // A published file does not change, so its text stays. A store that
         // is still parsed can get new node data (`replace_node_data`).
-        if !synthetic && is_published(file) {
+        if !synthetic && is_published(ast, file) {
             JOINED_TEXT.with(|c| c.borrow_mut().write().insert(self, text));
         }
         text
@@ -2971,12 +3015,12 @@ impl Node {
     // without its node data and without an intern.
     #[inline]
     #[must_use]
-    pub fn text_name(self) -> Name {
-        if let Some(name) = frozen_store_text_name(self) {
-            debug_assert_eq!(name, Name::from(self.text()));
+    pub fn text_name(self, ast: &Ast) -> Name {
+        if let Some(name) = frozen_store_text_name(ast, self) {
+            debug_assert_eq!(name, Name::from(self.text(ast)));
             return name;
         }
-        Name::from(self.text())
+        Name::from(self.text(ast))
     }
 
     /// Go `node.Text() == name`.
@@ -2985,13 +3029,13 @@ impl Node {
     // text, so they do not intern it.
     #[inline]
     #[must_use]
-    pub fn text_is(self, name: &Name) -> bool {
-        match frozen_store_text_name(self) {
+    pub fn text_is(self, ast: &Ast, name: &Name) -> bool {
+        match frozen_store_text_name(ast, self) {
             Some(own) => {
-                debug_assert_eq!(own == *name, self.text() == name.as_str());
+                debug_assert_eq!(own == *name, self.text(ast) == name.as_str());
                 own == *name
             }
-            None => self.text() == name.as_str(),
+            None => self.text(ast) == name.as_str(),
         }
     }
 
@@ -3002,45 +3046,50 @@ impl Node {
     // (`frozen_store_text_is_keyword`).
     #[inline]
     #[must_use]
-    pub fn text_is_keyword(self) -> bool {
-        if let Some(is_keyword) = frozen_store_text_is_keyword(self) {
+    pub fn text_is_keyword(self, ast: &Ast) -> bool {
+        if let Some(is_keyword) = frozen_store_text_is_keyword(ast, self) {
             debug_assert_eq!(
                 is_keyword,
-                get_identifier_token(self.text()) != SyntaxKind::Identifier
+                get_identifier_token(self.text(ast)) != SyntaxKind::Identifier
             );
             return is_keyword;
         }
-        get_identifier_token(self.text()) != SyntaxKind::Identifier
+        get_identifier_token(self.text(ast)) != SyntaxKind::Identifier
     }
 
     // Go: ast.go:285 Expression
     // PERF: U4 (CH6). A published store node reads its expression child from
     // the store column (`frozen_store_child`), as `Node::name` does.
     #[must_use]
-    pub fn expression(self) -> Node {
-        match frozen_store_child(self, StoreChild::Expression) {
+    pub fn expression(self, ast: &Ast) -> Node {
+        match frozen_store_child(ast, self, StoreChild::Expression) {
             Some(expression) => {
-                debug_assert_eq!(expression, self.expression_data(), "U4 expression column");
+                debug_assert_eq!(
+                    expression,
+                    self.expression_data(ast),
+                    "U4 expression column"
+                );
                 expression
             }
-            None => self.expression_data(),
+            None => self.expression_data(ast),
         }
     }
 
     /// Go `Expression()` from the node data (`expression_arms!`).
-    fn expression_data(self) -> Node {
+    fn expression_data(self, ast: &Ast) -> Node {
         expression_arms!(
-            by_data!(
+            by_data!(ast,
                 self,
                 Node::NIL,
-                [CaseOrDefaultClause] => |f, d| case_expression(self, f, d.expression),
+                [CaseOrDefaultClause] => |f, d| case_expression(ast, self, f, d.expression),
                 // PORT: a QualifiedName that Go parses as a PropertyAccessExpression.
-                [QualifiedName] => |f, d| if self.kind() == SyntaxKind::PropertyAccessExpression {
-                    req(f, d.left)
+                [QualifiedName] => |f, d| if self.kind(ast) == SyntaxKind::PropertyAccessExpression {
+                    req(ast, f, d.left)
                 } else {
                     Node::NIL
                 },
             ),
+            ast,
             opt,
             req
         )
@@ -3050,7 +3099,7 @@ impl Node {
     // PORT: also covers NoSubstitutionTemplateLiteral, whose Go `RawText`
     // field has no generated accessor.
     #[must_use]
-    pub fn raw_text(self) -> &'static str {
+    pub fn raw_text(self, ast: &Ast) -> &'static str {
         fn raw_text_of(d: NodeData<'_>) -> Option<&str> {
             match d {
                 NodeData::TemplateHead(d) => Some(&d.raw_text),
@@ -3060,16 +3109,16 @@ impl Node {
                 _ => None,
             }
         }
-        match static_ast_node(self) {
+        match static_ast_node(ast, self) {
             Some(data) => raw_text_of(data).unwrap_or(""),
-            None => synthetic_text(self, raw_text_of),
+            None => synthetic_text(ast, self, raw_text_of),
         }
     }
 
     // Go: ast.go:451 ArgumentList
     #[must_use]
-    pub fn argument_list(self) -> NodeList {
-        list_of!(self, |d| match d {
+    pub fn argument_list(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| match d {
             NodeData::CallExpression(d) => Some(sel_field!(req, d.arguments)),
             NodeData::NewExpression(d) => Some(sel_field!(opt, d.arguments)),
             _ => None,
@@ -3079,8 +3128,8 @@ impl Node {
 
     // Go: ast.go:461 Arguments
     #[must_use]
-    pub fn arguments(self) -> NodeSlice {
-        self.argument_list().nodes()
+    pub fn arguments(self, ast: &Ast) -> NodeSlice<'_> {
+        self.argument_list(ast).nodes(ast)
     }
 
     // Go: ast.go:469 TypeArgumentList
@@ -3088,22 +3137,22 @@ impl Node {
     // the store column (`frozen_store_lacks_type_arguments`), without its
     // node data. A node with a list reads it from the data.
     #[must_use]
-    pub fn type_argument_list(self) -> NodeList {
-        if frozen_store_lacks_type_arguments(self) {
+    pub fn type_argument_list(self, ast: &Ast) -> NodeList {
+        if frozen_store_lacks_type_arguments(ast, self) {
             debug_assert!(
-                matches!(self.type_argument_list_data().0, ListRef::Nil),
+                matches!(self.type_argument_list_data(ast).0, ListRef::Nil),
                 "C2 type arguments column"
             );
             return NodeList::NIL;
         }
-        self.type_argument_list_data()
+        self.type_argument_list_data(ast)
     }
 
     /// Go `TypeArgumentList()` from the node data (`type_arguments_arms!`).
     // The C2 column above already answers for a kind without the field, so
     // this has no `kind_lacks_data!` test.
-    fn type_argument_list_data(self) -> NodeList {
-        list_of!(self, |d| type_arguments_arms!(
+    fn type_argument_list_data(self, ast: &Ast) -> NodeList {
+        list_of!(ast, self, |d| type_arguments_arms!(
             match_data!(0, d, None,),
             sel_type_arguments
         ))
@@ -3112,14 +3161,14 @@ impl Node {
 
     // Go: ast.go:493 TypeArguments
     #[must_use]
-    pub fn type_arguments(self) -> NodeSlice {
-        self.type_argument_list().nodes()
+    pub fn type_arguments(self, ast: &Ast) -> NodeSlice<'_> {
+        self.type_argument_list(ast).nodes(ast)
     }
 
     // Go: ast.go:501 TypeParameterList
     #[must_use]
-    pub fn type_parameter_list(self) -> NodeList {
-        list_by_data!(
+    pub fn type_parameter_list(self, ast: &Ast) -> NodeList {
+        list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -3149,14 +3198,14 @@ impl Node {
 
     // Go: ast.go:522 TypeParameters
     #[must_use]
-    pub fn type_parameters(self) -> NodeSlice {
-        self.type_parameter_list().nodes()
+    pub fn type_parameters(self, ast: &Ast) -> NodeSlice<'_> {
+        self.type_parameter_list(ast).nodes(ast)
     }
 
     // Go: ast.go:530 MemberList
     #[must_use]
-    pub fn member_list(self) -> NodeList {
-        let list = list_by_data!(
+    pub fn member_list(self, ast: &Ast) -> NodeList {
+        let list = list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -3174,14 +3223,14 @@ impl Node {
 
     // Go: ast.go:548 Members
     #[must_use]
-    pub fn members(self) -> NodeSlice {
-        self.member_list().nodes()
+    pub fn members(self, ast: &Ast) -> NodeSlice<'_> {
+        self.member_list(ast).nodes(ast)
     }
 
     // Go: ast.go:556 StatementList
     #[must_use]
-    pub fn statement_list(self) -> NodeList {
-        list_by_data!(
+    pub fn statement_list(self, ast: &Ast) -> NodeList {
+        list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -3191,15 +3240,15 @@ impl Node {
 
     // Go: ast.go:570 Statements
     #[must_use]
-    pub fn statements(self) -> NodeSlice {
-        self.statement_list().nodes()
+    pub fn statements(self, ast: &Ast) -> NodeSlice<'_> {
+        self.statement_list(ast).nodes(ast)
     }
 
     // Go: ast.go:578 CanHaveStatements
     #[must_use]
-    pub fn can_have_statements(self) -> bool {
+    pub fn can_have_statements(self, ast: &Ast) -> bool {
         matches!(
-            self.kind(),
+            self.kind(ast),
             SyntaxKind::SourceFile
                 | SyntaxKind::Block
                 | SyntaxKind::ModuleBlock
@@ -3212,18 +3261,18 @@ impl Node {
     // PERF: U1 (b). A frozen store node reads its flags from the store column
     // (`frozen_store_modifier_flags`), without its node data and list.
     #[must_use]
-    pub fn modifier_flags(self) -> ModifierFlags {
-        if let Some(flags) = frozen_store_modifier_flags(self) {
-            debug_assert_eq!(flags, self.modifiers().modifier_flags());
+    pub fn modifier_flags(self, ast: &Ast) -> ModifierFlags {
+        if let Some(flags) = frozen_store_modifier_flags(ast, self) {
+            debug_assert_eq!(flags, self.modifiers(ast).modifier_flags(ast));
             return flags;
         }
-        self.modifiers().modifier_flags()
+        self.modifiers(ast).modifier_flags(ast)
     }
 
     // Go: ast.go:595 ModifierNodes
     #[must_use]
-    pub fn modifier_nodes(self) -> NodeSlice {
-        self.modifiers().nodes()
+    pub fn modifier_nodes(self, ast: &Ast) -> NodeSlice<'_> {
+        self.modifiers(ast).nodes(ast)
     }
 
     // Go: ast.go:603 Type
@@ -3232,19 +3281,19 @@ impl Node {
     // PERF: C2. A published store node reads its type child from the store
     // column (`frozen_store_child`), as `Node::name` does.
     #[must_use]
-    pub fn type_(self) -> Node {
-        match frozen_store_child(self, StoreChild::Type) {
+    pub fn type_(self, ast: &Ast) -> Node {
+        match frozen_store_child(ast, self, StoreChild::Type) {
             Some(type_) => {
-                debug_assert_eq!(type_, self.type_data(), "C2 type column");
+                debug_assert_eq!(type_, self.type_data(ast), "C2 type column");
                 type_
             }
-            None => self.type_data(),
+            None => self.type_data(ast),
         }
     }
 
     /// Go `Type()` from the node data (`type_arms!`).
-    fn type_data(self) -> Node {
-        type_arms!(by_data!(self, Node::NIL,), opt, req)
+    fn type_data(self, ast: &Ast) -> Node {
+        type_arms!(by_data!(ast, self, Node::NIL,), ast, opt, req)
     }
 
     // Go: ast.go:725 Initializer
@@ -3252,45 +3301,45 @@ impl Node {
     // initializer keeps only the type in the column; its initializer reads
     // take the node data.
     #[must_use]
-    pub fn initializer(self) -> Node {
-        match frozen_store_child(self, StoreChild::Initializer) {
+    pub fn initializer(self, ast: &Ast) -> Node {
+        match frozen_store_child(ast, self, StoreChild::Initializer) {
             Some(initializer) => {
                 debug_assert_eq!(
                     initializer,
-                    self.initializer_data(),
+                    self.initializer_data(ast),
                     "C2 initializer column"
                 );
                 initializer
             }
-            None => self.initializer_data(),
+            None => self.initializer_data(ast),
         }
     }
 
     /// `Node::initializer` on `d`, the data of this node that the caller
     /// already loaded with `parsed_node_data` (see `data_accessor!`).
     #[must_use]
-    pub fn initializer_in(self, d: LoadedData) -> Node {
-        match frozen_store_child(self, StoreChild::Initializer) {
+    pub fn initializer_in(self, ast: &Ast, d: LoadedData) -> Node {
+        match frozen_store_child(ast, self, StoreChild::Initializer) {
             Some(initializer) => {
                 debug_assert_eq!(
                     initializer,
-                    self.initializer_data_in(d),
+                    self.initializer_data_in(ast, d),
                     "C2 initializer column"
                 );
                 initializer
             }
-            None => self.initializer_data_in(d),
+            None => self.initializer_data_in(ast, d),
         }
     }
 
     // `initializer_data` and `initializer_data_in`: Go `Initializer()` from
     // the node data.
-    initializer_arms!(initializer_data_accessor!(), opt, req);
+    initializer_arms!(initializer_data_accessor!(ast;), ast, opt, req);
 
     // Go: ast.go:779 TagName
     #[must_use]
-    pub fn tag_name(self) -> Node {
-        by_child_ids!(
+    pub fn tag_name(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
             [
@@ -3315,34 +3364,34 @@ impl Node {
                 JsDocSatisfiesTag,
                 JsDocThrowsTag,
                 JsDocImportTag,
-            ] => |ids, d| ids.node(d.tag_name),
+            ] => |ids, d| ids.node(ast, d.tag_name),
         )
     }
 
     // Go: ast.go:833 PropertyName
     #[must_use]
-    pub fn property_name(self) -> Node {
-        by_child_ids!(
+    pub fn property_name(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
-            [ImportSpecifier, ExportSpecifier, BindingElement] => |ids, d| ids.opt(d.property_name),
+            [ImportSpecifier, ExportSpecifier, BindingElement] => |ids, d| ids.opt(ast, d.property_name),
         )
     }
 
     // Go: ast.go:845 PropertyNameOrName
     #[must_use]
-    pub fn property_name_or_name(self) -> Node {
-        let name = self.property_name();
+    pub fn property_name_or_name(self, ast: &Ast) -> Node {
+        let name = self.property_name(ast);
         if name.is_nil() {
-            return self.name();
+            return self.name(ast);
         }
         name
     }
 
     // Go: ast.go:853 IsTypeOnly
     #[must_use]
-    pub fn is_type_only(self) -> bool {
-        with_data!(self, |d| match d {
+    pub fn is_type_only(self, ast: &Ast) -> bool {
+        with_data!(ast, self, |d| match d {
             NodeData::ImportEqualsDeclaration(d) => d.is_type_only,
             NodeData::ImportSpecifier(d) => d.is_type_only,
             NodeData::ImportClause(d) => d.phase_modifier == Some(SyntaxKind::TypeKeyword),
@@ -3354,8 +3403,8 @@ impl Node {
 
     // Go: ast.go:870 CommentList
     #[must_use]
-    pub fn comment_list(self) -> NodeList {
-        list_by_data!(
+    pub fn comment_list(self, ast: &Ast) -> NodeList {
+        list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -3388,18 +3437,18 @@ impl Node {
 
     // Go: ast.go:920 Comments
     #[must_use]
-    pub fn comments(self) -> NodeSlice {
-        self.comment_list().nodes()
+    pub fn comments(self, ast: &Ast) -> NodeSlice<'_> {
+        self.comment_list(ast).nodes(ast)
     }
 
     // Go: ast.go:928 Label
     #[must_use]
-    pub fn label(self) -> Node {
+    pub fn label(self, ast: &Ast) -> Node {
         let f = self.file_index();
-        with_data!(self, |d| match d {
-            NodeData::LabeledStatement(d) => req(f, d.label),
-            NodeData::BreakStatement(d) => opt(f, d.label),
-            NodeData::ContinueStatement(d) => opt(f, d.label),
+        with_data!(ast, self, |d| match d {
+            NodeData::LabeledStatement(d) => req(ast, f, d.label),
+            NodeData::BreakStatement(d) => opt(ast, f, d.label),
+            NodeData::ContinueStatement(d) => opt(ast, f, d.label),
             _ => Node::NIL,
         })
     }
@@ -3409,8 +3458,8 @@ impl Node {
     // ExportDeclaration, ImportTypeNode and JSDocImportTag, which have no
     // generated accessor.
     #[must_use]
-    pub fn attributes(self) -> Node {
-        by_child_ids!(
+    pub fn attributes(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
             [
@@ -3419,36 +3468,36 @@ impl Node {
                 ExportDeclaration,
                 ImportTypeNode,
                 JsDocImportTag,
-            ] => |ids, d| ids.opt(d.attributes),
+            ] => |ids, d| ids.opt(ast, d.attributes),
         )
     }
 
     // Go: ast.go:962 ModuleSpecifier
     #[must_use]
-    pub fn module_specifier(self) -> Node {
+    pub fn module_specifier(self, ast: &Ast) -> Node {
         let f = self.file_index();
-        with_data!(self, |d| match d {
-            NodeData::ImportDeclaration(d) => req(f, d.module_specifier),
-            NodeData::ExportDeclaration(d) => opt(f, d.module_specifier),
-            NodeData::JsDocImportTag(d) => req(f, d.module_specifier),
+        with_data!(ast, self, |d| match d {
+            NodeData::ImportDeclaration(d) => req(ast, f, d.module_specifier),
+            NodeData::ExportDeclaration(d) => opt(ast, f, d.module_specifier),
+            NodeData::JsDocImportTag(d) => req(ast, f, d.module_specifier),
             _ => Node::NIL,
         })
     }
 
     // Go: ast.go:974 ImportClause
     #[must_use]
-    pub fn import_clause(self) -> Node {
-        by_child_ids!(
+    pub fn import_clause(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
-            [ImportDeclaration, JsDocImportTag] => |ids, d| ids.opt(d.import_clause),
+            [ImportDeclaration, JsDocImportTag] => |ids, d| ids.opt(ast, d.import_clause),
         )
     }
 
     // Go: ast.go:984 Statement
     #[must_use]
-    pub fn statement(self) -> Node {
-        by_child_ids!(
+    pub fn statement(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
             [
@@ -3458,14 +3507,14 @@ impl Node {
                 ForInOrOfStatement,
                 WithStatement,
                 LabeledStatement,
-            ] => |ids, d| ids.node(d.statement),
+            ] => |ids, d| ids.node(ast, d.statement),
         )
     }
 
     // Go: ast.go:1002 PropertyList
     #[must_use]
-    pub fn property_list(self) -> NodeList {
-        list_by_data!(
+    pub fn property_list(self, ast: &Ast) -> NodeList {
+        list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -3475,8 +3524,8 @@ impl Node {
 
     // Go: ast_generated.go ImportAttributes.Attributes
     #[must_use]
-    pub fn attribute_list(self) -> NodeList {
-        list_by_data!(
+    pub fn attribute_list(self, ast: &Ast) -> NodeList {
+        list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -3486,14 +3535,14 @@ impl Node {
 
     // Go: ast.go:1012 Properties
     #[must_use]
-    pub fn properties(self) -> NodeSlice {
-        self.property_list().nodes()
+    pub fn properties(self, ast: &Ast) -> NodeSlice<'_> {
+        self.property_list(ast).nodes(ast)
     }
 
     // Go: ast.go:1020 ElementList
     #[must_use]
-    pub fn element_list(self) -> NodeList {
-        list_by_data!(
+    pub fn element_list(self, ast: &Ast) -> NodeList {
+        list_by_data!(ast,
             self,
             list_of,
             NodeList::NIL,
@@ -3509,91 +3558,99 @@ impl Node {
 
     // Go: ast.go:1036 Elements
     #[must_use]
-    pub fn elements(self) -> NodeSlice {
-        self.element_list().nodes()
+    pub fn elements(self, ast: &Ast) -> NodeSlice<'_> {
+        self.element_list(ast).nodes(ast)
     }
 
     // Go: ast.go:1044 PostfixToken
     // PERF: U4 (bind A). A published store node reads the token from the store
     // column (`frozen_store_child`), as `Node::name` does.
     #[must_use]
-    pub fn postfix_token(self) -> Node {
-        match frozen_store_child(self, StoreChild::PostfixToken) {
+    pub fn postfix_token(self, ast: &Ast) -> Node {
+        match frozen_store_child(ast, self, StoreChild::PostfixToken) {
             Some(token) => {
-                debug_assert_eq!(token, self.postfix_token_data(), "U4 postfix column");
+                debug_assert_eq!(token, self.postfix_token_data(ast), "U4 postfix column");
                 token
             }
-            None => self.postfix_token_data(),
+            None => self.postfix_token_data(ast),
         }
     }
 
     /// `Node::postfix_token` on `d`, the data of this node that the caller
     /// already loaded with `parsed_node_data` (see `data_accessor!`).
     #[must_use]
-    pub fn postfix_token_in(self, d: LoadedData) -> Node {
-        match frozen_store_child(self, StoreChild::PostfixToken) {
+    pub fn postfix_token_in(self, ast: &Ast, d: LoadedData) -> Node {
+        match frozen_store_child(ast, self, StoreChild::PostfixToken) {
             Some(token) => {
-                debug_assert_eq!(token, self.postfix_token_data_in(d), "U4 postfix column");
+                debug_assert_eq!(
+                    token,
+                    self.postfix_token_data_in(ast, d),
+                    "U4 postfix column"
+                );
                 token
             }
-            None => self.postfix_token_data_in(d),
+            None => self.postfix_token_data_in(ast, d),
         }
     }
 
     // `postfix_token_data` and `postfix_token_data_in`: Go `PostfixToken()`
     // from the node data.
-    postfix_arms!(postfix_token_data_accessor!(), opt);
+    postfix_arms!(postfix_token_data_accessor!(ast;), ast, opt);
 
     // Go: ast.go:1068 QuestionToken
     // PERF: U4 (bind A), as `Node::postfix_token`.
     #[must_use]
-    pub fn question_token(self) -> Node {
-        match frozen_store_child(self, StoreChild::QuestionToken) {
+    pub fn question_token(self, ast: &Ast) -> Node {
+        match frozen_store_child(ast, self, StoreChild::QuestionToken) {
             Some(token) => {
-                debug_assert_eq!(token, self.question_token_data(), "U4 question column");
+                debug_assert_eq!(token, self.question_token_data(ast), "U4 question column");
                 token
             }
-            None => self.question_token_data(),
+            None => self.question_token_data(ast),
         }
     }
 
     /// `Node::question_token` on `d`, the data of this node that the caller
     /// already loaded with `parsed_node_data` (see `data_accessor!`).
     #[must_use]
-    pub fn question_token_in(self, d: LoadedData) -> Node {
-        match frozen_store_child(self, StoreChild::QuestionToken) {
+    pub fn question_token_in(self, ast: &Ast, d: LoadedData) -> Node {
+        match frozen_store_child(ast, self, StoreChild::QuestionToken) {
             Some(token) => {
-                debug_assert_eq!(token, self.question_token_data_in(d), "U4 question column");
+                debug_assert_eq!(
+                    token,
+                    self.question_token_data_in(ast, d),
+                    "U4 question column"
+                );
                 token
             }
-            None => self.question_token_data_in(d),
+            None => self.question_token_data_in(ast, d),
         }
     }
 
     /// Go `QuestionToken()` from the node data.
-    fn question_token_data(self) -> Node {
-        match self.own_question_token() {
+    fn question_token_data(self, ast: &Ast) -> Node {
+        match self.own_question_token(ast) {
             Some(token) => token,
-            None => question_of_postfix(self.postfix_token_data()),
+            None => question_of_postfix(ast, self.postfix_token_data(ast)),
         }
     }
 
     /// `question_token_data` on `d` (see `data_accessor!`).
-    fn question_token_data_in(self, d: LoadedData) -> Node {
-        match self.own_question_token_in(d) {
+    fn question_token_data_in(self, ast: &Ast, d: LoadedData) -> Node {
+        match self.own_question_token_in(ast, d) {
             Some(token) => token,
-            None => question_of_postfix(self.postfix_token_data_in(d)),
+            None => question_of_postfix(ast, self.postfix_token_data_in(ast, d)),
         }
     }
 
     // `own_question_token` and `own_question_token_in`: the first step of Go
     // `QuestionToken`.
-    question_arms!(own_question_token_accessor!(), some_opt, some_req);
+    question_arms!(own_question_token_accessor!(ast;), ast, some_opt, some_req);
 
     // Go: ast.go:1086 QuestionDotToken
     #[must_use]
-    pub fn question_dot_token(self) -> Node {
-        by_child_ids!(
+    pub fn question_dot_token(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
             [
@@ -3601,7 +3658,7 @@ impl Node {
                 PropertyAccessExpression,
                 CallExpression,
                 TaggedTemplateExpression,
-            ] => |ids, d| ids.opt(d.question_dot_token),
+            ] => |ids, d| ids.opt(ast, d.question_dot_token),
         )
     }
 
@@ -3609,8 +3666,8 @@ impl Node {
     // PORT: also covers the JSDoc `@this` and `@overload` tags, whose Go
     // `TypeExpression` fields have no generated accessor.
     #[must_use]
-    pub fn type_expression(self) -> Node {
-        by_child_ids!(
+    pub fn type_expression(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
             [
@@ -3618,24 +3675,24 @@ impl Node {
                 JsDocReturnTag,
                 JsDocTypedefTag,
                 JsDocThrowsTag,
-            ] => |ids, d| ids.opt(d.type_expression),
+            ] => |ids, d| ids.opt(ast, d.type_expression),
             [
                 JsDocTypeTag,
                 JsDocCallbackTag,
                 JsDocSatisfiesTag,
                 JsDocThisTag,
                 JsDocOverloadTag,
-            ] => |ids, d| ids.node(d.type_expression),
+            ] => |ids, d| ids.node(ast, d.type_expression),
         )
     }
 
     // Go: ast.go:1120 ClassName
     #[must_use]
-    pub fn class_name(self) -> Node {
-        by_child_ids!(
+    pub fn class_name(self, ast: &Ast) -> Node {
+        by_child_ids!(ast,
             self,
             Node::NIL,
-            [JsDocAugmentsTag, JsDocImplementsTag] => |ids, d| ids.node(d.class_name),
+            [JsDocAugmentsTag, JsDocImplementsTag] => |ids, d| ids.node(ast, d.class_name),
         )
     }
 
@@ -3643,13 +3700,13 @@ impl Node {
     /// Reports whether `self` contains `descendant` by walking up the parent
     /// links. Panics if a non-SourceFile ancestor has no parent.
     #[must_use]
-    pub fn contains(self, mut descendant: Node) -> bool {
+    pub fn contains(self, ast: &Ast, mut descendant: Node) -> bool {
         while descendant.is_some() {
             if descendant == self {
                 return true;
             }
-            let parent = descendant.parent();
-            if parent.is_nil() && !is_source_file(descendant) {
+            let parent = descendant.parent(ast);
+            if parent.is_nil() && !is_source_file(ast, descendant) {
                 panic!("descendant is not parented");
             }
             descendant = parent;
@@ -3666,16 +3723,16 @@ impl Node {
     // Go: ast_generated.go:8769 ForEachChild
     /// Calls `v` on each child in Go source order. Stops and returns true
     /// when `v` returns true.
-    pub fn for_each_child(self, mut v: impl FnMut(Node) -> bool) -> bool {
-        for_each_child_dyn(self, &mut v)
+    pub fn for_each_child(self, ast: &Ast, mut v: impl FnMut(Node) -> bool) -> bool {
+        for_each_child_dyn(ast, self, &mut v)
     }
 
     // Go: ast.go:191 IterChildren
     /// The children that `for_each_child` visits, in the same order.
     #[must_use]
-    pub fn iter_children(self) -> std::vec::IntoIter<Node> {
+    pub fn iter_children(self, ast: &Ast) -> std::vec::IntoIter<Node> {
         let mut out = Vec::new();
-        for_each_child_dyn(self, &mut |c| {
+        for_each_child_dyn(ast, self, &mut |c| {
             out.push(c);
             false
         });
@@ -3686,19 +3743,19 @@ impl Node {
 // Go: ast_generated.go ForEachChild (one method per node struct)
 // PORT: the per-struct Go methods are merged into one match. The order of
 // each arm follows the generated Go code.
-fn for_each_child_dyn(n: Node, v: &mut dyn FnMut(Node) -> bool) -> bool {
+fn for_each_child_dyn(ast: &Ast, n: Node, v: &mut dyn FnMut(Node) -> bool) -> bool {
     // Go `switch n.Kind`: a kind with no case returns false and never reads
     // `n.data`.
     // PERF: noderef1 W1. 35 to 48% of the walk entries are tokens and
     // identifiers (getsym1 report). Their kind is one load from the block
     // that the node data read needs anyway.
-    if let Some(f) = frozen_store_node(n) {
+    if let Some(f) = frozen_store_node(ast, n) {
         let kind = f.kind();
         if has_no_child_fields(kind) {
             debug_assert!(
                 f.data().is_none_or(|d| {
                     let mut fields = 0;
-                    for_each_child_field(kind, n, d, |_| fields += 1);
+                    for_each_child_field(ast, kind, n, d, |_| fields += 1);
                     fields == 0
                 }),
                 "{kind:?} has child fields"
@@ -3711,7 +3768,7 @@ fn for_each_child_dyn(n: Node, v: &mut dyn FnMut(Node) -> bool) -> bool {
         // node data match. Debug builds compare it with the data walk.
         if let Some(children) = f.children() {
             debug_assert!(
-                children.eq(children_by_data(n)),
+                children.eq(children_by_data(ast, n)),
                 "child links differ from the data walk of {kind:?}"
             );
             for child in children {
@@ -3729,17 +3786,18 @@ fn for_each_child_dyn(n: Node, v: &mut dyn FnMut(Node) -> bool) -> bool {
                 file: n.file_index(),
                 v,
             };
-            return walk_children(data, &mut visit);
+            return walk_children(ast, data, &mut visit);
         }
     }
-    for_each_child_impl(n, v, None)
+    for_each_child_impl(ast, n, v, None)
 }
 
 /// The children of `n` from its node data (`for_each_child_impl`), not
 /// from its child chain: the debug check of the chain walk.
-fn children_by_data(n: Node) -> std::vec::IntoIter<Node> {
+fn children_by_data(ast: &Ast, n: Node) -> std::vec::IntoIter<Node> {
     let mut out = Vec::new();
     for_each_child_impl(
+        ast,
         n,
         &mut |c| {
             out.push(c);
@@ -3760,18 +3818,24 @@ impl Node {
     /// `astdump` parity tool.
     pub fn for_each_child_and_lists(
         self,
+        ast: &Ast,
         v: &mut dyn FnMut(Node) -> bool,
         lists: ListHook,
     ) -> bool {
-        for_each_child_impl(self, v, Some(lists))
+        for_each_child_impl(ast, self, v, Some(lists))
     }
 }
 
 /// The walk of `for_each_child_dyn` for a node that is not a published
 /// store node with node data, and the walk of `for_each_child_and_lists`.
-fn for_each_child_impl(n: Node, v: &mut dyn FnMut(Node) -> bool, lists: Option<ListHook>) -> bool {
-    let Some(data) = static_ast_node(n) else {
-        return for_each_scoped_child(n, v, lists);
+fn for_each_child_impl(
+    ast: &Ast,
+    n: Node,
+    v: &mut dyn FnMut(Node) -> bool,
+    lists: Option<ListHook>,
+) -> bool {
+    let Some(data) = static_ast_node(ast, n) else {
+        return for_each_scoped_child(ast, n, v, lists);
     };
     let mut visit = NodeChildVisit {
         n,
@@ -3779,7 +3843,7 @@ fn for_each_child_impl(n: Node, v: &mut dyn FnMut(Node) -> bool, lists: Option<L
         v,
         lists,
     };
-    walk_children(data, &mut visit)
+    walk_children(ast, data, &mut visit)
 }
 
 /// `for_each_child_impl` for a node with no `'static` node (a factory node,
@@ -3789,12 +3853,14 @@ fn for_each_child_impl(n: Node, v: &mut dyn FnMut(Node) -> bool, lists: Option<L
 #[cold]
 #[inline(never)]
 fn for_each_scoped_child(
+    ast: &Ast,
     n: Node,
     v: &mut dyn FnMut(Node) -> bool,
     lists: Option<ListHook>,
 ) -> bool {
-    with_scoped_ast_node(n, |data| {
+    with_scoped_ast_node(ast, n, |data| {
         walk_children(
+            ast,
             data,
             &mut ScopedChildVisit {
                 n,
@@ -3818,12 +3884,13 @@ fn for_each_scoped_child(
 // data and every child through the node reads (`static_ast_node_slow`,
 // `Node::new_slow`), a store lookup each.
 pub(crate) fn for_each_store_child_id(
+    ast: &Ast,
     kind: SyntaxKind,
     data: NodeData<'_>,
     lists: ListIds<'_>,
     v: impl StoreChildSink,
 ) -> bool {
-    walk_children(data, &mut StoreChildIds { kind, lists, v })
+    walk_children(ast, data, &mut StoreChildIds { kind, lists, v })
 }
 
 /// R3-2: what `for_each_store_child_id` calls with the slot index of each
@@ -3853,19 +3920,19 @@ impl<F: FnMut(u32) -> bool> StoreChildSink for F {
 /// parse owns (`ScopedChildVisit`, `StoreChildIds`).
 trait ChildVisit<'d> {
     /// A required child field (Go `visit`).
-    fn node(&mut self, id: crate::astdata::NodeId) -> bool;
+    fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool;
     /// An optional child field (Go `visit`).
-    fn opt(&mut self, id: Option<crate::astdata::NodeId>) -> bool;
+    fn opt(&mut self, ast: &Ast, id: Option<crate::astdata::NodeId>) -> bool;
     /// A required list field (Go `visitNodeList`).
-    fn list(&mut self, l: &'d crate::astdata::NodeList) -> bool;
+    fn list(&mut self, ast: &Ast, l: &'d crate::astdata::NodeList) -> bool;
     /// An optional list field (Go `visitNodeList`).
-    fn opt_list(&mut self, l: &'d Option<crate::astdata::NodeList>) -> bool;
+    fn opt_list(&mut self, ast: &Ast, l: &'d Option<crate::astdata::NodeList>) -> bool;
     /// A modifier list field (Go `visitModifiers`).
-    fn mods(&mut self, m: &'d Option<crate::astdata::ModifierList>) -> bool;
+    fn mods(&mut self, ast: &Ast, m: &'d Option<crate::astdata::ModifierList>) -> bool;
     /// A Go `[]*Node` field with no list (Go `visitNodes`).
-    fn ids(&mut self, ids: &'d [crate::astdata::NodeId]) -> bool;
+    fn ids(&mut self, ast: &Ast, ids: &'d [crate::astdata::NodeId]) -> bool;
     /// Go `CaseOrDefaultClause.Expression` (see `case_expression`).
-    fn case_expression(&mut self, id: crate::astdata::NodeId) -> bool;
+    fn case_expression(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool;
 }
 
 /// The generic walk of `for_each_child_impl`: the nodes that are not
@@ -3890,48 +3957,48 @@ impl NodeChildVisit<'_, '_> {
     }
 
     #[inline(always)]
-    fn visit_list(&mut self, l: NodeList) -> bool {
+    fn visit_list(&mut self, ast: &Ast, l: NodeList) -> bool {
         self.report(l, false);
-        visit_node_list(self.v, l)
+        visit_node_list(ast, self.v, l)
     }
 }
 
 impl ChildVisit<'static> for NodeChildVisit<'_, '_> {
     #[inline(always)]
-    fn node(&mut self, id: crate::astdata::NodeId) -> bool {
-        visit(self.v, req(self.file, id))
+    fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
+        visit(self.v, req(ast, self.file, id))
     }
 
     #[inline(always)]
-    fn opt(&mut self, id: Option<crate::astdata::NodeId>) -> bool {
-        visit(self.v, opt(self.file, id))
+    fn opt(&mut self, ast: &Ast, id: Option<crate::astdata::NodeId>) -> bool {
+        visit(self.v, opt(ast, self.file, id))
     }
 
     #[inline(always)]
-    fn list(&mut self, l: &'static crate::astdata::NodeList) -> bool {
-        self.visit_list(data_list(self.n, *l))
+    fn list(&mut self, ast: &Ast, l: &'static crate::astdata::NodeList) -> bool {
+        self.visit_list(ast, data_list(ast, self.n, *l))
     }
 
     #[inline(always)]
-    fn opt_list(&mut self, l: &'static Option<crate::astdata::NodeList>) -> bool {
-        self.visit_list(l.map_or(NodeList::NIL, |l| data_list(self.n, l)))
+    fn opt_list(&mut self, ast: &Ast, l: &'static Option<crate::astdata::NodeList>) -> bool {
+        self.visit_list(ast, l.map_or(NodeList::NIL, |l| data_list(ast, self.n, l)))
     }
 
     #[inline(always)]
-    fn mods(&mut self, m: &'static Option<crate::astdata::ModifierList>) -> bool {
-        let m = m.map_or(ModifierList::NIL, |m| data_modifiers(self.n, m));
+    fn mods(&mut self, ast: &Ast, m: &'static Option<crate::astdata::ModifierList>) -> bool {
+        let m = m.map_or(ModifierList::NIL, |m| data_modifiers(ast, self.n, m));
         self.report(m.node_list(), true);
-        visit_modifiers(self.v, m)
+        visit_modifiers(ast, self.v, m)
     }
 
     #[inline(always)]
-    fn ids(&mut self, ids: &'static [crate::astdata::NodeId]) -> bool {
-        visit_nodes(self.v, NodeSlice::from_ids(self.file, ids))
+    fn ids(&mut self, ast: &Ast, ids: &'static [crate::astdata::NodeId]) -> bool {
+        visit_nodes(self.v, NodeSlice::from_ids(ast, self.file, ids))
     }
 
     #[inline(always)]
-    fn case_expression(&mut self, id: crate::astdata::NodeId) -> bool {
-        visit(self.v, case_expression(self.n, self.file, id))
+    fn case_expression(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
+        visit(self.v, case_expression(ast, self.n, self.file, id))
     }
 }
 
@@ -3959,56 +4026,56 @@ struct FrozenChildVisit<'a> {
 impl FrozenChildVisit<'_> {
     /// Go `visitNodeList` of a list field.
     #[inline(always)]
-    fn visit_list(&mut self, l: &'static crate::astdata::NodeList) -> bool {
+    fn visit_list(&mut self, ast: &Ast, l: &'static crate::astdata::NodeList) -> bool {
         let l = self.lists[l.index()];
-        !is_nil_list_range(&l.range) && self.ids(l.nodes)
+        !is_nil_list_range(&l.range) && self.ids(ast, l.nodes)
     }
 }
 
 impl ChildVisit<'static> for FrozenChildVisit<'_> {
     #[inline(always)]
-    fn node(&mut self, id: crate::astdata::NodeId) -> bool {
+    fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
         let child = self.id_map.node(id);
-        debug_assert_eq!(child, Node::new(self.file, id));
+        debug_assert_eq!(child, Node::new(ast, self.file, id));
         visit(self.v, child)
     }
 
     #[inline(always)]
-    fn opt(&mut self, id: Option<crate::astdata::NodeId>) -> bool {
-        id.is_some_and(|id| self.node(id))
+    fn opt(&mut self, ast: &Ast, id: Option<crate::astdata::NodeId>) -> bool {
+        id.is_some_and(|id| self.node(ast, id))
     }
 
     #[inline(always)]
-    fn list(&mut self, l: &'static crate::astdata::NodeList) -> bool {
-        self.visit_list(l)
+    fn list(&mut self, ast: &Ast, l: &'static crate::astdata::NodeList) -> bool {
+        self.visit_list(ast, l)
     }
 
     #[inline(always)]
-    fn opt_list(&mut self, l: &'static Option<crate::astdata::NodeList>) -> bool {
-        l.as_ref().is_some_and(|l| self.visit_list(l))
+    fn opt_list(&mut self, ast: &Ast, l: &'static Option<crate::astdata::NodeList>) -> bool {
+        l.as_ref().is_some_and(|l| self.visit_list(ast, l))
     }
 
     // Go `visitModifiers`: `ModifierList::is_some` has no nil marker.
     #[inline(always)]
-    fn mods(&mut self, m: &'static Option<crate::astdata::ModifierList>) -> bool {
+    fn mods(&mut self, ast: &Ast, m: &'static Option<crate::astdata::ModifierList>) -> bool {
         m.as_ref()
-            .is_some_and(|m| self.ids(self.lists[m.list.index()].nodes))
+            .is_some_and(|m| self.ids(ast, self.lists[m.list.index()].nodes))
     }
 
     /// Go `visitNodes`: no nil test.
     #[inline(always)]
-    fn ids(&mut self, ids: &'static [crate::astdata::NodeId]) -> bool {
+    fn ids(&mut self, ast: &Ast, ids: &'static [crate::astdata::NodeId]) -> bool {
         let (map, file) = (self.id_map, self.file);
         ids.iter().any(|&id| {
             let child = map.node(id);
-            debug_assert_eq!(child, Node::new(file, id));
+            debug_assert_eq!(child, Node::new(ast, file, id));
             (self.v)(child)
         })
     }
 
     #[inline(always)]
-    fn case_expression(&mut self, id: crate::astdata::NodeId) -> bool {
-        self.kind == SyntaxKind::CaseClause && self.node(id)
+    fn case_expression(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
+        self.kind == SyntaxKind::CaseClause && self.node(ast, id)
     }
 }
 
@@ -4036,8 +4103,8 @@ impl ScopedChildVisit<'_, '_> {
     }
 
     /// Go `visitNodes` over the nodes of `l`.
-    fn visit_nodes(&mut self, l: DataList) -> bool {
-        for node in l.nodes() {
+    fn visit_nodes(&mut self, ast: &Ast, l: DataList) -> bool {
+        for node in l.nodes(ast) {
             if (self.v)(node) {
                 return true;
             }
@@ -4046,43 +4113,43 @@ impl ScopedChildVisit<'_, '_> {
     }
 
     /// Go `visitNodeList` for a list read in place.
-    fn visit_list(&mut self, l: DataList) -> bool {
+    fn visit_list(&mut self, ast: &Ast, l: DataList) -> bool {
         self.report(l, false);
-        l.is_some() && self.visit_nodes(l)
+        l.is_some() && self.visit_nodes(ast, l)
     }
 }
 
 impl<'d> ChildVisit<'d> for ScopedChildVisit<'_, '_> {
-    fn node(&mut self, id: crate::astdata::NodeId) -> bool {
-        visit(self.v, req(self.file, id))
+    fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
+        visit(self.v, req(ast, self.file, id))
     }
 
-    fn opt(&mut self, id: Option<crate::astdata::NodeId>) -> bool {
-        visit(self.v, opt(self.file, id))
+    fn opt(&mut self, ast: &Ast, id: Option<crate::astdata::NodeId>) -> bool {
+        visit(self.v, opt(ast, self.file, id))
     }
 
-    fn list(&mut self, l: &'d crate::astdata::NodeList) -> bool {
-        self.visit_list(DataList::req(self.n, l))
+    fn list(&mut self, ast: &Ast, l: &'d crate::astdata::NodeList) -> bool {
+        self.visit_list(ast, DataList::req(ast, self.n, l))
     }
 
-    fn opt_list(&mut self, l: &'d Option<crate::astdata::NodeList>) -> bool {
-        self.visit_list(DataList::opt(self.n, l))
+    fn opt_list(&mut self, ast: &Ast, l: &'d Option<crate::astdata::NodeList>) -> bool {
+        self.visit_list(ast, DataList::opt(ast, self.n, l))
     }
 
     // Go `visitModifiers`: `ModifierList::is_some` has no nil marker.
-    fn mods(&mut self, m: &'d Option<crate::astdata::ModifierList>) -> bool {
-        let l = DataList::mods(self.n, m);
+    fn mods(&mut self, ast: &Ast, m: &'d Option<crate::astdata::ModifierList>) -> bool {
+        let l = DataList::mods(ast, self.n, m);
         self.report(l, true);
-        l.is_some() && self.visit_nodes(l)
+        l.is_some() && self.visit_nodes(ast, l)
     }
 
-    fn ids(&mut self, ids: &'d [crate::astdata::NodeId]) -> bool {
+    fn ids(&mut self, ast: &Ast, ids: &'d [crate::astdata::NodeId]) -> bool {
         let file = self.file;
-        ids.iter().any(|&id| (self.v)(Node::new(file, id)))
+        ids.iter().any(|&id| (self.v)(Node::new(ast, file, id)))
     }
 
-    fn case_expression(&mut self, id: crate::astdata::NodeId) -> bool {
-        visit(self.v, case_expression(self.n, self.file, id))
+    fn case_expression(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
+        visit(self.v, case_expression(ast, self.n, self.file, id))
     }
 }
 
@@ -4112,13 +4179,14 @@ pub enum ChildField<'d> {
 /// except in a SyntaxList, a JSDocTypeLiteral and a JSDoc parameter or
 /// property tag.
 pub fn for_each_child_field<'d>(
+    ast: &Ast,
     kind: SyntaxKind,
     n: Node,
     data: NodeData<'d>,
     f: impl FnMut(ChildField<'d>),
 ) {
     let file = n.file_index();
-    walk_children(data, &mut ChildFields { kind, n, file, f });
+    walk_children(ast, data, &mut ChildFields { kind, n, file, f });
 }
 
 /// The walk of `for_each_child_field`. It never stops early.
@@ -4132,51 +4200,51 @@ struct ChildFields<F> {
 
 impl<'d, F: FnMut(ChildField<'d>)> ChildVisit<'d> for ChildFields<F> {
     #[inline(always)]
-    fn node(&mut self, id: crate::astdata::NodeId) -> bool {
-        (self.f)(ChildField::Node(Node::new(self.file, id)));
+    fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
+        (self.f)(ChildField::Node(Node::new(ast, self.file, id)));
         false
     }
 
     #[inline(always)]
-    fn opt(&mut self, id: Option<crate::astdata::NodeId>) -> bool {
+    fn opt(&mut self, ast: &Ast, id: Option<crate::astdata::NodeId>) -> bool {
         (self.f)(ChildField::Node(
-            id.map_or(Node::NIL, |id| Node::new(self.file, id)),
+            id.map_or(Node::NIL, |id| Node::new(ast, self.file, id)),
         ));
         false
     }
 
     #[inline(always)]
-    fn list(&mut self, l: &'d crate::astdata::NodeList) -> bool {
-        let l = data_list(self.n, *l);
+    fn list(&mut self, ast: &Ast, l: &'d crate::astdata::NodeList) -> bool {
+        let l = data_list(ast, self.n, *l);
         (self.f)(ChildField::List(if l.is_nil() { NodeList::NIL } else { l }));
         false
     }
 
     #[inline(always)]
-    fn opt_list(&mut self, l: &'d Option<crate::astdata::NodeList>) -> bool {
-        let l = l.map_or(NodeList::NIL, |l| data_list(self.n, l));
+    fn opt_list(&mut self, ast: &Ast, l: &'d Option<crate::astdata::NodeList>) -> bool {
+        let l = l.map_or(NodeList::NIL, |l| data_list(ast, self.n, l));
         (self.f)(ChildField::List(if l.is_nil() { NodeList::NIL } else { l }));
         false
     }
 
     #[inline(always)]
-    fn mods(&mut self, m: &'d Option<crate::astdata::ModifierList>) -> bool {
-        let m = m.map_or(ModifierList::NIL, |m| data_modifiers(self.n, m));
+    fn mods(&mut self, ast: &Ast, m: &'d Option<crate::astdata::ModifierList>) -> bool {
+        let m = m.map_or(ModifierList::NIL, |m| data_modifiers(ast, self.n, m));
         (self.f)(ChildField::Modifiers(m));
         false
     }
 
     #[inline(always)]
-    fn ids(&mut self, ids: &'d [crate::astdata::NodeId]) -> bool {
+    fn ids(&mut self, _ast: &Ast, ids: &'d [crate::astdata::NodeId]) -> bool {
         (self.f)(ChildField::Ids(ids));
         false
     }
 
     // Go `CaseOrDefaultClause.Expression`: nil for `default:`.
     #[inline(always)]
-    fn case_expression(&mut self, id: crate::astdata::NodeId) -> bool {
+    fn case_expression(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
         let n = if self.kind == SyntaxKind::CaseClause {
-            Node::new(self.file, id)
+            Node::new(ast, self.file, id)
         } else {
             Node::NIL
         };
@@ -4198,41 +4266,41 @@ struct StoreChildIds<'l, F> {
 
 impl<'d, F: StoreChildSink> ChildVisit<'d> for StoreChildIds<'_, F> {
     #[inline(always)]
-    fn node(&mut self, id: crate::astdata::NodeId) -> bool {
+    fn node(&mut self, _ast: &Ast, id: crate::astdata::NodeId) -> bool {
         id.index() != 0 && self.v.child(id.index() as u32)
     }
 
     #[inline(always)]
-    fn opt(&mut self, id: Option<crate::astdata::NodeId>) -> bool {
-        id.is_some_and(|id| self.node(id))
+    fn opt(&mut self, ast: &Ast, id: Option<crate::astdata::NodeId>) -> bool {
+        id.is_some_and(|id| self.node(ast, id))
     }
 
     // `NodeList::is_nil` of a store list: the nil marker list.
     #[inline(always)]
-    fn list(&mut self, l: &'d crate::astdata::NodeList) -> bool {
+    fn list(&mut self, _ast: &Ast, l: &'d crate::astdata::NodeList) -> bool {
         self.lists.ids(*l).is_some_and(|ids| self.slots(ids))
     }
 
     #[inline(always)]
-    fn opt_list(&mut self, l: &'d Option<crate::astdata::NodeList>) -> bool {
-        l.as_ref().is_some_and(|l| self.list(l))
+    fn opt_list(&mut self, ast: &Ast, l: &'d Option<crate::astdata::NodeList>) -> bool {
+        l.as_ref().is_some_and(|l| self.list(ast, l))
     }
 
     // `ModifierList::is_nil` is only `None`.
     #[inline(always)]
-    fn mods(&mut self, m: &'d Option<crate::astdata::ModifierList>) -> bool {
+    fn mods(&mut self, _ast: &Ast, m: &'d Option<crate::astdata::ModifierList>) -> bool {
         m.as_ref()
             .is_some_and(|m| self.lists.ids(m.list).is_some_and(|ids| self.slots(ids)))
     }
 
     #[inline(always)]
-    fn ids(&mut self, ids: &'d [crate::astdata::NodeId]) -> bool {
+    fn ids(&mut self, _ast: &Ast, ids: &'d [crate::astdata::NodeId]) -> bool {
         self.slots(ids)
     }
 
     #[inline(always)]
-    fn case_expression(&mut self, id: crate::astdata::NodeId) -> bool {
-        self.kind == SyntaxKind::CaseClause && self.node(id)
+    fn case_expression(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
+        self.kind == SyntaxKind::CaseClause && self.node(ast, id)
     }
 }
 
@@ -4248,30 +4316,30 @@ impl<F: StoreChildSink> StoreChildIds<'_, F> {
 // Go: ast_generated.go ForEachChild (one method per node struct)
 // PORT: the per-struct Go methods are merged into one match. The order of
 // each arm follows the generated Go code.
-fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
+fn walk_children<'d>(ast: &Ast, data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
     macro_rules! n {
         ($x:expr) => {
-            w.node($x)
+            w.node(ast, $x)
         };
     }
     macro_rules! o {
         ($x:expr) => {
-            w.opt($x)
+            w.opt(ast, $x)
         };
     }
     macro_rules! l {
         ($x:expr) => {
-            w.list(&$x)
+            w.list(ast, &$x)
         };
     }
     macro_rules! ol {
         ($x:expr) => {
-            w.opt_list(&$x)
+            w.opt_list(ast, &$x)
         };
     }
     macro_rules! m {
         ($x:expr) => {
-            w.mods(&$x)
+            w.mods(ast, &$x)
         };
     }
     match data {
@@ -4295,7 +4363,9 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
         NodeData::WithStatement(d) => n!(d.expression) || n!(d.statement),
         NodeData::SwitchStatement(d) => n!(d.expression) || n!(d.case_block),
         NodeData::CaseBlock(d) => l!(d.clauses),
-        NodeData::CaseOrDefaultClause(d) => w.case_expression(d.expression) || l!(d.statements),
+        NodeData::CaseOrDefaultClause(d) => {
+            w.case_expression(ast, d.expression) || l!(d.statements)
+        }
         NodeData::ThrowStatement(d) => n!(d.expression),
         NodeData::TryStatement(d) => n!(d.try_block) || o!(d.catch_clause) || o!(d.finally_block),
         NodeData::CatchClause(d) => o!(d.variable_declaration) || n!(d.block),
@@ -4534,7 +4604,7 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
         NodeData::TemplateLiteralTypeSpan(d) => n!(d.type_) || n!(d.literal),
         NodeData::SyntheticExpression(d) => o!(d.tuple_name_source),
         NodeData::PartiallyEmittedExpression(d) => n!(d.expression),
-        NodeData::SyntaxList(d) => w.ids(&d.children),
+        NodeData::SyntaxList(d) => w.ids(ast, &d.children),
         NodeData::JsDoc(d) => l!(d.comment) || ol!(d.tags),
         NodeData::JsDocTypeExpression(d) => n!(d.type_),
         NodeData::JsDocNonNullableType(d) => n!(d.type_),
@@ -4608,7 +4678,7 @@ fn walk_children<'d>(data: NodeData<'d>, w: &mut impl ChildVisit<'d>) -> bool {
         }
         NodeData::SyntheticReferenceExpression(d) => n!(d.expression) || n!(d.this_arg),
         NodeData::JsDocTypeLiteral(d) => match &d.js_doc_property_tags {
-            Some(tags) => w.ids(tags),
+            Some(tags) => w.ids(ast, tags),
             None => false,
         },
         NodeData::SourceFile(d) => l!(d.statements) || n!(d.end_of_file_token),
@@ -4708,8 +4778,8 @@ fn propagate_eraseable(child: Node) -> SubtreeFacts {
 }
 
 // Go: subtreefacts.go:97 propagateObjectBindingElementSubtreeFacts
-fn propagate_object_binding_element(child: Node) -> SubtreeFacts {
-    let mut facts = propagate_subtree_facts(child);
+fn propagate_object_binding_element(ast: &Ast, child: Node) -> SubtreeFacts {
+    let mut facts = propagate_subtree_facts(ast, child);
     if facts.intersects(SubtreeFacts::SUBTREE_CONTAINS_REST_OR_SPREAD) {
         facts = facts.without(SubtreeFacts::SUBTREE_CONTAINS_REST_OR_SPREAD);
         facts |= SubtreeFacts::SUBTREE_CONTAINS_OBJECT_REST_OR_SPREAD
@@ -4719,27 +4789,31 @@ fn propagate_object_binding_element(child: Node) -> SubtreeFacts {
 }
 
 // Go: subtreefacts.go:106 propagateBindingElementSubtreeFacts
-fn propagate_binding_element(child: Node) -> SubtreeFacts {
-    propagate_subtree_facts(child).without(SubtreeFacts::SUBTREE_CONTAINS_REST_OR_SPREAD)
+fn propagate_binding_element(ast: &Ast, child: Node) -> SubtreeFacts {
+    propagate_subtree_facts(ast, child).without(SubtreeFacts::SUBTREE_CONTAINS_REST_OR_SPREAD)
 }
 
 // Go: subtreefacts.go:110 propagateSubtreeFacts
 /// The facts a child adds to its parent. None for a nil child.
-fn propagate_subtree_facts(child: Node) -> SubtreeFacts {
+fn propagate_subtree_facts(ast: &Ast, child: Node) -> SubtreeFacts {
     if child.is_nil() {
         return NONE_FACTS;
     }
-    propagate_node_facts(child)
+    propagate_node_facts(ast, child)
 }
 
 // Go: subtreefacts.go:117 propagateNodeListSubtreeFacts
 // Go: subtreefacts.go:128 propagateModifierListSubtreeFacts (with
 // `propagate_subtree_facts`)
 // PORT: the list is read from the node data as a handle (`DataList`).
-fn propagate_node_list(children: DataList, propagate: fn(Node) -> SubtreeFacts) -> SubtreeFacts {
+fn propagate_node_list(
+    ast: &Ast,
+    children: DataList,
+    propagate: fn(&Ast, Node) -> SubtreeFacts,
+) -> SubtreeFacts {
     let mut facts = NONE_FACTS;
-    for child in children.nodes() {
-        facts |= propagate(child);
+    for child in children.nodes(ast) {
+        facts |= propagate(ast, child);
     }
     facts
 }
@@ -4748,11 +4822,11 @@ fn propagate_node_list(children: DataList, propagate: fn(Node) -> SubtreeFacts) 
 /// `ClassLikeBase` or `AccessorDeclarationBase`), on the data `d` of node
 /// `n`. Go caches `SubtreeFacts()` only for these types (`ast.go:1602`).
 #[inline]
-fn is_composite_data(n: Node, d: NodeData<'_>) -> bool {
+fn is_composite_data(ast: &Ast, n: Node, d: NodeData<'_>) -> bool {
     match d {
         // PORT: a PropertyDeclaration that Go parses as a PropertySignature
         // (`is_type_syntax_data`).
-        NodeData::PropertyDeclaration(_) => n.kind() != SyntaxKind::PropertySignature,
+        NodeData::PropertyDeclaration(_) => n.kind(ast) != SyntaxKind::PropertySignature,
         NodeData::ClassDeclaration(_)
         | NodeData::ClassExpression(_)
         | NodeData::GetAccessorDeclaration(_)
@@ -4826,10 +4900,10 @@ fn is_composite_data(n: Node, d: NodeData<'_>) -> bool {
 // PERF: emitast1 F2. The callers load the data once and pass it in; this
 // was two data reads of its own for each node (`with_data!` twice).
 #[inline]
-fn is_type_syntax_data(n: Node, d: NodeData<'_>) -> bool {
+fn is_type_syntax_data(ast: &Ast, n: Node, d: NodeData<'_>) -> bool {
     match d {
         // PORT: a PropertyDeclaration that Go parses as a PropertySignature.
-        NodeData::PropertyDeclaration(_) => n.kind() == SyntaxKind::PropertySignature,
+        NodeData::PropertyDeclaration(_) => n.kind(ast) == SyntaxKind::PropertySignature,
         NodeData::InterfaceDeclaration(_)
         | NodeData::TypeAliasDeclaration(_)
         | NodeData::NamespaceExportDeclaration(_)
@@ -4882,17 +4956,17 @@ fn is_type_syntax_data(n: Node, d: NodeData<'_>) -> bool {
 // PORT: the Go overrides are merged into one match on the node data.
 // PERF: emitast1 F2. One data read per child: the type syntax test, the
 // facts of a child that has none cached yet and the exclusion all use it.
-fn propagate_node_facts(n: Node) -> SubtreeFacts {
-    with_data!(n, |d| propagate_node_facts_of_data(n, d))
+fn propagate_node_facts(ast: &Ast, n: Node) -> SubtreeFacts {
+    with_data!(ast, n, |d| propagate_node_facts_of_data(ast, n, d))
 }
 
 /// `propagate_node_facts` over the data `d` of `n`, read in place.
-fn propagate_node_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
+fn propagate_node_facts_of_data(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
     // Go: ast.go:1546 (*TypeSyntaxBase).propagateSubtreeFacts
-    if is_type_syntax_data(n, d) {
+    if is_type_syntax_data(ast, n, d) {
         return TS;
     }
-    let facts = non_type_subtree_facts(n, d);
+    let facts = non_type_subtree_facts(ast, n, d);
     let f = n.file_index();
     match d {
         NodeData::CatchClause(_) => facts.without(EXCL_CATCH_CLAUSE),
@@ -4906,16 +4980,16 @@ fn propagate_node_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         // `req(f, d.name)` is `n.name()` (the name column of a store node
         // holds the same child).
         NodeData::GetAccessorDeclaration(d) => {
-            facts.without(EXCL_ACCESSOR) | propagate_subtree_facts(req(f, d.name))
+            facts.without(EXCL_ACCESSOR) | propagate_subtree_facts(ast, req(ast, f, d.name))
         }
         NodeData::SetAccessorDeclaration(d) => {
-            facts.without(EXCL_ACCESSOR) | propagate_subtree_facts(req(f, d.name))
+            facts.without(EXCL_ACCESSOR) | propagate_subtree_facts(ast, req(ast, f, d.name))
         }
         NodeData::MethodDeclaration(d) => {
-            facts.without(EXCL_METHOD) | propagate_subtree_facts(req(f, d.name))
+            facts.without(EXCL_METHOD) | propagate_subtree_facts(ast, req(ast, f, d.name))
         }
         NodeData::PropertyDeclaration(d) => {
-            facts.without(EXCL_PROPERTY) | propagate_subtree_facts(req(f, d.name))
+            facts.without(EXCL_PROPERTY) | propagate_subtree_facts(ast, req(ast, f, d.name))
         }
         NodeData::ArrowFunction(_) => facts.without(EXCL_ARROW_FUNCTION),
         NodeData::ObjectLiteralExpression(_) => facts.without(EXCL_OBJECT_LITERAL),
@@ -4931,12 +5005,12 @@ fn propagate_node_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
 /// node of a `CompositeBase` kind gets the cached facts, or the facts
 /// computed from `d` (and cached). Any other node (a token, an identifier,
 /// a literal, type syntax) gets the facts computed from `d`, not cached.
-fn subtree_facts_with_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
-    if is_type_syntax_data(n, d) {
+fn subtree_facts_with_data(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
+    if is_type_syntax_data(ast, n, d) {
         // Go: ast.go:1544 (*TypeSyntaxBase).computeSubtreeFacts
         return TS;
     }
-    non_type_subtree_facts(n, d)
+    non_type_subtree_facts(ast, n, d)
 }
 
 /// `subtree_facts_with_data` for a node that is not type syntax
@@ -4950,31 +5024,35 @@ fn subtree_facts_with_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
 // not once more here: in a deep chain of nodes that Go does not cache
 // (`await await ... x`), each step was 2 tests.
 #[inline]
-fn non_type_subtree_facts(n: Node, d: NodeData<'_>) -> SubtreeFacts {
-    debug_assert!(!is_type_syntax_data(n, d), "{:?} is type syntax", n.kind());
-    if !is_composite_data(n, d) {
-        return subtree_facts_of_data(n, d);
+fn non_type_subtree_facts(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
+    debug_assert!(
+        !is_type_syntax_data(ast, n, d),
+        "{:?} is type syntax",
+        n.kind(ast)
+    );
+    if !is_composite_data(ast, n, d) {
+        return subtree_facts_of_data(ast, n, d);
     }
-    composite_subtree_facts(n, d)
+    composite_subtree_facts(ast, n, d)
 }
 
 /// `non_type_subtree_facts` for a node of a `CompositeBase` kind: the
 /// cached facts, or the facts computed from `d`, cached.
 #[inline(never)]
-fn composite_subtree_facts(n: Node, d: NodeData<'_>) -> SubtreeFacts {
-    if let Some(word) = super::store::static_facts_word(n) {
+fn composite_subtree_facts(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
+    if let Some(word) = super::store::static_facts_word(ast, n) {
         if let Some(facts) = computed_facts(SubtreeFacts(word.load(Ordering::Relaxed))) {
             return facts;
         }
-        let facts = subtree_facts_of_data(n, d).without(SubtreeFacts::COMPUTED);
+        let facts = subtree_facts_of_data(ast, n, d).without(SubtreeFacts::COMPUTED);
         word.store((facts | SubtreeFacts::COMPUTED).0, Ordering::Relaxed);
         return facts;
     }
-    if let Some(facts) = cached_unpublished_subtree_facts(n) {
+    if let Some(facts) = cached_unpublished_subtree_facts(ast, n) {
         return facts;
     }
-    let facts = subtree_facts_of_data(n, d).without(SubtreeFacts::COMPUTED);
-    cache_unpublished_subtree_facts(n, facts);
+    let facts = subtree_facts_of_data(ast, n, d).without(SubtreeFacts::COMPUTED);
+    cache_unpublished_subtree_facts(ast, n, facts);
     facts
 }
 
@@ -4985,49 +5063,49 @@ fn composite_subtree_facts(n: Node, d: NodeData<'_>) -> SubtreeFacts {
 // `(*TypeSyntaxBase).computeSubtreeFacts` is in `subtree_facts_with_data`.
 /// Go `computeSubtreeFacts` over the data `d` of `n`, read in place, for a
 /// node that is not type syntax (`non_type_subtree_facts`).
-fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
+fn subtree_facts_of_data(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
     let f = n.file_index();
     macro_rules! p {
         ($x:expr) => {
-            propagate_subtree_facts(req(f, $x))
+            propagate_subtree_facts(ast, req(ast, f, $x))
         };
     }
     macro_rules! po {
         ($x:expr) => {
-            propagate_subtree_facts(opt(f, $x))
+            propagate_subtree_facts(ast, opt(ast, f, $x))
         };
     }
     macro_rules! pl {
         ($x:expr) => {
-            propagate_node_list(DataList::req(n, &$x), propagate_subtree_facts)
+            propagate_node_list(ast, DataList::req(ast, n, &$x), propagate_subtree_facts)
         };
     }
     macro_rules! pol {
         ($x:expr) => {
-            propagate_node_list(DataList::opt(n, &$x), propagate_subtree_facts)
+            propagate_node_list(ast, DataList::opt(ast, n, &$x), propagate_subtree_facts)
         };
     }
     macro_rules! pm {
         ($x:expr) => {
-            propagate_node_list(DataList::mods(n, &$x), propagate_subtree_facts)
+            propagate_node_list(ast, DataList::mods(ast, n, &$x), propagate_subtree_facts)
         };
     }
     macro_rules! el {
         ($x:expr) => {
-            propagate_eraseable_list(DataList::opt(n, &$x))
+            propagate_eraseable_list(DataList::opt(ast, n, &$x))
         };
     }
     macro_rules! e {
         ($x:expr) => {
-            propagate_eraseable(opt(f, $x))
+            propagate_eraseable(opt(ast, f, $x))
         };
     }
     let ambient = |m: &Option<crate::astdata::ModifierList>| {
-        in_place_modifier_flags(n, m).intersects(ModifierFlags::AMBIENT)
+        in_place_modifier_flags(ast, n, m).intersects(ModifierFlags::AMBIENT)
     };
     match d {
         // Go: ast.go:1548 (*Token).computeSubtreeFacts
-        NodeData::Token(_) => match n.kind() {
+        NodeData::Token(_) => match n.kind(ast) {
             SyntaxKind::UsingKeyword => SubtreeFacts::SUBTREE_CONTAINS_USING,
             SyntaxKind::PublicKeyword
             | SyntaxKind::PrivateKeyword
@@ -5110,29 +5188,32 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         NodeData::VariableDeclarationList(d) => {
             pl!(d.declarations)
                 | facts_if(
-                    n.flags().intersects(NodeFlags::USING),
+                    n.flags(ast).intersects(NodeFlags::USING),
                     SubtreeFacts::SUBTREE_CONTAINS_USING,
                 )
         }
         // Go: ast.go:1659 (*BindingPattern).computeSubtreeFacts
-        NodeData::BindingPattern(d) => match n.kind() {
+        NodeData::BindingPattern(d) => match n.kind(ast) {
             SyntaxKind::ObjectBindingPattern => propagate_node_list(
-                DataList::req(n, &d.elements),
+                ast,
+                DataList::req(ast, n, &d.elements),
                 propagate_object_binding_element,
             ),
-            SyntaxKind::ArrayBindingPattern => {
-                propagate_node_list(DataList::req(n, &d.elements), propagate_binding_element)
-            }
+            SyntaxKind::ArrayBindingPattern => propagate_node_list(
+                ast,
+                DataList::req(ast, n, &d.elements),
+                propagate_binding_element,
+            ),
             _ => NONE_FACTS,
         },
         // Go: ast.go:1674 (*ParameterDeclaration).computeSubtreeFacts
         NodeData::ParameterDeclaration(d) => {
-            let name = req(f, d.name);
-            if name.is_some() && is_this_identifier(name) {
+            let name = req(ast, f, d.name);
+            if name.is_some() && is_this_identifier(ast, name) {
                 TS
             } else {
                 pm!(d.modifiers)
-                    | propagate_subtree_facts(name)
+                    | propagate_subtree_facts(ast, name)
                     | e!(d.question_token)
                     | e!(d.type_)
                     | po!(d.initializer)
@@ -5150,7 +5231,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         }
         // Go: ast.go:1697 (*FunctionDeclaration).computeSubtreeFacts
         NodeData::FunctionDeclaration(d) => {
-            let flags = n.modifier_flags();
+            let flags = n.modifier_flags(ast);
             if d.body.is_none() || flags.intersects(ModifierFlags::AMBIENT) {
                 TS
             } else {
@@ -5214,7 +5295,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         }
         // Go: ast.go:1778 (*ModuleDeclaration).computeSubtreeFacts
         NodeData::ModuleDeclaration(d) => {
-            if n.modifier_flags().intersects(ModifierFlags::AMBIENT) {
+            if n.modifier_flags(ast).intersects(ModifierFlags::AMBIENT) {
                 TS
             } else {
                 pm!(d.modifiers) | p!(d.name) | po!(d.body) | TS
@@ -5222,7 +5303,8 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         }
         // Go: ast.go:1793 (*ImportEqualsDeclaration).computeSubtreeFacts
         NodeData::ImportEqualsDeclaration(d) => {
-            if d.is_type_only || !is_external_module_reference(req(f, d.module_reference)) {
+            if d.is_type_only || !is_external_module_reference(ast, req(ast, f, d.module_reference))
+            {
                 TS
             } else {
                 pm!(d.modifiers) | p!(d.name) | p!(d.module_reference)
@@ -5306,7 +5388,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
             if d.body.is_none() {
                 TS
             } else {
-                let is_async = modifiers_have_async(n, &d.modifiers);
+                let is_async = modifiers_have_async(ast, n, &d.modifiers);
                 let is_generator = d.asterisk_token.is_some();
                 pm!(d.modifiers)
                     | po!(d.asterisk_token)
@@ -5340,7 +5422,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
             pm!(d.modifiers) | p!(d.body) | SubtreeFacts::SUBTREE_CONTAINS_CLASS_FIELDS
         }
         // Go: ast.go:1939 (*KeywordExpression).computeSubtreeFacts
-        NodeData::KeywordExpression(_) => match n.kind() {
+        NodeData::KeywordExpression(_) => match n.kind(ast) {
             SyntaxKind::ThisKeyword => SubtreeFacts::SUBTREE_CONTAINS_LEXICAL_THIS,
             SyntaxKind::SuperKeyword => SubtreeFacts::SUBTREE_CONTAINS_LEXICAL_SUPER,
             _ => NONE_FACTS,
@@ -5351,25 +5433,26 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         NodeData::Identifier(_) => SubtreeFacts::SUBTREE_CONTAINS_IDENTIFIER,
         // Go: ast.go:1961 (*NoSubstitutionTemplateLiteral).computeSubtreeFacts
         NodeData::NoSubstitutionTemplateLiteral(_) => facts_if(
-            n.template_flags()
+            n.template_flags(ast)
                 .intersects(TokenFlags::CONTAINS_INVALID_ESCAPE),
             SubtreeFacts::SUBTREE_CONTAINS_INVALID_TEMPLATE_ESCAPE,
         ),
         // Go: ast.go:1968 (*BinaryExpression).computeSubtreeFacts
         NodeData::BinaryExpression(d) => {
-            let left = req(f, d.left);
-            let operator_kind = req(f, d.operator_token).kind();
-            let mut facts = propagate_subtree_facts(left)
+            let left = req(ast, f, d.left);
+            let operator_kind = req(ast, f, d.operator_token).kind(ast);
+            let mut facts = propagate_subtree_facts(ast, left)
                 | p!(d.operator_token)
                 | p!(d.right)
                 | facts_if(
-                    operator_kind == SyntaxKind::InKeyword && is_private_identifier(left),
+                    operator_kind == SyntaxKind::InKeyword && is_private_identifier(ast, left),
                     SubtreeFacts::SUBTREE_CONTAINS_CLASS_FIELDS
                         | SubtreeFacts::SUBTREE_CONTAINS_PRIVATE_IDENTIFIER_IN_EXPRESSION,
                 );
             if operator_kind == SyntaxKind::EqualsToken
-                && (is_object_literal_expression(left) || is_array_literal_expression(left))
-                && contains_object_rest_or_spread(left)
+                && (is_object_literal_expression(ast, left)
+                    || is_array_literal_expression(ast, left))
+                && contains_object_rest_or_spread(ast, left)
             {
                 facts |= SubtreeFacts::SUBTREE_CONTAINS_OBJECT_REST_OR_SPREAD;
             }
@@ -5387,13 +5470,13 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                 | e!(d.type_)
                 | p!(d.body)
                 | facts_if(
-                    n.modifier_flags().intersects(ModifierFlags::ASYNC),
+                    n.modifier_flags(ast).intersects(ModifierFlags::ASYNC),
                     SubtreeFacts::SUBTREE_CONTAINS_ANY_AWAIT,
                 )
         }
         // Go: ast.go:2003 (*FunctionExpression).computeSubtreeFacts
         NodeData::FunctionExpression(d) => {
-            let is_async = modifiers_have_async(n, &d.modifiers);
+            let is_async = modifiers_have_async(ast, n, &d.modifiers);
             let is_generator = d.asterisk_token.is_some();
             pm!(d.modifiers)
                 | po!(d.asterisk_token)
@@ -5417,12 +5500,12 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         NodeData::SatisfiesExpression(d) => p!(d.expression) | TS,
         // Go: ast.go:2038 (*PropertyAccessExpression).computeSubtreeFacts
         NodeData::PropertyAccessExpression(d) => {
-            let name = req(f, d.name);
+            let name = req(ast, f, d.name);
             p!(d.expression)
                 | po!(d.question_dot_token)
-                | propagate_subtree_facts(name)
+                | propagate_subtree_facts(ast, name)
                 | facts_if(
-                    !is_identifier(name),
+                    !is_identifier(ast, name),
                     SubtreeFacts::SUBTREE_CONTAINS_PRIVATE_IDENTIFIER_IN_EXPRESSION,
                 )
         }
@@ -5433,7 +5516,7 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
                 | el!(d.type_arguments)
                 | pl!(d.arguments)
                 | facts_if(
-                    is_import_call(n),
+                    is_import_call(ast, n),
                     SubtreeFacts::SUBTREE_CONTAINS_DYNAMIC_IMPORT,
                 )
         }
@@ -5476,19 +5559,19 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         NodeData::ExpressionWithTypeArguments(d) => p!(d.expression) | el!(d.type_arguments),
         // Go: ast.go:2183 (*TemplateHead).computeSubtreeFacts
         NodeData::TemplateHead(_) => facts_if(
-            n.template_flags()
+            n.template_flags(ast)
                 .intersects(TokenFlags::CONTAINS_INVALID_ESCAPE),
             SubtreeFacts::SUBTREE_CONTAINS_INVALID_TEMPLATE_ESCAPE,
         ),
         // Go: ast.go:2190 (*TemplateMiddle).computeSubtreeFacts
         NodeData::TemplateMiddle(_) => facts_if(
-            n.template_flags()
+            n.template_flags(ast)
                 .intersects(TokenFlags::CONTAINS_INVALID_ESCAPE),
             SubtreeFacts::SUBTREE_CONTAINS_INVALID_TEMPLATE_ESCAPE,
         ),
         // Go: ast.go:2197 (*TemplateTail).computeSubtreeFacts
         NodeData::TemplateTail(_) => facts_if(
-            n.template_flags()
+            n.template_flags(ast)
                 .intersects(TokenFlags::CONTAINS_INVALID_ESCAPE),
             SubtreeFacts::SUBTREE_CONTAINS_INVALID_TEMPLATE_ESCAPE,
         ),
@@ -5507,7 +5590,8 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
         NodeData::SwitchStatement(d) => p!(d.expression) | p!(d.case_block),
         NodeData::CaseBlock(d) => pl!(d.clauses),
         NodeData::CaseOrDefaultClause(d) => {
-            propagate_subtree_facts(case_expression(n, f, d.expression)) | pl!(d.statements)
+            propagate_subtree_facts(ast, case_expression(ast, n, f, d.expression))
+                | pl!(d.statements)
         }
         NodeData::ThrowStatement(d) => p!(d.expression),
         NodeData::TryStatement(d) => p!(d.try_block) | po!(d.catch_clause) | po!(d.finally_block),
@@ -5554,8 +5638,8 @@ fn subtree_facts_of_data(n: Node, d: NodeData<'_>) -> SubtreeFacts {
 
 /// Go `node.modifiers != nil && node.modifiers.ModifierFlags&ModifierFlagsAsync != 0`
 /// for the modifier list field `m` of the data of node `n`.
-fn modifiers_have_async(n: Node, m: &Option<crate::astdata::ModifierList>) -> bool {
-    in_place_modifier_flags(n, m).intersects(ModifierFlags::ASYNC)
+fn modifiers_have_async(ast: &Ast, n: Node, m: &Option<crate::astdata::ModifierList>) -> bool {
+    in_place_modifier_flags(ast, n, m).intersects(ModifierFlags::ASYNC)
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -5564,72 +5648,72 @@ fn modifiers_have_async(n: Node, m: &Option<crate::astdata::ModifierList>) -> bo
 
 // Go: ast.go:1193 IsWriteOnlyAccess
 #[must_use]
-pub fn is_write_only_access(node: Node) -> bool {
-    access_kind(node) == AccessKind::WRITE
+pub fn is_write_only_access(ast: &Ast, node: Node) -> bool {
+    access_kind(ast, node) == AccessKind::WRITE
 }
 
 // Go: ast.go:1197 IsWriteAccess
 #[must_use]
-pub fn is_write_access(node: Node) -> bool {
-    access_kind(node) != AccessKind::READ
+pub fn is_write_access(ast: &Ast, node: Node) -> bool {
+    access_kind(ast, node) != AccessKind::READ
 }
 
 // Go: ast.go:1201 IsWriteAccessForReference
 #[must_use]
-pub fn is_write_access_for_reference(node: Node) -> bool {
-    let decl = get_declaration_from_name(node);
-    (decl.is_some() && declaration_is_write_access(decl))
-        || node.kind() == SyntaxKind::DefaultKeyword
-        || is_write_access(node)
+pub fn is_write_access_for_reference(ast: &Ast, node: Node) -> bool {
+    let decl = get_declaration_from_name(ast, node);
+    (decl.is_some() && declaration_is_write_access(ast, decl))
+        || node.kind(ast) == SyntaxKind::DefaultKeyword
+        || is_write_access(ast, node)
 }
 
 // Go: ast.go:1206 GetDeclarationFromName
 /// The declaration that `name` names, or nil.
 #[must_use]
-pub fn get_declaration_from_name(name: Node) -> Node {
-    if name.is_nil() || name.parent().is_nil() {
+pub fn get_declaration_from_name(ast: &Ast, name: Node) -> Node {
+    if name.is_nil() || name.parent(ast).is_nil() {
         return Node::NIL;
     }
-    let parent = name.parent();
-    match name.kind() {
+    let parent = name.parent(ast);
+    match name.kind(ast) {
         SyntaxKind::StringLiteral
         | SyntaxKind::NoSubstitutionTemplateLiteral
         | SyntaxKind::NumericLiteral
         | SyntaxKind::Identifier => {
             // Go: the literal kinds check for a computed property name, then
             // fall through to the Identifier case.
-            if name.kind() != SyntaxKind::Identifier && is_computed_property_name(parent) {
-                return parent.parent();
+            if name.kind(ast) != SyntaxKind::Identifier && is_computed_property_name(ast, parent) {
+                return parent.parent(ast);
             }
-            if is_declaration(parent) {
-                if parent.name() == name {
+            if is_declaration(ast, parent) {
+                if parent.name(ast) == name {
                     return parent;
                 }
                 return Node::NIL;
             }
-            if is_qualified_name(parent) {
-                let tag = parent.parent();
-                if is_js_doc_parameter_tag(tag) && tag.name() == parent {
+            if is_qualified_name(ast, parent) {
+                let tag = parent.parent(ast);
+                if is_js_doc_parameter_tag(ast, tag) && tag.name(ast) == parent {
                     return tag;
                 }
                 return Node::NIL;
             }
-            let bin_exp = parent.parent();
-            if is_binary_expression(bin_exp)
-                && get_assignment_declaration_kind(bin_exp) != JSDeclarationKind::NONE
+            let bin_exp = parent.parent(ast);
+            if is_binary_expression(ast, bin_exp)
+                && get_assignment_declaration_kind(ast, bin_exp) != JSDeclarationKind::NONE
             {
                 // (binExp.left as BindableStaticNameExpression).symbol || binExp.symbol
-                let left = bin_exp.left();
-                let left_has_symbol = left.is_some() && left.symbol().is_some();
-                if (left_has_symbol || bin_exp.symbol().is_some())
-                    && get_name_of_declaration(bin_exp) == name
+                let left = bin_exp.left(ast);
+                let left_has_symbol = left.is_some() && left.symbol(ast).is_some();
+                if (left_has_symbol || bin_exp.symbol(ast).is_some())
+                    && get_name_of_declaration(ast, bin_exp) == name
                 {
                     return bin_exp;
                 }
             }
         }
         SyntaxKind::PrivateIdentifier => {
-            if is_declaration(parent) && parent.name() == name {
+            if is_declaration(ast, parent) && parent.name(ast) == name {
                 return parent;
             }
         }
@@ -5639,15 +5723,15 @@ pub fn get_declaration_from_name(name: Node) -> Node {
 }
 
 // Go: ast.go:1252 declarationIsWriteAccess
-fn declaration_is_write_access(decl: Node) -> bool {
+fn declaration_is_write_access(ast: &Ast, decl: Node) -> bool {
     if decl.is_nil() {
         return false;
     }
     // Consider anything in an ambient declaration to be a write access since it may be coming from JS.
-    if !decl.parser_flags(NodeFlags::AMBIENT).is_empty() {
+    if !decl.parser_flags(ast, NodeFlags::AMBIENT).is_empty() {
         return true;
     }
-    match decl.kind() {
+    match decl.kind(ast) {
         SyntaxKind::BinaryExpression
         | SyntaxKind::BindingElement
         | SyntaxKind::ClassDeclaration
@@ -5672,7 +5756,7 @@ fn declaration_is_write_access(decl: Node) -> bool {
         | SyntaxKind::TypeParameter => true,
         // In `({ x: y } = 0);`, `x` is not a write access.
         SyntaxKind::PropertyAssignment => {
-            !is_array_literal_or_object_literal_destructuring_pattern(decl.parent())
+            !is_array_literal_or_object_literal_destructuring_pattern(ast, decl.parent(ast))
         }
         // Functions are writes if they provide a value (have a body).
         SyntaxKind::FunctionDeclaration
@@ -5680,10 +5764,10 @@ fn declaration_is_write_access(decl: Node) -> bool {
         | SyntaxKind::Constructor
         | SyntaxKind::MethodDeclaration
         | SyntaxKind::GetAccessor
-        | SyntaxKind::SetAccessor => decl.body().is_some(),
+        | SyntaxKind::SetAccessor => decl.body(ast).is_some(),
         // Variables and properties are writes if they have an initializer or are in a catch clause.
         SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration => {
-            decl.initializer().is_some() || is_catch_clause(decl.parent())
+            decl.initializer(ast).is_some() || is_catch_clause(ast, decl.parent(ast))
         }
         SyntaxKind::MethodSignature
         | SyntaxKind::PropertySignature
@@ -5696,47 +5780,47 @@ fn declaration_is_write_access(decl: Node) -> bool {
 
 // Go: ast.go:1331 IsArrayLiteralOrObjectLiteralDestructuringPattern
 #[must_use]
-pub fn is_array_literal_or_object_literal_destructuring_pattern(node: Node) -> bool {
-    if !(is_array_literal_expression(node) || is_object_literal_expression(node)) {
+pub fn is_array_literal_or_object_literal_destructuring_pattern(ast: &Ast, node: Node) -> bool {
+    if !(is_array_literal_expression(ast, node) || is_object_literal_expression(ast, node)) {
         return false;
     }
-    let parent = node.parent();
+    let parent = node.parent(ast);
     // [a, b, c] = someExpression;
-    if is_binary_expression(parent)
-        && parent.left() == node
-        && parent.operator_token().kind() == SyntaxKind::EqualsToken
+    if is_binary_expression(ast, parent)
+        && parent.left(ast) == node
+        && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
     {
         return true;
     }
     // for ([a, b, c] of expression)
-    if is_for_of_statement(parent) && parent.initializer() == node {
+    if is_for_of_statement(ast, parent) && parent.initializer(ast) == node {
         return true;
     }
     // {x, a: {a, b, c} } = someExpression
-    if is_property_assignment(parent) {
-        return is_array_literal_or_object_literal_destructuring_pattern(parent.parent());
+    if is_property_assignment(ast, parent) {
+        return is_array_literal_or_object_literal_destructuring_pattern(ast, parent.parent(ast));
     }
     // [x, [a, b, c] ] = someExpression
-    is_array_literal_or_object_literal_destructuring_pattern(parent)
+    is_array_literal_or_object_literal_destructuring_pattern(ast, parent)
 }
 
 // Go: ast.go:1355 accessKind
-fn access_kind(node: Node) -> AccessKind {
-    access_kind_ref(NodeRef::new(node))
+fn access_kind(ast: &Ast, node: Node) -> AccessKind {
+    access_kind_ref(ast, NodeRef::new(ast, node))
 }
 
 /// `access_kind` of the view of a node.
 // PERF: checkid1. The parent, its kind and the parents of the recursive
 // steps are read through views (`NodeRef`): a parent in the same store
 // costs no registry lookup. Go reads struct fields. Same tests, same order.
-fn access_kind_ref(node: NodeRef) -> AccessKind {
-    let parent = node.parent();
+fn access_kind_ref(ast: &Ast, node: NodeRef) -> AccessKind {
+    let parent = node.parent(ast);
     if parent.is_nil() {
         return AccessKind::READ;
     }
-    match parent.kind() {
+    match parent.kind(ast) {
         SyntaxKind::ParenthesizedExpression | SyntaxKind::ArrayLiteralExpression => {
-            access_kind_ref(parent)
+            access_kind_ref(ast, parent)
         }
         // PERF: noderead2. The operator and the left operand come from one
         // node data read of the parent (`NodeRef::data`, `frozen_data_ids`),
@@ -5745,9 +5829,9 @@ fn access_kind_ref(node: NodeRef) -> AccessKind {
             let operator = match parent.data() {
                 Some(NodeData::PrefixUnaryExpression(d)) => d.operator,
                 Some(NodeData::PostfixUnaryExpression(d)) => d.operator,
-                _ => parent.node().operator(),
+                _ => parent.node().operator(ast),
             };
-            debug_assert_eq!(operator, parent.node().operator());
+            debug_assert_eq!(operator, parent.node().operator(ast));
             if operator == SyntaxKind::PlusPlusToken || operator == SyntaxKind::MinusMinusToken {
                 AccessKind::READ_WRITE
             } else {
@@ -5755,14 +5839,14 @@ fn access_kind_ref(node: NodeRef) -> AccessKind {
             }
         }
         SyntaxKind::BinaryExpression => {
-            let (left, operator_token) = match frozen_data_ids(parent.node()) {
+            let (left, operator_token) = match frozen_data_ids(ast, parent.node()) {
                 Some((NodeData::BinaryExpression(d), ids)) => {
                     (ids.node(d.left), ids.node(d.operator_token))
                 }
-                _ => (parent.node().left(), parent.node().operator_token()),
+                _ => (parent.node().left(ast), parent.node().operator_token(ast)),
             };
             if left == node.node() {
-                let operator = operator_token.kind();
+                let operator = operator_token.kind(ast);
                 if is_assignment_operator(operator) {
                     if operator == SyntaxKind::EqualsToken {
                         return AccessKind::WRITE;
@@ -5773,28 +5857,28 @@ fn access_kind_ref(node: NodeRef) -> AccessKind {
             AccessKind::READ
         }
         SyntaxKind::PropertyAccessExpression => {
-            if parent.name() != node.node() {
+            if parent.name(ast) != node.node() {
                 return AccessKind::READ;
             }
-            access_kind_ref(parent)
+            access_kind_ref(ast, parent)
         }
         SyntaxKind::PropertyAssignment => {
-            let parent_access = access_kind_ref(parent.parent());
+            let parent_access = access_kind_ref(ast, parent.parent(ast));
             // In `({ x: varname }) = { x: 1 }`, the left `x` is a read, the right `x` is a write.
-            if node.node() == parent.name() {
+            if node.node() == parent.name(ast) {
                 return reverse_access_kind(parent_access);
             }
             parent_access
         }
         SyntaxKind::ShorthandPropertyAssignment => {
             // Assume it's the local variable being accessed, since we don't check public properties for --noUnusedLocals.
-            if node.node() == parent.node().object_assignment_initializer() {
+            if node.node() == parent.node().object_assignment_initializer(ast) {
                 return AccessKind::READ;
             }
-            access_kind_ref(parent.parent())
+            access_kind_ref(ast, parent.parent(ast))
         }
         SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement => {
-            if node.node() == parent.initializer() {
+            if node.node() == parent.initializer(ast) {
                 AccessKind::WRITE
             } else {
                 AccessKind::READ
@@ -5821,18 +5905,18 @@ fn reverse_access_kind(a: AccessKind) -> AccessKind {
 /// Go `node.DeclarationData() != nil`: the node types that embed
 /// `DeclarationBase`.
 #[must_use]
-pub fn is_declaration_node(node: Node) -> bool {
-    with_data!(node, |d| is_declaration_data(d))
+pub fn is_declaration_node(ast: &Ast, node: Node) -> bool {
+    with_data!(ast, node, |d| is_declaration_data(d))
 }
 
 /// `is_declaration_node` on the view of a node (`NodeRef`): a published
 /// store node reads its data with no second registry lookup.
 #[inline]
 #[must_use]
-pub fn is_declaration_node_ref(node: NodeRef) -> bool {
+pub fn is_declaration_node_ref(ast: &Ast, node: NodeRef) -> bool {
     match node.data() {
         Some(d) => is_declaration_data(d),
-        None => is_declaration_node(node.node()),
+        None => is_declaration_node(ast, node.node()),
     }
 }
 
@@ -5902,8 +5986,8 @@ fn is_declaration_data(d: NodeData<'_>) -> bool {
 // PORT: the variant list is `locals_container_variants!`, shared with the
 // kind test of `Node::locals`.
 #[must_use]
-pub fn is_locals_container(node: Node) -> bool {
-    with_data!(node, |d| locals_container_variants!(
+pub fn is_locals_container(ast: &Ast, node: Node) -> bool {
+    with_data!(ast, node, |d| locals_container_variants!(
         data_is_variant! { d, }
     ))
 }
@@ -5918,12 +6002,12 @@ impl Node {
     // `program::resolve_lazy_js_doc`, with the inputs of the file itself.
     // PERF: U4 (CH7). `HAS_JS_DOC` is a parser bit (`Node::parser_flags`).
     #[must_use]
-    pub fn js_doc(self, file: Node) -> NodeSlice {
-        if self.parser_flags(NodeFlags::HAS_JS_DOC).is_empty() {
+    pub fn js_doc(self, ast: &'static Ast, file: Node) -> NodeSlice<'static> {
+        if self.parser_flags(ast, NodeFlags::HAS_JS_DOC).is_empty() {
             return NodeSlice::NIL;
         }
         let file = if file.is_nil() {
-            get_source_file_of_node(self)
+            get_source_file_of_node(ast, self)
         } else {
             file
         };
@@ -5941,14 +6025,15 @@ impl Node {
         // after a parse outside a program (Go `parser.ParseSourceFile`, as
         // the astnav tests do) the store file is not in a program; its cache
         // and lazy JSDoc inputs are in the store.
-        if is_file_store_before_program(file.file_index()) {
-            return resolve_file_store_js_doc(file.file_index(), self).unwrap_or(NodeSlice::NIL);
+        if is_file_store_before_program(ast, file.file_index()) {
+            return resolve_file_store_js_doc(ast, file.file_index(), self)
+                .unwrap_or(NodeSlice::NIL);
         }
-        let info = source_file_info(file);
-        match cached_js_doc(file, &info, self) {
+        let info = source_file_info(ast, file);
+        match cached_js_doc(ast, file, &info, self) {
             Some(jsdocs) => jsdocs,
             None if info.has_lazy_js_doc => {
-                NodeSlice::from_nodes(crate::program::resolve_lazy_js_doc(file, &info, self))
+                NodeSlice::from_nodes(crate::program::resolve_lazy_js_doc(ast, file, &info, self))
             }
             None => NodeSlice::NIL,
         }
@@ -5966,12 +6051,12 @@ impl Node {
     // Go shares the cache between its checkers; each port thread has its
     // own (`LAZY_JSDOC`).
     #[must_use]
-    pub fn eager_js_doc(self, file: Node) -> NodeSlice {
-        if self.parser_flags(NodeFlags::HAS_JS_DOC).is_empty() {
+    pub fn eager_js_doc(self, ast: &Ast, file: Node) -> NodeSlice<'_> {
+        if self.parser_flags(ast, NodeFlags::HAS_JS_DOC).is_empty() {
             return NodeSlice::NIL;
         }
         let file = if file.is_nil() {
-            get_source_file_of_node(self)
+            get_source_file_of_node(ast, self)
         } else {
             file
         };
@@ -5982,11 +6067,11 @@ impl Node {
         if is_synthetic_node(file) {
             return NodeSlice::NIL;
         }
-        if is_file_store_before_program(file.file_index()) {
-            return file_store_js_doc(file.file_index(), self).unwrap_or(NodeSlice::NIL);
+        if is_file_store_before_program(ast, file.file_index()) {
+            return file_store_js_doc(ast, file.file_index(), self).unwrap_or(NodeSlice::NIL);
         }
-        let info = source_file_info(file);
-        match cached_js_doc(file, &info, self) {
+        let info = source_file_info(ast, file);
+        match cached_js_doc(ast, file, &info, self) {
             Some(jsdocs) => jsdocs,
             None if info.has_lazy_js_doc => crate::program::cached_lazy_js_doc(self)
                 .map_or(NodeSlice::NIL, NodeSlice::from_nodes),
@@ -5998,11 +6083,12 @@ impl Node {
 /// The JSDoc cache entry of `host` in published file `file`, whose info is
 /// `info`, or `None` on a miss. The slice of a freeable file version reads
 /// the cache at each use (`NodeSlice::from_file_js_doc`).
-fn cached_js_doc(
+fn cached_js_doc<'a>(
+    ast: &'a Ast,
     file: Node,
     info: &FileRef<crate::program::SourceFileInfo>,
     host: Node,
-) -> Option<NodeSlice> {
+) -> Option<NodeSlice<'a>> {
     match info.as_static() {
         Some(info) => info
             .jsdoc_cache
@@ -6011,14 +6097,14 @@ fn cached_js_doc(
         None => info
             .jsdoc_cache
             .contains_key(&host)
-            .then(|| NodeSlice::from_file_js_doc(file.file_index(), host)),
+            .then(|| NodeSlice::from_file_js_doc(ast, file.file_index(), host)),
     }
 }
 
 // Go: ast.go:1829 IsAnyExportAssignment
 #[must_use]
-pub fn is_any_export_assignment(node: Node) -> bool {
-    node.kind() == SyntaxKind::ExportAssignment
+pub fn is_any_export_assignment(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::ExportAssignment
 }
 
 impl Node {
@@ -6029,6 +6115,7 @@ impl Node {
     #[must_use]
     pub fn get_resolution_mode_override(
         self,
+        ast: &Ast,
         grammar_error_on_node: Option<
             &mut dyn FnMut(Node, &'static crate::diagnostics::Message, Vec<String>) -> bool,
         >,
@@ -6036,23 +6123,23 @@ impl Node {
         if self.is_nil() {
             return (RESOLUTION_MODE_NONE, false);
         }
-        let attributes = list_of!(self, |d| match d {
+        let attributes = list_of!(ast, self, |d| match d {
             NodeData::ImportAttributes(d) => Some(sel_field!(req, d.attributes)),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("AsImportAttributes called on {:?}", self.kind()))
-        .nodes();
+        .unwrap_or_else(|| panic!("AsImportAttributes called on {:?}", self.kind(ast)))
+        .nodes(ast);
         let attribute = attributes
             .iter()
-            .find(|attribute| attribute.name().text() == "resolution-mode");
+            .find(|attribute| attribute.name(ast).text(ast) == "resolution-mode");
         let Some(elem) = attribute else {
             return (RESOLUTION_MODE_NONE, false);
         };
-        let value = elem.value();
-        if !is_string_literal_like(value) {
+        let value = elem.value(ast);
+        if !is_string_literal_like(ast, value) {
             return (RESOLUTION_MODE_NONE, false);
         }
-        if value.text() != "import" && value.text() != "require" {
+        if value.text(ast) != "import" && value.text(ast) != "require" {
             if let Some(grammar_error_on_node) = grammar_error_on_node {
                 grammar_error_on_node(
                     value,
@@ -6062,7 +6149,7 @@ impl Node {
             }
             return (RESOLUTION_MODE_NONE, false);
         }
-        if value.text() == "import" {
+        if value.text(ast) == "import" {
             (RESOLUTION_MODE_ESM, true)
         } else {
             (RESOLUTION_MODE_COMMON_JS, true)
@@ -6098,11 +6185,11 @@ thread_local! {
 
 /// The live freeable file version of `file` (a SourceFile node), or `None`
 /// for a static, unpublished or synthetic file.
-fn file_version_of(file: Node) -> Option<crate::ast::VersionPin> {
+fn file_version_of(ast: &Ast, file: Node) -> Option<crate::ast::VersionPin> {
     if is_synthetic_node(file) {
         return None;
     }
-    crate::ast::try_go_file(file.file_index())?
+    crate::ast::try_go_file(ast, file.file_index())?
         .version()
         .cloned()
 }
@@ -6112,11 +6199,11 @@ fn file_version_of(file: Node) -> Option<crate::ast::VersionPin> {
 /// read: the text of a freeable file version goes when the last holder
 /// lets go (`FileText`).
 #[must_use]
-pub fn source_file_text(file: Node) -> FileText {
+pub fn source_file_text(ast: &Ast, file: Node) -> FileText {
     if is_synthetic_node(file) {
-        return synthetic_source_file_text(file);
+        return synthetic_source_file_text(ast, file);
     }
-    file_store_text(file.file_index())
+    file_store_text(ast, file.file_index())
 }
 
 // Go: ast.go:2601 (*SourceFile).HasIdentifier
@@ -6126,65 +6213,65 @@ pub fn source_file_text(file: Node) -> FileText {
 // its set on each call, because a released program frees its synthetic
 // nodes and a later node can get the same handle.
 #[must_use]
-pub fn source_file_has_identifier(file: Node, name: &str) -> bool {
+pub fn source_file_has_identifier(ast: &Ast, file: Node, name: &str) -> bool {
     if is_synthetic_node(file) {
-        return collect_identifiers_for_source_file(file).contains(name);
+        return collect_identifiers_for_source_file(ast, file).contains(name);
     }
-    if let Some(version) = file_version_of(file) {
+    if let Some(version) = file_version_of(ast, file) {
         return version
             .identifiers
-            .get_or_init(|| collect_identifiers_for_source_file(file))
+            .get_or_init(|| collect_identifiers_for_source_file(ast, file))
             .contains(name);
     }
     if let Some(identifiers) = IDENTIFIER_SETS.with(|c| c.borrow().get(&file).copied()) {
         return identifiers.contains(name);
     }
     let identifiers: &'static FxHashSet<&'static str> =
-        Box::leak(Box::new(collect_identifiers_for_source_file(file)));
+        Box::leak(Box::new(collect_identifiers_for_source_file(ast, file)));
     IDENTIFIER_SETS.with(|c| c.borrow_mut().insert(file, identifiers));
     identifiers.contains(name)
 }
 
 // Go: ast.go:2608 collectIdentifiersForSourceFile
-fn collect_identifiers_for_source_file(source_file: Node) -> FxHashSet<&'static str> {
-    fn collect(node: Node, identifiers: &mut FxHashSet<&'static str>) -> bool {
-        match node.kind() {
+fn collect_identifiers_for_source_file(ast: &Ast, source_file: Node) -> FxHashSet<&'static str> {
+    fn collect(ast: &Ast, node: Node, identifiers: &mut FxHashSet<&'static str>) -> bool {
+        match node.kind(ast) {
             SyntaxKind::Identifier
             | SyntaxKind::PrivateIdentifier
             | SyntaxKind::StringLiteral
             | SyntaxKind::NumericLiteral
             | SyntaxKind::BigIntLiteral
             | SyntaxKind::NoSubstitutionTemplateLiteral => {
-                identifiers.insert(node.text());
+                identifiers.insert(node.text(ast));
             }
             _ => {}
         }
-        node.for_each_child(|child| collect(child, identifiers));
+        node.for_each_child(ast, |child| collect(ast, child, identifiers));
         false
     }
     let mut identifiers = FxHashSet::default();
-    collect(source_file, &mut identifiers);
+    collect(ast, source_file, &mut identifiers);
     identifiers
 }
 
 // Go: ast.go:2628 (*SourceFile).FileName
 #[must_use]
-pub fn source_file_file_name(file: Node) -> &'static str {
+pub fn source_file_file_name(ast: &Ast, file: Node) -> &'static str {
     if is_synthetic_node(file) {
-        return synthetic_source_file_file_name(file);
+        return synthetic_source_file_file_name(ast, file);
     }
-    file_store_file_name(file.file_index())
+    file_store_file_name(ast, file.file_index())
 }
 
 // Go: ast.go:2636 (*SourceFile).Imports
 // PORT: a freeable file version (lsshells M3b) gives a handle slice
 // (`NodeSlice::from_file_imports`), which reads the imports at each use.
 #[must_use]
-pub fn source_file_imports(file: Node) -> NodeSlice {
-    let file = published_source_file(file);
-    match source_file_info(file).as_static() {
+pub fn source_file_imports(ast: &Ast, file: Node) -> NodeSlice<'_> {
+    let file = published_source_file(ast, file);
+    match source_file_info(ast, file).as_static() {
         Some(info) => NodeSlice::from_nodes(&info.imports),
-        None => NodeSlice::from_file_imports(file.file_index()),
+        None => NodeSlice::from_file_imports(ast, file.file_index()),
     }
 }
 
@@ -6192,20 +6279,20 @@ pub fn source_file_imports(file: Node) -> NodeSlice {
 // PORT: a file that is not published yet (a parse outside a program, as the
 // format tests make) has no `GoFile`; it reads its store.
 #[must_use]
-pub fn source_file_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
-    if !is_synthetic_node(file) && is_file_store_before_program(file.file_index()) {
-        return FileRef::Static(file_store_diagnostics(file.file_index()));
+pub fn source_file_diagnostics(ast: &Ast, file: Node) -> FileRef<[Diagnostic]> {
+    if !is_synthetic_node(file) && is_file_store_before_program(ast, file.file_index()) {
+        return FileRef::Static(file_store_diagnostics(ast, file.file_index()));
     }
     use crate::ast::file_version::go_file_ref;
-    let file = published_source_file(file);
-    go_file_ref!(file.file_index(), 0, |g, _key| *g.info.diagnostics)
+    let file = published_source_file(ast, file);
+    go_file_ref!(ast, file.file_index(), 0, |g, _key| *g.info.diagnostics)
 }
 
 // Go: ast.go:2699 (*SourceFile).BindDiagnostics
 // PORT: panics before the file is bound. Go returns nil there.
 #[must_use]
-pub fn source_file_bind_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
-    crate::ast::file_version::go_file_ref!(file.file_index(), 0, |g, _key| *g
+pub fn source_file_bind_diagnostics(ast: &Ast, file: Node) -> FileRef<[Diagnostic]> {
+    crate::ast::file_version::go_file_ref!(ast, file.file_index(), 0, |g, _key| *g
         .file_bind
         .get()
         .expect("source file is not bound")
@@ -6214,16 +6301,18 @@ pub fn source_file_bind_diagnostics(file: Node) -> FileRef<[Diagnostic]> {
 
 // Go: ast.go:2761 (*SourceFile).ECMALineMap
 #[must_use]
-pub fn source_file_ecma_line_map(file: Node) -> FileRef<[i32]> {
+pub fn source_file_ecma_line_map(ast: &Ast, file: Node) -> FileRef<[i32]> {
     if !is_synthetic_node(file)
-        && let Some(line_map) = crate::ast::store::frozen_file_ecma_line_starts(file.file_index())
+        && let Some(line_map) =
+            crate::ast::store::frozen_file_ecma_line_starts(ast, file.file_index())
     {
         return line_map;
     }
     if let Some(line_map) = ECMA_LINE_MAPS.with(|c| c.borrow().get(&file).copied()) {
         return FileRef::Static(line_map);
     }
-    let line_map: &'static [i32] = Vec::leak(compute_ecma_line_starts(&source_file_text(file)));
+    let line_map: &'static [i32] =
+        Vec::leak(compute_ecma_line_starts(&source_file_text(ast, file)));
     ECMA_LINE_MAPS.with(|c| c.borrow_mut().insert(file, line_map));
     FileRef::Static(line_map)
 }
@@ -6232,9 +6321,14 @@ pub fn source_file_ecma_line_map(file: Node) -> FileRef<[i32]> {
 /// All names in the file mapped to their position. A name that appears
 /// more than once maps to -1.
 #[must_use]
-pub fn source_file_get_name_table(file: Node) -> FileRef<FxHashMap<String, i32>> {
-    if let Some(version) = file_version_of(file) {
-        version.name_table.get_or_init(|| compute_name_table(file));
+pub fn source_file_get_name_table(
+    ast: &'static Ast,
+    file: Node,
+) -> FileRef<FxHashMap<String, i32>> {
+    if let Some(version) = file_version_of(ast, file) {
+        version
+            .name_table
+            .get_or_init(|| compute_name_table(ast, file));
         return FileRef::Pinned {
             version,
             key: 0,
@@ -6244,50 +6338,55 @@ pub fn source_file_get_name_table(file: Node) -> FileRef<FxHashMap<String, i32>>
     if let Some(table) = NAME_TABLES.with(|c| c.borrow().get(&file).copied()) {
         return FileRef::Static(table);
     }
-    let table: &'static FxHashMap<String, i32> = Box::leak(Box::new(compute_name_table(file)));
+    let table: &'static FxHashMap<String, i32> = Box::leak(Box::new(compute_name_table(ast, file)));
     NAME_TABLES.with(|c| c.borrow_mut().insert(file, table));
     FileRef::Static(table)
 }
 
 /// Go `(*SourceFile).GetNameTable` without the cache.
-fn compute_name_table(file: Node) -> FxHashMap<String, i32> {
-    fn walk(file: Node, node: Node, name_table: &mut FxHashMap<String, i32>) -> bool {
-        if is_identifier(node) && !is_tag_name(node) && !node.text().is_empty()
-            || is_string_or_numeric_literal_like(node) && literal_is_name(node)
-            || is_private_identifier(node)
+fn compute_name_table(ast: &'static Ast, file: Node) -> FxHashMap<String, i32> {
+    fn walk(
+        ast: &'static Ast,
+        file: Node,
+        node: Node,
+        name_table: &mut FxHashMap<String, i32>,
+    ) -> bool {
+        if is_identifier(ast, node) && !is_tag_name(ast, node) && !node.text(ast).is_empty()
+            || is_string_or_numeric_literal_like(ast, node) && literal_is_name(ast, node)
+            || is_private_identifier(ast, node)
         {
-            let text = node.text();
+            let text = node.text(ast);
             if let Some(pos) = name_table.get_mut(text) {
                 *pos = -1;
             } else {
-                name_table.insert(text.to_string(), node.pos());
+                name_table.insert(text.to_string(), node.pos(ast));
             }
         }
-        node.for_each_child(|child| walk(file, child, name_table));
-        for jsdoc in node.js_doc(file) {
-            jsdoc.for_each_child(|child| walk(file, child, name_table));
+        node.for_each_child(ast, |child| walk(ast, file, child, name_table));
+        for jsdoc in node.js_doc(ast, file) {
+            jsdoc.for_each_child(ast, |child| walk(ast, file, child, name_table));
         }
         false
     }
     let mut name_table = FxHashMap::default();
-    file.for_each_child(|child| walk(file, child, &mut name_table));
+    file.for_each_child(ast, |child| walk(ast, file, child, &mut name_table));
     name_table
 }
 
 // Go: ast.go:2810 (*SourceFile).IsBound
 #[must_use]
-pub fn source_file_is_bound(file: Node) -> bool {
-    crate::ast::with_go_file(file.file_index(), |g| g.file_bind.get().is_some())
+pub fn source_file_is_bound(ast: &Ast, file: Node) -> bool {
+    crate::ast::with_go_file(ast, file.file_index(), |g| g.file_bind.get().is_some())
 }
 
 // Go: ast.go:2815 (*SourceFile).GetPositionMap
 // PORT: Go `positionMapOnce` is a per-thread cache (`POSITION_MAPS`).
 #[must_use]
-pub fn source_file_get_position_map(file: Node) -> FileRef<PositionMap> {
-    if let Some(version) = file_version_of(file) {
+pub fn source_file_get_position_map(ast: &Ast, file: Node) -> FileRef<PositionMap> {
+    if let Some(version) = file_version_of(ast, file) {
         version
             .position_map
-            .get_or_init(|| compute_source_file_position_map(file));
+            .get_or_init(|| compute_source_file_position_map(ast, file));
         return FileRef::Pinned {
             version,
             key: 0,
@@ -6302,23 +6401,27 @@ pub fn source_file_get_position_map(file: Node) -> FileRef<PositionMap> {
     if let Some(map) = POSITION_MAPS.with(|c| c.borrow().get(&file).copied()) {
         return FileRef::Static(map);
     }
-    let map: &'static PositionMap = Box::leak(Box::new(compute_source_file_position_map(file)));
+    let map: &'static PositionMap =
+        Box::leak(Box::new(compute_source_file_position_map(ast, file)));
     POSITION_MAPS.with(|c| c.borrow_mut().insert(file, map));
     FileRef::Static(map)
 }
 
 /// Go `(*SourceFile).GetPositionMap` without the cache.
-fn compute_source_file_position_map(file: Node) -> PositionMap {
-    compute_position_map(&source_file_text(file))
+fn compute_source_file_position_map(ast: &Ast, file: Node) -> PositionMap {
+    compute_position_map(&source_file_text(ast, file))
 }
 
 // Go: ast.go:2895 (*SourceFile).GetDeclarationMap
 #[must_use]
-pub fn source_file_get_declaration_map(file: Node) -> FileRef<FxHashMap<String, Vec<Node>>> {
-    if let Some(version) = file_version_of(file) {
+pub fn source_file_get_declaration_map(
+    ast: &Ast,
+    file: Node,
+) -> FileRef<FxHashMap<String, Vec<Node>>> {
+    if let Some(version) = file_version_of(ast, file) {
         version
             .declaration_map
-            .get_or_init(|| compute_declaration_map(file));
+            .get_or_init(|| compute_declaration_map(ast, file));
         return FileRef::Pinned {
             version,
             key: 0,
@@ -6334,36 +6437,36 @@ pub fn source_file_get_declaration_map(file: Node) -> FileRef<FxHashMap<String, 
         return FileRef::Static(map);
     }
     let map: &'static FxHashMap<String, Vec<Node>> =
-        Box::leak(Box::new(compute_declaration_map(file)));
+        Box::leak(Box::new(compute_declaration_map(ast, file)));
     DECLARATION_MAPS.with(|c| c.borrow_mut().insert(file, map));
     FileRef::Static(map)
 }
 
 // Go: ast.go:2904 (*SourceFile).computeDeclarationMap
-fn compute_declaration_map(file: Node) -> FxHashMap<String, Vec<Node>> {
-    fn add_declaration(result: &mut FxHashMap<String, Vec<Node>>, declaration: Node) {
-        let name = get_declaration_name(declaration);
+fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>> {
+    fn add_declaration(ast: &Ast, result: &mut FxHashMap<String, Vec<Node>>, declaration: Node) {
+        let name = get_declaration_name(ast, declaration);
         if !name.is_empty() {
             result.entry(name).or_default().push(declaration);
         }
     }
-    fn visit(result: &mut FxHashMap<String, Vec<Node>>, node: Node) -> bool {
-        match node.kind() {
+    fn visit(ast: &Ast, result: &mut FxHashMap<String, Vec<Node>>, node: Node) -> bool {
+        match node.kind(ast) {
             SyntaxKind::FunctionDeclaration
             | SyntaxKind::FunctionExpression
             | SyntaxKind::MethodDeclaration
             | SyntaxKind::MethodSignature => {
-                let declaration_name = get_declaration_name(node);
+                let declaration_name = get_declaration_name(ast, node);
                 if !declaration_name.is_empty() {
                     let declarations = result.entry(declaration_name).or_default();
                     let last_declaration = declarations.last().copied().unwrap_or(Node::NIL);
                     // Check whether this declaration belongs to an "overload group".
                     if last_declaration.is_some()
-                        && node.parent() == last_declaration.parent()
-                        && node.symbol() == last_declaration.symbol()
+                        && node.parent(ast) == last_declaration.parent(ast)
+                        && node.symbol(ast) == last_declaration.symbol(ast)
                     {
                         // Overwrite the last declaration if it was an overload and this one is an implementation.
-                        if node.body().is_some() && last_declaration.body().is_nil() {
+                        if node.body(ast).is_some() && last_declaration.body(ast).is_nil() {
                             let last = declarations.len() - 1;
                             declarations[last] = node;
                         }
@@ -6371,7 +6474,7 @@ fn compute_declaration_map(file: Node) -> FxHashMap<String, Vec<Node>> {
                         declarations.push(node);
                     }
                 }
-                node.for_each_child(|child| visit(result, child));
+                node.for_each_child(ast, |child| visit(ast, result, child));
             }
             SyntaxKind::ClassDeclaration
             | SyntaxKind::ClassExpression
@@ -6385,110 +6488,114 @@ fn compute_declaration_map(file: Node) -> FxHashMap<String, Vec<Node>> {
             | SyntaxKind::GetAccessor
             | SyntaxKind::SetAccessor
             | SyntaxKind::TypeLiteral => {
-                add_declaration(result, node);
-                node.for_each_child(|child| visit(result, child));
+                add_declaration(ast, result, node);
+                node.for_each_child(ast, |child| visit(ast, result, child));
             }
             SyntaxKind::ImportSpecifier | SyntaxKind::ExportSpecifier => {
-                if node.property_name().is_some() {
-                    add_declaration(result, node);
+                if node.property_name(ast).is_some() {
+                    add_declaration(ast, result, node);
                 }
             }
             SyntaxKind::Parameter
             | SyntaxKind::VariableDeclaration
             | SyntaxKind::BindingElement => {
                 // Only consider parameter properties.
-                if node.kind() == SyntaxKind::Parameter
-                    && !has_syntactic_modifier(node, ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
+                if node.kind(ast) == SyntaxKind::Parameter
+                    && !has_syntactic_modifier(
+                        ast,
+                        node,
+                        ModifierFlags::PARAMETER_PROPERTY_MODIFIER,
+                    )
                 {
                     return false;
                 }
-                let name = node.name();
+                let name = node.name(ast);
                 if name.is_some() {
-                    if is_binding_pattern(name) {
-                        name.for_each_child(|child| visit(result, child));
+                    if is_binding_pattern(ast, name) {
+                        name.for_each_child(ast, |child| visit(ast, result, child));
                     } else {
-                        if node.initializer().is_some() {
-                            visit(result, node.initializer());
+                        if node.initializer(ast).is_some() {
+                            visit(ast, result, node.initializer(ast));
                         }
-                        add_declaration(result, node);
+                        add_declaration(ast, result, node);
                     }
                 }
             }
             SyntaxKind::EnumMember
             | SyntaxKind::PropertyDeclaration
             | SyntaxKind::PropertySignature => {
-                add_declaration(result, node);
+                add_declaration(ast, result, node);
             }
             SyntaxKind::ExportDeclaration => {
                 // Handle named exports case e.g.:
                 //    export {a, b as B} from "mod";
-                let export_clause = node.export_clause();
+                let export_clause = node.export_clause(ast);
                 if export_clause.is_some() {
-                    if is_named_exports(export_clause) {
-                        for element in export_clause.elements() {
-                            visit(result, element);
+                    if is_named_exports(ast, export_clause) {
+                        for element in export_clause.elements(ast) {
+                            visit(ast, result, element);
                         }
                     } else {
-                        visit(result, export_clause.name());
+                        visit(ast, result, export_clause.name(ast));
                     }
                 }
             }
             SyntaxKind::ImportDeclaration => {
-                let import_clause = node.import_clause();
+                let import_clause = node.import_clause(ast);
                 if import_clause.is_some() {
                     // Handle default import case e.g.:
                     //    import d from "mod";
-                    if import_clause.name().is_some() {
-                        add_declaration(result, import_clause.name());
+                    if import_clause.name(ast).is_some() {
+                        add_declaration(ast, result, import_clause.name(ast));
                     }
                     // Handle named bindings in imports e.g.:
                     //    import * as NS from "mod";
                     //    import {a, b as B} from "mod";
-                    let named_bindings = import_clause.named_bindings();
+                    let named_bindings = import_clause.named_bindings(ast);
                     if named_bindings.is_some() {
-                        if named_bindings.kind() == SyntaxKind::NamespaceImport {
-                            add_declaration(result, named_bindings);
+                        if named_bindings.kind(ast) == SyntaxKind::NamespaceImport {
+                            add_declaration(ast, result, named_bindings);
                         } else {
-                            for element in named_bindings.elements() {
-                                visit(result, element);
+                            for element in named_bindings.elements(ast) {
+                                visit(ast, result, element);
                             }
                         }
                     }
                 }
             }
             SyntaxKind::BinaryExpression => {
-                let kind = get_assignment_declaration_kind(node);
+                let kind = get_assignment_declaration_kind(ast, node);
                 if kind == JSDeclarationKind::PROPERTY {
-                    add_declaration(result, node);
+                    add_declaration(ast, result, node);
                 }
-                node.for_each_child(|child| visit(result, child));
+                node.for_each_child(ast, |child| visit(ast, result, child));
             }
             _ => {
-                node.for_each_child(|child| visit(result, child));
+                node.for_each_child(ast, |child| visit(ast, result, child));
             }
         }
         false
     }
     let mut result = FxHashMap::default();
-    file.for_each_child(|child| visit(&mut result, child));
+    file.for_each_child(ast, |child| visit(ast, &mut result, child));
     result
 }
 
 // Go: ast.go:3014 GetDeclarationName
 /// The plain text name of a declaration, or "" when it has none.
 #[must_use]
-pub fn get_declaration_name(declaration: Node) -> String {
-    let name = get_non_assigned_name_of_declaration(declaration);
+pub fn get_declaration_name(ast: &Ast, declaration: Node) -> String {
+    let name = get_non_assigned_name_of_declaration(ast, declaration);
     if name.is_some() {
-        if is_computed_property_name(name) {
-            if is_string_or_numeric_literal_like(name.expression()) {
-                return name.expression().text().to_string();
+        if is_computed_property_name(ast, name) {
+            if is_string_or_numeric_literal_like(ast, name.expression(ast)) {
+                return name.expression(ast).text(ast).to_string();
             }
-            if is_property_access_expression(name.expression()) {
-                return name.expression().name().text().to_string();
+            if is_property_access_expression(ast, name.expression(ast)) {
+                return name.expression(ast).name(ast).text(ast).to_string();
             }
-        } else if is_property_name(name) {
-            return name.text().to_string();
+        } else if is_property_name(ast, name) {
+            return name.text(ast).to_string();
         }
     }
     String::new()
@@ -6505,7 +6612,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "nil node dereference")]
     fn subtree_facts_of_nil_is_a_nil_dereference() {
-        let _ = Node::NIL.subtree_facts();
+        let ast = Ast::registry();
+        let _ = Node::NIL.subtree_facts(ast);
     }
 
     /// Go caches `SubtreeFacts()` only in nodes of a `CompositeBase` type
@@ -6513,11 +6621,12 @@ mod tests {
     /// their facts on each call (`ast.go:1234`), with the same values.
     #[test]
     fn subtree_facts_are_cached_only_for_composite_kinds() {
+        let ast = Ast::registry();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
-        fn collect(n: Node, out: &mut Vec<Node>) {
+        fn collect(ast: &Ast, n: Node, out: &mut Vec<Node>) {
             out.push(n);
-            n.for_each_child(|c| {
-                collect(c, out);
+            n.for_each_child(ast, |c| {
+                collect(ast, c, out);
                 false
             });
         }
@@ -6527,18 +6636,23 @@ mod tests {
             file_name: "/facts.ts".to_string(),
             ..Default::default()
         };
-        let root = parse_source_file(&opts, text, ScriptKind::TS).root;
+        let root = parse_source_file(ast, &opts, text, ScriptKind::TS).root;
         let mut nodes = Vec::new();
-        collect(root, &mut nodes);
+        collect(ast, root, &mut nodes);
         let (mut cached, mut computed) = (0, 0);
         for &n in &nodes {
-            let facts = n.subtree_facts();
-            assert_eq!(n.subtree_facts(), facts, "{:?}", n.kind());
-            if with_data!(n, |d| is_composite_data(n, d)) {
-                assert_eq!(cached_subtree_facts(n), Some(facts), "{:?}", n.kind());
+            let facts = n.subtree_facts(ast);
+            assert_eq!(n.subtree_facts(ast), facts, "{:?}", n.kind(ast));
+            if with_data!(ast, n, |d| is_composite_data(ast, n, d)) {
+                assert_eq!(
+                    cached_subtree_facts(ast, n),
+                    Some(facts),
+                    "{:?}",
+                    n.kind(ast)
+                );
                 cached += 1;
             } else {
-                assert_eq!(cached_subtree_facts(n), None, "{:?}", n.kind());
+                assert_eq!(cached_subtree_facts(ast, n), None, "{:?}", n.kind(ast));
                 computed += 1;
             }
         }
@@ -6552,6 +6666,7 @@ mod tests {
     /// protected tests run release builds, so this test checks a sample.
     #[test]
     fn child_chains_are_the_data_walk() {
+        let ast = Ast::registry();
         const SOURCE: &str = "@dec export abstract class C<T extends object = {}> extends B implements I {\n\
             ;  #p?: T; static { debugger; } constructor(private a: number) { super(); }\n\
             get g(): this { return this; } set g(v) {} [k: string]: any; m?<U>(...r: U[]): void;\n\
@@ -6579,13 +6694,14 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let root = program
-            .source_files()
+            .source_files(ast)
             .find(|file| file.info.file_name.ends_with("/a.ts"))
             .expect("a.ts is not in the program")
             .root;
@@ -6594,9 +6710,9 @@ mod tests {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
             counts.0 += 1;
-            let by_data: Vec<Node> = children_by_data(n).collect();
-            if let Some(chain) = frozen_store_node(n).and_then(|f| f.children()) {
-                assert_eq!(chain.collect::<Vec<_>>(), by_data, "{:?}", n.kind());
+            let by_data: Vec<Node> = children_by_data(ast, n).collect();
+            if let Some(chain) = frozen_store_node(ast, n).and_then(|f| f.children()) {
+                assert_eq!(chain.collect::<Vec<_>>(), by_data, "{:?}", n.kind(ast));
                 counts.1 += 1;
                 counts.2 += usize::from(!by_data.is_empty());
             }
@@ -6613,6 +6729,7 @@ mod tests {
     /// is not one of them.
     #[test]
     fn no_child_kinds_are_the_kinds_of_the_leaf_arm() {
+        let ast = Ast::registry();
         use crate::astdata as a;
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         let (s, f) = (String::new, a::TokenFlags(0));
@@ -6677,7 +6794,7 @@ mod tests {
         // `n` is the node of `d`: a list field reads the lists of its file.
         let fields = |kind: SyntaxKind, n: Node, d: NodeData<'_>| {
             let mut fields = 0;
-            for_each_child_field(kind, n, d, |_| fields += 1);
+            for_each_child_field(ast, kind, n, d, |_| fields += 1);
             fields
         };
         // The leaves are in no file, so a child that a wrong arm visits
@@ -6699,10 +6816,10 @@ mod tests {
             assert_eq!(has_no_child_fields(kind), leaf, "{kind:?}");
         }
 
-        fn collect(n: Node, out: &mut Vec<Node>) {
+        fn collect(ast: &Ast, n: Node, out: &mut Vec<Node>) {
             out.push(n);
-            n.for_each_child(|c| {
-                collect(c, out);
+            n.for_each_child(ast, |c| {
+                collect(ast, c, out);
                 false
             });
         }
@@ -6735,13 +6852,13 @@ mod tests {
             file_name: "/leaves.ts".to_string(),
             ..Default::default()
         };
-        let root = parse_source_file(&opts, text, ScriptKind::TS).root;
+        let root = parse_source_file(ast, &opts, text, ScriptKind::TS).root;
         let mut nodes = Vec::new();
-        collect(root, &mut nodes);
+        collect(ast, root, &mut nodes);
         let (mut leaves_seen, mut inner_seen) = (0, 0);
         for &n in &nodes {
-            let kind = n.kind();
-            let leaf = with_ast_data(n, |d| fields(kind, n, d)) == 0;
+            let kind = n.kind(ast);
+            let leaf = with_ast_data(ast, n, |d| fields(kind, n, d)) == 0;
             assert_eq!(has_no_child_fields(kind), leaf, "{kind:?}");
             if leaf {
                 leaves_seen += 1;

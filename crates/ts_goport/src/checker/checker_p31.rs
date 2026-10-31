@@ -234,8 +234,8 @@ impl Checker {
             // A base type expression may circularly reference the class itself (e.g. as an argument to function call), so we only
             // check for base types specified as simple qualified names.
             if base_type_node.is_some()
-                && !is_identifier(base_type_node.expression())
-                && !is_property_access_expression(base_type_node.expression())
+                && !is_identifier(self.ast, base_type_node.expression(self.ast))
+                && !is_property_access_expression(self.ast, base_type_node.expression(self.ast))
             {
                 return TypeId::NIL;
             }
@@ -286,7 +286,8 @@ impl Checker {
                 // AST nodes here because, when T is a non-generic type, the logic below eagerly resolves
                 // 'keyof T' to a literal union type and we can't recover T from that type.
                 let constraint_declaration = self.get_constraint_declaration_for_mapped_type(t);
-                let from_node = self.get_type_from_type_node(constraint_declaration.type_());
+                let from_node =
+                    self.get_type_from_type_node(constraint_declaration.type_(self.ast));
                 let mapper = self.ty(t).as_object_type().mapper;
                 modifiers_type = self.instantiate_type(from_node, mapper);
             } else {
@@ -412,9 +413,9 @@ impl Checker {
         if !self.can_collect_symbol_alias_accessibility_data {
             return;
         }
-        if location.flags().intersects(NodeFlags::AMBIENT)
-            && !is_property_signature_declaration(location)
-            && !is_property_declaration(location)
+        if location.flags(self.ast).intersects(NodeFlags::AMBIENT)
+            && !is_property_signature_declaration(self.ast, location)
+            && !is_property_declaration(self.ast, location)
         {
             // References within types and declaration files are never going to contribute to retaining a JS import,
             // except for properties (which can be decorated).
@@ -448,20 +449,20 @@ impl Checker {
 // PERF: parentname1. Go's `FindAncestor` callback reads `n.Parent`, and the
 // walk then reads it again. Here the parent is read once per step and is
 // the next node.
-pub fn is_export_or_export_expression(location: Node) -> bool {
-    let mut n = NodeRef::new(location);
+pub fn is_export_or_export_expression(ast: &Ast, location: Node) -> bool {
+    let mut n = NodeRef::new(ast, location);
     while n.is_some() {
-        let parent = n.parent();
-        match parent.kind_or_unknown() {
+        let parent = n.parent(ast);
+        match parent.kind_or_unknown(ast) {
             // `is_any_export_assignment(parent)`.
             SyntaxKind::ExportAssignment => {
-                if parent.expression() == n.node() && is_entity_name_expression(n.node()) {
+                if parent.expression(ast) == n.node() && is_entity_name_expression(ast, n.node()) {
                     return true;
                 }
             }
             SyntaxKind::ExportSpecifier => {
                 let parent = parent.node();
-                if parent.name() == n.node() || parent.property_name() == n.node() {
+                if parent.name(ast) == n.node() || parent.property_name(ast) == n.node() {
                     return true;
                 }
             }
@@ -476,22 +477,23 @@ pub fn is_export_or_export_expression(location: Node) -> bool {
 // PERF: chkA. The parent and the great-grandparent come with their kinds
 // (`node_parent_and_kind`, one store lookup each), so each node is looked up
 // once. The tests and their order are Go's.
-pub fn should_mark_identifier_alias_referenced(node: Node) -> bool {
-    let (parent, parent_kind) = node_parent_and_kind(node);
+pub fn should_mark_identifier_alias_referenced(ast: &Ast, node: Node) -> bool {
+    let (parent, parent_kind) = node_parent_and_kind(ast, node);
     if parent.is_some() {
         // A property access expression LHS? checkPropertyAccessExpression will handle that.
-        if parent_kind == SyntaxKind::PropertyAccessExpression && parent.expression() == node {
+        if parent_kind == SyntaxKind::PropertyAccessExpression && parent.expression(ast) == node {
             return false;
         }
         // Next two check for an identifier inside a type only export.
-        if parent_kind == SyntaxKind::ExportSpecifier && parent.is_type_only() {
+        if parent_kind == SyntaxKind::ExportSpecifier && parent.is_type_only(ast) {
             return false;
         }
-        let grandparent = parent.parent();
+        let grandparent = parent.parent(ast);
         if grandparent.is_some() {
-            let (great_grandparent, great_grandparent_kind) = node_parent_and_kind(grandparent);
+            let (great_grandparent, great_grandparent_kind) =
+                node_parent_and_kind(ast, grandparent);
             if great_grandparent_kind == SyntaxKind::ExportDeclaration
-                && great_grandparent.is_type_only()
+                && great_grandparent.is_type_only(ast)
             {
                 return false;
             }
@@ -503,7 +505,7 @@ pub fn should_mark_identifier_alias_referenced(node: Node) -> bool {
 impl Checker {
     // Go: checker/checker.go:29017 markIdentifierAliasReferenced
     pub fn mark_identifier_alias_referenced(&mut self, location: Node) {
-        if is_this_in_type_query(location) {
+        if is_this_in_type_query(self.ast, location) {
             return;
         }
         let symbol = self.get_resolved_symbol(location);
@@ -525,15 +527,15 @@ impl Checker {
         prop_symbol: SymbolId,
         parent_type: TypeId,
     ) {
-        let left = if is_property_access_expression(location) {
-            location.expression()
+        let left = if is_property_access_expression(self.ast, location) {
+            location.expression(self.ast)
         } else {
-            location.left()
+            location.left(self.ast)
         };
-        if is_this_identifier(left) || !is_identifier(left) {
+        if is_this_identifier(self.ast, left) || !is_identifier(self.ast, left) {
             return;
         }
-        if is_part_of_import_equals_module_reference(location) {
+        if is_part_of_import_equals_module_reference(self.ast, location) {
             return;
         }
         let parent_symbol = self.get_resolved_symbol(left);
@@ -552,7 +554,7 @@ impl Checker {
         // pulling on types/symbols it doesn't strictly need to.
         if self.compiler_options.get_isolated_modules()
             || (self.compiler_options.should_preserve_const_enums()
-                && is_export_or_export_expression(location))
+                && is_export_or_export_expression(self.ast, location))
         {
             self.mark_alias_referenced(parent_symbol, location);
             return;
@@ -568,17 +570,17 @@ impl Checker {
         }
         let mut prop = prop_symbol;
         if prop.is_nil() && parent_type.is_nil() {
-            let right = if is_property_access_expression(location) {
-                location.name()
+            let right = if is_property_access_expression(self.ast, location) {
+                location.name(self.ast)
             } else {
-                location.right()
+                location.right(self.ast)
             };
             let mut lexically_scoped_symbol = SymbolId::NIL;
-            if is_private_identifier(right) {
-                lexically_scoped_symbol =
-                    self.lookup_symbol_for_private_identifier_declaration(right.text(), right);
+            if is_private_identifier(self.ast, right) {
+                lexically_scoped_symbol = self
+                    .lookup_symbol_for_private_identifier_declaration(right.text(self.ast), right);
             }
-            let assignment_kind = get_assignment_target_kind(location);
+            let assignment_kind = get_assignment_target_kind(self.ast, location);
             let apparent_type = if assignment_kind != AssignmentKind::NONE
                 || self.is_method_access_for_call(location)
             {
@@ -587,7 +589,7 @@ impl Checker {
             } else {
                 self.get_apparent_type(left_type)
             };
-            if is_private_identifier(right) {
+            if is_private_identifier(self.ast, right) {
                 if lexically_scoped_symbol.is_some() {
                     prop = self.get_private_identifier_property_of_type(
                         apparent_type,
@@ -595,13 +597,13 @@ impl Checker {
                     );
                 }
             } else {
-                prop = self.get_property_of_type(apparent_type, right.text());
+                prop = self.get_property_of_type(apparent_type, right.text(self.ast));
             }
         }
         if !(prop.is_some()
             && (self.is_const_enum_or_const_enum_only_module(prop)
                 || self.sym(prop).flags.intersects(SymbolFlags::ENUM_MEMBER)
-                    && location.parent().kind() == SyntaxKind::EnumMember))
+                    && location.parent(self.ast).kind(self.ast) == SyntaxKind::EnumMember))
         {
             self.mark_alias_referenced(parent_symbol, location);
         }
@@ -609,17 +611,17 @@ impl Checker {
 }
 
 // Go: checker/checker.go:29099 isPartOfImportEqualsModuleReference
-pub fn is_part_of_import_equals_module_reference(location: Node) -> bool {
-    let import_equals = find_ancestor_kind(location, SyntaxKind::ImportEqualsDeclaration);
+pub fn is_part_of_import_equals_module_reference(ast: &Ast, location: Node) -> bool {
+    let import_equals = find_ancestor_kind(ast, location, SyntaxKind::ImportEqualsDeclaration);
     if import_equals.is_nil() {
         return false;
     }
     let mut node = location;
     while node.is_some() && node != import_equals {
-        if node == import_equals.module_reference() {
+        if node == import_equals.module_reference(ast) {
             return true;
         }
-        node = node.parent();
+        node = node.parent(ast);
     }
     false
 }
@@ -630,8 +632,8 @@ impl Checker {
         &mut self,
         location: Node, /*ExportAssignment*/
     ) {
-        let id = location.expression();
-        if is_identifier(id) {
+        let id = location.expression(self.ast);
+        if is_identifier(self.ast, id) {
             let resolved = self.resolve_entity_name(
                 id,
                 SymbolFlags::ALL,
@@ -651,7 +653,7 @@ impl Checker {
         &mut self,
         location: Node, /*ImportEqualsDeclaration*/
     ) {
-        if has_syntactic_modifier(location, ModifierFlags::EXPORT) {
+        if has_syntactic_modifier(self.ast, location, ModifierFlags::EXPORT) {
             self.mark_export_as_referenced(location);
         }
     }
@@ -661,17 +663,24 @@ impl Checker {
         &mut self,
         location: Node, /*ExportSpecifier*/
     ) {
-        if location.parent().parent().module_specifier().is_nil()
-            && !location.is_type_only()
-            && !location.parent().parent().is_type_only()
+        if location
+            .parent(self.ast)
+            .parent(self.ast)
+            .module_specifier(self.ast)
+            .is_nil()
+            && !location.is_type_only(self.ast)
+            && !location
+                .parent(self.ast)
+                .parent(self.ast)
+                .is_type_only(self.ast)
         {
-            let exported_name = location.property_name_or_name();
-            if exported_name.kind() == SyntaxKind::StringLiteral {
+            let exported_name = location.property_name_or_name(self.ast);
+            if exported_name.kind(self.ast) == SyntaxKind::StringLiteral {
                 return; // Skip for invalid syntax like this: export { "x" }
             }
             let symbol = self.resolve_name(
                 exported_name,
-                exported_name.text(),
+                exported_name.text(self.ast),
                 SymbolFlags::VALUE
                     | SymbolFlags::TYPE
                     | SymbolFlags::NAMESPACE
@@ -684,9 +693,10 @@ impl Checker {
                 && (symbol == self.undefined_symbol
                     || symbol == self.global_this_symbol
                     || !self.sym(symbol).declarations.is_empty()
-                        && is_global_source_file(get_declaration_container(
-                            self.sym(symbol).declarations[0],
-                        )))
+                        && is_global_source_file(
+                            self.ast,
+                            get_declaration_container(self.ast, self.sym(symbol).declarations[0]),
+                        ))
             {
                 // Do nothing, non-local symbol
             } else {
@@ -708,7 +718,7 @@ impl Checker {
             return;
         }
         if is_non_local_alias(&self.symbols, symbol, SymbolFlags::VALUE /*excludes*/)
-            && !is_in_type_query(location)
+            && !is_in_type_query(self.ast, location)
         {
             let target = self.resolve_alias(symbol);
             if self
@@ -723,7 +733,7 @@ impl Checker {
                 // of a const enum declaration that will be preserved.
                 if self.compiler_options.get_isolated_modules()
                     || self.compiler_options.should_preserve_const_enums()
-                        && is_export_or_export_expression(location)
+                        && is_export_or_export_expression(self.ast, location)
                     || {
                         let export_symbol =
                             self.get_export_symbol_of_value_symbol_if_exported(target);
@@ -750,8 +760,9 @@ impl Checker {
             // We defer checking of the reference of an `import =` until the import itself is referenced,
             // This way a chain of imports can be elided if ultimately the final input is only used in a type
             // position.
-            if is_import_equals_declaration(node)
-                && node.module_reference().kind() != SyntaxKind::ExternalModuleReference
+            if is_import_equals_declaration(self.ast, node)
+                && node.module_reference(self.ast).kind(self.ast)
+                    != SyntaxKind::ExternalModuleReference
             {
                 let resolved = self.resolve_symbol(symbol);
                 if self
@@ -759,7 +770,7 @@ impl Checker {
                     .intersects(SymbolFlags::VALUE)
                 {
                     // import foo = <symbol>
-                    let left = get_first_identifier(node.module_reference());
+                    let left = get_first_identifier(self.ast, node.module_reference(self.ast));
                     self.mark_identifier_alias_referenced(left);
                 }
             }
@@ -797,15 +808,15 @@ impl Checker {
             return;
         }
 
-        let root_name = get_first_identifier(type_name);
-        let meaning = (if type_name.kind() == SyntaxKind::Identifier {
+        let root_name = get_first_identifier(self.ast, type_name);
+        let meaning = (if type_name.kind(self.ast) == SyntaxKind::Identifier {
             SymbolFlags::TYPE
         } else {
             SymbolFlags::NAMESPACE
         }) | SymbolFlags::ALIAS;
         let root_symbol = self.resolve_name(
             root_name,
-            root_name.text(),
+            root_name.text(self.ast),
             meaning,
             None,  /*nameNotFoundMessage*/
             true,  /*isUse*/
@@ -828,13 +839,13 @@ impl Checker {
 }
 
 // Go: checker/checker.go:29516 getEntityNameFromTypeNode
-pub fn get_entity_name_from_type_node(node: Node /*TypeNode*/) -> Node {
-    match node.kind() {
-        SyntaxKind::TypeReference => node.type_name(),
+pub fn get_entity_name_from_type_node(ast: &Ast, node: Node /*TypeNode*/) -> Node {
+    match node.kind(ast) {
+        SyntaxKind::TypeReference => node.type_name(ast),
 
         SyntaxKind::ExpressionWithTypeArguments => {
-            if is_entity_name_expression(node.expression()) {
-                return node.expression();
+            if is_entity_name_expression(ast, node.expression(ast)) {
+                return node.expression(ast);
             }
             Node::NIL
         }
@@ -853,7 +864,7 @@ impl Checker {
     pub fn mark_type_node_as_referenced(&mut self, node: Node /*TypeNode*/) {
         if node.is_some() {
             self.mark_entity_name_or_entity_expression_as_reference(
-                get_entity_name_from_type_node(node),
+                get_entity_name_from_type_node(self.ast, node),
             );
         }
     }

@@ -104,9 +104,9 @@ pub struct FlowState {
 /// publish, indexed by `local_index`; `None` for a freeable file version,
 /// as the static path of `FlowNodeId::get_flow_in`.
 #[inline]
-fn static_file_flow_nodes(flow: FlowNodeId) -> Option<&'static [FlowNode]> {
+fn static_file_flow_nodes(ast: &Ast, flow: FlowNodeId) -> Option<&'static [FlowNode]> {
     assert!(flow.is_some(), "nil flow node dereference");
-    let g = crate::ast::static_go_file(flow.file_index())?;
+    let g = crate::ast::static_go_file(ast, flow.file_index())?;
     Some(
         g.flow_nodes
             .get()
@@ -163,22 +163,22 @@ impl Checker {
         if flow.file_index() == SYNTHETIC_FLOW_FILE {
             return guard.insert(FlowRef::Synthetic(self.synthetic_flow(flow)));
         }
-        match static_file_flow_nodes(flow) {
+        match static_file_flow_nodes(self.ast, flow) {
             Some(nodes) => {
                 f.flow_nodes = nodes;
                 f.flow_nodes_file = flow.file_index().wrapping_add(1);
                 &nodes[flow.local_index()]
             }
-            None => flow.get_flow_in(guard),
+            None => flow.get_flow_in(self.ast, guard),
         }
     }
 }
 
 // Go: checker/flow.go:69 getFlowNodeOfNode
-pub fn get_flow_node_of_node(node: Node) -> FlowNodeId {
+pub fn get_flow_node_of_node(ast: &Ast, node: Node) -> FlowNodeId {
     // PORT: Go `node.FlowNodeData()` is nil for kinds without flow data; the
     // binder data then has a nil flow node, which is the same result.
-    node.flow_node()
+    node.flow_node(ast)
 }
 
 impl Checker {
@@ -207,7 +207,7 @@ impl Checker {
         }
         let mut flow_node = flow_node;
         if flow_node.is_nil() {
-            flow_node = get_flow_node_of_node(reference);
+            flow_node = get_flow_node_of_node(self.ast, reference);
             if flow_node.is_nil() {
                 return declared_type;
             }
@@ -236,7 +236,7 @@ impl Checker {
         };
         // PERF: chkA. The parent of `reference` and its kind are read once.
         if result_type == self.unreachable_never_type
-            || node_parent_and_kind(reference).1 == SyntaxKind::NonNullExpression
+            || node_parent_and_kind(self.ast, reference).1 == SyntaxKind::NonNullExpression
                 && !self.ty(result_type).flags.intersects(TypeFlags::NEVER)
                 && {
                     let with_facts =
@@ -262,7 +262,7 @@ impl Checker {
     ) -> TypeId {
         let mut f = FlowState {
             reference,
-            reference_kind: reference.kind(),
+            reference_kind: reference.kind(self.ast),
             declared_type,
             initial_type: if initial_type.is_some() {
                 initial_type
@@ -369,9 +369,9 @@ impl Checker {
                     reference_kind != SyntaxKind::PropertyAccessExpression
                         && reference_kind != SyntaxKind::ElementAccessExpression
                         && !(reference_kind == SyntaxKind::ThisKeyword
-                            && !is_arrow_function(container))
+                            && !is_arrow_function(self.ast, container))
                 } {
-                    flow = container.flow_node();
+                    flow = container.flow_node(self.ast);
                     continue;
                 }
                 // At the top of the flow we have the initial type.
@@ -440,8 +440,8 @@ impl Checker {
         // PERF: chkA. The kind of `node` is read once, for the match and the
         // `for ... in` test below. noderef1 G2: through a view (`NodeRef`),
         // which the `for ... in` test reads the grandparent with.
-        let node_ref = NodeRef::new(node);
-        let node_kind = node_ref.kind();
+        let node_ref = NodeRef::new(self.ast, node);
+        let node_kind = node_ref.kind(self.ast);
         // Assignments only narrow the computed type if the declared type is a union type. Thus, we
         // only need to evaluate the assigned type if the declared type is a union type.
         // PERF: this8000. See synthetic_access_memo_says_no.
@@ -455,7 +455,7 @@ impl Checker {
                     incomplete: false,
                 };
             }
-            if get_assignment_target_kind(node) == AssignmentKind::COMPOUND {
+            if get_assignment_target_kind(self.ast, node) == AssignmentKind::COMPOUND {
                 let flow_type = self.get_type_at_flow_node(f, flow_data.antecedent);
                 let base = self.get_base_type_of_literal_type(flow_type.t);
                 return self.new_flow_type(base, flow_type.incomplete);
@@ -482,7 +482,7 @@ impl Checker {
                 };
             }
             let mut t = declared_type;
-            if is_in_compound_like_assignment(node) {
+            if is_in_compound_like_assignment(self.ast, node) {
                 t = self.get_base_type_of_literal_type(t);
             }
             if self.ty(t).flags.intersects(TypeFlags::UNION) {
@@ -517,9 +517,9 @@ impl Checker {
             }
             // A matching dotted name might also be an expando property on a function *expression*,
             // in which case we continue control flow analysis back to the function's declaration
-            if is_variable_declaration(node) && is_var_const_like(node) {
-                let init = node.initializer();
-                if init.is_some() && is_function_expression_or_arrow_function(init) {
+            if is_variable_declaration(self.ast, node) && is_var_const_like(self.ast, node) {
+                let init = node.initializer(self.ast);
+                if init.is_some() && is_function_expression_or_arrow_function(self.ast, init) {
                     return self.get_type_at_flow_node(f, flow_data.antecedent);
                 }
             }
@@ -530,10 +530,13 @@ impl Checker {
         }
         // for (const _ in ref) acts as a nonnull on ref
         if node_kind == SyntaxKind::VariableDeclaration && {
-            let grand_parent = node_ref.parent().parent();
-            grand_parent.kind() == SyntaxKind::ForInStatement
-                && (self.is_matching_flow_reference(f, grand_parent.expression())
-                    || self.optional_chain_contains_reference(grand_parent.expression(), reference))
+            let grand_parent = node_ref.parent(self.ast).parent(self.ast);
+            grand_parent.kind(self.ast) == SyntaxKind::ForInStatement
+                && (self.is_matching_flow_reference(f, grand_parent.expression(self.ast))
+                    || self.optional_chain_contains_reference(
+                        grand_parent.expression(self.ast),
+                        reference,
+                    ))
         } {
             let antecedent_type = self.get_type_at_flow_node(f, flow_data.antecedent).t;
             let finalized = self.finalize_evolving_array_type(antecedent_type);
@@ -550,7 +553,7 @@ impl Checker {
     // PORT: takes `flow.Node` (`node`), the only part of the flow node it reads.
     pub fn get_initial_or_assigned_type(&mut self, f: &mut FlowState, node: Node) -> TypeId {
         let reference = f.reference;
-        if is_variable_declaration(node) || is_binding_element(node) {
+        if is_variable_declaration(self.ast, node) || is_binding_element(self.ast, node) {
             let initial_type = self.get_initial_type(node);
             return self.get_narrowable_type_for_reference(
                 initial_type,
@@ -564,12 +567,12 @@ impl Checker {
 
     // Go: checker/flow.go:283 isEmptyArrayAssignment
     pub fn is_empty_array_assignment(&self, node: Node) -> bool {
-        is_variable_declaration(node)
-            && node.initializer().is_some()
-            && is_empty_array_literal(node.initializer())
-            || !is_binding_element(node)
-                && is_binary_expression(node.parent())
-                && is_empty_array_literal(node.parent().right())
+        is_variable_declaration(self.ast, node)
+            && node.initializer(self.ast).is_some()
+            && is_empty_array_literal(self.ast, node.initializer(self.ast))
+            || !is_binding_element(self.ast, node)
+                && is_binary_expression(self.ast, node.parent(self.ast))
+                && is_empty_array_literal(self.ast, node.parent(self.ast).right(self.ast))
     }
 
     // Go: checker/flow.go:288 getTypeAtFlowCall
@@ -588,7 +591,7 @@ impl Checker {
                     let p = self.pred(predicate);
                     (p.kind, p.t, p.parameter_index)
                 };
-                let arguments = flow_data.node.arguments();
+                let arguments = flow_data.node.arguments(self.ast);
                 let narrowed_type = if pred_t.is_some() {
                     self.narrow_type_by_type_predicate(
                         f,
@@ -679,18 +682,18 @@ impl Checker {
 
     // Go: checker/flow.go:338 narrowTypeByAssertion
     pub fn narrow_type_by_assertion(&mut self, f: &mut FlowState, t: TypeId, expr: Node) -> TypeId {
-        let node = skip_parentheses(expr);
-        if node.kind() == SyntaxKind::FalseKeyword {
+        let node = skip_parentheses(self.ast, expr);
+        if node.kind(self.ast) == SyntaxKind::FalseKeyword {
             return self.unreachable_never_type;
         }
-        if node.kind() == SyntaxKind::BinaryExpression {
-            if node.operator_token().kind() == SyntaxKind::AmpersandAmpersandToken {
-                let left = self.narrow_type_by_assertion(f, t, node.left());
-                return self.narrow_type_by_assertion(f, left, node.right());
+        if node.kind(self.ast) == SyntaxKind::BinaryExpression {
+            if node.operator_token(self.ast).kind(self.ast) == SyntaxKind::AmpersandAmpersandToken {
+                let left = self.narrow_type_by_assertion(f, t, node.left(self.ast));
+                return self.narrow_type_by_assertion(f, left, node.right(self.ast));
             }
-            if node.operator_token().kind() == SyntaxKind::BarBarToken {
-                let left = self.narrow_type_by_assertion(f, t, node.left());
-                let right = self.narrow_type_by_assertion(f, t, node.right());
+            if node.operator_token(self.ast).kind(self.ast) == SyntaxKind::BarBarToken {
+                let left = self.narrow_type_by_assertion(f, t, node.left(self.ast));
+                let right = self.narrow_type_by_assertion(f, t, node.right(self.ast));
                 return self.get_union_type(&[left, right]);
             }
         }
@@ -741,31 +744,33 @@ impl Checker {
         // same read of the parent: `IsOptionalChainRoot` is an optional
         // chain flag, a property or element access or call kind (not a
         // non-null expression) and a question dot token.
-        let (parent, parent_kind) = node_parent_and_kind(expr);
+        let (parent, parent_kind) = node_parent_and_kind(self.ast, expr);
         if match parent_kind {
             SyntaxKind::PropertyAccessExpression
             | SyntaxKind::ElementAccessExpression
             | SyntaxKind::CallExpression => {
-                !parent.parser_flags(NodeFlags::OPTIONAL_CHAIN).is_empty()
-                    && parent.question_dot_token().is_some()
-                    && parent.expression() == expr
+                !parent
+                    .parser_flags(self.ast, NodeFlags::OPTIONAL_CHAIN)
+                    .is_empty()
+                    && parent.question_dot_token(self.ast).is_some()
+                    && parent.expression(self.ast) == expr
             }
             SyntaxKind::BinaryExpression => {
                 matches!(
-                    parent.operator_token().kind(),
+                    parent.operator_token(self.ast).kind(self.ast),
                     SyntaxKind::QuestionQuestionToken | SyntaxKind::QuestionQuestionEqualsToken
-                ) && parent.left() == expr
+                ) && parent.left(self.ast) == expr
             }
             _ => false,
         } {
             debug_assert!(
-                is_expression_of_optional_chain_root(expr)
+                is_expression_of_optional_chain_root(self.ast, expr)
                     || parent_kind == SyntaxKind::BinaryExpression
             );
             return self.narrow_type_by_optionality(f, t, expr, assume_true);
         }
-        debug_assert!(!is_expression_of_optional_chain_root(expr));
-        let expr_kind = expr.kind();
+        debug_assert!(!is_expression_of_optional_chain_root(self.ast, expr));
+        let expr_kind = expr.kind(self.ast);
         match expr_kind {
             SyntaxKind::Identifier
             | SyntaxKind::ThisKeyword
@@ -781,14 +786,18 @@ impl Checker {
                         if self.is_constant_variable(symbol) {
                             let declaration = self.sym(symbol).value_declaration;
                             if declaration.is_some()
-                                && is_variable_declaration(declaration)
-                                && declaration.type_().is_nil()
-                                && declaration.initializer().is_some()
+                                && is_variable_declaration(self.ast, declaration)
+                                && declaration.type_(self.ast).is_nil()
+                                && declaration.initializer(self.ast).is_some()
                                 && self.is_constant_reference(reference)
                             {
                                 self.inline_level += 1;
-                                let result =
-                                    self.narrow_type(f, t, declaration.initializer(), assume_true);
+                                let result = self.narrow_type(
+                                    f,
+                                    t,
+                                    declaration.initializer(self.ast),
+                                    assume_true,
+                                );
                                 self.inline_level -= 1;
                                 return result;
                             }
@@ -804,14 +813,14 @@ impl Checker {
             SyntaxKind::ParenthesizedExpression
             | SyntaxKind::NonNullExpression
             | SyntaxKind::SatisfiesExpression => {
-                return self.narrow_type(f, t, expr.expression(), assume_true);
+                return self.narrow_type(f, t, expr.expression(self.ast), assume_true);
             }
             SyntaxKind::BinaryExpression => {
                 return self.narrow_type_by_binary_expression(f, t, expr, assume_true);
             }
             SyntaxKind::PrefixUnaryExpression => {
-                if expr.operator() == SyntaxKind::ExclamationToken {
-                    return self.narrow_type(f, t, expr.operand(), !assume_true);
+                if expr.operator(self.ast) == SyntaxKind::ExclamationToken {
+                    return self.narrow_type(f, t, expr.operand(self.ast), !assume_true);
                 }
             }
             _ => {}
@@ -907,7 +916,7 @@ impl Checker {
         let reference = f.reference;
         if self.has_matching_argument(call_expression, reference) {
             let mut predicate = TypePredicateId::NIL;
-            if assume_true || !is_call_chain(call_expression) {
+            if assume_true || !is_call_chain(self.ast, call_expression) {
                 let signature = self.get_effects_signature(call_expression);
                 if signature.is_some() {
                     predicate = self.get_type_predicate_of_signature(signature);
@@ -927,19 +936,22 @@ impl Checker {
             }
         }
         if self.contains_missing_type(t)
-            && is_access_expression(reference)
-            && is_property_access_expression(call_expression.expression())
+            && is_access_expression(self.ast, reference)
+            && is_property_access_expression(self.ast, call_expression.expression(self.ast))
         {
-            let call_access = call_expression.expression();
-            let candidate = self.get_reference_candidate(call_access.expression());
-            if self.is_matching_reference(reference.expression(), candidate)
-                && is_identifier(call_access.name())
-                && call_access.name().text() == "hasOwnProperty"
-                && call_expression.arguments().len() == 1
+            let call_access = call_expression.expression(self.ast);
+            let candidate = self.get_reference_candidate(call_access.expression(self.ast));
+            if self.is_matching_reference(reference.expression(self.ast), candidate)
+                && is_identifier(self.ast, call_access.name(self.ast))
+                && call_access.name(self.ast).text(self.ast) == "hasOwnProperty"
+                && call_expression.arguments(self.ast).len() == 1
             {
-                let argument = call_expression.arguments().get(0);
+                let argument = call_expression.arguments(self.ast).get(0);
                 let (accessed_name, ok) = self.get_accessed_property_name(reference);
-                if ok && is_string_literal_like(argument) && accessed_name == argument.text() {
+                if ok
+                    && is_string_literal_like(self.ast, argument)
+                    && accessed_name == argument.text(self.ast)
+                {
                     return self.get_type_with_facts(
                         t,
                         if assume_true {
@@ -967,28 +979,37 @@ impl Checker {
         let reference = f.reference;
         // PERF: flowcost1. The operator kind is read once (Go reads the
         // `OperatorToken.Kind` field for the switch and again for `operator`).
-        let operator = expr.operator_token().kind();
+        let operator = expr.operator_token(self.ast).kind(self.ast);
         match operator {
             SyntaxKind::EqualsToken
             | SyntaxKind::BarBarEqualsToken
             | SyntaxKind::AmpersandAmpersandEqualsToken
             | SyntaxKind::QuestionQuestionEqualsToken => {
-                let narrowed = self.narrow_type(f, t, expr.right(), assume_true);
-                return self.narrow_type_by_truthiness(f, narrowed, expr.left(), assume_true);
+                let narrowed = self.narrow_type(f, t, expr.right(self.ast), assume_true);
+                return self.narrow_type_by_truthiness(
+                    f,
+                    narrowed,
+                    expr.left(self.ast),
+                    assume_true,
+                );
             }
             SyntaxKind::EqualsEqualsToken
             | SyntaxKind::ExclamationEqualsToken
             | SyntaxKind::EqualsEqualsEqualsToken
             | SyntaxKind::ExclamationEqualsEqualsToken => {
-                let left = self.get_reference_candidate(expr.left());
-                let right = self.get_reference_candidate(expr.right());
+                let left = self.get_reference_candidate(expr.left(self.ast));
+                let right = self.get_reference_candidate(expr.right(self.ast));
                 // PERF: flowcost1. The kinds of `left` and `right` are read
                 // once, for the `typeof` tests and the reference matches.
-                let (left_kind, right_kind) = (left.kind(), right.kind());
-                if left_kind == SyntaxKind::TypeOfExpression && is_string_literal_like(right) {
+                let (left_kind, right_kind) = (left.kind(self.ast), right.kind(self.ast));
+                if left_kind == SyntaxKind::TypeOfExpression
+                    && is_string_literal_like(self.ast, right)
+                {
                     return self.narrow_type_by_typeof(f, t, left, operator, right, assume_true);
                 }
-                if right_kind == SyntaxKind::TypeOfExpression && is_string_literal_like(left) {
+                if right_kind == SyntaxKind::TypeOfExpression
+                    && is_string_literal_like(self.ast, left)
+                {
                     return self.narrow_type_by_typeof(f, t, right, operator, left, assume_true);
                 }
                 if self.is_matching_reference_kinds(reference, f.reference_kind, left, left_kind) {
@@ -1043,7 +1064,7 @@ impl Checker {
                 if self.is_matching_constructor_reference(f, right) {
                     return self.narrow_type_by_constructor(t, operator, left, assume_true);
                 }
-                if is_boolean_literal(right) && !is_access_expression(left) {
+                if is_boolean_literal(self.ast, right) && !is_access_expression(self.ast, left) {
                     return self.narrow_type_by_boolean_comparison(
                         f,
                         t,
@@ -1053,7 +1074,7 @@ impl Checker {
                         assume_true,
                     );
                 }
-                if is_boolean_literal(left) && !is_access_expression(right) {
+                if is_boolean_literal(self.ast, left) && !is_access_expression(self.ast, right) {
                     return self.narrow_type_by_boolean_comparison(
                         f,
                         t,
@@ -1068,7 +1089,7 @@ impl Checker {
                 return self.narrow_type_by_instanceof(f, t, expr, assume_true);
             }
             SyntaxKind::InKeyword => {
-                if is_private_identifier(expr.left()) {
+                if is_private_identifier(self.ast, expr.left(self.ast)) {
                     return self.narrow_type_by_private_identifier_in_in_expression(
                         f,
                         t,
@@ -1076,12 +1097,12 @@ impl Checker {
                         assume_true,
                     );
                 }
-                let target = self.get_reference_candidate(expr.right());
+                let target = self.get_reference_candidate(expr.right(self.ast));
                 if self.contains_missing_type(t)
-                    && is_access_expression(reference)
-                    && self.is_matching_reference(reference.expression(), target)
+                    && is_access_expression(self.ast, reference)
+                    && self.is_matching_reference(reference.expression(self.ast), target)
                 {
-                    let left_type = self.get_type_of_expression(expr.left());
+                    let left_type = self.get_type_of_expression(expr.left(self.ast));
                     if self.is_type_usable_as_property_name(left_type) {
                         let (accessed_name, ok) = self.get_accessed_property_name(reference);
                         if ok && accessed_name == self.get_property_name_from_type(left_type) {
@@ -1097,35 +1118,43 @@ impl Checker {
                     }
                 }
                 if self.is_matching_flow_reference(f, target) {
-                    let left_type = self.get_type_of_expression(expr.left());
+                    let left_type = self.get_type_of_expression(expr.left(self.ast));
                     if self.is_type_usable_as_property_name(left_type) {
                         return self.narrow_type_by_in_keyword(f, t, left_type, assume_true);
                     }
                 }
             }
             SyntaxKind::CommaToken => {
-                return self.narrow_type(f, t, expr.right(), assume_true);
+                return self.narrow_type(f, t, expr.right(self.ast), assume_true);
             }
             SyntaxKind::AmpersandAmpersandToken => {
                 // Ordinarily we won't see && and || expressions in control flow analysis because the Binder breaks those
                 // expressions down to individual conditional control flows. However, we may encounter them when analyzing
                 // aliased conditional expressions.
                 if assume_true {
-                    let left = self.narrow_type(f, t, expr.left(), true /*assumeTrue*/);
-                    return self.narrow_type(f, left, expr.right(), true /*assumeTrue*/);
+                    let left =
+                        self.narrow_type(f, t, expr.left(self.ast), true /*assumeTrue*/);
+                    return self.narrow_type(
+                        f,
+                        left,
+                        expr.right(self.ast),
+                        true, /*assumeTrue*/
+                    );
                 }
-                let left = self.narrow_type(f, t, expr.left(), false /*assumeTrue*/);
-                let right = self.narrow_type(f, t, expr.right(), false /*assumeTrue*/);
+                let left = self.narrow_type(f, t, expr.left(self.ast), false /*assumeTrue*/);
+                let right = self.narrow_type(f, t, expr.right(self.ast), false /*assumeTrue*/);
                 return self.get_union_type(&[left, right]);
             }
             SyntaxKind::BarBarToken => {
                 if assume_true {
-                    let left = self.narrow_type(f, t, expr.left(), true /*assumeTrue*/);
-                    let right = self.narrow_type(f, t, expr.right(), true /*assumeTrue*/);
+                    let left =
+                        self.narrow_type(f, t, expr.left(self.ast), true /*assumeTrue*/);
+                    let right =
+                        self.narrow_type(f, t, expr.right(self.ast), true /*assumeTrue*/);
                     return self.get_union_type(&[left, right]);
                 }
-                let left = self.narrow_type(f, t, expr.left(), false /*assumeTrue*/);
-                return self.narrow_type(f, left, expr.right(), false /*assumeTrue*/);
+                let left = self.narrow_type(f, t, expr.left(self.ast), false /*assumeTrue*/);
+                return self.narrow_type(f, left, expr.right(self.ast), false /*assumeTrue*/);
             }
             _ => {}
         }
@@ -1242,11 +1271,11 @@ impl Checker {
             assume_true = !assume_true;
         }
         let reference = f.reference;
-        let target = self.get_reference_candidate(type_of_expr.expression());
+        let target = self.get_reference_candidate(type_of_expr.expression(self.ast));
         if !self.is_matching_flow_reference(f, target) {
             if self.strict_null_checks
                 && self.optional_chain_contains_reference(target, reference)
-                && assume_true == (literal.text() != "undefined")
+                && assume_true == (literal.text(self.ast) != "undefined")
             {
                 t = self.get_adjusted_type_with_facts(t, TypeFacts::NE_UNDEFINED_OR_NULL);
             }
@@ -1286,9 +1315,9 @@ impl Checker {
         assume_true: bool,
     ) -> TypeId {
         if assume_true {
-            return self.narrow_type_by_type_name(t, literal.text());
+            return self.narrow_type_by_type_name(t, literal.text(self.ast));
         }
-        let facts = match TYPEOF_NE_FACTS.get(literal.text()) {
+        let facts = match TYPEOF_NE_FACTS.get(literal.text(self.ast)) {
             Some(facts) => *facts,
             None => TypeFacts::TYPEOF_NE_HOST_OBJECT,
         };
@@ -1423,9 +1452,9 @@ impl Checker {
         if !ok {
             return t;
         }
-        let optional_chain = is_optional_chain(access);
+        let optional_chain = is_optional_chain(self.ast, access);
         let remove_nullable = self.strict_null_checks
-            && (optional_chain || is_non_null_access(access))
+            && (optional_chain || is_non_null_access(self.ast, access))
             && self.maybe_type_of_kind(t, TypeFlags::NULLABLE);
         let mut non_null_type = t;
         if remove_nullable {
@@ -1454,17 +1483,17 @@ impl Checker {
     // Go: checker/flow.go:750 isMatchingConstructorReference
     pub fn is_matching_constructor_reference(&mut self, f: &mut FlowState, expr: Node) -> bool {
         let mut name = Node::NIL;
-        if is_property_access_expression(expr) {
-            name = expr.name();
-        } else if is_element_access_expression(expr)
-            && is_string_literal_like(expr.argument_expression())
+        if is_property_access_expression(self.ast, expr) {
+            name = expr.name(self.ast);
+        } else if is_element_access_expression(self.ast, expr)
+            && is_string_literal_like(self.ast, expr.argument_expression(self.ast))
         {
-            name = expr.argument_expression();
+            name = expr.argument_expression(self.ast);
         }
         let reference = f.reference;
         name.is_some()
-            && name.text() == "constructor"
-            && self.is_matching_flow_reference(f, expr.expression())
+            && name.text(self.ast) == "constructor"
+            && self.is_matching_flow_reference(f, expr.expression(self.ast))
     }
 
     // Go: checker/flow.go:760 narrowTypeByConstructor
@@ -1550,7 +1579,7 @@ impl Checker {
         operator: SyntaxKind,
         assume_true: bool,
     ) -> TypeId {
-        let assume_true = (assume_true != (bool_value.kind() == SyntaxKind::TrueKeyword))
+        let assume_true = (assume_true != (bool_value.kind(self.ast) == SyntaxKind::TrueKeyword))
             != (operator != SyntaxKind::ExclamationEqualsEqualsToken
                 && operator != SyntaxKind::ExclamationEqualsToken);
         self.narrow_type(f, t, expr, assume_true)
@@ -1566,7 +1595,7 @@ impl Checker {
         assume_true: bool,
     ) -> TypeId {
         let reference = f.reference;
-        let left = self.get_reference_candidate(expr.left());
+        let left = self.get_reference_candidate(expr.left(self.ast));
         if !self.is_matching_flow_reference(f, left) {
             if assume_true
                 && self.strict_null_checks
@@ -1576,7 +1605,7 @@ impl Checker {
             }
             return t;
         }
-        let right = expr.right();
+        let right = expr.right(self.ast);
         let right_type = self.get_type_of_expression(right);
         let global_object_type = self.global_object_type;
         if !self.is_type_derived_from(right_type, global_object_type) {

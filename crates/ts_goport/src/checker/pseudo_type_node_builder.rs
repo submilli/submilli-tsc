@@ -96,8 +96,10 @@ impl Checker {
                     for &n in &inferred.error_nodes {
                         tracker_report_inference_fallback(self, b, n);
                     }
-                } else if is_entity_name_expression(node) && is_declaration(node.parent()) {
-                    tracker_report_inference_fallback(self, b, node.parent());
+                } else if is_entity_name_expression(self.ast, node)
+                    && is_declaration(self.ast, node.parent(self.ast))
+                {
+                    tracker_report_inference_fallback(self, b, node.parent(self.ast));
                 } else {
                     tracker_report_inference_fallback(self, b, node);
                 }
@@ -106,9 +108,9 @@ impl Checker {
                     return self.serialize_return_type_for_signature(b, signature, false);
                 }
                 // use symbol type from parent declaration to automatically handle expression type widening without duplicating logic
-                if is_return_statement(node.parent()) {
-                    let enclosing = get_containing_function(node);
-                    if is_accessor(enclosing) {
+                if is_return_statement(self.ast, node.parent(self.ast)) {
+                    let enclosing = get_containing_function(self.ast, node);
+                    if is_accessor(self.ast, enclosing) {
                         return self.serialize_type_for_declaration(
                             b,
                             enclosing,
@@ -120,14 +122,16 @@ impl Checker {
                     let signature = self.get_signature_from_declaration(enclosing);
                     return self.serialize_return_type_for_signature(b, signature, false);
                 }
-                if is_arrow_function(node.parent()) && node.parent().body() == node {
-                    let signature = self.get_signature_from_declaration(node.parent());
+                if is_arrow_function(self.ast, node.parent(self.ast))
+                    && node.parent(self.ast).body(self.ast) == node
+                {
+                    let signature = self.get_signature_from_declaration(node.parent(self.ast));
                     return self.serialize_return_type_for_signature(b, signature, false);
                 }
-                if is_declaration(node.parent()) {
+                if is_declaration(self.ast, node.parent(self.ast)) {
                     return self.serialize_type_for_declaration(
                         b,
-                        node.parent(),
+                        node.parent(self.ast),
                         TypeId::NIL,
                         SymbolId::NIL,
                         false,
@@ -140,7 +144,7 @@ impl Checker {
             PseudoTypeKind::NO_RESULT => {
                 let node = t.as_pseudo_type_no_result().declaration;
                 tracker_report_inference_fallback(self, b, node);
-                if is_function_like(node) && !is_accessor(node) {
+                if is_function_like(self.ast, node) && !is_accessor(self.ast, node) {
                     let signature = self.get_signature_from_declaration(node);
                     return self.serialize_return_type_for_signature(b, signature, false);
                 }
@@ -151,7 +155,7 @@ impl Checker {
                 // see checkExpressionWithContextualType for general literal widening rules which need to be emulated here, plus
                 // checkTemplateLiteralExpression for template literal widening rules if the pseudochecker ever supports literalized templates
                 let mut is_in_const_context = self.is_const_context(d.node);
-                if !is_in_const_context && pseudochecker::is_in_const_context(d.node) {
+                if !is_in_const_context && pseudochecker::is_in_const_context(self.ast, d.node) {
                     // Only consult the contextual type if the pseudochecker's syntactic check also puts us in a const context.
                     // getContextualType returns post-inference results at node-printing time which may not have existed
                     // during initial checking (e.g. when the contextual type depends on inference), causing incorrect
@@ -181,14 +185,19 @@ impl Checker {
                 let mut has_undefined = false;
                 // PORT: Go uses a recursive closure `appendTypeNode`; here it is
                 // a nested fn with the captured state passed in.
-                fn append_type_node(node: Node, res: &mut Vec<Node>, has_undefined: &mut bool) {
-                    if is_union_type_node(node) {
-                        for node in node.types().nodes().iter() {
-                            append_type_node(node, res, has_undefined);
+                fn append_type_node(
+                    ast: &Ast,
+                    node: Node,
+                    res: &mut Vec<Node>,
+                    has_undefined: &mut bool,
+                ) {
+                    if is_union_type_node(ast, node) {
+                        for node in node.types(ast).nodes(ast).iter() {
+                            append_type_node(ast, node, res, has_undefined);
                         }
                         return;
                     }
-                    if node.kind() == SyntaxKind::UndefinedKeyword {
+                    if node.kind(ast) == SyntaxKind::UndefinedKeyword {
                         if *has_undefined {
                             return;
                         }
@@ -205,7 +214,7 @@ impl Checker {
                         continue;
                     }
                     let node = self.pseudo_type_to_node(b, m);
-                    append_type_node(node, &mut res, &mut has_undefined);
+                    append_type_node(self.ast, node, &mut res, &mut has_undefined);
                 }
                 if res.len() == 1 {
                     return res[0];
@@ -303,7 +312,8 @@ impl Checker {
                 // something a true syntactic ID emitter couldn't possibly know (since the signature could
                 // be from across files). This can't *really* happen in any cases ID doesn't already error on, though.
                 // Just something to keep in mind if the ID checker keeps growing.
-                let is_const = self.is_const_context(elements[0].name.parent().parent());
+                let is_const =
+                    self.is_const_context(elements[0].name.parent(self.ast).parent(self.ast));
                 let mut new_elements: Vec<Node> = Vec::with_capacity(elements.len());
 
                 // Member types are serialized within an object type literal, so set the
@@ -423,8 +433,10 @@ impl Checker {
                         }
                         _ => {}
                     }
-                    if nb_ctx(b, |c| c.enclosing_file) == get_source_file_of_node(elem.name) {
-                        e.set_comment_range(new_prop, elem.name.parent().loc());
+                    if nb_ctx(b, |c| c.enclosing_file)
+                        == get_source_file_of_node(self.ast, elem.name)
+                    {
+                        e.set_comment_range(new_prop, elem.name.parent(self.ast).loc(self.ast));
                     }
                     new_elements.push(new_prop);
                     if let Some(cleanup) = cleanup {
@@ -487,8 +499,8 @@ impl Checker {
         // matches strada behavior of always reserializing param names from scratch
         let name = self.parameter_to_parameter_declaration_name(
             b,
-            p.name.parent().symbol(),
-            p.name.parent(),
+            p.name.parent(self.ast).symbol(self.ast),
+            p.name.parent(self.ast),
         );
         let type_node = self.pseudo_type_to_node(b, &p.type_);
         let parameter = f.new_parameter_declaration(
@@ -499,8 +511,8 @@ impl Checker {
             type_node,
             Node::NIL,
         );
-        let original = p.name.parent();
-        if is_parameter_declaration(original) {
+        let original = p.name.parent(self.ast);
+        if is_parameter_declaration(self.ast, original) {
             self.set_comment_range(b, parameter, original);
         }
         parameter
@@ -603,7 +615,7 @@ impl Checker {
                 }
                 for elem in &pt.elements {
                     let mut target_prop = SymbolId::NIL;
-                    let elem_symbol = elem.name.parent().symbol();
+                    let elem_symbol = elem.name.parent(self.ast).symbol(self.ast);
                     if elem_symbol.is_some() {
                         let name = self.sym(elem_symbol).name.clone();
                         target_prop = self.get_property_of_type(undefined_stripped, &name);
@@ -613,7 +625,8 @@ impl Checker {
                         // for one whose declaration name node matches the one we have
                         for &prop in &target_props {
                             let value_declaration = self.sym(prop).value_declaration;
-                            if value_declaration.is_some() && value_declaration.name() == elem.name
+                            if value_declaration.is_some()
+                                && value_declaration.name(self.ast) == elem.name
                             {
                                 target_prop = prop;
                                 break;
@@ -621,7 +634,11 @@ impl Checker {
                         }
                         if target_prop.is_nil() {
                             if report_errors {
-                                tracker_report_inference_fallback(self, b, elem.name.parent());
+                                tracker_report_inference_fallback(
+                                    self,
+                                    b,
+                                    elem.name.parent(self.ast),
+                                );
                             }
                             return false;
                         }
@@ -632,7 +649,7 @@ impl Checker {
                         .intersects(SymbolFlags::OPTIONAL);
                     if elem.optional != target_is_optional {
                         if report_errors {
-                            tracker_report_inference_fallback(self, b, elem.name.parent());
+                            tracker_report_inference_fallback(self, b, elem.name.parent(self.ast));
                         }
                         return false;
                     }
@@ -660,7 +677,7 @@ impl Checker {
                                         tracker_report_inference_fallback(
                                             self,
                                             b,
-                                            elem.name.parent(),
+                                            elem.name.parent(self.ast),
                                         );
                                     }
                                 }
@@ -679,7 +696,7 @@ impl Checker {
                                 &d.parameters,
                                 target_sig,
                                 report_errors,
-                                elem.name.parent(),
+                                elem.name.parent(self.ast),
                             );
                             if !param_eq {
                                 return false;
@@ -695,7 +712,7 @@ impl Checker {
                                         tracker_report_inference_fallback(
                                             self,
                                             b,
-                                            elem.name.parent(),
+                                            elem.name.parent(self.ast),
                                         );
                                     }
                                     return false;
@@ -713,7 +730,7 @@ impl Checker {
                                         tracker_report_inference_fallback(
                                             self,
                                             b,
-                                            elem.name.parent(),
+                                            elem.name.parent(self.ast),
                                         );
                                     }
                                     return false;
@@ -726,7 +743,11 @@ impl Checker {
                                 b, &d.type_, prop_type, false, false,
                             ) {
                                 if report_errors {
-                                    tracker_report_inference_fallback(self, b, elem.name.parent());
+                                    tracker_report_inference_fallback(
+                                        self,
+                                        b,
+                                        elem.name.parent(self.ast),
+                                    );
                                 }
                                 return false;
                             }
@@ -742,7 +763,11 @@ impl Checker {
                                 false,
                             ) {
                                 if report_errors {
-                                    tracker_report_inference_fallback(self, b, elem.name.parent());
+                                    tracker_report_inference_fallback(
+                                        self,
+                                        b,
+                                        elem.name.parent(self.ast),
+                                    );
                                 }
                                 return false;
                             }
@@ -861,7 +886,7 @@ impl Checker {
                 tracker_report_inference_fallback(self, b, non_param_error_location); // missing `this` param
             }
             return false;
-        } else if this_parameter.is_some() && is_this_identifier(params[0].name) {
+        } else if this_parameter.is_some() && is_this_identifier(self.ast, params[0].name) {
             let target_param = this_parameter;
             let param_type = self.get_type_of_parameter(target_param);
             if !self.pseudo_type_equivalent_to_type(
@@ -872,7 +897,7 @@ impl Checker {
                 false,
             ) {
                 if report_errors {
-                    tracker_report_inference_fallback(self, b, params[0].name.parent());
+                    tracker_report_inference_fallback(self, b, params[0].name.parent(self.ast));
                 }
                 return false;
             }
@@ -895,14 +920,14 @@ impl Checker {
             let value_declaration = self.sym(target_param).value_declaration;
             if p.optional != self.is_optional_parameter(value_declaration) {
                 if report_errors {
-                    tracker_report_inference_fallback(self, b, p.name.parent());
+                    tracker_report_inference_fallback(self, b, p.name.parent(self.ast));
                 }
                 return false;
             }
             let param_type = self.get_type_of_parameter(target_param);
             if !self.pseudo_type_equivalent_to_type(b, &p.type_, param_type, p.optional, false) {
                 if report_errors {
-                    tracker_report_inference_fallback(self, b, p.name.parent());
+                    tracker_report_inference_fallback(self, b, p.name.parent(self.ast));
                 }
                 return false;
             }
@@ -923,7 +948,7 @@ impl Checker {
             return false;
         }
         let node = rt.as_pseudo_type_direct().type_node;
-        if !is_type_predicate_node(node) {
+        if !is_type_predicate_node(self.ast, node) {
             return false;
         }
         let (predicate_kind, predicate_parameter_name, predicate_type) = {
@@ -931,25 +956,25 @@ impl Checker {
             (p.kind, p.parameter_name.clone(), p.t)
         };
         // Check asserts modifier matches
-        let is_asserts = node.asserts_modifier().is_some();
+        let is_asserts = node.asserts_modifier(self.ast).is_some();
         let predicate_is_asserts = predicate_kind == TypePredicateKind::ASSERTS_THIS
             || predicate_kind == TypePredicateKind::ASSERTS_IDENTIFIER;
         if is_asserts != predicate_is_asserts {
             return false;
         }
         // Check this vs identifier matches
-        let is_this = is_this_type_node(node.parameter_name());
+        let is_this = is_this_type_node(self.ast, node.parameter_name(self.ast));
         let predicate_is_this = predicate_kind == TypePredicateKind::THIS
             || predicate_kind == TypePredicateKind::ASSERTS_THIS;
         if is_this != predicate_is_this {
             return false;
         }
         // For identifier predicates, check parameter name matches
-        if !is_this && node.parameter_name().text() != predicate_parameter_name {
+        if !is_this && node.parameter_name(self.ast).text(self.ast) != predicate_parameter_name {
             return false;
         }
         // Check the narrowed type, if any
-        let type_node = node.type_();
+        let type_node = node.type_(self.ast);
         if predicate_type.is_some() {
             if type_node.is_nil() {
                 return false;

@@ -14,7 +14,7 @@ impl Checker {
         check_mode: CheckMode,
         contextual_type: TypeId,
     ) -> TypeId {
-        let initializer = declaration.initializer();
+        let initializer = declaration.initializer(self.ast);
         let mut t = self.get_quick_type_of_expression(initializer);
         if t.is_nil() {
             if contextual_type.is_some() {
@@ -28,9 +28,9 @@ impl Checker {
                 t = self.check_expression_cached_ex(initializer, check_mode);
             }
         }
-        if is_parameter_declaration(get_root_declaration(declaration)) {
-            let name = declaration.name();
-            match name.kind() {
+        if is_parameter_declaration(self.ast, get_root_declaration(self.ast, declaration)) {
+            let name = declaration.name(self.ast);
+            match name.kind(self.ast) {
                 SyntaxKind::ObjectBindingPattern => {
                     if self.is_object_literal_type(t) {
                         return self.pad_object_literal_type(t, name);
@@ -50,8 +50,8 @@ impl Checker {
     // Go: checker/checker.go:17231 padObjectLiteralType
     pub fn pad_object_literal_type(&mut self, t: TypeId, pattern: Node) -> TypeId {
         let mut missing_elements: Vec<Node> = Vec::new();
-        for e in pattern.elements().iter() {
-            if has_dot_dot_dot_token(e) {
+        for e in pattern.elements(self.ast).iter() {
+            if has_dot_dot_dot_token(self.ast, e) {
                 continue;
             }
             let name = self.get_property_name_from_binding_element(e);
@@ -94,7 +94,7 @@ impl Checker {
 
     // Go: checker/checker.go:17259 getPropertyNameFromBindingElement
     pub fn get_property_name_from_binding_element(&mut self, e: Node) -> String {
-        let expr_type = self.get_literal_type_from_property_name(e.property_name_or_name());
+        let expr_type = self.get_literal_type_from_property_name(e.property_name_or_name(self.ast));
         if self.is_type_usable_as_property_name(expr_type) {
             return self.get_property_name_from_type(expr_type);
         }
@@ -103,7 +103,7 @@ impl Checker {
 
     // Go: checker/checker.go:17267 padTupleType
     pub fn pad_tuple_type(&mut self, t: TypeId, pattern: Node) -> TypeId {
-        let pattern_elements = pattern.elements();
+        let pattern_elements = pattern.elements(self.ast);
         if self
             .target_tuple_type(t)
             .combined_flags
@@ -119,10 +119,10 @@ impl Checker {
         while i < pattern_elements.len() {
             let e = pattern_elements.get(i);
             if i < pattern_elements.len() - 1
-                || !(is_binding_element(e) && has_dot_dot_dot_token(e))
+                || !(is_binding_element(self.ast, e) && has_dot_dot_dot_token(self.ast, e))
             {
                 let mut element_type = self.any_type;
-                if !is_omitted_expression(e) && self.has_default_value(e) {
+                if !is_omitted_expression(self.ast, e) && self.has_default_value(e) {
                     element_type = self.get_type_from_binding_element(
                         e, false, /*includePatternInType*/
                         false, /*reportErrors*/
@@ -133,7 +133,7 @@ impl Checker {
                     flags: ElementFlags::OPTIONAL,
                     labeled_declaration: Node::NIL,
                 });
-                if !is_omitted_expression(e) && !self.has_default_value(e) {
+                if !is_omitted_expression(self.ast, e) && !self.has_default_value(e) {
                     let any_type = self.any_type;
                     self.report_implicit_any(e, any_type, WideningKind::NORMAL);
                 }
@@ -153,7 +153,7 @@ impl Checker {
         if self
             .get_combined_node_flags_cached(declaration)
             .intersects(NodeFlags::CONSTANT)
-            || is_declaration_readonly(declaration)
+            || is_declaration_readonly(self.ast, declaration)
         {
             return t;
         }
@@ -251,7 +251,7 @@ impl Checker {
         ) {
             return self.error_type;
         }
-        let base_constructor_type = self.check_expression(base_type_node.expression());
+        let base_constructor_type = self.check_expression(base_type_node.expression(self.ast));
         if self
             .ty(base_constructor_type)
             .flags
@@ -302,7 +302,8 @@ impl Checker {
             // is the same.
             let type_string = self.type_to_string(base_constructor_type);
             let mut err = new_diagnostic_for_node(
-                base_type_node.expression(),
+                self.ast,
+                base_type_node.expression(self.ast),
                 diag::Type_0_is_not_a_constructor_function_type,
                 args![type_string],
             );
@@ -327,6 +328,7 @@ impl Checker {
                     let symbol_string = self.symbol_to_string(base_symbol);
                     let ctor_return_string = self.type_to_string(ctor_return);
                     err.add_related_info(Some(create_diagnostic_for_node(
+                        self.ast,
                         declarations[0],
                         diag::Did_you_mean_for_0_to_be_constrained_to_type_new_args_Colon_any_1,
                         args![symbol_string, ctor_return_string],
@@ -438,8 +440,10 @@ impl Checker {
     /// that `value_symbol_links.has` could see. Go reads no links here, so
     /// the read gives no symbol id (`try_get_without_id`).
     fn parameter_declaration_is_optional(&mut self, symbol: SymbolId, declaration: Node) -> bool {
-        let test =
-            |d: Node| d.is_some() && (d.initializer().is_some() || is_optional_declaration(d));
+        let test = |d: Node| {
+            d.is_some()
+                && (d.initializer(self.ast).is_some() || is_optional_declaration(self.ast, d))
+        };
         match self
             .value_symbol_links
             .try_get_without_id(symbol)
@@ -509,7 +513,10 @@ impl Checker {
                     {
                         // use stringNumberSymbolType as the base constraint for mapped type key constraints (unknown isn;t assignable to that, but `any` was),
                         // use unknown otherwise
-                        if is_mapped_type_node(constraint_declaration.parent().parent()) {
+                        if is_mapped_type_node(
+                            self.ast,
+                            constraint_declaration.parent(self.ast).parent(self.ast),
+                        ) {
                             constraint = self.string_number_symbol_type;
                         } else {
                             constraint = self.unknown_type;
@@ -552,22 +559,25 @@ impl Checker {
         if t_symbol.is_some() && !self.sym(t_symbol).declarations.is_empty() {
             let declarations = self.sym(t_symbol).declarations.clone();
             for &declaration in declarations.iter() {
-                if is_infer_type_node(declaration.parent()) {
+                if is_infer_type_node(self.ast, declaration.parent(self.ast)) {
                     // When an 'infer T' declaration is immediately contained in a type reference node
                     // (such as 'Foo<infer T>'), T's constraint is inferred from the constraint of the
                     // corresponding type parameter in 'Foo'. When multiple 'infer T' declarations are
                     // present, we form an intersection of the inferred constraint types.
-                    let mut child = declaration.parent();
-                    let mut parent = child.parent();
-                    while parent.is_some() && is_parenthesized_type_node(parent) {
+                    let mut child = declaration.parent(self.ast);
+                    let mut parent = child.parent(self.ast);
+                    while parent.is_some() && is_parenthesized_type_node(self.ast, parent) {
                         child = parent;
-                        parent = child.parent();
+                        parent = child.parent(self.ast);
                     }
-                    if is_type_reference_node(parent) && !omit_type_references {
+                    if is_type_reference_node(self.ast, parent) && !omit_type_references {
                         let type_parameters =
                             self.get_type_parameters_for_type_reference_or_import(parent);
                         if !type_parameters.is_empty() {
-                            let index = parent.type_arguments().iter().position(|n| n == child);
+                            let index = parent
+                                .type_arguments(self.ast)
+                                .iter()
+                                .position(|n| n == child);
                             if let Some(index) = index {
                                 if index < type_parameters.len() {
                                     let declared_constraint = self
@@ -608,35 +618,48 @@ impl Checker {
                                 }
                             }
                         }
-                    } else if is_parameter_declaration(parent)
-                        && parent.dot_dot_dot_token().is_some()
-                        || is_rest_type_node(parent)
-                        || is_named_tuple_member(parent) && parent.dot_dot_dot_token().is_some()
+                    } else if is_parameter_declaration(self.ast, parent)
+                        && parent.dot_dot_dot_token(self.ast).is_some()
+                        || is_rest_type_node(self.ast, parent)
+                        || is_named_tuple_member(self.ast, parent)
+                            && parent.dot_dot_dot_token(self.ast).is_some()
                     {
                         let unknown_type = self.unknown_type;
                         let array_type = self.create_array_type(unknown_type);
                         inferences.push(array_type);
-                    } else if is_template_literal_type_span(parent) {
+                    } else if is_template_literal_type_span(self.ast, parent) {
                         inferences.push(self.string_type);
-                    } else if is_type_parameter_declaration(parent)
-                        && is_mapped_type_node(parent.parent())
+                    } else if is_type_parameter_declaration(self.ast, parent)
+                        && is_mapped_type_node(self.ast, parent.parent(self.ast))
                     {
                         inferences.push(self.string_number_symbol_type);
-                    } else if is_mapped_type_node(parent)
-                        && parent.type_().is_some()
-                        && skip_parentheses(parent.type_()) == declaration.parent()
-                        && is_conditional_type_node(parent.parent())
-                        && parent.parent().extends_type() == parent
-                        && is_mapped_type_node(parent.parent().check_type())
-                        && parent.parent().check_type().type_().is_some()
+                    } else if is_mapped_type_node(self.ast, parent)
+                        && parent.type_(self.ast).is_some()
+                        && skip_parentheses(self.ast, parent.type_(self.ast))
+                            == declaration.parent(self.ast)
+                        && is_conditional_type_node(self.ast, parent.parent(self.ast))
+                        && parent.parent(self.ast).extends_type(self.ast) == parent
+                        && is_mapped_type_node(
+                            self.ast,
+                            parent.parent(self.ast).check_type(self.ast),
+                        )
+                        && parent
+                            .parent(self.ast)
+                            .check_type(self.ast)
+                            .type_(self.ast)
+                            .is_some()
                     {
-                        let check_mapped_type = parent.parent().check_type();
-                        let node_type = self.get_type_from_type_node(check_mapped_type.type_());
-                        let check_mapped_type_parameter = check_mapped_type.type_parameter();
+                        let check_mapped_type = parent.parent(self.ast).check_type(self.ast);
+                        let node_type =
+                            self.get_type_from_type_node(check_mapped_type.type_(self.ast));
+                        let check_mapped_type_parameter =
+                            check_mapped_type.type_parameter(self.ast);
                         let tp_symbol = self.get_symbol_of_declaration(check_mapped_type_parameter);
                         let source = self.get_declared_type_of_type_parameter(tp_symbol);
-                        let target = if check_mapped_type_parameter.constraint().is_some() {
-                            self.get_type_from_type_node(check_mapped_type_parameter.constraint())
+                        let target = if check_mapped_type_parameter.constraint(self.ast).is_some() {
+                            self.get_type_from_type_node(
+                                check_mapped_type_parameter.constraint(self.ast),
+                            )
                         } else {
                             self.string_number_symbol_type
                         };
@@ -697,7 +720,7 @@ impl Checker {
         type_parameters: &[TypeId],
         index: i32,
     ) -> TypeId {
-        let type_arguments = node.type_arguments();
+        let type_arguments = node.type_arguments(self.ast);
         if (index as usize) < type_arguments.len() {
             return self.get_type_from_type_node(type_arguments.get(index as usize));
         }
@@ -944,14 +967,17 @@ impl Checker {
     pub fn is_thisless_interface(&mut self, symbol: SymbolId) -> bool {
         let declarations = self.sym(symbol).declarations.clone();
         for &declaration in declarations.iter() {
-            if is_interface_declaration(declaration) {
-                if declaration.flags().intersects(NodeFlags::CONTAINS_THIS) {
+            if is_interface_declaration(self.ast, declaration) {
+                if declaration
+                    .flags(self.ast)
+                    .intersects(NodeFlags::CONTAINS_THIS)
+                {
                     return false;
                 }
-                let base_type_nodes = get_extends_heritage_clause_elements(declaration);
+                let base_type_nodes = get_extends_heritage_clause_elements(self.ast, declaration);
                 for node in base_type_nodes {
-                    let name = get_heritage_clause_element_name(node);
-                    if is_entity_name(name) || is_entity_name_expression(name) {
+                    let name = get_heritage_clause_element_name(self.ast, node);
+                    if is_entity_name(self.ast, name) || is_entity_name_expression(self.ast, name) {
                         let base_symbol = self.resolve_entity_name(
                             name,
                             SymbolFlags::TYPE,
@@ -2128,10 +2154,10 @@ impl Checker {
             return false;
         }
         for &d in &self.sym(target_symbol).declarations {
-            if is_type_parameter_declaration(d)
-                && (d.constraint().is_some()
-                    || is_mapped_type_node(d.parent())
-                    || is_infer_type_node(d.parent()))
+            if is_type_parameter_declaration(self.ast, d)
+                && (d.constraint(self.ast).is_some()
+                    || is_mapped_type_node(self.ast, d.parent(self.ast))
+                    || is_infer_type_node(self.ast, d.parent(self.ast)))
             {
                 return false;
             }
@@ -2141,8 +2167,8 @@ impl Checker {
 
     // Go: checker/checker.go:18099 isNullOrUndefined
     pub fn is_null_or_undefined(&mut self, node: Node) -> bool {
-        let expr = skip_parentheses(node);
-        match expr.kind() {
+        let expr = skip_parentheses(self.ast, node);
+        match expr.kind(self.ast) {
             SyntaxKind::NullKeyword => true,
             SyntaxKind::Identifier => self.get_resolved_symbol(expr) == self.undefined_symbol,
             _ => false,
@@ -2151,31 +2177,33 @@ impl Checker {
 
     // Go: checker/checker.go:18110 checkRightHandSideOfForOf
     pub fn check_right_hand_side_of_for_of(&mut self, statement: Node) -> TypeId {
-        let use_ = if statement.await_modifier().is_some() {
+        let use_ = if statement.await_modifier(self.ast).is_some() {
             IterationUse::FOR_AWAIT_OF
         } else {
             IterationUse::FOR_OF
         };
-        let expression_type = self.check_non_null_expression(statement.expression());
+        let expression_type = self.check_non_null_expression(statement.expression(self.ast));
         let undefined_type = self.undefined_type;
         self.check_iterated_type_or_element_type(
             use_,
             expression_type,
             undefined_type,
-            statement.expression(),
+            statement.expression(self.ast),
         )
     }
 
     // Return the inferred type for a binding element
     // Go: checker/checker.go:18116 getTypeForBindingElement
     pub fn get_type_for_binding_element(&mut self, declaration: Node) -> TypeId {
-        let check_mode = if has_dot_dot_dot_token(declaration) {
+        let check_mode = if has_dot_dot_dot_token(self.ast, declaration) {
             CheckMode::REST_BINDING_ELEMENT
         } else {
             CheckMode::NORMAL
         };
-        let parent_type =
-            self.get_type_for_binding_element_parent(declaration.parent().parent(), check_mode);
+        let parent_type = self.get_type_for_binding_element_parent(
+            declaration.parent(self.ast).parent(self.ast),
+            check_mode,
+        );
         if parent_type.is_some() {
             return self.get_binding_element_type_from_parent_type(
                 declaration,
@@ -2203,7 +2231,7 @@ impl Checker {
                     .get_by_id(&self.symbols, symbol)
                     .resolved_type;
                 if resolved_type.is_some()
-                    && !(self.strict_null_checks && is_optional_declaration(node))
+                    && !(self.strict_null_checks && is_optional_declaration(self.ast, node))
                 {
                     return resolved_type;
                 }

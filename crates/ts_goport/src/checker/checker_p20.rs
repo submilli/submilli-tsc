@@ -17,17 +17,21 @@ impl Checker {
         if self.is_type_any(parent_type) {
             return parent_type;
         }
-        let pattern = declaration.parent();
+        let pattern = declaration.parent(self.ast);
         // Relax null check on ambient destructuring parameters, since the parameters have no implementation and are just documentation
         if self.strict_null_checks
-            && declaration.flags().intersects(NodeFlags::AMBIENT)
-            && is_part_of_parameter_declaration(declaration)
+            && declaration.flags(self.ast).intersects(NodeFlags::AMBIENT)
+            && is_part_of_parameter_declaration(self.ast, declaration)
         {
             parent_type = self.get_non_nullable_type(parent_type);
-        } else if self.strict_null_checks && pattern.parent().initializer().is_some() && {
-            let init_type = self.get_type_of_initializer(pattern.parent().initializer());
-            !self.has_type_facts(init_type, TypeFacts::EQ_UNDEFINED)
-        } {
+        } else if self.strict_null_checks
+            && pattern.parent(self.ast).initializer(self.ast).is_some()
+            && {
+                let init_type =
+                    self.get_type_of_initializer(pattern.parent(self.ast).initializer(self.ast));
+                !self.has_type_facts(init_type, TypeFacts::EQ_UNDEFINED)
+            }
+        {
             parent_type = self.get_type_with_facts(parent_type, TypeFacts::NE_UNDEFINED);
         }
         let access_flags = AccessFlags::EXPRESSION_POSITION
@@ -37,9 +41,9 @@ impl Checker {
                 AccessFlags::NONE
             };
         let t: TypeId;
-        match pattern.kind() {
+        match pattern.kind(self.ast) {
             SyntaxKind::ObjectBindingPattern => {
-                if has_dot_dot_dot_token(declaration) {
+                if has_dot_dot_dot_token(self.ast, declaration) {
                     parent_type = self.get_reduced_type(parent_type);
                     if self.ty(parent_type).flags.intersects(TypeFlags::UNKNOWN)
                         || !self.is_valid_spread_type(parent_type)
@@ -51,18 +55,22 @@ impl Checker {
                         );
                         return self.error_type;
                     }
-                    let elements = pattern.elements();
+                    let elements = pattern.elements(self.ast);
                     let mut literal_members: Vec<Node> = Vec::with_capacity(elements.len());
                     for element in elements {
-                        if !has_dot_dot_dot_token(element) {
-                            let name = element.property_name_or_name();
+                        if !has_dot_dot_dot_token(self.ast, element) {
+                            let name = element.property_name_or_name(self.ast);
                             literal_members.push(name);
                         }
                     }
-                    t = self.get_rest_type(parent_type, &literal_members, declaration.symbol());
+                    t = self.get_rest_type(
+                        parent_type,
+                        &literal_members,
+                        declaration.symbol(self.ast),
+                    );
                 } else {
                     // Use explicitly specified property name ({ p: xxx } form), or otherwise the implied name ({ p } form)
-                    let name = declaration.property_name_or_name();
+                    let name = declaration.property_name_or_name(self.ast);
                     let index_type = self.get_literal_type_from_property_name(name);
                     let declared_type = self.get_indexed_access_type_ex(
                         parent_type,
@@ -79,7 +87,7 @@ impl Checker {
                 // present (aka the tuple element property). This call also checks that the parentType is in
                 // fact an iterable or array (depending on target language).
                 let use_ = IterationUse::DESTRUCTURING
-                    | if has_dot_dot_dot_token(declaration) {
+                    | if has_dot_dot_dot_token(self.ast, declaration) {
                         IterationUse(0)
                     } else {
                         IterationUse::POSSIBLY_OUT_OF_BOUNDS
@@ -92,12 +100,12 @@ impl Checker {
                     pattern,
                 );
                 let index: i32 = pattern
-                    .elements()
+                    .elements(self.ast)
                     .to_vec()
                     .iter()
                     .position(|&e| e == declaration)
                     .map_or(-1, |i| i as i32);
-                if has_dot_dot_dot_token(declaration) {
+                if has_dot_dot_dot_token(self.ast, declaration) {
                     // If the parent is a tuple type, the rest element has a tuple type of the
                     // remaining tuple element types. Otherwise, the rest element has an array type with same
                     // element type as the parent type.
@@ -127,7 +135,7 @@ impl Checker {
                         parent_type,
                         index_type,
                         access_flags,
-                        declaration.name(),
+                        declaration.name(self.ast),
                         None,
                     );
                     if declared_type.is_nil() {
@@ -140,11 +148,11 @@ impl Checker {
             }
             _ => panic!("Unhandled case in getBindingElementTypeFromParentType"),
         }
-        if declaration.initializer().is_nil() {
+        if declaration.initializer(self.ast).is_nil() {
             return t;
         }
-        if walk_up_binding_elements_and_patterns(declaration)
-            .type_()
+        if walk_up_binding_elements_and_patterns(self.ast, declaration)
+            .type_(self.ast)
             .is_some()
         {
             // In strict null checking mode, if a default value of a non-undefined type is specified, remove
@@ -269,15 +277,15 @@ impl Checker {
     // Go: checker/checker.go:18289 getSyntheticElementAccess
     pub fn get_synthetic_element_access(&mut self, node: Node) -> Node {
         let parent_access = self.get_parent_element_access(node);
-        if parent_access.is_some() && get_flow_node_of_node(parent_access).is_some() {
+        if parent_access.is_some() && get_flow_node_of_node(self.ast, parent_access).is_some() {
             let (prop_name, ok) = self.get_destructuring_property_name(node);
             if ok {
                 let literal = self.factory.new_string_literal(prop_name, TokenFlags::NONE);
-                set_node_loc(literal, node.loc());
+                set_node_loc(self.ast, literal, node.loc(self.ast));
                 let mut lhs_expr = parent_access;
-                if !is_left_hand_side_expression(parent_access) {
+                if !is_left_hand_side_expression(self.ast, parent_access) {
                     lhs_expr = self.factory.new_parenthesized_expression(parent_access);
-                    set_node_loc(lhs_expr, node.loc());
+                    set_node_loc(self.ast, lhs_expr, node.loc(self.ast));
                 }
                 let result = self.factory.new_element_access_expression(
                     lhs_expr,
@@ -285,13 +293,17 @@ impl Checker {
                     literal,
                     NodeFlags::NONE,
                 );
-                set_node_loc(result, node.loc());
-                set_node_parent(literal, result);
-                set_node_parent(result, node);
+                set_node_loc(self.ast, result, node.loc(self.ast));
+                set_node_parent(self.ast, literal, result);
+                set_node_parent(self.ast, result, node);
                 if lhs_expr != parent_access {
-                    set_node_parent(lhs_expr, result);
+                    set_node_parent(self.ast, lhs_expr, result);
                 }
-                set_node_flow_node(result, get_flow_node_of_node(parent_access));
+                set_node_flow_node(
+                    self.ast,
+                    result,
+                    get_flow_node_of_node(self.ast, parent_access),
+                );
                 return result;
             }
         }
@@ -300,14 +312,16 @@ impl Checker {
 
     // Go: checker/checker.go:18314 getParentElementAccess
     pub fn get_parent_element_access(&mut self, node: Node) -> Node {
-        let ancestor = node.parent().parent();
-        match ancestor.kind() {
+        let ancestor = node.parent(self.ast).parent(self.ast);
+        match ancestor.kind(self.ast) {
             SyntaxKind::BindingElement | SyntaxKind::PropertyAssignment => {
                 self.get_synthetic_element_access(ancestor)
             }
-            SyntaxKind::ArrayLiteralExpression => self.get_synthetic_element_access(node.parent()),
-            SyntaxKind::VariableDeclaration => ancestor.initializer(),
-            SyntaxKind::BinaryExpression => ancestor.right(),
+            SyntaxKind::ArrayLiteralExpression => {
+                self.get_synthetic_element_access(node.parent(self.ast))
+            }
+            SyntaxKind::VariableDeclaration => ancestor.initializer(self.ast),
+            SyntaxKind::BinaryExpression => ancestor.right(self.ast),
             _ => Node::NIL,
         }
     }
@@ -329,7 +343,7 @@ impl Checker {
         if include_pattern_in_type {
             self.contextual_binding_patterns.push(pattern);
         }
-        let result = if is_object_binding_pattern(pattern) {
+        let result = if is_object_binding_pattern(self.ast, pattern) {
             self.get_type_from_object_binding_pattern(
                 pattern,
                 include_pattern_in_type,
@@ -360,9 +374,9 @@ impl Checker {
         let mut string_index_info = IndexInfoId::NIL;
         let mut object_flags =
             ObjectFlags::OBJECT_LITERAL | ObjectFlags::CONTAINS_OBJECT_OR_ARRAY_LITERAL;
-        for e in pattern.elements() {
-            let name = e.property_name_or_name();
-            if has_dot_dot_dot_token(e) {
+        for e in pattern.elements(self.ast) {
+            let name = e.property_name_or_name(self.ast);
+            if has_dot_dot_dot_token(self.ast, e) {
                 let (string_type, any_type) = (self.string_type, self.any_type);
                 string_index_info = self.new_index_info(
                     string_type,
@@ -381,7 +395,7 @@ impl Checker {
             }
             let text = self.get_property_name_from_type(expr_type);
             let flags = SymbolFlags::PROPERTY
-                | if e.initializer().is_some() {
+                | if e.initializer(self.ast).is_some() {
                     SymbolFlags::OPTIONAL
                 } else {
                     SymbolFlags::NONE
@@ -419,12 +433,12 @@ impl Checker {
         include_pattern_in_type: bool,
         report_errors: bool,
     ) -> TypeId {
-        let elements = pattern.elements().to_vec();
+        let elements = pattern.elements(self.ast).to_vec();
         let last_element = elements.last().copied().unwrap_or(Node::NIL);
         let mut rest_element = Node::NIL;
         if last_element.is_some()
-            && is_binding_element(last_element)
-            && has_dot_dot_dot_token(last_element)
+            && is_binding_element(self.ast, last_element)
+            && has_dot_dot_dot_token(self.ast, last_element)
         {
             rest_element = last_element;
         }
@@ -436,7 +450,7 @@ impl Checker {
         let mut min_length: usize = 0;
         for i in (0..elements.len()).rev() {
             let e = elements[i];
-            if !(e == rest_element || e.name().is_nil() || self.has_default_value(e)) {
+            if !(e == rest_element || e.name(self.ast).is_nil() || self.has_default_value(e)) {
                 min_length = i + 1;
                 break;
             }
@@ -445,7 +459,7 @@ impl Checker {
         let mut element_infos: Vec<TupleElementInfo> =
             vec![TupleElementInfo::default(); elements.len()];
         for (i, &e) in elements.iter().enumerate() {
-            let t = if e.name().is_nil() {
+            let t = if e.name(self.ast).is_nil() {
                 self.any_type
             } else {
                 self.get_type_from_binding_element(e, include_pattern_in_type, report_errors)
@@ -482,14 +496,14 @@ impl Checker {
         include_pattern_in_type: bool,
         report_errors: bool,
     ) -> TypeId {
-        if element.initializer().is_some() {
+        if element.initializer(self.ast).is_some() {
             // The type implied by a binding pattern is independent of context, so we check the initializer with no
             // contextual type or, if the element itself is a binding pattern, with the type implied by that binding
             // pattern.
             let mut contextual_type = self.unknown_type;
-            if is_binding_pattern(element.name()) {
+            if is_binding_pattern(self.ast, element.name(self.ast)) {
                 contextual_type = self.get_type_from_binding_pattern(
-                    element.name(),
+                    element.name(self.ast),
                     true,  /*includePatternInType*/
                     false, /*reportErrors*/
                 );
@@ -499,9 +513,9 @@ impl Checker {
             let widened = self.get_widened_literal_type_for_initializer(element, init_type);
             return self.add_optionality(widened);
         }
-        if is_binding_pattern(element.name()) {
+        if is_binding_pattern(self.ast, element.name(self.ast)) {
             return self.get_type_from_binding_pattern(
-                element.name(),
+                element.name(self.ast),
                 include_pattern_in_type,
                 report_errors,
             );
@@ -522,11 +536,11 @@ impl Checker {
 
     // Go: checker/checker.go:18465 declarationBelongsToPrivateAmbientMember
     pub fn declaration_belongs_to_private_ambient_member(&self, declaration: Node) -> bool {
-        let mut member_declaration = get_root_declaration(declaration);
-        if is_parameter_declaration(member_declaration) {
-            member_declaration = member_declaration.parent();
+        let mut member_declaration = get_root_declaration(self.ast, declaration);
+        if is_parameter_declaration(self.ast, member_declaration) {
+            member_declaration = member_declaration.parent(self.ast);
         }
-        is_private_within_ambient(member_declaration)
+        is_private_within_ambient(self.ast, member_declaration)
     }
 
     // Go: checker/checker.go:18473 getTypeOfPrototypeProperty
@@ -570,10 +584,11 @@ impl Checker {
 
     // Go: checker/checker.go:18548 getAssignmentDeclarationInitializerType
     pub fn get_assignment_declaration_initializer_type(&mut self, node: Node) -> TypeId {
-        if is_binary_expression(node) {
-            let t = self.check_expression_for_mutable_location(node.right(), CheckMode::NORMAL);
+        if is_binary_expression(self.ast, node) {
+            let t =
+                self.check_expression_for_mutable_location(node.right(self.ast), CheckMode::NORMAL);
             if self.is_empty_array_literal_type(t)
-                && !self.has_parent_with_type_annotation(node.symbol())
+                && !self.has_parent_with_type_annotation(node.symbol(self.ast))
             {
                 let any_array_type = self.any_array_type;
                 self.report_implicit_any(node, any_array_type, WideningKind::NORMAL);
@@ -595,14 +610,14 @@ impl Checker {
         if parent.is_some() {
             let parent_value_declaration = self.sym(parent).value_declaration;
             if parent_value_declaration.is_some()
-                && is_function_expression_or_arrow_function(parent_value_declaration)
+                && is_function_expression_or_arrow_function(self.ast, parent_value_declaration)
             {
                 let possibly_annotated_symbol =
-                    self.get_symbol_of_node(parent_value_declaration.parent());
+                    self.get_symbol_of_node(parent_value_declaration.parent(self.ast));
                 if possibly_annotated_symbol.is_some() {
                     let value_declaration = self.sym(possibly_annotated_symbol).value_declaration;
                     if value_declaration.is_some() {
-                        return value_declaration.type_().is_some();
+                        return value_declaration.type_(self.ast).is_some();
                     }
                 }
             }
@@ -631,7 +646,7 @@ impl Checker {
             // This special case is required for backwards compatibility with libraries that merge a `symbol` property into `SymbolConstructor`.
             // See https://github.com/microsoft/typescript-go/issues/1212
             if self.ty(t).flags.intersects(TypeFlags::ES_SYMBOL)
-                && self.is_global_symbol_constructor(declaration.parent())
+                && self.is_global_symbol_constructor(declaration.parent(self.ast))
             {
                 t = self.get_es_symbol_like_type_for_node(declaration);
             }
@@ -642,7 +657,8 @@ impl Checker {
 
             // always widen a 'unique symbol' type if the type was created for a different declaration.
             if self.ty(t).flags.intersects(TypeFlags::UNIQUE_ES_SYMBOL)
-                && (is_binding_element(declaration) || declaration.type_().is_nil())
+                && (is_binding_element(self.ast, declaration)
+                    || declaration.type_(self.ast).is_nil())
                 && {
                     let declaration_symbol = self.get_symbol_of_declaration(declaration);
                     self.ty(t).symbol != declaration_symbol
@@ -653,14 +669,16 @@ impl Checker {
             return self.get_widened_type(t);
         }
         // Rest parameters default to type any[], other parameters default to type any
-        if is_parameter_declaration(declaration) && declaration.dot_dot_dot_token().is_some() {
+        if is_parameter_declaration(self.ast, declaration)
+            && declaration.dot_dot_dot_token(self.ast).is_some()
+        {
             t = self.any_array_type;
         } else {
             t = self.any_type;
         }
         // Report implicit any errors unless this is a private property within an ambient declaration
         if report_errors {
-            if !declaration_belongs_to_private_ambient_member(declaration) {
+            if !declaration_belongs_to_private_ambient_member(self.ast, declaration) {
                 self.report_implicit_any(declaration, t, WideningKind::NORMAL);
             }
         }
@@ -674,14 +692,14 @@ impl Checker {
         t: TypeId,
         widening_kind: WideningKind,
     ) {
-        if is_in_json_file(declaration) {
+        if is_in_json_file(self.ast, declaration) {
             // Only report implicit any errors/suggestions in TS files
             return;
         }
         let widened = self.get_widened_type(t);
         let type_as_string = self.type_to_string_exported(widened);
         let diagnostic: &'static crate::diagnostics::Message;
-        match declaration.kind() {
+        match declaration.kind(self.ast) {
             SyntaxKind::BinaryExpression
             | SyntaxKind::PropertyDeclaration
             | SyntaxKind::PropertySignature => {
@@ -693,19 +711,19 @@ impl Checker {
             }
             SyntaxKind::Parameter => {
                 let param = declaration;
-                if is_identifier(param.name()) {
-                    let name = param.name();
-                    let original_keyword_kind = identifier_to_keyword_kind(name);
-                    let parent = declaration.parent();
-                    if (is_call_signature_declaration(parent)
-                        || is_method_signature_declaration(parent)
-                        || is_function_type_node(parent))
-                        && parent.parameters().to_vec().contains(&declaration)
+                if is_identifier(self.ast, param.name(self.ast)) {
+                    let name = param.name(self.ast);
+                    let original_keyword_kind = identifier_to_keyword_kind(self.ast, name);
+                    let parent = declaration.parent(self.ast);
+                    if (is_call_signature_declaration(self.ast, parent)
+                        || is_method_signature_declaration(self.ast, parent)
+                        || is_function_type_node(self.ast, parent))
+                        && parent.parameters(self.ast).to_vec().contains(&declaration)
                         && (is_type_node_kind(original_keyword_kind)
                             || self
                                 .resolve_name(
                                     declaration,
-                                    name.text(),
+                                    name.text(self.ast),
                                     SymbolFlags::TYPE,
                                     None,  /*nameNotFoundMessage*/
                                     true,  /*isUse*/
@@ -714,14 +732,14 @@ impl Checker {
                                 .is_some())
                     {
                         let index = parent
-                            .parameters()
+                            .parameters(self.ast)
                             .to_vec()
                             .iter()
                             .position(|&p| p == declaration)
                             .map_or(-1, |i| i as i32);
                         let new_name = format!("arg{index}");
-                        let type_name = declaration_name_to_string(param.name())
-                            + if param.dot_dot_dot_token().is_some() {
+                        let type_name = declaration_name_to_string(self.ast, param.name(self.ast))
+                            + if param.dot_dot_dot_token(self.ast).is_some() {
                                 "[]"
                             } else {
                                 ""
@@ -736,7 +754,7 @@ impl Checker {
                         return;
                     }
                 }
-                if param.dot_dot_dot_token().is_some() {
+                if param.dot_dot_dot_token(self.ast).is_some() {
                     if self.no_implicit_any {
                         diagnostic = diag::Rest_parameter_0_implicitly_has_an_any_type;
                     } else {
@@ -763,7 +781,7 @@ impl Checker {
             | SyntaxKind::SetAccessor
             | SyntaxKind::FunctionExpression
             | SyntaxKind::ArrowFunction => {
-                if self.no_implicit_any && declaration.name().is_nil() {
+                if self.no_implicit_any && declaration.name(self.ast).is_nil() {
                     if widening_kind == WideningKind::GENERATOR_YIELD {
                         self.error(
                             declaration,
@@ -807,7 +825,8 @@ impl Checker {
             }
         }
         let no_implicit_any = self.no_implicit_any;
-        let name_string = declaration_name_to_string(get_name_of_declaration(declaration));
+        let name_string =
+            declaration_name_to_string(self.ast, get_name_of_declaration(self.ast, declaration));
         self.error_or_suggestion(
             no_implicit_any,
             declaration,
@@ -1131,14 +1150,16 @@ impl Checker {
             ) {
                 return self.error_type;
             }
-            let getter = get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::GetAccessor);
-            let setter = get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::SetAccessor);
+            let getter =
+                get_declaration_of_kind(self.ast, &self.symbols, symbol, SyntaxKind::GetAccessor);
+            let setter =
+                get_declaration_of_kind(self.ast, &self.symbols, symbol, SyntaxKind::SetAccessor);
             let accessor = self
                 .sym(symbol)
                 .declarations
                 .iter()
                 .copied()
-                .find(|&d| is_auto_accessor_property_declaration(d))
+                .find(|&d| is_auto_accessor_property_declaration(self.ast, d))
                 .unwrap_or(Node::NIL);
             // We try to resolve a getter type annotation, a setter type annotation, or a getter function
             // body return type inference, in that order.
@@ -1150,7 +1171,7 @@ impl Checker {
                 t = self.get_annotated_accessor_type(accessor);
             }
             if t.is_nil() && getter.is_some() {
-                let body = getter.body();
+                let body = getter.body(self.ast);
                 if body.is_some() {
                     t = self.get_return_type_from_body(getter, CheckMode::NORMAL);
                 }
@@ -1162,7 +1183,7 @@ impl Checker {
             }
             if t.is_nil() {
                 let no_implicit_any = self.no_implicit_any;
-                if setter.is_some() && !is_private_within_ambient(setter) {
+                if setter.is_some() && !is_private_within_ambient(self.ast, setter) {
                     let symbol_string = self.symbol_to_string(symbol);
                     self.error_or_suggestion(
                         no_implicit_any,
@@ -1170,7 +1191,7 @@ impl Checker {
                         diag::Property_0_implicitly_has_type_any_because_its_set_accessor_lacks_a_parameter_type_annotation,
                         args![symbol_string],
                     );
-                } else if getter.is_some() && !is_private_within_ambient(getter) {
+                } else if getter.is_some() && !is_private_within_ambient(self.ast, getter) {
                     let symbol_string = self.symbol_to_string(symbol);
                     self.error_or_suggestion(
                         no_implicit_any,
@@ -1178,7 +1199,7 @@ impl Checker {
                         diag::Property_0_implicitly_has_type_any_because_its_get_accessor_lacks_a_return_type_annotation,
                         args![symbol_string],
                     );
-                } else if accessor.is_some() && !is_private_within_ambient(accessor) {
+                } else if accessor.is_some() && !is_private_within_ambient(self.ast, accessor) {
                     let symbol_string = self.symbol_to_string(symbol);
                     self.error_or_suggestion(
                         no_implicit_any,
@@ -1247,12 +1268,16 @@ impl Checker {
                 return self.error_type;
             }
             let mut setter =
-                get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::SetAccessor);
+                get_declaration_of_kind(self.ast, &self.symbols, symbol, SyntaxKind::SetAccessor);
             if setter.is_nil() {
-                let prop_declaration =
-                    get_declaration_of_kind(&self.symbols, symbol, SyntaxKind::PropertyDeclaration);
+                let prop_declaration = get_declaration_of_kind(
+                    self.ast,
+                    &self.symbols,
+                    symbol,
+                    SyntaxKind::PropertyDeclaration,
+                );
                 if prop_declaration.is_some()
-                    && is_auto_accessor_property_declaration(prop_declaration)
+                    && is_auto_accessor_property_declaration(self.ast, prop_declaration)
                 {
                     setter = prop_declaration;
                 }

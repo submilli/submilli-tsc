@@ -36,19 +36,19 @@ impl Checker {
     pub fn get_mapped_type_modifiers(&self, t: TypeId) -> MappedTypeModifiers {
         let declaration = self.ty(t).as_mapped_type().declaration();
         let mut modifiers = MappedTypeModifiers::default();
-        let readonly_token = declaration.readonly_token();
+        let readonly_token = declaration.readonly_token(self.ast);
         if readonly_token.is_some() {
             modifiers = modifiers
-                | if readonly_token.kind() == SyntaxKind::MinusToken {
+                | if readonly_token.kind(self.ast) == SyntaxKind::MinusToken {
                     MappedTypeModifiers::EXCLUDE_READONLY
                 } else {
                     MappedTypeModifiers::INCLUDE_READONLY
                 };
         }
-        let question_token = declaration.question_token();
+        let question_token = declaration.question_token(self.ast);
         if question_token.is_some() {
             modifiers = modifiers
-                | if question_token.kind() == SyntaxKind::MinusToken {
+                | if question_token.kind(self.ast) == SyntaxKind::MinusToken {
                     MappedTypeModifiers::EXCLUDE_OPTIONAL
                 } else {
                     MappedTypeModifiers::INCLUDE_OPTIONAL
@@ -107,10 +107,10 @@ impl Checker {
 
     // Go: checker/checker.go:29688 getOptionalExpressionType
     pub fn get_optional_expression_type(&mut self, expr_type: TypeId, expression: Node) -> TypeId {
-        if is_expression_of_optional_chain_root(expression) {
+        if is_expression_of_optional_chain_root(self.ast, expression) {
             return self.get_non_nullable_type(expr_type);
         }
-        if is_optional_chain(expression) {
+        if is_optional_chain(self.ast, expression) {
             return self.remove_optional_type_marker(expr_type);
         }
         expr_type
@@ -133,7 +133,7 @@ impl Checker {
         was_optional: bool,
     ) -> TypeId {
         if was_optional {
-            if is_outermost_optional_chain(node) {
+            if is_outermost_optional_chain(self.ast, node) {
                 return self.get_optional_type(t, false);
             }
             return self.add_optional_type_marker(t);
@@ -209,8 +209,8 @@ impl Checker {
         let symbol = self.ty(t).symbol;
         if symbol.is_some() {
             for &d in &self.sym(symbol).declarations {
-                if is_type_parameter_declaration(d) {
-                    let constraint = d.constraint();
+                if is_type_parameter_declaration(self.ast, d) {
+                    let constraint = d.constraint(self.ast);
                     if constraint.is_some() {
                         return constraint;
                     }
@@ -673,8 +673,11 @@ impl Checker {
     // `parent.Kind` as fields. Here each read was a registry lookup, so they
     // are read through the node's view (`NodeRef`): one lookup.
     pub fn get_contextual_type(&mut self, node: Node, context_flags: ContextFlags) -> TypeId {
-        let view = NodeRef::new(node);
-        if view.flags().intersects(NodeFlags::IN_WITH_STATEMENT) {
+        let view = NodeRef::new(self.ast, node);
+        if view
+            .flags(self.ast)
+            .intersects(NodeFlags::IN_WITH_STATEMENT)
+        {
             // We cannot answer semantic questions within a with block, do not proceed any further
             return TypeId::NIL;
         }
@@ -687,9 +690,9 @@ impl Checker {
         if index >= 0 {
             return self.contextual_infos[index as usize].t;
         }
-        let parent_view = view.parent();
+        let parent_view = view.parent(self.ast);
         let parent = parent_view.node();
-        match parent_view.kind() {
+        match parent_view.kind(self.ast) {
             SyntaxKind::VariableDeclaration
             | SyntaxKind::Parameter
             | SyntaxKind::PropertyDeclaration
@@ -710,10 +713,10 @@ impl Checker {
                 return self.get_contextual_type_for_argument(parent, node);
             }
             SyntaxKind::TypeAssertionExpression | SyntaxKind::AsExpression => {
-                if is_const_assertion(parent) {
+                if is_const_assertion(self.ast, parent) {
                     return self.get_contextual_type(parent, context_flags);
                 }
-                return self.get_type_from_type_node(parent.type_());
+                return self.get_type_from_type_node(parent.type_(self.ast));
             }
             SyntaxKind::BinaryExpression => {
                 return self.get_contextual_type_for_binary_operand(node, context_flags);
@@ -722,12 +725,12 @@ impl Checker {
                 return self.get_contextual_type_for_object_literal_element(parent, context_flags);
             }
             SyntaxKind::SpreadAssignment => {
-                return self.get_contextual_type(parent.parent(), context_flags);
+                return self.get_contextual_type(parent.parent(self.ast), context_flags);
             }
             SyntaxKind::ArrayLiteralExpression => {
                 let t = self.get_apparent_type_of_contextual_type(parent, context_flags);
-                let elements = parent.elements();
-                let element_index = index_of_node(elements, node);
+                let elements = parent.elements(self.ast);
+                let element_index = index_of_node(self.ast, elements, node);
                 if element_index < 0 {
                     return TypeId::NIL;
                 }
@@ -745,7 +748,10 @@ impl Checker {
                 return self.get_contextual_type_for_conditional_operand(node, context_flags);
             }
             SyntaxKind::TemplateSpan => {
-                return self.get_contextual_type_for_substitution_expression(parent.parent(), node);
+                return self.get_contextual_type_for_substitution_expression(
+                    parent.parent(self.ast),
+                    node,
+                );
             }
             SyntaxKind::ParenthesizedExpression => {
                 return self.get_contextual_type(parent, context_flags);
@@ -754,7 +760,7 @@ impl Checker {
                 return self.get_contextual_type(parent, context_flags);
             }
             SyntaxKind::SatisfiesExpression => {
-                return self.get_type_from_type_node(parent.type_());
+                return self.get_type_from_type_node(parent.type_(self.ast));
             }
             SyntaxKind::ImportAttribute => {
                 return self.get_contextual_import_attribute_type(parent);
@@ -781,8 +787,8 @@ impl Checker {
         node: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let declaration = node.parent();
-        let initializer = declaration.initializer();
+        let declaration = node.parent(self.ast);
+        let initializer = declaration.initializer(self.ast);
         if node == initializer {
             let result =
                 self.get_contextual_type_for_variable_like_declaration(declaration, context_flags);
@@ -790,11 +796,11 @@ impl Checker {
                 return result;
             }
             if !context_flags.intersects(ContextFlags::SKIP_BINDING_PATTERNS)
-                && is_binding_pattern(declaration.name())
-                && !declaration.name().elements().is_empty()
+                && is_binding_pattern(self.ast, declaration.name(self.ast))
+                && !declaration.name(self.ast).elements(self.ast).is_empty()
             {
                 return self.get_type_from_binding_pattern(
-                    declaration.name(),
+                    declaration.name(self.ast),
                     true,  /*includePatternInType*/
                     false, /*reportErrors*/
                 );
@@ -809,11 +815,11 @@ impl Checker {
         declaration: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let type_node = declaration.type_();
+        let type_node = declaration.type_(self.ast);
         if type_node.is_some() {
             return self.get_type_from_type_node(type_node);
         }
-        match declaration.kind() {
+        match declaration.kind(self.ast) {
             SyntaxKind::Parameter => {
                 return self.get_contextually_typed_parameter_type(declaration);
             }
@@ -821,7 +827,7 @@ impl Checker {
                 return self.get_contextual_type_for_binding_element(declaration, context_flags);
             }
             SyntaxKind::PropertyDeclaration => {
-                if is_static(declaration) {
+                if is_static(self.ast, declaration) {
                     return self.get_contextual_type_for_static_property_declaration(
                         declaration,
                         context_flags,
@@ -837,19 +843,19 @@ impl Checker {
     // Go: checker/checker.go:30101 getContextuallyTypedParameterType
     // Return contextual type of parameter or undefined if no contextual type is available
     pub fn get_contextually_typed_parameter_type(&mut self, parameter: Node) -> TypeId {
-        let fn_ = parameter.parent();
+        let fn_ = parameter.parent(self.ast);
         if !self.is_context_sensitive_function_or_object_literal_method(fn_) {
             return TypeId::NIL;
         }
-        let iife = get_immediately_invoked_function_expression(fn_);
+        let iife = get_immediately_invoked_function_expression(self.ast, fn_);
         if iife.is_some() {
             let args = self.get_effective_call_arguments(iife);
             let index_of_parameter = fn_
-                .parameters()
+                .parameters(self.ast)
                 .iter()
                 .position(|p| p == parameter)
                 .map_or(-1, |i| i as i32);
-            if has_dot_dot_dot_token(parameter) {
+            if has_dot_dot_dot_token(self.ast, parameter) {
                 let any_type = self.any_type;
                 let args: Vec<Node> = args.iter().collect();
                 return self.get_spread_argument_type(
@@ -868,7 +874,7 @@ impl Checker {
             if index_of_parameter < args.len() as i32 {
                 let arg_type = self.check_expression(args.get(index_of_parameter as usize));
                 t = self.get_widened_literal_type(arg_type);
-            } else if parameter.initializer().is_some() {
+            } else if parameter.initializer(self.ast).is_some() {
                 t = TypeId::NIL;
             } else {
                 t = self.undefined_widening_type;
@@ -878,17 +884,17 @@ impl Checker {
         }
         let contextual_signature = self.get_contextual_signature(fn_);
         if contextual_signature.is_some() {
-            let parameters = fn_.parameters();
+            let parameters = fn_.parameters(self.ast);
             let index = parameters
                 .iter()
                 .position(|p| p == parameter)
                 .map_or(-1, |i| i as i32)
-                - if get_this_parameter(fn_).is_some() {
+                - if get_this_parameter(self.ast, fn_).is_some() {
                     1
                 } else {
                     0
                 };
-            if has_dot_dot_dot_token(parameter)
+            if has_dot_dot_dot_token(self.ast, parameter)
                 && parameters.last().unwrap_or(Node::NIL) == parameter
             {
                 return self.get_rest_type_at_position(contextual_signature, index, false);
@@ -900,7 +906,8 @@ impl Checker {
 
     // Go: checker/checker.go:30139 isContextSensitiveFunctionOrObjectLiteralMethod
     pub fn is_context_sensitive_function_or_object_literal_method(&mut self, fn_: Node) -> bool {
-        (is_function_expression_or_arrow_function(fn_) || is_object_literal_method(fn_))
+        (is_function_expression_or_arrow_function(self.ast, fn_)
+            || is_object_literal_method(self.ast, fn_))
             && self.is_context_sensitive_function_like_declaration(fn_)
     }
 
@@ -917,15 +924,15 @@ impl Checker {
         let in_const_context = self.is_const_type_variable(rest_type, 0);
         if arg_count > 0 && index >= arg_count - 1 {
             let mut arg = args[(arg_count - 1) as usize];
-            if is_spread_argument(arg) {
+            if is_spread_argument(self.ast, arg) {
                 // We are inferring from a spread expression in the last argument position, i.e. both the parameter
                 // and the argument are ...x forms.
                 let spread_type;
-                if is_synthetic_expression(arg) {
-                    spread_type = synthetic_expression_type(arg);
+                if is_synthetic_expression(self.ast, arg) {
+                    spread_type = synthetic_expression_type(self.ast, arg);
                 } else {
                     spread_type = self.check_expression_with_contextual_type(
-                        arg.expression(),
+                        arg.expression(self.ast),
                         rest_type,
                         context,
                         check_mode,
@@ -934,8 +941,8 @@ impl Checker {
                 if self.is_array_like_type(spread_type) {
                     return self.get_mutable_array_or_tuple_type(spread_type);
                 }
-                if is_spread_element(arg) {
-                    arg = arg.expression();
+                if is_spread_element(self.ast, arg) {
+                    arg = arg.expression(self.ast);
                 }
                 let undefined_type = self.undefined_type;
                 let element_type = self.check_iterated_type_or_element_type(
@@ -954,24 +961,24 @@ impl Checker {
             let arg = args[i as usize];
             let t;
             let mut info = TupleElementInfo::default();
-            if is_spread_argument(arg) {
+            if is_spread_argument(self.ast, arg) {
                 let spread_type;
-                if is_synthetic_expression(arg) {
-                    spread_type = synthetic_expression_type(arg);
+                if is_synthetic_expression(self.ast, arg) {
+                    spread_type = synthetic_expression_type(self.ast, arg);
                 } else {
-                    spread_type = self.check_expression(arg.expression());
+                    spread_type = self.check_expression(arg.expression(self.ast));
                 }
                 if self.is_array_like_type(spread_type) {
                     t = spread_type;
                     info.flags = ElementFlags::VARIADIC;
                 } else {
                     let undefined_type = self.undefined_type;
-                    if is_spread_element(arg) {
+                    if is_spread_element(self.ast, arg) {
                         t = self.check_iterated_type_or_element_type(
                             IterationUse::SPREAD,
                             spread_type,
                             undefined_type,
-                            arg.expression(),
+                            arg.expression(self.ast),
                         );
                     } else {
                         t = self.check_iterated_type_or_element_type(
@@ -1025,8 +1032,8 @@ impl Checker {
                 }
                 info.flags = ElementFlags::REQUIRED;
             }
-            if is_synthetic_expression(arg) && arg.tuple_name_source().is_some() {
-                info.labeled_declaration = arg.tuple_name_source();
+            if is_synthetic_expression(self.ast, arg) && arg.tuple_name_source(self.ast).is_some() {
+                info.labeled_declaration = arg.tuple_name_source(self.ast);
             }
             types.push(t);
             infos.push(info);
@@ -1078,16 +1085,16 @@ impl Checker {
         declaration: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let name = declaration.property_name_or_name();
-        if is_binding_pattern(name) || is_computed_non_literal_name(name) {
+        let name = declaration.property_name_or_name(self.ast);
+        if is_binding_pattern(self.ast, name) || is_computed_non_literal_name(self.ast, name) {
             return TypeId::NIL;
         }
-        let parent = declaration.parent().parent();
+        let parent = declaration.parent(self.ast).parent(self.ast);
         let mut parent_type =
             self.get_contextual_type_for_variable_like_declaration(parent, context_flags);
         if parent_type.is_nil() {
-            if !is_binding_element(parent) && parent.initializer().is_some() {
-                let check_mode = if has_dot_dot_dot_token(declaration) {
+            if !is_binding_element(self.ast, parent) && parent.initializer(self.ast).is_some() {
+                let check_mode = if has_dot_dot_dot_token(self.ast, declaration) {
                     CheckMode::REST_BINDING_ELEMENT
                 } else {
                     CheckMode::NORMAL
@@ -1098,10 +1105,10 @@ impl Checker {
         if parent_type.is_nil() {
             return TypeId::NIL;
         }
-        if is_array_binding_pattern(parent.name()) {
+        if is_array_binding_pattern(self.ast, parent.name(self.ast)) {
             let index = declaration
-                .parent()
-                .elements()
+                .parent(self.ast)
+                .elements(self.ast)
                 .to_vec()
                 .iter()
                 .position(|&e| e == declaration)
@@ -1125,12 +1132,12 @@ impl Checker {
         declaration: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        if is_expression(declaration.parent()) {
+        if is_expression(self.ast, declaration.parent(self.ast)) {
             // Don't contextually type a static property by its own class, its type might still be in-progress and that would cause spurious circularities
             // (ts#64525, Go N' checker.go:30163)
-            let parent_type = self.get_contextual_type(declaration.parent(), context_flags);
+            let parent_type = self.get_contextual_type(declaration.parent(self.ast), context_flags);
             if parent_type.is_some() && {
-                let class_symbol = self.get_symbol_of_declaration(declaration.parent());
+                let class_symbol = self.get_symbol_of_declaration(declaration.parent(self.ast));
                 self.ty(parent_type).symbol != class_symbol
             } {
                 let symbol = self.get_symbol_of_declaration(declaration);
@@ -1147,11 +1154,11 @@ impl Checker {
         node: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let fn_ = get_containing_function(node);
+        let fn_ = get_containing_function(self.ast, node);
         if fn_.is_some() {
             let mut contextual_return_type = self.get_contextual_return_type(fn_, context_flags);
             if contextual_return_type.is_some() {
-                let function_flags = get_function_flags(fn_);
+                let function_flags = get_function_flags(self.ast, fn_);
                 if function_flags.intersects(FunctionFlags::GENERATOR) {
                     let is_async_generator = function_flags.intersects(FunctionFlags::ASYNC);
                     if self
@@ -1208,7 +1215,7 @@ impl Checker {
         kind: IterationTypeKind,
         function_decl: Node,
     ) -> TypeId {
-        let is_async = get_function_flags(function_decl).intersects(FunctionFlags::ASYNC);
+        let is_async = get_function_flags(self.ast, function_decl).intersects(FunctionFlags::ASYNC);
         let contextual_return_type =
             self.get_contextual_return_type(function_decl, ContextFlags::NONE);
         if contextual_return_type.is_some() {
@@ -1238,7 +1245,7 @@ impl Checker {
         let signature = self.get_contextual_signature_for_function_like_declaration(function_decl);
         if signature.is_some() && !self.is_resolving_return_type_of_signature(signature) {
             let return_type = self.get_return_type_of_signature(signature);
-            let function_flags = get_function_flags(function_decl);
+            let function_flags = get_function_flags(self.ast, function_decl);
             if function_flags.intersects(FunctionFlags::GENERATOR) {
                 return self.filter_type(return_type, &mut |c: &mut Checker, t: TypeId| {
                     c.ty(t).flags.intersects(
@@ -1263,7 +1270,7 @@ impl Checker {
             }
             return return_type;
         }
-        let iife = get_immediately_invoked_function_expression(function_decl);
+        let iife = get_immediately_invoked_function_expression(self.ast, function_decl);
         if iife.is_some() {
             return self.get_contextual_type(iife, context_flags);
         }
@@ -1323,7 +1330,9 @@ impl Checker {
         node: Node,
     ) -> SignatureId {
         // Only function expressions, arrow functions, and object literal methods are contextually typed.
-        if is_function_expression_or_arrow_function(node) || is_object_literal_method(node) {
+        if is_function_expression_or_arrow_function(self.ast, node)
+            || is_object_literal_method(self.ast, node)
+        {
             return self.get_contextual_signature(node);
         }
         SignatureId::NIL
@@ -1335,13 +1344,13 @@ impl Checker {
         node: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let fn_ = get_containing_function(node);
+        let fn_ = get_containing_function(self.ast, node);
         if fn_.is_some() {
-            let function_flags = get_function_flags(fn_);
+            let function_flags = get_function_flags(self.ast, fn_);
             let mut contextual_return_type = self.get_contextual_return_type(fn_, context_flags);
             if contextual_return_type.is_some() {
                 let is_async_generator = function_flags.intersects(FunctionFlags::ASYNC);
-                let is_yield_star = node.asterisk_token().is_some();
+                let is_yield_star = node.asterisk_token(self.ast).is_some();
                 if !is_yield_star
                     && self
                         .ty(contextual_return_type)
@@ -1442,7 +1451,7 @@ impl Checker {
         call_target: Node,
         arg_index: i32,
     ) -> TypeId {
-        if is_import_call(call_target) {
+        if is_import_call(self.ast, call_target) {
             if arg_index == 0 {
                 return self.string_type;
             }
@@ -1481,17 +1490,17 @@ impl Checker {
         node: Node,
         context_flags: ContextFlags,
     ) -> TypeId {
-        let binary = node.parent();
-        match binary.operator_token().kind() {
+        let binary = node.parent(self.ast);
+        match binary.operator_token(self.ast).kind(self.ast) {
             SyntaxKind::EqualsToken
             | SyntaxKind::AmpersandAmpersandEqualsToken
             | SyntaxKind::BarBarEqualsToken
             | SyntaxKind::QuestionQuestionEqualsToken => {
                 // In an assignment expression, the right operand is contextually typed by the type of the left operand
                 // unless it's an assignment declaration.
-                if node == binary.right() {
-                    let target = get_leftmost_expression(binary.left(), false);
-                    if is_identifier(target) {
+                if node == binary.right(self.ast) {
+                    let target = get_leftmost_expression(self.ast, binary.left(self.ast), false);
+                    if is_identifier(self.ast, target) {
                         self.get_resolved_symbol(target);
                     }
                     return self.get_contextual_type_for_assignment_expression(binary);
@@ -1504,7 +1513,7 @@ impl Checker {
                 // by the type of the left operand, except for the special case of Javascript declarations of the form
                 // `namespace.prop = namespace.prop || {}`.
                 let t = self.get_contextual_type(binary, context_flags);
-                if node == binary.right()
+                if node == binary.right(self.ast)
                     && (t.is_nil()
                         || self
                             .pattern_for_type
@@ -1513,12 +1522,12 @@ impl Checker {
                             .unwrap_or_default()
                             .is_some())
                 {
-                    return self.get_type_of_expression(binary.left());
+                    return self.get_type_of_expression(binary.left(self.ast));
                 }
                 return t;
             }
             SyntaxKind::AmpersandAmpersandToken | SyntaxKind::CommaToken => {
-                if node == binary.right() {
+                if node == binary.right(self.ast) {
                     return self.get_contextual_type(binary, context_flags);
                 }
             }
@@ -1530,32 +1539,33 @@ impl Checker {
     // Go: checker/checker.go:30487 getContextualTypeForAssignmentExpression
     // PORT: Go takes `*ast.BinaryExpression`; here it is the binary expression `Node`.
     pub fn get_contextual_type_for_assignment_expression(&mut self, binary: Node) -> TypeId {
-        let left = binary.left();
-        if is_access_expression(left) {
-            let expr = left.expression();
-            match expr.kind() {
+        let left = binary.left(self.ast);
+        if is_access_expression(self.ast, left) {
+            let expr = left.expression(self.ast);
+            match expr.kind(self.ast) {
                 SyntaxKind::Identifier => {
                     let resolved = self.get_resolved_symbol(expr);
                     let symbol = self.get_export_symbol_of_value_symbol_if_exported(resolved);
-                    if binary.symbol().is_some() {
+                    if binary.symbol(self.ast).is_some() {
                         // We have an assignment declaration (a binary expression with a symbol assigned by the binder) of the form
                         // 'F.id = expr' or 'F[xxx] = expr'. If 'F' is declared as a variable with a type annotation, we can obtain a
                         // contextual type from the annotated type without triggering a circularity. Otherwise, the assignment
                         // declaration has no contextual type.
                         let value_declaration = self.sym(symbol).value_declaration;
-                        if value_declaration.is_some() && is_variable_declaration(value_declaration)
+                        if value_declaration.is_some()
+                            && is_variable_declaration(self.ast, value_declaration)
                         {
-                            let type_node = value_declaration.type_();
+                            let type_node = value_declaration.type_(self.ast);
                             if type_node.is_some() {
-                                if is_property_access_expression(left) {
+                                if is_property_access_expression(self.ast, left) {
                                     let t = self.get_type_from_type_node(type_node);
                                     return self.get_type_of_property_of_contextual_type(
                                         t,
-                                        left.name().text(),
+                                        left.name(self.ast).text(self.ast),
                                     );
                                 }
-                                let name_type =
-                                    self.check_expression_cached(left.argument_expression());
+                                let name_type = self
+                                    .check_expression_cached(left.argument_expression(self.ast));
                                 if self.is_type_usable_as_property_name(name_type) {
                                     let t = self.get_type_from_type_node(type_node);
                                     let prop_name = self.get_property_name_from_type(name_type);
@@ -1570,27 +1580,30 @@ impl Checker {
                     }
                 }
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    if binary.symbol().is_some() {
+                    if binary.symbol(self.ast).is_some() {
                         return TypeId::NIL;
                     }
                 }
                 SyntaxKind::ThisKeyword => {
                     let mut symbol = SymbolId::NIL;
                     let this_type = self.get_type_of_expression(expr);
-                    if is_property_access_expression(left) {
-                        let name = left.name();
-                        if is_private_identifier(name) {
+                    if is_property_access_expression(self.ast, left) {
+                        let name = left.name(self.ast);
+                        if is_private_identifier(self.ast, name) {
                             let this_symbol = self.ty(this_type).symbol;
                             if this_symbol.is_some() {
-                                let private_name =
-                                    self.private_identifier_symbol_name(this_symbol, name.text());
+                                let private_name = self.private_identifier_symbol_name(
+                                    this_symbol,
+                                    name.text(self.ast),
+                                );
                                 symbol = self.get_property_of_type(this_type, &private_name);
                             }
                         } else {
-                            symbol = self.get_property_of_type(this_type, name.text());
+                            symbol = self.get_property_of_type(this_type, name.text(self.ast));
                         }
                     } else {
-                        let prop_type = self.check_expression_cached(left.argument_expression());
+                        let prop_type =
+                            self.check_expression_cached(left.argument_expression(self.ast));
                         if self.is_type_usable_as_property_name(prop_type) {
                             let prop_name = self.get_property_name_from_type(prop_type);
                             symbol = self.get_property_of_type(this_type, &prop_name);
@@ -1599,25 +1612,27 @@ impl Checker {
                     if symbol.is_some() {
                         let d = self.sym(symbol).value_declaration;
                         if d.is_some()
-                            && (is_property_declaration(d) || is_property_signature_declaration(d))
-                            && d.type_().is_nil()
-                            && d.initializer().is_nil()
+                            && (is_property_declaration(self.ast, d)
+                                || is_property_signature_declaration(self.ast, d))
+                            && d.type_(self.ast).is_nil()
+                            && d.initializer(self.ast).is_nil()
                         {
                             // No contextual type for 'this.xxx = expr', where xxx is declared as a property with no type annotation or initializer.
                             return TypeId::NIL;
                         }
                     }
-                    let binary_symbol = binary.symbol();
+                    let binary_symbol = binary.symbol(self.ast);
                     if binary_symbol.is_some() {
                         let value_declaration = self.sym(binary_symbol).value_declaration;
-                        if value_declaration.is_some() && value_declaration.type_().is_nil() {
+                        if value_declaration.is_some() && value_declaration.type_(self.ast).is_nil()
+                        {
                             // We have an assignment declaration 'this.xxx = expr' with no (synthetic) type annotation
                             let this_container = self.get_this_container(expr, false, false);
-                            if !is_object_literal_method(this_container) {
+                            if !is_object_literal_method(self.ast, this_container) {
                                 return TypeId::NIL;
                             }
                             // and now for one single case of object literal methods
-                            let name = get_element_or_property_access_name(left);
+                            let name = get_element_or_property_access_name(self.ast, left);
                             if name.is_nil() {
                                 return TypeId::NIL;
                             } else {

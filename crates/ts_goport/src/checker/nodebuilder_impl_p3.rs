@@ -160,7 +160,7 @@ impl Checker {
         }
         if t.is_nil() {
             if symbol.is_nil() {
-                if is_variable_like(declaration) {
+                if is_variable_like(self.ast, declaration) {
                     t = self.get_type_for_variable_like_declaration(
                         declaration,
                         false,
@@ -178,7 +178,7 @@ impl Checker {
                 if t.is_nil() {
                     let mapper = nb_ctx(b, |c| c.mapper);
                     if self.sym(symbol).flags.intersects(SymbolFlags::ACCESSOR)
-                        && declaration.kind() == SyntaxKind::SetAccessor
+                        && declaration.kind(self.ast) == SyntaxKind::SetAccessor
                     {
                         let write_type = self.get_write_type_of_symbol(symbol);
                         t = self.instantiate_type(write_type, mapper);
@@ -200,14 +200,14 @@ impl Checker {
 
         // ts#64649, Go N' nodebuilderimpl.go:2287: the checker method, not the emit resolver.
         let requires_adding_undefined = declaration.is_some()
-            && (is_parameter_declaration(declaration)
-                || is_property_signature_declaration(declaration)
-                || is_property_declaration(declaration))
+            && (is_parameter_declaration(self.ast, declaration)
+                || is_property_signature_declaration(self.ast, declaration)
+                || is_property_declaration(self.ast, declaration))
             && {
                 let enclosing_declaration = nb_ctx(b, |c| c.enclosing_declaration);
                 self.requires_adding_implicit_undefined(declaration, symbol, enclosing_declaration)
             };
-        let add_undefined_for_parameter = requires_adding_undefined && is_parameter_declaration(declaration) /*|| ast.IsJSDocParameterTag(declaration)*/;
+        let add_undefined_for_parameter = requires_adding_undefined && is_parameter_declaration(self.ast, declaration) /*|| ast.IsJSDocParameterTag(declaration)*/;
         if add_undefined_for_parameter {
             t = self.get_optional_type(t, false);
         }
@@ -222,7 +222,7 @@ impl Checker {
                     .sym(symbol)
                     .declarations
                     .iter()
-                    .any(|&d| get_source_file_of_node(d) == enclosing_file))
+                    .any(|&d| get_source_file_of_node(self.ast, d) == enclosing_file))
         {
             nb_ctx_mut(b, |c| {
                 c.flags = c.flags | NodeBuilderFlags::ALLOW_UNIQUE_ES_SYMBOL_TYPE
@@ -235,9 +235,9 @@ impl Checker {
             && try_reuse
             && enclosing_declaration.is_some()
             && declaration.is_some()
-            && (is_accessor(declaration)
-                || (has_inferred_type(declaration)
-                    && !node_is_synthesized(declaration)
+            && (is_accessor(self.ast, declaration)
+                || (has_inferred_type(self.ast, declaration)
+                    && !node_is_synthesized(self.ast, declaration)
                     && !self
                         .ty(t)
                         .object_flags()
@@ -250,13 +250,13 @@ impl Checker {
             let pc = nb_pc(b);
             // PORT: Go `pt == nil` checks are dropped. The pseudochecker returns
             // `Rc<PseudoType>`, which is never nil (Go returns nil only after debug.Fail).
-            let mut pt = if is_accessor(declaration) {
+            let mut pt = if is_accessor(self.ast, declaration) {
                 pc.get_type_of_accessor(&self.symbols, declaration)
             } else {
                 pc.get_type_of_declaration(&self.symbols, declaration)
             };
             if pt.kind == PseudoTypeKind::NO_RESULT
-                && is_binary_expression(declaration)
+                && is_binary_expression(self.ast, declaration)
                 && symbol.is_some()
             {
                 let decl = self
@@ -264,7 +264,7 @@ impl Checker {
                     .declarations
                     .iter()
                     .copied()
-                    .find(|&d| has_type_annotation(d));
+                    .find(|&d| has_type_annotation(self.ast, d));
                 if let Some(decl) = decl {
                     // Binary expressions have a first-in-wins type annotation system. The first one with an annotation supplies the type for the rest.
                     pt = pc.get_type_of_declaration(&self.symbols, decl);
@@ -272,10 +272,10 @@ impl Checker {
             }
             let report_errors = !nb_ctx(b, |c| c.suppress_report_inference_fallback);
             let is_optional_annotated = !requires_adding_undefined
-                && (is_parameter_declaration(declaration)
-                    || is_property_signature_declaration(declaration)
-                    || is_property_declaration(declaration))
-                && is_optional_declaration(declaration);
+                && (is_parameter_declaration(self.ast, declaration)
+                    || is_property_signature_declaration(self.ast, declaration)
+                    || is_property_declaration(self.ast, declaration))
+                && is_optional_declaration(self.ast, declaration);
             if self.pseudo_type_equivalent_to_type(b, &pt, t, is_optional_annotated, report_errors)
             {
                 // !!! TODO: If annotated type node is a reference with insufficient type arguments, we should still fall back to type serialization
@@ -307,7 +307,7 @@ impl Checker {
                         should_add_undefined = !self.contains_non_missing_undefined_type(ptt);
                     } else {
                         should_add_undefined =
-                            !pseudochecker::could_already_refer_to_undefined_type(&pt);
+                            !pseudochecker::could_already_refer_to_undefined_type(self.ast, &pt);
                     }
                 }
                 if should_add_undefined {
@@ -440,10 +440,10 @@ impl Checker {
         enclosing_declaration: Node,
     ) {
         // get symbol of the first identifier of the entityName
-        let first_identifier = get_first_identifier(access_expression);
+        let first_identifier = get_first_identifier(self.ast, access_expression);
         let name = self.resolve_name(
             enclosing_declaration,
-            first_identifier.text(),
+            first_identifier.text(self.ast),
             SymbolFlags::VALUE | SymbolFlags::EXPORT_VALUE,
             None, /*nameNotFoundMessage*/
             true, /*isUse*/
@@ -455,7 +455,7 @@ impl Checker {
             // Name does not resolve at target location, track symbol at dest location (should be inaccessible)
             let fallback = self.resolve_name(
                 first_identifier,
-                first_identifier.text(),
+                first_identifier.text(self.ast),
                 SymbolFlags::VALUE | SymbolFlags::EXPORT_VALUE,
                 None, /*nameNotFoundMessage*/
                 true, /*isUse*/
@@ -495,19 +495,19 @@ impl Checker {
 
     // Go: checker/nodebuilderimpl.go:2493 isStringNamed
     pub fn is_string_named(&mut self, _b: &Rc<RefCell<NodeBuilderImpl>>, d: Node) -> bool {
-        let name = get_name_of_declaration(d);
+        let name = get_name_of_declaration(self.ast, d);
         if name.is_nil() {
             return false;
         }
-        if is_computed_property_name(name) {
-            let t = self.check_expression(name.expression());
+        if is_computed_property_name(self.ast, name) {
+            let t = self.check_expression(name.expression(self.ast));
             return self.ty(t).flags.intersects(TypeFlags::STRING_LIKE);
         }
-        if is_element_access_expression(name) {
-            let t = self.check_expression(name.argument_expression());
+        if is_element_access_expression(self.ast, name) {
+            let t = self.check_expression(name.argument_expression(self.ast));
             return self.ty(t).flags.intersects(TypeFlags::STRING_LIKE);
         }
-        is_string_literal(name)
+        is_string_literal(self.ast, name)
     }
 
     // Go: checker/nodebuilderimpl.go:2509 isSingleQuotedStringNamed
@@ -516,10 +516,12 @@ impl Checker {
         _b: &Rc<RefCell<NodeBuilderImpl>>,
         d: Node,
     ) -> bool {
-        let name = get_name_of_declaration(d);
+        let name = get_name_of_declaration(self.ast, d);
         name.is_some()
-            && is_string_literal(name)
-            && name.token_flags().intersects(TokenFlags::SINGLE_QUOTE)
+            && is_string_literal(self.ast, name)
+            && name
+                .token_flags(self.ast)
+                .intersects(TokenFlags::SINGLE_QUOTE)
     }
 
     // Go: checker/nodebuilderimpl.go:2514 getPropertyNameNodeForSymbol
@@ -532,8 +534,8 @@ impl Checker {
         // For hash-private names, clone the original private identifier from the declaration
         let value_declaration = self.sym(symbol).value_declaration;
         if value_declaration.is_some() {
-            let decl_name = value_declaration.name();
-            if decl_name.is_some() && is_private_identifier(decl_name) {
+            let decl_name = value_declaration.name(self.ast);
+            if decl_name.is_some() && is_private_identifier(self.ast, decl_name) {
                 return nb_e(b).factory().deep_clone_node(decl_name);
             }
         }
@@ -718,22 +720,25 @@ impl Checker {
             if !self.sym(property_symbol).declarations.is_empty() {
                 let decl = self.sym(property_symbol).declarations[0];
                 if self.has_late_bindable_name(decl) {
-                    if is_binary_expression(decl) {
-                        let name = get_name_of_declaration(decl);
+                    if is_binary_expression(self.ast, decl) {
+                        let name = get_name_of_declaration(self.ast, decl);
                         if name.is_some()
-                            && is_element_access_expression(name)
-                            && is_property_access_entity_name_expression(name.argument_expression())
+                            && is_element_access_expression(self.ast, name)
+                            && is_property_access_entity_name_expression(
+                                self.ast,
+                                name.argument_expression(self.ast),
+                            )
                         {
                             self.track_computed_name(
                                 b,
-                                name.argument_expression(),
+                                name.argument_expression(self.ast),
                                 save_enclosing_declaration,
                             );
                         }
                     } else {
                         self.track_computed_name(
                             b,
-                            decl.name().expression(),
+                            decl.name(self.ast).expression(self.ast),
                             save_enclosing_declaration,
                         );
                     }
@@ -764,9 +769,9 @@ impl Checker {
         // PORT: the name of every private identifier symbol of a class holds
         // the key of its class, where Go's holds the class's symbol id
         // (`go_private_name`), so its Go length comes from the Go name.
-        let name = symbol_name_str(&self.symbols, property_symbol);
+        let name = symbol_name_str(self.ast, &self.symbols, property_symbol);
         let name_length = if name.starts_with(INTERNAL_SYMBOL_NAME_PREFIX)
-            && let Some(go_name) = go_private_name(&self.symbols, property_symbol)
+            && let Some(go_name) = go_private_name(self.ast, &self.symbols, property_symbol)
         {
             go_len(&go_name)
         } else {
@@ -784,6 +789,7 @@ impl Checker {
             let write_type = self.get_write_type_of_symbol(property_symbol);
             if !self.is_error_type(property_type) && !self.is_error_type(write_type) {
                 let prop_declaration = get_declaration_of_kind(
+                    self.ast,
                     &self.symbols,
                     property_symbol,
                     SyntaxKind::PropertyDeclaration,
@@ -797,6 +803,7 @@ impl Checker {
                         .get_by_id(&self.symbols, property_symbol)
                         .mapper;
                     let getter_declaration = get_declaration_of_kind(
+                        self.ast,
                         &self.symbols,
                         property_symbol,
                         SyntaxKind::GetAccessor,
@@ -821,6 +828,7 @@ impl Checker {
                         type_elements.push(getter);
                     }
                     let setter_declaration = get_declaration_of_kind(
+                        self.ast,
                         &self.symbols,
                         property_symbol,
                         SyntaxKind::SetAccessor,
@@ -848,9 +856,9 @@ impl Checker {
                 } else if parent_is_class
                     && prop_declaration.is_some()
                     && prop_declaration
-                        .modifier_nodes()
+                        .modifier_nodes(self.ast)
                         .iter()
-                        .any(|m| m.kind() == SyntaxKind::AccessorKeyword)
+                        .any(|m| m.kind(self.ast) == SyntaxKind::AccessorKeyword)
                 {
                     let fake_getter_signature = self.new_signature(
                         SignatureFlags::NONE,
@@ -1110,7 +1118,7 @@ impl Checker {
                     .get_declaration_modifier_flags_from_symbol(property_symbol)
                     .intersects(ModifierFlags::PRIVATE | ModifierFlags::PROTECTED)
                 {
-                    let name = go_symbol_name(&self.symbols, property_symbol);
+                    let name = go_symbol_name(self.ast, &self.symbols, property_symbol);
                     tracker_report_private_in_base_of_class_expression(self, b, &name);
                 }
                 if self.is_private_identifier_symbol(property_symbol) {
@@ -1119,11 +1127,13 @@ impl Checker {
                     // object literal `#x`).
                     let value_declaration = self.sym(property_symbol).value_declaration;
                     let name = if value_declaration.is_some()
-                        && is_private_identifier_class_element_declaration(value_declaration)
-                    {
-                        symbol_name(&self.symbols, property_symbol)
+                        && is_private_identifier_class_element_declaration(
+                            self.ast,
+                            value_declaration,
+                        ) {
+                        symbol_name(self.ast, &self.symbols, property_symbol)
                     } else {
-                        go_symbol_name(&self.symbols, property_symbol)
+                        go_symbol_name(self.ast, &self.symbols, property_symbol)
                     };
                     tracker_report_private_in_base_of_class_expression(self, b, &name);
                 }
@@ -1293,8 +1303,11 @@ impl Checker {
             && self.sym(symbol).flags.intersects(SymbolFlags::TYPE_LITERAL)
             && !self.sym(symbol).declarations.is_empty()
         {
-            let node = walk_up_parenthesized_types(self.sym(symbol).declarations[0].parent());
-            if is_type_alias_declaration(node) {
+            let node = walk_up_parenthesized_types(
+                self.ast,
+                self.sym(symbol).declarations[0].parent(self.ast),
+            );
+            if is_type_alias_declaration(self.ast, node) {
                 return self.get_symbol_of_declaration(node);
             }
         }
@@ -1315,8 +1328,11 @@ impl Checker {
             && is_identifier_text(&self.sym(symbol).name, LanguageVariant::STANDARD)
         {
             for &declaration in &declarations {
-                if is_static(declaration)
-                    && !self.is_late_bindable_index_signature(get_name_of_declaration(declaration))
+                if is_static(self.ast, declaration)
+                    && !self.is_late_bindable_index_signature(get_name_of_declaration(
+                        self.ast,
+                        declaration,
+                    ))
                 {
                     is_static_method_symbol = true;
                     break;
@@ -1330,20 +1346,39 @@ impl Checker {
                 is_non_local_function_symbol = true;
             } else {
                 for &declaration in &declarations {
-                    let parent_kind = declaration.parent().kind();
+                    let parent_kind = declaration.parent(self.ast).kind(self.ast);
                     if parent_kind == SyntaxKind::SourceFile
                         || parent_kind == SyntaxKind::ModuleBlock
                     {
                         is_non_local_function_symbol = true;
                         break;
                     }
-                    if is_function_expression_or_arrow_function(declaration)
-                        && is_variable_declaration(declaration.parent())
-                        && is_variable_declaration_list(declaration.parent().parent())
-                        && is_variable_statement(declaration.parent().parent().parent())
-                        && declaration.parent().parent().parent().parent().is_some()
+                    if is_function_expression_or_arrow_function(self.ast, declaration)
+                        && is_variable_declaration(self.ast, declaration.parent(self.ast))
+                        && is_variable_declaration_list(
+                            self.ast,
+                            declaration.parent(self.ast).parent(self.ast),
+                        )
+                        && is_variable_statement(
+                            self.ast,
+                            declaration
+                                .parent(self.ast)
+                                .parent(self.ast)
+                                .parent(self.ast),
+                        )
+                        && declaration
+                            .parent(self.ast)
+                            .parent(self.ast)
+                            .parent(self.ast)
+                            .parent(self.ast)
+                            .is_some()
                         && matches!(
-                            declaration.parent().parent().parent().parent().kind(),
+                            declaration
+                                .parent(self.ast)
+                                .parent(self.ast)
+                                .parent(self.ast)
+                                .parent(self.ast)
+                                .kind(self.ast),
                             SyntaxKind::SourceFile | SyntaxKind::ModuleBlock
                         )
                     {
@@ -1358,10 +1393,11 @@ impl Checker {
             let value_declaration = self.sym(symbol).value_declaration;
             if is_function_expression_symbol
                 && value_declaration.is_some()
-                && value_declaration.parent().is_some()
-                && value_declaration.parent() != nb_ctx(b, |c| c.enclosing_declaration)
+                && value_declaration.parent(self.ast).is_some()
+                && value_declaration.parent(self.ast) != nb_ctx(b, |c| c.enclosing_declaration)
             {
-                symbol = self.get_merged_symbol(value_declaration.parent().symbol());
+                symbol =
+                    self.get_merged_symbol(value_declaration.parent(self.ast).symbol(self.ast));
             }
             // typeof is allowed only for static/non local functions
             let flags = nb_ctx(b, |c| c.flags);
@@ -1404,12 +1440,12 @@ impl Checker {
             && !{
                 let value_declaration = self.sym(symbol).value_declaration;
                 value_declaration.is_some()
-                    && is_class_like(value_declaration)
+                    && is_class_like(self.ast, value_declaration)
                     && nb_ctx(b, |c| {
                         c.flags
                             .intersects(NodeBuilderFlags::WRITE_CLASS_EXPRESSION_AS_TYPE_LITERAL)
                     })
-                    && (!is_class_declaration(value_declaration) || {
+                    && (!is_class_declaration(self.ast, value_declaration) || {
                         let enclosing_declaration = nb_ctx(b, |c| c.enclosing_declaration);
                         self.is_symbol_accessible(
                             symbol,
@@ -1455,7 +1491,7 @@ impl Checker {
                 // ErrAlias<number> = typeof Err<number> = typeof ErrImpl & (<number>() => number)
                 // The problem is each constituent of the intersection will be associated with typeof Err<number>
                 // And when extracting a type for typeof ErrImpl from typeof Err<number> does not make sense.
-                if is_type_query_node(existing)
+                if is_type_query_node(self.ast, existing)
                     && self.nb_get_type_from_type_node(b, existing, false) == t
                 {
                     // Guard against unbounded recursion when the existing typeof node fails to be reused
@@ -1562,7 +1598,7 @@ impl Checker {
         no_mapped_types: bool,
     ) -> TypeId {
         // !!! noMappedTypes optional param support
-        if node.parent().is_nil() {
+        if node.parent(self.ast).is_nil() {
             return self.error_type;
         }
         let t = self.get_type_from_type_node(node);
@@ -1657,10 +1693,12 @@ impl Checker {
             let instantiated_extends = self.instantiate_type(root_extends_type, new_mapper);
             let extends_type_node = self.type_to_type_node(b, instantiated_extends);
             nb_ctx_mut(b, |c| c.infer_type_parameters = save_infer_type_parameters);
-            let true_type = self.nb_get_type_from_type_node(b, root_node.true_type(), false);
+            let true_type =
+                self.nb_get_type_from_type_node(b, root_node.true_type(self.ast), false);
             let true_type = self.instantiate_type(true_type, new_mapper);
             let true_type_node = self.type_to_type_node_or_circularity_elision(b, true_type);
-            let false_type = self.nb_get_type_from_type_node(b, root_node.false_type(), false);
+            let false_type =
+                self.nb_get_type_from_type_node(b, root_node.false_type(self.ast), false);
             let false_type = self.instantiate_type(false_type, new_mapper);
             let false_type_node = self.type_to_type_node_or_circularity_elision(b, false_type);
 
@@ -1675,7 +1713,7 @@ impl Checker {
             // checkType extends infer T extends checkType ? T extends extendsType<T> ? trueType<T> : falseType<T> : never;
             // may also work with `infer ... extends ...` in, but would produce declarations only compatible with the latest TS.
             // PORT: Go `Identifier.Clone(f)` is `f.clone_node`.
-            let new_id = f.clone_node(new_type_variable.type_name());
+            let new_id = f.clone_node(new_type_variable.type_name(self.ast));
             let synthetic_extends_node = f.new_infer_type_node(f.new_type_parameter_declaration(
                 ModifierList::NIL,
                 new_id,
@@ -1727,6 +1765,7 @@ impl Checker {
         type_parameter: TypeId,
     ) -> SymbolId {
         let tp = get_declaration_of_kind(
+            self.ast,
             &self.symbols,
             self.ty(type_parameter).symbol,
             SyntaxKind::TypeParameter,
@@ -1735,7 +1774,7 @@ impl Checker {
         // if ast.IsJSDocTemplateTag(tp.Parent) {
         // 	host = getEffectiveContainerForJSDocTemplateTag(tp.Parent)
         // } else {
-        let host = tp.parent();
+        let host = tp.parent(self.ast);
         // }
         if host.is_nil() {
             return SymbolId::NIL;
@@ -1797,7 +1836,7 @@ impl Checker {
                     // PORT: Go assigns into `tupleConstituentNodes.Nodes[i]`. Parsed
                     // node lists are immutable here, so the nodes are copied,
                     // changed and put into a new list.
-                    let mut nodes = tuple_constituent_nodes.nodes().to_vec();
+                    let mut nodes = tuple_constituent_nodes.nodes(self.ast).to_vec();
                     for i in 0..nodes.len() {
                         let flags = element_infos[i].flags;
                         let labeled_element_declaration = element_infos[i].labeled_declaration;
@@ -1887,7 +1926,7 @@ impl Checker {
                 .intersects(NodeBuilderFlags::WRITE_CLASS_EXPRESSION_AS_TYPE_LITERAL)
         }) && {
             let value_declaration = self.sym(self.ty(t).symbol).value_declaration;
-            value_declaration.is_some() && is_class_like(value_declaration)
+            value_declaration.is_some() && is_class_like(self.ast, value_declaration)
         } && {
             let symbol = self.ty(t).symbol;
             let enclosing_declaration = nb_ctx(b, |c| c.enclosing_declaration);
@@ -1986,9 +2025,9 @@ impl Checker {
                     if is_iterable_reference {
                         let reference_node = self.ty(t).as_type_reference().node;
                         if reference_node.is_nil()
-                            || !is_type_reference_node(reference_node)
-                            || reference_node.type_arguments().is_empty()
-                            || reference_node.type_arguments().len() < type_parameter_count
+                            || !is_type_reference_node(self.ast, reference_node)
+                            || reference_node.type_arguments(self.ast).is_empty()
+                            || reference_node.type_arguments(self.ast).len() < type_parameter_count
                         {
                             while type_parameter_count > 0 {
                                 let type_argument = type_arguments[type_parameter_count - 1];

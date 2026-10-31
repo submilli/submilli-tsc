@@ -38,38 +38,40 @@ pub fn project_input(config: &str) -> ProgramInput {
 }
 
 /// A new program version of `config`.
-pub fn load(config: &str) -> &'static GoProgram {
-    try_load_version(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
+pub fn load(ast: &'static Ast, config: &str) -> &'static GoProgram {
+    try_load_version(ast, project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
 }
 
 /// `load` with the checks of `program::try_load_version_checked`.
-pub fn load_checked(config: &str) -> &'static GoProgram {
-    ts_goport::program::try_load_version_checked(project_input(config))
+pub fn load_checked(ast: &'static Ast, config: &str) -> &'static GoProgram {
+    ts_goport::program::try_load_version_checked(ast, project_input(config))
         .unwrap_or_else(|e| panic!("load {config}: {e}"))
 }
 
 /// The report of `p`: the stdout text (port form bytes) and the exit code.
 /// Panics when any unported code was hit.
-pub fn report(p: &'static GoProgram) -> (Vec<u8>, i32) {
-    report_of(p, false)
+pub fn report(ast: &'static Ast, p: &'static GoProgram) -> (Vec<u8>, i32) {
+    report_of(ast, p, false)
 }
 
 /// `report`, then the `--listFiles` names when `list_files`.
-pub fn report_of(p: &'static GoProgram, list_files: bool) -> (Vec<u8>, i32) {
+pub fn report_of(ast: &'static Ast, p: &'static GoProgram, list_files: bool) -> (Vec<u8>, i32) {
     let _scope = enter_program(Some(p));
     let diagnostics = get_diagnostics_of_any_program(
+        ast,
         None,
-        &mut get_bind_diagnostics,
-        &mut get_semantic_diagnostics,
-        &mut get_global_diagnostics,
+        &mut |file| get_bind_diagnostics(ast, file),
+        &mut |file| get_semantic_diagnostics(ast, file),
+        &mut || get_global_diagnostics(ast),
         true,
     );
-    let diagnostics = sort_and_deduplicate_diagnostics(diagnostics);
+    let diagnostics = sort_and_deduplicate_diagnostics(ast, diagnostics);
 
     let cwd = normalize_path(&os_current_dir().expect("current directory"));
     let buffer: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
     let writer: Writer = buffer.clone();
     write_format_diagnostics_to(
+        ast,
         &writer,
         &diagnostics,
         &FormattingOptions {
@@ -82,10 +84,10 @@ pub fn report_of(p: &'static GoProgram, list_files: bool) -> (Vec<u8>, i32) {
     );
     // Go: execute/tsc/emit.go:144 listFiles.
     if list_files {
-        for file in source_files() {
+        for file in source_files(ast) {
             buffer
                 .borrow_mut()
-                .extend_from_slice(format!("{}\n", source_file_file_name(file)).as_bytes());
+                .extend_from_slice(format!("{}\n", source_file_file_name(ast, file)).as_bytes());
         }
     }
     drop(writer);

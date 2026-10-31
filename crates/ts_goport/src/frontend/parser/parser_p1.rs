@@ -142,6 +142,7 @@ impl ParseDiagnostics {
 // field; p5 `override_parent_in_immediate_children` uses `current_parent`
 // directly. `store` is the node store of the file (Go has no store).
 pub struct Parser<'a> {
+    pub(crate) ast: &'static Ast,
     pub scanner: Scanner<'a>,
     pub factory: NodeFactory,
 
@@ -193,10 +194,11 @@ pub struct Parser<'a> {
 // PORT: Go keeps parsers in a `sync.Pool` (`getParser`/`putParser`). A new
 // parser is made for each parse here.
 #[must_use]
-pub fn new_parser<'a>() -> Parser<'a> {
+pub fn new_parser<'a>(ast: &'static Ast) -> Parser<'a> {
     let mut res = Parser {
+        ast,
         scanner: new_scanner(),
-        factory: NodeFactory::new(),
+        factory: NodeFactory::new(ast),
         opts: SourceFileParseOptions::default(),
         source_text: "",
         script_kind: ScriptKind::default(),
@@ -250,8 +252,8 @@ pub fn viable_keyword_suggestions() -> &'static [String] {
 // The store never sets that bit (Go computes the trailing comma from the
 // list ends) and an empty list cannot have a trailing comma.
 #[must_use]
-pub fn is_missing_node_list(list: NodeList) -> bool {
-    !list.is_nil() && list.nodes().is_empty() && list.stored_trailing_comma()
+pub fn is_missing_node_list(ast: &Ast, list: NodeList) -> bool {
+    !list.is_nil() && list.nodes(ast).is_empty() && list.stored_trailing_comma(ast)
 }
 
 // Go: parser.go:135 ParseSourceFile
@@ -262,13 +264,14 @@ pub fn is_missing_node_list(list: NodeList) -> bool {
 // it while it runs.
 #[must_use]
 pub fn parse_source_file(
+    ast: &'static Ast,
     opts: &SourceFileParseOptions,
     source_text: impl Into<FileText>,
     script_kind: ScriptKind,
 ) -> ParsedSourceFile {
     let source_text: FileText = source_text.into();
     let jsdoc_cut_text = OnceCell::new();
-    let mut p = new_parser();
+    let mut p = new_parser(ast);
     p.initialize_state(opts, &source_text, script_kind);
     p.jsdoc_cut_text = Some(&jsdoc_cut_text);
     // lsshells M3c: each version of an edited file is a new parse, so a
@@ -309,18 +312,20 @@ pub struct DetachedParse {
 // order, so a worker parse gets its id only when the loader asks for it.
 #[must_use]
 pub fn parse_source_file_detached(
+    ast: &'static Ast,
     job: usize,
     opts: &SourceFileParseOptions,
     source_text: impl Into<FileText>,
     script_kind: ScriptKind,
 ) -> DetachedParse {
-    parse_source_file_detached_reading(job, opts, source_text, script_kind, |_| ()).0
+    parse_source_file_detached_reading(ast, job, opts, source_text, script_kind, |_| ()).0
 }
 
 /// `parse_source_file_detached`, and what `read` reads of the parse while
 /// its nodes are on this thread.
 #[must_use]
 pub fn parse_source_file_detached_reading<R>(
+    ast: &'static Ast,
     job: usize,
     opts: &SourceFileParseOptions,
     source_text: impl Into<FileText>,
@@ -329,7 +334,7 @@ pub fn parse_source_file_detached_reading<R>(
 ) -> (DetachedParse, R) {
     let source_text: FileText = source_text.into();
     let jsdoc_cut_text = OnceCell::new();
-    let mut p = new_parser();
+    let mut p = new_parser(ast);
     p.initialize_state(opts, &source_text, script_kind);
     p.jsdoc_cut_text = Some(&jsdoc_cut_text);
     // As in `parse_source_file`.
@@ -340,16 +345,20 @@ pub fn parse_source_file_detached_reading<R>(
         Box::leak(opts.file_name.clone().into_boxed_str())
     };
     // Drop what a parse that panicked left on this thread.
-    let _ = take_detached_file_store();
+    let _ = take_detached_file_store(ast);
     p.store = new_detached_file_store(job, file_name, source_text.clone());
     reset_module_indicator_options_read();
     p.skip_go_string_marker_scans();
     let file = p.parse_into_store();
-    let import_specifiers = file.imports.iter().map(|n| n.text().to_string()).collect();
+    let import_specifiers = file
+        .imports
+        .iter()
+        .map(|n| n.text(ast).to_string())
+        .collect();
     let read = read(&file);
     let parse = DetachedParse {
         file,
-        store: take_detached_file_store().expect("the detached store of the parse"),
+        store: take_detached_file_store(ast).expect("the detached store of the parse"),
         read_module_indicator_options: module_indicator_options_read(),
         import_specifiers,
     };
@@ -362,6 +371,7 @@ pub fn parse_source_file_detached_reading<R>(
 /// indicator options than `opts` has.
 #[must_use]
 pub fn adopt_detached_parse(
+    ast: &Ast,
     parse: DetachedParse,
     opts: &SourceFileParseOptions,
 ) -> ParsedSourceFile {
@@ -372,7 +382,7 @@ pub fn adopt_detached_parse(
     file.remap_store(remap);
     file.parse_options = opts.clone();
     if file.has_lazy_js_doc {
-        set_file_store_lazy_js_doc(file.store, &file.parse_options, file.script_kind);
+        set_file_store_lazy_js_doc(ast, file.store, &file.parse_options, file.script_kind);
     }
     file
 }
@@ -381,14 +391,14 @@ impl<'a> Parser<'a> {
     /// The part of Go `ParseSourceFile` after `initializeState`, for the
     /// store in `self.store`. Freezes the store at the end.
     fn parse_into_store(&mut self) -> ParsedSourceFile {
-        self.factory = NodeFactory::for_file(self.store);
+        self.factory = NodeFactory::for_file(self.ast, self.store);
         self.next_token();
         let result = if self.script_kind == ScriptKind::JSON {
             self.parse_json_text()
         } else {
             self.parse_source_file_worker()
         };
-        freeze_file_store(self.store);
+        freeze_file_store(self.ast, self.store);
         result
     }
 
@@ -469,12 +479,12 @@ impl<'a> Parser<'a> {
             self.store,
             node,
             self.opts.clone(),
-            file_store_text(self.store),
+            file_store_text(self.ast, self.store),
             eof,
         );
-        let first = result.statements().nodes();
+        let first = result.statements(self.ast).nodes(self.ast);
         if !first.is_empty() {
-            self.validate_json_value(&result, first.get(0).expression());
+            self.validate_json_value(&result, first.get(0).expression(self.ast));
         }
         self.finish_source_file(&mut result, false);
         result
@@ -485,7 +495,7 @@ impl<'a> Parser<'a> {
         if value_expression.is_nil() {
             return;
         }
-        match value_expression.kind() {
+        match value_expression.kind(self.ast) {
             SyntaxKind::TrueKeyword
             | SyntaxKind::FalseKeyword
             | SyntaxKind::NullKeyword
@@ -493,10 +503,10 @@ impl<'a> Parser<'a> {
                 return;
             }
             SyntaxKind::StringLiteral => {
-                if !is_double_quoted_string(value_expression) {
+                if !is_double_quoted_string(self.ast, value_expression) {
                     let d = new_diagnostic(
                         source_file.root,
-                        get_error_span_for_node(self.source_text, value_expression),
+                        get_error_span_for_node(self.ast, self.source_text, value_expression),
                         diag::String_literal_with_double_quotes_expected,
                         args![],
                     );
@@ -505,8 +515,9 @@ impl<'a> Parser<'a> {
                 return;
             }
             SyntaxKind::PrefixUnaryExpression => {
-                if value_expression.operator() == SyntaxKind::MinusToken
-                    && value_expression.operand().kind() == SyntaxKind::NumericLiteral
+                if value_expression.operator(self.ast) == SyntaxKind::MinusToken
+                    && value_expression.operand(self.ast).kind(self.ast)
+                        == SyntaxKind::NumericLiteral
                 {
                     return;
                 }
@@ -517,7 +528,7 @@ impl<'a> Parser<'a> {
                 return;
             }
             SyntaxKind::ArrayLiteralExpression => {
-                for element in value_expression.elements().iter() {
+                for element in value_expression.elements(self.ast).iter() {
                     self.validate_json_value(source_file, element);
                 }
                 return;
@@ -526,7 +537,7 @@ impl<'a> Parser<'a> {
         }
         let d = new_diagnostic(
             source_file.root,
-            get_error_span_for_node(self.source_text, value_expression),
+            get_error_span_for_node(self.ast, self.source_text, value_expression),
             diag::Property_value_can_only_be_string_literal_numeric_literal_true_false_null_object_literal_or_array_literal,
             args![],
         );
@@ -536,28 +547,28 @@ impl<'a> Parser<'a> {
     // Go: parser.go:269 validateJsonObjectLiteral
     /// validateJsonObjectLiteral validates properties of a JSON object literal.
     pub fn validate_json_object_literal(&mut self, source_file: &ParsedSourceFile, node: Node) {
-        for element in node.properties().iter() {
-            if element.kind() != SyntaxKind::PropertyAssignment {
+        for element in node.properties(self.ast).iter() {
+            if element.kind(self.ast) != SyntaxKind::PropertyAssignment {
                 let d = new_diagnostic(
                     source_file.root,
-                    get_error_span_for_node(self.source_text, element),
+                    get_error_span_for_node(self.ast, self.source_text, element),
                     diag::Property_assignment_expected,
                     args![],
                 );
                 self.diagnostics.borrow_mut().diagnostics.push(d);
                 continue;
             }
-            let name = element.name();
-            if !name.is_nil() && !is_double_quoted_string(name) {
+            let name = element.name(self.ast);
+            if !name.is_nil() && !is_double_quoted_string(self.ast, name) {
                 let d = new_diagnostic(
                     source_file.root,
-                    get_error_span_for_node(self.source_text, name),
+                    get_error_span_for_node(self.ast, self.source_text, name),
                     diag::String_literal_with_double_quotes_expected,
                     args![],
                 );
                 self.diagnostics.borrow_mut().diagnostics.push(d);
             }
-            self.validate_json_value(source_file, element.initializer());
+            self.validate_json_value(source_file, element.initializer(self.ast));
         }
     }
 
@@ -772,7 +783,7 @@ impl<'a> Parser<'a> {
         let end_js_doc = self.jsdoc_scanner_info();
         let eof = self.parse_token_node();
         self.with_js_doc(eof, end_js_doc);
-        if eof.kind() != SyntaxKind::EndOfFile {
+        if eof.kind(self.ast) != SyntaxKind::EndOfFile {
             panic!("Expected end of file token from scanner.");
         }
         let list = self.new_node_list(TextRange::new(pos, end), &statements);
@@ -784,7 +795,7 @@ impl<'a> Parser<'a> {
             self.store,
             node,
             self.opts.clone(),
-            file_store_text(self.store),
+            file_store_text(self.ast, self.store),
             eof,
         );
         self.finish_source_file(&mut result, is_declaration_file);
@@ -805,7 +816,7 @@ impl<'a> Parser<'a> {
                 self.finish_source_file(&mut result, is_declaration_file);
             }
         }
-        collect_external_module_references(&mut result);
+        collect_external_module_references(self.ast, &mut result);
         result
     }
 
@@ -818,19 +829,32 @@ impl<'a> Parser<'a> {
         result.diagnostics = attach_file_to_diagnostics(diagnostics, result.root);
         result.is_declaration_file = is_declaration_file;
         result.script_kind = self.script_kind;
-        set_node_flags(result.root, result.root.flags() | self.source_flags);
+        set_node_flags(
+            self.ast,
+            result.root,
+            result.root.flags(self.ast) | self.source_flags,
+        );
         result.node_count = self.factory.node_count();
         result.text_count = self.factory.text_count();
         result.identifier_count = self.identifier_count;
         result.jsdoc_cache = self.create_js_doc_cache();
-        set_file_store_js_doc_cache(result.store, &result.jsdoc_cache);
-        set_file_store_parse_fields(result.store, &result.diagnostics);
+        set_file_store_js_doc_cache(self.ast, result.store, &result.jsdoc_cache);
+        set_file_store_parse_fields(self.ast, result.store, &result.diagnostics);
         // Enable lazy JSDoc parsing on demand
         result.has_lazy_js_doc = true;
         // PORT: node reads before a program use the store (see
         // `resolve_file_store_js_doc`).
-        set_file_store_lazy_js_doc(result.store, &result.parse_options, result.script_kind);
-        set_external_module_indicator(result, self.opts.external_module_indicator_options);
+        set_file_store_lazy_js_doc(
+            self.ast,
+            result.store,
+            &result.parse_options,
+            result.script_kind,
+        );
+        set_external_module_indicator(
+            self.ast,
+            result,
+            self.opts.external_module_indicator_options,
+        );
     }
 
     // Go: parser.go:489 createJSDocCache
@@ -853,7 +877,9 @@ impl<'a> Parser<'a> {
         self.statement_has_await_identifier = false;
         let statement = self.parse_statement();
         if self.statement_has_await_identifier
-            && !statement.flags().intersects(NodeFlags::AWAIT_CONTEXT)
+            && !statement
+                .flags(self.ast)
+                .intersects(NodeFlags::AWAIT_CONTEXT)
         {
             if self.possible_await_spans.last() != Some(&i) {
                 self.possible_await_spans.push(i);
@@ -870,7 +896,7 @@ impl<'a> Parser<'a> {
         if self.possible_await_spans.len() % 2 == 1 {
             panic!("possibleAwaitSpans malformed: odd number of indices, not paired into spans.");
         }
-        let source_statements = source_file.statements().nodes().to_vec();
+        let source_statements = source_file.statements(self.ast).nodes(self.ast).to_vec();
         let mut statements: Vec<Node> = Vec::new();
         let saved_parse_diagnostics =
             std::mem::take(&mut self.diagnostics.borrow_mut().diagnostics);
@@ -888,11 +914,11 @@ impl<'a> Parser<'a> {
             // append all diagnostics associated with the copied range
             let diagnostic_start = saved_parse_diagnostics
                 .iter()
-                .position(|d| d.pos >= prev_statement.pos());
+                .position(|d| d.pos >= prev_statement.pos(self.ast));
             if let Some(diagnostic_start) = diagnostic_start {
                 let diagnostic_end = saved_parse_diagnostics[diagnostic_start..]
                     .iter()
-                    .position(|d| d.pos >= next_statement.pos());
+                    .position(|d| d.pos >= next_statement.pos(self.ast));
                 let slice = match diagnostic_end {
                     Some(diagnostic_end) => {
                         &saved_parse_diagnostics
@@ -909,7 +935,7 @@ impl<'a> Parser<'a> {
             let mut state = self.mark();
             // reparse all statements between start and pos. We skip existing diagnostics for the same range and allow the parser to generate new ones.
             self.context_flags |= NodeFlags::AWAIT_CONTEXT;
-            self.scanner.reset_pos(next_statement.pos());
+            self.scanner.reset_pos(next_statement.pos(self.ast));
             self.next_token();
 
             after_await_statement = self.possible_await_spans[i + 1] as usize;
@@ -922,11 +948,11 @@ impl<'a> Parser<'a> {
                 }
                 if after_await_statement < source_statements.len() {
                     let last_await_statement = source_statements[after_await_statement - 1];
-                    if statement.end() == last_await_statement.end() {
+                    if statement.end(self.ast) == last_await_statement.end(self.ast) {
                         // done reparsing this section
                         break;
                     }
-                    if statement.end() > last_await_statement.end() {
+                    if statement.end(self.ast) > last_await_statement.end(self.ast) {
                         // we ate into the next statement, so we must continue reparsing the next span
                         i += 2;
                         if i < self.possible_await_spans.len() {
@@ -952,7 +978,7 @@ impl<'a> Parser<'a> {
             // append all diagnostics associated with the copied range
             let diagnostic_start = saved_parse_diagnostics
                 .iter()
-                .position(|d| d.pos >= prev_statement.pos());
+                .position(|d| d.pos >= prev_statement.pos(self.ast));
             if let Some(diagnostic_start) = diagnostic_start {
                 self.diagnostics
                     .borrow_mut()
@@ -961,7 +987,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let loc = source_file.statements().loc();
+        let loc = source_file.statements(self.ast).loc(self.ast);
         let list = self.new_node_list(loc, &statements);
         let result = self.factory.new_parsed_source_file(
             source_file.parse_options(),
@@ -970,7 +996,7 @@ impl<'a> Parser<'a> {
             source_file.end_of_file_token,
         );
         for s in statements {
-            set_node_parent(s, result); // force (re)set parent to reparsed source file
+            set_node_parent(self.ast, s, result); // force (re)set parent to reparsed source file
         }
         result
     }
@@ -1115,7 +1141,7 @@ impl<'a> Parser<'a> {
     // marker bit set and leaked like every other list
     // (`NodeList::with_missing_marker`).
     pub fn create_missing_list(&mut self) -> NodeList {
-        self.parse_empty_node_list().with_missing_marker()
+        self.parse_empty_node_list().with_missing_marker(self.ast)
     }
 
     // Go: parser.go:731 abortParsingListOrMoveToNextToken
@@ -1712,15 +1738,19 @@ impl<'a> Parser<'a> {
             false, /*permitConstAsModifier*/
             false, /*stopOnStartOfClassStaticBlock*/
         );
-        let is_ambient = modifiers.is_some() && modifiers.nodes().iter().any(is_declare_modifier);
+        let is_ambient = modifiers.is_some()
+            && modifiers
+                .nodes(self.ast)
+                .iter()
+                .any(|n| is_declare_modifier(self.ast, n));
         if is_ambient {
             // !!! incremental parsing
             // node := p.tryReuseAmbientDeclaration(pos)
             // if node {
             // 	return node
             // }
-            for m in modifiers.nodes().iter() {
-                set_node_flags(m, m.flags() | NodeFlags::AMBIENT);
+            for m in modifiers.nodes(self.ast).iter() {
+                set_node_flags(self.ast, m, m.flags(self.ast) | NodeFlags::AMBIENT);
             }
             let save_context_flags = self.context_flags;
             self.set_context_flags(NodeFlags::AMBIENT, true);
@@ -2122,18 +2152,18 @@ fn scan_error(
 
 // Go: parser.go:227 getErrorSpanForNode
 #[must_use]
-pub fn get_error_span_for_node(source_text: &str, node: Node) -> TextRange {
-    let mut pos = node.pos();
-    if !node_is_missing(node) {
+pub fn get_error_span_for_node(ast: &Ast, source_text: &str, node: Node) -> TextRange {
+    let mut pos = node.pos(ast);
+    if !node_is_missing(ast, node) {
         pos = skip_trivia(source_text, pos);
     }
-    TextRange::new(pos, node.end())
+    TextRange::new(pos, node.end(ast))
 }
 
 // Go: parser.go:264 isDoubleQuotedString
 #[must_use]
-pub fn is_double_quoted_string(node: Node) -> bool {
-    is_string_literal(node) && !node.token_flags().intersects(TokenFlags::SINGLE_QUOTE)
+pub fn is_double_quoted_string(ast: &Ast, node: Node) -> bool {
+    is_string_literal(ast, node) && !node.token_flags(ast).intersects(TokenFlags::SINGLE_QUOTE)
 }
 
 // Go: parser.go:341 ParserState
@@ -2149,21 +2179,23 @@ pub struct ParserState<'a> {
 
 // Go: parser.go:1193 isDeclareModifier
 #[must_use]
-pub fn is_declare_modifier(modifier: Node) -> bool {
-    modifier.kind() == SyntaxKind::DeclareKeyword
+pub fn is_declare_modifier(ast: &Ast, modifier: Node) -> bool {
+    modifier.kind(ast) == SyntaxKind::DeclareKeyword
 }
 
 #[cfg(test)]
 mod debug_site_tests {
     use super::new_parser;
+    use crate::ast::Ast;
     use crate::core::go_panic_text;
 
     // Go `isInSomeParsingContext` (parser.go:744) runs
     // `debug.Assert(p.parsingContexts != 0, "Missing parsing context")`.
     #[test]
     fn missing_parsing_context_is_a_go_debug_failure() {
+        let ast = Ast::registry();
         let text = go_panic_text(|| {
-            new_parser().is_in_some_parsing_context();
+            new_parser(ast).is_in_some_parsing_context();
         });
         assert_eq!(
             text,

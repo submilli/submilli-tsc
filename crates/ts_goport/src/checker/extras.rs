@@ -51,7 +51,7 @@ impl Checker {
         if flow.file_index() == SYNTHETIC_FLOW_FILE {
             return FlowRef::Synthetic(self.synthetic_flow(flow));
         }
-        flow.get_flow()
+        flow.get_flow(self.ast)
     }
 
     // Go: checker/emitresolver.go:383 isConstEnumOrConstEnumOnlyModule
@@ -85,7 +85,11 @@ mod tests {
 
     /// Runs `f` on the checker of a new program of `text`, and releases the
     /// program after it.
-    fn with_program_checker<R>(text: &str, f: impl FnOnce(&mut Checker) -> R) -> R {
+    fn with_program_checker<R>(
+        ast: &'static Ast,
+        text: &str,
+        f: impl FnOnce(&mut Checker) -> R,
+    ) -> R {
         let dir = std::env::temp_dir().join(format!(
             "flow_owner-{}-{}",
             std::process::id(),
@@ -100,12 +104,13 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
-        let result = crate::program::with_checker(f);
+        let result = crate::program::with_checker(ast, f);
         drop(scope);
         crate::program::release_program(program);
         result
@@ -117,7 +122,8 @@ mod tests {
 
     #[test]
     fn synthetic_flows_are_read_through_their_checker() {
-        with_program_checker("export {};\n", |c| {
+        let ast = Ast::registry();
+        with_program_checker(ast, "export {};\n", |c| {
             let start = new_flow(c, FlowFlags::START, FlowNodeId::NIL);
             let condition = new_flow(c, FlowFlags::TRUE_CONDITION, start);
             assert_eq!(c.flow_ref(start).flags, FlowFlags::START);
@@ -133,7 +139,8 @@ mod tests {
     // reader still holds it.
     #[test]
     fn synthetic_flows_go_with_their_checker() {
-        let (first, held) = with_program_checker("export {};\n", |c| {
+        let ast = Ast::registry();
+        let (first, held) = with_program_checker(ast, "export {};\n", |c| {
             assert!(c.synthetic_flows.is_empty());
             let first = new_flow(c, FlowFlags::START, FlowNodeId::NIL);
             let held = c.flow_ref(first);
@@ -151,10 +158,11 @@ mod tests {
     // checker (`synthetic_flow`).
     #[test]
     fn checkers_of_one_thread_own_separate_synthetic_flows() {
-        let first = with_program_checker("export {};\n", |c| {
+        let ast = Ast::registry();
+        let first = with_program_checker(ast, "export {};\n", |c| {
             new_flow(c, FlowFlags::START, FlowNodeId::NIL)
         });
-        let second = with_program_checker("export {};\n", |c| {
+        let second = with_program_checker(ast, "export {};\n", |c| {
             let id = new_flow(c, FlowFlags::UNREACHABLE, FlowNodeId::NIL);
             assert_eq!(c.flow_ref(id).flags, FlowFlags::UNREACHABLE);
             id
@@ -165,56 +173,65 @@ mod tests {
     #[test]
     #[should_panic(expected = "is past the end of this checker's list")]
     fn a_flow_id_past_the_list_stops_at_the_invariant_site() {
-        with_program_checker("export {};\n", |c| {
+        let ast = Ast::registry();
+        with_program_checker(ast, "export {};\n", |c| {
             let _ = c.synthetic_flow(FlowNodeId::new(SYNTHETIC_FLOW_FILE, 0));
         });
     }
 }
 
 // Go: checker/nodebuilderimpl.go:1194 TryGetModuleSpecifierFromDeclaration
-pub fn try_get_module_specifier_from_declaration(node: Node) -> Node {
-    let res = try_get_module_specifier_from_declaration_worker(node);
-    if res.is_nil() || !is_string_literal(res) {
+pub fn try_get_module_specifier_from_declaration(ast: &Ast, node: Node) -> Node {
+    let res = try_get_module_specifier_from_declaration_worker(ast, node);
+    if res.is_nil() || !is_string_literal(ast, res) {
         return Node::NIL;
     }
     res
 }
 
 // Go: checker/nodebuilderimpl.go:1202 tryGetModuleSpecifierFromDeclarationWorker
-fn try_get_module_specifier_from_declaration_worker(node: Node) -> Node {
-    match node.kind() {
+fn try_get_module_specifier_from_declaration_worker(ast: &Ast, node: Node) -> Node {
+    match node.kind(ast) {
         SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
-            let module_call = find_ancestor(node.initializer(), |n| {
-                is_require_call(n, true /*requireStringLiteralLikeArgument*/) || is_import_call(n)
+            let module_call = find_ancestor(ast, node.initializer(ast), |n| {
+                is_require_call(ast, n, true /*requireStringLiteralLikeArgument*/)
+                    || is_import_call(ast, n)
             });
             if module_call.is_nil() {
                 return Node::NIL;
             }
-            module_call.arguments().get(0)
+            module_call.arguments(ast).get(0)
         }
         SyntaxKind::ImportDeclaration
         | SyntaxKind::ExportDeclaration
-        | SyntaxKind::JsDocImportTag => node.module_specifier(),
+        | SyntaxKind::JsDocImportTag => node.module_specifier(ast),
         SyntaxKind::ImportEqualsDeclaration => {
-            let r = node.module_reference();
-            if r.kind() != SyntaxKind::ExternalModuleReference {
+            let r = node.module_reference(ast);
+            if r.kind(ast) != SyntaxKind::ExternalModuleReference {
                 return Node::NIL;
             }
-            r.expression()
+            r.expression(ast)
         }
-        SyntaxKind::ImportClause | SyntaxKind::NamespaceExport => node.parent().module_specifier(),
+        SyntaxKind::ImportClause | SyntaxKind::NamespaceExport => {
+            node.parent(ast).module_specifier(ast)
+        }
         SyntaxKind::NamespaceImport | SyntaxKind::ExportSpecifier => {
-            node.parent().parent().module_specifier()
+            node.parent(ast).parent(ast).module_specifier(ast)
         }
-        SyntaxKind::ImportSpecifier => node.parent().parent().parent().module_specifier(),
+        SyntaxKind::ImportSpecifier => node
+            .parent(ast)
+            .parent(ast)
+            .parent(ast)
+            .module_specifier(ast),
         SyntaxKind::ImportType => {
-            if is_literal_import_type_node(node) {
-                return node.argument().literal();
+            if is_literal_import_type_node(ast, node) {
+                return node.argument(ast).literal(ast);
             }
             Node::NIL
         }
-        _ => {
-            crate::gostd::debug::assert_never(&crate::gostd::debug::kind_string(node.kind()), None)
-        }
+        _ => crate::gostd::debug::assert_never(
+            &crate::gostd::debug::kind_string(node.kind(ast)),
+            None,
+        ),
     }
 }

@@ -19,6 +19,7 @@
 use std::io::Write as _;
 use std::path::Path;
 
+use ts_goport::ast::Ast;
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{ProgramOptions, new_cached_fs_compiler_host};
 use ts_goport::frontend::tspath::normalize_path;
@@ -85,7 +86,7 @@ pub fn run_driver(cwd: &Path, name: &str, args: &[String]) -> DriverRun {
 
 /// The child entry (test `__driver_child`). Returns at once unless
 /// `run_driver` started this process; else it ends the process.
-pub fn child_entry() {
+pub fn child_entry(ast: &'static Ast) {
     let Some(name) = std::env::var_os(DRIVER_ENV) else {
         return;
     };
@@ -108,7 +109,7 @@ pub fn child_entry() {
                 "multiprog" => super::multiprog::main(&args, &mut stdout),
                 "live_programs" => super::live_programs::main(&args, &mut stdout),
                 "typesyms" => super::typesyms::main(&args, &mut stdout),
-                "fresh" => fresh(&args, &mut stdout),
+                "fresh" => fresh(ast, &args, &mut stdout),
                 _ => panic!("unknown driver {name}"),
             };
             (code, stdout)
@@ -127,7 +128,7 @@ pub fn child_entry() {
 }
 
 /// The `fresh` driver: `goport -p <tsconfig> [--listFiles]`.
-fn fresh(args: &[String], stdout: &mut String) -> i32 {
+fn fresh(ast: &'static Ast, args: &[String], stdout: &mut String) -> i32 {
     let (config, list_files) = match args {
         [config] => (config, false),
         [config, flag] if flag == "--listFiles" => (config, true),
@@ -139,16 +140,19 @@ fn fresh(args: &[String], stdout: &mut String) -> i32 {
     let fs = bundled::wrap_fs(osvfs_fs());
     let input = super::report::project_input(config);
     let compiler_host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
-    let program = install_new_program(ProgramOptions {
-        host: compiler_host,
-        config: std::rc::Rc::new(input),
-        typings_location: String::new(),
-        project_name: String::new(),
-        create_module_resolver: None,
-        skip_module_resolution: false,
-    })
+    let program = install_new_program(
+        ast,
+        ProgramOptions {
+            host: compiler_host,
+            config: std::rc::Rc::new(input),
+            typings_location: String::new(),
+            project_name: String::new(),
+            create_module_resolver: None,
+            skip_module_resolution: false,
+        },
+    )
     .unwrap_or_else(|e| panic!("load {config}: {e}"));
-    let (text, status) = super::report::report_of(program, list_files);
+    let (text, status) = super::report::report_of(ast, program, list_files);
     stdout.push_str(&String::from_utf8(text).expect("port form text"));
     status
 }

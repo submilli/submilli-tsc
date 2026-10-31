@@ -18,6 +18,7 @@ use super::util::get_js_extension_for_declaration_file_extension;
 // `deps::try_get_js_extension_for_file`. Go `strings.TrimSuffix` is
 // `strip_suffix` with the unchanged string as the fallback.
 pub fn process_entrypoint_ending(
+    ast: &Ast,
     entrypoint: &ResolvedEntrypoint,
     prefs: &UserPreferences,
     options: &CompilerOptions,
@@ -33,7 +34,7 @@ pub fn process_entrypoint_ending(
     let mut allowed_endings = allowed_endings;
     if allowed_endings.is_empty() {
         computed_endings =
-            get_allowed_endings_in_preferred_order(prefs, options, importing_source_file, "");
+            get_allowed_endings_in_preferred_order(ast, prefs, options, importing_source_file, "");
         allowed_endings = &computed_endings;
     }
 

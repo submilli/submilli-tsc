@@ -374,14 +374,15 @@ impl NewProgram {
 }
 
 // Go: program.go:314 NewProgram
-pub fn new_program(opts: ProgramOptions) -> NewProgram {
+pub fn new_program(ast: &'static Ast, opts: ProgramOptions) -> NewProgram {
     let (config, hosts, factories) = opts.split();
-    new_program_of_parts(config, hosts, factories)
+    new_program_of_parts(ast, config, hosts, factories)
 }
 
 /// Go `NewProgram(ProgramOptions{ProgramConfig: .., ProgramHosts: ..,
 /// ProgramFactories: ..})` (ts#64519).
 fn new_program_of_parts(
+    ast: &'static Ast,
     config: ProgramConfig,
     hosts: ProgramHosts,
     factories: ProgramFactories,
@@ -390,7 +391,7 @@ fn new_program_of_parts(
     // the files. `ProcessedFiles` has no zero value, so the files are
     // processed first.
     let (processed_files, module_resolution_error) =
-        process_all_program_files(config.clone(), hosts.clone(), factories);
+        process_all_program_files(ast, config.clone(), hosts.clone(), factories);
     let mut p = NewProgram {
         opts: config,
         hosts,

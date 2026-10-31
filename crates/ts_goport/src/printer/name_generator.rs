@@ -28,8 +28,8 @@ pub type GetTextOfNodeFn = Rc<dyn Fn(&mut NameGenerator, Node) -> String>;
 /// Go `NameGenerator`.
 // PORT: Go func fields are `Option<Rc<dyn Fn>>`; `None` is Go `nil`. Nil
 // maps are empty maps (Go reads of a nil map see no entries).
-#[derive(Default)]
 pub struct NameGenerator {
+    pub(crate) ast: &'static Ast,
     pub context: Option<Rc<EmitContext>>,
     pub is_file_level_unique_name_in_current_file: Option<IsFileLevelUniqueNameFn>, // callback for Printer.isFileLevelUniqueNameInCurrentFile
     pub get_text_of_node: Option<GetTextOfNodeFn>, // callback for Printer.getTextOfNode
@@ -52,6 +52,23 @@ struct NameGenerationScope {
 }
 
 impl NameGenerator {
+    /// A generator with every field at its zero value.
+    #[must_use]
+    pub fn new(ast: &'static Ast) -> Self {
+        Self {
+            ast,
+            context: Default::default(),
+            is_file_level_unique_name_in_current_file: Default::default(),
+            get_text_of_node: Default::default(),
+            node_id_to_generated_name: Default::default(),
+            node_id_to_generated_private_name: Default::default(),
+            auto_generated_id_to_generated_name: Default::default(),
+            name_generation_scope: Default::default(),
+            private_name_generation_scope: Default::default(),
+            generated_names: Default::default(),
+        }
+    }
+
     // Go: printer/namegenerator.go:41 PushScope
     pub fn push_scope(&mut self, reuse_temp_variable_scope: bool) {
         self.private_name_generation_scope = Some(Box::new(NameGenerationScope {
@@ -176,7 +193,7 @@ impl NameGenerator {
                     // and are cached based on that node's id.
                     return self.generate_name_for_node_cached(
                         context.get_node_for_generated_name(name),
-                        is_private_identifier(name),
+                        is_private_identifier(self.ast, name),
                         auto_generate.flags,
                         &auto_generate.prefix,
                         &auto_generate.suffix,
@@ -238,7 +255,7 @@ impl NameGenerator {
         prefix: &str,
         suffix: &str,
     ) -> String {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier => {
                 let text = self.text_of_node(node);
                 self.make_unique_name(
@@ -273,7 +290,7 @@ impl NameGenerator {
                         "Generated name for a class or function declaration cannot be private and may have neither a prefix nor suffix"
                     );
                 }
-                let name = node.name();
+                let name = node.name(self.ast);
                 // PORT: Go reads `g.Context == nil && g.Context.HasAutoGenerateInfo(name)`.
                 // With a nil context that dereferences nil and panics; with a
                 // context the condition is false.
@@ -333,9 +350,9 @@ impl NameGenerator {
         &mut self,
         node: Node, /* ModuleDeclaration | EnumDeclaration */
     ) -> String {
-        let name = self.text_of_node(node.name());
+        let name = self.text_of_node(node.name(self.ast));
         // Use module/enum name itself if it is unique, otherwise make a unique variation
-        if is_unique_local_name(&name, node) {
+        if is_unique_local_name(self.ast, &name, node) {
             name
         } else {
             self.make_unique_name(
@@ -354,10 +371,10 @@ impl NameGenerator {
         &mut self,
         node: Node, /* ImportDeclaration | ExportDeclaration */
     ) -> String {
-        let expr = get_external_module_name(node);
+        let expr = get_external_module_name(self.ast, node);
         let mut base_name = "module".to_string();
-        if is_string_literal(expr) {
-            base_name = make_identifier_from_module_name(expr.text());
+        if is_string_literal(self.ast, expr) {
+            base_name = make_identifier_from_module_name(expr.text(self.ast));
         }
         self.make_unique_name(
             &base_name, None,  /*checkFn*/
@@ -401,9 +418,9 @@ impl NameGenerator {
         prefix: &str,
         suffix: &str,
     ) -> String {
-        if is_identifier(node.name()) {
+        if is_identifier(self.ast, node.name(self.ast)) {
             return self.generate_name_for_node_cached(
-                node.name(),
+                node.name(self.ast),
                 private_name,
                 GeneratedIdentifierFlags::NONE,
                 prefix,
@@ -429,12 +446,12 @@ impl NameGenerator {
                     return self.make_temp_variable_name(
                         TEMP_FLAGS_AUTO,
                         auto_generate.flags.is_reserved_in_nested_scopes(),
-                        is_private_identifier(name),
+                        is_private_identifier(self.ast, name),
                         &auto_generate.prefix,
                         &auto_generate.suffix,
                     );
                 } else if kind == GeneratedIdentifierFlags::LOOP {
-                    go_assert!(is_identifier(name));
+                    go_assert!(is_identifier(self.ast, name));
                     return self.make_temp_variable_name(
                         TEMP_FLAGS_I,
                         auto_generate.flags.is_reserved_in_nested_scopes(),
@@ -449,11 +466,11 @@ impl NameGenerator {
                         None
                     };
                     return self.make_unique_name(
-                        name.text(),
+                        name.text(self.ast),
                         check_fn.as_deref(),
                         auto_generate.flags.is_optimistic(),
                         auto_generate.flags.is_reserved_in_nested_scopes(),
-                        is_private_identifier(name),
+                        is_private_identifier(self.ast, name),
                         &auto_generate.prefix,
                         &auto_generate.suffix,
                     );
@@ -644,9 +661,9 @@ impl NameGenerator {
 }
 
 // Go: printer/namegenerator.go:355 nextContainer
-fn next_container(node: Node) -> Node {
-    if is_locals_container(node) {
-        return node.next_container();
+fn next_container(ast: &Ast, node: Node) -> Node {
+    if is_locals_container(ast, node) {
+        return node.next_container(ast);
     }
     Node::NIL
 }
@@ -654,11 +671,14 @@ fn next_container(node: Node) -> Node {
 // Go: printer/namegenerator.go:363 isUniqueLocalName
 // PORT: Go reads `local.Flags` from the symbol. Locals are binder symbols, so
 // this reads them from the program's bound symbol arena.
-fn is_unique_local_name(name: &str, container: Node) -> bool {
+fn is_unique_local_name(ast: &Ast, name: &str, container: Node) -> bool {
     let symbols = crate::program::bound_symbols();
     let mut node = container;
-    while node.is_some() && is_node_descendant_of(node, container) && is_locals_container(node) {
-        let locals = node.locals();
+    while node.is_some()
+        && is_node_descendant_of(ast, node, container)
+        && is_locals_container(ast, node)
+    {
+        let locals = node.locals(ast);
         if locals.is_some() {
             // We conservatively include alias symbols to cover cases where they're emitted as locals
             let local = symbols.get(locals, name);
@@ -671,7 +691,7 @@ fn is_unique_local_name(name: &str, container: Node) -> bool {
                 return false;
             }
         }
-        node = next_container(node);
+        node = next_container(ast, node);
     }
     true
 }

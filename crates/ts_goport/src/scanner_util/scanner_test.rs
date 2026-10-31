@@ -14,9 +14,9 @@ use crate::prelude::*;
 /// Runs `f` on a new thread and frees the factory nodes it made.
 // PORT: Go builds bare `ast.Node` values. The port builds factory nodes,
 // which belong to the thread that made them (see `free_synthetic_nodes`).
-fn with_factory(f: impl FnOnce(&NodeFactory) + Send + 'static) {
+fn with_factory(ast: &'static Ast, f: impl FnOnce(&NodeFactory) + Send + 'static) {
     std::thread::spawn(move || {
-        f(&NodeFactory::new());
+        f(&NodeFactory::new(ast));
         free_synthetic_nodes();
     })
     .join()
@@ -25,9 +25,9 @@ fn with_factory(f: impl FnOnce(&NodeFactory) + Send + 'static) {
 
 /// Go `&ast.Node{Kind: kind, Flags: flags, Parent: parent}` for a node that
 /// the factory made.
-fn with_fields(node: Node, flags: NodeFlags, parent: Node) -> Node {
-    set_node_flags(node, flags);
-    set_node_parent(node, parent);
+fn with_fields(ast: &Ast, node: Node, flags: NodeFlags, parent: Node) -> Node {
+    set_node_flags(ast, node, flags);
+    set_node_parent(ast, node, parent);
     node
 }
 
@@ -59,13 +59,16 @@ fn test_normalize_js_doc_type_source_text() {
 // Go: scanner/scanner_test.go:49 TestIsJSDocTypeExpressionOrChild
 #[test]
 fn test_is_js_doc_type_expression_or_child() {
-    with_factory(|f| {
+    let ast = Ast::registry();
+    with_factory(ast, |f| {
         let type_reference = || f.new_type_reference_node(f.new_identifier("T"), NodeList::NIL);
 
-        let js_doc_type = with_fields(type_reference(), NodeFlags::JS_DOC, Node::NIL);
-        let js_doc_type_child = with_fields(f.new_identifier("a"), NodeFlags::JS_DOC, js_doc_type);
-        let ordinary_type = with_fields(type_reference(), NodeFlags::NONE, Node::NIL);
+        let js_doc_type = with_fields(ast, type_reference(), NodeFlags::JS_DOC, Node::NIL);
+        let js_doc_type_child =
+            with_fields(ast, f.new_identifier("a"), NodeFlags::JS_DOC, js_doc_type);
+        let ordinary_type = with_fields(ast, type_reference(), NodeFlags::NONE, Node::NIL);
         let js_doc_tag = with_fields(
+            ast,
             f.new_js_doc_parameter_or_property_tag(
                 SyntaxKind::JsDocParameterTag,
                 f.new_identifier("param"),
@@ -78,8 +81,10 @@ fn test_is_js_doc_type_expression_or_child() {
             NodeFlags::JS_DOC,
             Node::NIL,
         );
-        let js_doc_tag_child = with_fields(f.new_identifier("c"), NodeFlags::JS_DOC, js_doc_tag);
+        let js_doc_tag_child =
+            with_fields(ast, f.new_identifier("c"), NodeFlags::JS_DOC, js_doc_tag);
         let type_expression = with_fields(
+            ast,
             f.new_js_doc_type_expression(type_reference()),
             NodeFlags::NONE,
             Node::NIL,
@@ -94,7 +99,11 @@ fn test_is_js_doc_type_expression_or_child() {
         ];
 
         for (name, node, expected) in tests {
-            assert_eq!(is_js_doc_type_expression_or_child(node), expected, "{name}");
+            assert_eq!(
+                is_js_doc_type_expression_or_child(ast, node),
+                expected,
+                "{name}"
+            );
         }
     });
 }
@@ -102,13 +111,19 @@ fn test_is_js_doc_type_expression_or_child() {
 // Go: scanner/scanner_test.go:82 TestGetTextOfNodeFromJSDocTypePreservesAsteriskType
 #[test]
 fn test_get_text_of_node_from_js_doc_type_preserves_asterisk_type() {
-    with_factory(|f| {
+    let ast = Ast::registry();
+    with_factory(ast, |f| {
         let source_text = ["", " * *"].join(NewLineKind::LF.get_new_line_character());
-        let node = with_fields(f.new_js_doc_all_type(), NodeFlags::JS_DOC, Node::NIL);
-        set_node_loc(node, TextRange::new(0, source_text.len() as i32));
+        let node = with_fields(ast, f.new_js_doc_all_type(), NodeFlags::JS_DOC, Node::NIL);
+        set_node_loc(ast, node, TextRange::new(0, source_text.len() as i32));
 
         assert_eq!(
-            get_text_of_node_from_source_text(&source_text, node, false /*includeTrivia*/),
+            get_text_of_node_from_source_text(
+                ast,
+                &source_text,
+                node,
+                false /*includeTrivia*/
+            ),
             "*"
         );
     });

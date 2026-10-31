@@ -12,10 +12,12 @@ use crate::prelude::*;
 impl Checker {
     // Go: checker/checker.go:11435 isSameScopedBindingElement
     pub fn is_same_scoped_binding_element(&mut self, node: Node, declaration: Node) -> bool {
-        if is_binding_element(declaration) {
-            let binding_element = find_ancestor(node, is_binding_element);
+        if is_binding_element(self.ast, declaration) {
+            let binding_element =
+                find_ancestor(self.ast, node, |n| is_binding_element(self.ast, n));
             return binding_element.is_some()
-                && get_root_declaration(binding_element) == get_root_declaration(declaration);
+                && get_root_declaration(self.ast, binding_element)
+                    == get_root_declaration(self.ast, declaration);
         }
         false
     }
@@ -28,8 +30,8 @@ impl Checker {
         declaration: Node,
     ) -> TypeId {
         let remove_undefined = self.strict_null_checks
-            && is_parameter_declaration(declaration)
-            && declaration.initializer().is_some()
+            && is_parameter_declaration(self.ast, declaration)
+            && declaration.initializer(self.ast).is_some()
             && self.has_type_facts(declared_type, TypeFacts::IS_UNDEFINED)
             && !self.parameter_initializer_contains_undefined(declaration);
         if remove_undefined {
@@ -50,14 +52,14 @@ impl Checker {
                 TypeSystemEntity::Node(declaration),
                 TypeSystemPropertyName::INITIALIZER_IS_UNDEFINED,
             ) {
-                self.report_circularity_error(declaration.symbol());
+                self.report_circularity_error(declaration.symbol(self.ast));
                 return true;
             }
             let initializer_type =
                 self.check_declaration_initializer(declaration, CheckMode::NORMAL, TypeId::NIL);
             let contains_undefined = self.has_type_facts(initializer_type, TypeFacts::IS_UNDEFINED);
             if !self.pop_type_resolution() {
-                self.report_circularity_error(declaration.symbol());
+                self.report_circularity_error(declaration.symbol(self.ast));
                 return true;
             }
             let links = self.node_links.get(declaration);
@@ -83,8 +85,8 @@ impl Checker {
     // PERF: U4 (CH7). `AMBIENT` is a parser bit (`Node::parser_flags`), and
     // the walk tests kinds from the store tables (`find_ancestor_with_kind`).
     pub fn is_in_ambient_or_type_node(&mut self, node: Node) -> bool {
-        !node.parser_flags(NodeFlags::AMBIENT).is_empty()
-            || find_ancestor_with_kind(node, |_, kind| {
+        !node.parser_flags(self.ast, NodeFlags::AMBIENT).is_empty()
+            || find_ancestor_with_kind(self.ast, node, |_, kind| {
                 matches!(
                     kind,
                     SyntaxKind::InterfaceDeclaration
@@ -105,12 +107,15 @@ impl Checker {
         // PERF: deferbody1. Go reads `node.Flags`, `node.Expression()` and
         // `node.Name()` as fields. Here each read was a registry lookup, so
         // they are read through the node's view (`NodeRef`): one lookup.
-        let view = NodeRef::new(node);
-        if !view.parser_flags(NodeFlags::OPTIONAL_CHAIN).is_empty() {
+        let view = NodeRef::new(self.ast, node);
+        if !view
+            .parser_flags(self.ast, NodeFlags::OPTIONAL_CHAIN)
+            .is_empty()
+        {
             return self.check_property_access_chain(node, check_mode);
         }
-        let expr = view.expression();
-        let name = view.name();
+        let expr = view.expression(self.ast);
+        let name = view.name(self.ast);
         let left_type = self.check_non_null_expression(expr);
         self.check_property_access_expression_or_qualified_name(
             node, expr, left_type, name, check_mode, write_only,
@@ -119,14 +124,15 @@ impl Checker {
 
     // Go: checker/checker.go:11485 checkPropertyAccessChain
     pub fn check_property_access_chain(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
-        let left_type = self.check_expression(node.expression());
-        let non_optional_type = self.get_optional_expression_type(left_type, node.expression());
-        let non_null_type = self.check_non_null_type(non_optional_type, node.expression());
+        let left_type = self.check_expression(node.expression(self.ast));
+        let non_optional_type =
+            self.get_optional_expression_type(left_type, node.expression(self.ast));
+        let non_null_type = self.check_non_null_type(non_optional_type, node.expression(self.ast));
         let t = self.check_property_access_expression_or_qualified_name(
             node,
-            node.expression(),
+            node.expression(self.ast),
             non_null_type,
-            node.name(),
+            node.name(self.ast),
             check_mode,
             false,
         );
@@ -144,7 +150,7 @@ impl Checker {
         write_only: bool,
     ) -> TypeId {
         let parent_symbol = self.get_resolved_symbol_or_nil(left);
-        let assignment_kind = get_assignment_target_kind(node);
+        let assignment_kind = get_assignment_target_kind(self.ast, node);
         let mut widened_type = left_type;
         if assignment_kind != AssignmentKind::NONE || self.is_method_access_for_call(node) {
             widened_type = self.get_widened_type(left_type);
@@ -153,21 +159,24 @@ impl Checker {
         let is_any_like =
             self.is_type_any(apparent_type) || apparent_type == self.silent_never_type;
         let mut prop = SymbolId::NIL;
-        if is_private_identifier(right) {
+        if is_private_identifier(self.ast, right) {
             let lexically_scoped_symbol =
-                self.lookup_symbol_for_private_identifier_declaration(right.text(), right);
+                self.lookup_symbol_for_private_identifier_declaration(right.text(self.ast), right);
             if assignment_kind != AssignmentKind::NONE
                 && lexically_scoped_symbol.is_some()
                 && self
                     .sym(lexically_scoped_symbol)
                     .value_declaration
                     .is_some()
-                && is_method_declaration(self.sym(lexically_scoped_symbol).value_declaration)
+                && is_method_declaration(
+                    self.ast,
+                    self.sym(lexically_scoped_symbol).value_declaration,
+                )
             {
                 self.grammar_error_on_node(
                     right,
                     diag::Cannot_assign_to_private_method_0_Private_methods_are_not_writable,
-                    args![right.text()],
+                    args![right.text(self.ast)],
                 );
             }
             if is_any_like {
@@ -177,7 +186,7 @@ impl Checker {
                     }
                     return apparent_type;
                 }
-                if get_containing_class(right).is_nil() {
+                if get_containing_class(self.ast, right).is_nil() {
                     self.grammar_error_on_node(
                         right,
                         diag::Private_identifiers_are_not_allowed_outside_class_bodies,
@@ -213,7 +222,7 @@ impl Checker {
             }
         } else {
             if is_any_like {
-                if is_identifier(left) && parent_symbol.is_some() {
+                if is_identifier(self.ast, left) && parent_symbol.is_some() {
                     self.mark_linked_references(
                         node,
                         ReferenceHint::PROPERTY,
@@ -232,27 +241,28 @@ impl Checker {
             // compares ids, with no text read.
             prop = self.get_property_of_type_ex(
                 apparent_type,
-                &right.text_name(),
+                &right.text_name(self.ast),
                 skip_object_function_property_augment, /*skipObjectFunctionPropertyAugment*/
-                node.kind() == SyntaxKind::QualifiedName, /*includeTypeOnlyMembers*/
+                node.kind(self.ast) == SyntaxKind::QualifiedName, /*includeTypeOnlyMembers*/
             );
         }
         self.mark_linked_references(node, ReferenceHint::PROPERTY, prop, left_type);
         let prop_type;
         if prop.is_nil() {
             let mut index_info = IndexInfoId::NIL;
-            if !is_private_identifier(right)
+            if !is_private_identifier(self.ast, right)
                 && (assignment_kind == AssignmentKind::NONE
                     || !self.is_generic_object_type(left_type)
                     || self.is_this_type_parameter(left_type))
             {
-                index_info = self.get_applicable_index_info_for_name(apparent_type, right.text());
+                index_info =
+                    self.get_applicable_index_info_for_name(apparent_type, right.text(self.ast));
             }
             if index_info.is_nil() {
                 let left_symbol = self.ty(left_type).symbol;
                 if left_symbol == self.global_this_symbol {
                     let global_exports = self.sym(self.global_this_symbol).exports;
-                    let global_symbol = self.symbols.get(global_exports, right.text());
+                    let global_symbol = self.symbols.get(global_exports, right.text(self.ast));
                     if global_symbol.is_some()
                         && self
                             .sym(global_symbol)
@@ -263,7 +273,7 @@ impl Checker {
                         self.error(
                             right,
                             diag::Property_0_does_not_exist_on_type_1,
-                            args![right.text(), type_string],
+                            args![right.text(self.ast), type_string],
                         );
                     } else if self.no_implicit_any {
                         let type_string = self.type_to_string(left_type);
@@ -275,7 +285,7 @@ impl Checker {
                     }
                     return self.any_type;
                 }
-                if !right.text().is_empty()
+                if !right.text(self.ast).is_empty()
                     && !self.check_and_report_error_for_extending_interface(node)
                 {
                     self.add_deferred_diagnostic(Rc::new(move |c: &mut Checker| {
@@ -291,7 +301,9 @@ impl Checker {
                 return self.error_type;
             }
             let info_is_readonly = self.index_info(index_info).is_readonly;
-            if info_is_readonly && (is_assignment_target(node) || is_delete_target(node)) {
+            if info_is_readonly
+                && (is_assignment_target(self.ast, node) || is_delete_target(self.ast, node))
+            {
                 let type_string = self.type_to_string(apparent_type);
                 self.error(
                     node,
@@ -301,7 +313,7 @@ impl Checker {
             }
             let mut t = self.index_info(index_info).value_type;
             if self.compiler_options.no_unchecked_indexed_access == Tristate::True
-                && get_assignment_target_kind(node) != AssignmentKind::DEFINITE
+                && get_assignment_target_kind(self.ast, node) != AssignmentKind::DEFINITE
             {
                 let missing_type = self.missing_type;
                 t = self.get_union_type(&[t, missing_type]);
@@ -310,17 +322,17 @@ impl Checker {
                 .compiler_options
                 .no_property_access_from_index_signature
                 == Tristate::True
-                && is_property_access_expression(node)
+                && is_property_access_expression(self.ast, node)
             {
                 self.error(
                     right,
                     diag::Property_0_comes_from_an_index_signature_so_it_must_be_accessed_with_0,
-                    args![right.text()],
+                    args![right.text(self.ast)],
                 );
             }
             let info_declaration = self.index_info(index_info).declaration;
             if info_declaration.is_some() && self.is_deprecated_declaration(info_declaration) {
-                self.add_deprecated_suggestion(right, &[info_declaration], right.text());
+                self.add_deprecated_suggestion(right, &[info_declaration], right.text(self.ast));
             }
             prop_type = t;
         } else {
@@ -332,7 +344,7 @@ impl Checker {
                 // PORT: Go checks `Declarations != nil`; the binder never stores an
                 // empty non-nil slice, so `!is_empty()` matches.
                 let declarations = self.sym(target_prop_symbol).declarations.clone();
-                self.add_deprecated_suggestion(right, &declarations, right.text());
+                self.add_deprecated_suggestion(right, &declarations, right.text(self.ast));
             }
             self.check_property_not_used_before_declaration(prop, node, right);
             let is_self_type_access = self.is_self_type_access(left, parent_symbol);
@@ -340,8 +352,8 @@ impl Checker {
             self.symbol_node_links.get(node).resolved_symbol = prop;
             self.check_property_accessibility(
                 node,
-                left.kind() == SyntaxKind::SuperKeyword,
-                is_write_access(node),
+                left.kind(self.ast) == SyntaxKind::SuperKeyword,
+                is_write_access(self.ast, node),
                 apparent_type,
                 prop,
             );
@@ -349,13 +361,13 @@ impl Checker {
                 self.error(
                     right,
                     diag::Cannot_assign_to_0_because_it_is_a_read_only_property,
-                    args![right.text()],
+                    args![right.text(self.ast)],
                 );
                 return self.error_type;
             }
             prop_type = if self.is_this_property_access_in_constructor(node, prop) {
                 self.auto_type
-            } else if write_only || is_write_only_access(node) {
+            } else if write_only || is_write_only_access(self.ast, node) {
                 self.get_write_type_of_symbol(prop)
             } else {
                 self.get_type_of_symbol(prop)
@@ -376,7 +388,7 @@ impl Checker {
         // Only compute control flow type if this is a property access expression that isn't an
         // assignment target, and the referenced property was declared as a variable, property,
         // accessor, or optional method.
-        let assignment_kind = get_assignment_target_kind(node);
+        let assignment_kind = get_assignment_target_kind(self.ast, node);
         if assignment_kind == AssignmentKind::DEFINITE {
             let is_optional =
                 prop.is_some() && self.sym(prop).flags.intersects(SymbolFlags::OPTIONAL);
@@ -409,21 +421,24 @@ impl Checker {
                 // branch below, even when the property has an initializer or
                 // is static.
                 if self.strict_property_initialization
-                    && is_access_expression(node)
-                    && node.expression().kind() == SyntaxKind::ThisKeyword
+                    && is_access_expression(self.ast, node)
+                    && node.expression(self.ast).kind(self.ast) == SyntaxKind::ThisKeyword
                 {
-                    if self.is_property_without_initializer(declaration) && !is_static(declaration)
+                    if self.is_property_without_initializer(declaration)
+                        && !is_static(self.ast, declaration)
                     {
                         let flow_container = self.get_control_flow_container(node);
-                        if is_constructor_declaration(flow_container)
-                            && flow_container.parent() == declaration.parent()
-                            && declaration.parser_flags(NodeFlags::AMBIENT).is_empty()
+                        if is_constructor_declaration(self.ast, flow_container)
+                            && flow_container.parent(self.ast) == declaration.parent(self.ast)
+                            && declaration
+                                .parser_flags(self.ast, NodeFlags::AMBIENT)
+                                .is_empty()
                         {
                             assume_uninitialized = true;
                         }
                     }
-                } else if is_binary_expression(declaration)
-                    && is_property_access_expression(declaration.left())
+                } else if is_binary_expression(self.ast, declaration)
+                    && is_property_access_expression(self.ast, declaration.left(self.ast))
                     && self.get_control_flow_container(node)
                         == self.get_control_flow_container(declaration)
                 {
@@ -480,7 +495,7 @@ impl Checker {
         }
         let is_container = |node: Node, kind: SyntaxKind| {
             is_function_like_kind(kind)
-                && get_immediately_invoked_function_expression(node).is_nil()
+                && get_immediately_invoked_function_expression(self.ast, node).is_nil()
                 || matches!(
                     kind,
                     SyntaxKind::ModuleBlock
@@ -490,19 +505,20 @@ impl Checker {
         };
         // `frozen_store_parent` is `Some` only for a published store node
         // whose parent is in the same store.
-        match frozen_store_parent(node)
-            .and_then(|parent| frozen_find_ancestor(parent, is_container))
+        match frozen_store_parent(self.ast, node)
+            .and_then(|parent| frozen_find_ancestor(self.ast, parent, is_container))
         {
             Some(AncestorWalk::Found(container)) => {
                 // The test of a function-like node reads its parent, which
                 // can be outside the store when some parent of the store is.
-                if frozen_node_store_facts(node).is_some_and(|facts| facts.parents_local) {
+                if frozen_node_store_facts(self.ast, node).is_some_and(|facts| facts.parents_local)
+                {
                     self.control_flow_containers[slot] = (node, container);
                 }
                 container
             }
-            Some(AncestorWalk::Next(next)) => find_ancestor_with_kind(next, is_container),
-            None => find_ancestor_with_kind(node.parent(), is_container),
+            Some(AncestorWalk::Next(next)) => find_ancestor_with_kind(self.ast, next, is_container),
+            None => find_ancestor_with_kind(self.ast, node.parent(self.ast), is_container),
         }
     }
 
@@ -513,7 +529,7 @@ impl Checker {
             let value_declaration = self.sym(prop).value_declaration;
             if !self.is_auto_typed_property(prop)
                 || value_declaration
-                    .modifier_flags()
+                    .modifier_flags(self.ast)
                     .intersects(ModifierFlags::AMBIENT)
             {
                 let base_type = self.get_type_of_property_in_base_class(prop);
@@ -552,17 +568,17 @@ impl Checker {
     // the parent's view (`NodeRef`) and kind once per step.
     pub fn is_method_access_for_call(&mut self, node: Node) -> bool {
         let mut node = node;
-        let mut parent = NodeRef::new(node).parent();
-        let mut parent_kind = parent.kind();
+        let mut parent = NodeRef::new(self.ast, node).parent(self.ast);
+        let mut parent_kind = parent.kind(self.ast);
         while parent_kind == SyntaxKind::ParenthesizedExpression {
             node = parent.node();
-            parent = parent.parent();
-            parent_kind = parent.kind();
+            parent = parent.parent(self.ast);
+            parent_kind = parent.kind(self.ast);
         }
         matches!(
             parent_kind,
             SyntaxKind::CallExpression | SyntaxKind::NewExpression
-        ) && parent.expression() == node
+        ) && parent.expression(self.ast) == node
     }
 
     /// Go `binder.GetSymbolNameForPrivateIdentifier` in the checker: the
@@ -584,6 +600,7 @@ impl Checker {
     ) -> String {
         get_symbol_id(&self.symbols, containing_class_symbol);
         get_symbol_name_for_private_identifier_of_symbol(
+            self.ast,
             &self.symbols,
             containing_class_symbol,
             description,
@@ -597,9 +614,9 @@ impl Checker {
         prop_name: &str,
         location: Node,
     ) -> SymbolId {
-        let mut containing_class = get_containing_class(location);
+        let mut containing_class = get_containing_class(self.ast, location);
         while containing_class.is_some() {
-            let symbol = containing_class.symbol();
+            let symbol = containing_class.symbol(self.ast);
             let name = self.private_identifier_symbol_name(symbol, prop_name);
             let members = self.sym(symbol).members;
             let prop = self.symbols.get(members, &name);
@@ -611,7 +628,7 @@ impl Checker {
             if prop.is_some() {
                 return prop;
             }
-            containing_class = get_containing_class(containing_class);
+            containing_class = get_containing_class(self.ast, containing_class);
         }
         SymbolId::NIL
     }
@@ -640,18 +657,18 @@ impl Checker {
         for &symbol in properties.iter() {
             let decl = self.sym(symbol).value_declaration;
             if decl.is_some()
-                && decl.name().is_some()
-                && is_private_identifier(decl.name())
-                && decl.name().text() == right.text()
+                && decl.name(self.ast).is_some()
+                && is_private_identifier(self.ast, decl.name(self.ast))
+                && decl.name(self.ast).text(self.ast) == right.text(self.ast)
             {
                 property_on_type = symbol;
                 break;
             }
         }
-        let diag_name = declaration_name_to_string(right);
+        let diag_name = declaration_name_to_string(self.ast, right);
         if property_on_type.is_some() {
             let type_value_decl = self.sym(property_on_type).value_declaration;
-            let type_class = get_containing_class(type_value_decl);
+            let type_class = get_containing_class(self.ast, type_value_decl);
             // We found a private identifier property with the same description.
             // Either:
             // - There is a lexically scoped private identifier AND it shadows the one we found on the type.
@@ -663,20 +680,21 @@ impl Checker {
                     .is_some()
             {
                 let lexical_value_decl = self.sym(lexically_scoped_identifier).value_declaration;
-                let lexical_class = get_containing_class(lexical_value_decl);
-                if find_ancestor(lexical_class, |n| type_class == n).is_some() {
+                let lexical_class = get_containing_class(self.ast, lexical_value_decl);
+                if find_ancestor(self.ast, lexical_class, |n| type_class == n).is_some() {
                     let type_string = self.type_to_string(left_type);
-                    let mut diagnostic = new_diagnostic_for_node(
+                    let mut diagnostic = new_diagnostic_for_node(self.ast,
                         right,
                         diag::The_property_0_cannot_be_accessed_on_type_1_within_this_class_because_it_is_shadowed_by_another_private_identifier_with_the_same_spelling,
                         args![diag_name, type_string],
                     );
                     diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                        self.ast,
                         lexical_value_decl,
                         diag::The_shadowing_declaration_of_0_is_defined_here,
                         args![diag_name],
                     )));
-                    diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                    diagnostic.add_related_info(Some(create_diagnostic_for_node(self.ast,
                         type_value_decl,
                         diag::The_declaration_of_0_that_you_probably_intended_to_use_is_defined_here,
                         args![diag_name],
@@ -685,7 +703,7 @@ impl Checker {
                     return true;
                 }
             }
-            let class_string = self.symbol_to_string(type_class.symbol());
+            let class_string = self.symbol_to_string(type_class.symbol(self.ast));
             self.error(
                 right,
                 diag::Property_0_is_not_accessible_outside_class_1_because_it_has_a_private_identifier,
@@ -711,28 +729,29 @@ impl Checker {
             return; // error already made/in progress
         }
         links.flags |= NodeCheckFlags::TYPE_CHECKED;
-        if is_js_doc_name_reference_context(prop_node) {
+        if is_js_doc_name_reference_context(self.ast, prop_node) {
             return;
         }
         // PORT: Go `*ast.Diagnostic` nil is `None`.
         let mut diagnostic: Option<Diagnostic> = None;
         let containing_flags = self.ty(containing_type).flags;
-        if !is_private_identifier(prop_node)
+        if !is_private_identifier(self.ast, prop_node)
             && containing_flags.intersects(TypeFlags::UNION)
             && !containing_flags.intersects(TypeFlags::PRIMITIVE)
         {
             let types = self.ty(containing_type).types_list();
             for subtype in types {
                 if self
-                    .get_property_of_type(subtype, prop_node.text())
+                    .get_property_of_type(subtype, prop_node.text(self.ast))
                     .is_nil()
                     && self
-                        .get_applicable_index_info_for_name(subtype, prop_node.text())
+                        .get_applicable_index_info_for_name(subtype, prop_node.text(self.ast))
                         .is_nil()
                 {
-                    let prop_name = declaration_name_to_string(prop_node);
+                    let prop_name = declaration_name_to_string(self.ast, prop_node);
                     let type_string = self.type_to_string(subtype);
                     diagnostic = Some(new_diagnostic_chain_for_node(
+                        self.ast,
                         diagnostic.take(),
                         prop_node,
                         diag::Property_0_does_not_exist_on_type_1,
@@ -742,11 +761,11 @@ impl Checker {
                 }
             }
         }
-        if self.type_has_static_property(prop_node.text(), containing_type) {
-            let prop_name = declaration_name_to_string(prop_node);
+        if self.type_has_static_property(prop_node.text(self.ast), containing_type) {
+            let prop_name = declaration_name_to_string(self.ast, prop_node);
             let type_name = self.type_to_string(containing_type);
             let static_name = format!("{type_name}.{prop_name}");
-            diagnostic = Some(new_diagnostic_chain_for_node(
+            diagnostic = Some(new_diagnostic_chain_for_node(self.ast,
                 diagnostic.take(),
                 prop_node,
                 diag::Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead,
@@ -756,32 +775,34 @@ impl Checker {
             let promised_type = self.get_promised_type_of_promise(containing_type);
             if promised_type.is_some()
                 && self
-                    .get_property_of_type(promised_type, prop_node.text())
+                    .get_property_of_type(promised_type, prop_node.text(self.ast))
                     .is_some()
             {
-                let prop_name = declaration_name_to_string(prop_node);
+                let prop_name = declaration_name_to_string(self.ast, prop_node);
                 let type_string = self.type_to_string(containing_type);
                 let mut d = new_diagnostic_chain_for_node(
+                    self.ast,
                     diagnostic.take(),
                     prop_node,
                     diag::Property_0_does_not_exist_on_type_1,
                     args![prop_name, type_string],
                 );
                 d.add_related_info(Some(new_diagnostic_for_node(
+                    self.ast,
                     prop_node,
                     diag::Did_you_forget_to_use_await,
                     args![],
                 )));
                 diagnostic = Some(d);
             } else {
-                let missing_property = declaration_name_to_string(prop_node);
+                let missing_property = declaration_name_to_string(self.ast, prop_node);
                 let container = self.type_to_string(containing_type);
                 let lib_suggestion = self.get_suggested_lib_for_non_existent_property(
                     &missing_property,
                     containing_type,
                 );
                 if !lib_suggestion.is_empty() {
-                    diagnostic = Some(new_diagnostic_chain_for_node(
+                    diagnostic = Some(new_diagnostic_chain_for_node(self.ast,
                         diagnostic.take(),
                         prop_node,
                         diag::Property_0_does_not_exist_on_type_1_Do_you_need_to_change_your_target_library_Try_changing_the_lib_compiler_option_to_2_or_later,
@@ -791,8 +812,9 @@ impl Checker {
                     let suggestion = self
                         .get_suggested_symbol_for_nonexistent_property(prop_node, containing_type);
                     if suggestion.is_some() {
-                        let suggested_name = symbol_name(&self.symbols, suggestion);
+                        let suggested_name = symbol_name(self.ast, &self.symbols, suggestion);
                         let mut d = new_diagnostic_chain_for_node(
+                            self.ast,
                             diagnostic.take(),
                             prop_node,
                             diag::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
@@ -801,6 +823,7 @@ impl Checker {
                         let suggestion_value_declaration = self.sym(suggestion).value_declaration;
                         if suggestion_value_declaration.is_some() {
                             d.add_related_info(Some(new_diagnostic_for_node(
+                                self.ast,
                                 suggestion_value_declaration,
                                 diag::X_0_is_declared_here,
                                 args![suggested_name],
@@ -821,6 +844,7 @@ impl Checker {
                             diag::Property_0_does_not_exist_on_type_1
                         };
                         diagnostic = Some(new_diagnostic_chain_for_node(
+                            self.ast,
                             diagnostic.take(),
                             prop_node,
                             message,
@@ -862,8 +886,8 @@ impl Checker {
         containing_type: TypeId,
     ) -> SymbolId {
         let mut props = self.get_properties_of_type(containing_type).to_vec();
-        let parent = name.parent();
-        if is_property_access_expression(parent) {
+        let parent = name.parent(self.ast);
+        if is_property_access_expression(self.ast, parent) {
             let mut filtered = Vec::with_capacity(props.len());
             for prop in props {
                 if self.is_valid_property_access_for_completions(parent, containing_type, prop) {
@@ -872,7 +896,7 @@ impl Checker {
             }
             props = filtered;
         }
-        self.get_spelling_suggestion_for_name(name.text(), &props, SymbolFlags::VALUE)
+        self.get_spelling_suggestion_for_name(name.text(self.ast), &props, SymbolFlags::VALUE)
     }
 
     // Go: checker/checker.go:11861 isValidPropertyAccessForCompletions
@@ -890,8 +914,8 @@ impl Checker {
         t: TypeId,
         property: SymbolId,
     ) -> bool {
-        let is_super = is_property_access_expression(node)
-            && node.expression().kind() == SyntaxKind::SuperKeyword;
+        let is_super = is_property_access_expression(self.ast, node)
+            && node.expression(self.ast).kind(self.ast) == SyntaxKind::SuperKeyword;
         self.is_property_accessible(node, is_super, false /*isWrite*/, t, property)
         // Previously we validated the 'this' type of methods but this adversely affected performance. See #31377 for more context.
     }
@@ -921,10 +945,11 @@ impl Checker {
         // The checker does not check for it, so we need to do our own check here.
         let value_declaration = self.sym(property).value_declaration;
         if value_declaration.is_some()
-            && is_private_identifier_class_element_declaration(value_declaration)
+            && is_private_identifier_class_element_declaration(self.ast, value_declaration)
         {
-            let decl_class = get_containing_class(value_declaration);
-            return !is_optional_chain(node) && is_node_descendant_of(node, decl_class);
+            let decl_class = get_containing_class(self.ast, value_declaration);
+            return !is_optional_chain(self.ast, node)
+                && is_node_descendant_of(self.ast, node, decl_class);
         }
         self.check_property_accessibility_at_location(
             node,
@@ -975,7 +1000,7 @@ impl Checker {
             self.error(
                 error_location,
                 diag::Cannot_extend_an_interface_0_Did_you_mean_implements,
-                args![get_text_of_node(expression)],
+                args![get_text_of_node(self.ast, expression)],
             );
             return true;
         }
@@ -985,20 +1010,20 @@ impl Checker {
     // Go: checker/checker.go:11912 getEntityNameForExtendingInterface
     // Climbs up parents to a heritage clause element and returns its entity name.
     pub fn get_entity_name_for_extending_interface(&mut self, node: Node) -> Node {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::Identifier
             | SyntaxKind::QualifiedName
             | SyntaxKind::PropertyAccessExpression => {
-                if node.parent().is_some() {
-                    return self.get_entity_name_for_extending_interface(node.parent());
+                if node.parent(self.ast).is_some() {
+                    return self.get_entity_name_for_extending_interface(node.parent(self.ast));
                 }
             }
             SyntaxKind::TypeReference => {
-                return node.type_name();
+                return node.type_name(self.ast);
             }
             SyntaxKind::ExpressionWithTypeArguments => {
-                if is_entity_name_expression(node.expression()) {
-                    return node.expression();
+                if is_entity_name_expression(self.ast, node.expression(self.ast)) {
+                    return node.expression(self.ast);
                 }
             }
             _ => {}
@@ -1013,18 +1038,20 @@ impl Checker {
             .flags
             .intersects(SymbolFlags::FUNCTION | SymbolFlags::METHOD)
         {
-            let mut parent = find_ancestor(node.parent(), |n| !is_access_expression(n));
+            let mut parent = find_ancestor(self.ast, node.parent(self.ast), |n| {
+                !is_access_expression(self.ast, n)
+            });
             if parent.is_nil() {
-                parent = node.parent();
+                parent = node.parent(self.ast);
             }
-            if is_call_like_expression(parent) {
-                return is_call_or_new_expression(parent)
-                    && is_identifier(node)
+            if is_call_like_expression(self.ast, parent) {
+                return is_call_or_new_expression(self.ast, parent)
+                    && is_identifier(self.ast, node)
                     && self.has_matching_argument(parent, node);
             }
             let declarations = self.sym(symbol).declarations.clone();
             for &d in declarations.iter() {
-                if !(!is_function_like(d) || self.is_deprecated_declaration(d)) {
+                if !(!is_function_like(self.ast, d) || self.is_deprecated_declaration(d)) {
                     return false;
                 }
             }
@@ -1042,7 +1069,7 @@ impl Checker {
     ) {
         let value_declaration = self.sym(prop).value_declaration;
         if value_declaration.is_nil()
-            || with_source_file_info(get_source_file_of_node(node), |info| {
+            || with_source_file_info(self.ast, get_source_file_of_node(self.ast, node), |info| {
                 info.is_declaration_file
             })
         {
@@ -1054,9 +1081,10 @@ impl Checker {
         if self.is_in_property_initializer_or_class_static_block(
             node, false, /*ignoreArrowFunctions*/
         ) && !self.is_optional_property_declaration(value_declaration)
-            && !(is_access_expression(node) && is_access_expression(node.expression()))
+            && !(is_access_expression(self.ast, node)
+                && is_access_expression(self.ast, node.expression(self.ast)))
             && !self.is_block_scoped_name_declared_before_use(value_declaration, right)
-            && !(is_method_declaration(value_declaration)
+            && !(is_method_declaration(self.ast, value_declaration)
                 && self
                     .get_combined_modifier_flags_cached(value_declaration)
                     .intersects(ModifierFlags::STATIC))
@@ -1064,28 +1092,31 @@ impl Checker {
                 || !self.is_property_declared_in_ancestor_class(prop))
         {
             diagnostic = Some(new_diagnostic_for_node(
+                self.ast,
                 right,
                 diag::Property_0_is_used_before_its_initialization,
-                args![right.text()],
+                args![right.text(self.ast)],
             ));
-        } else if is_class_declaration(value_declaration)
-            && !is_type_reference_node(node.parent())
+        } else if is_class_declaration(self.ast, value_declaration)
+            && !is_type_reference_node(self.ast, node.parent(self.ast))
             && value_declaration
-                .parser_flags(NodeFlags::AMBIENT)
+                .parser_flags(self.ast, NodeFlags::AMBIENT)
                 .is_empty()
             && !self.is_block_scoped_name_declared_before_use(value_declaration, right)
         {
             diagnostic = Some(new_diagnostic_for_node(
+                self.ast,
                 right,
                 diag::Class_0_used_before_its_declaration,
-                args![right.text()],
+                args![right.text(self.ast)],
             ));
         }
         if let Some(mut diagnostic) = diagnostic {
             diagnostic.add_related_info(Some(new_diagnostic_for_node(
+                self.ast,
                 value_declaration,
                 diag::X_0_is_declared_here,
-                args![right.text()],
+                args![right.text(self.ast)],
             )));
             self.add_diagnostic(diagnostic);
         }
@@ -1093,9 +1124,9 @@ impl Checker {
 
     // Go: checker/checker.go:11966 isOptionalPropertyDeclaration
     pub fn is_optional_property_declaration(&mut self, node: Node) -> bool {
-        is_property_declaration(node)
-            && !has_accessor_modifier(node)
-            && is_question_token(node.postfix_token())
+        is_property_declaration(self.ast, node)
+            && !has_accessor_modifier(self.ast, node)
+            && is_question_token(self.ast, node.postfix_token(self.ast))
     }
 
     // Go: checker/checker.go:11970 isPropertyDeclaredInAncestorClass
@@ -1146,12 +1177,12 @@ impl Checker {
     ) -> bool {
         let mut error_node = Node::NIL;
         if report_error {
-            error_node = match node.kind() {
-                SyntaxKind::PropertyAccessExpression => node.name(),
-                SyntaxKind::QualifiedName => node.right(),
+            error_node = match node.kind(self.ast) {
+                SyntaxKind::PropertyAccessExpression => node.name(self.ast),
+                SyntaxKind::QualifiedName => node.right(self.ast),
                 SyntaxKind::ImportType => node,
-                SyntaxKind::BindingElement => get_binding_element_property_name(node),
-                _ => node.name(),
+                SyntaxKind::BindingElement => get_binding_element_property_name(self.ast, node),
+                _ => node.name(self.ast),
             };
         }
         self.check_property_accessibility_at_location(node, is_super, writing, t, prop, error_node)
@@ -1209,7 +1240,7 @@ impl Checker {
                     .sym(prop)
                     .declarations
                     .iter()
-                    .any(|&d| is_class_instance_property(d))
+                    .any(|&d| is_class_instance_property(self.ast, d))
             {
                 if error_node.is_some() {
                     let prop_string = self.symbol_to_string(prop);
@@ -1225,10 +1256,13 @@ impl Checker {
         // Referencing abstract properties within their own constructors is not allowed
         if flags.intersects(ModifierFlags::ABSTRACT)
             && self.symbol_has_non_method_declaration(prop)
-            && (is_this_property(location)
-                || is_this_initialized_object_binding_expression(location)
-                || is_object_binding_pattern(location.parent())
-                    && is_this_initialized_declaration(location.parent().parent()))
+            && (is_this_property(self.ast, location)
+                || is_this_initialized_object_binding_expression(self.ast, location)
+                || is_object_binding_pattern(self.ast, location.parent(self.ast))
+                    && is_this_initialized_declaration(
+                        self.ast,
+                        location.parent(self.ast).parent(self.ast),
+                    ))
         {
             let parent_symbol = self.get_parent_of_symbol(prop);
             if parent_symbol.is_some()
@@ -1258,7 +1292,7 @@ impl Checker {
             let parent = self.get_parent_of_symbol(prop);
             if parent.is_some() {
                 declaring_class_declaration =
-                    get_class_like_declaration_of_symbol(&self.symbols, parent);
+                    get_class_like_declaration_of_symbol(self.ast, &self.symbols, parent);
             }
             if declaring_class_declaration.is_nil()
                 || !self.is_node_within_class(location, declaring_class_declaration)
@@ -1288,7 +1322,7 @@ impl Checker {
         // Find the first enclosing class that has the declaring classes of the protected constituents
         // of the property as base classes
         let mut enclosing_class = TypeId::NIL;
-        let mut container = get_containing_class(location);
+        let mut container = get_containing_class(self.ast, location);
         while container.is_some() {
             let container_symbol = self.get_symbol_of_declaration(container);
             let class = self.get_declared_type_of_symbol(container_symbol);
@@ -1296,7 +1330,7 @@ impl Checker {
                 enclosing_class = class;
                 break;
             }
-            container = get_containing_class(container);
+            container = get_containing_class(self.ast, container);
         }
         // A protected property is accessible if the property is within the declaring class or classes derived from it
         if enclosing_class.is_nil() {
@@ -1433,12 +1467,15 @@ impl Checker {
 
     // Go: checker/checker.go:12185 isNodeUsedDuringClassInitialization
     pub fn is_node_used_during_class_initialization(&mut self, node: Node) -> bool {
-        find_ancestor_or_quit(node, |element| {
-            if is_constructor_declaration(element) && node_is_present(element.body())
-                || is_property_declaration(element)
+        find_ancestor_or_quit(self.ast, node, |element| {
+            if is_constructor_declaration(self.ast, element)
+                && node_is_present(self.ast, element.body(self.ast))
+                || is_property_declaration(self.ast, element)
             {
                 FindAncestorResult::FIND_ANCESTOR_TRUE
-            } else if is_class_like(element) || is_function_like_declaration(element) {
+            } else if is_class_like(self.ast, element)
+                || is_function_like_declaration(self.ast, element)
+            {
                 FindAncestorResult::FIND_ANCESTOR_QUIT
             } else {
                 FindAncestorResult::FIND_ANCESTOR_FALSE
@@ -1460,13 +1497,13 @@ impl Checker {
         node: Node,
         callback: &mut dyn FnMut(&mut Checker, Node) -> bool,
     ) -> bool {
-        let mut containing_class = get_containing_class(node);
+        let mut containing_class = get_containing_class(self.ast, node);
         while containing_class.is_some() {
             let result = callback(self, containing_class);
             if result {
                 return true;
             }
-            containing_class = get_containing_class(containing_class);
+            containing_class = get_containing_class(self.ast, containing_class);
         }
         false
     }
@@ -1495,10 +1532,10 @@ impl Checker {
     pub fn get_enclosing_class_from_this_parameter(&mut self, node: Node) -> TypeId {
         // 'this' type for a node comes from, in priority order...
         // 1. The type of a syntactic 'this' parameter in the enclosing function scope
-        let this_parameter = get_this_parameter_from_node_context(node);
+        let this_parameter = get_this_parameter_from_node_context(self.ast, node);
         let mut this_type = TypeId::NIL;
-        if this_parameter.is_some() && this_parameter.type_().is_some() {
-            this_type = self.get_type_from_type_node(this_parameter.type_());
+        if this_parameter.is_some() && this_parameter.type_(self.ast).is_some() {
+            this_type = self.get_type_from_type_node(this_parameter.type_(self.ast));
         }
         if this_type.is_some() {
             // 2. The constraint of a type parameter used for an explicit 'this' parameter
@@ -1512,10 +1549,10 @@ impl Checker {
         } else {
             // 3. The 'this' parameter of a contextual type
             let this_container = get_this_container(
-                node, false, /*includeArrowFunctions*/
+                self.ast, node, false, /*includeArrowFunctions*/
                 false, /*includeClassComputedPropertyName*/
             );
-            if this_container.is_some() && is_function_like(this_container) {
+            if this_container.is_some() && is_function_like(self.ast, this_container) {
                 this_type = self.get_contextual_this_parameter_type(this_container);
             }
         }
@@ -1532,13 +1569,13 @@ impl Checker {
 }
 
 // Go: checker/checker.go:12249 getThisParameterFromNodeContext
-pub fn get_this_parameter_from_node_context(node: Node) -> Node {
+pub fn get_this_parameter_from_node_context(ast: &Ast, node: Node) -> Node {
     let this_container = get_this_container(
-        node, false, /*includeArrowFunctions*/
+        ast, node, false, /*includeArrowFunctions*/
         false, /*includeClassComputedPropertyName*/
     );
-    if this_container.is_some() && is_function_like(this_container) {
-        return get_this_parameter(this_container);
+    if this_container.is_some() && is_function_like(ast, this_container) {
+        return get_this_parameter(ast, this_container);
     }
     Node::NIL
 }
@@ -1546,7 +1583,7 @@ pub fn get_this_parameter_from_node_context(node: Node) -> Node {
 impl Checker {
     // Go: checker/checker.go:12257 getContextualThisParameterType
     pub fn get_contextual_this_parameter_type(&mut self, func: Node) -> TypeId {
-        if is_arrow_function(func) {
+        if is_arrow_function(self.ast, func) {
             return TypeId::NIL;
         }
         if self.is_context_sensitive_function_or_object_literal_method(func) {
@@ -1559,7 +1596,7 @@ impl Checker {
             }
         }
         if self.no_implicit_this {
-            let containing_literal = get_containing_object_literal(func);
+            let containing_literal = get_containing_object_literal(self.ast, func);
             if containing_literal.is_some() {
                 // We have an object literal method. Check if the containing object literal has a contextual type
                 // that includes a ThisType<T>. If so, T is the contextual type for 'this'. We continue looking in
@@ -1587,11 +1624,11 @@ impl Checker {
             }
             // In an assignment of the form 'obj.xxx = function(...)' or 'obj[xxx] = function(...)', the
             // contextual type for 'this' is 'obj'.
-            let parent = walk_up_parenthesized_expressions(func.parent());
-            if is_assignment_expression(parent, false) {
-                let target = parent.left();
-                if is_access_expression(target) {
-                    let expression = target.expression();
+            let parent = walk_up_parenthesized_expressions(self.ast, func.parent(self.ast));
+            if is_assignment_expression(self.ast, parent, false) {
+                let target = parent.left(self.ast);
+                if is_access_expression(self.ast, target) {
+                    let expression = target.expression(self.ast);
                     let expression_type = self.check_expression_cached(expression);
                     return self.get_widened_type(expression_type);
                 }
@@ -1605,12 +1642,12 @@ impl Checker {
         // Stop at the first arrow function so that we can
         // tell whether 'this' needs to be captured.
         let mut container = get_this_container(
-            node, true, /*includeArrowFunctions*/
+            self.ast, node, true, /*includeArrowFunctions*/
             true, /*includeClassComputedPropertyName*/
         );
         let mut captured_by_arrow_function = false;
         let mut this_in_computed_property_name = false;
-        if is_constructor_declaration(container) {
+        if is_constructor_declaration(self.ast, container) {
             self.check_this_before_super(
                 node,
                 container,
@@ -1619,16 +1656,18 @@ impl Checker {
         }
         loop {
             // Now skip arrow functions to get the "real" owner of 'this'.
-            if is_arrow_function(container) {
+            if is_arrow_function(self.ast, container) {
                 container = get_this_container(
+                    self.ast,
                     container,
                     false, /*includeArrowFunctions*/
                     !this_in_computed_property_name,
                 );
                 captured_by_arrow_function = true;
             }
-            if is_computed_property_name(container) {
+            if is_computed_property_name(self.ast, container) {
                 container = get_this_container(
+                    self.ast,
                     container,
                     !captured_by_arrow_function,
                     false, /*includeClassComputedPropertyName*/
@@ -1645,7 +1684,7 @@ impl Checker {
                 args![],
             );
         } else {
-            match container.kind() {
+            match container.kind(self.ast) {
                 SyntaxKind::ModuleDeclaration => {
                     self.error(
                         node,
@@ -1680,14 +1719,16 @@ impl Checker {
                 // first, tryGetThisTypeAt runs, and then the diagnostic is added. Diagnostics that
                 // tryGetThisTypeAt reports therefore come before this one in the collection.
                 let mut diagnostic = new_diagnostic_for_node(
+                    self.ast,
                     node,
                     diag::X_this_implicitly_has_type_any_because_it_does_not_have_a_type_annotation,
                     args![],
                 );
-                if !is_source_file(container) {
+                if !is_source_file(self.ast, container) {
                     let outside_this = self.try_get_this_type_at(container);
                     if outside_this.is_some() && outside_this != global_this_type {
                         diagnostic.add_related_info(Some(create_diagnostic_for_node(
+                            self.ast,
                             container,
                             diag::An_outer_value_of_this_is_shadowed_by_this_container,
                             args![],
@@ -1735,6 +1776,7 @@ mod tests {
     // one).
     #[test]
     fn private_names_are_found_after_the_file_arena_moves() {
+        let ast = Ast::registry();
         let mut source = String::new();
         for (class, size) in [1, 7, 8, 40].into_iter().enumerate() {
             source.push_str(&format!("export class C{class} {{\n"));
@@ -1754,36 +1796,40 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let file = program
-            .source_files()
+            .source_files(ast)
             .find(|file| file.info.file_name.ends_with("/a.ts"))
             .expect("a.ts is not in the program")
             .root;
-        let (found, missing) = crate::program::with_type_checker_for_file(file, move |checker| {
-            let (mut found, mut missing) = (0, Vec::new());
-            for class in file.statements().iter() {
-                let method = class.members().iter().last().expect("m");
-                for member in class.members().iter() {
-                    let name = member.name();
-                    if !is_private_identifier(name) {
-                        continue;
-                    }
-                    let symbol = checker
-                        .lookup_symbol_for_private_identifier_declaration(name.text(), method);
-                    if symbol.is_some() && symbol == checker.get_symbol_of_declaration(member) {
-                        found += 1;
-                    } else {
-                        missing.push(name.text().to_string());
+        let (found, missing) =
+            crate::program::with_type_checker_for_file(ast, file, move |checker| {
+                let (mut found, mut missing) = (0, Vec::new());
+                for class in file.statements(ast).iter() {
+                    let method = class.members(ast).iter().last().expect("m");
+                    for member in class.members(ast).iter() {
+                        let name = member.name(ast);
+                        if !is_private_identifier(ast, name) {
+                            continue;
+                        }
+                        let symbol = checker.lookup_symbol_for_private_identifier_declaration(
+                            name.text(ast),
+                            method,
+                        );
+                        if symbol.is_some() && symbol == checker.get_symbol_of_declaration(member) {
+                            found += 1;
+                        } else {
+                            missing.push(name.text(ast).to_string());
+                        }
                     }
                 }
-            }
-            (found, missing)
-        });
+                (found, missing)
+            });
         drop(scope);
         crate::program::release_program(program);
         assert!(missing.is_empty(), "not found: {missing:?}");
@@ -1792,17 +1838,18 @@ mod tests {
 
     /// Go `getControlFlowContainer` (checker.go:11675) as written: a walk of
     /// `node.Parent` and its parents with no memo.
-    fn go_control_flow_container(node: Node) -> Node {
-        let mut n = node.parent();
+    fn go_control_flow_container(ast: &Ast, node: Node) -> Node {
+        let mut n = node.parent(ast);
         while n.is_some() {
-            if is_function_like(n) && get_immediately_invoked_function_expression(n).is_nil()
-                || is_module_block(n)
-                || is_source_file(n)
-                || is_property_declaration(n)
+            if is_function_like(ast, n)
+                && get_immediately_invoked_function_expression(ast, n).is_nil()
+                || is_module_block(ast, n)
+                || is_source_file(ast, n)
+                || is_property_declaration(ast, n)
             {
                 return n;
             }
-            n = n.parent();
+            n = n.parent(ast);
         }
         Node::NIL
     }
@@ -1813,6 +1860,7 @@ mod tests {
     // each answer must be the walk's answer, from the table or not.
     #[test]
     fn control_flow_container_memo_gives_the_walk_answer() {
+        let ast = Ast::registry();
         let a = r#"
 namespace N { export const x = 1; function f() { return x; } namespace M { export let y = x; } }
 declare module "m" { export const z: number; }
@@ -1861,13 +1909,14 @@ module.exports.k = k;
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let roots: Vec<Node> = program
-            .source_files()
+            .source_files(ast)
             .filter(|file| {
                 let name = &file.info.file_name;
                 name.ends_with("/a.ts")
@@ -1878,43 +1927,44 @@ module.exports.k = k;
             .collect();
         assert_eq!(roots.len(), 3, "a.ts, b.ts and lib.es5.d.ts");
         let mut nodes = Vec::new();
-        fn collect(node: Node, nodes: &mut Vec<Node>) {
+        fn collect(ast: &Ast, node: Node, nodes: &mut Vec<Node>) {
             nodes.push(node);
-            node.for_each_child(|child| {
-                collect(child, nodes);
+            node.for_each_child(ast, |child| {
+                collect(ast, child, nodes);
                 false
             });
         }
         for &root in &roots {
-            collect(root, &mut nodes);
+            collect(ast, root, &mut nodes);
         }
         let expected: Vec<Node> = nodes
             .iter()
-            .map(|&n| go_control_flow_container(n))
+            .map(|&n| go_control_flow_container(ast, n))
             .collect();
         let total = nodes.len();
-        let (wrong, kept) = crate::program::with_type_checker_for_file(roots[0], move |checker| {
-            let (mut wrong, mut kept) = (Vec::new(), 0usize);
-            let mut check = |checker: &mut Checker, i: usize| {
-                let got = checker.get_control_flow_container(nodes[i]);
-                if got != expected[i] {
-                    wrong.push((nodes[i], got, expected[i]));
+        let (wrong, kept) =
+            crate::program::with_type_checker_for_file(ast, roots[0], move |checker| {
+                let (mut wrong, mut kept) = (Vec::new(), 0usize);
+                let mut check = |checker: &mut Checker, i: usize| {
+                    let got = checker.get_control_flow_container(nodes[i]);
+                    if got != expected[i] {
+                        wrong.push((nodes[i], got, expected[i]));
+                    }
+                    if checker.control_flow_containers[control_flow_container_slot(nodes[i])]
+                        == (nodes[i], expected[i])
+                    {
+                        kept += 1;
+                    }
+                };
+                for i in 0..nodes.len() {
+                    check(checker, i);
+                    check(checker, i);
                 }
-                if checker.control_flow_containers[control_flow_container_slot(nodes[i])]
-                    == (nodes[i], expected[i])
-                {
-                    kept += 1;
+                for i in (0..nodes.len()).rev() {
+                    check(checker, i);
                 }
-            };
-            for i in 0..nodes.len() {
-                check(checker, i);
-                check(checker, i);
-            }
-            for i in (0..nodes.len()).rev() {
-                check(checker, i);
-            }
-            (wrong, kept)
-        });
+                (wrong, kept)
+            });
         drop(scope);
         crate::program::release_program(program);
         assert!(
@@ -1943,31 +1993,32 @@ module.exports.k = k;
     // (`crate::test_lock`).
     #[test]
     fn control_flow_container_memo_keeps_only_stores_with_local_parents() {
+        let ast = Ast::registry();
         let a = new_file_store("/cfcache_local/a.ts", "x;");
         let b = new_file_store("/cfcache_local/b.ts", "y;");
         let c = new_file_store("/cfcache_local/c.ts", "x;");
         let module_block_of_x = |file: usize| {
-            let f = NodeFactory::for_file(file);
+            let f = NodeFactory::for_file(ast, file);
             let x = f.new_identifier("x");
             let statement = f.new_expression_statement(x);
             let block = f.new_module_block(f.new_node_list(&[statement]));
-            set_node_parent(x, statement);
-            set_node_parent(statement, block);
+            set_node_parent(ast, x, statement);
+            set_node_parent(ast, statement, block);
             (x, block)
         };
         let (x_a, block_a) = module_block_of_x(a);
         let (x_c, block_c) = module_block_of_x(c);
-        let y = NodeFactory::for_file(b).new_identifier("y");
-        set_node_parent(block_a, y);
+        let y = NodeFactory::for_file(ast, b).new_identifier("y");
+        set_node_parent(ast, block_a, y);
         for file in [a, b, c] {
-            freeze_file_store(file);
+            freeze_file_store(ast, file);
         }
-        crate::program::publish_parsed_files("/");
-        let parents_local = |file| frozen_store_facts(file).map(|facts| facts.parents_local);
+        crate::program::publish_parsed_files(ast, "/");
+        let parents_local = |file| frozen_store_facts(ast, file).map(|facts| facts.parents_local);
         assert_eq!(parents_local(a), Some(false));
         assert_eq!(parents_local(c), Some(true));
-        assert_eq!(go_control_flow_container(x_a), block_a);
-        assert_eq!(go_control_flow_container(x_c), block_c);
+        assert_eq!(go_control_flow_container(ast, x_a), block_a);
+        assert_eq!(go_control_flow_container(ast, x_c), block_c);
 
         let dir =
             std::env::temp_dir().join(format!("ts_goport_cfcache_local_{}", std::process::id()));
@@ -1980,17 +2031,18 @@ module.exports.k = k;
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let scope = crate::core::enter_program(Some(program));
         let root = program
-            .source_files()
+            .source_files(ast)
             .find(|file| file.info.file_name.ends_with("/main.ts"))
             .expect("main.ts is not in the program")
             .root;
-        let answers = crate::program::with_type_checker_for_file(root, move |checker| {
+        let answers = crate::program::with_type_checker_for_file(ast, root, move |checker| {
             [x_a, x_c].map(|x| {
                 let got = checker.get_control_flow_container(x);
                 let kept =

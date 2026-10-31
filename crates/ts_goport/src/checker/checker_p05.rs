@@ -18,70 +18,75 @@ fn or_else_type(t: TypeId, fallback: TypeId) -> TypeId {
 
 // PORT: the Go closure `visit` inside isSymbolUsedInBinaryExpressionChain.
 fn visit_binary_expression_chain_child(
+    ast: &Ast,
     c: &mut Checker,
     child: Node,
     tested_symbol: SymbolId,
 ) -> bool {
-    if is_identifier(child) {
+    if is_identifier(ast, child) {
         let symbol = c.get_symbol_at_location(child, false);
         if symbol.is_some() && symbol == tested_symbol {
             return true;
         }
     }
-    child.for_each_child(&mut |n: Node| visit_binary_expression_chain_child(c, n, tested_symbol))
+    child.for_each_child(ast, &mut |n: Node| {
+        visit_binary_expression_chain_child(ast, c, n, tested_symbol)
+    })
 }
 
 // PORT: the Go closure `visit` inside isSymbolUsedInConditionBody.
 fn visit_condition_body_child(
+    ast: &Ast,
     c: &mut Checker,
     child_node: Node,
     expr: Node,
     tested_node: Node,
     tested_symbol: SymbolId,
 ) -> bool {
-    if is_identifier(child_node) {
+    if is_identifier(ast, child_node) {
         let child_symbol = c.get_symbol_at_location(child_node, false);
         if child_symbol.is_some() && child_symbol == tested_symbol {
             // If the test was a simple identifier, the above check is sufficient
-            if is_identifier(expr)
-                || is_identifier(tested_node) && is_binary_expression(tested_node.parent())
+            if is_identifier(ast, expr)
+                || is_identifier(ast, tested_node)
+                    && is_binary_expression(ast, tested_node.parent(ast))
             {
                 return true;
             }
             // Otherwise we need to ensure the symbol is called on the same target
-            let mut tested_expression = tested_node.parent();
-            let mut child_expression = child_node.parent();
+            let mut tested_expression = tested_node.parent(ast);
+            let mut child_expression = child_node.parent(ast);
             while tested_expression.is_some() && child_expression.is_some() {
-                if is_identifier(tested_expression) && is_identifier(child_expression)
-                    || tested_expression.kind() == SyntaxKind::ThisKeyword
-                        && child_expression.kind() == SyntaxKind::ThisKeyword
+                if is_identifier(ast, tested_expression) && is_identifier(ast, child_expression)
+                    || tested_expression.kind(ast) == SyntaxKind::ThisKeyword
+                        && child_expression.kind(ast) == SyntaxKind::ThisKeyword
                 {
                     let a = c.get_symbol_at_location(tested_expression, false);
                     let b = c.get_symbol_at_location(child_expression, false);
                     return a == b;
-                } else if is_property_access_expression(tested_expression)
-                    && is_property_access_expression(child_expression)
+                } else if is_property_access_expression(ast, tested_expression)
+                    && is_property_access_expression(ast, child_expression)
                 {
-                    let a = c.get_symbol_at_location(tested_expression.name(), false);
-                    let b = c.get_symbol_at_location(child_expression.name(), false);
+                    let a = c.get_symbol_at_location(tested_expression.name(ast), false);
+                    let b = c.get_symbol_at_location(child_expression.name(ast), false);
                     if a != b {
                         return false;
                     }
-                    child_expression = child_expression.expression();
-                    tested_expression = tested_expression.expression();
-                } else if is_call_expression(tested_expression)
-                    && is_call_expression(child_expression)
+                    child_expression = child_expression.expression(ast);
+                    tested_expression = tested_expression.expression(ast);
+                } else if is_call_expression(ast, tested_expression)
+                    && is_call_expression(ast, child_expression)
                 {
-                    child_expression = child_expression.expression();
-                    tested_expression = tested_expression.expression();
+                    child_expression = child_expression.expression(ast);
+                    tested_expression = tested_expression.expression(ast);
                 } else {
                     return false;
                 }
             }
         }
     }
-    child_node.for_each_child(&mut |n: Node| {
-        visit_condition_body_child(c, n, expr, tested_node, tested_symbol)
+    child_node.for_each_child(ast, &mut |n: Node| {
+        visit_condition_body_child(ast, c, n, expr, tested_node, tested_symbol)
     })
 }
 
@@ -93,17 +98,17 @@ impl Checker {
         tested_symbol: SymbolId,
     ) -> bool {
         let mut node = node;
-        while is_binary_expression(node)
-            && node.operator_token().kind() == SyntaxKind::AmpersandAmpersandToken
+        while is_binary_expression(self.ast, node)
+            && node.operator_token(self.ast).kind(self.ast) == SyntaxKind::AmpersandAmpersandToken
         {
-            let right = node.right();
-            let is_used = right.for_each_child(&mut |child: Node| {
-                visit_binary_expression_chain_child(self, child, tested_symbol)
+            let right = node.right(self.ast);
+            let is_used = right.for_each_child(self.ast, &mut |child: Node| {
+                visit_binary_expression_chain_child(self.ast, self, child, tested_symbol)
             });
             if is_used {
                 return true;
             }
-            node = node.parent();
+            node = node.parent(self.ast);
         }
         false
     }
@@ -116,52 +121,52 @@ impl Checker {
         tested_node: Node,
         tested_symbol: SymbolId,
     ) -> bool {
-        body.for_each_child(&mut |child: Node| {
-            visit_condition_body_child(self, child, expr, tested_node, tested_symbol)
+        body.for_each_child(self.ast, &mut |child: Node| {
+            visit_condition_body_child(self.ast, self, child, expr, tested_node, tested_symbol)
         })
     }
 
     // Go: checker/checker.go:4000 checkDoStatement
     pub fn check_do_statement(&mut self, node: Node) {
         self.check_grammar_statement_in_ambient_context(node);
-        self.check_source_element(node.statement());
-        self.check_truthiness_expression(node.expression(), CheckMode::NORMAL);
+        self.check_source_element(node.statement(self.ast));
+        self.check_truthiness_expression(node.expression(self.ast), CheckMode::NORMAL);
     }
 
     // Go: checker/checker.go:4006 checkWhileStatement
     pub fn check_while_statement(&mut self, node: Node) {
         self.check_grammar_statement_in_ambient_context(node);
-        self.check_truthiness_expression(node.expression(), CheckMode::NORMAL);
-        self.check_source_element(node.statement());
+        self.check_truthiness_expression(node.expression(self.ast), CheckMode::NORMAL);
+        self.check_source_element(node.statement(self.ast));
     }
 
     // Go: checker/checker.go:4012 checkForStatement
     pub fn check_for_statement(&mut self, node: Node) {
         if !self.check_grammar_statement_in_ambient_context(node) {
-            let init = node.initializer();
-            if init.is_some() && init.kind() == SyntaxKind::VariableDeclarationList {
+            let init = node.initializer(self.ast);
+            if init.is_some() && init.kind(self.ast) == SyntaxKind::VariableDeclarationList {
                 // PORT: Go passes `init.AsVariableDeclarationList()`; the Rust callee takes the node.
                 self.check_grammar_variable_declaration_list(init);
             }
         }
-        let initializer = node.initializer();
+        let initializer = node.initializer(self.ast);
         if initializer.is_some() {
-            if is_variable_declaration_list(initializer) {
+            if is_variable_declaration_list(self.ast, initializer) {
                 self.check_variable_declaration_list(initializer);
             } else {
                 self.check_expression(initializer);
             }
         }
-        let condition = node.condition();
+        let condition = node.condition(self.ast);
         if condition.is_some() {
             self.check_truthiness_expression(condition, CheckMode::NORMAL);
         }
-        let incrementor = node.incrementor();
+        let incrementor = node.incrementor(self.ast);
         if incrementor.is_some() {
             self.check_expression(incrementor);
         }
-        self.check_source_element(node.statement());
-        if node.locals().is_some() {
+        self.check_source_element(node.statement(self.ast));
+        if node.locals(self.ast).is_some() {
             self.register_for_unused_identifiers_check(node);
         }
     }
@@ -170,7 +175,7 @@ impl Checker {
     pub fn check_for_in_statement(&mut self, node: Node) {
         // PORT: Go passes `node.AsForInOrOfStatement()`; the Rust callee takes the node.
         self.check_grammar_for_in_or_for_of_statement(node);
-        let expression = node.expression();
+        let expression = node.expression(self.ast);
         let checked = self.check_expression(expression);
         let right_type = self.get_non_nullable_type_if_needed(checked);
         // TypeScript 1.0 spec (April 2014): 5.4
@@ -178,12 +183,14 @@ impl Checker {
         // for (let VarDecl in Expr) Statement
         //   VarDecl must be a variable declaration without a type annotation that declares a variable of type Any,
         //   and Expr must be an expression of type Any, an object type, or a type parameter type.
-        let initializer = node.initializer();
-        if is_variable_declaration_list(initializer) {
-            let declarations = initializer.declarations().nodes().to_vec();
-            if !declarations.is_empty() && is_binding_pattern(declarations[0].name()) {
+        let initializer = node.initializer(self.ast);
+        if is_variable_declaration_list(self.ast, initializer) {
+            let declarations = initializer.declarations(self.ast).nodes(self.ast).to_vec();
+            if !declarations.is_empty()
+                && is_binding_pattern(self.ast, declarations[0].name(self.ast))
+            {
                 self.error(
-                    declarations[0].name(),
+                    declarations[0].name(self.ast),
                     diag::The_left_hand_side_of_a_for_in_statement_cannot_be_a_destructuring_pattern,
                     args![],
                 );
@@ -196,7 +203,9 @@ impl Checker {
             //   and Expr must be an expression of type Any, an object type, or a type parameter type.
             let var_expr = initializer;
             let left_type = self.check_expression(var_expr);
-            if is_array_literal_expression(var_expr) || is_object_literal_expression(var_expr) {
+            if is_array_literal_expression(self.ast, var_expr)
+                || is_object_literal_expression(self.ast, var_expr)
+            {
                 self.error(
                     var_expr,
                     diag::The_left_hand_side_of_a_for_in_statement_cannot_be_a_destructuring_pattern,
@@ -235,8 +244,8 @@ impl Checker {
                 args![type_string],
             );
         }
-        self.check_source_element(node.statement());
-        if node.locals().is_some() {
+        self.check_source_element(node.statement(self.ast));
+        if node.locals(self.ast).is_some() {
             self.register_for_unused_identifiers_check(node);
         }
     }
@@ -256,10 +265,10 @@ impl Checker {
     pub fn check_for_of_statement(&mut self, node: Node) {
         // PORT: Go passes `node.AsForInOrOfStatement()`; the Rust callee takes the node.
         self.check_grammar_for_in_or_for_of_statement(node);
-        let container = get_containing_function_or_class_static_block(node);
-        let await_modifier = node.await_modifier();
+        let container = get_containing_function_or_class_static_block(self.ast, node);
+        let await_modifier = node.await_modifier(self.ast);
         if await_modifier.is_some() {
-            if container.is_some() && is_class_static_block_declaration(container) {
+            if container.is_some() && is_class_static_block_declaration(self.ast, container) {
                 self.grammar_error_on_node(
                     await_modifier,
                     diag::X_for_await_loops_cannot_be_used_inside_a_class_static_block,
@@ -271,14 +280,16 @@ impl Checker {
         // via checkRightHandSideOfForOf.
         // If the LHS is an expression, check the LHS, as a destructuring assignment or as a reference.
         // Then check that the RHS is assignable to it.
-        let initializer = node.initializer();
-        if is_variable_declaration_list(initializer) {
+        let initializer = node.initializer(self.ast);
+        if is_variable_declaration_list(self.ast, initializer) {
             self.check_variable_declaration_list(initializer);
         } else {
             let var_expr = initializer;
             let iterated_type = self.check_right_hand_side_of_for_of(node);
             // There may be a destructuring assignment on the left side
-            if is_array_literal_expression(var_expr) || is_object_literal_expression(var_expr) {
+            if is_array_literal_expression(self.ast, var_expr)
+                || is_object_literal_expression(self.ast, var_expr)
+            {
                 // iteratedType may be undefined. In this case, we still want to check the structure of
                 // varExpr, in particular making sure it's a valid LeftHandSideExpression. But we'd like
                 // to short circuit the type relation checking as much as possible, so we pass the unknownType.
@@ -305,15 +316,15 @@ impl Checker {
                         iterated_type,
                         left_type,
                         var_expr,
-                        node.expression(),
+                        node.expression(self.ast),
                         None,
                         None,
                     );
                 }
             }
         }
-        self.check_source_element(node.statement());
-        if node.locals().is_some() {
+        self.check_source_element(node.statement(self.ast));
+        if node.locals(self.ast).is_some() {
             self.register_for_unused_identifiers_check(node);
         }
     }
@@ -330,7 +341,7 @@ impl Checker {
         // Always check the return expression so its identifiers are resolved even when the
         // return statement is misplaced (grammar error), keeping diagnostics stable
         // regardless of traversal order.
-        let expr_node = node.expression();
+        let expr_node = node.expression(self.ast);
         let mut expr_type = self.undefined_type;
         if expr_node.is_some() {
             expr_type = self.check_expression_cached(expr_node);
@@ -338,8 +349,8 @@ impl Checker {
         if self.check_grammar_statement_in_ambient_context(node) {
             return;
         }
-        let container = get_containing_function_or_class_static_block(node);
-        if container.is_some() && is_class_static_block_declaration(container) {
+        let container = get_containing_function_or_class_static_block(self.ast, node);
+        if container.is_some() && is_class_static_block_declaration(self.ast, container) {
             self.grammar_error_on_first_token(
                 node,
                 diag::A_return_statement_cannot_be_used_inside_a_class_static_block,
@@ -357,16 +368,16 @@ impl Checker {
         }
         let signature = self.get_signature_from_declaration(container);
         let return_type = self.get_return_type_of_signature(signature);
-        let function_flags = get_function_flags(container);
+        let function_flags = get_function_flags(self.ast, container);
         if self.strict_null_checks
             || expr_node.is_some()
             || self.ty(return_type).flags.intersects(TypeFlags::NEVER)
         {
-            if is_set_accessor_declaration(container) {
+            if is_set_accessor_declaration(self.ast, container) {
                 if expr_node.is_some() {
                     self.error(node, diag::Setters_cannot_return_a_value, args![]);
                 }
-            } else if is_constructor_declaration(container) {
+            } else if is_constructor_declaration(self.ast, container) {
                 if expr_node.is_some()
                     && !self.check_type_assignable_to_and_optionally_elaborate(
                         expr_type,
@@ -390,12 +401,12 @@ impl Checker {
                     container,
                     unwrapped_return_type,
                     node,
-                    node.expression(),
+                    node.expression(self.ast),
                     expr_type,
                     false,
                 );
             }
-        } else if !is_constructor_declaration(container)
+        } else if !is_constructor_declaration(self.ast, container)
             && self.compiler_options.no_implicit_returns.is_true()
             && !self.is_unwrapped_return_type_undefined_void_or_any(container, return_type)
         {
@@ -417,12 +428,12 @@ impl Checker {
         in_conditional_expression: bool,
     ) {
         let mut unwrapped_expr_type = expr_type;
-        let function_flags = get_function_flags(container);
+        let function_flags = get_function_flags(self.ast, container);
         if expr.is_some() {
-            let unwrapped_expr = skip_parentheses(expr);
-            if is_conditional_expression(unwrapped_expr) {
-                let when_true = unwrapped_expr.when_true();
-                let when_false = unwrapped_expr.when_false();
+            let unwrapped_expr = skip_parentheses(self.ast, expr);
+            if is_conditional_expression(self.ast, unwrapped_expr) {
+                let when_true = unwrapped_expr.when_true(self.ast);
+                let when_false = unwrapped_expr.when_false(self.ast);
                 let when_true_type = self.check_expression(when_true);
                 self.check_return_expression(
                     container,
@@ -444,7 +455,7 @@ impl Checker {
                 return;
             }
         }
-        let in_return_statement = node.kind() == SyntaxKind::ReturnStatement;
+        let in_return_statement = node.kind(self.ast) == SyntaxKind::ReturnStatement;
         if function_flags.intersects(FunctionFlags::ASYNC) {
             unwrapped_expr_type = self.check_awaited_type(
                 expr_type,
@@ -475,7 +486,7 @@ impl Checker {
     // Go: checker/checker.go:4209 checkWithStatement
     pub fn check_with_statement(&mut self, node: Node) {
         if !self.check_grammar_statement_in_ambient_context(node) {
-            if node.flags().intersects(NodeFlags::AWAIT_CONTEXT) {
+            if node.flags(self.ast).intersects(NodeFlags::AWAIT_CONTEXT) {
                 self.grammar_error_on_first_token(
                     node,
                     diag::X_with_statements_are_not_allowed_in_an_async_function_block,
@@ -483,11 +494,11 @@ impl Checker {
                 );
             }
         }
-        self.check_expression(node.expression());
-        let source_file = get_source_file_of_node(node);
+        self.check_expression(node.expression(self.ast));
+        let source_file = get_source_file_of_node(self.ast, node);
         if !self.has_parse_diagnostics(source_file) {
-            let start = skip_trivia(&source_file_text(source_file), node.pos());
-            let end = node.statement().pos();
+            let start = skip_trivia(&source_file_text(self.ast, source_file), node.pos(self.ast));
+            let end = node.statement(self.ast).pos(self.ast);
             self.grammar_error_at_pos(
                 source_file,
                 start,
@@ -504,11 +515,11 @@ impl Checker {
         self.check_grammar_statement_in_ambient_context(node);
         let mut first_default_clause = Node::NIL;
         let mut has_duplicate_default_clause = false;
-        let expression_type = self.check_expression(node.expression());
-        let case_block = node.case_block();
-        for clause in case_block.clauses().nodes() {
+        let expression_type = self.check_expression(node.expression(self.ast));
+        let case_block = node.case_block(self.ast);
+        for clause in case_block.clauses(self.ast).nodes(self.ast) {
             // Grammar check for duplicate default clauses, skip if we already report duplicate default clause
-            if is_default_clause(clause) && !has_duplicate_default_clause {
+            if is_default_clause(self.ast, clause) && !has_duplicate_default_clause {
                 if first_default_clause.is_nil() {
                     first_default_clause = clause;
                 } else {
@@ -520,43 +531,45 @@ impl Checker {
                     has_duplicate_default_clause = true;
                 }
             }
-            if is_case_clause(clause) {
-                let case_type = self.check_expression(clause.expression());
+            if is_case_clause(self.ast, clause) {
+                let case_type = self.check_expression(clause.expression(self.ast));
                 if !self.is_type_equality_comparable_to(expression_type, case_type) {
                     // expressionType is not comparable to caseType, try the reversed check and report errors if it fails
                     self.check_type_comparable_to(
                         case_type,
                         expression_type,
-                        clause.expression(),
+                        clause.expression(self.ast),
                         None, /*headMessage*/
                     );
                 }
             }
-            self.check_source_elements(clause.statements());
+            self.check_source_elements(clause.statements(self.ast));
             if self
                 .compiler_options
                 .no_fallthrough_cases_in_switch
                 .is_true()
             {
-                let flow_node = clause.fallthrough_flow_node();
+                let flow_node = clause.fallthrough_flow_node(self.ast);
                 if flow_node.is_some() && self.is_reachable_flow_node(flow_node) {
                     self.error(clause, diag::Fallthrough_case_in_switch, args![]);
                 }
             }
         }
-        if case_block.locals().is_some() {
+        if case_block.locals(self.ast).is_some() {
             self.register_for_unused_identifiers_check(case_block);
         }
     }
 
     // Go: checker/checker.go:4260 checkLabeledStatement
     pub fn check_labeled_statement(&mut self, node: Node) {
-        let label_node = node.label();
-        let label_text = label_node.text();
+        let label_node = node.label(self.ast);
+        let label_text = label_node.text(self.ast);
         if !self.check_grammar_statement_in_ambient_context(node) {
-            let mut current = node.parent();
-            while current.is_some() && !is_function_like(current) {
-                if is_labeled_statement(current) && current.label().text() == label_text {
+            let mut current = node.parent(self.ast);
+            while current.is_some() && !is_function_like(self.ast, current) {
+                if is_labeled_statement(self.ast, current)
+                    && current.label(self.ast).text(self.ast) == label_text
+                {
                     self.grammar_error_on_node(
                         label_node,
                         diag::Duplicate_label_0,
@@ -564,26 +577,28 @@ impl Checker {
                     );
                     break;
                 }
-                current = current.parent();
+                current = current.parent(self.ast);
             }
         }
-        if label_node.flags().intersects(NodeFlags::UNREACHABLE)
+        if label_node
+            .flags(self.ast)
+            .intersects(NodeFlags::UNREACHABLE)
             && self.compiler_options.allow_unused_labels != Tristate::True
         {
             let is_error = self.compiler_options.allow_unused_labels == Tristate::False;
             self.error_or_suggestion(is_error, label_node, diag::Unused_label, args![]);
         }
-        self.check_source_element(node.statement());
+        self.check_source_element(node.statement(self.ast));
     }
 
     // Go: checker/checker.go:4278 checkThrowStatement
     pub fn check_throw_statement(&mut self, node: Node) {
-        let throw_expr = node.expression();
+        let throw_expr = node.expression(self.ast);
         if !self.check_grammar_statement_in_ambient_context(node) {
-            if is_identifier(throw_expr) && throw_expr.text().is_empty() {
+            if is_identifier(self.ast, throw_expr) && throw_expr.text(self.ast).is_empty() {
                 self.grammar_error_at_pos(
                     node,
-                    throw_expr.pos(),
+                    throw_expr.pos(self.ast),
                     0, /*length*/
                     diag::Line_break_not_permitted_here,
                     args![],
@@ -596,12 +611,12 @@ impl Checker {
     // Go: checker/checker.go:4288 checkTryStatement
     pub fn check_try_statement(&mut self, node: Node) {
         self.check_grammar_statement_in_ambient_context(node);
-        self.check_block(node.try_block());
-        let catch_clause = node.catch_clause();
+        self.check_block(node.try_block(self.ast));
+        let catch_clause = node.catch_clause(self.ast);
         if catch_clause.is_some() {
             self.check_catch_clause(catch_clause);
         }
-        let finally_block = node.finally_block();
+        let finally_block = node.finally_block(self.ast);
         if finally_block.is_some() {
             self.check_block(finally_block);
         }
@@ -609,10 +624,10 @@ impl Checker {
 
     // Go: checker/checker.go:4300 checkCatchClause
     pub fn check_catch_clause(&mut self, node: Node) {
-        let declaration = node.variable_declaration();
+        let declaration = node.variable_declaration(self.ast);
         if declaration.is_some() {
             self.check_variable_like_declaration(declaration);
-            let type_node = declaration.type_();
+            let type_node = declaration.type_(self.ast);
             if type_node.is_some() {
                 let t = self.get_type_from_type_node(type_node);
                 if t.is_some() && !self.ty(t).flags.intersects(TypeFlags::ANY_OR_UNKNOWN) {
@@ -622,17 +637,17 @@ impl Checker {
                         args![],
                     );
                 }
-            } else if declaration.initializer().is_some() {
+            } else if declaration.initializer(self.ast).is_some() {
                 self.grammar_error_on_first_token(
-                    declaration.initializer(),
+                    declaration.initializer(self.ast),
                     diag::Catch_clause_variable_cannot_have_an_initializer,
                     args![],
                 );
             } else {
-                let block_locals = node.block().locals();
+                let block_locals = node.block(self.ast).locals(self.ast);
                 if block_locals.is_some() {
                     // PORT: Go ranges over a map (random order); we use insertion order.
-                    for (caught_name, _) in self.symbols.entries(node.locals()) {
+                    for (caught_name, _) in self.symbols.entries(node.locals(self.ast)) {
                         let block_local = self.symbols.get(block_locals, &caught_name);
                         if block_local.is_some() {
                             let value_declaration = self.sym(block_local).value_declaration;
@@ -651,7 +666,7 @@ impl Checker {
                 }
             }
         }
-        self.check_block(node.block());
+        self.check_block(node.block(self.ast));
     }
 
     // Go: checker/checker.go:4326 checkBindingElement
@@ -663,7 +678,9 @@ impl Checker {
 
     // Go: checker/checker.go:4331 checkClassDeclaration
     pub fn check_class_declaration(&mut self, node: Node) {
-        if node.name().is_nil() && !has_syntactic_modifier(node, ModifierFlags::DEFAULT) {
+        if node.name(self.ast).is_nil()
+            && !has_syntactic_modifier(self.ast, node, ModifierFlags::DEFAULT)
+        {
             self.grammar_error_on_first_token(
                 node,
                 diag::A_class_declaration_without_the_default_modifier_must_have_a_name,
@@ -671,15 +688,15 @@ impl Checker {
             );
         }
         self.check_class_like_declaration(node);
-        self.check_source_elements(node.members());
+        self.check_source_elements(node.members(self.ast));
         self.register_for_unused_identifiers_check(node);
     }
 
     // Go: checker/checker.go:4359 checkClassLikeDeclaration
     pub fn check_class_like_declaration(&mut self, node: Node) {
         self.check_grammar_class_like_declaration(node);
-        self.check_collisions_for_declaration_name(node, node.name());
-        self.check_type_parameters(node.type_parameters());
+        self.check_collisions_for_declaration_name(node, node.name(self.ast));
+        self.check_type_parameters(node.type_parameters(self.ast));
         self.check_exports_on_merged_declarations(node);
         let symbol = self.get_symbol_of_declaration(node);
         let class_type = self.get_declared_type_of_symbol(symbol);
@@ -690,22 +707,22 @@ impl Checker {
         self.check_object_type_for_duplicate_declarations(node, true /*checkPrivateNames*/);
 
         // Only check for reserved static identifiers on non-ambient context.
-        let node_in_ambient_context = node.flags().intersects(NodeFlags::AMBIENT);
+        let node_in_ambient_context = node.flags(self.ast).intersects(NodeFlags::AMBIENT);
         if !node_in_ambient_context {
             self.check_class_for_static_property_name_conflicts(node);
         }
 
-        let base_type_node = get_class_extends_heritage_element(node);
+        let base_type_node = get_class_extends_heritage_element(self.ast, node);
         if base_type_node.is_some() {
-            self.check_source_elements(base_type_node.type_arguments());
+            self.check_source_elements(base_type_node.type_arguments(self.ast));
             let base_types = self.get_base_types(class_type);
             if !base_types.is_empty() {
                 let base_type = base_types[0];
                 let base_constructor_type = self.get_base_constructor_type_of_class(class_type);
                 let static_base_type = self.get_apparent_type(base_constructor_type);
                 self.check_base_type_accessibility(static_base_type, base_type_node);
-                self.check_source_element(base_type_node.expression());
-                let type_argument_nodes = base_type_node.type_arguments().to_vec();
+                self.check_source_element(base_type_node.expression(self.ast));
+                let type_argument_nodes = base_type_node.type_arguments(self.ast).to_vec();
                 if !type_argument_nodes.is_empty() {
                     self.check_source_elements(type_argument_nodes.iter().copied());
                     for constructor in self.get_constructors_for_type_arguments(
@@ -735,7 +752,7 @@ impl Checker {
                     self.check_type_assignable_to(
                         static_type,
                         without_signatures,
-                        or_else_node(node.name(), node),
+                        or_else_node(node.name(self.ast), node),
                         Some(
                             diag::Class_static_side_0_incorrectly_extends_base_class_static_side_1,
                         ),
@@ -748,7 +765,7 @@ impl Checker {
                 {
                     if !self.is_mixin_constructor_type(static_type) {
                         self.error(
-                            or_else_node(node.name(), node),
+                            or_else_node(node.name(self.ast), node),
                             diag::A_mixin_class_must_have_a_constructor_with_a_single_rest_parameter_of_type_any,
                             args![],
                         );
@@ -761,10 +778,10 @@ impl Checker {
                             self.sig(signature)
                                 .flags
                                 .intersects(SignatureFlags::ABSTRACT)
-                        }) && !has_syntactic_modifier(node, ModifierFlags::ABSTRACT)
+                        }) && !has_syntactic_modifier(self.ast, node, ModifierFlags::ABSTRACT)
                         {
                             self.error(
-                                or_else_node(node.name(), node),
+                                or_else_node(node.name(self.ast), node),
                                 diag::A_mixin_class_that_extends_from_a_type_variable_containing_an_abstract_construct_signature_must_also_be_declared_abstract,
                                 args![],
                             );
@@ -786,7 +803,7 @@ impl Checker {
                     // that all instantiated base constructor signatures return the same type.
                     let constructors = self.get_instantiated_constructors_for_type_arguments(
                         static_base_type,
-                        &base_type_node.type_arguments().to_vec(),
+                        &base_type_node.type_arguments(self.ast).to_vec(),
                         base_type_node,
                     );
                     let mut all_same = true;
@@ -799,7 +816,7 @@ impl Checker {
                     }
                     if !all_same {
                         self.error(
-                            base_type_node.expression(),
+                            base_type_node.expression(self.ast),
                             diag::Base_constructors_must_all_have_the_same_return_type,
                             args![],
                         );
@@ -809,11 +826,11 @@ impl Checker {
             }
         }
         self.check_members_for_override_modifier(node, class_type, type_with_this, static_type);
-        let implemented_type_nodes = get_implements_heritage_clause_elements(node);
+        let implemented_type_nodes = get_implements_heritage_clause_elements(self.ast, node);
         for type_ref_node in implemented_type_nodes {
-            if is_expression_with_type_arguments(type_ref_node) {
-                let expr = type_ref_node.expression();
-                if !is_entity_name_expression(expr) || is_optional_chain(expr) {
+            if is_expression_with_type_arguments(self.ast, type_ref_node) {
+                let expr = type_ref_node.expression(self.ast);
+                if !is_entity_name_expression(self.ast, expr) || is_optional_chain(self.ast, expr) {
                     self.error(
                         expr,
                         diag::A_class_can_only_implement_an_identifier_Slashqualified_name_with_optional_type_arguments,
@@ -870,9 +887,9 @@ impl Checker {
         if self.compiler_options.get_use_define_for_class_fields() {
             return;
         }
-        for member in node.members() {
-            let member_name_node = member.name();
-            let is_static_member = is_static(member);
+        for member in node.members(self.ast) {
+            let member_name_node = member.name(self.ast);
+            let is_static_member = is_static(self.ast, member);
             if is_static_member && member_name_node.is_some() {
                 let (member_name, _) =
                     self.get_effective_property_name_for_property_name_node(member_name_node);
@@ -914,13 +931,13 @@ impl Checker {
             if !self.are_type_parameters_identical(
                 &declarations,
                 &local_type_parameters,
-                &|n: Node| n.type_parameters().to_vec(),
+                &|n: Node| n.type_parameters(self.ast).to_vec(),
             ) {
                 // Report an error on every conflicting declaration.
                 let name = self.symbol_to_string(symbol);
                 for declaration in declarations {
                     self.error(
-                        declaration.name(),
+                        declaration.name(self.ast),
                         diag::All_declarations_of_0_must_have_identical_type_parameters,
                         args![name],
                     );
@@ -935,7 +952,7 @@ impl Checker {
             .declarations
             .iter()
             .copied()
-            .filter(|&d| is_class_declaration(d) || is_interface_declaration(d))
+            .filter(|&d| is_class_declaration(self.ast, d) || is_interface_declaration(self.ast, d))
             .collect()
     }
 
@@ -963,12 +980,12 @@ impl Checker {
                 // If the type parameter node does not have the same name as the resolved type
                 // parameter at this position, we report an error.
                 let target_symbol = self.ty(target).symbol;
-                if source.name().text() != self.sym(target_symbol).name {
+                if source.name(self.ast).text(self.ast) != self.sym(target_symbol).name {
                     return false;
                 }
                 // If the type parameter node does not have an identical constraintNode as the resolved
                 // type parameter at this position, we report an error.
-                let constraint_node = source.constraint();
+                let constraint_node = source.constraint(self.ast);
                 let target_constraint = self.get_constraint_of_type_parameter(target);
                 // relax check if later interface augmentation has no constraint, it's more broad and is OK to merge with
                 // a more constrained interface (this could be generalized to a full hierarchy check, but that's maybe overkill)
@@ -980,7 +997,7 @@ impl Checker {
                 }
                 // If the type parameter node has a default and it is not identical to the default
                 // for the type parameter at this position, we report an error.
-                let default_node = source.default_type();
+                let default_node = source.default_type(self.ast);
                 let target_default = self.get_default_from_type_parameter(target);
                 if default_node.is_some() && target_default.is_some() {
                     let default_type = self.get_type_from_type_node(default_node);
@@ -1019,8 +1036,8 @@ impl Checker {
     ) {
         // iterate over all implemented properties and issue errors on each one which isn't compatible, rather than the class as a whole, if possible
         let mut issued_member_error = false;
-        for member in node.members() {
-            if is_static(member) {
+        for member in node.members(self.ast) {
+            if is_static(self.ast, member) {
                 continue;
             }
             let declared_prop = self.get_symbol_of_declaration(member);
@@ -1037,7 +1054,7 @@ impl Checker {
                     if !self.check_type_assignable_to_ex(
                         prop_type,
                         base_prop_type,
-                        or_else_node(member.name(), member),
+                        or_else_node(member.name(self.ast), member),
                         None, /*headMessage*/
                         Some(&mut diags),
                     ) {
@@ -1060,7 +1077,7 @@ impl Checker {
             self.check_type_assignable_to(
                 type_with_this,
                 base_with_this,
-                or_else_node(node.name(), node),
+                or_else_node(node.name(self.ast), node),
                 Some(broad_diag),
             );
         }
@@ -1148,9 +1165,13 @@ impl Checker {
                     // then the class cannot be declared abstract.
                     let t_symbol = self.ty(t).symbol;
                     let derived_class_decl =
-                        get_class_like_declaration_of_symbol(&self.symbols, t_symbol);
+                        get_class_like_declaration_of_symbol(self.ast, &self.symbols, t_symbol);
                     if derived_class_decl.is_nil()
-                        || !has_syntactic_modifier(derived_class_decl, ModifierFlags::ABSTRACT)
+                        || !has_syntactic_modifier(
+                            self.ast,
+                            derived_class_decl,
+                            ModifierFlags::ABSTRACT,
+                        )
                     {
                         // Searches other base types for a declaration that would satisfy the inherited abstract member.
                         // (The class may have more than one base type via declaration merging with an interface with the
@@ -1204,7 +1225,7 @@ impl Checker {
                     // property/accessor is overridden with property/accessor
                     if self.sym(base).check_flags.intersects(CheckFlags::MAPPED)
                         || derived_value_declaration.is_some()
-                            && is_binary_expression(derived_value_declaration)
+                            && is_binary_expression(self.ast, derived_value_declaration)
                         || self.are_properties_abstract_or_interface(base, base_declaration_flags)
                     {
                         // when the base property is abstract or from an interface, base/derived flags don't need to match
@@ -1223,7 +1244,7 @@ impl Checker {
                             diag::X_0_is_defined_as_a_property_in_class_1_but_is_overridden_here_in_2_as_an_accessor
                         };
                         let error_node = or_else_node(
-                            get_name_of_declaration(derived_value_declaration),
+                            get_name_of_declaration(self.ast, derived_value_declaration),
                             derived_value_declaration,
                         );
                         let base_string = self.symbol_to_string(base);
@@ -1239,7 +1260,10 @@ impl Checker {
                         let uninitialized = derived_declarations
                             .iter()
                             .copied()
-                            .find(|&d| is_property_declaration(d) && d.initializer().is_nil())
+                            .find(|&d| {
+                                is_property_declaration(self.ast, d)
+                                    && d.initializer(self.ast).is_nil()
+                            })
                             .unwrap_or(Node::NIL);
                         if uninitialized.is_some()
                             && !derived_flags.intersects(SymbolFlags::TRANSIENT)
@@ -1247,16 +1271,21 @@ impl Checker {
                             && !derived_declaration_flags.intersects(ModifierFlags::ABSTRACT)
                             && !derived_declarations
                                 .iter()
-                                .any(|&d| d.flags().intersects(NodeFlags::AMBIENT))
+                                .any(|&d| d.flags(self.ast).intersects(NodeFlags::AMBIENT))
                         {
                             let t_symbol = self.ty(t).symbol;
                             let constructor = find_constructor_declaration(
-                                get_class_like_declaration_of_symbol(&self.symbols, t_symbol),
+                                self.ast,
+                                get_class_like_declaration_of_symbol(
+                                    self.ast,
+                                    &self.symbols,
+                                    t_symbol,
+                                ),
                             );
-                            let prop_name = uninitialized.name();
-                            if is_exclamation_token(uninitialized.postfix_token())
+                            let prop_name = uninitialized.name(self.ast);
+                            if is_exclamation_token(self.ast, uninitialized.postfix_token(self.ast))
                                 || constructor.is_nil()
-                                || !is_identifier(prop_name)
+                                || !is_identifier(self.ast, prop_name)
                                 || !self.strict_null_checks
                                 || !self.is_property_initialized_in_constructor(
                                     prop_name,
@@ -1266,7 +1295,7 @@ impl Checker {
                             {
                                 let error_message = diag::Property_0_will_overwrite_the_base_property_in_1_If_this_is_intentional_add_an_initializer_Otherwise_add_a_declare_modifier_or_remove_the_redundant_declaration;
                                 let error_node = or_else_node(
-                                    get_name_of_declaration(derived_value_declaration),
+                                    get_name_of_declaration(self.ast, derived_value_declaration),
                                     derived_value_declaration,
                                 );
                                 let base_string = self.symbol_to_string(base);
@@ -1296,7 +1325,7 @@ impl Checker {
                     error_message = diag::Class_0_defines_instance_member_property_1_but_extended_class_2_defines_it_as_instance_member_function;
                 }
                 let error_node = or_else_node(
-                    get_name_of_declaration(derived_value_declaration),
+                    get_name_of_declaration(self.ast, derived_value_declaration),
                     derived_value_declaration,
                 );
                 let base_type_string = self.type_to_string_exported(base_type);
@@ -1313,7 +1342,7 @@ impl Checker {
             let count = member_info.missed_properties.len();
             if count == 1 {
                 let missed_property = member_info.missed_properties[0].clone();
-                if is_class_expression(error_node) {
+                if is_class_expression(self.ast, error_node) {
                     self.error(
                         error_node,
                         diag::Non_abstract_class_expression_does_not_implement_inherited_abstract_member_0_from_class_1,
@@ -1330,7 +1359,7 @@ impl Checker {
                 let missed_properties =
                     quoted_and_comma_separated(&member_info.missed_properties[..4]);
                 let remaining_missed_properties = count as i32 - 4;
-                if is_class_expression(error_node) {
+                if is_class_expression(self.ast, error_node) {
                     self.error(
                         error_node,
                         diag::Non_abstract_class_expression_is_missing_implementations_for_the_following_members_of_0_Colon_1_and_2_more,
@@ -1345,7 +1374,7 @@ impl Checker {
                 }
             } else {
                 let missed_properties = quoted_and_comma_separated(&member_info.missed_properties);
-                if is_class_expression(error_node) {
+                if is_class_expression(self.ast, error_node) {
                     self.error(
                         error_node,
                         diag::Non_abstract_class_expression_is_missing_implementations_for_the_following_members_of_0_Colon_1,
@@ -1387,9 +1416,10 @@ impl Checker {
         declaration: Node,
         base_declaration_flags: ModifierFlags,
     ) -> bool {
-        is_interface_declaration(declaration.parent())
+        is_interface_declaration(self.ast, declaration.parent(self.ast))
             || base_declaration_flags.intersects(ModifierFlags::ABSTRACT)
-                && (!is_property_declaration(declaration) || declaration.initializer().is_nil())
+                && (!is_property_declaration(self.ast, declaration)
+                    || declaration.initializer(self.ast).is_nil())
     }
 
     // Go: checker/checker.go:4768 checkMembersForOverrideModifier
@@ -1401,7 +1431,7 @@ impl Checker {
         static_type: TypeId,
     ) {
         let mut base_with_this = TypeId::NIL;
-        let base_type_node = get_class_extends_heritage_element(node);
+        let base_type_node = get_class_extends_heritage_element(self.ast, node);
         if base_type_node.is_some() {
             let base_types = self.get_base_types(t);
             if !base_types.is_empty() {
@@ -1410,11 +1440,11 @@ impl Checker {
             }
         }
         let base_static_type = self.get_base_constructor_type_of_class(t);
-        for member in node.members() {
-            if !has_ambient_modifier(member) {
-                if is_constructor_declaration(member) {
-                    for param in member.parameters() {
-                        if is_parameter_property_declaration(param, member) {
+        for member in node.members(self.ast) {
+            if !has_ambient_modifier(self.ast, member) {
+                if is_constructor_declaration(self.ast, member) {
+                    for param in member.parameters(self.ast) {
+                        if is_parameter_property_declaration(self.ast, param, member) {
                             self.check_member_for_override_modifier(
                                 node,
                                 static_type,
@@ -1464,10 +1494,10 @@ impl Checker {
             base_with_this,
             t,
             type_with_this,
-            has_override_modifier(member),
-            has_abstract_modifier(member),
-            is_static(member),
-            is_parameter_declaration(member),
+            has_override_modifier(self.ast, member),
+            has_abstract_modifier(self.ast, member),
+            is_static(self.ast, member),
+            is_parameter_declaration(self.ast, member),
             symbol,
             member,
         );
@@ -1480,7 +1510,7 @@ impl Checker {
         member: Node,
         member_symbol: SymbolId,
     ) -> MemberOverrideStatus {
-        if member.name().is_nil() || member_symbol.is_nil() {
+        if member.name(self.ast).is_nil() || member_symbol.is_nil() {
             return MemberOverrideStatus::NONE;
         }
 
@@ -1494,7 +1524,7 @@ impl Checker {
         let static_type = self.get_type_of_symbol(class_symbol);
 
         let mut base_with_this = TypeId::NIL;
-        if get_class_extends_heritage_element(node).is_some() {
+        if get_class_extends_heritage_element(self.ast, node).is_some() {
             let base_types = self.get_base_types(t);
             if !base_types.is_empty() {
                 let this_type = self.ty(t).as_interface_type().this_type;
@@ -1510,9 +1540,9 @@ impl Checker {
             base_with_this,
             t,
             type_with_this,
-            has_syntactic_modifier(member, ModifierFlags::OVERRIDE),
-            has_abstract_modifier(member),
-            is_static(member),
+            has_syntactic_modifier(self.ast, member, ModifierFlags::OVERRIDE),
+            has_abstract_modifier(self.ast, member),
+            is_static(self.ast, member),
             false, /*memberIsParameterProperty*/
             member_symbol,
             Node::NIL, /*errorNode*/
@@ -1539,9 +1569,9 @@ impl Checker {
         let value_declaration = self.sym(member).value_declaration;
         if member_has_override_modifier
             && value_declaration.is_some()
-            && is_class_element(value_declaration)
-            && value_declaration.name().is_some()
-            && self.is_non_bindable_dynamic_name(value_declaration.name())
+            && is_class_element(self.ast, value_declaration)
+            && value_declaration.name(self.ast).is_some()
+            && self.is_non_bindable_dynamic_name(value_declaration.name(self.ast))
         {
             if error_node.is_some() {
                 let message =
@@ -1571,7 +1601,7 @@ impl Checker {
 
             if prop.is_some() && base_prop.is_nil() && member_has_override_modifier {
                 if error_node.is_some() {
-                    let name = symbol_name(&self.symbols, member);
+                    let name = symbol_name(self.ast, &self.symbols, member);
                     let suggestion =
                         self.get_suggested_symbol_for_nonexistent_class_member(&name, base_type);
                     if suggestion.is_some() {
@@ -1592,13 +1622,13 @@ impl Checker {
                 && base_prop.is_some()
                 && !self.sym(base_prop).declarations.is_empty()
                 && self.compiler_options.no_implicit_override.is_true()
-                && !node.flags().intersects(NodeFlags::AMBIENT)
+                && !node.flags(self.ast).intersects(NodeFlags::AMBIENT)
             {
                 let base_has_abstract = self
                     .sym(base_prop)
                     .declarations
                     .iter()
-                    .any(|&d| has_abstract_modifier(d));
+                    .any(|&d| has_abstract_modifier(self.ast, d));
                 if member_has_override_modifier {
                     return MemberOverrideStatus::NONE;
                 }
@@ -1667,12 +1697,14 @@ impl Checker {
             }
         }
         let type_declaration = self.sym(symbol).value_declaration;
-        if type_declaration.is_some() && is_class_like(type_declaration) {
-            for member in type_declaration.members() {
+        if type_declaration.is_some() && is_class_like(self.ast, type_declaration) {
+            for member in type_declaration.members(self.ast) {
                 // Only process instance properties against instance index signatures and static properties against static index signatures
-                if is_static(member) == is_static_index && !self.has_bindable_name(member) {
+                if is_static(self.ast, member) == is_static_index && !self.has_bindable_name(member)
+                {
                     let symbol = self.get_symbol_of_declaration(member);
-                    let name_type = self.get_type_of_expression(member.name().expression());
+                    let name_type =
+                        self.get_type_of_expression(member.name(self.ast).expression(self.ast));
                     let prop_type = self.get_non_missing_type_of_symbol(symbol);
                     self.check_index_constraint_for_property(t, symbol, name_type, prop_type);
                 }

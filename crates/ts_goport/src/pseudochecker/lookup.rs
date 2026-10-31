@@ -20,7 +20,7 @@ impl PseudoChecker {
         symbols: &SymbolArena,
         signature_node: Node,
     ) -> Rc<PseudoType> {
-        match signature_node.kind() {
+        match signature_node.kind(self.ast) {
             SyntaxKind::GetAccessor => self.get_type_of_accessor(symbols, signature_node),
             SyntaxKind::MethodDeclaration
             | SyntaxKind::FunctionDeclaration
@@ -38,7 +38,7 @@ impl PseudoChecker {
                 self.create_return_from_signature(symbols, signature_node)
             }
             _ => crate::gostd::debug::fail_bad_syntax_kind(
-                signature_node.kind(),
+                signature_node.kind(self.ast),
                 Some("Node needs to be an inferrable node"),
             ),
         }
@@ -56,14 +56,16 @@ impl PseudoChecker {
 
     // Go: pseudochecker/lookup.go:34 GetTypeOfDeclaration
     pub fn get_type_of_declaration(&self, symbols: &SymbolArena, node: Node) -> Rc<PseudoType> {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::Parameter => self.type_from_parameter(symbols, node),
             SyntaxKind::VariableDeclaration => self.type_from_variable(symbols, node),
             SyntaxKind::PropertySignature
             | SyntaxKind::PropertyDeclaration
             | SyntaxKind::JsDocPropertyTag => self.type_from_property(symbols, node),
             SyntaxKind::BindingElement => new_pseudo_type_no_result(node),
-            SyntaxKind::ExportAssignment => self.type_from_expression(symbols, node.expression()),
+            SyntaxKind::ExportAssignment => {
+                self.type_from_expression(symbols, node.expression(self.ast))
+            }
             SyntaxKind::PropertyAccessExpression
             | SyntaxKind::ElementAccessExpression
             | SyntaxKind::BinaryExpression => self.type_from_expando_property(node),
@@ -71,7 +73,7 @@ impl PseudoChecker {
                 self.type_from_property_assignment(symbols, node)
             }
             _ => crate::gostd::debug::fail_bad_syntax_kind(
-                node.kind(),
+                node.kind(self.ast),
                 Some("node needs to be an inferrable node"),
             ),
         }
@@ -79,12 +81,12 @@ impl PseudoChecker {
 
     // Go: pseudochecker/lookup.go:69 typeFromPropertyAssignment
     fn type_from_property_assignment(&self, symbols: &SymbolArena, node: Node) -> Rc<PseudoType> {
-        let annotation = node.type_();
+        let annotation = node.type_(self.ast);
         if annotation.is_some() {
             return new_pseudo_type_direct(annotation);
         }
-        if node.kind() == SyntaxKind::PropertyAssignment {
-            let init = node.initializer();
+        if node.kind(self.ast) == SyntaxKind::PropertyAssignment {
+            let init = node.initializer(self.ast);
             if init.is_some() {
                 let expr = self.type_from_expression(symbols, init);
                 if expr.kind != PseudoTypeKind::INFERRED
@@ -101,7 +103,7 @@ impl PseudoChecker {
     // Go: pseudochecker/lookup.go:88 typeFromExpandoProperty
     /// This is _not_ redundant with the reparser; see how expandoFunctionSymbolProperty.ts and similar behaves
     fn type_from_expando_property(&self, node: Node) -> Rc<PseudoType> {
-        let declared_type = node.type_();
+        let declared_type = node.type_(self.ast);
         if declared_type.is_some() {
             return new_pseudo_type_direct(declared_type);
         }
@@ -112,28 +114,30 @@ impl PseudoChecker {
 
     // Go: pseudochecker/lookup.go:98 typeFromProperty
     fn type_from_property(&self, symbols: &SymbolArena, node: Node) -> Rc<PseudoType> {
-        let t = node.type_();
+        let t = node.type_(self.ast);
         if t.is_some() {
             return new_pseudo_type_direct(t);
         }
-        if is_property_declaration(node) {
-            let init = node.initializer();
-            if init.is_some() && !is_contextually_typed(node) {
+        if is_property_declaration(self.ast, node) {
+            let init = node.initializer(self.ast);
+            if init.is_some() && !is_contextually_typed(self.ast, node) {
                 // explicit fail on readonly template literals to allow for literal freshness in the future
-                if has_modifier(node, ModifierFlags::READONLY) && is_template_expression(init) {
+                if has_modifier(self.ast, node, ModifierFlags::READONLY)
+                    && is_template_expression(self.ast, init)
+                {
                     return new_pseudo_type_no_result(node);
                 }
                 let expr = self.type_from_expression(symbols, init);
                 if expr.kind != PseudoTypeKind::INFERRED
                     || !expr.as_pseudo_type_inferred().error_nodes.is_empty()
                 {
-                    let postfix_token = node.postfix_token();
+                    let postfix_token = node.postfix_token(self.ast);
                     if expr.kind != PseudoTypeKind::DIRECT
                         && postfix_token.is_some()
-                        && postfix_token.kind() == SyntaxKind::QuestionToken
+                        && postfix_token.kind(self.ast) == SyntaxKind::QuestionToken
                     {
                         // type comes from the initializer expression on a property with a `?` - add `| undefined` to the type
-                        return add_undefined_if_definitely_required(expr);
+                        return add_undefined_if_definitely_required(self.ast, expr);
                     }
                     return expr;
                 }
@@ -145,24 +149,25 @@ impl PseudoChecker {
 
     // Go: pseudochecker/lookup.go:124 typeFromVariable
     fn type_from_variable(&self, symbols: &SymbolArena, declaration: Node) -> Rc<PseudoType> {
-        let t = declaration.type_();
+        let t = declaration.type_(self.ast);
         if t.is_some() {
             return new_pseudo_type_direct(t);
         }
-        let init = declaration.initializer();
-        if init.is_some() && declaration.symbol().is_some() {
-            let declarations = &symbols.sym(declaration.symbol()).declarations;
+        let init = declaration.initializer(self.ast);
+        if init.is_some() && declaration.symbol(self.ast).is_some() {
+            let declarations = &symbols.sym(declaration.symbol(self.ast)).declarations;
             if declarations.len() == 1
                 || declarations
                     .iter()
-                    .filter(|&&d| is_variable_declaration(d))
+                    .filter(|&&d| is_variable_declaration(self.ast, d))
                     .count()
                     == 1
             {
-                if !is_contextually_typed(declaration) {
+                if !is_contextually_typed(self.ast, declaration) {
                     // TODO: also should bail on expando declarations; reuse syntactic expando check used in declaration emit
                     // TODO: Strada forces an inference fallback on `const` variables with template expression initializers, to leave space for template literal freshness in the future
-                    if is_var_const(declaration) && is_template_expression(init) {
+                    if is_var_const(self.ast, declaration) && is_template_expression(self.ast, init)
+                    {
                         return new_pseudo_type_no_result(declaration);
                     }
                     let expr = self.type_from_expression(symbols, init);
@@ -181,12 +186,13 @@ impl PseudoChecker {
     // Go: pseudochecker/lookup.go:146 typeFromAccessor
     fn type_from_accessor(&self, symbols: &SymbolArena, accessor: Node) -> Rc<PseudoType> {
         let accessor_declarations = get_all_accessor_declarations_for_declaration(
+            self.ast,
             accessor,
-            &symbols.sym(accessor.symbol()).declarations,
+            &symbols.sym(accessor.symbol(self.ast)).declarations,
         );
         let accessor_type = self
             .get_type_annotation_from_all_accessor_declarations(accessor, accessor_declarations);
-        if accessor_type.is_some() && !is_type_predicate_node(accessor_type) {
+        if accessor_type.is_some() && !is_type_predicate_node(self.ast, accessor_type) {
             return new_pseudo_type_direct(accessor_type);
         }
         if accessor_declarations.get_accessor.is_some() {
@@ -237,30 +243,30 @@ impl PseudoChecker {
         if node.is_nil() {
             return Node::NIL;
         }
-        if node.kind() == SyntaxKind::GetAccessor {
-            return node.type_();
+        if node.kind(self.ast) == SyntaxKind::GetAccessor {
+            return node.type_(self.ast);
         }
-        let parameters = node.parameter_list();
-        if parameters.is_nil() || parameters.nodes().len() < 1 {
+        let parameters = node.parameter_list(self.ast);
+        if parameters.is_nil() || parameters.nodes(self.ast).len() < 1 {
             return Node::NIL;
         }
-        let p = parameters.nodes().get(0);
-        if !is_parameter_declaration(p) {
+        let p = parameters.nodes(self.ast).get(0);
+        if !is_parameter_declaration(self.ast, p) {
             return Node::NIL;
         }
-        p.type_()
+        p.type_(self.ast)
     }
 
     // Go: pseudochecker/lookup.go:201 createReturnFromSignature
     /// does not return `nil`, returns a `NoResult` pseudotype instead
     fn create_return_from_signature(&self, symbols: &SymbolArena, fn_: Node) -> Rc<PseudoType> {
-        if is_function_like(fn_) {
-            let r = fn_.type_();
+        if is_function_like(self.ast, fn_) {
+            let r = fn_.type_(self.ast);
             if r.is_some() {
                 return new_pseudo_type_direct(r);
             }
         }
-        if is_value_signature_declaration(fn_) {
+        if is_value_signature_declaration(self.ast, fn_) {
             return self.type_from_single_return_expression(symbols, fn_);
         }
         new_pseudo_type_no_result(fn_)
@@ -273,22 +279,22 @@ impl PseudoChecker {
         fn_: Node,
     ) -> Rc<PseudoType> {
         let mut candidate_expr = Node::NIL;
-        if fn_.is_some() && !node_is_missing(fn_.body()) {
-            let flags = get_function_flags(fn_);
+        if fn_.is_some() && !node_is_missing(self.ast, fn_.body(self.ast)) {
+            let flags = get_function_flags(self.ast, fn_);
             if flags.intersects(FunctionFlags::ASYNC_GENERATOR) {
                 return new_pseudo_type_inferred(fn_, true);
             }
 
-            let body = fn_.body();
-            if is_block(body) {
-                for_each_return_statement(body, |stmt| {
-                    if stmt.parent() != body {
+            let body = fn_.body(self.ast);
+            if is_block(self.ast, body) {
+                for_each_return_statement(self.ast, body, |stmt| {
+                    if stmt.parent(self.ast) != body {
                         // Why bail on nested return statements?
                         candidate_expr = Node::NIL;
                         return true;
                     }
                     if candidate_expr.is_nil() {
-                        candidate_expr = stmt.expression();
+                        candidate_expr = stmt.expression(self.ast);
                     } else {
                         candidate_expr = Node::NIL;
                         return true;
@@ -300,14 +306,14 @@ impl PseudoChecker {
             }
         }
         if candidate_expr.is_some() {
-            if is_contextually_typed(candidate_expr) {
+            if is_contextually_typed(self.ast, candidate_expr) {
                 let mut t = Node::NIL;
-                if candidate_expr.kind() == SyntaxKind::TypeAssertionExpression {
-                    t = candidate_expr.type_();
-                } else if candidate_expr.kind() == SyntaxKind::AsExpression {
-                    t = candidate_expr.type_();
+                if candidate_expr.kind(self.ast) == SyntaxKind::TypeAssertionExpression {
+                    t = candidate_expr.type_(self.ast);
+                } else if candidate_expr.kind(self.ast) == SyntaxKind::AsExpression {
+                    t = candidate_expr.type_(self.ast);
                 }
-                if t.is_some() && !is_const_type_reference(t) {
+                if t.is_some() && !is_const_type_reference(self.ast, t) {
                     return new_pseudo_type_direct(t);
                 }
             } else {
@@ -320,16 +326,16 @@ impl PseudoChecker {
     // Go: pseudochecker/lookup.go:262 typeFromExpression
     /// This is basically `checkExpression` for pseudotypes
     fn type_from_expression(&self, symbols: &SymbolArena, node: Node) -> Rc<PseudoType> {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::OmittedExpression => return pseudo_type_undefined(),
             SyntaxKind::ParenthesizedExpression => {
                 // assertions transformed on reparse, just unwrap
-                return self.type_from_expression(symbols, node.expression());
+                return self.type_from_expression(symbols, node.expression(self.ast));
             }
             SyntaxKind::Identifier => {
                 // !!! TODO: in strada, this uses symbol information to ensure `node` refers to the global `undefined` symbol instead
                 // we should probably import `resolveName` and use it here to check for the same; but we have to setup some barebones pseudoglobals for that to work!
-                if node.text() == "undefined" {
+                if node.text(self.ast) == "undefined" {
                     return pseudo_type_undefined();
                 }
             }
@@ -338,10 +344,14 @@ impl PseudoChecker {
                 return self.type_from_function_like_expression(symbols, node);
             }
             SyntaxKind::TypeAssertionExpression | SyntaxKind::AsExpression => {
-                return self.type_from_type_assertion(symbols, node.expression(), node.type_());
+                return self.type_from_type_assertion(
+                    symbols,
+                    node.expression(self.ast),
+                    node.type_(self.ast),
+                );
             }
             SyntaxKind::PrefixUnaryExpression => {
-                if is_primitive_literal_value(node, true) {
+                if is_primitive_literal_value(self.ast, node, true) {
                     return self.type_from_primitive_literal_prefix(node);
                 }
             }
@@ -357,7 +367,7 @@ impl PseudoChecker {
             }
             SyntaxKind::TemplateExpression => {
                 // templateLitWithHoles as const, not supported
-                if is_in_const_context(node) {
+                if is_in_const_context(self.ast, node) {
                     return new_pseudo_type_inferred(node, false);
                 }
                 return new_pseudo_type_maybe_const_location(
@@ -422,39 +432,39 @@ impl PseudoChecker {
             return new_pseudo_type_inferred_with_errors(node, false, error_nodes);
         }
         // we are in a const context producing an object literal type, there are no shorthand or spread assignments
-        let properties = node.property_list();
-        if properties.is_nil() || properties.nodes().is_empty() {
+        let properties = node.property_list(self.ast);
+        if properties.is_nil() || properties.nodes(self.ast).is_empty() {
             return new_pseudo_type_object_literal(Vec::new());
         }
         let mut results: Vec<Rc<PseudoObjectElement>> =
-            Vec::with_capacity(properties.nodes().len());
-        for e in properties.nodes().iter() {
-            match e.kind() {
+            Vec::with_capacity(properties.nodes(self.ast).len());
+        for e in properties.nodes(self.ast).iter() {
+            match e.kind(self.ast) {
                 SyntaxKind::MethodDeclaration => {
-                    let postfix_token = e.postfix_token();
+                    let postfix_token = e.postfix_token(self.ast);
                     let optional = postfix_token.is_some()
-                        && postfix_token.kind() == SyntaxKind::QuestionToken;
+                        && postfix_token.kind(self.ast) == SyntaxKind::QuestionToken;
                     results.push(new_pseudo_object_method(
                         e,
-                        e.name(),
+                        e.name(self.ast),
                         optional,
-                        self.clone_type_parameters(e.type_parameter_list()),
-                        self.clone_parameters(symbols, e.parameter_list()),
+                        self.clone_type_parameters(e.type_parameter_list(self.ast)),
+                        self.clone_parameters(symbols, e.parameter_list(self.ast)),
                         self.create_return_from_signature(symbols, e),
                     ));
                 }
                 SyntaxKind::PropertyAssignment => {
-                    let postfix_token = e.postfix_token();
+                    let postfix_token = e.postfix_token(self.ast);
                     results.push(new_pseudo_property_assignment(
                         false,
-                        e.name(),
+                        e.name(self.ast),
                         postfix_token.is_some()
-                            && postfix_token.kind() == SyntaxKind::QuestionToken,
-                        self.type_from_expression(symbols, e.initializer()),
+                            && postfix_token.kind(self.ast) == SyntaxKind::QuestionToken,
+                        self.type_from_expression(symbols, e.initializer(self.ast)),
                     ));
                 }
                 SyntaxKind::SetAccessor | SyntaxKind::GetAccessor => {
-                    if let Some(member) = self.get_accessor_member(symbols, e, e.name()) {
+                    if let Some(member) = self.get_accessor_member(symbols, e, e.name(self.ast)) {
                         results.push(member);
                     }
                 }
@@ -474,25 +484,26 @@ impl PseudoChecker {
         name: Node,
     ) -> Option<Rc<PseudoObjectElement>> {
         let all_accessors = get_all_accessor_declarations_for_declaration(
+            self.ast,
             accessor,
-            &symbols.sym(accessor.symbol()).declarations,
+            &symbols.sym(accessor.symbol(self.ast)).declarations,
         ); // TODO: node preservation for late-bound accessor pairs?
 
         // TODO: handle pseudo-annotations from get accessor return positions?
         if all_accessors.get_accessor.is_some()
-            && all_accessors.get_accessor.type_().is_some()
+            && all_accessors.get_accessor.type_(self.ast).is_some()
             && all_accessors.set_accessor.is_some()
-            && !all_accessors.set_accessor.parameters().is_empty()
+            && !all_accessors.set_accessor.parameters(self.ast).is_empty()
             && all_accessors
                 .set_accessor
-                .parameters()
+                .parameters(self.ast)
                 .get(0)
-                .type_()
+                .type_(self.ast)
                 .is_some()
         {
             // We have possible types for both accessors, we can't know if they are the same type so we keep both accessors
 
-            if is_get_accessor_declaration(accessor) {
+            if is_get_accessor_declaration(self.ast, accessor) {
                 return Some(new_pseudo_get_accessor(
                     accessor,
                     name,
@@ -504,7 +515,9 @@ impl PseudoChecker {
                     accessor,
                     name,
                     false,
-                    Rc::clone(&self.clone_parameters(symbols, accessor.parameter_list())[0]),
+                    Rc::clone(
+                        &self.clone_parameters(symbols, accessor.parameter_list(self.ast))[0],
+                    ),
                 ));
             }
         }
@@ -513,8 +526,8 @@ impl PseudoChecker {
             // only one annotated accessor; output a property - `readonly` for a single `get` accessor
 
             let accessor_type = self.type_from_accessor(symbols, accessor);
-            let readonly =
-                is_get_accessor_declaration(accessor) && all_accessors.second_accessor.is_nil();
+            let readonly = is_get_accessor_declaration(self.ast, accessor)
+                && all_accessors.second_accessor.is_nil();
             return Some(new_pseudo_property_assignment(
                 readonly,
                 name,
@@ -531,34 +544,37 @@ impl PseudoChecker {
     /// non-literal computed names) that prevent typing.
     // PORT: Go nil is an empty Vec.
     fn can_get_type_from_object_literal(&self, node: Node) -> Vec<Node> {
-        let properties = node.property_list();
-        if properties.is_nil() || properties.nodes().is_empty() {
+        let properties = node.property_list(self.ast);
+        if properties.is_nil() || properties.nodes(self.ast).is_empty() {
             return Vec::new(); // empty object, ok
         }
         let mut error_nodes: Vec<Node> = Vec::new();
-        for e in properties.nodes().iter() {
-            if e.flags().intersects(NodeFlags::THIS_NODE_HAS_ERROR) {
+        for e in properties.nodes(self.ast).iter() {
+            if e.flags(self.ast).intersects(NodeFlags::THIS_NODE_HAS_ERROR) {
                 error_nodes.push(e);
                 continue;
             }
-            if e.kind() == SyntaxKind::ShorthandPropertyAssignment
-                || e.kind() == SyntaxKind::SpreadAssignment
+            if e.kind(self.ast) == SyntaxKind::ShorthandPropertyAssignment
+                || e.kind(self.ast) == SyntaxKind::SpreadAssignment
             {
                 error_nodes.push(e);
                 continue;
             }
-            if e.name().flags().intersects(NodeFlags::THIS_NODE_HAS_ERROR) {
-                error_nodes.push(e.name());
+            if e.name(self.ast)
+                .flags(self.ast)
+                .intersects(NodeFlags::THIS_NODE_HAS_ERROR)
+            {
+                error_nodes.push(e.name(self.ast));
                 continue;
             }
-            if e.name().kind() == SyntaxKind::PrivateIdentifier {
+            if e.name(self.ast).kind(self.ast) == SyntaxKind::PrivateIdentifier {
                 error_nodes.push(e);
                 continue;
             }
-            if e.name().kind() == SyntaxKind::ComputedPropertyName {
-                let expression = e.name().expression();
-                if !is_primitive_literal_value(expression, false) {
-                    error_nodes.push(e.name());
+            if e.name(self.ast).kind(self.ast) == SyntaxKind::ComputedPropertyName {
+                let expression = e.name(self.ast).expression(self.ast);
+                if !is_primitive_literal_value(self.ast, expression, false) {
+                    error_nodes.push(e.name(self.ast));
                 }
             }
         }
@@ -572,11 +588,11 @@ impl PseudoChecker {
         if !error_nodes.is_empty() {
             return new_pseudo_type_inferred_with_errors(node, false, error_nodes);
         }
-        if is_in_const_context(node) && is_contextually_typed(node) {
+        if is_in_const_context(self.ast, node) && is_contextually_typed(self.ast, node) {
             return new_pseudo_type_inferred(node, false); // expr in an as const cast with a contextual type has variable readonly state, bail
         }
         // we are in a const context producing a tuple type, there are no spread elements
-        let elements = node.elements();
+        let elements = node.elements(self.ast);
         let mut results: Vec<Rc<PseudoType>> = Vec::with_capacity(elements.len());
         for e in elements.iter() {
             results.push(self.type_from_expression(symbols, e));
@@ -591,11 +607,11 @@ impl PseudoChecker {
     /// For const arrays with spreads, the error node is the spread element.
     // PORT: Go nil is an empty Vec.
     fn can_get_type_from_array_literal(&self, node: Node) -> Vec<Node> {
-        if !is_in_const_context(node) {
+        if !is_in_const_context(self.ast, node) {
             return vec![node];
         }
-        for e in node.elements().iter() {
-            if e.kind() == SyntaxKind::SpreadElement {
+        for e in node.elements(self.ast).iter() {
+            if e.kind(self.ast) == SyntaxKind::SpreadElement {
                 return vec![e];
             }
         }
@@ -605,25 +621,25 @@ impl PseudoChecker {
     // Go: pseudochecker/lookup.go:494 typeFromPrimitiveLiteralPrefix
     fn type_from_primitive_literal_prefix(&self, node: Node) -> Rc<PseudoType> {
         let mut expr = node;
-        if node.operator() == SyntaxKind::PlusToken {
-            expr = node.operand();
+        if node.operator(self.ast) == SyntaxKind::PlusToken {
+            expr = node.operand(self.ast);
         }
-        let inner = node.operand();
-        if inner.kind() == SyntaxKind::BigIntLiteral {
+        let inner = node.operand(self.ast);
+        if inner.kind(self.ast) == SyntaxKind::BigIntLiteral {
             return new_pseudo_type_maybe_const_location(
                 node,
                 new_pseudo_type_big_int_literal(expr),
                 pseudo_type_big_int(),
             );
         }
-        if inner.kind() == SyntaxKind::NumericLiteral {
+        if inner.kind(self.ast) == SyntaxKind::NumericLiteral {
             return new_pseudo_type_maybe_const_location(
                 node,
                 new_pseudo_type_numeric_literal(expr),
                 pseudo_type_number(),
             );
         }
-        crate::gostd::debug::fail_bad_syntax_kind(inner.kind(), None)
+        crate::gostd::debug::fail_bad_syntax_kind(inner.kind(self.ast), None)
     }
 
     // Go: pseudochecker/lookup.go:510 typeFromTypeAssertion
@@ -633,7 +649,7 @@ impl PseudoChecker {
         expression: Node,
         type_node: Node,
     ) -> Rc<PseudoType> {
-        if is_const_type_reference(type_node) {
+        if is_const_type_reference(self.ast, type_node) {
             return self.type_from_expression(symbols, expression);
         }
         new_pseudo_type_direct(type_node)
@@ -646,8 +662,8 @@ impl PseudoChecker {
         node: Node,
     ) -> Rc<PseudoType> {
         let return_type = self.create_return_from_signature(symbols, node);
-        let type_parameters = self.clone_type_parameters(node.type_parameter_list());
-        let parameters = self.clone_parameters(symbols, node.parameter_list());
+        let type_parameters = self.clone_type_parameters(node.type_parameter_list(self.ast));
+        let parameters = self.clone_parameters(symbols, node.parameter_list(self.ast));
         new_pseudo_type_single_call_signature(node, parameters, type_parameters, return_type)
     }
 
@@ -657,11 +673,11 @@ impl PseudoChecker {
         if nodes.is_nil() {
             return Vec::new();
         }
-        if nodes.nodes().is_empty() {
+        if nodes.nodes(self.ast).is_empty() {
             return Vec::new();
         }
-        let mut result: Vec<Node> = Vec::with_capacity(nodes.nodes().len());
-        for e in nodes.nodes().iter() {
+        let mut result: Vec<Node> = Vec::with_capacity(nodes.nodes(self.ast).len());
+        for e in nodes.nodes(self.ast).iter() {
             result.push(e);
         }
         result
@@ -669,20 +685,20 @@ impl PseudoChecker {
 
     // Go: pseudochecker/lookup.go:631 typeFromParameter
     fn type_from_parameter(&self, symbols: &SymbolArena, node: Node) -> Rc<PseudoType> {
-        let parent = node.parent();
-        if parent.kind() == SyntaxKind::SetAccessor {
+        let parent = node.parent(self.ast);
+        if parent.kind(self.ast) == SyntaxKind::SetAccessor {
             return self.get_type_of_accessor(symbols, parent);
         }
         // Fast path: no initializer means we never need parameter position info.
-        if node.initializer().is_nil() {
-            if node.type_().is_some() {
-                return new_pseudo_type_direct(node.type_());
+        if node.initializer(self.ast).is_nil() {
+            if node.type_(self.ast).is_some() {
+                return new_pseudo_type_direct(node.type_(self.ast));
             }
             return new_pseudo_type_no_result(node);
         }
-        let p = parent.parameters();
+        let p = parent.parameters(self.ast);
         let self_idx = p.iter().position(|n| n == node).map_or(-1, |i| i as i32);
-        let last_required = last_required_param_index(p);
+        let last_required = last_required_param_index(self.ast, p);
         self.type_from_parameter_worker(symbols, node, self_idx, last_required)
     }
 
@@ -694,27 +710,28 @@ impl PseudoChecker {
         self_idx: i32,
         last_required: i32,
     ) -> Rc<PseudoType> {
-        let parent = node.parent();
-        if parent.kind() == SyntaxKind::SetAccessor {
+        let parent = node.parent(self.ast);
+        if parent.kind(self.ast) == SyntaxKind::SetAccessor {
             return self.get_type_of_accessor(symbols, parent);
         }
         let has_required_after = self_idx < last_required - 1;
-        let declared_type = node.type_();
+        let declared_type = node.type_(self.ast);
         if declared_type.is_some() {
             let result = new_pseudo_type_direct(declared_type);
             // When the parameter has an initializer and strict null checks are enabled,
             // check if `| undefined` needs to be added because there are required parameters after this one.
             // This mirrors the checker's getTypeOfParameter which adds optionality for initialized parameters.
-            if self.strict_null_checks && node.initializer().is_some() && has_required_after {
-                return add_undefined_if_definitely_required(result);
+            if self.strict_null_checks && node.initializer(self.ast).is_some() && has_required_after
+            {
+                return add_undefined_if_definitely_required(self.ast, result);
             }
             return result;
         }
-        if node.initializer().is_some()
-            && is_identifier(node.name())
-            && !is_contextually_typed(node)
+        if node.initializer(self.ast).is_some()
+            && is_identifier(self.ast, node.name(self.ast))
+            && !is_contextually_typed(self.ast, node)
         {
-            let mut expr = self.type_from_expression(symbols, node.initializer());
+            let mut expr = self.type_from_expression(symbols, node.initializer(self.ast));
             if expr.kind == PseudoTypeKind::INFERRED
                 && expr.as_pseudo_type_inferred().error_nodes.is_empty()
             {
@@ -728,7 +745,7 @@ impl PseudoChecker {
                 return expr;
             }
             // if there is a non-optional parameter after this one, a `| undefined` will need to explicitly be emitted on this parameter, if it's not already there
-            return add_undefined_if_definitely_required(expr);
+            return add_undefined_if_definitely_required(self.ast, expr);
         }
         // TODO: In strada, the ID checker doesn't infer a parameter type from binding pattern names, but the real checker _does_!
         // This means ID won't let you write, say, `({elem}) => false` without an annotation, even though it's trivially of type
@@ -743,23 +760,23 @@ impl PseudoChecker {
         if nodes.is_nil() {
             return Vec::new();
         }
-        if nodes.nodes().is_empty() {
+        if nodes.nodes(self.ast).is_empty() {
             return Vec::new();
         }
-        let last_required = last_required_param_index(nodes.nodes());
-        let mut result: Vec<Rc<PseudoParameter>> = Vec::with_capacity(nodes.nodes().len());
-        for (i, e) in nodes.nodes().iter().enumerate() {
+        let last_required = last_required_param_index(self.ast, nodes.nodes(self.ast));
+        let mut result: Vec<Rc<PseudoParameter>> = Vec::with_capacity(nodes.nodes(self.ast).len());
+        for (i, e) in nodes.nodes(self.ast).iter().enumerate() {
             let i = i as i32;
-            let mut optional = e.question_token().is_some();
-            if !optional && e.initializer().is_some() {
+            let mut optional = e.question_token(self.ast).is_some();
+            if !optional && e.initializer(self.ast).is_some() {
                 // A parameter with an initializer is optional only if all subsequent
                 // parameters are also optional/have initializers/are rest parameters.
                 // This matches the checker's isOptionalParameter semantics.
                 optional = i >= last_required - 1;
             }
             result.push(new_pseudo_parameter(
-                e.dot_dot_dot_token().is_some(),
-                e.name(),
+                e.dot_dot_dot_token(self.ast).is_some(),
+                e.name(self.ast),
                 optional,
                 self.type_from_parameter_worker(symbols, e, i, last_required),
             ));
@@ -769,13 +786,13 @@ impl PseudoChecker {
 }
 
 // Go: pseudochecker/lookup.go:196 isValueSignatureDeclaration
-fn is_value_signature_declaration(node: Node) -> bool {
-    is_function_expression(node)
-        || is_arrow_function(node)
-        || is_method_declaration(node)
-        || is_accessor(node)
-        || is_function_declaration(node)
-        || is_constructor_declaration(node)
+fn is_value_signature_declaration(ast: &Ast, node: Node) -> bool {
+    is_function_expression(ast, node)
+        || is_arrow_function(ast, node)
+        || is_method_declaration(ast, node)
+        || is_accessor(ast, node)
+        || is_function_declaration(ast, node)
+        || is_constructor_declaration(ast, node)
 }
 
 // Go: pseudochecker/lookup.go:470 isConstContextPropagatingKind
@@ -797,13 +814,13 @@ fn is_const_context_propagating_kind(kind: SyntaxKind) -> bool {
 // Go: pseudochecker/lookup.go:482 IsInConstContext
 /// IsInConstContext traverses up the parent chain to determine if the node is within a const context without needing any
 /// persistent traversal scope tracking (which could be unreliable in the presence of `typeof` queries anyway!)
-pub fn is_in_const_context(node: Node) -> bool {
+pub fn is_in_const_context(ast: &Ast, node: Node) -> bool {
     // An expression is in a const context if an ancestor is a const type maybeAssertion expression
-    let maybe_assertion = find_ancestor(node.parent(), |n| {
+    let maybe_assertion = find_ancestor(ast, node.parent(ast), |n| {
         // stop traversing at assertions or anything not an array/object literal, since only those create or transfer const-ness
-        is_assertion_expression(n) || !is_const_context_propagating_kind(n.kind())
+        is_assertion_expression(ast, n) || !is_const_context_propagating_kind(n.kind(ast))
     });
-    is_const_assertion(maybe_assertion)
+    is_const_assertion(ast, maybe_assertion)
 }
 
 // Go: pseudochecker/lookup.go:546 isUndefinedPseudoType
@@ -814,11 +831,11 @@ fn is_undefined_pseudo_type(t: &PseudoType) -> bool {
 }
 
 // Go: pseudochecker/lookup.go:550 typeNodeCouldReferToUndefined
-fn type_node_could_refer_to_undefined(mut node: Node) -> bool {
-    while node.kind() == SyntaxKind::ParenthesizedType {
-        node = node.type_();
+fn type_node_could_refer_to_undefined(ast: &Ast, mut node: Node) -> bool {
+    while node.kind(ast) == SyntaxKind::ParenthesizedType {
+        node = node.type_(ast);
     }
-    match node.kind() {
+    match node.kind(ast) {
         // these types require symbolic/type resolution to know if they definitely do or do not refer to `undefined`, so might (or definitely do)
         SyntaxKind::TypeReference
         | SyntaxKind::IndexedAccessType
@@ -829,16 +846,16 @@ fn type_node_could_refer_to_undefined(mut node: Node) -> bool {
         SyntaxKind::IntersectionType => {
             // TODO: why is this not `core.Every`? strada treated unions and intersections the same, but logically every intersection member needs to contain a possible `undefined`
             // for the result type to contain `undefined`. Likely a bug persisting from strada.
-            node.types()
-                .nodes()
+            node.types(ast)
+                .nodes(ast)
                 .iter()
-                .any(type_node_could_refer_to_undefined)
+                .any(|n| type_node_could_refer_to_undefined(ast, n))
         }
         SyntaxKind::UnionType => node
-            .types()
-            .nodes()
+            .types(ast)
+            .nodes(ast)
             .iter()
-            .any(type_node_could_refer_to_undefined),
+            .any(|n| type_node_could_refer_to_undefined(ast, n)),
         SyntaxKind::ConditionalType => true, // suspect - should be treated as a union of both branches instead, likely a bug persisted from strada
         SyntaxKind::TypeOperator => true, // suspect - always refers to a subset of `string | number | symbol` for `keyof` or `symbol` for `unique`
         SyntaxKind::TypePredicate => true, // suspect - always refers to `never` or `boolean`, depending on kind - considered possibly-`undefined` referencing for strada compat
@@ -849,7 +866,7 @@ fn type_node_could_refer_to_undefined(mut node: Node) -> bool {
 
 // Go: pseudochecker/lookup.go:578 CouldAlreadyReferToUndefinedType
 /// see this as the inverse of `canAddUndefined` in `expressionToTypeNode` in strada
-pub fn could_already_refer_to_undefined_type(t: &PseudoType) -> bool {
+pub fn could_already_refer_to_undefined_type(ast: &Ast, t: &PseudoType) -> bool {
     if t.kind == PseudoTypeKind::NO_RESULT
         || t.kind == PseudoTypeKind::INFERRED
         || is_undefined_pseudo_type(t)
@@ -858,28 +875,28 @@ pub fn could_already_refer_to_undefined_type(t: &PseudoType) -> bool {
     }
     if t.kind == PseudoTypeKind::MAYBE_CONST_LOCATION {
         let mc = t.as_pseudo_type_maybe_const_location();
-        return could_already_refer_to_undefined_type(&mc.regular_type); // if we're even asking this question, it's not a `const` location
+        return could_already_refer_to_undefined_type(ast, &mc.regular_type); // if we're even asking this question, it's not a `const` location
     }
     if t.kind == PseudoTypeKind::DIRECT {
         // inspect the direct type node
         let node = t.as_pseudo_type_direct().type_node;
-        return type_node_could_refer_to_undefined(node);
+        return type_node_could_refer_to_undefined(ast, node);
     }
     if t.kind == PseudoTypeKind::UNION {
         return t
             .as_pseudo_type_union()
             .types
             .iter()
-            .any(|m| could_already_refer_to_undefined_type(m));
+            .any(|m| could_already_refer_to_undefined_type(ast, m));
     }
     false
 }
 
 // Go: pseudochecker/lookup.go:597 isOptionalInitializedOrRestParameter
-fn is_optional_initialized_or_rest_parameter(node: Node) -> bool {
-    if node.dot_dot_dot_token().is_some()
-        || node.initializer().is_some()
-        || node.question_token().is_some()
+fn is_optional_initialized_or_rest_parameter(ast: &Ast, node: Node) -> bool {
+    if node.dot_dot_dot_token(ast).is_some()
+        || node.initializer(ast).is_some()
+        || node.question_token(ast).is_some()
     {
         return true;
     }
@@ -893,11 +910,11 @@ fn is_optional_initialized_or_rest_parameter(node: Node) -> bool {
 /// determine "has required parameter after index i" with `i+1 < lastRequired`
 /// (equivalently, `i < lastRequired-1`) in O(1).
 // PORT: takes a `NodeSlice` (Go `[]*ast.Node` from a NodeList) to avoid a copy.
-fn last_required_param_index(params: NodeSlice) -> i32 {
+fn last_required_param_index(ast: &Ast, params: NodeSlice) -> i32 {
     // Go: `slices.Backward` (ts#63902).
     for i in (0..params.len()).rev() {
         let param = params.get(i);
-        if !is_optional_initialized_or_rest_parameter(param) {
+        if !is_optional_initialized_or_rest_parameter(ast, param) {
             return i as i32 + 1;
         }
     }
@@ -905,12 +922,12 @@ fn last_required_param_index(params: NodeSlice) -> i32 {
 }
 
 // Go: pseudochecker/lookup.go:619 addUndefinedIfDefinitelyRequired
-fn add_undefined_if_definitely_required(expr: Rc<PseudoType>) -> Rc<PseudoType> {
+fn add_undefined_if_definitely_required(ast: &Ast, expr: Rc<PseudoType>) -> Rc<PseudoType> {
     // If `expr` doesn't already contain `| undefined` or a direct/inferred type that may contain `undefined`, add `| undefined`
     // in Strada, this reached into the checker to see if `undefined` was necessary, using `isRequiredOptionalParameter` from the emit resolver,
     // but that's not required on top of the syntactic checks to get the same behavior. (If we get the type wrong, it'll mismatch later and be discarded
     // for an inference error since corsa actually validates that pseudotypes semantically match the inferred type the checker produces)
-    if could_already_refer_to_undefined_type(&expr) {
+    if could_already_refer_to_undefined_type(ast, &expr) {
         return expr; // will just error later, more like than not, unless the `undefined` is explicit in the pseudo
     }
     // Explicitly add an `| undefined`
@@ -918,18 +935,18 @@ fn add_undefined_if_definitely_required(expr: Rc<PseudoType>) -> Rc<PseudoType> 
 }
 
 // Go: pseudochecker/lookup.go:715 isContextuallyTyped
-fn is_contextually_typed(node: Node) -> bool {
-    find_ancestor(node.parent(), |n| {
+fn is_contextually_typed(ast: &Ast, node: Node) -> bool {
+    find_ancestor(ast, node.parent(ast), |n| {
         // Functions calls or parent type annotations (but not the return type of a function expression) may impact the inferred type and local inference is unreliable
-        if is_call_expression(n) {
+        if is_call_expression(ast, n) {
             return true;
         }
-        if is_satisfies_expression(n) {
+        if is_satisfies_expression(ast, n) {
             return true;
         }
-        (is_variable_parameter_or_property(n) || is_assertion_expression(n))
-            && n.type_().is_some()
-            && !is_const_assertion(n)
+        (is_variable_parameter_or_property(ast, n) || is_assertion_expression(ast, n))
+            && n.type_(ast).is_some()
+            && !is_const_assertion(ast, n)
     })
     .is_some()
 }
@@ -944,19 +961,25 @@ mod debug_site_tests {
 
     // Go: ls/findallreferences.go:2100 forEachDescendantOfKind (the ls copy is in
     // the upper crate).
-    fn for_each_descendant_of_kind(node: Node, kind: SyntaxKind, action: &mut dyn FnMut(Node)) {
-        node.for_each_child(|child| {
-            if child.kind() == kind {
+    fn for_each_descendant_of_kind(
+        ast: &Ast,
+        node: Node,
+        kind: SyntaxKind,
+        action: &mut dyn FnMut(Node),
+    ) {
+        node.for_each_child(ast, |child| {
+            if child.kind(ast) == kind {
                 action(child);
             }
-            for_each_descendant_of_kind(child, kind, &mut *action);
+            for_each_descendant_of_kind(ast, child, kind, &mut *action);
             false
         });
     }
 
     /// The last node of `kind` in a parse of `text`.
-    fn node_of_kind(text: &'static str, kind: SyntaxKind) -> Node {
+    fn node_of_kind(ast: &'static Ast, text: &'static str, kind: SyntaxKind) -> Node {
         let file = parse_source_file(
+            ast,
             &SourceFileParseOptions {
                 file_name: "/a.ts".to_string(),
                 path: Path("/a.ts".to_string()),
@@ -967,7 +990,7 @@ mod debug_site_tests {
         )
         .root;
         let mut found = Node::NIL;
-        for_each_descendant_of_kind(file, kind, &mut |n| found = n);
+        for_each_descendant_of_kind(ast, file, kind, &mut |n| found = n);
         assert!(!found.is_nil(), "no {kind:?} in {text:?}");
         found
     }
@@ -976,9 +999,10 @@ mod debug_site_tests {
     // `debug.FailBadSyntaxKind` for a node the pseudochecker cannot type.
     #[test]
     fn bad_node_kinds_are_go_debug_failures() {
-        let pc = new_pseudo_checker(true, false);
+        let ast = Ast::registry();
+        let pc = new_pseudo_checker(ast, true, false);
         let symbols = SymbolArena::new();
-        let ident = node_of_kind("x;", SyntaxKind::Identifier);
+        let ident = node_of_kind(ast, "x;", SyntaxKind::Identifier);
         assert_eq!(
             go_panic_text(|| {
                 pc.get_return_type_of_signature(&symbols, ident);
@@ -991,7 +1015,7 @@ mod debug_site_tests {
             }),
             "Debug failure. node needs to be an inferrable node\nNode KindIdentifier was unexpected."
         );
-        let prefix = node_of_kind("-x;", SyntaxKind::PrefixUnaryExpression);
+        let prefix = node_of_kind(ast, "-x;", SyntaxKind::PrefixUnaryExpression);
         assert_eq!(
             go_panic_text(|| {
                 pc.type_from_primitive_literal_prefix(prefix);

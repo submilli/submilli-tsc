@@ -28,7 +28,7 @@ pub struct EmitResolverLinks {
 impl Checker {
     // Go: checker/emitsupport.go:12 isDeclarationVisible (ts#64649 moved it from the emit resolver)
     pub fn is_declaration_visible(&mut self, node: Node) -> bool {
-        if !is_parse_tree_node(node) {
+        if !is_parse_tree_node(self.ast, node) {
             return false;
         }
         if node.is_nil() {
@@ -60,18 +60,18 @@ impl Checker {
 
     // Go: checker/emitsupport.go:31 determineIfDeclarationIsVisible (ts#64649 moved it from the emit resolver)
     fn determine_if_declaration_is_visible(&mut self, node: Node) -> bool {
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::JsDocCallbackTag
             // ast.KindJSDocEnumTag, // !!! TODO: JSDoc @enum support?
             | SyntaxKind::JsDocTypedefTag => {
                 // Top-level jsdoc type aliases are considered exported
                 // First parent is comment node, second is hosting declaration or token; we only care about those tokens or declarations whose parent is a source file
-                node.parent().is_some()
-                    && node.parent().parent().is_some()
-                    && node.parent().parent().parent().is_some()
-                    && is_source_file(node.parent().parent().parent())
+                node.parent(self.ast).is_some()
+                    && node.parent(self.ast).parent(self.ast).is_some()
+                    && node.parent(self.ast).parent(self.ast).parent(self.ast).is_some()
+                    && is_source_file(self.ast, node.parent(self.ast).parent(self.ast).parent(self.ast))
             }
-            SyntaxKind::BindingElement => self.is_declaration_visible(node.parent().parent()),
+            SyntaxKind::BindingElement => self.is_declaration_visible(node.parent(self.ast).parent(self.ast)),
             SyntaxKind::VariableDeclaration
             | SyntaxKind::ModuleDeclaration
             | SyntaxKind::ClassDeclaration
@@ -80,25 +80,25 @@ impl Checker {
             | SyntaxKind::FunctionDeclaration
             | SyntaxKind::EnumDeclaration
             | SyntaxKind::ImportEqualsDeclaration => {
-                if is_variable_declaration(node) {
-                    if is_binding_pattern(node.name()) && node.name().elements().is_empty() {
+                if is_variable_declaration(self.ast, node) {
+                    if is_binding_pattern(self.ast, node.name(self.ast)) && node.name(self.ast).elements(self.ast).is_empty() {
                         // If the binding pattern is empty, this variable declaration is not visible
                         return false;
                     }
                     // falls through
                 }
                 // External module augmentation is always visible
-                if is_external_module_augmentation(node) {
+                if is_external_module_augmentation(self.ast, node) {
                     return true;
                 }
-                let parent = get_declaration_container(node);
+                let parent = get_declaration_container(self.ast, node);
                 // If the node is not exported or it is not ambient module element (except import declaration)
                 if !self.get_combined_modifier_flags_cached(node).intersects(ModifierFlags::EXPORT)
-                    && !(node.kind() != SyntaxKind::ImportEqualsDeclaration
-                        && parent.kind() != SyntaxKind::SourceFile
-                        && parent.flags().intersects(NodeFlags::AMBIENT))
+                    && !(node.kind(self.ast) != SyntaxKind::ImportEqualsDeclaration
+                        && parent.kind(self.ast) != SyntaxKind::SourceFile
+                        && parent.flags(self.ast).intersects(NodeFlags::AMBIENT))
                 {
-                    return is_global_source_file(parent);
+                    return is_global_source_file(self.ast, parent);
                 }
                 // Exported members/ambient module elements (exception import declaration) are visible if parent is visible
                 self.is_declaration_visible(parent)
@@ -117,7 +117,7 @@ impl Checker {
                     return false;
                 }
                 // Public properties/methods are visible if its parents are visible, so:
-                self.is_declaration_visible(node.parent())
+                self.is_declaration_visible(node.parent(self.ast))
             }
 
             SyntaxKind::Constructor
@@ -135,7 +135,7 @@ impl Checker {
             | SyntaxKind::UnionType
             | SyntaxKind::IntersectionType
             | SyntaxKind::ParenthesizedType
-            | SyntaxKind::NamedTupleMember => self.is_declaration_visible(node.parent()),
+            | SyntaxKind::NamedTupleMember => self.is_declaration_visible(node.parent(self.ast)),
 
             // Default binding, import specifier and namespace import is visible
             // only on demand so by default it is not visible
@@ -152,9 +152,9 @@ impl Checker {
             // An `export {X}` (without a module specifier) is itself a visible re-export of
             // the named binding; it contributes to the symbol's external visibility.
             SyntaxKind::ExportSpecifier => {
-                let export_decl = node.parent().parent();
-                if is_export_declaration(export_decl) && export_decl.module_specifier().is_nil() {
-                    return self.is_declaration_visible(export_decl.parent());
+                let export_decl = node.parent(self.ast).parent(self.ast);
+                if is_export_declaration(self.ast, export_decl) && export_decl.module_specifier(self.ast).is_nil() {
+                    return self.is_declaration_visible(export_decl.parent(self.ast));
                 }
                 false
             }
@@ -170,19 +170,19 @@ impl Checker {
         enclosing_declaration: Node,
         should_compute_alias_to_make_visible: bool,
     ) -> SymbolAccessibilityResult {
-        if !is_parse_tree_node(entity_name) {
+        if !is_parse_tree_node(self.ast, entity_name) {
             return SymbolAccessibilityResult {
                 accessibility: SymbolAccessibility::NOT_ACCESSIBLE,
                 ..Default::default()
             };
         }
 
-        let meaning = get_meaning_of_entity_name_reference(entity_name);
-        let first_identifier = get_first_identifier(entity_name);
+        let meaning = get_meaning_of_entity_name_reference(self.ast, entity_name);
+        let first_identifier = get_first_identifier(self.ast, entity_name);
 
         let symbol = self.resolve_name(
             enclosing_declaration,
-            first_identifier.text(),
+            first_identifier.text(self.ast),
             meaning,
             None,
             false,
@@ -202,7 +202,7 @@ impl Checker {
             };
         }
 
-        if symbol.is_nil() && is_this_identifier(first_identifier) {
+        if symbol.is_nil() && is_this_identifier(self.ast, first_identifier) {
             let this_container = self.get_this_container(first_identifier, false, false);
             let sym = self.get_symbol_of_declaration(this_container);
             if self
@@ -220,7 +220,7 @@ impl Checker {
         if symbol.is_nil() {
             return SymbolAccessibilityResult {
                 accessibility: SymbolAccessibility::NOT_RESOLVED,
-                error_symbol_name: first_identifier.text().to_string(),
+                error_symbol_name: first_identifier.text(self.ast).to_string(),
                 error_node: first_identifier,
                 ..Default::default()
             };
@@ -233,7 +233,7 @@ impl Checker {
 
         SymbolAccessibilityResult {
             accessibility: SymbolAccessibility::NOT_ACCESSIBLE,
-            error_symbol_name: first_identifier.text().to_string(),
+            error_symbol_name: first_identifier.text(self.ast).to_string(),
             error_node: first_identifier,
             ..Default::default()
         }
@@ -267,49 +267,58 @@ impl Checker {
         let symbol_flags = self.sym(symbol).flags;
         let declarations = self.sym(symbol).declarations.clone();
         for declaration in declarations {
-            if is_identifier(declaration) {
+            if is_identifier(self.ast, declaration) {
                 continue;
             }
             if !self.is_declaration_visible(declaration) {
                 // Mark the unexported alias as visible if its parent is visible
                 // because these kind of aliases can be used to name types in declaration file
-                let any_import_syntax = get_any_import_syntax(declaration);
+                let any_import_syntax = get_any_import_syntax(self.ast, declaration);
                 if any_import_syntax.is_some()
-                    && !has_syntactic_modifier(any_import_syntax, ModifierFlags::EXPORT) // import clause without export
-                    && self.is_declaration_visible(any_import_syntax.parent())
+                    && !has_syntactic_modifier(self.ast, any_import_syntax, ModifierFlags::EXPORT) // import clause without export
+                    && self.is_declaration_visible(any_import_syntax.parent(self.ast))
                 {
                     add_visible_alias(self, declaration, any_import_syntax);
                     continue;
                 }
-                if is_variable_declaration(declaration)
-                    && is_variable_statement(declaration.parent().parent())
-                    && !has_syntactic_modifier(declaration.parent().parent(), ModifierFlags::EXPORT) // unexported variable statement
-                    && self.is_declaration_visible(declaration.parent().parent().parent())
+                if is_variable_declaration(self.ast, declaration)
+                    && is_variable_statement(self.ast, declaration.parent(self.ast).parent(self.ast))
+                    && !has_syntactic_modifier(self.ast, declaration.parent(self.ast).parent(self.ast), ModifierFlags::EXPORT) // unexported variable statement
+                    && self.is_declaration_visible(declaration.parent(self.ast).parent(self.ast).parent(self.ast))
                 {
-                    add_visible_alias(self, declaration, declaration.parent().parent());
+                    add_visible_alias(
+                        self,
+                        declaration,
+                        declaration.parent(self.ast).parent(self.ast),
+                    );
                     continue;
                 }
-                if is_late_visibility_painted_statement(declaration) // unexported top-level statement
-                    && !has_syntactic_modifier(declaration, ModifierFlags::EXPORT)
-                    && self.is_declaration_visible(declaration.parent())
+                if is_late_visibility_painted_statement(self.ast, declaration) // unexported top-level statement
+                    && !has_syntactic_modifier(self.ast, declaration, ModifierFlags::EXPORT)
+                    && self.is_declaration_visible(declaration.parent(self.ast))
                 {
                     add_visible_alias(self, declaration, declaration);
                     continue;
                 }
-                if is_binding_element(declaration) {
+                if is_binding_element(self.ast, declaration) {
                     if symbol_flags.intersects(SymbolFlags::BLOCK_SCOPED_VARIABLE) {
-                        let root_declaration = walk_up_binding_elements_and_patterns(declaration);
-                        if is_parameter_declaration(root_declaration) {
+                        let root_declaration =
+                            walk_up_binding_elements_and_patterns(self.ast, declaration);
+                        if is_parameter_declaration(self.ast, root_declaration) {
                             return None;
                         }
-                        let variable_statement = root_declaration.parent().parent();
-                        if !is_variable_statement(variable_statement) {
+                        let variable_statement = root_declaration.parent(self.ast).parent(self.ast);
+                        if !is_variable_statement(self.ast, variable_statement) {
                             return None;
                         }
-                        if has_syntactic_modifier(variable_statement, ModifierFlags::EXPORT) {
+                        if has_syntactic_modifier(
+                            self.ast,
+                            variable_statement,
+                            ModifierFlags::EXPORT,
+                        ) {
                             continue; // no alias to add, already exported
                         }
-                        if !self.is_declaration_visible(variable_statement.parent()) {
+                        if !self.is_declaration_visible(variable_statement.parent(self.ast)) {
                             return None; // not visible
                         }
                         add_visible_alias(self, declaration, variable_statement);
@@ -336,10 +345,10 @@ impl Checker {
         symbol: SymbolId,
         enclosing_declaration: Node,
     ) -> bool {
-        if !is_parse_tree_node(declaration) {
+        if !is_parse_tree_node(self.ast, declaration) {
             return false;
         }
-        match declaration.kind() {
+        match declaration.kind(self.ast) {
             SyntaxKind::PropertyDeclaration
             | SyntaxKind::PropertySignature
             | SyntaxKind::JsDocPropertyTag => {
@@ -352,7 +361,7 @@ impl Checker {
                 let flags = self.sym(symbol).flags;
                 flags.intersects(SymbolFlags::PROPERTY)
                     && flags.intersects(SymbolFlags::OPTIONAL)
-                    && is_optional_declaration(declaration)
+                    && is_optional_declaration(self.ast, declaration)
                     && self.reverse_mapped_symbol_links.has(symbol)
                     && self
                         .reverse_mapped_symbol_links
@@ -371,26 +380,28 @@ impl Checker {
 
 // Go: checker/emitsupport.go:136 getMeaningOfEntityNameReference (ts#64649 moved it from emitresolver.go)
 // node_copy.rs (Go nodecopy.go) calls it.
-pub(super) fn get_meaning_of_entity_name_reference(entity_name: Node) -> SymbolFlags {
-    let parent = entity_name.parent();
+pub(super) fn get_meaning_of_entity_name_reference(ast: &Ast, entity_name: Node) -> SymbolFlags {
+    let parent = entity_name.parent(ast);
     // get symbol of the first identifier of the entityName
-    if parent.kind() == SyntaxKind::TypeQuery
-        || parent.kind() == SyntaxKind::ExpressionWithTypeArguments && !is_part_of_type_node(parent)
-        || parent.kind() == SyntaxKind::ComputedPropertyName
-        || parent.kind() == SyntaxKind::TypePredicate && parent.parameter_name() == entity_name
-        || parent.kind() == SyntaxKind::BinaryExpression
+    if parent.kind(ast) == SyntaxKind::TypeQuery
+        || parent.kind(ast) == SyntaxKind::ExpressionWithTypeArguments
+            && !is_part_of_type_node(ast, parent)
+        || parent.kind(ast) == SyntaxKind::ComputedPropertyName
+        || parent.kind(ast) == SyntaxKind::TypePredicate
+            && parent.parameter_name(ast) == entity_name
+        || parent.kind(ast) == SyntaxKind::BinaryExpression
     {
         // Typeof value
         return SymbolFlags::VALUE | SymbolFlags::EXPORT_VALUE;
     }
-    if entity_name.kind() == SyntaxKind::QualifiedName
-        || entity_name.kind() == SyntaxKind::PropertyAccessExpression
-        || parent.kind() == SyntaxKind::ImportEqualsDeclaration
-        || (parent.kind() == SyntaxKind::QualifiedName && parent.left() == entity_name)
-        || (parent.kind() == SyntaxKind::PropertyAccessExpression
-            && parent.expression() == entity_name)
-        || (parent.kind() == SyntaxKind::ElementAccessExpression
-            && parent.expression() == entity_name)
+    if entity_name.kind(ast) == SyntaxKind::QualifiedName
+        || entity_name.kind(ast) == SyntaxKind::PropertyAccessExpression
+        || parent.kind(ast) == SyntaxKind::ImportEqualsDeclaration
+        || (parent.kind(ast) == SyntaxKind::QualifiedName && parent.left(ast) == entity_name)
+        || (parent.kind(ast) == SyntaxKind::PropertyAccessExpression
+            && parent.expression(ast) == entity_name)
+        || (parent.kind(ast) == SyntaxKind::ElementAccessExpression
+            && parent.expression(ast) == entity_name)
     {
         // Left identifier from type reference or TypeAlias
         // Entity name of the import declaration
@@ -417,7 +428,7 @@ impl Checker {
     // Go: checker/emitsupport.go:308 declaredParameterTypeContainsUndefined (ts#64649 moved it from the emit resolver)
     pub fn declared_parameter_type_contains_undefined(&mut self, parameter: Node) -> bool {
         // typeNode := getNonlocalEffectiveTypeAnnotationNode(parameter); // !!! JSDoc Support
-        let type_node = parameter.type_();
+        let type_node = parameter.type_(self.ast);
         if type_node.is_nil() {
             return false;
         }
@@ -432,8 +443,8 @@ impl Checker {
     pub fn is_optional_uninitialized_parameter_property(&mut self, parameter: Node) -> bool {
         self.strict_null_checks
             && self.is_optional_parameter(parameter)
-            && ( /*isJSDocParameterTag(parameter) ||*/parameter.initializer().is_nil()) // !!! TODO: JSDoc support
-            && has_syntactic_modifier(parameter, ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
+            && ( /*isJSDocParameterTag(parameter) ||*/parameter.initializer(self.ast).is_nil()) // !!! TODO: JSDoc support
+            && has_syntactic_modifier(self.ast, parameter, ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
     }
 
     // Go: checker/emitsupport.go:328 isRequiredInitializedParameter (ts#64649 moved it from the emit resolver)
@@ -442,14 +453,18 @@ impl Checker {
         parameter: Node,
         enclosing_declaration: Node,
     ) -> bool {
-        if !self.strict_null_checks || self.is_optional_parameter(parameter) || /*isJSDocParameterTag(parameter) ||*/ parameter.initializer().is_nil()
+        if !self.strict_null_checks || self.is_optional_parameter(parameter) || /*isJSDocParameterTag(parameter) ||*/ parameter.initializer(self.ast).is_nil()
         {
             // !!! TODO: JSDoc Support
             return false;
         }
-        if has_syntactic_modifier(parameter, ModifierFlags::PARAMETER_PROPERTY_MODIFIER) {
+        if has_syntactic_modifier(
+            self.ast,
+            parameter,
+            ModifierFlags::PARAMETER_PROPERTY_MODIFIER,
+        ) {
             return enclosing_declaration.is_some()
-                && is_function_like_declaration(enclosing_declaration);
+                && is_function_like_declaration(self.ast, enclosing_declaration);
         }
         true
     }

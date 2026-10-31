@@ -133,8 +133,8 @@ impl Checker {
         };
         let suggest_await = self.get_awaited_type_of_promise(t).is_some()
             || (!allow_async_iterables
-                && is_for_of_statement(error_node.parent())
-                && error_node.parent().expression() == error_node
+                && is_for_of_statement(self.ast, error_node.parent(self.ast))
+                && error_node.parent(self.ast).expression(self.ast) == error_node
                 && {
                     let get_global_async_iterable_type =
                         self.get_global_async_iterable_type.clone();
@@ -234,18 +234,21 @@ impl Checker {
                 SymbolFlags::NONE
             });
         if target_flags.intersects(excluded_meanings) {
-            let message = if is_export_specifier(node) {
+            let message = if is_export_specifier(self.ast, node) {
                 diag::Export_declaration_conflicts_with_exported_declaration_of_0
             } else {
                 diag::Import_declaration_conflicts_with_local_declaration_of_0
             };
             let symbol_string = self.symbol_to_string(symbol);
             self.error(node, message, args![symbol_string]);
-        } else if !is_export_specifier(node) {
+        } else if !is_export_specifier(self.ast, node) {
             // Look at 'compilerOptions.isolatedModules' and not 'getIsolatedModules(...)' (which considers 'verbatimModuleSyntax')
             // here because 'verbatimModuleSyntax' will already have an error for importing a type without 'import type'.
             let appears_valuey_to_transpiler = self.compiler_options.isolated_modules.is_true()
-                && find_ancestor(node, is_type_only_import_or_export_declaration).is_nil();
+                && find_ancestor(self.ast, node, |n| {
+                    is_type_only_import_or_export_declaration(self.ast, n)
+                })
+                .is_nil();
             if appears_valuey_to_transpiler
                 && symbol_flags.intersects(SymbolFlags::VALUE | SymbolFlags::EXPORT_VALUE)
             {
@@ -259,26 +262,26 @@ impl Checker {
             }
         }
         if self.compiler_options.get_isolated_modules()
-            && !is_type_only_import_or_export_declaration(node)
-            && !node.flags().intersects(NodeFlags::AMBIENT)
+            && !is_type_only_import_or_export_declaration(self.ast, node)
+            && !node.flags(self.ast).intersects(NodeFlags::AMBIENT)
         {
             let type_only_alias = self.get_type_only_alias_declaration(symbol);
             let is_type = !target_flags.intersects(SymbolFlags::VALUE);
             if is_type || type_only_alias.is_some() {
-                match node.kind() {
+                match node.kind(self.ast) {
                     SyntaxKind::ImportClause
                     | SyntaxKind::ImportSpecifier
                     | SyntaxKind::ImportEqualsDeclaration => {
                         if self.compiler_options.verbatim_module_syntax.is_true() {
                             debug_assert!(
-                                node.name().is_some(),
+                                node.name(self.ast).is_some(),
                                 "An ImportClause with a symbol should have a name"
                             );
                             let message: &'static crate::diagnostics::Message = if self
                                 .compiler_options
                                 .verbatim_module_syntax
                                 .is_true()
-                                && is_internal_module_import_equals_declaration(node)
+                                && is_internal_module_import_equals_declaration(self.ast, node)
                             {
                                 diag::An_import_alias_cannot_resolve_to_a_type_or_type_only_declaration_when_verbatimModuleSyntax_is_enabled
                             } else if is_type {
@@ -286,10 +289,14 @@ impl Checker {
                             } else {
                                 diag::X_0_resolves_to_a_type_only_declaration_and_must_be_imported_using_a_type_only_import_when_verbatimModuleSyntax_is_enabled
                             };
-                            let name = node.property_name_or_name().text().to_string();
+                            let name = node
+                                .property_name_or_name(self.ast)
+                                .text(self.ast)
+                                .to_string();
                             // PORT: Go adds related info to the diagnostic returned by
                             // `c.error`. Build, annotate, then add (same steps as `c.error`).
-                            let diagnostic = new_diagnostic_for_node(node, message, args![name]);
+                            let diagnostic =
+                                new_diagnostic_for_node(self.ast, node, message, args![name]);
                             let diagnostic = self.add_type_only_declaration_related_info(
                                 diagnostic,
                                 if is_type { Node::NIL } else { type_only_alias },
@@ -298,8 +305,8 @@ impl Checker {
                             self.add_diagnostic(diagnostic);
                         }
                         if is_type
-                            && node.kind() == SyntaxKind::ImportEqualsDeclaration
-                            && has_modifier(node, ModifierFlags::EXPORT)
+                            && node.kind(self.ast) == SyntaxKind::ImportEqualsDeclaration
+                            && has_modifier(self.ast, node, ModifierFlags::EXPORT)
                         {
                             let flag_name = self.get_isolated_modules_like_flag_name();
                             self.error(
@@ -315,24 +322,27 @@ impl Checker {
                         // because single-file analysis can determine that the export should be dropped.
                         // PORT: Go `ast.GetSourceFileOfNode(nil)` returns nil.
                         let type_only_alias_file = if type_only_alias.is_some() {
-                            get_source_file_of_node(type_only_alias)
+                            get_source_file_of_node(self.ast, type_only_alias)
                         } else {
                             Node::NIL
                         };
                         if self.compiler_options.verbatim_module_syntax.is_true()
-                            || type_only_alias_file != get_source_file_of_node(node)
+                            || type_only_alias_file != get_source_file_of_node(self.ast, node)
                         {
-                            let name = node.property_name_or_name().text().to_string();
+                            let name = node
+                                .property_name_or_name(self.ast)
+                                .text(self.ast)
+                                .to_string();
                             let flag_name = self.get_isolated_modules_like_flag_name();
                             // PORT: build, annotate, then add (same steps as `c.error`).
                             let diagnostic = if is_type {
-                                new_diagnostic_for_node(
+                                new_diagnostic_for_node(self.ast,
                                     node,
                                     diag::Re_exporting_a_type_when_0_is_enabled_requires_using_export_type,
                                     args![flag_name],
                                 )
                             } else {
-                                new_diagnostic_for_node(
+                                new_diagnostic_for_node(self.ast,
                                     node,
                                     diag::X_0_resolves_to_a_type_only_declaration_and_must_be_re_exported_using_a_type_only_re_export_when_1_is_enabled,
                                     args![name, flag_name],
@@ -350,25 +360,25 @@ impl Checker {
                 }
             }
             if self.compiler_options.verbatim_module_syntax.is_true()
-                && !is_import_equals_declaration(node)
-                && get_emit_module_format_of_file(get_source_file_of_node(node))
+                && !is_import_equals_declaration(self.ast, node)
+                && get_emit_module_format_of_file(self.ast, get_source_file_of_node(self.ast, node))
                     == ModuleKind::COMMON_JS
             {
                 self.error(
                     node,
-                    get_verbatim_module_syntax_error_message(node),
+                    get_verbatim_module_syntax_error_message(self.ast, node),
                     args![],
                 );
             }
             if self.compiler_options.verbatim_module_syntax.is_true()
-                && !is_type_only_import_or_export_declaration(node)
-                && !node.flags().intersects(NodeFlags::AMBIENT)
+                && !is_type_only_import_or_export_declaration(self.ast, node)
+                && !node.flags(self.ast).intersects(NodeFlags::AMBIENT)
                 && target_flags.intersects(SymbolFlags::CONST_ENUM)
             {
                 let const_enum_declaration = self.sym(target).value_declaration;
                 if const_enum_declaration.is_some()
                     && const_enum_declaration
-                        .flags()
+                        .flags(self.ast)
                         .intersects(NodeFlags::AMBIENT)
                 {
                     // PORT: Go does not report a const enum of the output of a
@@ -384,7 +394,7 @@ impl Checker {
                 }
             }
         }
-        if is_import_specifier(node) {
+        if is_import_specifier(self.ast, node) {
             let target_symbol = self.resolve_alias_with_deprecation_check(symbol, node);
             // PORT: Go checks `targetSymbol.Declarations != nil`; an empty slice here.
             if self.is_deprecated_symbol(target_symbol)
@@ -399,13 +409,13 @@ impl Checker {
 
     // Go: checker/checker.go:7063 areDeclarationFlagsIdentical
     pub fn are_declaration_flags_identical(&self, left: Node, right: Node) -> bool {
-        if is_parameter_declaration(left) && is_variable_declaration(right)
-            || is_variable_declaration(left) && is_parameter_declaration(right)
+        if is_parameter_declaration(self.ast, left) && is_variable_declaration(self.ast, right)
+            || is_variable_declaration(self.ast, left) && is_parameter_declaration(self.ast, right)
         {
             // Differences in optionality between parameters and variables are allowed.
             return true;
         }
-        if is_optional_declaration(left) != is_optional_declaration(right) {
+        if is_optional_declaration(self.ast, left) != is_optional_declaration(self.ast, right) {
             return false;
         }
         let interesting_flags = ModifierFlags::PRIVATE
@@ -414,16 +424,16 @@ impl Checker {
             | ModifierFlags::ABSTRACT
             | ModifierFlags::READONLY
             | ModifierFlags::STATIC;
-        get_selected_modifier_flags(left, interesting_flags)
-            == get_selected_modifier_flags(right, interesting_flags)
+        get_selected_modifier_flags(self.ast, left, interesting_flags)
+            == get_selected_modifier_flags(self.ast, right, interesting_flags)
     }
 
     // Go: checker/checker.go:7075 checkTypeAliasDeclaration
     pub fn check_type_alias_declaration(&mut self, node: Node) {
         // Grammar checking
         self.check_grammar_modifiers(node);
-        self.check_type_name_is_reserved(node.name(), diag::Type_alias_name_cannot_be_0);
-        if !self.container_allows_block_scoped_variable(node.parent()) {
+        self.check_type_name_is_reserved(node.name(self.ast), diag::Type_alias_name_cannot_be_0);
+        if !self.container_allows_block_scoped_variable(node.parent(self.ast)) {
             self.grammar_error_on_node(
                 node,
                 diag::X_0_declarations_can_only_be_declared_inside_a_block,
@@ -432,11 +442,11 @@ impl Checker {
         }
         self.check_exports_on_merged_declarations(node);
 
-        let type_node = node.type_();
-        let type_parameters = node.type_parameters();
+        let type_node = node.type_(self.ast);
+        let type_parameters = node.type_parameters(self.ast);
         self.check_type_parameters(type_parameters);
-        if type_node.is_some() && type_node.kind() == SyntaxKind::IntrinsicKeyword {
-            let name_text = node.name().text();
+        if type_node.is_some() && type_node.kind(self.ast) == SyntaxKind::IntrinsicKeyword {
+            let name_text = node.name(self.ast).text(self.ast);
             if !(type_parameters.is_empty() && name_text == "BuiltinIteratorReturn"
                 || type_parameters.len() == 1
                     && INTRINSIC_TYPE_KINDS
@@ -467,10 +477,10 @@ impl Checker {
     ) {
         // TS 1.0 spec (April 2014): 3.6.1
         // The predefined type keywords are reserved and cannot be used as names of user defined types.
-        match name.text() {
+        match name.text(self.ast) {
             "any" | "unknown" | "never" | "number" | "bigint" | "boolean" | "string" | "symbol"
             | "void" | "object" | "undefined" => {
-                self.error(name, message, args![name.text()]);
+                self.error(name, message, args![name.text(self.ast)]);
             }
             _ => {}
         }
@@ -479,7 +489,7 @@ impl Checker {
     // Go: checker/checker.go:7109 checkExportsOnMergedDeclarations
     pub fn check_exports_on_merged_declarations(&mut self, node: Node) {
         // If localSymbol is defined on node then node itself is exported - check is required.
-        let mut symbol = node.local_symbol();
+        let mut symbol = node.local_symbol(self.ast);
         if symbol.is_nil() {
             // Local symbol is undefined => this declaration is non-exported.
             // However, symbol might contain other declarations that are exported.
@@ -529,14 +539,14 @@ impl Checker {
             // declaration spaces for exported and non-exported declarations intersect
             for &d in &declarations {
                 let declaration_spaces = self.get_declaration_spaces(d);
-                let name = get_name_of_declaration(d);
+                let name = get_name_of_declaration(self.ast, d);
                 // Only error on the declarations that contributed to the intersecting spaces.
                 if declaration_spaces.0 & common_declaration_spaces_for_default_and_non_default != 0
                 {
                     self.error(
                         name,
                         diag::Merged_declaration_0_cannot_include_a_default_export_declaration_Consider_adding_a_separate_export_default_0_declaration_instead,
-                        args![declaration_name_to_string(name)],
+                        args![declaration_name_to_string(self.ast, name)],
                     );
                 } else if declaration_spaces.0 & common_declaration_spaces_for_exports_and_locals
                     != 0
@@ -544,7 +554,7 @@ impl Checker {
                     self.error(
                         name,
                         diag::Individual_declarations_in_merged_declaration_0_must_be_all_exported_or_all_local,
-                        args![declaration_name_to_string(name)],
+                        args![declaration_name_to_string(self.ast, name)],
                     );
                 }
             }
@@ -556,14 +566,15 @@ impl Checker {
         // PORT: Go `fallthrough` from the export assignment case into the
         // alias case is modeled with `resolve_alias_spaces`.
         let mut resolve_alias_spaces = false;
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
             | SyntaxKind::JsDocTypedefTag
             | SyntaxKind::JsDocCallbackTag => return DeclarationSpaces::EXPORT_TYPE,
             SyntaxKind::ModuleDeclaration => {
-                if is_ambient_module(node)
-                    || get_module_instance_state(node) != ModuleInstanceState::NON_INSTANTIATED
+                if is_ambient_module(self.ast, node)
+                    || get_module_instance_state(self.ast, node)
+                        != ModuleInstanceState::NON_INSTANTIATED
                 {
                     return DeclarationSpaces(
                         DeclarationSpaces::EXPORT_NAMESPACE.0 | DeclarationSpaces::EXPORT_VALUE.0,
@@ -584,13 +595,13 @@ impl Checker {
                 );
             }
             SyntaxKind::ExportAssignment | SyntaxKind::BinaryExpression => {
-                let expression = if is_export_assignment(node) {
-                    node.expression()
+                let expression = if is_export_assignment(self.ast, node) {
+                    node.expression(self.ast)
                 } else {
-                    node.right()
+                    node.right(self.ast)
                 };
                 // Export assigned entity name expressions act as aliases and should fall through, otherwise they export values.
-                if !is_entity_name_expression(expression) || {
+                if !is_entity_name_expression(self.ast, expression) || {
                     let s = self.get_symbol_of_declaration(node);
                     !self.sym(s).flags.intersects(SymbolFlags::ALIAS)
                 } {
@@ -623,7 +634,10 @@ impl Checker {
             }
             return result;
         }
-        panic!("Unhandled case in getDeclarationSpaces: {:?}", node.kind());
+        panic!(
+            "Unhandled case in getDeclarationSpaces: {:?}",
+            node.kind(self.ast)
+        );
     }
 
     // Go: checker/checker.go:7200 checkTypeParameters
@@ -633,7 +647,7 @@ impl Checker {
         let mut seen_default = false;
         for (i, node) in type_parameter_declarations.iter().enumerate() {
             self.check_type_parameter(node);
-            let default_type_node = node.default_type();
+            let default_type_node = node.default_type(self.ast);
             if default_type_node.is_some() {
                 seen_default = true;
                 self.check_type_parameters_not_referenced(
@@ -649,11 +663,11 @@ impl Checker {
                 );
             }
             for j in 0..i {
-                if type_parameter_declarations.get(j).symbol() == node.symbol() {
+                if type_parameter_declarations.get(j).symbol(self.ast) == node.symbol(self.ast) {
                     self.error(
-                        node.name(),
+                        node.name(self.ast),
                         diag::Duplicate_identifier_0,
-                        args![declaration_name_to_string(node.name())],
+                        args![declaration_name_to_string(self.ast, node.name(self.ast))],
                     );
                 }
             }
@@ -668,8 +682,14 @@ impl Checker {
         type_parameters: NodeSlice,
         index: i32,
     ) {
-        fn visit(c: &mut Checker, node: Node, type_parameters: NodeSlice, index: i32) -> bool {
-            if is_type_reference_node(node) {
+        fn visit(
+            ast: &Ast,
+            c: &mut Checker,
+            node: Node,
+            type_parameters: NodeSlice,
+            index: i32,
+        ) -> bool {
+            if is_type_reference_node(ast, node) {
                 let t = c.get_type_from_type_reference(node);
                 if c.ty(t).flags.intersects(TypeFlags::TYPE_PARAMETER) {
                     for i in (index as usize)..type_parameters.len() {
@@ -684,14 +704,16 @@ impl Checker {
                     }
                 }
             }
-            node.for_each_child(&mut |child: Node| visit(c, child, type_parameters, index))
+            node.for_each_child(ast, &mut |child: Node| {
+                visit(ast, c, child, type_parameters, index)
+            })
         }
-        visit(self, root, type_parameters, index);
+        visit(self.ast, self, root, type_parameters, index);
     }
 
     // Go: checker/checker.go:7238 registerForUnusedIdentifiersCheck
     pub fn register_for_unused_identifiers_check(&mut self, node: Node) {
-        let source_file = get_source_file_of_node(node);
+        let source_file = get_source_file_of_node(self.ast, node);
         let links = self.source_file_links.get(source_file);
         links.identifier_check_nodes.push(node);
     }
@@ -699,7 +721,7 @@ impl Checker {
     // Go: checker/checker.go:7244 checkUnusedIdentifiers
     pub fn check_unused_identifiers(&mut self, potentially_unused_identifiers: &[Node]) {
         for &node in potentially_unused_identifiers {
-            match node.kind() {
+            match node.kind(self.ast) {
                 SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression => {
                     self.check_unused_class_members(node);
                     self.check_unused_type_parameters(node);
@@ -722,7 +744,7 @@ impl Checker {
                 | SyntaxKind::GetAccessor
                 | SyntaxKind::SetAccessor => {
                     // Only report unused parameters on the implementation, not overloads.
-                    if node.body().is_some() {
+                    if node.body(self.ast).is_some() {
                         self.check_unused_locals_and_parameters(node);
                     }
                     self.check_unused_type_parameters(node);
@@ -757,10 +779,10 @@ impl Checker {
 
     // Go: checker/checker.go:7282 reportUnusedVariable
     pub fn report_unused_variable(&mut self, mut location: Node, diagnostic: Diagnostic) {
-        while is_binding_element(location) || is_binding_pattern(location) {
-            location = location.parent();
+        while is_binding_element(self.ast, location) || is_binding_pattern(self.ast, location) {
+            location = location.parent(self.ast);
         }
-        let kind = if is_parameter_declaration(location) {
+        let kind = if is_parameter_declaration(self.ast, location) {
             UnusedKind::PARAMETER
         } else {
             UnusedKind::LOCAL
@@ -771,7 +793,7 @@ impl Checker {
     // Go: checker/checker.go:7289 reportUnused
     pub fn report_unused(&mut self, location: Node, kind: UnusedKind, diagnostic: Diagnostic) {
         if !location
-            .flags()
+            .flags(self.ast)
             .intersects(NodeFlags::AMBIENT | NodeFlags::THIS_NODE_OR_ANY_SUB_NODES_HAS_ERROR)
         {
             let is_error = self.unused_is_error(kind);
@@ -798,15 +820,15 @@ impl Checker {
 
     // Go: checker/checker.go:7313 checkUnusedClassMembers
     pub fn check_unused_class_members(&mut self, node: Node) {
-        for member in node.members() {
-            match member.kind() {
+        for member in node.members(self.ast) {
+            match member.kind(self.ast) {
                 SyntaxKind::MethodDeclaration
                 | SyntaxKind::PropertyDeclaration
                 | SyntaxKind::GetAccessor
                 | SyntaxKind::SetAccessor => {
-                    if is_set_accessor_declaration(member)
+                    if is_set_accessor_declaration(self.ast, member)
                         && self
-                            .sym(member.symbol())
+                            .sym(member.symbol(self.ast))
                             .flags
                             .intersects(SymbolFlags::GET_ACCESSOR)
                     {
@@ -814,16 +836,18 @@ impl Checker {
                     }
                     let symbol = self.get_symbol_of_declaration(member);
                     if !self.is_referenced(symbol)
-                        && (has_modifier(member, ModifierFlags::PRIVATE)
-                            || member.name().is_some() && is_private_identifier(member.name()))
-                        && !member.flags().intersects(NodeFlags::AMBIENT)
+                        && (has_modifier(self.ast, member, ModifierFlags::PRIVATE)
+                            || member.name(self.ast).is_some()
+                                && is_private_identifier(self.ast, member.name(self.ast)))
+                        && !member.flags(self.ast).intersects(NodeFlags::AMBIENT)
                     {
                         let symbol_string = self.symbol_to_string(symbol);
                         self.report_unused(
                             member,
                             UnusedKind::LOCAL,
                             new_diagnostic_for_node(
-                                member.name(),
+                                self.ast,
+                                member.name(self.ast),
                                 diag::X_0_is_declared_but_its_value_is_never_read,
                                 args![symbol_string],
                             ),
@@ -831,16 +855,18 @@ impl Checker {
                     }
                 }
                 SyntaxKind::Constructor => {
-                    for parameter in member.parameters() {
-                        if !self.is_referenced(parameter.symbol())
-                            && has_syntactic_modifier(parameter, ModifierFlags::PRIVATE)
+                    for parameter in member.parameters(self.ast) {
+                        if !self.is_referenced(parameter.symbol(self.ast))
+                            && has_syntactic_modifier(self.ast, parameter, ModifierFlags::PRIVATE)
                         {
-                            let name = symbol_name(&self.symbols, parameter.symbol());
+                            let name =
+                                symbol_name(self.ast, &self.symbols, parameter.symbol(self.ast));
                             self.report_unused(
                                 parameter,
                                 UnusedKind::LOCAL,
                                 new_diagnostic_for_node(
-                                    parameter.name(),
+                                    self.ast,
+                                    parameter.name(self.ast),
                                     diag::Property_0_is_declared_but_its_value_is_never_read,
                                     args![name],
                                 ),
@@ -864,7 +890,7 @@ impl Checker {
         // collections keep this deterministic. Diagnostics are sorted later.
         let mut variable_parents: IndexSet<Node> = IndexSet::new();
         let mut import_clauses: IndexMap<Node, Vec<Node>> = IndexMap::new();
-        for local in self.symbols.values(node.locals()) {
+        for local in self.symbols.values(node.locals(self.ast)) {
             let reference_kinds = self.symbol_reference_links.get(local).reference_kinds;
             let local_flags = self.sym(local).flags;
             let local_export_symbol = self.sym(local).export_symbol;
@@ -878,32 +904,36 @@ impl Checker {
             }
             let declarations = self.sym(local).declarations.clone();
             for declaration in declarations {
-                if is_variable_declaration(declaration)
-                    || is_parameter_declaration(declaration)
-                    || is_binding_element(declaration)
+                if is_variable_declaration(self.ast, declaration)
+                    || is_parameter_declaration(self.ast, declaration)
+                    || is_binding_element(self.ast, declaration)
                 {
-                    variable_parents.insert(get_root_declaration(declaration).parent());
-                } else if is_import_clause(declaration)
-                    || is_import_specifier(declaration)
-                    || is_namespace_import(declaration)
+                    variable_parents
+                        .insert(get_root_declaration(self.ast, declaration).parent(self.ast));
+                } else if is_import_clause(self.ast, declaration)
+                    || is_import_specifier(self.ast, declaration)
+                    || is_namespace_import(self.ast, declaration)
                 {
-                    if !is_identifier_that_starts_with_underscore(declaration.name()) {
-                        let import_clause = import_clause_from_imported(declaration);
+                    if !is_identifier_that_starts_with_underscore(
+                        self.ast,
+                        declaration.name(self.ast),
+                    ) {
+                        let import_clause = import_clause_from_imported(self.ast, declaration);
                         import_clauses
                             .entry(import_clause)
                             .or_default()
                             .push(declaration);
                     }
-                } else if !is_type_parameter_declaration(declaration)
-                    && !is_ambient_module(declaration)
+                } else if !is_type_parameter_declaration(self.ast, declaration)
+                    && !is_ambient_module(self.ast, declaration)
                 {
-                    let name = symbol_name(&self.symbols, local);
+                    let name = symbol_name(self.ast, &self.symbols, local);
                     self.report_unused_local(declaration, &name);
                 }
             }
         }
         for declaration in variable_parents {
-            if is_variable_declaration_list(declaration) {
+            if is_variable_declaration_list(self.ast, declaration) {
                 self.report_unused_variables(declaration);
             } else {
                 self.report_unused_parameters(declaration);
@@ -916,27 +946,27 @@ impl Checker {
 
     // Go: checker/checker.go:7379 reportUnusedLocal
     pub fn report_unused_local(&mut self, node: Node, name: &str) {
-        let message = if is_type_declaration(node) {
+        let message = if is_type_declaration(self.ast, node) {
             diag::X_0_is_declared_but_never_used
         } else {
             diag::X_0_is_declared_but_its_value_is_never_read
         };
-        let node_name = node.name();
+        let node_name = node.name(self.ast);
         let location = if node_name.is_some() { node_name } else { node };
         self.report_unused(
             node,
             UnusedKind::LOCAL,
-            new_diagnostic_for_node(location, message, args![name]),
+            new_diagnostic_for_node(self.ast, location, message, args![name]),
         );
     }
 
     // Go: checker/checker.go:7384 reportUnusedVariables
     pub fn report_unused_variables(&mut self, node: Node) {
-        let declarations = node.declarations().nodes().to_vec();
+        let declarations = node.declarations(self.ast).nodes(self.ast).to_vec();
         if declarations.len() > 1 && self.every_unreferenced_variable_declaration(&declarations) {
             self.report_unused_variable(
                 node,
-                new_diagnostic_for_node(node, diag::All_variables_are_unused, args![]),
+                new_diagnostic_for_node(self.ast, node, diag::All_variables_are_unused, args![]),
             );
         } else {
             self.report_unused_variable_declarations(&declarations);
@@ -955,17 +985,22 @@ impl Checker {
 
     // Go: checker/checker.go:7393 reportUnusedParameters
     pub fn report_unused_parameters(&mut self, node: Node) {
-        let parameters = node.parameters().to_vec();
+        let parameters = node.parameters(self.ast).to_vec();
         self.report_unused_variable_declarations(&parameters);
     }
 
     // Go: checker/checker.go:7397 reportUnusedBindingElements
     pub fn report_unused_binding_elements(&mut self, node: Node) {
-        let declarations = node.elements().to_vec();
+        let declarations = node.elements(self.ast).to_vec();
         if declarations.len() > 1 && self.every_unreferenced_variable_declaration(&declarations) {
             self.report_unused_variable(
                 node,
-                new_diagnostic_for_node(node, diag::All_destructured_elements_are_unused, args![]),
+                new_diagnostic_for_node(
+                    self.ast,
+                    node,
+                    diag::All_destructured_elements_are_unused,
+                    args![],
+                ),
             );
         } else {
             self.report_unused_variable_declarations(&declarations);
@@ -975,20 +1010,25 @@ impl Checker {
     // Go: checker/checker.go:7406 reportUnusedVariableDeclarations
     pub fn report_unused_variable_declarations(&mut self, declarations: &[Node]) {
         for &declaration in declarations {
-            let name = declaration.name();
+            let name = declaration.name(self.ast);
             if name.is_some()
-                && !is_parameter_property_declaration(declaration, declaration.parent())
-                && !is_this_parameter(declaration)
+                && !is_parameter_property_declaration(
+                    self.ast,
+                    declaration,
+                    declaration.parent(self.ast),
+                )
+                && !is_this_parameter(self.ast, declaration)
             {
-                if is_binding_pattern(name) {
+                if is_binding_pattern(self.ast, name) {
                     self.report_unused_binding_elements(name);
                 } else if self.is_unreferenced_variable_declaration(declaration) {
                     self.report_unused_variable(
                         declaration,
                         new_diagnostic_for_node(
+                            self.ast,
                             name,
                             diag::X_0_is_declared_but_its_value_is_never_read,
-                            args![name.text()],
+                            args![name.text(self.ast)],
                         ),
                     );
                 }
@@ -998,12 +1038,12 @@ impl Checker {
 
     // Go: checker/checker.go:7419 isUnreferencedVariableDeclaration
     pub fn is_unreferenced_variable_declaration(&mut self, node: Node) -> bool {
-        let name = node.name();
+        let name = node.name(self.ast);
         if name.is_nil() {
             return true;
         }
-        if is_binding_pattern(name) {
-            let elements = node.name().elements().to_vec();
+        if is_binding_pattern(self.ast, name) {
+            let elements = node.name(self.ast).elements(self.ast).to_vec();
             return self.every_unreferenced_variable_declaration(&elements);
         }
         let symbol = self.get_symbol_of_declaration(node);
@@ -1015,27 +1055,30 @@ impl Checker {
         {
             return false;
         }
-        if is_binding_element(node) && is_object_binding_pattern(node.parent()) {
+        if is_binding_element(self.ast, node)
+            && is_object_binding_pattern(self.ast, node.parent(self.ast))
+        {
             // In `{ a, ...b }, `a` is considered used since it removes a property from `b`. `b` may still be unused though.
-            let elements = node.parent().elements();
+            let elements = node.parent(self.ast).elements(self.ast);
             let last_element = if elements.is_empty() {
                 Node::NIL
             } else {
                 elements.get(elements.len() - 1)
             };
-            if node != last_element && has_dot_dot_dot_token(last_element) {
+            if node != last_element && has_dot_dot_dot_token(self.ast, last_element) {
                 return false;
             }
         }
-        if (is_parameter_declaration(node)
-            || is_variable_declaration(node)
-                && (is_for_in_or_of_statement(node.parent().parent())
+        if (is_parameter_declaration(self.ast, node)
+            || is_variable_declaration(self.ast, node)
+                && (is_for_in_or_of_statement(self.ast, node.parent(self.ast).parent(self.ast))
                     || self
                         .get_combined_node_flags_cached(node)
                         .intersects(NodeFlags::USING))
-            || is_binding_element(node)
-                && !(is_object_binding_pattern(node.parent()) && node.property_name().is_nil()))
-            && is_identifier_that_starts_with_underscore(name)
+            || is_binding_element(self.ast, node)
+                && !(is_object_binding_pattern(self.ast, node.parent(self.ast))
+                    && node.property_name(self.ast).is_nil()))
+            && is_identifier_that_starts_with_underscore(self.ast, name)
         {
             return false;
         }
@@ -1044,13 +1087,13 @@ impl Checker {
 
     // Go: checker/checker.go:7446 reportUnusedImports
     pub fn report_unused_imports(&mut self, node: Node, unuseds: &[Node]) {
-        let mut declaration_count: usize = if node.name().is_some() { 1 } else { 0 };
-        let named_bindings = node.named_bindings();
+        let mut declaration_count: usize = if node.name(self.ast).is_some() { 1 } else { 0 };
+        let named_bindings = node.named_bindings(self.ast);
         if named_bindings.is_some() {
-            if is_namespace_import(named_bindings) {
+            if is_namespace_import(self.ast, named_bindings) {
                 declaration_count += 1;
             } else {
-                declaration_count += named_bindings.elements().len();
+                declaration_count += named_bindings.elements(self.ast).len();
             }
         }
         if declaration_count > 1 && declaration_count == unuseds.len() {
@@ -1058,14 +1101,15 @@ impl Checker {
                 node,
                 UnusedKind::LOCAL,
                 new_diagnostic_for_node(
-                    node.parent(),
+                    self.ast,
+                    node.parent(self.ast),
                     diag::All_imports_in_import_declaration_are_unused,
                     args![],
                 ),
             );
         } else {
             for &unused in unuseds {
-                let text = unused.name().text();
+                let text = unused.name(self.ast).text(self.ast);
                 self.report_unused_local(unused, text);
             }
         }
@@ -1073,30 +1117,31 @@ impl Checker {
 }
 
 // Go: checker/checker.go:7465 isIdentifierThatStartsWithUnderscore
-pub fn is_identifier_that_starts_with_underscore(node: Node) -> bool {
-    is_identifier(node) && !node.text().is_empty() && node.text().as_bytes()[0] == b'_'
+pub fn is_identifier_that_starts_with_underscore(ast: &Ast, node: Node) -> bool {
+    is_identifier(ast, node) && !node.text(ast).is_empty() && node.text(ast).as_bytes()[0] == b'_'
 }
 
 // Go: checker/checker.go:7469 importClauseFromImported
-pub fn import_clause_from_imported(node: Node) -> Node {
-    match node.kind() {
+pub fn import_clause_from_imported(ast: &Ast, node: Node) -> Node {
+    match node.kind(ast) {
         SyntaxKind::ImportClause => node,
-        SyntaxKind::NamespaceImport => node.parent(),
-        _ => node.parent().parent(),
+        SyntaxKind::NamespaceImport => node.parent(ast),
+        _ => node.parent(ast).parent(ast),
     }
 }
 
 impl Checker {
     // Go: checker/checker.go:7480 checkUnusedInferTypeParameter
     pub fn check_unused_infer_type_parameter(&mut self, node: Node) {
-        let type_parameter = node.type_parameter();
+        let type_parameter = node.type_parameter(self.ast);
         if self.is_unreferenced_type_parameter(type_parameter) {
-            let name = type_parameter.name().text().to_string();
+            let name = type_parameter.name(self.ast).text(self.ast).to_string();
             self.report_unused(
                 node,
                 UnusedKind::PARAMETER,
                 new_diagnostic_for_node(
-                    type_parameter.name(),
+                    self.ast,
+                    type_parameter.name(self.ast),
                     diag::X_0_is_declared_but_never_used,
                     args![name],
                 ),
@@ -1112,11 +1157,11 @@ impl Checker {
         if !self.all_declarations_in_same_source_file(symbol) {
             return;
         }
-        let type_parameter_list = node.type_parameter_list();
+        let type_parameter_list = node.type_parameter_list(self.ast);
         if type_parameter_list.is_nil() {
             return;
         }
-        let type_parameters = type_parameter_list.nodes();
+        let type_parameters = type_parameter_list.nodes(self.ast);
         if type_parameters.len() > 1 && {
             let mut all = true;
             for tp in type_parameters {
@@ -1127,8 +1172,8 @@ impl Checker {
             }
             all
         } {
-            let file = get_source_file_of_node(node);
-            let loc = range_of_type_parameters(file, type_parameter_list);
+            let file = get_source_file_of_node(self.ast, node);
+            let loc = range_of_type_parameters(self.ast, file, type_parameter_list);
             self.report_unused(
                 node,
                 UnusedKind::PARAMETER,
@@ -1137,11 +1182,12 @@ impl Checker {
         } else {
             for type_parameter in type_parameters {
                 if self.is_unreferenced_type_parameter(type_parameter) {
-                    let name = type_parameter.name().text().to_string();
+                    let name = type_parameter.name(self.ast).text(self.ast).to_string();
                     self.report_unused(
                         node,
                         UnusedKind::PARAMETER,
                         new_diagnostic_for_node(
+                            self.ast,
                             type_parameter,
                             diag::X_0_is_declared_but_never_used,
                             args![name],
@@ -1154,13 +1200,13 @@ impl Checker {
 
     // Go: checker/checker.go:7508 isUnreferencedTypeParameter
     pub fn is_unreferenced_type_parameter(&mut self, type_parameter: Node) -> bool {
-        let symbol = self.get_merged_symbol(type_parameter.symbol());
+        let symbol = self.get_merged_symbol(type_parameter.symbol(self.ast));
         !self
             .symbol_reference_links
             .get(symbol)
             .reference_kinds
             .intersects(SymbolFlags::TYPE_PARAMETER)
-            && !is_identifier_that_starts_with_underscore(type_parameter.name())
+            && !is_identifier_that_starts_with_underscore(self.ast, type_parameter.name(self.ast))
     }
 
     // Go: checker/checker.go:7512 checkUnusedRenamedBindingElements
@@ -1174,23 +1220,23 @@ impl Checker {
                 .reference_kinds
                 .is_empty()
             {
-                let wrapping_declaration = walk_up_binding_elements_and_patterns(node);
+                let wrapping_declaration = walk_up_binding_elements_and_patterns(self.ast, node);
                 debug_assert!(
-                    is_part_of_parameter_declaration(wrapping_declaration),
+                    is_part_of_parameter_declaration(self.ast, wrapping_declaration),
                     "Only parameter declaration should be checked here"
                 );
-                let mut diagnostic = new_diagnostic_for_node(
-                    node.name(),
+                let mut diagnostic = new_diagnostic_for_node(self.ast,
+                    node.name(self.ast),
                     diag::X_0_is_an_unused_renaming_of_1_Did_you_intend_to_use_it_as_a_type_annotation,
-                    args![declaration_name_to_string(node.name()), declaration_name_to_string(node.property_name())],
+                    args![declaration_name_to_string(self.ast, node.name(self.ast)), declaration_name_to_string(self.ast, node.property_name(self.ast))],
                 );
-                if wrapping_declaration.type_().is_nil() {
+                if wrapping_declaration.type_(self.ast).is_nil() {
                     // entire parameter does not have type annotation, suggest adding an annotation
                     diagnostic.add_related_info(Some(new_diagnostic(
-                        get_source_file_of_node(wrapping_declaration),
-                        TextRange::new(wrapping_declaration.end(), wrapping_declaration.end()),
+                        get_source_file_of_node(self.ast, wrapping_declaration),
+                        TextRange::new(wrapping_declaration.end(self.ast), wrapping_declaration.end(self.ast)),
                         diag::We_can_only_write_a_type_for_0_by_adding_a_type_for_the_entire_parameter_here,
-                        args![declaration_name_to_string(node.property_name())],
+                        args![declaration_name_to_string(self.ast, node.property_name(self.ast))],
                     )));
                 }
                 self.add_diagnostic(diagnostic);
@@ -1202,7 +1248,7 @@ impl Checker {
     pub fn check_expression_statement(&mut self, node: Node) {
         // Grammar checking
         self.check_grammar_statement_in_ambient_context(node);
-        self.check_expression(node.expression());
+        self.check_expression(node.expression(self.ast));
     }
 
     // Returns the type of an expression. Unlike checkExpression, this function is simply concerned
@@ -1234,9 +1280,9 @@ impl Checker {
     // with computing the type and may not fully check all contained sub-expressions for errors.
     // Go: checker/checker.go:7559 getQuickTypeOfExpression
     pub fn get_quick_type_of_expression(&mut self, node: Node) -> TypeId {
-        let expr = skip_parentheses(node);
-        if is_await_expression(expr) {
-            let t = self.get_quick_type_of_expression(expr.expression());
+        let expr = skip_parentheses(self.ast, node);
+        if is_await_expression(self.ast, expr) {
+            let t = self.get_quick_type_of_expression(expr.expression(self.ast));
             if t.is_some() {
                 return self.get_awaited_type(t);
             }
@@ -1244,30 +1290,34 @@ impl Checker {
         }
         // Optimize for the common case of a call to a function with a single non-generic call
         // signature where we can just fetch the return type without checking the arguments.
-        if is_call_expression(expr)
-            && expr.expression().kind() != SyntaxKind::SuperKeyword
-            && !is_require_call(expr, true /*requireStringLiteralLikeArgument*/)
+        if is_call_expression(self.ast, expr)
+            && expr.expression(self.ast).kind(self.ast) != SyntaxKind::SuperKeyword
+            && !is_require_call(
+                self.ast, expr, true, /*requireStringLiteralLikeArgument*/
+            )
             && !self.is_symbol_or_symbol_for_call(expr)
-            && !is_import_call(expr)
+            && !is_import_call(self.ast, expr)
         {
-            if is_call_chain(expr) {
+            if is_call_chain(self.ast, expr) {
                 return self.get_return_type_of_single_non_generic_signature_of_call_chain(expr);
             }
-            let func_type = self.check_non_null_expression(expr.expression());
+            let func_type = self.check_non_null_expression(expr.expression(self.ast));
             return self
                 .get_return_type_of_single_non_generic_signature(func_type, SignatureKind::CALL);
         }
-        if is_new_expression(expr) {
-            let func_type = self.check_non_null_expression(expr.expression());
+        if is_new_expression(self.ast, expr) {
+            let func_type = self.check_non_null_expression(expr.expression(self.ast));
             return self.get_return_type_of_single_non_generic_signature(
                 func_type,
                 SignatureKind::CONSTRUCT,
             );
         }
-        if is_assertion_expression(expr) && !is_const_type_reference(expr.type_()) {
-            return self.get_type_from_type_node(expr.type_());
+        if is_assertion_expression(self.ast, expr)
+            && !is_const_type_reference(self.ast, expr.type_(self.ast))
+        {
+            return self.get_type_from_type_node(expr.type_(self.ast));
         }
-        if is_literal_expression(node) || is_boolean_literal(node) {
+        if is_literal_expression(self.ast, node) || is_boolean_literal(self.ast, node) {
             return self.check_expression(node);
         }
         TypeId::NIL
@@ -1291,8 +1341,9 @@ impl Checker {
         &mut self,
         expr: Node,
     ) -> TypeId {
-        let func_type = self.check_expression(expr.expression());
-        let non_optional_type = self.get_optional_expression_type(func_type, expr.expression());
+        let func_type = self.check_expression(expr.expression(self.ast));
+        let non_optional_type =
+            self.get_optional_expression_type(func_type, expr.expression(self.ast));
         let return_type =
             self.get_return_type_of_single_non_generic_signature(func_type, SignatureKind::CALL);
         if return_type.is_some() {
@@ -1330,10 +1381,11 @@ impl Checker {
         report_error: &mut dyn FnMut(&mut Checker, Node, TypeFacts),
     ) -> TypeId {
         if self.strict_null_checks && self.ty(t).flags.intersects(TypeFlags::UNKNOWN) {
-            if is_entity_name_expression(node) {
+            if is_entity_name_expression(self.ast, node) {
                 // PORT: checker `entityNameToString(node)` is
                 // `ast.EntityNameToString(node, scanner.GetTextOfNode)`.
-                let node_text = entity_name_to_string(node, Some(&get_text_of_node));
+                let node_text =
+                    entity_name_to_string(self.ast, node, Some(&|n| get_text_of_node(self.ast, n)));
                 if node_text.len() < 100 {
                     self.error(node, diag::X_0_is_of_type_unknown, args![node_text]);
                     return self.error_type;
@@ -1362,10 +1414,11 @@ impl Checker {
     pub fn check_non_null_non_void_type(&mut self, t: TypeId, node: Node) -> TypeId {
         let non_null_type = self.check_non_null_type(t, node);
         if self.ty(non_null_type).flags.intersects(TypeFlags::VOID) {
-            if is_entity_name_expression(node) {
+            if is_entity_name_expression(self.ast, node) {
                 // PORT: checker `entityNameToString(node)`, see above.
-                let node_text = entity_name_to_string(node, Some(&get_text_of_node));
-                if is_identifier(node) && node_text == "undefined" {
+                let node_text =
+                    entity_name_to_string(self.ast, node, Some(&|n| get_text_of_node(self.ast, n)));
+                if is_identifier(self.ast, node) && node_text == "undefined" {
                     self.error(
                         node,
                         diag::The_value_0_cannot_be_used_here,
@@ -1386,16 +1439,17 @@ impl Checker {
     // Go: checker/checker.go:7654 reportObjectPossiblyNullOrUndefinedError
     pub fn report_object_possibly_null_or_undefined_error(&mut self, node: Node, facts: TypeFacts) {
         let mut node_text = String::new();
-        if is_entity_name_expression(node) {
+        if is_entity_name_expression(self.ast, node) {
             // PORT: checker `entityNameToString(node)`, see above.
-            node_text = entity_name_to_string(node, Some(&get_text_of_node));
+            node_text =
+                entity_name_to_string(self.ast, node, Some(&|n| get_text_of_node(self.ast, n)));
         }
-        if node.kind() == SyntaxKind::NullKeyword {
+        if node.kind(self.ast) == SyntaxKind::NullKeyword {
             self.error(node, diag::The_value_0_cannot_be_used_here, args!["null"]);
             return;
         }
         if !node_text.is_empty() && node_text.len() < 100 {
-            if is_identifier(node) && node_text == "undefined" {
+            if is_identifier(self.ast, node) && node_text == "undefined" {
                 self.error(
                     node,
                     diag::The_value_0_cannot_be_used_here,

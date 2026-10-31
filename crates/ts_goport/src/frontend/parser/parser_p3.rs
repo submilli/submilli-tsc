@@ -73,7 +73,7 @@ impl<'a> Parser<'a> {
             lhs,
             type_node,
         );
-        self.finish_node(result, lhs.pos())
+        self.finish_node(result, lhs.pos(self.ast))
     }
 
     // Go: parser/parser.go:2892 parseJSDocAllType
@@ -478,7 +478,7 @@ impl<'a> Parser<'a> {
             || self.token == SyntaxKind::MinusToken
         {
             readonly_token = self.parse_token_node();
-            if readonly_token.kind() != SyntaxKind::ReadonlyKeyword {
+            if readonly_token.kind(self.ast) != SyntaxKind::ReadonlyKeyword {
                 self.parse_expected(SyntaxKind::ReadonlyKeyword);
             }
         }
@@ -495,7 +495,7 @@ impl<'a> Parser<'a> {
             || self.token == SyntaxKind::MinusToken
         {
             question_token = self.parse_token_node();
-            if question_token.kind() != SyntaxKind::QuestionToken {
+            if question_token.kind(self.ast) != SyntaxKind::QuestionToken {
                 self.parse_expected(SyntaxKind::QuestionToken);
             }
         }
@@ -752,7 +752,7 @@ impl<'a> Parser<'a> {
                 Node::NIL, /*initializer*/
             );
             if modifiers.is_some() {
-                let loc = modifiers.nodes().get(0).loc();
+                let loc = modifiers.nodes(self.ast).get(0).loc(self.ast);
                 self.parse_error_at_range(
                     loc,
                     diag::Neither_decorators_nor_modifiers_may_be_applied_to_this_parameters,
@@ -801,7 +801,7 @@ impl<'a> Parser<'a> {
         let name = self.parse_identifier_or_pattern_with_diagnostic(Some(
             diag::Private_identifiers_cannot_be_used_as_parameters,
         ));
-        if name.loc().len() == 0 && modifiers.is_nil() && is_modifier_kind(self.token) {
+        if name.loc(self.ast).len() == 0 && modifiers.is_nil() && is_modifier_kind(self.token) {
             // in cases like
             // 'use strict'
             // function foo(static)
@@ -1215,11 +1215,15 @@ impl<'a> Parser<'a> {
             return self.finish_node(result, pos);
         }
         let type_node = self.parse_type();
-        if is_js_doc_nullable_type(type_node) && type_node.pos() == type_node.type_().pos() {
-            let node = self.factory.new_optional_type_node(type_node.type_());
-            set_node_flags(node, type_node.flags());
-            set_node_loc(node, type_node.loc());
-            set_node_parent(type_node.type_(), node);
+        if is_js_doc_nullable_type(self.ast, type_node)
+            && type_node.pos(self.ast) == type_node.type_(self.ast).pos(self.ast)
+        {
+            let node = self
+                .factory
+                .new_optional_type_node(type_node.type_(self.ast));
+            set_node_flags(self.ast, node, type_node.flags(self.ast));
+            set_node_loc(self.ast, node, type_node.loc(self.ast));
+            set_node_parent(self.ast, type_node.type_(self.ast), node);
             return node;
         }
         type_node
@@ -1306,7 +1310,7 @@ impl<'a> Parser<'a> {
         loop {
             let span = self.parse_template_type_span();
             list.push(span);
-            if span.literal().kind() != SyntaxKind::TemplateMiddle {
+            if span.literal(self.ast).kind(self.ast) != SyntaxKind::TemplateMiddle {
                 break;
             }
         }
@@ -1368,7 +1372,7 @@ impl<'a> Parser<'a> {
         // try to parse them gracefully and issue a helpful message.
         if self.is_start_of_function_type_or_constructor_type() {
             let type_node = self.parse_function_or_constructor_type();
-            let diagnostic = if type_node.kind() == SyntaxKind::FunctionType {
+            let diagnostic = if type_node.kind(self.ast) == SyntaxKind::FunctionType {
                 if is_in_union_type {
                     diag::Function_type_notation_must_be_parenthesized_when_used_in_a_union_type
                 } else {
@@ -1379,7 +1383,7 @@ impl<'a> Parser<'a> {
             } else {
                 diag::Constructor_type_notation_must_be_parenthesized_when_used_in_an_intersection_type
             };
-            self.parse_error_at_range(type_node.loc(), diagnostic, args![]);
+            self.parse_error_at_range(type_node.loc(self.ast), diagnostic, args![]);
             return type_node;
         }
         parse_constituent_type(self)
@@ -1433,7 +1437,7 @@ impl<'a> Parser<'a> {
             self.next_token();
             self.finish_node(modifier, pos);
             // PORT: Go `p.nodeSliceArena.NewSlice1(modifier)` is a one-element slice.
-            return self.new_modifier_list(modifier.loc(), &[modifier]);
+            return self.new_modifier_list(modifier.loc(self.ast), &[modifier]);
         }
         ModifierList::NIL
     }
@@ -1535,7 +1539,7 @@ impl<'a> Parser<'a> {
                 if modifier.is_nil() {
                     break;
                 }
-                if modifier.kind() == SyntaxKind::StaticKeyword {
+                if modifier.kind(self.ast) == SyntaxKind::StaticKeyword {
                     has_static_modifier = true;
                 }
                 list.push(modifier);
@@ -1852,7 +1856,8 @@ impl<'a> Parser<'a> {
         // identifier and the current token is an arrow.
         // PERF: parsefast2. The token test goes first: both tests are pure,
         // and a node kind read is a store access here.
-        if self.token == SyntaxKind::EqualsGreaterThanToken && expr.kind() == SyntaxKind::Identifier
+        if self.token == SyntaxKind::EqualsGreaterThanToken
+            && expr.kind(self.ast) == SyntaxKind::Identifier
         {
             return self.parse_simple_arrow_function_expression(
                 pos,
@@ -1874,7 +1879,7 @@ impl<'a> Parser<'a> {
         // the node kind (a store access here) for most expressions.
         debug_assert_eq!(self.token, self.scanner.token());
         if (self.token == SyntaxKind::GreaterThanToken || is_assignment_operator(self.token))
-            && is_left_hand_side_expression(expr)
+            && is_left_hand_side_expression(self.ast, expr)
             && is_assignment_operator(self.re_scan_greater_than_token())
         {
             let operator_token = self.parse_token_node();

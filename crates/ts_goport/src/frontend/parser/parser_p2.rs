@@ -166,7 +166,7 @@ impl<'a> Parser<'a> {
         let has_paren = self.token == SyntaxKind::OpenParenToken;
         let expression = self.parse_expression();
 
-        if expression.kind() == SyntaxKind::Identifier
+        if expression.kind(self.ast) == SyntaxKind::Identifier
             && self.parse_optional(SyntaxKind::ColonToken)
         {
             let statement = self.parse_statement();
@@ -287,7 +287,7 @@ impl<'a> Parser<'a> {
         ));
         let mut exclamation_token = Node::NIL;
         if allow_exclamation
-            && name.kind() == SyntaxKind::Identifier
+            && name.kind(self.ast) == SyntaxKind::Identifier
             && self.token == SyntaxKind::ExclamationToken
             && !self.has_preceding_line_break()
         {
@@ -432,7 +432,7 @@ impl<'a> Parser<'a> {
         let mut name = Node::NIL;
         if modifiers.is_nil()
             || !modifiers
-                .modifier_flags()
+                .modifier_flags(self.ast)
                 .intersects(ModifierFlags::DEFAULT)
             || self.is_binding_identifier()
         {
@@ -443,7 +443,9 @@ impl<'a> Parser<'a> {
         } else {
             ParseFlags::NONE
         }) | (if modifiers.is_some()
-            && modifiers.modifier_flags().intersects(ModifierFlags::ASYNC)
+            && modifiers
+                .modifier_flags(self.ast)
+                .intersects(ModifierFlags::ASYNC)
         {
             ParseFlags::AWAIT
         } else {
@@ -451,7 +453,11 @@ impl<'a> Parser<'a> {
         });
         let type_parameters = self.parse_type_parameters();
         let save_context_flags = self.context_flags;
-        if modifiers.is_some() && modifiers.modifier_flags().intersects(ModifierFlags::EXPORT) {
+        if modifiers.is_some()
+            && modifiers
+                .modifier_flags(self.ast)
+                .intersects(ModifierFlags::EXPORT)
+        {
             self.set_context_flags(NodeFlags::AWAIT_CONTEXT, true);
         }
         let parameters = self.parse_parameters(signature_flags);
@@ -520,7 +526,10 @@ impl<'a> Parser<'a> {
                 & ((1 << (ParsingContext::BlockStatements as i32))
                     | (1 << (ParsingContext::SwitchClauseStatements as i32)))
                 == 0
-            && modifiers.nodes().iter().any(is_export_modifier)
+            && modifiers
+                .nodes(self.ast)
+                .iter()
+                .any(|n| is_export_modifier(self.ast, n))
         {
             self.set_context_flags(NodeFlags::AWAIT_CONTEXT, true /*value*/);
         }
@@ -536,7 +545,8 @@ impl<'a> Parser<'a> {
         }
         self.context_flags = save_context_flags;
         if modifiers.is_some()
-            && modifiers_to_flags(&modifiers.nodes().to_vec()).intersects(ModifierFlags::AMBIENT)
+            && modifiers_to_flags(self.ast, &modifiers.nodes(self.ast).to_vec())
+                .intersects(ModifierFlags::AMBIENT)
         {
             self.statement_has_await_identifier = save_has_await_identifier;
         }
@@ -587,13 +597,13 @@ impl<'a> Parser<'a> {
 }
 
 // Go: parser/parser.go:1816 isExportModifier
-pub fn is_export_modifier(modifier: Node) -> bool {
-    modifier.kind() == SyntaxKind::ExportKeyword
+pub fn is_export_modifier(ast: &Ast, modifier: Node) -> bool {
+    modifier.kind(ast) == SyntaxKind::ExportKeyword
 }
 
 // Go: parser/parser.go:1820 isAsyncModifier
-pub fn is_async_modifier(modifier: Node) -> bool {
-    modifier.kind() == SyntaxKind::AsyncKeyword
+pub fn is_async_modifier(ast: &Ast, modifier: Node) -> bool {
+    modifier.kind(ast) == SyntaxKind::AsyncKeyword
 }
 
 impl<'a> Parser<'a> {
@@ -638,14 +648,16 @@ impl<'a> Parser<'a> {
     pub fn parse_type_heritage_clause_element(&mut self) -> Node {
         let pos = self.node_pos();
         let expression_with_type_arguments = self.parse_expression_with_type_arguments();
-        if !is_valid_heritage_type_reference_expression(expression_with_type_arguments.expression())
-        {
+        if !is_valid_heritage_type_reference_expression(
+            self.ast,
+            expression_with_type_arguments.expression(self.ast),
+        ) {
             return expression_with_type_arguments;
         }
         let type_name = self.convert_entity_name_expression_to_entity_name(
-            expression_with_type_arguments.expression(),
+            expression_with_type_arguments.expression(self.ast),
         );
-        let type_arguments = expression_with_type_arguments.type_argument_list();
+        let type_arguments = expression_with_type_arguments.type_argument_list(self.ast);
         let result = self
             .factory
             .new_type_reference_node(type_name, type_arguments);
@@ -654,33 +666,33 @@ impl<'a> Parser<'a> {
 }
 
 // Go: parser/parser.go:1862 isValidHeritageTypeReferenceExpression
-pub fn is_valid_heritage_type_reference_expression(node: Node) -> bool {
-    if is_identifier(node) {
-        return node_is_present(node);
+pub fn is_valid_heritage_type_reference_expression(ast: &Ast, node: Node) -> bool {
+    if is_identifier(ast, node) {
+        return node_is_present(ast, node);
     }
-    is_property_access_expression(node)
-        && !is_optional_chain(node)
-        && node_is_present(node.name())
-        && is_valid_heritage_type_reference_expression(node.expression())
+    is_property_access_expression(ast, node)
+        && !is_optional_chain(ast, node)
+        && node_is_present(ast, node.name(ast))
+        && is_valid_heritage_type_reference_expression(ast, node.expression(ast))
 }
 
 impl<'a> Parser<'a> {
     // Go: parser/parser.go:1872 convertEntityNameExpressionToEntityName
     pub fn convert_entity_name_expression_to_entity_name(&mut self, node: Node) -> Node {
-        if is_identifier(node) {
+        if is_identifier(self.ast, node) {
             return node;
         }
-        let left = self.convert_entity_name_expression_to_entity_name(node.expression());
-        let right = node.name();
+        let left = self.convert_entity_name_expression_to_entity_name(node.expression(self.ast));
+        let right = node.name(self.ast);
         let result = self.factory.new_qualified_name(left, right);
-        self.finish_node_with_end(result, node.pos(), node.end())
+        self.finish_node_with_end(result, node.pos(self.ast), node.end(self.ast))
     }
 
     // Go: parser/parser.go:1884 parseExpressionWithTypeArguments
     pub fn parse_expression_with_type_arguments(&mut self) -> Node {
         let pos = self.node_pos();
         let expression = self.parse_left_hand_side_expression_or_higher();
-        if is_expression_with_type_arguments(expression) {
+        if is_expression_with_type_arguments(self.ast, expression) {
             return expression;
         }
         let type_arguments = self.parse_type_arguments();
@@ -748,11 +760,14 @@ impl<'a> Parser<'a> {
             || self.token == SyntaxKind::AsteriskToken
             || self.token == SyntaxKind::OpenBracketToken
         {
-            let is_ambient =
-                modifiers.is_some() && modifiers.nodes().iter().any(is_declare_modifier);
+            let is_ambient = modifiers.is_some()
+                && modifiers
+                    .nodes(self.ast)
+                    .iter()
+                    .any(|n| is_declare_modifier(self.ast, n));
             if is_ambient {
-                for m in modifiers.nodes().iter() {
-                    set_node_flags(m, m.flags() | NodeFlags::AMBIENT);
+                for m in modifiers.nodes(self.ast).iter() {
+                    set_node_flags(self.ast, m, m.flags(self.ast) | NodeFlags::AMBIENT);
                 }
                 let save_context_flags = self.context_flags;
                 self.set_context_flags(NodeFlags::AMBIENT, true);
@@ -894,7 +909,7 @@ impl<'a> Parser<'a> {
             ParseFlags::YIELD
         } else {
             ParseFlags::NONE
-        }) | (if modifier_list_has_async(modifiers) {
+        }) | (if modifier_list_has_async(self.ast, modifiers) {
             ParseFlags::AWAIT
         } else {
             ParseFlags::NONE
@@ -920,8 +935,12 @@ impl<'a> Parser<'a> {
 }
 
 // Go: parser/parser.go:2011 modifierListHasAsync
-pub fn modifier_list_has_async(modifiers: ModifierList) -> bool {
-    modifiers.is_some() && modifiers.nodes().iter().any(is_async_modifier)
+pub fn modifier_list_has_async(ast: &Ast, modifiers: ModifierList) -> bool {
+    modifiers.is_some()
+        && modifiers
+            .nodes(ast)
+            .iter()
+            .any(|n| is_async_modifier(ast, n))
 }
 
 impl<'a> Parser<'a> {
@@ -1008,8 +1027,8 @@ impl<'a> Parser<'a> {
         // Tagged template literals are sometimes used in places where only simple strings are allowed, i.e.:
         //   module `M1` {
         //   ^^^^^^^^^^^ This block is parsed as a template literal like module`M1`.
-        if node.kind() == SyntaxKind::TaggedTemplateExpression {
-            let range = self.skip_range_trivia(node.template().loc());
+        if node.kind(self.ast) == SyntaxKind::TaggedTemplateExpression {
+            let range = self.skip_range_trivia(node.template(self.ast).loc(self.ast));
             self.parse_error_at_range(
                 range,
                 diag::Module_declaration_names_may_only_use_or_quoted_strings,
@@ -1019,8 +1038,8 @@ impl<'a> Parser<'a> {
         }
         // Otherwise, if this isn't a well-known keyword-like identifier, give the generic fallback message.
         let mut expression_text = "";
-        if node.kind() == SyntaxKind::Identifier {
-            expression_text = node.text();
+        if node.kind(self.ast) == SyntaxKind::Identifier {
+            expression_text = node.text(self.ast);
         }
         if expression_text.is_empty() {
             self.parse_error_at_current_token(
@@ -1029,13 +1048,13 @@ impl<'a> Parser<'a> {
             );
             return;
         }
-        let pos = skip_trivia(self.source_text, node.pos());
+        let pos = skip_trivia(self.source_text, node.pos(self.ast));
         // Some known keywords are likely signs of syntax being used improperly.
         match expression_text {
             "const" | "let" | "var" => {
                 self.parse_error_at(
                     pos,
-                    node.end(),
+                    node.end(self.ast),
                     diag::Variable_declaration_not_allowed_at_this_location,
                     args![],
                 );
@@ -1092,7 +1111,7 @@ impl<'a> Parser<'a> {
         if !suggestion.is_empty() {
             self.parse_error_at(
                 pos,
-                node.end(),
+                node.end(self.ast),
                 diag::Unknown_keyword_or_identifier_Did_you_mean_0,
                 args![suggestion],
             );
@@ -1105,7 +1124,7 @@ impl<'a> Parser<'a> {
         // Otherwise, we know this some kind of unknown word, not just a missing expected semicolon.
         self.parse_error_at(
             pos,
-            node.end(),
+            node.end(self.ast),
             diag::Unexpected_keyword_or_identifier,
             args![],
         );
@@ -1342,11 +1361,15 @@ impl<'a> Parser<'a> {
         if self.parse_optional(SyntaxKind::DotToken) {
             let implicit_export = self.factory.new_modifier(SyntaxKind::ExportKeyword);
             let node_pos = self.node_pos();
-            set_node_loc(implicit_export, TextRange::new(node_pos, node_pos));
-            set_node_flags(implicit_export, NodeFlags::REPARSED);
+            set_node_loc(
+                self.ast,
+                implicit_export,
+                TextRange::new(node_pos, node_pos),
+            );
+            set_node_flags(self.ast, implicit_export, NodeFlags::REPARSED);
             // PORT: Go `p.nodeSliceArena.NewSlice1(implicitExport)` is a one-element slice.
             let implicit_modifiers =
-                self.new_modifier_list(implicit_export.loc(), &[implicit_export]);
+                self.new_modifier_list(implicit_export.loc(self.ast), &[implicit_export]);
             let inner_pos = self.node_pos();
             body = self.parse_module_or_namespace_declaration(
                 inner_pos,
@@ -1385,7 +1408,7 @@ impl<'a> Parser<'a> {
         }
         let mut phase_modifier = SyntaxKind::Unknown;
         if identifier.is_some()
-            && identifier.text() == "type"
+            && identifier.text(self.ast) == "type"
             && (self.token != SyntaxKind::FromKeyword
                 || self.is_identifier()
                     && self.look_ahead(Parser::next_token_is_from_keyword_or_equals_token))
@@ -1656,13 +1679,13 @@ impl<'a> Parser<'a> {
         let (is_type_only, property_name, name) =
             self.parse_import_or_export_specifier(SyntaxKind::ImportSpecifier);
         let identifier_name;
-        if name.kind() == SyntaxKind::Identifier {
+        if name.kind(self.ast) == SyntaxKind::Identifier {
             identifier_name = name;
         } else {
-            let range = self.skip_range_trivia(name.loc());
+            let range = self.skip_range_trivia(name.loc(self.ast));
             self.parse_error_at_range(range, diag::Identifier_expected, args![]);
             identifier_name = self.new_identifier("");
-            self.finish_node(identifier_name, name.pos());
+            self.finish_node(identifier_name, name.pos(self.ast));
         }
         let node = self
             .factory
@@ -1694,7 +1717,7 @@ impl<'a> Parser<'a> {
         let (mut name, mut name_ok) = self.parse_module_export_name(disallow_keywords);
         debug_assert_eq!(
             name_is_type,
-            name.kind() == SyntaxKind::Identifier && name.text() == "type"
+            name.kind(self.ast) == SyntaxKind::Identifier && name.text(self.ast) == "type"
         );
         if name_is_type {
             // If the first token of an import specifier is 'type', there are a lot of possibilities,
@@ -1748,7 +1771,7 @@ impl<'a> Parser<'a> {
         }
 
         if !name_ok {
-            let range = self.skip_range_trivia(name.loc());
+            let range = self.skip_range_trivia(name.loc(self.ast));
             self.parse_error_at_range(range, diag::Identifier_expected, args![]);
         }
 

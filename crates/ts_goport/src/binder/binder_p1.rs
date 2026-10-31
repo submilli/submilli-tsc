@@ -32,8 +32,8 @@ pub struct ExpandoAssignmentInfo {
 // `singleDeclarationsArena` are not needed: `FlowList` is a
 // `Vec<FlowNodeId>` and declaration lists are `Vec<Node>`. The last five
 // fields are Rust-only storage for data Go writes onto nodes and the file.
-#[derive(Default)]
 pub struct Binder {
+    pub(crate) ast: &'static Ast,
     pub file: Node,
     pub unreachable_flow: FlowNodeId,
 
@@ -199,12 +199,12 @@ impl NodeBindRecords {
     /// The records of published file `file`, whose parser flags are
     /// `parser_flags`, for a bind. Panics when the file has binder output:
     /// the bind would write over it.
-    fn start(file: usize, parser_flags: FileRef<[NodeFlags]>) -> Self {
+    fn start(ast: &Ast, file: usize, parser_flags: FileRef<[NodeFlags]>) -> Self {
         assert!(
-            crate::ast::go_file(file).node_bind.get().is_none(),
+            crate::ast::go_file(ast, file).node_bind.get().is_none(),
             "file already bound"
         );
-        let records = crate::ast::bind_records(file);
+        let records = crate::ast::bind_records(ast, file);
         debug_assert_eq!(records.len(), parser_flags.len());
         let slots = records.len();
         NodeBindRecords {
@@ -386,20 +386,24 @@ pub struct BoundFile {
 /// Binds `file` into `symbols` and returns the output without storing it.
 /// Each file binds into its own arena with this, then the symbols move into
 /// the program arena (`BoundFile::remap`).
-pub fn bind_source_file_detached(file: Node, symbols: &mut SymbolArena) -> BoundFile {
+pub fn bind_source_file_detached(
+    ast: &'static Ast,
+    file: Node,
+    symbols: &mut SymbolArena,
+) -> BoundFile {
     let file_index = file.file_index();
     let parser_flags =
-        crate::ast::file_version::go_file_ref!(file_index, 0, |g, _key| g.parser_flags[..]);
+        crate::ast::file_version::go_file_ref!(ast, file_index, 0, |g, _key| g.parser_flags[..]);
     let node_count = parser_flags.len();
     // PERF: U1 (e). A store file has counts from its slot kinds, made when
     // it was frozen, so the flow nodes grow with no copy. Capacity only:
     // the output does not change.
-    let flow_nodes = match frozen_store_bind_estimate(file_index) {
+    let flow_nodes = match frozen_store_bind_estimate(ast, file_index) {
         Some(flow_nodes) => Vec::with_capacity(flow_nodes),
         None => Vec::new(),
     };
     // From here a panic resets the records of the file (`NodeBindRecords`).
-    let node_bind = NodeBindRecords::start(file_index, parser_flags);
+    let node_bind = NodeBindRecords::start(ast, file_index, parser_flags);
     // PERF: bind D. About one symbol per 8 nodes and one table per 16 (lib
     // files have more), so the first arena chunk does not grow by doubling.
     // Capacity only.
@@ -410,9 +414,9 @@ pub fn bind_source_file_detached(file: Node, symbols: &mut SymbolArena) -> Bound
         symbols: std::mem::take(symbols),
         node_bind,
         flow_nodes,
-        version_links: crate::ast::version_child_links(file_index),
-        frozen_ids: frozen_store_ids(file_index),
-        ..Binder::default()
+        version_links: crate::ast::version_child_links(ast, file_index),
+        frozen_ids: frozen_store_ids(ast, file_index),
+        ..Binder::new(ast)
     };
     b.unreachable_flow = b.new_flow_node(FlowFlags::UNREACHABLE);
     b.bind(file);
@@ -447,13 +451,14 @@ impl BoundFile {
     /// flow node and the added flags of each node into its record here
     /// (`ast::bind_store_records`). The ids must be program ids already
     /// (`remap`).
-    pub fn install(self) {
+    pub fn install(self, ast: &Ast) {
         let file = self.file.file_index();
-        let go_file = crate::ast::go_file(file);
+        let go_file = crate::ast::go_file(ast, file);
         assert!(go_file.node_bind.get().is_none(), "file already bound");
         let extras = match self.node_bind {
             BoundNodes::Written(nodes) => nodes.finish(),
             BoundNodes::Parts(parts) => crate::ast::bind_store_records(
+                ast,
                 file,
                 parts
                     .nodes()
@@ -497,6 +502,47 @@ impl BoundFile {
 }
 
 /// Rust-only accessors for data Go stores on nodes, symbols and flow nodes.
+impl Binder {
+    /// A binder with every field at its zero value.
+    fn new(ast: &'static Ast) -> Self {
+        Self {
+            ast,
+            file: Default::default(),
+            unreachable_flow: Default::default(),
+            container: Default::default(),
+            this_container: Default::default(),
+            block_scope_container: Default::default(),
+            last_container: Default::default(),
+            current_flow: Default::default(),
+            current_break_target: Default::default(),
+            current_continue_target: Default::default(),
+            current_return_target: Default::default(),
+            current_true_target: Default::default(),
+            current_false_target: Default::default(),
+            current_exception_target: Default::default(),
+            pre_switch_case_flow: Default::default(),
+            active_label_list: Default::default(),
+            emit_flags: Default::default(),
+            seen_this_keyword: Default::default(),
+            has_explicit_return: Default::default(),
+            has_flow_effects: Default::default(),
+            in_assignment_pattern: Default::default(),
+            seen_parse_error: Default::default(),
+            symbol_count: Default::default(),
+            not_const_enum_only_modules: Default::default(),
+            symbols: Default::default(),
+            flow_nodes: Default::default(),
+            expando_assignments: Default::default(),
+            file_index: Default::default(),
+            node_bind: Default::default(),
+            file_bind: Default::default(),
+            version_links: Default::default(),
+            frozen_ids: Default::default(),
+            binary_frames: Default::default(),
+        }
+    }
+}
+
 impl Binder {
     /// Go `symbol` field reads: `self.sym(s).flags`.
     pub fn sym(&self, symbol: SymbolId) -> &Symbol {
@@ -555,7 +601,11 @@ impl Binder {
     /// Go `node.LocalsContainerData().Locals = locals`.
     pub fn set_node_locals(&mut self, node: Node, locals: SymbolTable) {
         // U1 (d): `Node::locals` reads nil for other kinds.
-        debug_assert!(is_locals_container(node), "locals on a {:?}", node.kind());
+        debug_assert!(
+            is_locals_container(self.ast, node),
+            "locals on a {:?}",
+            node.kind(self.ast)
+        );
         let index = self.bind_index(node);
         self.node_bind
             .write_extra(index, locals.is_nil(), |extra| extra.locals = locals);
@@ -569,7 +619,7 @@ impl Binder {
         }
         let locals = self
             .symbols
-            .new_table_with_capacity(locals_size_hint(container));
+            .new_table_with_capacity(locals_size_hint(self.ast, container));
         self.set_node_locals(container, locals);
         locals
     }
@@ -605,7 +655,7 @@ impl Binder {
         }
         let members = self
             .symbols
-            .new_table_with_capacity(members_size_hint(container));
+            .new_table_with_capacity(members_size_hint(self.ast, container));
         self.symbols.sym_mut(symbol).members = members;
         members
     }
@@ -619,7 +669,7 @@ impl Binder {
         }
         let exports = self
             .symbols
-            .new_table_with_capacity(exports_size_hint(container));
+            .new_table_with_capacity(exports_size_hint(self.ast, container));
         self.symbols.sym_mut(symbol).exports = exports;
         exports
     }
@@ -649,7 +699,7 @@ impl Binder {
     #[inline]
     pub fn binary_view(&self, node: Node) -> BinaryView {
         assert_eq!(node.file_index(), self.file_index, "node from another file");
-        BinaryView::with_ids(node, self.frozen_ids)
+        BinaryView::with_ids(self.ast, node, self.frozen_ids)
     }
 
     /// Go `node.Flags |= flags`. `flags` must be in `BINDER_ADDED_FLAGS`.
@@ -677,7 +727,7 @@ impl Binder {
             !flags.intersects(parser_flags),
             "binder clears parser flags {:#x} of {:?}",
             (flags & parser_flags).bits(),
-            node.kind()
+            node.kind(self.ast)
         );
         self.node_bind
             .records
@@ -708,7 +758,7 @@ impl Binder {
 
     /// Go `b.file.IsDeclarationFile`.
     pub fn file_is_declaration_file(&self) -> bool {
-        with_source_file_info(self.file, |info| info.is_declaration_file)
+        with_source_file_info(self.ast, self.file, |info| info.is_declaration_file)
     }
 }
 
@@ -740,16 +790,17 @@ impl Binder {
         // PERF: query Q7-3. The node data is looked up once here, and the
         // field reads below (modifiers, name) use it. The reads and their
         // order are the same as Go's.
-        let data = parsed_node_data(node);
-        debug_assert!(!has_dynamic_name_in(node, data));
+        let data = parsed_node_data(self.ast, node);
+        debug_assert!(!has_dynamic_name_in(self.ast, node, data));
         // PERF: parsefast1 item 2. The kind is read once (Go reads `Kind`).
-        let kind = node.kind();
+        let kind = node.kind(self.ast);
         // Go `ast.IsExportSpecifier(node)` (binder.go:153), inline. Its kind
         // at pin fed0bf24149f:
         // Go: ast/ast_generated.go:3015 IsExportSpecifier
-        let is_default_export = has_syntactic_modifier_in(node, data, ModifierFlags::DEFAULT)
-            || kind == SyntaxKind::ExportSpecifier
-                && module_export_name_is_default(node.name_in(data));
+        let is_default_export =
+            has_syntactic_modifier_in(self.ast, node, data, ModifierFlags::DEFAULT)
+                || kind == SyntaxKind::ExportSpecifier
+                    && module_export_name_is_default(self.ast, node.name_in(self.ast, data));
         // The exported symbol for an export default function/class node is always named "default"
         let name: Name = if is_default_export && parent.is_some() {
             Name::from(INTERNAL_SYMBOL_NAME_DEFAULT)
@@ -829,8 +880,8 @@ impl Binder {
                             // 1. multiple export default of class declaration or function declaration by checking NodeFlags.Default
                             // 2. multiple export default of export assignment. This one doesn't have NodeFlags.Default on (as export default doesn't considered as modifiers)
                             if !declarations.is_empty()
-                                && is_export_assignment(node)
-                                && !node.is_export_equals()
+                                && is_export_assignment(self.ast, node)
+                                && !node.is_export_equals(self.ast)
                             {
                                 message = diag::A_module_cannot_have_multiple_default_exports;
                                 message_needs_name = false;
@@ -838,7 +889,7 @@ impl Binder {
                             }
                         }
                     }
-                    let mut declaration_name = get_name_of_declaration_in(node, data);
+                    let mut declaration_name = get_name_of_declaration_in(self.ast, node, data);
                     if declaration_name.is_nil() {
                         declaration_name = node;
                     }
@@ -852,9 +903,9 @@ impl Binder {
                     } else {
                         self.create_diagnostic_for_node(declaration_name, message, vec![])
                     };
-                    if is_type_alias_declaration(node)
-                        && node_is_missing(node.type_())
-                        && has_syntactic_modifier(node, ModifierFlags::EXPORT)
+                    if is_type_alias_declaration(self.ast, node)
+                        && node_is_missing(self.ast, node.type_(self.ast))
+                        && has_syntactic_modifier(self.ast, node, ModifierFlags::EXPORT)
                         && symbol_flags.intersects(
                             SymbolFlags::ALIAS | SymbolFlags::TYPE | SymbolFlags::NAMESPACE,
                         )
@@ -863,12 +914,15 @@ impl Binder {
                         let related = self.create_diagnostic_for_node(
                             node,
                             diag::Did_you_mean_0,
-                            args![format!("export type {{ {} }}", node.name().text())],
+                            args![format!(
+                                "export type {{ {} }}",
+                                node.name(self.ast).text(self.ast)
+                            )],
                         );
                         diagnostic.related_information.push(related);
                     }
                     for (index, &declaration) in declarations.iter().enumerate() {
-                        let mut decl = get_name_of_declaration(declaration);
+                        let mut decl = get_name_of_declaration(self.ast, declaration);
                         if decl.is_nil() {
                             decl = declaration;
                         }
@@ -932,13 +986,13 @@ impl Binder {
     // PORT: returns the interned name, so a declaration interns its text once
     // and allocates nothing for an identifier name.
     pub fn get_declaration_name(&mut self, node: Node) -> Name {
-        self.get_declaration_name_in(node, parsed_node_data(node))
+        self.get_declaration_name_in(node, parsed_node_data(self.ast, node))
     }
 
     /// `get_declaration_name` on `d`, the data of `node` that the caller
     /// already loaded with `parsed_node_data` (query Q7-3). It holds the body.
     pub fn get_declaration_name_in(&mut self, node: Node, d: LoadedData) -> Name {
-        self.get_declaration_name_of_kind(node, node.kind(), d)
+        self.get_declaration_name_of_kind(node, node.kind(self.ast), d)
     }
 
     /// `get_declaration_name_in` for a caller that already read `node.kind()`
@@ -953,29 +1007,30 @@ impl Binder {
         d: LoadedData,
     ) -> Name {
         if kind == SyntaxKind::ExportAssignment {
-            return if node.is_export_equals() {
+            return if node.is_export_equals(self.ast) {
                 Name::from(INTERNAL_SYMBOL_NAME_EXPORT_EQUALS)
             } else {
                 Name::from(INTERNAL_SYMBOL_NAME_DEFAULT)
             };
         }
-        let name = get_name_of_declaration_in(node, d);
+        let name = get_name_of_declaration_in(self.ast, node, d);
         if name.is_some() {
-            let name_kind = name.kind();
+            let name_kind = name.kind(self.ast);
             // Go `ast.IsAmbientModule(node)` (binder.go:306), inline: the
             // name of a module declaration is `name`. Its kinds at pin
             // fed0bf24149f:
             // Go: ast/utilities.go:1707 IsAmbientModule
             if kind == SyntaxKind::ModuleDeclaration
-                && (name_kind == SyntaxKind::StringLiteral || is_global_scope_augmentation(node))
+                && (name_kind == SyntaxKind::StringLiteral
+                    || is_global_scope_augmentation(self.ast, node))
             {
-                let module_name = name.text();
-                if is_global_scope_augmentation(node) {
+                let module_name = name.text(self.ast);
+                if is_global_scope_augmentation(self.ast, node) {
                     return Name::from(INTERNAL_SYMBOL_NAME_GLOBAL);
                 }
                 let pattern = try_parse_pattern(module_name);
                 if pattern.is_valid() && pattern.star_index >= 0 {
-                    let attributes = node.attributes();
+                    let attributes = node.attributes(self.ast);
                     if attributes.is_some() {
                         return Name::from(format!(
                             "{INTERNAL_SYMBOL_NAME_PREFIX}\"{module_name}\"pattern@{}",
@@ -987,14 +1042,15 @@ impl Binder {
             }
             if name_kind == SyntaxKind::PrivateIdentifier {
                 // containingClass exists because private names only allowed inside classes
-                let containing_class = get_containing_class(node);
+                let containing_class = get_containing_class(self.ast, node);
                 if containing_class.is_nil() {
                     // we can get here in cases where there is already a parse error.
                     return Name::from(INTERNAL_SYMBOL_NAME_MISSING);
                 }
                 let private_name = Name::from(get_symbol_name_for_private_identifier(
+                    self.ast,
                     containing_class,
-                    name.text(),
+                    name.text(self.ast),
                 ));
                 // PORT: Go gives the class symbol its id here
                 // (`ast.GetSymbolId`); `program::bind_all` gives it after
@@ -1020,21 +1076,21 @@ impl Binder {
                 // PERF: U1 (a). An identifier name reads the name interned at
                 // parse (`Node::text_name`), with no text load and no intern.
                 if name_kind == SyntaxKind::Identifier {
-                    return name.text_name();
+                    return name.text_name(self.ast);
                 }
-                return Name::from(name.text());
+                return Name::from(name.text(self.ast));
             }
             if name_kind == SyntaxKind::ComputedPropertyName {
-                let name_expression = name.expression();
+                let name_expression = name.expression(self.ast);
                 // treat computed property names where expression is string/numeric literal as just string/numeric literal
-                if is_string_or_numeric_literal_like(name_expression) {
-                    return Name::from(name_expression.text());
+                if is_string_or_numeric_literal_like(self.ast, name_expression) {
+                    return Name::from(name_expression.text(self.ast));
                 }
-                if is_signed_numeric_literal(name_expression) {
+                if is_signed_numeric_literal(self.ast, name_expression) {
                     return Name::from(format!(
                         "{}{}",
-                        token_to_string(name_expression.operator()),
-                        name_expression.operand().text()
+                        token_to_string(name_expression.operator(self.ast)),
+                        name_expression.operand(self.ast).text(self.ast)
                     ));
                 }
                 panic!("Only computed properties with literal names have declaration names");
@@ -1061,9 +1117,9 @@ impl Binder {
 
     // Go: binder/binder.go:362 getDisplayName
     pub fn get_display_name(&mut self, node: Node) -> String {
-        let name_node = node.name();
+        let name_node = node.name(self.ast);
         if name_node.is_some() {
-            return declaration_name_to_string(name_node);
+            return declaration_name_to_string(self.ast, name_node);
         }
         let name = self.get_declaration_name(node);
         if name != INTERNAL_SYMBOL_NAME_MISSING {
@@ -1090,11 +1146,15 @@ impl Binder {
 // the process-wide interner never frees them (query-core: about 4 KiB per
 // edit, from 24 private members). Go frees them with the file.
 #[must_use]
-pub fn get_symbol_name_for_private_identifier(containing_class: Node, description: &str) -> String {
+pub fn get_symbol_name_for_private_identifier(
+    ast: &Ast,
+    containing_class: Node,
+    description: &str,
+) -> String {
     format!(
         "{}#{}@{}",
         INTERNAL_SYMBOL_NAME_PREFIX,
-        private_name_key(containing_class),
+        private_name_key(ast, containing_class),
         description
     )
 }
@@ -1113,10 +1173,10 @@ pub fn get_symbol_name_for_private_identifier(containing_class: Node, descriptio
 // table: two file names with one 64-bit hash and one handle would share
 // names.
 #[must_use]
-pub fn private_name_key(class: Node) -> u128 {
-    let name = class.name();
+pub fn private_name_key(ast: &Ast, class: Node) -> u128 {
+    let name = class.name(ast);
     let identity = if name.is_some() { name } else { class };
-    let file = source_file_file_name(get_source_file_of_node(class));
+    let file = source_file_file_name(ast, get_source_file_of_node(ast, class));
     let file_hash = xxhash_rust::xxh3::xxh3_64(file.as_bytes());
     ((u128::from(file_hash) + 1) << 32) | u128::from(identity.0 as u32)
 }
@@ -1130,6 +1190,7 @@ pub fn private_name_key(class: Node) -> u128 {
 /// below 2^32, so it matches no class key.
 #[must_use]
 pub fn get_symbol_name_for_private_identifier_of_symbol(
+    ast: &Ast,
     symbols: &SymbolArena,
     containing_class_symbol: SymbolId,
     description: &str,
@@ -1140,10 +1201,10 @@ pub fn get_symbol_name_for_private_identifier_of_symbol(
         .iter()
         .copied()
         .find(|&declaration| {
-            is_class_like(declaration) && declaration.symbol() == containing_class_symbol
+            is_class_like(ast, declaration) && declaration.symbol(ast) == containing_class_symbol
         });
     match class {
-        Some(class) => get_symbol_name_for_private_identifier(class, description),
+        Some(class) => get_symbol_name_for_private_identifier(ast, class, description),
         None => format!(
             "{}#{}@{}",
             INTERNAL_SYMBOL_NAME_PREFIX, containing_class_symbol.0, description
@@ -1160,14 +1221,14 @@ pub fn get_symbol_name_for_private_identifier_of_symbol(
 /// Only a symbol that a private identifier declares, in a class whose key
 /// the name holds, has such a name; a name that source text spells stays.
 #[must_use]
-pub fn go_symbol_name(symbols: &SymbolArena, symbol: SymbolId) -> String {
-    go_private_name(symbols, symbol).unwrap_or_else(|| symbols.sym(symbol).name.to_string())
+pub fn go_symbol_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> String {
+    go_private_name(ast, symbols, symbol).unwrap_or_else(|| symbols.sym(symbol).name.to_string())
 }
 
 /// `go_symbol_name` for a private identifier name only: None when the name
 /// of `symbol` holds no class key, so the caller keeps the name it has.
 #[must_use]
-pub fn go_private_name(symbols: &SymbolArena, symbol: SymbolId) -> Option<String> {
+pub fn go_private_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> Option<String> {
     let s = symbols.sym(symbol);
     if !s.name.is_internal() {
         return None;
@@ -1184,13 +1245,15 @@ pub fn go_private_name(symbols: &SymbolArena, symbol: SymbolId) -> Option<String
     let class = s
         .declarations
         .iter()
-        .filter(|&&declaration| is_private_identifier(get_name_of_declaration(declaration)))
-        .map(|&declaration| get_containing_class(declaration))
-        .find(|&class| class.is_some() && private_name_key(class) == key)?;
+        .filter(|&&declaration| {
+            is_private_identifier(ast, get_name_of_declaration(ast, declaration))
+        })
+        .map(|&declaration| get_containing_class(ast, declaration))
+        .find(|&class| class.is_some() && private_name_key(ast, class) == key)?;
     Some(format!(
         "{}#{}{}",
         INTERNAL_SYMBOL_NAME_PREFIX,
-        get_symbol_id(symbols, class.symbol()),
+        get_symbol_id(symbols, class.symbol(ast)),
         &rest[at..]
     ))
 }
@@ -1205,10 +1268,11 @@ impl Binder {
     ) -> SymbolId {
         let container = self.container;
         let has_export_modifier =
-            get_combined_modifier_flags(node).intersects(ModifierFlags::EXPORT);
+            get_combined_modifier_flags(self.ast, node).intersects(ModifierFlags::EXPORT);
         if symbol_flags.intersects(SymbolFlags::ALIAS) {
-            if node.kind() == SyntaxKind::ExportSpecifier
-                || (node.kind() == SyntaxKind::ImportEqualsDeclaration && has_export_modifier)
+            if node.kind(self.ast) == SyntaxKind::ExportSpecifier
+                || (node.kind(self.ast) == SyntaxKind::ImportEqualsDeclaration
+                    && has_export_modifier)
             {
                 let container_symbol = self.node_symbol(container);
                 let exports = self.get_container_exports(container, container_symbol);
@@ -1244,14 +1308,14 @@ impl Binder {
         //       during global merging in the checker. Why? The only case when ambient module is permitted inside another module is module augmentation
         //       and this case is specially handled. Module augmentations should only be merged with original module definition
         //       and should never be merged directly with other augmentation, and the latter case would be possible if automatic merge is allowed.
-        if !is_ambient_module(node)
+        if !is_ambient_module(self.ast, node)
             && (has_export_modifier
                 || self
                     .node_flags(container)
                     .intersects(NodeFlags::EXPORT_CONTEXT))
         {
-            if !is_locals_container(container)
-                || (has_syntactic_modifier(node, ModifierFlags::DEFAULT)
+            if !is_locals_container(self.ast, container)
+                || (has_syntactic_modifier(self.ast, node, ModifierFlags::DEFAULT)
                     && self.get_declaration_name(node) == INTERNAL_SYMBOL_NAME_MISSING)
             {
                 let container_symbol = self.node_symbol(container);
@@ -1309,7 +1373,7 @@ impl Binder {
         symbol_excludes: SymbolFlags,
     ) -> SymbolId {
         let container_symbol = self.node_symbol(self.container);
-        if is_static(node) {
+        if is_static(self.ast, node) {
             let exports = get_exports(&mut self.symbols, container_symbol);
             return self.declare_symbol(
                 exports,
@@ -1336,7 +1400,7 @@ impl Binder {
         symbol_flags: SymbolFlags,
         symbol_excludes: SymbolFlags,
     ) -> SymbolId {
-        if is_external_module(self.file) {
+        if is_external_module(self.ast, self.file) {
             return self.declare_module_member(node, symbol_flags, symbol_excludes);
         }
         let locals = self.get_locals(self.file);
@@ -1356,7 +1420,7 @@ impl Binder {
         symbol_flags: SymbolFlags,
         symbol_excludes: SymbolFlags,
     ) -> SymbolId {
-        match self.container.kind() {
+        match self.container.kind(self.ast) {
             SyntaxKind::ModuleDeclaration => {
                 return self.declare_module_member(node, symbol_flags, symbol_excludes);
             }
@@ -1492,16 +1556,16 @@ impl Binder {
             }
             return self.unreachable_flow;
         }
-        if (expression.kind() == SyntaxKind::TrueKeyword
+        if (expression.kind(self.ast) == SyntaxKind::TrueKeyword
             && flags.intersects(FlowFlags::FALSE_CONDITION)
-            || expression.kind() == SyntaxKind::FalseKeyword
+            || expression.kind(self.ast) == SyntaxKind::FalseKeyword
                 && flags.intersects(FlowFlags::TRUE_CONDITION))
-            && !is_expression_of_optional_chain_root(expression)
-            && !is_nullish_coalesce(expression.parent())
+            && !is_expression_of_optional_chain_root(self.ast, expression)
+            && !is_nullish_coalesce(self.ast, expression.parent(self.ast))
         {
             return self.unreachable_flow;
         }
-        if !is_narrowing_expression(expression) {
+        if !is_narrowing_expression(self.ast, expression) {
             return antecedent;
         }
         self.set_flow_node_referenced(antecedent);
@@ -1657,7 +1721,7 @@ impl Binder {
         // PERF: query Q7-3. The property, method and accessor arms load the
         // node data once (`parsed_node_data`) and pass it on, so their field reads
         // (`postfix_token`, `modifiers`, `name`) skip the node lookup.
-        let kind = node.kind();
+        let kind = node.kind(self.ast);
         // PERF: binderview1. The fields of a BinaryExpression, read once in
         // its arm below for the arm and for `bind_children_of_kind`.
         let mut binary = None;
@@ -1675,7 +1739,7 @@ impl Binder {
                 self.node_bind.set_flow_node(node.node_id().index(), flow);
             }
             SyntaxKind::QualifiedName => {
-                if self.current_flow.is_some() && is_part_of_type_query(node) {
+                if self.current_flow.is_some() && is_part_of_type_query(self.ast, node) {
                     let flow = self.current_flow;
                     self.node_bind.set_flow_node(node.node_id().index(), flow);
                 }
@@ -1688,7 +1752,7 @@ impl Binder {
                 self.check_private_identifier(node);
             }
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                if self.current_flow.is_some() && is_narrowable_reference(node) {
+                if self.current_flow.is_some() && is_narrowable_reference(self.ast, node) {
                     let flow = self.current_flow;
                     self.set_flow_node(node, flow);
                 }
@@ -1734,12 +1798,12 @@ impl Binder {
                 self.bind_variable_declaration_or_binding_element(node);
             }
             SyntaxKind::PropertyDeclaration | SyntaxKind::PropertySignature => {
-                self.bind_property_worker(node, parsed_node_data(node));
+                self.bind_property_worker(node, parsed_node_data(self.ast, node));
             }
             SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
                 self.bind_property_or_method_or_accessor(
                     node,
-                    parsed_node_data(node),
+                    parsed_node_data(self.ast, node),
                     SymbolFlags::PROPERTY,
                     SymbolFlags::PROPERTY_EXCLUDES,
                 );
@@ -1747,7 +1811,7 @@ impl Binder {
             SyntaxKind::EnumMember => {
                 self.bind_property_or_method_or_accessor(
                     node,
-                    parsed_node_data(node),
+                    parsed_node_data(self.ast, node),
                     SymbolFlags::ENUM_MEMBER,
                     SymbolFlags::ENUM_MEMBER_EXCLUDES,
                 );
@@ -1762,10 +1826,10 @@ impl Binder {
                 );
             }
             SyntaxKind::MethodDeclaration | SyntaxKind::MethodSignature => {
-                let d = parsed_node_data(node);
+                let d = parsed_node_data(self.ast, node);
                 // Go `ast.IsObjectLiteralMethod(node)` with the kind known.
                 let excludes = if kind == SyntaxKind::MethodDeclaration
-                    && node.parent().kind() == SyntaxKind::ObjectLiteralExpression
+                    && node.parent(self.ast).kind(self.ast) == SyntaxKind::ObjectLiteralExpression
                 {
                     SymbolFlags::VALUE
                 } else {
@@ -1774,7 +1838,7 @@ impl Binder {
                 self.bind_property_or_method_or_accessor(
                     node,
                     d,
-                    SymbolFlags::METHOD | get_optional_symbol_flag_for_node(node, d),
+                    SymbolFlags::METHOD | get_optional_symbol_flag_for_node(self.ast, node, d),
                     excludes,
                 );
             }
@@ -1791,7 +1855,7 @@ impl Binder {
             SyntaxKind::GetAccessor => {
                 self.bind_property_or_method_or_accessor(
                     node,
-                    parsed_node_data(node),
+                    parsed_node_data(self.ast, node),
                     SymbolFlags::GET_ACCESSOR,
                     SymbolFlags::GET_ACCESSOR_EXCLUDES,
                 );
@@ -1799,7 +1863,7 @@ impl Binder {
             SyntaxKind::SetAccessor => {
                 self.bind_property_or_method_or_accessor(
                     node,
-                    parsed_node_data(node),
+                    parsed_node_data(self.ast, node),
                     SymbolFlags::SET_ACCESSOR,
                     SymbolFlags::SET_ACCESSOR_EXCLUDES,
                 );
@@ -1885,7 +1949,7 @@ impl Binder {
         if (kind as u16) > (SyntaxKind::LAST_TOKEN as u16) {
             let save_seen_parse_error = self.seen_parse_error;
             self.seen_parse_error = false;
-            let container_flags = get_container_flags_of_kind(node, kind);
+            let container_flags = get_container_flags_of_kind(self.ast, node, kind);
             if container_flags == ContainerFlags::NONE {
                 self.bind_children_of_kind(node, kind, binary.as_ref());
             } else {
@@ -1908,7 +1972,7 @@ impl Binder {
     /// binary frames (`bind_binary_expression_flow`) run it.
     #[inline]
     pub fn bind_binary_expression_kind(&mut self, node: Node, bin: &BinaryView) {
-        if get_binary_assignment_declaration_kind(bin) == JSDeclarationKind::PROPERTY {
+        if get_binary_assignment_declaration_kind(self.ast, bin) == JSDeclarationKind::PROPERTY {
             self.bind_expando_property_assignment(node);
         }
         self.check_strict_mode_binary_expression(node, bin);
@@ -1918,8 +1982,8 @@ impl Binder {
     // PERF: query Q7-3. `d` is the data of `node`, loaded once by `bind`.
     pub fn bind_property_worker(&mut self, node: Node, d: LoadedData) {
         // Go `ast.IsAutoAccessorPropertyDeclaration(node)` on the loaded data.
-        let is_auto_accessor = is_property_declaration(node)
-            && has_syntactic_modifier_in(node, d, ModifierFlags::ACCESSOR);
+        let is_auto_accessor = is_property_declaration(self.ast, node)
+            && has_syntactic_modifier_in(self.ast, node, d, ModifierFlags::ACCESSOR);
         let includes = if is_auto_accessor {
             SymbolFlags::ACCESSOR
         } else {
@@ -1933,7 +1997,7 @@ impl Binder {
         self.bind_property_or_method_or_accessor(
             node,
             d,
-            includes | get_optional_symbol_flag_for_node(node, d),
+            includes | get_optional_symbol_flag_for_node(self.ast, node, d),
             excludes,
         );
     }
@@ -1942,9 +2006,9 @@ impl Binder {
     pub fn bind_source_file_if_external_module(&mut self) {
         let file = self.file;
         self.set_export_context_flag(file);
-        if is_external_module(file) {
+        if is_external_module(self.ast, file) {
             self.bind_source_file_as_external_module();
-        } else if is_json_source_file(file) {
+        } else if is_json_source_file(self.ast, file) {
             self.bind_source_file_as_external_module();
             // Create symbol equivalent for the module.exports = {}
             let original_symbol = self.node_symbol(file);
@@ -1964,7 +2028,7 @@ impl Binder {
     pub fn bind_source_file_as_external_module(&mut self) {
         let name = format!(
             "\"{}\"",
-            remove_file_extension(source_file_file_name(self.file))
+            remove_file_extension(source_file_file_name(self.ast, self.file))
         );
         self.bind_anonymous_declaration(self.file, SymbolFlags::VALUE_MODULE, &name);
     }
@@ -1972,33 +2036,33 @@ impl Binder {
     // Go: binder/binder.go:776 bindModuleDeclaration
     pub fn bind_module_declaration(&mut self, node: Node) {
         self.set_export_context_flag(node);
-        if is_ambient_module(node) {
-            if has_syntactic_modifier(node, ModifierFlags::EXPORT) {
+        if is_ambient_module(self.ast, node) {
+            if has_syntactic_modifier(self.ast, node, ModifierFlags::EXPORT) {
                 self.error_on_first_token(
                     node,
                     diag::X_export_modifier_cannot_be_applied_to_ambient_modules_and_module_augmentations_since_they_are_always_visible,
                     vec![],
                 );
             }
-            if is_module_augmentation_external(node) {
+            if is_module_augmentation_external(self.ast, node) {
                 self.declare_module_symbol(node);
             } else {
-                let name = node.name();
+                let name = node.name(self.ast);
                 let symbol = self.declare_symbol_and_add_to_symbol_table(
                     node,
                     SymbolFlags::VALUE_MODULE,
                     SymbolFlags::VALUE_MODULE_EXCLUDES,
                 );
 
-                if is_string_literal(name) {
-                    let attributes = node.attributes();
-                    let pattern = try_parse_pattern(name.text());
+                if is_string_literal(self.ast, name) {
+                    let attributes = node.attributes(self.ast);
+                    let pattern = try_parse_pattern(name.text(self.ast));
                     if !pattern.is_valid() {
                         // An invalid pattern - must have multiple wildcards.
                         self.error_on_first_token(
                             name,
                             diag::Pattern_0_can_have_at_most_one_Asterisk_character,
-                            args![name.text()],
+                            args![name.text(self.ast)],
                         );
                     } else if pattern.star_index >= 0 {
                         let star = pattern.star_index as usize;
@@ -2043,7 +2107,7 @@ impl Binder {
 
     // Go: binder/binder.go:821 declareModuleSymbol
     pub fn declare_module_symbol(&mut self, node: Node) -> ModuleInstanceState {
-        let state = get_module_instance_state(node);
+        let state = get_module_instance_state(self.ast, node);
         let instantiated = state != ModuleInstanceState::NON_INSTANTIATED;
         self.declare_symbol_and_add_to_symbol_table(
             node,
@@ -2063,23 +2127,23 @@ impl Binder {
 
     // Go: binder/binder.go:828 bindNamespaceExportDeclaration
     pub fn bind_namespace_export_declaration(&mut self, node: Node) {
-        if !node.modifiers().is_nil() {
+        if !node.modifiers(self.ast).is_nil() {
             self.error_on_node(node, diag::Modifiers_cannot_appear_here, vec![]);
         }
-        let parent = node.parent();
-        if !is_source_file(parent) {
+        let parent = node.parent(self.ast);
+        if !is_source_file(self.ast, parent) {
             self.error_on_node(
                 node,
                 diag::Global_module_exports_may_only_appear_at_top_level,
                 vec![],
             );
-        } else if !is_external_module(parent) {
+        } else if !is_external_module(self.ast, parent) {
             self.error_on_node(
                 node,
                 diag::Global_module_exports_may_only_appear_in_module_files,
                 vec![],
             );
-        } else if !with_source_file_info(parent, |info| info.is_declaration_file) {
+        } else if !with_source_file_info(self.ast, parent, |info| info.is_declaration_file) {
             self.error_on_node(
                 node,
                 diag::Global_module_exports_may_only_appear_in_declaration_files,
@@ -2100,7 +2164,7 @@ impl Binder {
 
     // Go: binder/binder.go:844 bindImportClause
     pub fn bind_import_clause(&mut self, node: Node) {
-        if node.name().is_some() {
+        if node.name(self.ast).is_some() {
             self.declare_symbol_and_add_to_symbol_table(
                 node,
                 SymbolFlags::ALIAS,
@@ -2111,7 +2175,7 @@ impl Binder {
 
     // Go: binder/binder.go:850 bindExportDeclaration
     pub fn bind_export_declaration(&mut self, node: Node) {
-        let export_clause = node.export_clause();
+        let export_clause = node.export_clause(self.ast);
         let container_symbol = self.node_symbol(self.container);
         if container_symbol.is_nil() {
             // Export * in some sort of block construct
@@ -2127,7 +2191,7 @@ impl Binder {
                 SymbolFlags::EXPORT_STAR,
                 SymbolFlags::NONE,
             );
-        } else if is_namespace_export(export_clause) {
+        } else if is_namespace_export(self.ast, export_clause) {
             let exports = self.get_container_exports(self.container, container_symbol);
             self.declare_symbol(
                 exports,
@@ -2143,14 +2207,14 @@ impl Binder {
     pub fn bind_export_assignment(&mut self, node: Node) {
         let container = self.container;
         let container_symbol = self.node_symbol(container);
-        if container_symbol.is_nil() && is_export_assignment(node) {
+        if container_symbol.is_nil() && is_export_assignment(self.ast, node) {
             // Incorrect export assignment in some sort of block construct
             let name = self.get_declaration_name(node);
             self.bind_anonymous_declaration(node, SymbolFlags::VALUE, &name);
         } else {
             // If there is an `export default x;` alias declaration, can't `export default` anything else.
             // (In contrast, you can still have `export default function f() {}` and `export default interface I {}`.)
-            let flags = if expression_is_alias(node.expression()) {
+            let flags = if expression_is_alias(self.ast, node.expression(self.ast)) {
                 SymbolFlags::ALIAS
             } else {
                 SymbolFlags::PROPERTY
@@ -2158,9 +2222,9 @@ impl Binder {
             let exports = self.get_container_exports(container, container_symbol);
             let symbol =
                 self.declare_symbol(exports, container_symbol, node, flags, SymbolFlags::ALL);
-            if node.is_export_equals() {
+            if node.is_export_equals(self.ast) {
                 // Ensure export assignments have a ValueDeclaration set.
-                set_value_declaration(&mut self.symbols, symbol, node);
+                set_value_declaration(self.ast, &mut self.symbols, symbol, node);
             }
         }
     }
@@ -2181,21 +2245,21 @@ impl Binder {
     // Go: binder/binder.go:898 hasExportDeclarations
     pub fn has_export_declarations(&self, node: Node) -> bool {
         let mut statements: Vec<Node> = Vec::new();
-        match node.kind() {
+        match node.kind(self.ast) {
             SyntaxKind::SourceFile => {
-                statements = node.statements().to_vec();
+                statements = node.statements(self.ast).to_vec();
             }
             SyntaxKind::ModuleDeclaration => {
-                let body = node.body();
-                if body.is_some() && is_module_block(body) {
-                    statements = body.statements().to_vec();
+                let body = node.body(self.ast);
+                if body.is_some() && is_module_block(self.ast, body) {
+                    statements = body.statements(self.ast).to_vec();
                 }
             }
             _ => {}
         }
         statements
             .iter()
-            .any(|&s| is_export_declaration(s) || is_export_assignment(s))
+            .any(|&s| is_export_declaration(self.ast, s) || is_export_assignment(self.ast, s))
     }
 }
 
@@ -2205,38 +2269,38 @@ impl Binder {
 // order does not change. 0 gives an unsized table.
 
 /// About the number of members of `container`.
-fn members_size_hint(container: Node) -> usize {
-    match container.kind() {
+fn members_size_hint(ast: &Ast, container: Node) -> usize {
+    match container.kind(ast) {
         SyntaxKind::ClassDeclaration
         | SyntaxKind::ClassExpression
         | SyntaxKind::InterfaceDeclaration
-        | SyntaxKind::TypeLiteral => container.members().len(),
-        SyntaxKind::ObjectLiteralExpression => container.properties().len(),
+        | SyntaxKind::TypeLiteral => container.members(ast).len(),
+        SyntaxKind::ObjectLiteralExpression => container.properties(ast).len(),
         _ => 0,
     }
 }
 
 /// About the number of exports of `container`.
-fn exports_size_hint(container: Node) -> usize {
-    match container.kind() {
-        SyntaxKind::EnumDeclaration => container.members().len(),
-        _ => statement_count_hint(container),
+fn exports_size_hint(ast: &Ast, container: Node) -> usize {
+    match container.kind(ast) {
+        SyntaxKind::EnumDeclaration => container.members(ast).len(),
+        _ => statement_count_hint(ast, container),
     }
 }
 
 /// About the number of locals of `container`.
-fn locals_size_hint(container: Node) -> usize {
-    statement_count_hint(container)
+fn locals_size_hint(ast: &Ast, container: Node) -> usize {
+    statement_count_hint(ast, container)
 }
 
 /// The statement count of a source file or of a namespace body, else 0.
-fn statement_count_hint(container: Node) -> usize {
-    match container.kind() {
-        SyntaxKind::SourceFile => container.statements().len(),
+fn statement_count_hint(ast: &Ast, container: Node) -> usize {
+    match container.kind(ast) {
+        SyntaxKind::SourceFile => container.statements(ast).len(),
         SyntaxKind::ModuleDeclaration => {
-            let body = container.body();
-            if body.is_some() && body.kind() == SyntaxKind::ModuleBlock {
-                body.statements().len()
+            let body = container.body(ast);
+            if body.is_some() && body.kind(ast) == SyntaxKind::ModuleBlock {
+                body.statements(ast).len()
             } else {
                 0
             }
@@ -2304,8 +2368,8 @@ mod tests {
     use super::*;
 
     /// The binder fields in the records of each slot of `file`.
-    fn record_fields(file: usize) -> Vec<Option<(SymbolId, NodeFlags, u32)>> {
-        let records = crate::ast::bind_records(file);
+    fn record_fields(ast: &Ast, file: usize) -> Vec<Option<(SymbolId, NodeFlags, u32)>> {
+        let records = crate::ast::bind_records(ast, file);
         (0..records.len())
             .map(|index| records.node_fields(index))
             .collect()
@@ -2317,6 +2381,7 @@ mod tests {
     /// gives the output of a first bind.
     #[test]
     fn a_bind_that_is_not_installed_resets_the_node_records() {
+        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!("ts_goport_bindonce2_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -2335,29 +2400,30 @@ mod tests {
         .unwrap();
         let config = dir.join("tsconfig.json");
         let program = crate::program::try_load_version(
+            ast,
             crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
         )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let _scope = crate::core::enter_program(Some(program));
         let file = program
-            .source_files()
+            .source_files(ast)
             .find(|file| file.info.file_name.ends_with("/a.ts"))
             .expect("a.ts is in the program")
             .root;
-        let parsed = record_fields(file.file_index());
-        let bind = || bind_source_file_detached(file, &mut SymbolArena::new_file());
+        let parsed = record_fields(ast, file.file_index());
+        let bind = || bind_source_file_detached(ast, file, &mut SymbolArena::new_file());
 
         let first = bind();
         assert_ne!(
-            record_fields(file.file_index()),
+            record_fields(ast, file.file_index()),
             parsed,
             "the bind wrote no record"
         );
         let parts = first.node_bind.compact().into_owned();
         drop(first);
         assert_eq!(
-            record_fields(file.file_index()),
+            record_fields(ast, file.file_index()),
             parsed,
             "a dropped bind left its writes"
         );
@@ -2368,7 +2434,7 @@ mod tests {
         }));
         assert!(panicked.is_err());
         assert_eq!(
-            record_fields(file.file_index()),
+            record_fields(ast, file.file_index()),
             parsed,
             "a panicked bind left its writes"
         );

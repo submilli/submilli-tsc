@@ -49,8 +49,10 @@ impl Checker {
 
     // Go: checker/relater.go:1887 isValidDeclarationForTupleLabel
     pub fn is_valid_declaration_for_tuple_label(&self, d: Node) -> bool {
-        is_named_tuple_member(d)
-            || is_parameter_declaration(d) && d.name().is_some() && is_identifier(d.name())
+        is_named_tuple_member(self.ast, d)
+            || is_parameter_declaration(self.ast, d)
+                && d.name(self.ast).is_some()
+                && is_identifier(self.ast, d.name(self.ast))
     }
 
     // Go: checker/relater.go:1891 getNonArrayRestType
@@ -186,11 +188,16 @@ impl Checker {
         index: i32,
     ) -> String {
         if element_info.labeled_declaration.is_some() {
-            return element_info.labeled_declaration.name().text().to_string();
+            return element_info
+                .labeled_declaration
+                .name(self.ast)
+                .text(self.ast)
+                .to_string();
         }
         if rest_symbol.is_some() {
             let value_declaration = self.sym(rest_symbol).value_declaration;
-            if value_declaration.is_some() && is_parameter_declaration(value_declaration) {
+            if value_declaration.is_some() && is_parameter_declaration(self.ast, value_declaration)
+            {
                 return self.get_tuple_element_label_from_binding_element(
                     value_declaration,
                     index,
@@ -213,11 +220,11 @@ impl Checker {
         index: i32,
         element_flags: ElementFlags,
     ) -> String {
-        if node.name().is_some() {
-            match node.name().kind() {
+        if node.name(self.ast).is_some() {
+            match node.name(self.ast).kind(self.ast) {
                 SyntaxKind::Identifier => {
-                    let name = node.name().text().to_string();
-                    if has_dot_dot_dot_token(node) {
+                    let name = node.name(self.ast).text(self.ast).to_string();
+                    if has_dot_dot_dot_token(self.ast, node) {
                         // given
                         //   (...[x, y, ...z]: [number, number, ...number[]]) => ...
                         // this produces
@@ -251,16 +258,16 @@ impl Checker {
                     return name + "_n";
                 }
                 SyntaxKind::ArrayBindingPattern => {
-                    if has_dot_dot_dot_token(node) {
-                        let elements = node.name().elements();
+                    if has_dot_dot_dot_token(self.ast, node) {
+                        let elements = node.name(self.ast).elements(self.ast);
                         let last_element = if elements.is_empty() {
                             Node::NIL
                         } else {
                             elements.get(elements.len() - 1)
                         };
                         let last_element_is_binding_element_rest = last_element.is_some()
-                            && is_binding_element(last_element)
-                            && has_dot_dot_dot_token(last_element);
+                            && is_binding_element(self.ast, last_element)
+                            && has_dot_dot_dot_token(self.ast, last_element);
                         let element_count = elements.len() as i32
                             - if last_element_is_binding_element_rest {
                                 1
@@ -269,7 +276,7 @@ impl Checker {
                             };
                         if index < element_count {
                             let element = elements.get(index as usize);
-                            if is_binding_element(element) {
+                            if is_binding_element(self.ast, element) {
                                 return self.get_tuple_element_label_from_binding_element(
                                     element,
                                     index,
@@ -312,14 +319,14 @@ impl Checker {
             } else {
                 let declaration = self.sig(sig).declaration;
                 if declaration.is_some() {
-                    let type_node = declaration.type_();
+                    let type_node = declaration.type_(self.ast);
                     if type_node.is_some() {
-                        if is_type_predicate_node(type_node) {
+                        if is_type_predicate_node(self.ast, type_node) {
                             let p =
                                 self.create_type_predicate_from_type_predicate_node(type_node, sig);
                             self.sig_mut(sig).resolved_type_predicate = p;
                         }
-                    } else if is_function_like_declaration(declaration)
+                    } else if is_function_like_declaration(self.ast, declaration)
                         && {
                             let resolved_return_type = self.sig(sig).resolved_return_type;
                             resolved_return_type.is_nil()
@@ -404,14 +411,14 @@ impl Checker {
         node: Node,
         signature: SignatureId,
     ) -> TypePredicateId {
-        let predicate_type_node = node.type_();
+        let predicate_type_node = node.type_(self.ast);
         let mut t = TypeId::NIL;
         if predicate_type_node.is_some() {
             t = self.get_type_from_type_node(predicate_type_node);
         }
-        let parameter_name = node.parameter_name();
-        let asserts_modifier = node.asserts_modifier();
-        if is_this_type_node(parameter_name) {
+        let parameter_name = node.parameter_name(self.ast);
+        let asserts_modifier = node.asserts_modifier(self.ast);
+        if is_this_type_node(self.ast, parameter_name) {
             let kind = if asserts_modifier.is_some() {
                 TypePredicateKind::ASSERTS_THIS
             } else {
@@ -428,7 +435,7 @@ impl Checker {
         } else {
             TypePredicateKind::IDENTIFIER
         };
-        let name = parameter_name.text();
+        let name = parameter_name.text(self.ast);
         let index = self
             .sig(signature)
             .parameters
@@ -1882,19 +1889,19 @@ impl Checker {
                         let mut suggestion = String::new();
                         let value_declaration = self.sym(prop).value_declaration;
                         if value_declaration.is_some()
-                            && is_object_literal_element(value_declaration)
-                            && find_ancestor(value_declaration, |d: Node| {
+                            && is_object_literal_element(self.ast, value_declaration)
+                            && find_ancestor(self.ast, value_declaration, |d: Node| {
                                 d == object_literal_declaration
                             })
                             .is_some()
-                            && get_source_file_of_node(object_literal_declaration)
-                                == get_source_file_of_node(error_node)
+                            && get_source_file_of_node(self.ast, object_literal_declaration)
+                                == get_source_file_of_node(self.ast, error_node)
                         {
-                            let name = value_declaration.name();
+                            let name = value_declaration.name(self.ast);
                             r.borrow_mut().error_node = name;
-                            if is_identifier(name) {
+                            if is_identifier(self.ast, name) {
                                 suggestion = self.get_suggestion_for_nonexistent_property(
-                                    name.text(),
+                                    name.text(self.ast),
                                     error_target,
                                 );
                             }
@@ -2173,7 +2180,8 @@ type T9 = Uppercase<string>;
     /// every template that matches the string.
     #[test]
     fn template_candidates_are_the_templates_that_pass_the_end_test() {
-        with_alias_types(SOURCE, |c, types| {
+        let ast = Ast::registry();
+        with_alias_types(ast, SOURCE, |c, types| {
             let strings: Vec<TypeId> = types
                 .iter()
                 .copied()

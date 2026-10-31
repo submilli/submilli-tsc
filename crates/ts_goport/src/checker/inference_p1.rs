@@ -1956,7 +1956,7 @@ impl Checker {
                 .ty(target)
                 .as_mapped_type()
                 .declaration()
-                .name_type()
+                .name_type(self.ast)
                 .is_nil()
         {
             let constraint_type = self.get_constraint_type_from_mapped_type(target);
@@ -2312,7 +2312,7 @@ impl Checker {
             let mut kind = SyntaxKind::Unknown;
             let declaration = self.sig(target).declaration;
             if declaration.is_some() {
-                kind = declaration.kind();
+                kind = declaration.kind(self.ast);
             }
             // Once we descend into a bivariant signature we remain bivariant for all nested inferences
             {

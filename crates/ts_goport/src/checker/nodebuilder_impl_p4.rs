@@ -220,7 +220,7 @@ impl Checker {
             // nodes (`PrintScope` in printer_impl.rs). A nil key is never
             // read, and a key that the call made (a fake scope) dies with it.
             if enclosing_declaration.is_some()
-                && !crate::ast::synthetic::is_print_node(enclosing_declaration)
+                && !crate::ast::synthetic::is_print_node(self.ast, enclosing_declaration)
             {
                 crate::ast::synthetic::pin_print_scope();
             }
@@ -378,7 +378,7 @@ impl Checker {
                 if self.get_declared_type_of_symbol(parent_symbol) == t {
                     return parent_name;
                 }
-                let member_name = symbol_name(&self.symbols, t_symbol);
+                let member_name = symbol_name(self.ast, &self.symbols, t_symbol);
                 if is_identifier_text(&member_name, LanguageVariant::STANDARD) {
                     let reference = f.new_type_reference_node(
                         f.new_identifier(member_name),
@@ -390,28 +390,28 @@ impl Checker {
                         reference,
                     );
                 }
-                if is_import_type_node(parent_name) {
+                if is_import_type_node(self.ast, parent_name) {
                     // PORT: Go sets `IsTypeOf = true` in place ("node is freshly
                     // manufactured anyhow"). Synthetic nodes are immutable here, so
                     // rebuild the import type node with isTypeOf set, and keep its
                     // parent, loc and flags.
                     let rebuilt = f.new_import_type_node(
                         true,
-                        parent_name.argument(),
-                        parent_name.attributes(),
-                        parent_name.qualifier(),
-                        parent_name.type_argument_list(),
+                        parent_name.argument(self.ast),
+                        parent_name.attributes(self.ast),
+                        parent_name.qualifier(self.ast),
+                        parent_name.type_argument_list(self.ast),
                     );
-                    set_node_loc(rebuilt, parent_name.loc());
-                    set_node_flags(rebuilt, parent_name.flags());
-                    set_node_parent(rebuilt, parent_name.parent());
+                    set_node_loc(self.ast, rebuilt, parent_name.loc(self.ast));
+                    set_node_flags(self.ast, rebuilt, parent_name.flags(self.ast));
+                    set_node_parent(self.ast, rebuilt, parent_name.parent(self.ast));
                     // mutably update, node is freshly manufactured anyhow
                     let lit = self.nb_new_string_literal(b, &member_name);
                     return f.new_indexed_access_type_node(rebuilt, f.new_literal_type_node(lit));
-                } else if is_type_reference_node(parent_name) {
+                } else if is_type_reference_node(self.ast, parent_name) {
                     let lit = self.nb_new_string_literal(b, &member_name);
                     return f.new_indexed_access_type_node(
-                        f.new_type_query_node(parent_name.type_name(), NodeList::NIL),
+                        f.new_type_query_node(parent_name.type_name(self.ast), NodeList::NIL),
                         f.new_literal_type_node(lit),
                     );
                 } else {
@@ -561,10 +561,11 @@ impl Checker {
                         }
                         let global_array_symbol = self.ty(self.global_array_type).symbol;
                         if type_argument_nodes.is_some()
-                            && type_argument_nodes.nodes().len() == 1
+                            && type_argument_nodes.nodes(self.ast).len() == 1
                             && sym == global_array_symbol
                         {
-                            return f.new_array_type_node(type_argument_nodes.nodes().get(0));
+                            return f
+                                .new_array_type_node(type_argument_nodes.nodes(self.ast).get(0));
                         }
                         return self.symbol_to_type_node(
                             b,
@@ -622,7 +623,10 @@ impl Checker {
             if t_flags.intersects(TypeFlags::TYPE_PARAMETER)
                 && ctx.borrow().infer_type_parameters.contains(&t)
             {
-                nb_add_length(b, go_len(&symbol_name(&self.symbols, t_symbol)) as i32 + 6);
+                nb_add_length(
+                    b,
+                    go_len(&symbol_name(self.ast, &self.symbols, t_symbol)) as i32 + 6,
+                );
                 let mut constraint_node = Node::NIL;
                 let constraint = self.get_constraint_of_type_parameter(t);
                 if constraint.is_some() {
@@ -648,7 +652,7 @@ impl Checker {
                 && t_flags.intersects(TypeFlags::TYPE_PARAMETER)
             {
                 let name = self.type_parameter_to_name(b, t);
-                let text = name.text();
+                let text = name.text(self.ast);
                 nb_add_length(b, go_len(text) as i32);
                 let id = self.nb_new_identifier(b, text, t_symbol);
                 return f.new_type_reference_node(id, NodeList::NIL /*typeArguments*/);
@@ -673,7 +677,7 @@ impl Checker {
                     "super-"
                 })
                 .to_string()
-                    + &symbol_name(&self.symbols, variance_symbol)
+                    + &symbol_name(self.ast, &self.symbols, variance_symbol)
             } else {
                 "?".to_string()
             };
@@ -695,7 +699,7 @@ impl Checker {
                 return self.type_to_type_node(b, types[0]);
             }
             let type_nodes = self.map_to_type_nodes(b, &types, true /*isBareList*/);
-            if type_nodes.is_some() && !type_nodes.nodes().is_empty() {
+            if type_nodes.is_some() && !type_nodes.nodes(self.ast).is_empty() {
                 if t_flags.intersects(TypeFlags::UNION) {
                     return f.new_union_type_node(type_nodes);
                 } else {
@@ -857,21 +861,21 @@ impl Checker {
     ) -> Node {
         let e = nb_e(b);
         let f: &NodeFactory = e.factory();
-        if is_qualified_name(node) {
-            let left = self.create_access_expression(b, node.left());
+        if is_qualified_name(self.ast, node) {
+            let left = self.create_access_expression(b, node.left(self.ast));
             f.new_property_access_expression(
                 left,
                 Node::NIL, /*questionDotToken*/
-                f.deep_clone_node(node.right()),
+                f.deep_clone_node(node.right(self.ast)),
                 NodeFlags::NONE,
             )
-        } else if is_identifier(node)
-            || is_property_access_expression(node)
-            || is_expression_with_type_arguments(node)
+        } else if is_identifier(self.ast, node)
+            || is_property_access_expression(self.ast, node)
+            || is_expression_with_type_arguments(self.ast, node)
         {
             f.deep_clone_node(node)
         } else {
-            panic!("unexpected access node kind: {:?}", node.kind())
+            panic!("unexpected access node kind: {:?}", node.kind(self.ast))
         }
     }
 
@@ -882,7 +886,7 @@ impl Checker {
         expr: Node,
         type_arguments: NodeList,
     ) -> Node {
-        if type_arguments.is_nil() || type_arguments.nodes().is_empty() {
+        if type_arguments.is_nil() || type_arguments.nodes(self.ast).is_empty() {
             return expr;
         }
         let e = nb_e(b);
