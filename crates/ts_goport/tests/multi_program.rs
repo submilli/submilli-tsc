@@ -1,5 +1,5 @@
-//! Multi-program checks: program versions in one process (the `pair` and
-//! `cycles` modes of the `multiprog` driver) and several live programs (the
+//! Multi-program checks: two programs of one project in one process (the
+//! `pair` mode of the `multiprog` driver) and several live programs (the
 //! `live_programs` driver). The drivers were the bins `goport_multiprog`,
 //! `goport_live_programs`, `goport_typesyms` and `goport` until DEL-004 kept
 //! one binary; each now runs in a child process of this test binary
@@ -7,20 +7,22 @@
 //!
 //! The `pair` tests copy `fixtures/multiprog/basic` to a new directory under
 //! the system temp dir and run `multiprog pair` there. Program A is the
-//! original project. Program B is the project after one edit of `src/a.ts`.
-//! Each report must be byte-identical to a fresh `goport -p tsconfig.json`
-//! (the `fresh` driver) on the same text, with the same exit code.
+//! original project. Program B is the project after one edit of `src/a.ts`,
+//! loaded with its own files. Each report must be byte-identical to a fresh
+//! `goport -p tsconfig.json` (the `fresh` driver) on the same text, with the
+//! same exit code.
 //!
 //! The live tests hold several projects (`basic`, `emit`, `linked` and `cut`
 //! under `fixtures/multiprog`) at once, as the language server did. Each
 //! report must equal a fresh run of that project alone.
 //!
 //! The watch, build and incremental tests went with watch mode, build mode
-//! and the incremental program (DEL-004).
+//! and the incremental program (DEL-004), the tests of program versions that
+//! share files with sharing (ARC-009).
 //!
 //! `pair` writes these files to its out dir: `a.txt`, `a.status`, `b.txt`,
-//! `b.status`, `b.reused` and, with `--first`, `first.txt`. A status file
-//! holds the decimal exit code. `b.reused` holds `true` or `false`.
+//! `b.status` and, with `--first`, `first.txt`. A status file holds the
+//! decimal exit code.
 //!
 //! Each test uses its own directory and processes, so the tests can run in
 //! parallel. A passing test deletes its directory. A failing test keeps it
@@ -71,30 +73,23 @@ struct Report {
     status: i32,
 }
 
-/// The two reports of one `pair` run, and whether B reused A's files.
+/// The two reports of one `pair` run.
 struct Pair {
     a: Report,
     b: Report,
-    reused: bool,
 }
 
+/// Two programs load in one process with no shared file id (the driver
+/// checks it), and each reports like a fresh run.
 #[test]
-fn edit_that_keeps_imports_shares_files() {
-    let pair = check_pair("keeps-imports", Some("edits/a.ts"), false);
-    assert!(
-        pair.reused,
-        "an edit with the same imports must reuse the other files"
-    );
+fn two_programs_of_a_project_share_no_file() {
+    let pair = check_pair("two-programs", Some("edits/a.ts"), false);
     assert_new_c_error(&pair);
 }
 
 #[test]
-fn edit_that_changes_imports_rebuilds() {
+fn second_program_sees_an_edit_of_the_imports() {
     let pair = check_pair("changes-imports", Some("edits/a-imports.ts"), false);
-    assert!(
-        !pair.reused,
-        "an edit that adds an import must rebuild the program"
-    );
     assert_new_c_error(&pair);
 }
 
@@ -107,137 +102,33 @@ fn no_op_edit_equals_first_program() {
 #[test]
 fn programs_after_an_unrelated_program() {
     let pair = check_pair("after-first", Some("edits/a.ts"), true);
-    assert!(
-        pair.reused,
-        "an edit with the same imports must reuse the other files"
-    );
     assert_new_c_error(&pair);
 }
 
-/// lsshells M3b. `--free-file-versions` turns freeing on in the `multiprog`
-/// driver (a CLI process, where it is off by default,
-/// `ast::set_editor_process`), and makes the parse of each freed version
-/// own its nodes (M3c), so the checker reads them in scopes.
-const FREE_FILE_VERSIONS: &str = "--free-file-versions";
-
-/// lsshells M3b: with freeing on, each new parse of B is a freeable file
-/// version (its store and `GoFile` belong to the version, not to a leaked
-/// tier 1 publish), and `goport_multiprog` checks that. A and B still report
-/// like fresh runs, for an edit that keeps the imports (only the changed
-/// file is new) and for one that adds an import (every file is new).
+/// lsshells M3c: with `--owned-nodes` (a CLI process, where it is off by
+/// default, `ast::set_editor_process`), each parse of B keeps its nodes in its
+/// store until its publish makes them static. A and B still report like fresh
+/// runs.
 // PORT: no Go counterpart.
 #[test]
-fn freeable_file_versions_report_like_fresh_runs() {
+fn owned_parses_report_like_fresh_runs() {
+    let pair = check_pair_with_args("owned-nodes", Some("edits/a.ts"), false, &["--owned-nodes"]);
+    assert_new_c_error(&pair);
+}
+
+/// With `--check-include-diagnostics` the driver checks the include processor
+/// diagnostics of each program against the frontend collection
+/// (`program::try_load_version_checked`).
+// PORT: no Go counterpart.
+#[test]
+fn checked_loads_report_like_fresh_runs() {
     let pair = check_pair_with_args(
-        "free-keeps-imports",
+        "checked",
         Some("edits/a.ts"),
         false,
-        &[FREE_FILE_VERSIONS],
-    );
-    assert!(
-        pair.reused,
-        "an edit with the same imports must reuse the other files"
+        &["--check-include-diagnostics"],
     );
     assert_new_c_error(&pair);
-    let pair = check_pair_with_args(
-        "free-changes-imports",
-        Some("edits/a-imports.ts"),
-        false,
-        &[FREE_FILE_VERSIONS],
-    );
-    assert!(
-        !pair.reused,
-        "an edit that adds an import must rebuild the program"
-    );
-    assert_new_c_error(&pair);
-}
-
-/// lsshells M3b: `goport_multiprog cycles` with freeing on frees every
-/// freeable file version once no program has it: after the last release,
-/// each version it made is dead. Each report equals the report of the last
-/// version with the same text (`cycles` checks it). A CLI process without
-/// the flag makes no file version and frees nothing.
-// PORT: no Go counterpart.
-#[test]
-fn cycles_free_file_versions_only_when_the_flag_is_on() {
-    const CYCLES: usize = 4;
-    let (made, dead) = run_cycles("cycles-default", CYCLES, &[]);
-    assert_eq!((made, dead), (0, 0), "a CLI process makes no file version");
-    let (made, dead) = run_cycles("cycles-free", CYCLES, &[FREE_FILE_VERSIONS]);
-    assert!(
-        made >= CYCLES,
-        "each cycle parses the changed file again, so it makes a file version (made {made})"
-    );
-    assert_eq!(
-        dead, made,
-        "a file version outlives every program that had it (a missed holder)"
-    );
-}
-
-/// editfast1: with `--check-version-tables`, the `multiprog` driver builds
-/// the tables of each version that replaces files of the old one in place
-/// (`go_frontend::reused_tables`) again from its files alone, and panics
-/// when they differ (`program::update_program_version_checked`). A pair
-/// passes with it, and so do cycles, where each version starts from tables
-/// made that way and the file versions are freeable. The cycles still free
-/// every file version.
-// PORT: no Go counterpart.
-#[test]
-fn reused_version_tables_equal_a_full_build() {
-    const CHECK: &str = "--check-version-tables";
-    const CYCLES: usize = 4;
-    let pair = check_pair_with_args("tables-check", Some("edits/a.ts"), false, &[CHECK]);
-    assert!(
-        pair.reused,
-        "an edit with the same imports must reuse the other files"
-    );
-    assert_new_c_error(&pair);
-    let (made, dead) = run_cycles("tables-check-cycles", CYCLES, &[FREE_FILE_VERSIONS, CHECK]);
-    assert!(
-        made >= CYCLES,
-        "each cycle parses the changed file again, so it makes a file version (made {made})"
-    );
-    assert_eq!(
-        dead, made,
-        "a file version outlives every program that had it (a missed holder)"
-    );
-}
-
-/// Runs `multiprog cycles` `count` times on a new copy of the fixture with
-/// the driver flags `flags`, and gives the numbers of its last line,
-/// `file_versions made=<n> dead=<m>`.
-fn run_cycles(test: &str, count: usize, flags: &[&str]) -> (usize, usize) {
-    let root = scratch_dir(test);
-    let project = root.join("project");
-    copy_dir(Path::new(FIXTURE), &project);
-    let changed = project.join(CHANGED);
-    let original = read(&changed);
-    let mut args = vec![
-        "cycles".to_string(),
-        "tsconfig.json".to_string(),
-        norm(&changed),
-        count.to_string(),
-    ];
-    args.extend(flags.iter().map(ToString::to_string));
-    let run = run_driver(&project, "multiprog", &args);
-    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
-    assert!(
-        run.success(),
-        "multiprog cycles failed ({}) in {}:\n{stdout}\n{}",
-        run.status,
-        root.display(),
-        run.stderr
-    );
-    assert_eq!(read(&changed), original, "cycles must restore {CHANGED}");
-    let counts = stdout
-        .lines()
-        .last()
-        .and_then(|line| line.strip_prefix("file_versions made="))
-        .and_then(|rest| rest.split_once(" dead="))
-        .and_then(|(made, dead)| Some((made.parse().ok()?, dead.parse().ok()?)))
-        .unwrap_or_else(|| panic!("no file_versions line in the cycles output:\n{stdout}"));
-    fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
-    counts
 }
 
 /// The projects of the live tests: the fixture dir and a line that its
@@ -525,13 +416,8 @@ fn check_pair_with_args(test: &str, edit: Option<&str>, with_first: bool, flags:
         );
     }
 
-    let reused = match read(&out.join("b.reused")).trim() {
-        "true" => true,
-        "false" => false,
-        other => panic!("b.reused must be true or false, not {other:?}"),
-    };
     fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
-    Pair { a, b, reused }
+    Pair { a, b }
 }
 
 /// Both edits make `Point.y` a string, so the unchanged `c.ts` has an error

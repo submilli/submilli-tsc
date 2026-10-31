@@ -13,10 +13,10 @@
 //! checker.
 //!
 //! A multi-program process (tests) loads program versions with
-//! `try_load_version` and `update_program_version`, reads one inside
-//! `core::enter_program`, and frees its checker with `release_program`. The
-//! loading thread keeps the frontend program and the checker of each
-//! version, by program id.
+//! `try_load_version`, reads one inside `core::enter_program`, and frees its
+//! checker with `release_program`. The loading thread keeps the frontend
+//! program and the checker of each version, by program id. Each program loads
+//! its own files, so programs share no file id (D-050).
 
 use crate::frontend::compiler::ProgramInput;
 use crate::frontend::parser::ExternalModuleIndicatorOptions;
@@ -24,11 +24,10 @@ use crate::frontend::tspath;
 use crate::prelude::*;
 use std::borrow::Cow;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 mod go_frontend;
 pub(crate) use go_frontend::cached_lazy_js_doc;
-pub mod ls_program;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -128,8 +127,7 @@ impl ResolvedModule {
 /// are in `LateSourceFileInfo`, reached through `Deref`. The Go frontend
 /// sets both parts when it builds the file (`go_frontend`).
 // PORT: the program sets Go `SourceFile.Metadata` and the default library
-// flag, and program versions that share a file version can differ in them,
-// so they are in `VersionTables::file_meta`.
+// flag, so they are in `VersionTables::file_meta`.
 pub struct SourceFileInfo {
     pub file_name: String,
     pub path: String,
@@ -141,12 +139,10 @@ pub struct SourceFileInfo {
     pub type_reference_directives: Vec<FileReference>,
     pub lib_reference_directives: Vec<FileReference>,
     pub comment_directives: Vec<CommentDirective>,
-    // PERF: the diagnostic lists of a static file borrow the parsed file of
-    // the Go frontend instead of copying it. The publish of the file keeps
-    // that parse for good (see `go_files_of_unpublished_stores`). A freeable
-    // file version (lsshells M3b) keeps no parse and owns copies, which are
-    // freed with it.
-    pub diagnostics: KeptData<[Diagnostic]>,
+    // PERF: the diagnostic list borrows the parsed file of the Go frontend
+    // instead of copying it. The publish of the file keeps that parse for
+    // good (see `go_files_of_unpublished_stores`).
+    pub diagnostics: &'static [Diagnostic],
     /// True when a JSDoc cache miss means "not parsed" (Go parses lazily).
     pub has_lazy_js_doc: bool,
     /// Go `ParseOptions().ExternalModuleIndicatorOptions`. With the name,
@@ -154,26 +150,6 @@ pub struct SourceFileInfo {
     /// reads (`resolve_lazy_js_doc`).
     external_module_indicator_options: ExternalModuleIndicatorOptions,
     late: OnceLock<LateSourceFileInfo>,
-}
-
-/// A parse list that a `SourceFileInfo` keeps (lsshells M3b): borrowed for
-/// good from the parse that a static publish keeps (or leaked), or owned by
-/// the `GoFile` of a freeable file version. It derefs to the list.
-pub enum KeptData<T: ?Sized + 'static> {
-    Borrowed(&'static T),
-    Owned(Box<T>),
-}
-
-impl<T: ?Sized + 'static> Deref for KeptData<T> {
-    type Target = T;
-
-    #[inline]
-    fn deref(&self) -> &T {
-        match self {
-            KeptData::Borrowed(value) => value,
-            KeptData::Owned(value) => value,
-        }
-    }
 }
 
 impl Deref for SourceFileInfo {
@@ -195,7 +171,7 @@ pub struct LateSourceFileInfo {
     pub ambient_module_names: Vec<String>,
     pub uses_uri_style_node_core_modules: Tristate,
     /// Go `SourceFile.jsdocCache`: parsed JSDoc nodes by host node.
-    pub jsdoc_cache: KeptData<FxHashMap<Node, Vec<Node>>>,
+    pub jsdoc_cache: &'static FxHashMap<Node, Vec<Node>>,
 }
 
 /// The JSDoc cache of a file with no eager entries.
@@ -204,25 +180,22 @@ static EMPTY_JSDOC_CACHE: FxHashMap<Node, Vec<Node>> =
 
 /// Program-level state that `GoProgram` does not hold. One per program
 /// version, in `GoProgram::state`; read it with `state()`. It is leaked with
-/// its `GoProgram`, so it holds only small values: its strings are interned
-/// (`Name`), one copy per distinct value. The per-version tables are in
-/// `VersionTables` (`with_tables`), which a release frees.
+/// its `GoProgram`. The per-version tables are in `VersionTables`
+/// (`with_tables`).
 pub(crate) struct ProgramState {
     cwd: &'static str,
     use_case_sensitive_file_names: bool,
-    tables: TablesSlot,
+    tables: &'static VersionTables,
+    /// True for the program of a one-program process
+    /// (`install_new_program`), which is never released.
+    one_program: bool,
 }
 
 /// The per-version program tables. Read the ones of the current program
 /// with `with_tables`.
-// PORT: Go frees them with the program. `GoProgram` and `ProgramState`
-// stay leaked (checker code holds `&'static` borrows of them), so the
-// tables are behind an `Arc` that `release_program` drops.
-// PERF: a version that replaces files of the version it was updated from
-// in place (Go `ReuseProgram`) starts from that version's tables and
-// changes only the entries of the replaced files (`build_program` in
-// `go_frontend`). So the tables that hold paths are by slot, and the slot
-// of a replaced file does not change (editfast1).
+// PORT: Go frees them with the program. `GoProgram` and `ProgramState` stay
+// leaked (checker code holds `&'static` borrows of them), and so do the
+// tables, until an owned `Program` replaces the three (ARC-002).
 pub(crate) struct VersionTables {
     /// File ids in Go `Program.SourceFiles()` order
     /// (`GoProgram::source_file_order`). The slot of a program file is its
@@ -232,75 +205,40 @@ pub(crate) struct VersionTables {
     /// program files: slot `source_file_order.len() + i` is file
     /// `other_files[i]`.
     other_files: Vec<usize>,
-    /// The slot of the file at each path (`file_at_path`). Versions with
-    /// the same paths in the same slots share it.
-    file_by_path: Arc<FxHashMap<String, usize>>,
+    /// The slot of the file at each path (`file_at_path`).
+    file_by_path: FxHashMap<String, usize>,
     /// The Go `SourceFile` fields that the program sets, for each program
-    /// file, by slot. Versions share it while it is equal.
-    file_meta: Arc<Vec<FileProgramMeta>>,
+    /// file, by slot.
+    file_meta: Vec<FileProgramMeta>,
     /// The file system answers of Go `p.Host().FS()`, a `cachedvfs.FS`
     /// (compiler/host.go:52), for a program with no frontend program on this
     /// thread (`go_frontend::file_exists`). Only its `file_exists` part is used.
-    /// Each version has its own: Go watch gives each build a new host cache
-    /// (execute/watcher.go:431 and :462 `cachedvfs.From`).
     host_fs_cache: crate::modulespecifiers::host::HostFsCache,
     /// The entries of the resolver's package.json cache that module
     /// specifier generation reads and fills on any thread
-    /// (`with_host_fs_cache`). Only its package.json part is used. A version
-    /// that keeps the frontend resolver of the version it was updated from
-    /// shares it (`go_frontend::build_program`): Go `ReuseProgram` keeps
-    /// `processedFiles` (compiler/program.go:408), so the new program keeps
-    /// the resolver and its cache (compiler/program.go:147-169).
-    // PORT: two `HostFsCache`s, so a version can share the package.json
-    // entries without the `file_exists` answers.
-    package_json_cache: Arc<crate::modulespecifiers::host::HostFsCache>,
+    /// (`with_host_fs_cache`). Only its package.json part is used.
+    // PORT: two `HostFsCache`s, so the package.json entries and the
+    // `file_exists` answers stay apart.
+    package_json_cache: crate::modulespecifiers::host::HostFsCache,
     /// The thread-safe copy of the Go frontend data that the checker reads.
     /// None for a program without a Go frontend. The frontend program itself is
     /// in `FRONTENDS`, on the loading thread only.
     go: Option<go_frontend::GoSharedState>,
-    /// The freeable file versions of the program files (lsshells M3a), in
-    /// no order. A holder of the tables keeps them alive, so the program
-    /// files can be read after the frontend program is freed.
-    file_versions: Vec<Arc<crate::ast::FileVersion>>,
-    /// The binder symbols of the program (`bind_all`, `bound_symbols`): the
-    /// binder lineage arena after the program files are bound, shared until
-    /// the lineage changes (`Lineage::symbols_mut`). Each checker copies it.
-    /// It shares the lineage chunks, so it keeps the chunks of a dead file
-    /// version until the release frees it (lsshells M2c, M3d).
-    bound_symbols: OnceLock<Arc<SymbolArena>>,
+    /// The binder symbols of the program (`bind_all`, `bound_symbols`). Each
+    /// checker copies them.
+    bound_symbols: OnceLock<SymbolArena>,
     /// Go `Program.packagesMap`, made on first use (`get_packages_map`).
     packages_map: OnceLock<Arc<FxHashMap<String, bool>>>,
 }
 
 impl VersionTables {
-    /// Tables with only the file order and the files by path set.
-    /// `file_by_path` gives the file id at each path; a later entry for a
-    /// path replaces an earlier one.
-    fn new(
-        source_file_order: Vec<usize>,
-        file_by_path: impl IntoIterator<Item = (String, usize)>,
-    ) -> Self {
-        let mut slots = SlotsBuilder::new(&source_file_order);
-        let file_by_path = file_by_path
-            .into_iter()
-            .map(|(path, file)| (path, slots.slot_of(file)))
-            .collect();
-        let other_files = slots.other_files;
-        Self::from_parts(
-            source_file_order,
-            other_files,
-            Arc::new(file_by_path),
-            Arc::default(),
-        )
-    }
-
     /// Tables with the file order, the files by path and the program-set
     /// fields set (see the fields).
     fn from_parts(
         source_file_order: Vec<usize>,
         other_files: Vec<usize>,
-        file_by_path: Arc<FxHashMap<String, usize>>,
-        file_meta: Arc<Vec<FileProgramMeta>>,
+        file_by_path: FxHashMap<String, usize>,
+        file_meta: Vec<FileProgramMeta>,
     ) -> Self {
         VersionTables {
             source_file_order,
@@ -308,9 +246,8 @@ impl VersionTables {
             file_by_path,
             file_meta,
             host_fs_cache: Default::default(),
-            package_json_cache: Arc::default(),
+            package_json_cache: Default::default(),
             go: None,
-            file_versions: Vec::new(),
             bound_symbols: OnceLock::new(),
             packages_map: OnceLock::new(),
         }
@@ -377,136 +314,23 @@ impl<'a> SlotsBuilder<'a> {
     }
 }
 
-/// Where a program keeps its `VersionTables`.
-enum TablesSlot {
-    /// The program of a one-program process. It is never released, so its
-    /// tables are leaked and read with no lock.
-    Leaked(&'static VersionTables),
-    /// A program version of a multi-program process. `release_program`
-    /// takes the tables; they are freed when no thread holds a copy.
-    Version(Mutex<Option<Arc<VersionTables>>>),
-}
-
-impl TablesSlot {
-    /// `Leaked` for the program of a one-program process, else `Version`.
-    fn new(tables: VersionTables, one_program: bool) -> Self {
-        if one_program {
-            TablesSlot::Leaked(Box::leak(Box::new(tables)))
-        } else {
-            TablesSlot::Version(Mutex::new(Some(Arc::new(tables))))
-        }
-    }
-}
-
-thread_local! {
-    /// This thread's copy of the tables of the program version it read
-    /// last. It keeps the tables of a released version alive until the
-    /// next read of another version replaces it.
-    static TABLES: RefCell<Option<(u32, Arc<VersionTables>)>> = const { RefCell::new(None) };
-}
-
-/// Runs `f` with the tables of the current program (`prog()`). Panics when
-/// the program is released and this thread holds no copy of its tables:
-/// a stale read panics and never reads other data.
-// PERF: a hit is a thread-local borrow and an id compare. `f` must not
-// enter another program: a read of another program inside `f` locks that
-// program's slot, because the cache is borrowed.
-fn with_tables<R>(f: impl FnOnce(&VersionTables) -> R) -> R {
-    let program = prog();
-    let slot = match &state_of(program).tables {
-        TablesSlot::Leaked(tables) => return f(tables),
-        TablesSlot::Version(slot) => slot,
-    };
-    TABLES.with(|cache| {
-        if let Ok(cached) = cache.try_borrow()
-            && let Some((id, tables)) = &*cached
-            && *id == program.id
-        {
-            return f(tables);
-        }
-        let tables = slot_tables(program.id, slot);
-        if let Ok(mut cached) = cache.try_borrow_mut() {
-            *cached = Some((program.id, Arc::clone(&tables)));
-        }
-        f(&tables)
-    })
-}
-
-/// The tables in `slot` of program version `id`. Panics when the version
-/// is released.
-fn slot_tables(id: u32, slot: &Mutex<Option<Arc<VersionTables>>>) -> Arc<VersionTables> {
-    slot.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-        .unwrap_or_else(|| panic!("program version {id} is released"))
-}
-
-/// The tables of one program version, held: the leaked tables of a
-/// one-program process, or a copy of the `Arc` of a program version.
-enum HeldTables {
-    Leaked(&'static VersionTables),
-    Version(Arc<VersionTables>),
-}
-
-impl Deref for HeldTables {
-    type Target = VersionTables;
-
-    fn deref(&self) -> &VersionTables {
-        match self {
-            HeldTables::Leaked(tables) => tables,
-            HeldTables::Version(tables) => tables,
-        }
-    }
-}
-
-/// The tables of `program`: this thread's copy when it holds one, else the
-/// ones in its slot. Panics when the program is released and this thread
-/// holds no copy, as `with_tables`.
-fn held_tables(program: &'static GoProgram) -> HeldTables {
-    let slot = match &state_of(program).tables {
-        TablesSlot::Leaked(tables) => return HeldTables::Leaked(tables),
-        TablesSlot::Version(slot) => slot,
-    };
-    let cached = TABLES.with(|cache| {
-        cache
-            .try_borrow()
-            .ok()?
-            .as_ref()
-            .filter(|(id, _)| *id == program.id)
-            .map(|(_, tables)| Arc::clone(tables))
-    });
-    HeldTables::Version(cached.unwrap_or_else(|| slot_tables(program.id, slot)))
+/// Runs `f` with the tables of the current program (`prog()`).
+fn with_tables<R>(f: impl FnOnce(&'static VersionTables) -> R) -> R {
+    f(state().tables)
 }
 
 impl GoProgram {
     /// Go `Program.SourceFiles()`: the program files in Go order. Each guard
     /// pins a freeable file version while it lives (see `ast::go_file`).
-    /// The iterator holds the program tables (`source_file_order`).
     pub fn source_files(&'static self) -> impl Iterator<Item = crate::ast::FileRef<GoFile>> {
         let order = self.source_file_order();
         (0..order.len()).map(move |i| crate::ast::go_file(order[i]))
     }
 
-    /// The file ids of the program in Go `Program.SourceFiles()` order. They
-    /// are in the program tables, which a release frees (lsshells M2c), so
-    /// this panics when the program is released and this thread holds no
-    /// copy of its tables, as `with_tables`.
+    /// The file ids of the program in Go `Program.SourceFiles()` order.
     #[must_use]
-    pub fn source_file_order(&'static self) -> SourceFileOrder {
-        SourceFileOrder(held_tables(self))
-    }
-}
-
-/// The file ids of a program in Go order (`GoProgram::source_file_order`).
-/// The guard holds the program tables while it lives.
-pub struct SourceFileOrder(HeldTables);
-
-impl Deref for SourceFileOrder {
-    type Target = [usize];
-
-    #[inline]
-    fn deref(&self) -> &[usize] {
-        &self.0.source_file_order
+    pub fn source_file_order(&'static self) -> &'static [usize] {
+        &state_of(self).tables.source_file_order
     }
 }
 
@@ -516,90 +340,24 @@ fn intern_program_str(text: &str) -> &'static str {
     crate::core::Name::from(text).as_str()
 }
 
-/// The binder symbols of a program version (Go: the symbols that the bound
-/// files of the program point to): the binder lineage arena after the
-/// program files are bound (`bind_all`), shared until the lineage changes.
-/// It derefs to the arena.
-// PORT: Go symbols live with their files. Here they are in the program's
-// `VersionTables` (lsshells M2c), so a release frees the copy with the
-// tables, and the lineage chunks of a dead file version go when the last
-// copy lets go (M3d). The guard holds the tables while it lives: keep it
-// only as long as the symbols are read.
-pub struct BoundSymbols(HeldTables);
-
-impl Deref for BoundSymbols {
-    type Target = SymbolArena;
-
-    #[inline]
-    fn deref(&self) -> &SymbolArena {
-        self.0.bound_symbols.get().expect("program is not bound")
-    }
-}
-
 /// The binder symbols of the current program (`prog()`). Panics when it is
-/// not bound (`bind_all`) or released.
+/// not bound (`bind_all`).
+// PORT: Go symbols live with their files. Here they are in the program's
+// `VersionTables`.
 #[must_use]
-pub fn bound_symbols() -> BoundSymbols {
+pub fn bound_symbols() -> &'static SymbolArena {
     bound_symbols_of(prog()).expect("program is not bound")
 }
 
 /// The binder symbols of `program`, or None when it is not bound
-/// (`bind_all`). Panics when it is released and this thread holds no copy
-/// of its tables.
+/// (`bind_all`).
 #[must_use]
-pub fn bound_symbols_of(program: &'static GoProgram) -> Option<BoundSymbols> {
-    let tables = held_tables(program);
-    tables.bound_symbols.get()?;
-    Some(BoundSymbols(tables))
-}
-
-/// Frees the tables of program `id` when no other thread holds them: takes
-/// them from the slot and from this thread's copy.
-/// Takes the tables of program `id` out of its slot and out of this
-/// thread's cache. The caller frees them when it drops the result (other
-/// threads can still hold them).
-fn release_tables(id: u32, state: &ProgramState) -> Option<Arc<VersionTables>> {
-    let slot = match &state.tables {
-        TablesSlot::Version(slot) => slot,
-        TablesSlot::Leaked(_) => return None,
-    };
-    let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let cached = TABLES.with(|cache| {
-        let mut cache = cache.try_borrow_mut().ok()?;
-        cache.as_ref().filter(|(cached, _)| *cached == id)?;
-        cache.take()
-    });
-    // Dropped after the lock and the borrow end.
-    drop(cached);
-    taken
-}
-
-/// A weak handle to the tables of a program version. Tests use it to see
-/// that a release frees them.
-pub struct VersionTablesProbe(std::sync::Weak<VersionTables>);
-
-impl VersionTablesProbe {
-    /// True once no thread holds the tables.
-    #[must_use]
-    pub fn is_freed(&self) -> bool {
-        self.0.strong_count() == 0
-    }
-}
-
-/// A probe of the tables of `program`. None for the program of a
-/// one-program process, or when `program` is released.
-#[must_use]
-pub fn version_tables_probe(program: &'static GoProgram) -> Option<VersionTablesProbe> {
-    let TablesSlot::Version(slot) = &state_of(program).tables else {
-        return None;
-    };
-    let tables = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    Some(VersionTablesProbe(Arc::downgrade(tables.as_ref()?)))
+pub fn bound_symbols_of(program: &'static GoProgram) -> Option<&'static SymbolArena> {
+    state_of(program).tables.bound_symbols.get()
 }
 
 /// Go `SourceFile.IsDefaultLibrary` (read through the program) and
 /// `SourceFile.Metadata` of one program file.
-#[derive(Clone, Debug, PartialEq)]
 struct FileProgramMeta {
     meta_data: SourceFileMetaData,
     is_default_library: bool,
@@ -638,7 +396,7 @@ fn go_frontend() -> Option<Rc<crate::frontend::compiler::NewProgram>> {
     let id = prog().id;
     let frontend = FRONTENDS.with(|frontends| frontends.borrow().get(&id).cloned());
     if frontend.is_none() && with_tables(|tables| tables.go.is_some()) {
-        panic!("the Go frontend program is read on the loading thread only");
+        panic!("the Go frontend program is read on the loading thread only, before its release");
     }
     frontend
 }
@@ -646,7 +404,7 @@ fn go_frontend() -> Option<Rc<crate::frontend::compiler::NewProgram>> {
 /// Runs `f` with the Go frontend data of the current program
 /// (`VersionTables::go`). Panics for a program without a Go frontend, which has
 /// none.
-fn with_go<R>(f: impl FnOnce(&go_frontend::GoSharedState) -> R) -> R {
+fn with_go<R>(f: impl FnOnce(&'static go_frontend::GoSharedState) -> R) -> R {
     with_tables(|tables| {
         f(tables
             .go
@@ -665,187 +423,20 @@ fn with_go<R>(f: impl FnOnce(&go_frontend::GoSharedState) -> R) -> R {
 // Loading
 // ---------------------------------------------------------------------------
 
-/// The binder lineage: the symbol arena of every file version bound so
-/// far, in any program version. Ids only grow and are never used again, so
-/// the symbol ids of a file version stay valid in every program that shares
-/// the file (Go `SourceFile.BindOnce`).
-///
-/// lsshells M3d: a freeable file version (`ast::FileVersion`) binds into
-/// whole chunks of its own (`add_file`), and the lineage keeps their range.
-/// After the version dies, the next use of the lineage frees those chunks
-/// (`free_dead`): its ids become holes, and a read of one panics. Each
-/// thread then frees its `get_symbol_id` ids of those chunks
-/// (`ast::free_lineage_symbol_ids`). A static file keeps its symbols until
-/// exit. The program copies (`VersionTables::bound_symbols`) and checker
-/// arenas that share a freed chunk keep it until they drop. (The API's
-/// checkers caught up, `catch_up_checker`; DEL-001 deleted it with the API.)
-///
-/// apisym1c: each bind and free makes a new generation
-/// (`SymbolArena::lineage_seen`), so a checker can tell when its copy is
-/// older.
-///
-/// edleak3: a program's copy is the lineage arena itself, shared
-/// (`bind_all`); the next change of the lineage copies it first
-/// (`symbols_mut`, `Arc::make_mut`). So the lineage and its newest program
-/// keep one chunk list between edits, not two.
-struct Lineage {
-    symbols: Arc<SymbolArena>,
-    /// The arena range of each freeable file version bound here, by file
-    /// id, until the version dies, with its symbol indexes.
-    freeable: FxHashMap<usize, (ArenaMark, ArenaMark, std::ops::Range<usize>)>,
-    /// `ast::dead_file_versions` when `free_dead` last looked.
-    seen_dead: usize,
-    /// The ranges freed so far, in order (`LineageSeen::freed`).
-    // PERF: one entry per dead file version (32 bytes), as
-    // `ast::free_lineage_symbol_ids` keeps one per edit.
-    freed: Vec<(ArenaMark, ArenaMark)>,
-}
-
-static LINEAGE: Mutex<Option<Lineage>> = Mutex::new(None);
-
-/// Runs `f` with the binder lineage locked, after it frees the chunks of
-/// the file versions that died since its last use.
-// PORT: a dying `FileVersion` does not lock the lineage: it can drop on a
-// thread that holds the lock (the last pin of a dead version can drop in a
-// bind). So the lineage frees its chunks here, at the next bind, and they
-// stay one edit longer.
-fn with_lineage<R>(f: impl FnOnce(&mut Lineage) -> R) -> R {
-    let mut lineage = LINEAGE.lock().unwrap_or_else(PoisonError::into_inner);
-    let lineage = lineage.get_or_insert_with(|| Lineage {
-        symbols: Arc::new(SymbolArena::new()),
-        freeable: FxHashMap::default(),
-        seen_dead: 0,
-        freed: Vec::new(),
-    });
-    lineage.free_dead();
-    f(lineage)
-}
-
-impl Lineage {
-    /// The lineage arena to change: a copy of it when a program still
-    /// shares it (`bind_all`).
-    fn symbols_mut(&mut self) -> &mut SymbolArena {
-        Arc::make_mut(&mut self.symbols)
-    }
-
-    /// Frees the chunks of the freeable versions that died since the last
-    /// call.
-    // PERF: one atomic load when no version died.
-    fn free_dead(&mut self) {
-        if crate::ast::dead_file_versions() == self.seen_dead {
-            return;
-        }
-        let (dead, seen) = crate::ast::dead_files_since(self.seen_dead);
-        self.seen_dead = seen;
-        let freed = self.freed.len();
-        for file in dead {
-            if let Some((start, end, symbols)) = self.freeable.remove(&file) {
-                self.symbols_mut().free_range(start, end);
-                self.freed.push((start, end));
-                crate::ast::free_lineage_symbol_ids(file, symbols);
-            }
-        }
-        if self.freed.len() != freed {
-            self.changed();
-        }
-    }
-
-    /// Starts a new generation after a bind or a free; copies made from now
-    /// on keep it.
-    fn changed(&mut self) {
-        let generation = self.symbols.lineage_seen().generation + 1;
-        let freed = self.freed.len();
-        self.symbols_mut()
-            .set_lineage_seen(LineageSeen { generation, freed });
-    }
-
-    /// Runs `add`, which adds the symbols and tables of file `file` to the
-    /// lineage. A freeable version (`freeable`) starts and ends on chunk
-    /// starts (`SymbolArena::end_chunk`), so its chunks hold no other
-    /// symbols, and its range is kept for `free_dead`. Its ids and the ids
-    /// of the files after it move to the chunk start; a static file binds
-    /// as before.
-    fn add_file<R>(
-        &mut self,
-        file: usize,
-        freeable: bool,
-        add: impl FnOnce(&mut SymbolArena) -> R,
-    ) -> R {
-        // Checkers copy the lineage; publish what the file added, so they
-        // share it (`SymbolArena::freeze_since` and `share_since`).
-        let arena = self.symbols_mut();
-        if !freeable {
-            let mark = arena.mark();
-            let result = add(arena);
-            arena.freeze_since(mark);
-            self.changed();
-            return result;
-        }
-        arena.end_chunk();
-        let start = arena.mark();
-        let first = arena.symbol_count();
-        let result = add(arena);
-        arena.end_chunk();
-        arena.share_since(start);
-        let entry = (start, arena.mark(), first..arena.symbol_count());
-        self.freeable.insert(file, entry);
-        self.changed();
-        result
-    }
-
-    /// Go `binder.BindSourceFile` into the lineage (`bind_source_file`),
-    /// with the chunks of a freeable version kept apart (`add_file`). A
-    /// file that is bound already is skipped.
-    fn bind(&mut self, file: Node) {
-        let freeable = {
-            let go_file = crate::ast::go_file(file.file_index());
-            if go_file.file_bind.get().is_some() {
-                return;
-            }
-            go_file.version().is_some()
-        };
-        self.add_file(file.file_index(), freeable, |symbols| {
-            bind_source_file(file, symbols);
-        });
-    }
-}
-
-/// The lineage chunks that hold symbols or tables, after the chunks of the
-/// dead file versions are freed. Tests use it (lsshells M3d).
-#[must_use]
-pub fn lineage_live_chunks() -> usize {
-    with_lineage(|lineage| lineage.symbols.live_chunk_count())
-}
-
 // Go: compiler/program.go:600 BindSourceFiles
-// PORT: Go binds files into per-file symbol tables. Here every file binds
-// into the shared `LINEAGE` arena, and the program's binder symbols
-// (`bound_symbols`, in its `VersionTables`) are that arena after the
-// program files are bound (shared until the lineage changes).
-// `Checker::new` uses the same initializer, so the first of the two to run
-// binds. The files bind as in Go with `--singleThreaded`, last-queued-first
-// (`bind_files_last_queued_first`, D-005). A file that an earlier program
-// version bound is not bound again. The binds give no symbol ids; the ids
-// that Go's binds give come after them (`give_private_name_class_ids`).
+// PORT: Go binds files into per-file symbol tables. Here the files of a
+// program bind into one arena, the program's binder symbols (`bound_symbols`,
+// in its `VersionTables`). `Checker::new` uses the same initializer, so the
+// first of the two to run binds. The files bind as in Go with
+// `--singleThreaded`, last-queued-first (`bind_files_last_queued_first`,
+// D-005). The binds give no symbol ids; the ids that Go's binds give come
+// after them (`give_private_name_class_ids`).
 pub fn bind_all() {
     let program = prog();
-    let tables = held_tables(program);
-    tables.bound_symbols.get_or_init(|| {
-        let unbound: Vec<Node> = program
-            .source_files()
-            .filter(|file| file.file_bind.get().is_none())
-            .map(|file| file.root)
-            .collect();
-        let symbols = with_lineage(|lineage| {
-            bind_files_last_queued_first(lineage);
-            for file in program.source_files() {
-                lineage.bind(file.root);
-            }
-            // Checkers clone the arena. Each file published what it added
-            // (`Lineage::add_file`).
-            Arc::clone(&lineage.symbols)
-        });
-        give_private_name_class_ids(&symbols, &unbound);
+    state_of(program).tables.bound_symbols.get_or_init(|| {
+        let files: Vec<Node> = program.source_files().map(|file| file.root).collect();
+        let symbols = bind_files_last_queued_first(&files);
+        give_private_name_class_ids(&symbols, &files);
         symbols
     });
 }
@@ -871,32 +462,31 @@ fn give_private_name_class_ids(symbols: &SymbolArena, files: &[Node]) {
 
 /// Go program.go:445 with `--singleThreaded`: `core.singleThreadedWorkGroup`
 /// runs the queued binds last-queued-first (core/workgroup.go:67), so the
-/// files that are not bound yet bind, and trace, in reverse file order. Each
-/// file binds into its own arena, and the arenas join the lineage arena in
-/// file order, so the ids are those of a serial bind in file order.
-fn bind_files_last_queued_first(lineage: &mut Lineage) {
-    let queued: Vec<(Node, bool)> = prog()
-        .source_files()
-        .filter(|file| file.file_bind.get().is_none())
-        .map(|file| (file.root, file.version().is_some()))
-        .collect();
-    let mut bound: Vec<(BoundFile, SymbolArena, bool)> = queued
-        .into_iter()
+/// files bind, and trace, in reverse file order. Each file binds into its own
+/// arena, and the arenas join the program's arena in file order, so the ids
+/// are those of a serial bind in file order.
+fn bind_files_last_queued_first(files: &[Node]) -> SymbolArena {
+    let mut bound: Vec<(BoundFile, SymbolArena)> = files
+        .iter()
         .rev()
-        .map(|(file, freeable)| {
+        .map(|&file| {
             let mut file_symbols = SymbolArena::new_file();
             let bound = bind_source_file_detached(file, &mut file_symbols);
-            (bound, file_symbols, freeable)
+            (bound, file_symbols)
         })
         .collect();
     bound.reverse();
-    for (mut file, file_symbols, freeable) in bound {
-        let offsets = lineage.add_file(file.file.file_index(), freeable, |symbols| {
-            symbols.append_file_arena(file_symbols, freeable)
-        });
+    let mut symbols = SymbolArena::new();
+    for (mut file, file_symbols) in bound {
+        // Checkers copy the arena; publish what the file added, so they share
+        // it (`SymbolArena::freeze_since`).
+        let mark = symbols.mark();
+        let offsets = symbols.append_file_arena(file_symbols);
+        symbols.freeze_since(mark);
         file.remap(offsets);
         file.install();
     }
+    symbols
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,82 +652,38 @@ pub fn install_new_program(
     go_frontend::install_new_program(opts)
 }
 
-/// Go `compiler.NewProgram` for a multi-program process (watch, language
-/// server, tests), with the Go frontend. It loads a new program version and
-/// does not make it current: read it inside `core::enter_program`. Call it
-/// on the loading thread, which keeps the frontend and the checker of the
-/// version. The version is leaked; `release_program` frees its checker.
+/// Go `compiler.NewProgram` for a multi-program process (tests), with the Go
+/// frontend. It loads a new program version and does not make it current:
+/// read it inside `core::enter_program`. Call it on the loading thread, which
+/// keeps the frontend and the checker of the version. The version is leaked;
+/// `release_program` frees its checker.
 pub fn try_load_version(input: ProgramInput) -> Result<&'static GoProgram, String> {
     go_frontend::try_load_version(input, false)
 }
 
 /// `try_load_version`, and checks the version's include processor
 /// diagnostics against the frontend's when they are built (a panic
-/// otherwise), as `update_program_version_checked` does. A debug build
-/// checks every version so.
+/// otherwise). A debug build checks every version so.
 pub fn try_load_version_checked(input: ProgramInput) -> Result<&'static GoProgram, String> {
     go_frontend::try_load_version(input, true)
 }
 
-/// Go `Program.UpdateProgram`: a new version of `old` after an edit of
-/// `changed_file` (a file name, relative to the current directory or
-/// absolute). It reads `changed_file` from disk again. When the edit keeps
-/// the imports and references, the new version shares every other file
-/// version with `old` and the second value is true. Else every file is
-/// parsed again. `old` stays usable. Loading thread only. In a process that
-/// frees file versions (`ast::set_editor_process`), each new parse of a path
-/// that was published before is a freeable file version (lsshells M3b), as
-/// in the language server and `tsc --watch`.
-pub fn update_program_version(
-    old: &'static GoProgram,
-    changed_file: &str,
-) -> (&'static GoProgram, bool) {
-    go_frontend::update_program_version(old, changed_file, false)
-}
-
-/// `update_program_version`, and checks the new version: when it replaces
-/// files of `old` in place, its tables are built again from its files alone
-/// and must equal the reused ones, and its include processor diagnostics
-/// must equal the frontend's when they are built (a panic otherwise). A
-/// debug build checks every version so; the `multiprog` test driver asks
-/// for it with `--check-version-tables`.
-pub fn update_program_version_checked(
-    old: &'static GoProgram,
-    changed_file: &str,
-) -> (&'static GoProgram, bool) {
-    go_frontend::update_program_version(old, changed_file, true)
-}
-
-/// Go `compiler.NewProgram` and `Program.UpdateProgram` for a
-/// multi-program process whose caller builds the frontend program `np`
-/// itself (the language server, watch mode). It builds the Go files of the
-/// stores that `np` parsed, publishes them and makes the program version of
-/// `np`. It does not make it current: read it inside `core::enter_program`.
-/// `previous` is the version that `np` was updated from, if it is still
-/// loaded; the new version shares its copies of unchanged frontend data.
-/// Call it on the loading thread, after `np` is built with no current
-/// program.
+/// Go `compiler.NewProgram` for a multi-program process whose caller builds
+/// the frontend program `np` itself (the test harness). It builds the Go
+/// files of the stores that `np` parsed, publishes them and makes the program
+/// version of `np`. It does not make it current: read it inside
+/// `core::enter_program`. Call it once for `np`, on the loading thread, after
+/// `np` is built with no current program. `Err` when a file of `np` is
+/// already published: each program loads its own files (D-052).
 pub fn new_program_version(
     np: &Rc<crate::frontend::compiler::NewProgram>,
-    previous: Option<&'static GoProgram>,
-) -> &'static GoProgram {
-    go_frontend::new_program_version(np, previous)
-}
-
-/// Gives each new parse of `np` of a path that this thread published
-/// before a `FileVersion` (`ast::freeable_path`), so the publish of its
-/// program version makes it a freeable file version, freed with its last
-/// holder (`ast/file_version.rs`). Call it on the loading thread before
-/// `new_program_version(np, ..)`. Does nothing while
-/// `ast::free_file_versions` is off. `tsc --watch` calls it for each build.
-pub(crate) fn mark_freeable_parses(np: &crate::frontend::compiler::NewProgram) {
-    go_frontend::mark_freeable_parses(np);
+) -> Result<&'static GoProgram, String> {
+    go_frontend::new_program_version(np)
 }
 
 /// Records a source file that this thread parsed outside a program load
-/// (the language server parse cache). When a program version publishes
-/// the file's store but does not include the file, the store still gets
-/// the file's Go file (parser fields), so a later version can share it.
+/// (test fixtures). When a publish reaches the file's store, the store gets
+/// the file's Go file (parser fields).
 pub fn note_parsed_source_file(file: &Rc<crate::frontend::parser::ParsedSourceFile>) {
     go_frontend::note_parsed_source_file(file);
 }
@@ -1152,25 +698,14 @@ pub fn publish_parsed_files(cwd: &str) {
 }
 
 /// Frees what the loading thread keeps for `program`: it drops the checker,
-/// with its synthetic flow nodes, and frees the synthetic nodes that this
-/// thread made while the program was current (`program_checker`), removes the
-/// frontend program from this thread and takes the program tables
-/// (`VersionTables`), which are freed when nothing else holds them. Do not
-/// use `program` after this: a read of its tables panics. The frontend
-/// program is freed with its last `Rc` holder. The `GoProgram` and the
-/// static file versions stay leaked; a freeable file version is freed with
-/// its last holder (`ast/file_version.rs`). Panics when `program` is current
-/// on this thread.
+/// with its synthetic flow nodes, frees the synthetic nodes that this thread
+/// made while the program was current (`program_checker`), removes the
+/// frontend program from this thread and frees this thread's ids of the
+/// binder symbols. Do not use `program` after this. The frontend program is
+/// freed with its last `Rc` holder. The `GoProgram`, its tables and the
+/// static file versions stay leaked. Panics when `program` is current on this
+/// thread.
 pub fn release_program(program: &'static GoProgram) {
-    drop(release_program_later(program));
-}
-
-/// `release_program` that frees the frontend program and the tables only
-/// when the result drops. The language server kept the result until it had
-/// sent the answer (`ls_program::release_now`), so these frees were not in
-/// the answer time. The checker and its synthetic nodes go at once, as in
-/// `release_program`.
-pub fn release_program_later(program: &'static GoProgram) -> ReleasedProgram {
     assert!(
         !try_prog().is_some_and(|current| std::ptr::eq(current, program)),
         "program {} is released while it is current",
@@ -1179,34 +714,13 @@ pub fn release_program_later(program: &'static GoProgram) -> ReleasedProgram {
     drop(CHECKERS.with(|checkers| checkers.borrow_mut().remove(&program.id)));
     crate::ast::free_synthetic_owner(program.id);
     // The map borrow ends before the frontend program can be freed.
-    let frontend = FRONTENDS.with(|frontends| frontends.borrow_mut().remove(&program.id));
-    let tables = program
+    drop(FRONTENDS.with(|frontends| frontends.borrow_mut().remove(&program.id)));
+    let symbols = program
         .state
         .get()
-        .and_then(|state| release_tables(program.id, state));
-    ReleasedProgram {
-        _frontend: frontend,
-        _tables: tables,
-    }
-}
-
-/// What a released program version keeps until it drops: its frontend
-/// program (freed here when no other holder has it) and its tables (freed
-/// when nothing else holds them). The version cannot be read in the
-/// meantime: its slot is empty.
-#[must_use = "dropping it frees the released program at once"]
-pub struct ReleasedProgram {
-    _frontend: Option<Rc<crate::frontend::compiler::NewProgram>>,
-    _tables: Option<Arc<VersionTables>>,
-}
-
-impl Drop for ReleasedProgram {
-    // lsshells M3b: this thread drops its file version pins, so a freeable
-    // file version of the released program dies with its other holders (the
-    // fields below, the parse cache entry). The live versions are pinned
-    // again when they are read.
-    fn drop(&mut self) {
-        crate::ast::release_file_version_pins();
+        .and_then(|state| state.tables.bound_symbols.get());
+    if let Some(symbols) = symbols {
+        crate::ast::forget_binder_symbol_ids(symbols.binder_key());
     }
 }
 
@@ -1246,48 +760,14 @@ pub fn options() -> Arc<CompilerOptions> {
     Arc::clone(&prog().options)
 }
 
-/// A module resolution of the current program (`get_resolved_module`).
-// PERF (chkport1): the leaked tables of a one-program process live to the
-// end, so their resolution is borrowed with no reference count change. A
-// program version gives a copy of the `Arc`.
-pub enum ResolvedModuleRef {
-    Static(&'static ResolvedModule),
-    Shared(Arc<ResolvedModule>),
-}
-
-impl Deref for ResolvedModuleRef {
-    type Target = ResolvedModule;
-
-    #[inline]
-    fn deref(&self) -> &ResolvedModule {
-        match self {
-            ResolvedModuleRef::Static(module) => module,
-            ResolvedModuleRef::Shared(module) => module,
-        }
-    }
-}
-
 // Go: compiler/program.go:649 GetResolvedModule
 // PERF: the stored resolution is shared, not copied.
 pub fn get_resolved_module(
     file: Node,
     module_reference: &str,
     mode: ResolutionMode,
-) -> Option<ResolvedModuleRef> {
-    if let TablesSlot::Leaked(tables) = &state().tables {
-        let go = tables
-            .go
-            .as_ref()
-            .expect("Go frontend data of a program without a Go frontend");
-        return go
-            .get_resolved_module(file, module_reference, mode)
-            .map(|module| ResolvedModuleRef::Static(module));
-    }
-    with_go(|go| {
-        go.get_resolved_module(file, module_reference, mode)
-            .cloned()
-    })
-    .map(ResolvedModuleRef::Shared)
+) -> Option<&'static ResolvedModule> {
+    with_go(|go| go.get_resolved_module(file, module_reference, mode)).map(|module| &**module)
 }
 
 // Go: compiler/program.go:658 GetResolvedModuleFromModuleSpecifier
@@ -1299,7 +779,7 @@ pub fn get_resolved_module_from_module_specifier(
         panic!("moduleSpecifier must be a StringLiteralLike");
     }
     let mode = get_mode_for_usage_location(file, module_specifier);
-    get_resolved_module(file, module_specifier.text(), mode).map(|module| (*module).clone())
+    get_resolved_module(file, module_specifier.text(), mode).cloned()
 }
 
 // Go: compiler/program.go:1776 GetSourceFileMetaData
@@ -1428,9 +908,8 @@ thread_local! {
 // files, their paths and the package redirects of a program do not change after
 // load, and one program's resolvers give one path for a name, so a name
 // always gives the same file. The checker asks again on each alias and
-// default-import check. Another program version can give another file (an
-// edited file has a new id), so the memo is emptied when the current
-// program changes.
+// default-import check. Another program gives another file, so the memo is
+// emptied when the current program changes.
 pub fn get_source_file_for_resolved_module(resolved: &ResolvedModule) -> Node {
     let file_name = resolved.resolved_file_name.as_str();
     let program = prog().id;
@@ -1482,8 +961,8 @@ pub fn get_packages_map() -> Arc<FxHashMap<String, bool>> {
 // Go: compiler/program.go:680 packagesMapOnce (the func it runs)
 // Go: checker/utilities.go:1801 getPackagesMap (the same body)
 // PORT: Go ranges over `GetResolvedModules()`, the program's own map. With
-// the Go frontend that is the version's map in `GoSharedState`, borrowed,
-// so no owned copy of every resolution stays with the version. An alias
+// the Go frontend that is the map in `GoSharedState`, borrowed, so no owned
+// copy of every resolution stays with the program. An alias
 // resolver program (no resolutions) uses `get_resolved_modules`. The result
 // does not depend on the order: each value is an OR.
 fn packages_map(tables: &VersionTables) -> FxHashMap<String, bool> {
@@ -1538,11 +1017,10 @@ thread_local! {
 /// The checker of the current program, made first when it has none: the
 /// program binds (Go `NewChecker` binds the program), the include processor
 /// diagnostics are built (Go builds them at their first read, which comes
-/// after that bind), and the checker is made. A program version that a
-/// release can free owns the synthetic nodes that this thread makes while
-/// it is current from then on, so the release frees them
-/// (`release_program`); the program of a one-program process is never
-/// released.
+/// after that bind), and the checker is made. A program version owns the
+/// synthetic nodes that this thread makes while it is current from then on,
+/// so the release frees them (`release_program`); the program of a
+/// one-program process is never released.
 fn program_checker() -> Rc<RefCell<Checker>> {
     let program = prog();
     if let Some(checker) = CHECKERS.with(|checkers| checkers.borrow().get(&program.id).cloned()) {
@@ -1567,13 +1045,9 @@ fn program_checker() -> Rc<RefCell<Checker>> {
 }
 
 /// True for a program version that `release_program` can free: not the
-/// program of a one-program process (`install_new_program`), whose tables
-/// are leaked.
+/// program of a one-program process (`install_new_program`).
 fn is_releasable(program: &'static GoProgram) -> bool {
-    !matches!(
-        program.state.get().map(|state| &state.tables),
-        None | Some(TablesSlot::Leaked(_))
-    )
+    program.state.get().is_some_and(|state| !state.one_program)
 }
 
 // PORT: replaces Go's checker mutex. Lends the checker of the current
@@ -1682,7 +1156,7 @@ pub fn get_syntactic_diagnostics(source_file: Node) -> Vec<Diagnostic> {
 
 // Go: compiler/program.go:816 GetBindDiagnostics
 // PORT: Go binds one file when given one. The Rust binder binds every file
-// into one shared arena, so this always binds all files.
+// of the program into one arena, so this always binds all files.
 pub fn get_bind_diagnostics(source_file: Node) -> Vec<Diagnostic> {
     bind_all();
     collect_diagnostics(source_file, &mut |file| {
@@ -2444,7 +1918,6 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .collect();
-            drop(symbols);
             drop(scope);
             release_program(program);
             names
@@ -2508,8 +1981,13 @@ mod tests {
                 .map(|file| get_semantic_diagnostics(file.root).len())
                 .sum();
             let flow = with_checker(|checker| Rc::downgrade(&checker.synthetic_flows[0]));
+            let binder_key = bound_symbols().binder_key();
             drop(scope);
             assert!(messages > 0, "the check reports the object literals");
+            assert!(
+                crate::ast::has_binder_symbol_ids(binder_key),
+                "the check gave binder symbols ids"
+            );
             let checked = crate::ast::synthetic_live_slot_count();
             assert!(checked > slots, "the check made synthetic nodes");
             release_program(program);
@@ -2522,6 +2000,10 @@ mod tests {
                 "the release frees the checker's nodes: {slots}, {checked}, {released}"
             );
             assert!(flow.upgrade().is_none(), "the release frees the flow nodes");
+            assert!(
+                !crate::ast::has_binder_symbol_ids(binder_key),
+                "the release frees the ids of the binder symbols"
+            );
             assert_eq!(kept.text(), "kept", "the thread keeps its own entries");
         })
         .join()
@@ -2529,8 +2011,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // DEL-006: the program of a one-program process (leaked tables) is
-    // never released, so its checker opens no owner (`is_releasable`).
+    // DEL-006: the program of a one-program process is never released, so
+    // its checker opens no owner (`is_releasable`).
     #[test]
     fn a_one_program_process_program_is_not_releasable() {
         let shell = |one_program: bool| -> &'static GoProgram {
@@ -2542,10 +2024,13 @@ mod tests {
             let state = ProgramState {
                 cwd: "/",
                 use_case_sensitive_file_names: true,
-                tables: TablesSlot::new(
-                    VersionTables::new(Vec::new(), std::iter::empty()),
-                    one_program,
-                ),
+                tables: Box::leak(Box::new(VersionTables::from_parts(
+                    Vec::new(),
+                    Vec::new(),
+                    FxHashMap::default(),
+                    Vec::new(),
+                ))),
+                one_program,
             };
             assert!(program.state.set(state).is_ok());
             program
@@ -2631,7 +2116,6 @@ mod tests {
                     .flat_map(|file| get_semantic_diagnostics(file.root))
                     .map(|d| format_diagnostic(&d))
                     .collect();
-                drop(symbols);
                 drop(scope);
                 release_program(program);
                 (classes, messages, start)

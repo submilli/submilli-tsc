@@ -256,9 +256,8 @@ impl FileIncludeReason {
     }
 
     // Go: fileInclude.go:148 (*FileIncludeReason).toDiagnostic
-    // ts#64519: the diagnostic is cached by the program, not by the reason,
-    // so a program that shares the reasons (`ReuseProgram`) computes its
-    // own. PORT: Go returns the cached pointer; this returns a copy.
+    // ts#64519: the diagnostic is cached by the program, not by the reason.
+    // PORT: Go returns the cached pointer; this returns a copy.
     // ts#64159: a relative file name is relative to `relative_to` (Go
     // `relativeTo`, fileInclude.go:148), not to the program's directory:
     // `explain_files` passes the system current directory, a processing

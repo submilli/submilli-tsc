@@ -12,16 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // includeProcessor (ts#64519: the processed files keep the reasons and the
 // processing diagnostics, and each program has its own includeProcessor
 // with the caches)
-// PORT: one struct holds both. The processed files hold it, and its `Clone`
-// (`ReuseProgram`) shares the reasons and the diagnostics and starts the
-// caches empty, which is the Go split.
+// PORT: one struct holds both. The processed files hold it.
 // PORT: Go `collections.SyncMap` caches are `RefCell` maps (single thread).
 // Maps keyed by `*FileIncludeReason` use the `Rc` pointer as the key, like
 // Go pointer keys. Go `sync.Once` values are `OnceCell`.
 #[derive(Default)]
 pub struct IncludeProcessor {
-    /// Shared by the program versions that `UpdateProgram` makes, as in Go.
-    pub file_include_reasons: Rc<FileIncludeReasons>,
+    pub file_include_reasons: FileIncludeReasons,
     pub processing_diagnostics: Vec<Rc<ProcessingDiagnostic>>,
     // PORT: Go `checkSourceFilesBelongToPath` appends processing diagnostics
     // from `CommonSourceDirectory`, which takes `&self` here. They are kept
@@ -73,7 +70,7 @@ pub struct IncludeProcessor {
 // `map_for_tests` (Go `GetIncludeReasons`, "Testing only"). The test
 // `whole_include_reasons_map_readers` fails when a new reader in `src`
 // takes it.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct FileIncludeReasons(FxHashMap<Path, Vec<Rc<FileIncludeReason>>>);
 
 impl FileIncludeReasons {
@@ -111,21 +108,6 @@ pub struct IncludeReasonDiagnosticKey {
     pub relative_file_name: bool,
     // ts#64159 (includeprocessor.go:34)
     pub relative_to: String,
-}
-
-// PORT: Go `ReuseProgram` copies `processedFiles` (the reasons and the
-// processing diagnostics) and gives the new program an empty
-// `includeProcessor` (ts#64519). A clone shares the reasons and the
-// diagnostics, and its caches start empty.
-impl Clone for IncludeProcessor {
-    fn clone(&self) -> Self {
-        IncludeProcessor {
-            file_include_reasons: self.file_include_reasons.clone(),
-            processing_diagnostics: self.processing_diagnostics.clone(),
-            late_processing_diagnostics: self.late_processing_diagnostics.clone(),
-            ..IncludeProcessor::default()
-        }
-    }
 }
 
 impl IncludeProcessor {
@@ -448,7 +430,6 @@ mod tests {
             found,
             [
                 // Its unit test include_reason_diagnostics_are_program_local.
-                "frontend/compiler/file_loader.rs get_include_reasons",
                 "frontend/compiler/file_loader.rs get_include_reasons",
                 // Program::get_include_reasons (Go "Testing only").
                 "frontend/compiler/program_lookup.rs map_for_tests",

@@ -6,14 +6,8 @@
 //! file of a released program). Here a static published file store is
 //! leaked (`ast/store.rs`), so its id stays readable. A `FileVersion` gives
 //! a file version the Go lifetime:
-//! - its parse holds it (`ParsedSourceFile::version`), so each frontend
-//!   program (`NewProgram`) and each parse cache entry that has the parse
-//!   holds it;
-//! - the tables of each program version that has the file hold it
-//!   (`program::VersionTables`);
-//! - a thread that reads it pins it (`with_file_version`, `PINS`) until the
-//!   next program release, or the next release of a source file lease that
-//!   held the last parse holder (`release_file_version_pins`), or its end;
+//! - a thread that reads it pins it (`with_file_version`, `PINS`) until a
+//!   pin release (`release_file_version_pins`) or its end;
 //! - a `FileRef` guard holds it while the guard lives;
 //! - the registry here keeps only a `Weak`.
 //!
@@ -36,10 +30,8 @@
 //! of the file is a scoped read of the pinned version
 //! (`ast::with_scoped_store_node`), and a list of its node data is a handle
 //! (`ast::StoreList`) that is read at each use.
-//! M3d: the binder lineage binds the version into symbol and table chunks
-//! of its own. After the version dies, the next bind frees them
-//! (`program::Lineage`), and each program copy of the lineage lets go of
-//! them when its release frees its tables (M2c, `program::bound_symbols`).
+//! No program file has a version since program versions share no file
+//! (ARC-009): a program owns its files, and ARC-003 deletes this module.
 //! When the last holder lets go, the version is dead: its id goes to
 //! `DEAD_FILES` and leaves the registry, its store and `GoFile` are freed,
 //! and each per-file thread-local
@@ -65,19 +57,10 @@
 //! release bins. A debug test build checks each `file_block` read.
 //!
 //! Freeable rule (`free_file_versions`, `freeable_path`): only a parse of
-//! a path that a publish on this thread published before, in a language
-//! server or API process (the parse cache, project/parsecache.rs) or a
-//! `tsc --watch` or `tsc -b --watch` process (each build,
-//! `program::mark_freeable_parses`; watchfree1). An API source file lease
-//! notes its path before its parse (apimem1 fix C,
-//! `project::SnapshotHost::acquire_source_file`), so the first version of a
-//! leased path gets one. So the first publish, the first version of each
-//! file (but a leased one) and every other CLI publish never get a
-//! `FileVersion`.
-//! A process that turns it on (`set_editor_process`, the `multiprog` test
-//! driver with `--free-file-versions`) has
-//! `program::update_program_version` apply the same rule to its new parses
-//! (the compiler host opens the freeable parse scope for them, M3c).
+//! a path that a publish on this thread published before, in a process that
+//! turns it on (`set_editor_process`, the `multiprog` test driver with
+//! `--owned-nodes`). The compiler host opens the freeable parse scope for
+//! such a parse (M3c).
 
 use super::store::VersionStore;
 use crate::prelude::*;
@@ -87,8 +70,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-/// The owner of one freeable file version. It is `Send + Sync`, as the
-/// program version's tables that hold it.
+/// The owner of one freeable file version. It is `Send + Sync`.
 pub struct FileVersion {
     /// The file id (the store id).
     file: usize,
@@ -117,9 +99,7 @@ impl std::fmt::Debug for FileVersion {
 }
 
 impl FileVersion {
-    /// The owner of file version `file`, registered in the registry. The
-    /// language server parse cache and `program::mark_freeable_parses`
-    /// make it (`freeable_path`).
+    /// The owner of file version `file`, registered in the registry.
     pub fn new(file: usize) -> Arc<Self> {
         let version = Arc::new(FileVersion {
             file,
@@ -130,7 +110,6 @@ impl FileVersion {
             identifiers: OnceLock::new(),
         });
         lock(&VERSIONS).insert(file, Arc::downgrade(&version));
-        MADE.fetch_add(1, Ordering::Relaxed);
         version
     }
 
@@ -204,16 +183,9 @@ static DEAD_FILES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// length has nothing to forget.
 static DEAD_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// The number of file versions made in this process.
-static MADE: AtomicUsize = AtomicUsize::new(0);
-
 /// Set by `set_editor_process`: this process frees file versions, as the
 /// language server and the API did until DEL-001.
 static EDITOR_PROCESS: AtomicBool = AtomicBool::new(false);
-
-/// Set by `Watcher::start` and `Orchestrator::start`: this process runs
-/// `tsc --watch`, with or without `--build`.
-static WATCH_PROCESS: AtomicBool = AtomicBool::new(false);
 
 /// Set when the first freeable version is published. Until then a registry
 /// read (`with_version_store` in `ast/store.rs`) never looks for a version.
@@ -231,32 +203,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `free_file_versions` and owned nodes are on, as in a language server or
 /// API process (`project::new_session` and `api::new_standalone_session`
 /// called it until DEL-001). The `multiprog` test driver calls it with
-/// `--free-file-versions`.
+/// `--owned-nodes`.
 pub fn set_editor_process() {
     EDITOR_PROCESS.store(true, Ordering::Relaxed);
 }
 
-/// Marks this process as a `tsc --watch` process (with or without
-/// `--build`), where `free_file_versions` and owned nodes are on by
-/// default, as in a language server. `Watcher::start` and
-/// `Orchestrator::start` call it before the first build.
-// PORT: not in Go. Go frees an old `*ast.SourceFile` of a watch rebuild
-// with its GC (execute/watcher.go:482, :567). Every tsc command of the
-// go_baselines tests runs in a child process of its own, so the flag never
-// reaches another test.
-pub fn set_watch_process() {
-    WATCH_PROCESS.store(true, Ordering::Relaxed);
-}
-
 /// True in a process where `free_file_versions` and owned nodes are on by
-/// default: a language server or API process (`set_editor_process`) or a
-/// `tsc --watch` process (`set_watch_process`).
+/// default (`set_editor_process`).
 pub(crate) fn frees_file_versions_by_default() -> bool {
-    EDITOR_PROCESS.load(Ordering::Relaxed) || WATCH_PROCESS.load(Ordering::Relaxed)
+    EDITOR_PROCESS.load(Ordering::Relaxed)
 }
 
 /// True when this process frees the file versions that it publishes again:
-/// in a process marked by `set_editor_process` or `set_watch_process` only
+/// in a process marked by `set_editor_process` only
 /// (`frees_file_versions_by_default`).
 pub fn free_file_versions() -> bool {
     frees_file_versions_by_default()
@@ -609,12 +568,8 @@ fn drop_hot() {
 }
 
 /// Drops the pins of this thread and makes every other thread drop its
-/// pins at its next pinned read. A program release calls it
-/// (`program::ReleasedProgram`), so a version that only the released
-/// program read dies with its other holders, and so does the release of a
-/// source file lease that held the last holder of a freeable parse
-/// (`release_file_version_pins_later`). The versions that the live
-/// programs read are pinned again on their next read.
+/// pins at its next pinned read. The versions that are read later are
+/// pinned again on their next read.
 pub fn release_file_version_pins() {
     // Dropped after the borrow ends.
     drop(take_file_version_pins());
@@ -915,12 +870,6 @@ pub fn file_version_probe(node: Node) -> Option<FileVersionProbe> {
     (weak.strong_count() > 0).then_some(FileVersionProbe(weak))
 }
 
-/// The number of file versions made in this process.
-#[must_use]
-pub fn file_versions_made() -> usize {
-    MADE.load(Ordering::Relaxed)
-}
-
 /// The number of dead file versions in this process.
 #[must_use]
 pub fn dead_file_versions() -> usize {
@@ -928,8 +877,7 @@ pub fn dead_file_versions() -> usize {
 }
 
 /// The ids of the file versions that died after the first `seen` dead ones,
-/// in the order they died, and the number of dead versions now. The binder
-/// lineage frees their symbol chunks (`program::Lineage`, lsshells M3d).
+/// in the order they died, and the number of dead versions now.
 pub(crate) fn dead_files_since(seen: usize) -> (Vec<usize>, usize) {
     let dead = lock(&DEAD_FILES);
     (dead[seen.min(dead.len())..].to_vec(), dead.len())

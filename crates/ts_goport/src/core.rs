@@ -1200,81 +1200,39 @@ pub struct Symbol {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Symbol>() == 56);
 
-/// A growable array split into fixed-size chunks that clones share. Index
-/// `i` is value `i % COW_CHUNK_LEN` of chunk `i / COW_CHUNK_LEN`. The values
-/// after the last chunk are the tail, one `Vec` of at most one chunk. A
-/// chunk is owned by this array (written without an atomic operation),
-/// static (a chunk that lives until exit, `freeze_from`), shared with clones
-/// by `Arc` (`share_from`) or freed (`free_chunks`). A clone copies the owned
-/// chunks and the tail, and shares the others. The first write to a static
-/// or full shared chunk takes it back (a copy, unless no clone uses a shared
-/// chunk).
+/// A growable array split into fixed-size chunks. Index `i` is value
+/// `i % COW_CHUNK_LEN` of chunk `i / COW_CHUNK_LEN`. The values after the last
+/// chunk are the tail, one `Vec` of at most one chunk. A chunk is owned by
+/// this array, static (a chunk that lives until exit, `freeze_from`) or a gap
+/// of an interleaved array, which holds nothing. The first write to a static
+/// chunk copies it. A read at or above the length panics (index out of
+/// bounds), as a `Vec` read does.
 ///
-/// An owned or static chunk is always full. Only a shared chunk can hold
-/// fewer values: the tail that `share_from` or `end_chunk` shared. A write
-/// to it keeps it shared, and the next push takes it back as the tail.
-/// So a read at or above the length panics (index out of bounds), as a
-/// `Vec` read does.
-///
-/// Holes (lsshells M3d): `end_chunk` moves the length to the next chunk
-/// start, so the indexes left in the last chunk hold no value, and
-/// `free_chunks` frees whole chunks. A hole is in a shared chunk that holds
-/// only the values before it, or in a freed chunk, so a read of a hole
-/// panics. Indexes never move and are never used again.
-///
-/// Interleaved arrays (apisym1c, `new_interleaved`): the binder lineage
-/// puts its values in the even chunks only, and a checker copy of it
-/// (`for_checker`) puts its own values in the odd chunks only. A sealed
-/// chunk is followed by a freed chunk, so the tail keeps its parity. So a
-/// later lineage index is never one of a checker's own, and a checker can
-/// add the chunks that the lineage bound after its copy (`catch_up`), as a
-/// Go checker reads every bound file. In a checker copy, the lineage chunk
-/// that held the copy's last values is an owned chunk padded with default
-/// values: its indexes after those values read as default, not as holes.
+/// Interleaved arrays (`new_interleaved`): the binder arena of a program puts
+/// its values in the even chunks only, and a checker copy of it
+/// (`for_checker`) puts its own values in the odd chunks only. A sealed chunk
+/// is followed by a gap, so the tail keeps its parity. So a checker's own
+/// index is told from a binder index by one bit (`is_own_index`). In a
+/// checker copy, the binder chunk that held the copy's last values is an
+/// owned chunk padded with default values: its indexes after those values
+/// read as default.
 // PERF: an owned or static chunk is a fixed array behind a thin pointer at
 // the same place in the chunk entry, so `get` of one is one bounds test (the
 // chunk list), one kind test and one load, with no branch between the two
 // kinds and no pointer hop. A read of the tail is one bounds test more (its
-// `Vec`), and that test also stops a read at or above the length. Shared and
-// freed chunks (only in the language service) go out of line.
+// `Vec`), and that test also stops a read at or above the length. A read of a
+// gap goes out of line.
 // PERF (apisym1c): the parity is in the index, so `get` does not select a
 // part (a second array cost 0.8 to 2.5 percent instructions in a check).
 #[derive(Debug)]
 pub struct CowChunks<T: 'static> {
     chunks: Vec<Chunk<T>>,
-    /// The values from index `chunks.len() * COW_CHUNK_LEN` on. Empty, with
-    /// no capacity, while the length is inside the last chunk (a partial
-    /// shared chunk).
+    /// The values from index `chunks.len() * COW_CHUNK_LEN` on.
     tail: Vec<T>,
     len: usize,
-    /// Each sealed chunk is followed by a freed chunk (`new_interleaved`).
+    /// Each sealed chunk is followed by a gap (`new_interleaved`).
     interleaved: bool,
 }
-
-/// A clone copies the owned chunks and the tail, and shares the others
-/// (`CowChunks`). Its chunk list has `CLONE_CHUNK_ROOM` more entries of
-/// room, so the next pushes do not grow it.
-// PERF (edleak3): the binder lineage is a clone after each change that a
-// program shares (`program::Lineage::symbols_mut`). A clone with no room
-// doubled its chunk list at the first new chunk, and the programs then kept
-// those lists with up to half of them unused.
-impl<T: Clone> Clone for CowChunks<T> {
-    fn clone(&self) -> Self {
-        let mut chunks = Vec::with_capacity(self.chunks.len() + CLONE_CHUNK_ROOM);
-        chunks.extend(self.chunks.iter().cloned());
-        Self {
-            chunks,
-            tail: self.tail.clone(),
-            len: self.len,
-            interleaved: self.interleaved,
-        }
-    }
-}
-
-/// The room of a cloned chunk list (`CowChunks::clone`): the chunks of a few
-/// edited file versions (an edit of a query-core file adds about 8 symbol
-/// chunks and 6 table chunks, the odd chunks included).
-const CLONE_CHUNK_ROOM: usize = 64;
 
 const COW_CHUNK_SHIFT: usize = 8;
 const COW_CHUNK_LEN: usize = 1 << COW_CHUNK_SHIFT;
@@ -1286,9 +1244,9 @@ type ChunkValues<T> = [T; COW_CHUNK_LEN];
 enum Chunk<T: 'static> {
     /// Read in place (`get` tests for this kind once). Always full.
     Fixed(Fixed<T>),
-    /// Only the first `len()` indexes hold values.
-    Shared(Arc<Vec<T>>),
-    Freed,
+    /// An odd chunk of an interleaved array, or an even chunk of a checker
+    /// copy past the binder values. It holds nothing.
+    Gap,
 }
 
 // PERF: the two kinds keep the pointer at the same place, so `get` reads
@@ -1321,7 +1279,7 @@ impl<T> Fixed<T> {
 }
 
 impl<T: Clone> Chunk<T> {
-    /// Value `k` for a write. Takes the chunk back first if it is not owned.
+    /// Value `k` for a write. Copies a static chunk first.
     #[inline]
     fn value_mut(&mut self, k: usize) -> &mut T {
         if !matches!(self, Chunk::Fixed(Fixed::Owned(_))) {
@@ -1333,43 +1291,28 @@ impl<T: Clone> Chunk<T> {
         }
     }
 
-    /// `value_mut` of a chunk that is not owned. A static or full shared
-    /// chunk becomes owned. A partial shared chunk stays shared (a copy when
-    /// a clone still uses it), so its holes still panic.
+    /// `value_mut` of a chunk that is not owned: a static chunk becomes
+    /// owned.
     #[cold]
     #[inline(never)]
     fn take_back_value(&mut self, k: usize) -> &mut T {
-        if !matches!(self, Chunk::Shared(values) if values.len() < COW_CHUNK_LEN) {
-            *self = match std::mem::replace(self, Chunk::Freed) {
-                Chunk::Fixed(Fixed::Static(values)) => full_chunk(values.to_vec()),
-                Chunk::Shared(values) => full_chunk(Arc::unwrap_or_clone(values)),
-                Chunk::Fixed(Fixed::Owned(values)) => Chunk::Fixed(Fixed::Owned(values)),
-                Chunk::Freed => panic!("write to a freed chunk"),
-            };
-        }
+        *self = match std::mem::replace(self, Chunk::Gap) {
+            Chunk::Fixed(Fixed::Static(values)) => full_chunk(values.to_vec()),
+            Chunk::Fixed(Fixed::Owned(values)) => Chunk::Fixed(Fixed::Owned(values)),
+            Chunk::Gap => panic!("write to a gap chunk"),
+        };
         match self {
             Chunk::Fixed(Fixed::Owned(values)) => &mut values[k],
-            Chunk::Shared(values) => &mut Arc::make_mut(values)[k],
             _ => unreachable!("chunk was just taken back"),
         }
     }
 
-    /// The values, moved out (or cloned from a chunk that a clone still
-    /// uses).
+    /// The values, moved out (or copied from a static chunk).
     fn into_values(self) -> Vec<T> {
         match self {
             Chunk::Fixed(Fixed::Owned(values)) => Vec::from(values as Box<[T]>),
             Chunk::Fixed(Fixed::Static(values)) => values.to_vec(),
-            Chunk::Shared(values) => Arc::unwrap_or_clone(values),
-            Chunk::Freed => Vec::new(),
-        }
-    }
-
-    fn has_values(&self) -> bool {
-        match self {
-            Chunk::Fixed(_) => true,
-            Chunk::Shared(values) => !values.is_empty(),
-            Chunk::Freed => false,
+            Chunk::Gap => Vec::new(),
         }
     }
 }
@@ -1385,8 +1328,8 @@ impl<T: Clone> CowChunks<T> {
         }
     }
 
-    /// An empty interleaved array (see `CowChunks`): the values of the
-    /// binder lineage, in the even chunks.
+    /// An empty interleaved array (see `CowChunks`): the values of a binder
+    /// arena, in the even chunks.
     #[must_use]
     pub fn new_interleaved() -> Self {
         Self {
@@ -1401,8 +1344,8 @@ impl<T: Clone> CowChunks<T> {
     }
 
     /// The index that the next push gets: the length, or in an interleaved
-    /// array whose tail is full, the start of the chunk after the freed
-    /// chunk that the push puts after the tail (`seal_full_tail`).
+    /// array whose tail is full, the start of the chunk after the gap that
+    /// the push puts after the tail (`seal_full_tail`).
     #[must_use]
     pub fn next_index(&self) -> usize {
         if self.interleaved && self.tail.len() == COW_CHUNK_LEN {
@@ -1413,7 +1356,7 @@ impl<T: Clone> CowChunks<T> {
     }
 
     /// The number of indexes below `next_index` that the array's parity
-    /// holds: in an interleaved binder array, the lineage indexes (even
+    /// holds: in an interleaved binder array, the binder indexes (even
     /// chunks), as `ArenaOffsets` counts them; else `next_index`.
     #[must_use]
     pub fn dense_len(&self) -> usize {
@@ -1448,15 +1391,12 @@ impl<T: Clone> CowChunks<T> {
         self.len += 1;
     }
 
-    /// `push` when the tail has no room: takes a partial shared last chunk
-    /// back as the tail, makes a full tail a chunk, and grows the tail (as
-    /// `Vec::push` does while the array has no chunk, else to one chunk).
+    /// `push` when the tail has no room: makes a full tail a chunk, and
+    /// grows the tail (as `Vec::push` does while the array has no chunk, else
+    /// to one chunk).
     #[cold]
     #[inline(never)]
     fn make_room(&mut self) {
-        if self.len < self.tail_start() {
-            self.take_back_tail();
-        }
         self.seal_full_tail();
         let room = if self.chunks.is_empty() {
             (self.tail.capacity() * 2).clamp(4, COW_CHUNK_LEN)
@@ -1466,25 +1406,14 @@ impl<T: Clone> CowChunks<T> {
         self.tail.reserve_exact(room - self.tail.len());
     }
 
-    /// Moves the values of the last chunk back into the tail: a partial
-    /// shared chunk, which holds the length (a copy when a clone still uses
-    /// it).
-    fn take_back_tail(&mut self) {
-        debug_assert!(self.tail.is_empty(), "a tail after a partial chunk");
-        self.tail = match self.chunks.pop() {
-            Some(Chunk::Shared(values)) => Arc::unwrap_or_clone(values),
-            _ => panic!("write to a freed chunk"),
-        };
-    }
-
-    /// Makes a full tail an owned chunk. In an interleaved array a freed
-    /// chunk follows it, and the length moves to the chunk after that.
+    /// Makes a full tail an owned chunk. In an interleaved array a gap
+    /// follows it, and the length moves to the chunk after that.
     fn seal_full_tail(&mut self) {
         if self.tail.len() == COW_CHUNK_LEN {
             let values = std::mem::take(&mut self.tail);
             self.chunks.push(full_chunk(values));
             if self.interleaved {
-                self.chunks.push(Chunk::Freed);
+                self.chunks.push(Chunk::Gap);
                 self.len = self.tail_start();
             }
         }
@@ -1521,17 +1450,14 @@ impl<T: Clone> CowChunks<T> {
         }
     }
 
-    /// `get` from a shared or freed chunk.
+    /// `get` from a gap.
     #[cold]
     #[inline(never)]
     fn get_other(&self, i: usize) -> &T {
-        match &self.chunks[i >> COW_CHUNK_SHIFT] {
-            Chunk::Shared(values) => &values[i & COW_CHUNK_MASK],
-            _ => panic!("read of freed index {i}"),
-        }
+        panic!("read of index {i}, in a gap chunk")
     }
 
-    /// Takes the chunk back first if it is not owned.
+    /// Copies a static chunk first.
     #[inline]
     pub fn get_mut(&mut self, i: usize) -> &mut T {
         let tail_start = self.tail_start();
@@ -1541,99 +1467,22 @@ impl<T: Clone> CowChunks<T> {
         }
     }
 
-    /// Makes the owned chunks that hold values from index `from` on shared,
-    /// so clones copy none of them. The tail becomes a shared chunk too when
-    /// `from` is in or before its chunk. Pass 0 to share every chunk. Static
-    /// and freed chunks stay as they are.
-    pub fn share_from(&mut self, from: usize) {
-        self.seal_full_tail();
-        let first = from >> COW_CHUNK_SHIFT;
-        for chunk in self.chunks.iter_mut().skip(first) {
-            if matches!(chunk, Chunk::Fixed(Fixed::Owned(_))) {
-                let values = std::mem::replace(chunk, Chunk::Freed).into_values();
-                *chunk = Chunk::Shared(Arc::new(values));
-            }
-        }
-        if !self.tail.is_empty() && first <= self.chunks.len() {
-            let values = std::mem::take(&mut self.tail);
-            self.chunks.push(Chunk::Shared(Arc::new(values)));
-        }
-    }
-
-    /// Leaks the owned chunks from index `from` on, so clones share them
-    /// with no copy and no reference count. Only for values that live until
-    /// exit, which are never freed (`free_chunks`). A later write to one
-    /// copies it (`Chunk::value_mut`) and leaves the leaked chunk. The tail
-    /// stays owned until it is full.
+    /// Leaks the owned chunks from index `from` on, so a checker copy
+    /// (`for_checker`) shares them with no copy and no reference count. Only
+    /// for values that live until exit. A later write to one copies it
+    /// (`Chunk::value_mut`) and leaves the leaked chunk. The tail stays owned
+    /// until it is full.
     pub fn freeze_from(&mut self, from: usize) {
         self.seal_full_tail();
         for chunk in self.chunks.iter_mut().skip(from >> COW_CHUNK_SHIFT) {
             if matches!(chunk, Chunk::Fixed(Fixed::Owned(_))) {
-                let Chunk::Fixed(Fixed::Owned(values)) = std::mem::replace(chunk, Chunk::Freed)
+                let Chunk::Fixed(Fixed::Owned(values)) = std::mem::replace(chunk, Chunk::Gap)
                 else {
                     unreachable!("chunk was just tested")
                 };
                 *chunk = Chunk::Fixed(Fixed::Static(Box::leak(values)));
             }
         }
-    }
-
-    /// Moves the length to the start of the next chunk, so the next value
-    /// starts a new chunk. The indexes left in the last chunk hold no value:
-    /// the tail becomes a shared chunk that holds its values only. Does
-    /// nothing when the length is at a chunk start.
-    ///
-    /// In an interleaved array the next value starts the next chunk of the
-    /// same parity: a freed chunk follows the ended one, and a full tail is
-    /// sealed now.
-    pub fn end_chunk(&mut self) {
-        if self.len & COW_CHUNK_MASK == 0 {
-            if self.interleaved {
-                self.seal_full_tail();
-            }
-            return;
-        }
-        self.share_from(self.len);
-        self.len = self.len.next_multiple_of(COW_CHUNK_LEN);
-        if self.interleaved {
-            self.chunks.push(Chunk::Freed);
-            self.len += COW_CHUNK_LEN;
-        }
-    }
-
-    /// Frees the chunks of the indexes from `from` to `to`, which are chunk
-    /// starts (`end_chunk`). A read of one of these indexes panics and later
-    /// indexes do not move. A clone that shares a freed chunk keeps its
-    /// values until it drops. In an interleaved array only the even chunks
-    /// (the lineage's) are freed: an odd chunk is a checker's own.
-    pub fn free_chunks(&mut self, from: usize, to: usize) {
-        debug_assert!(
-            from & COW_CHUNK_MASK == 0 && to & COW_CHUNK_MASK == 0,
-            "freed indexes {from}..{to} are not whole chunks"
-        );
-        // A tail that pushes filled to a chunk end (`end_chunk` does
-        // nothing there) is a chunk that the range can hold.
-        self.seal_full_tail();
-        let end = (to >> COW_CHUNK_SHIFT).min(self.chunks.len());
-        let first = from.div_ceil(COW_CHUNK_LEN).min(end);
-        let interleaved = self.interleaved;
-        for (position, chunk) in self.chunks.iter_mut().enumerate().take(end).skip(first) {
-            if !interleaved || position % 2 == 0 {
-                *chunk = Chunk::Freed;
-            }
-        }
-    }
-
-    /// The number of chunks that hold values (freed chunks do not count),
-    /// with the tail.
-    #[must_use]
-    pub fn live_chunks(&self) -> usize {
-        usize::from(!self.tail.is_empty())
-            + self
-                .chunks
-                .iter()
-                .filter(|chunk| chunk.has_values())
-                .count()
     }
 
     /// Moves the values from index `skip` on into chunks for `append_aligned`
@@ -1692,17 +1541,14 @@ impl<T: Clone> CowChunks<T> {
     }
 
     /// Appends the values of `aligned`, which `into_aligned` made for the
-    /// current length (`dense_len`). In an interleaved array a freed chunk
-    /// follows each of its chunks.
+    /// current length (`dense_len`). In an interleaved array a gap follows
+    /// each of its chunks.
     pub fn append_aligned(&mut self, aligned: AlignedChunks<T>) {
         assert_eq!(
             self.dense_len(),
             aligned.at,
             "aligned chunks made for another index"
         );
-        if self.len < self.tail_start() {
-            self.take_back_tail();
-        }
         // The head fills the tail up to a chunk end at most.
         self.tail.reserve_exact(aligned.head.len());
         self.tail.extend(aligned.head);
@@ -1712,7 +1558,7 @@ impl<T: Clone> CowChunks<T> {
             if self.interleaved {
                 self.chunks.reserve(2 * aligned.chunks.len());
                 for chunk in aligned.chunks {
-                    self.chunks.extend([chunk, Chunk::Freed]);
+                    self.chunks.extend([chunk, Chunk::Gap]);
                 }
             } else {
                 self.chunks.extend(aligned.chunks);
@@ -1727,8 +1573,7 @@ impl<T: Clone> CowChunks<T> {
     fn chunk_values(&self, position: usize) -> &[T] {
         match self.chunks.get(position) {
             Some(Chunk::Fixed(values)) => values.values(),
-            Some(Chunk::Shared(values)) => values,
-            Some(Chunk::Freed) => &[],
+            Some(Chunk::Gap) => &[],
             None if position == self.chunks.len() => &self.tail,
             None => &[],
         }
@@ -1755,116 +1600,28 @@ fn padded_chunk<T: Clone + Default>(values: &[T]) -> Chunk<T> {
     full_chunk(padded)
 }
 
-// apisym1c: the checker copies of the binder lineage.
+// apisym1c: the checker copies of a binder arena.
 impl<T: Clone + Default> CowChunks<T> {
-    /// A checker copy of this interleaved lineage array. It shares the
-    /// lineage chunks as a clone does, holds the lineage's tail as an owned
-    /// chunk padded with default values, and pushes its own values from the
-    /// next odd chunk on.
+    /// A checker copy of this interleaved binder array. It shares the static
+    /// chunks, copies the owned ones, holds the tail as an owned chunk padded
+    /// with default values, and pushes its own values from the next odd chunk
+    /// on.
     #[must_use]
     pub fn for_checker(&self) -> CowChunks<T> {
-        debug_assert!(self.interleaved, "a checker copies the binder lineage");
+        debug_assert!(self.interleaved, "a checker copies a binder array");
         let mut chunks = Vec::with_capacity(self.chunks.len() + 2);
         chunks.extend(self.chunks.iter().cloned());
         if !self.tail.is_empty() {
             chunks.push(padded_chunk(&self.tail));
         }
         if chunks.len() % 2 == 0 {
-            chunks.push(Chunk::Freed);
+            chunks.push(Chunk::Gap);
         }
         CowChunks {
             len: chunks.len() << COW_CHUNK_SHIFT,
             chunks,
             tail: Vec::new(),
             interleaved: true,
-        }
-    }
-
-    /// Adds the lineage values of `from` from index `seen` on. `from` is
-    /// the binder lineage now, and this array a checker copy of it
-    /// (`for_checker`) whose lineage length was `seen`, so each lineage
-    /// index below `seen` holds the same value in both, except where this
-    /// array wrote. The values here do not change. The later lineage chunks
-    /// are shared as `from` holds them (static, shared by `Arc`, or freed),
-    /// and a chunk that `from` still fills is padded. When the lineage
-    /// passes this array's tail, the tail ends in its chunk, as `end_chunk`
-    /// ends one, and the next own value starts after the lineage.
-    pub fn catch_up(&mut self, seen: usize, from: &CowChunks<T>) {
-        debug_assert!(
-            self.interleaved && from.interleaved,
-            "a checker copy catches up to the binder lineage"
-        );
-        if from.len <= seen {
-            return;
-        }
-        // The last even chunk with indexes below the lineage length.
-        let last = ((from.len - 1) >> COW_CHUNK_SHIFT) & !1;
-        if last >= self.chunks.len() {
-            let mut own = std::mem::take(&mut self.tail);
-            self.chunks.push(match own.len() {
-                0 => Chunk::Freed,
-                COW_CHUNK_LEN => full_chunk(own),
-                // The tail has room for a whole chunk (`make_room`), and no
-                // value goes in this chunk again: keep only its values.
-                // PERF (followups31): the shrink copies the values (1 to 255)
-                // to an allocation of their size. On the apisym1c catch-up
-                // traces (alvin, THP off for the server, 20 runs per side,
-                // alternating, medians) it lowered peak RSS from 87.8 to
-                // 86.1 MiB on k3-memloop-60 and from 76.1 to 75.7 MiB on
-                // k3-memloop-10. m-kl-loop-10 and m-kl-loop-50 stayed at
-                // 182.2 and 194.8 MiB. Server CPU and wall time did not
-                // change (each p > 0.29). A first reading on host Z showed a
-                // rise of 2 to 4%, inside host Z's noise.
-                _ => {
-                    own.shrink_to_fit();
-                    Chunk::Shared(Arc::new(own))
-                }
-            });
-            self.chunks.resize_with(last + 1, || Chunk::Freed);
-            self.len = self.tail_start();
-        }
-        let first = seen >> COW_CHUNK_SHIFT;
-        for position in (first..=last).filter(|position| position % 2 == 0) {
-            let values = from.chunk_values(position);
-            let start = position << COW_CHUNK_SHIFT;
-            if start < seen {
-                // This array holds the values before `seen` in this chunk.
-                let held = seen - start;
-                if values.len() > held {
-                    let chunk = self.padded_chunk_mut(position);
-                    chunk[held..values.len()].clone_from_slice(&values[held..]);
-                }
-                continue;
-            }
-            debug_assert!(
-                matches!(self.chunks[position], Chunk::Freed),
-                "lineage chunk {position} is new here"
-            );
-            self.chunks[position] = match from.chunks.get(position) {
-                Some(
-                    chunk @ (Chunk::Fixed(Fixed::Static(_)) | Chunk::Shared(_) | Chunk::Freed),
-                ) => chunk.clone(),
-                _ if values.is_empty() => Chunk::Freed,
-                // An owned chunk of `from`, or its tail.
-                _ => padded_chunk(values),
-            };
-        }
-    }
-
-    /// The values of chunk `position` for a write, as an owned chunk padded
-    /// with default values.
-    fn padded_chunk_mut(&mut self, position: usize) -> &mut ChunkValues<T> {
-        let chunk = &mut self.chunks[position];
-        if !matches!(chunk, Chunk::Fixed(Fixed::Owned(_))) {
-            *chunk = match std::mem::replace(chunk, Chunk::Freed) {
-                Chunk::Fixed(Fixed::Static(values)) => full_chunk(values.to_vec()),
-                Chunk::Shared(values) => padded_chunk(&values),
-                _ => padded_chunk(&[]),
-            };
-        }
-        match chunk {
-            Chunk::Fixed(Fixed::Owned(values)) => values,
-            _ => unreachable!("chunk was just padded"),
         }
     }
 }
@@ -1887,9 +1644,9 @@ impl<T: Clone> Default for CowChunks<T> {
     }
 }
 
-// PORT: no Go counterpart. Holes of the binder lineage (lsshells M3d).
+// PORT: no Go counterpart.
 #[cfg(test)]
-mod hole_tests {
+mod chunk_tests {
     use super::*;
 
     /// Pushes each index as its value until the length is `end`.
@@ -1900,71 +1657,8 @@ mod hole_tests {
         }
     }
 
-    // A range that `end_chunk` starts and ends is whole chunks. Freeing it
-    // makes its indexes (and the padding before it) holes that panic on a
-    // read, keeps every other index, and a clone keeps the freed values.
-    #[test]
-    fn freed_chunks_are_holes_and_other_indexes_stay() {
-        let mut values = CowChunks::new();
-        push_to(&mut values, 300);
-        values.end_chunk();
-        let start = values.len();
-        assert_eq!(start, 2 * COW_CHUNK_LEN);
-        push_to(&mut values, start + 600);
-        values.end_chunk();
-        let end = values.len();
-        assert_eq!(end, 5 * COW_CHUNK_LEN);
-        push_to(&mut values, end + 10);
-        values.share_from(0);
-        let clone = values.clone();
-        assert_eq!(values.live_chunks(), 6);
-
-        values.free_chunks(start, end);
-        assert_eq!(values.live_chunks(), 3);
-        assert_eq!((*values.get(299), *values.get(end + 9)), (299, end + 9));
-        let read = |index: usize| std::panic::catch_unwind(|| *values.get(index)).is_err();
-        assert!(read(start + 1), "a read of a freed index panics");
-        assert!(read(400), "a read of the padding panics");
-        assert_eq!(
-            *clone.get(start + 1),
-            start + 1,
-            "the clone keeps its chunks"
-        );
-        assert_eq!(clone.live_chunks(), 6);
-
-        values.share_from(0);
-        assert_eq!(values.live_chunks(), 3, "a freed chunk stays empty");
-        values.push(end + 10);
-        assert_eq!((values.len(), *values.get(end + 10)), (end + 11, end + 10));
-    }
-
-    // A range that pushes filled to its last index is freed too: there
-    // `end_chunk` does nothing, so the range's last chunk is still the tail
-    // when no `share_from` came between (gaps147 skeptic, cowfuzz latent2).
-    #[test]
-    fn a_full_tail_in_the_range_is_freed() {
-        let mut values = CowChunks::new();
-        push_to(&mut values, 300);
-        values.end_chunk();
-        let start = values.len();
-        push_to(&mut values, start + COW_CHUNK_LEN);
-        values.end_chunk();
-        let end = values.len();
-        assert_eq!((start, end), (2 * COW_CHUNK_LEN, 3 * COW_CHUNK_LEN));
-        assert_eq!(values.live_chunks(), 3);
-
-        values.free_chunks(start, end);
-        assert_eq!(values.live_chunks(), 2);
-        let read = |index: usize| std::panic::catch_unwind(|| *values.get(index)).is_err();
-        assert!(read(start + 5), "a read of a freed index panics");
-        assert_eq!(*values.get(299), 299);
-        values.push(end);
-        assert_eq!((values.len(), *values.get(end)), (end + 1, end));
-    }
-
     // A read at or above the length panics, as a `Vec` read does: in the
-    // tail with no chunk, in the tail after chunks, in a partial shared
-    // chunk that a write took back, and after a static chunk.
+    // tail with no chunk, in the tail after chunks, and after a static chunk.
     #[test]
     fn reads_at_or_above_the_length_panic() {
         let read = |values: &CowChunks<usize>, index: usize| {
@@ -1976,16 +1670,6 @@ mod hole_tests {
         push_to(&mut values, 300);
         assert!(!read(&values, 299) && read(&values, 300) && read(&values, 511));
 
-        values.share_from(0);
-        *values.get_mut(260) = 1;
-        assert!(
-            read(&values, 300),
-            "a written partial chunk keeps its holes"
-        );
-        values.push(300);
-        assert_eq!((*values.get(260), *values.get(300)), (1, 300));
-        assert!(read(&values, 301));
-
         push_to(&mut values, 600);
         values.freeze_from(0);
         assert!(!read(&values, 599) && read(&values, 600) && read(&values, 767));
@@ -1993,56 +1677,29 @@ mod hole_tests {
         assert_eq!((*values.get(10), values.len()), (2, 600));
     }
 
-    // The values of a freed chunk drop with the last clone that shares it.
+    // A file arena joins a binder arena as it would bind there: its ids move
+    // by the entries already there, past the odd chunks, and its tables point
+    // to its symbols.
     #[test]
-    fn freed_values_drop_with_the_last_clone() {
-        let token = Arc::new(());
-        let mut values = CowChunks::new();
-        for _ in 0..10 {
-            values.push(Arc::clone(&token));
-        }
-        values.end_chunk();
-        values.share_from(0);
-        let clone = values.clone();
-        values.free_chunks(0, COW_CHUNK_LEN);
-        assert_eq!(Arc::strong_count(&token), 11);
-        drop(clone);
-        assert_eq!(Arc::strong_count(&token), 1);
-    }
-
-    // A file arena joins at aligned offsets as it would bind there: the
-    // offsets are `ArenaOffsets::aligned`, its ids start at a chunk start
-    // (the next even chunk of the interleaved lineage), and its tables
-    // point to its symbols. Freeing its range keeps the symbols before it.
-    #[test]
-    fn file_arena_joins_at_a_chunk_start() {
+    fn a_file_arena_joins_a_binder_arena() {
         let mut arena = SymbolArena::new();
         let before = arena.new_symbol(SymbolFlags::NONE, "before");
         for _ in 0..299 {
             arena.new_symbol(SymbolFlags::NONE, "other");
         }
         let offsets = arena.next_file_offsets();
-        arena.end_chunk();
-        assert_eq!(arena.next_file_offsets(), offsets.aligned());
-        assert_eq!(offsets.aligned().aligned(), offsets.aligned());
 
         let mut file = SymbolArena::new_file();
         let symbol = file.new_symbol(SymbolFlags::NONE, "f");
         let members = file.new_table();
         file.set(members, "f", symbol);
         file.sym_mut(symbol).members = members;
-        let start = arena.mark();
-        let moved = arena.append_file_arena(file, true);
-        assert_eq!(moved, offsets.aligned());
+        let moved = arena.append_file_arena(file);
+        assert_eq!(moved, offsets);
         let id = moved.symbol(symbol);
-        assert_eq!(id.index(), 4 * COW_CHUNK_LEN);
+        assert_eq!(id.index(), 2 * COW_CHUNK_LEN + 45);
         assert_eq!(arena.sym(id).name.as_str(), "f");
         assert_eq!(arena.get(arena.sym(id).members, "f"), id);
-
-        arena.end_chunk();
-        let live = arena.live_chunk_count();
-        arena.free_range(start, arena.mark());
-        assert_eq!(arena.live_chunk_count(), live - 2);
         assert_eq!(arena.sym(before).name.as_str(), "before");
     }
 
@@ -2059,9 +1716,8 @@ mod hole_tests {
     }
 
     // apisym1c: an interleaved array puts its values in the even chunks, a
-    // freed chunk after each, so a read of an odd index panics. `end_chunk`
-    // and a full tail move to the next even chunk, and `dense_len` counts
-    // the even indexes.
+    // gap after each, so a read of an odd index panics. A full tail moves to
+    // the next even chunk, and `dense_len` counts the even indexes.
     #[test]
     fn an_interleaved_array_skips_the_odd_chunks() {
         let mut values = CowChunks::new_interleaved();
@@ -2078,29 +1734,19 @@ mod hole_tests {
         };
         assert!(read(&values, COW_CHUNK_LEN) && read(&values, 3 * COW_CHUNK_LEN + 1));
         assert_eq!(values.dense_len(), 600);
-        values.end_chunk();
-        assert_eq!((values.len(), values.dense_len()), (6 * COW_CHUNK_LEN, 768));
-        push_indexes(&mut values, COW_CHUNK_LEN);
-        assert_eq!(values.next_index(), 8 * COW_CHUNK_LEN, "a full tail");
-        assert_eq!(values.dense_len(), 4 * COW_CHUNK_LEN);
-        values.end_chunk();
-        assert_eq!(values.len(), 8 * COW_CHUNK_LEN);
-        values.free_chunks(6 * COW_CHUNK_LEN, 8 * COW_CHUNK_LEN);
-        assert!(read(&values, 6 * COW_CHUNK_LEN) && !read(&values, pushed[599]));
+        push_indexes(&mut values, 168);
+        assert_eq!(values.next_index(), 6 * COW_CHUNK_LEN, "a full tail");
+        assert_eq!(values.dense_len(), 3 * COW_CHUNK_LEN);
     }
 
-    // apisym1c: a checker copy of the lineage makes its own values in the
-    // odd chunks and catches up to later lineage values. It keeps what it
-    // wrote and its own values, takes the lineage chunks bound since (a
-    // partial one padded), ends its tail when the lineage passes it, and
-    // catches up again inside a chunk.
+    // apisym1c: a checker copy makes its own values in the odd chunks. It
+    // keeps what it wrote, and the binder array does not see it.
     #[test]
-    fn a_checker_copy_catches_up_to_later_lineage_values() {
-        let mut lineage = CowChunks::new_interleaved();
-        let mut bound = push_indexes(&mut lineage, 300);
-        lineage.freeze_from(0);
-        let mut checker = lineage.for_checker();
-        let seen = lineage.len();
+    fn a_checker_copy_makes_its_own_values_in_the_odd_chunks() {
+        let mut binder = CowChunks::new_interleaved();
+        let bound = push_indexes(&mut binder, 300);
+        binder.freeze_from(0);
+        let mut checker = binder.for_checker();
         let own: Vec<usize> = (0..300)
             .map(|n| {
                 checker.push(10_000 + n);
@@ -2108,146 +1754,42 @@ mod hole_tests {
             })
             .collect();
         assert!(own.iter().all(|&index| (index >> COW_CHUNK_SHIFT) % 2 == 1));
-        assert_eq!(own[0], 3 * COW_CHUNK_LEN, "after the lineage's tail chunk");
+        assert_eq!(own[0], 3 * COW_CHUNK_LEN, "after the binder's tail chunk");
         assert_eq!(checker.odd_indexes().collect::<Vec<_>>(), own);
         *checker.get_mut(5) = 1005;
         *checker.get_mut(bound[290]) = 1290;
-
-        // A static file fills the tail chunk and two more; then a freeable
-        // version on chunks of its own, and the tail of a static file.
-        bound.extend(push_indexes(&mut lineage, 600));
-        lineage.freeze_from(0);
-        lineage.end_chunk();
-        let start = lineage.len();
-        let version = push_indexes(&mut lineage, 10);
-        lineage.end_chunk();
-        lineage.share_from(start);
-        bound.extend(push_indexes(&mut lineage, 3));
-        checker.catch_up(seen, &lineage);
-        for &index in bound.iter().chain(&version) {
+        for &index in &bound {
             let expected = match index {
                 5 => 1005,
                 _ if index == bound[290] => 1290,
                 _ => index,
             };
             assert_eq!(*checker.get(index), expected, "{index}");
+            assert_eq!(*binder.get(index), index, "{index}");
         }
         for (n, &index) in own.iter().enumerate() {
             assert_eq!(*checker.get(index), 10_000 + n, "own {index}");
         }
-        // The lineage passed the own tail (chunk 5): the next own value
-        // starts after the lineage's last chunk.
-        checker.push(20_000);
-        let next = checker.len() - 1;
-        assert_eq!(
-            next >> COW_CHUNK_SHIFT,
-            (lineage.len() >> COW_CHUNK_SHIFT) + 1
-        );
-        let mut all_own = own.clone();
-        all_own.push(next);
-        assert_eq!(checker.odd_indexes().collect::<Vec<_>>(), all_own);
-
-        // More values in the lineage's tail chunk: a catch-up inside it.
-        let seen = lineage.len();
-        let more = push_indexes(&mut lineage, 5);
-        checker.catch_up(seen, &lineage);
-        assert!(more.iter().all(|&index| *checker.get(index) == index));
-        assert_eq!(*checker.get(next), 20_000);
-
-        // The version dies: its chunks go, the own chunks stay.
-        checker.free_chunks(start, start + 2 * COW_CHUNK_LEN);
-        let read = |index: usize| std::panic::catch_unwind(|| *checker.get(index)).is_err();
-        assert!(read(version[0]));
-        assert_eq!(*checker.get(own[299]), 10_299);
-    }
-
-    // followups31 (R177 reviewer item 4): when a catch-up passes the own
-    // tail, the tail becomes a shared chunk with its values only, not the
-    // room of a whole chunk that it had for later values.
-    #[test]
-    fn a_catch_up_past_the_own_tail_keeps_only_its_values() {
-        let mut lineage = CowChunks::new_interleaved();
-        push_indexes(&mut lineage, 10);
-        let mut checker = lineage.for_checker();
-        let seen = lineage.len();
-        let own: Vec<usize> = (0..44)
-            .map(|n| {
-                checker.push(10_000 + n);
-                checker.len() - 1
-            })
-            .collect();
-        let own_chunk = own[0] >> COW_CHUNK_SHIFT;
-        assert_eq!(checker.tail.capacity(), COW_CHUNK_LEN, "room for a chunk");
-        let later = push_indexes(&mut lineage, 3 * COW_CHUNK_LEN);
-        checker.catch_up(seen, &lineage);
-        match &checker.chunks[own_chunk] {
-            Chunk::Shared(values) => assert_eq!((values.len(), values.capacity()), (44, 44)),
-            _ => panic!("the own tail is a shared chunk"),
-        }
-        for (n, &index) in own.iter().enumerate() {
-            assert_eq!(*checker.get(index), 10_000 + n, "own {index}");
-        }
-        assert!(later.iter().all(|&index| *checker.get(index) == index));
     }
 
     // apisym1c: a checker arena makes its own symbols and tables in the odd
-    // chunks. It catches up to the lineage: it reads a later binder symbol,
-    // its table and its members by the lineage ids, keeps its own symbols,
-    // and frees the ranges that the lineage freed.
+    // chunks and reads the binder symbols by their binder ids.
     #[test]
-    fn a_checker_arena_catches_up_to_the_lineage() {
-        let mut lineage = SymbolArena::new();
-        let early = lineage.new_symbol(SymbolFlags::NONE, "early");
-        let mut checker = lineage.for_checker();
+    fn a_checker_arena_makes_its_own_symbols_in_the_odd_chunks() {
+        let mut binder = SymbolArena::new();
+        let early = binder.new_symbol(SymbolFlags::NONE, "early");
+        let mut checker = binder.for_checker();
         let own = checker.new_symbol(SymbolFlags::TRANSIENT, "own");
         let own_table = checker.new_table();
         checker.set(own_table, "early", early);
         assert!(is_own_index(own.0) && is_own_index(own_table.0));
         assert_eq!(checker.symbol_count(), 2);
         assert_eq!(checker.own_symbols().collect::<Vec<_>>(), [own]);
-
-        // A freeable version binds after the copy, then dies.
-        lineage.end_chunk();
-        let start = lineage.mark();
-        let later = lineage.new_symbol(SymbolFlags::NONE, "later");
-        let members = lineage.new_table();
-        lineage.set(members, "m", later);
-        lineage.sym_mut(later).members = members;
-        lineage.end_chunk();
-        lineage.share_since(start);
-        let end = lineage.mark();
-        lineage.set_lineage_seen(LineageSeen {
-            generation: 1,
-            freed: 0,
-        });
-        checker.catch_up(&lineage, &[]);
-        assert_eq!(checker.sym(later).name.as_str(), "later");
-        assert_eq!(checker.get(checker.sym(later).members, "m"), later);
         assert_eq!(checker.sym(own).name.as_str(), "own");
         assert_eq!(checker.get(own_table, "early"), early);
-        assert_eq!(
-            checker.id_slot(later),
-            IdSlot {
-                key: 0,
-                place: later.0
-            }
-        );
+        assert_eq!(checker.id_slot(early), binder.id_slot(early));
         assert_eq!(checker.symbol_at_slot(checker.id_slot(own)), Some(own));
-        assert_eq!(checker.own_symbols().collect::<Vec<_>>(), [own]);
-        let live = checker.live_chunk_count();
-
-        lineage.free_range(start, end);
-        let freed = [(start, end)];
-        lineage.set_lineage_seen(LineageSeen {
-            generation: 2,
-            freed: 1,
-        });
-        checker.catch_up(&lineage, &freed);
-        assert_eq!(checker.lineage_seen().freed, 1);
-        assert_eq!(checker.live_chunk_count(), live - 2);
-        assert!(std::panic::catch_unwind(|| checker.sym(later).flags).is_err());
-        assert_eq!(checker.sym(early).name.as_str(), "early");
-        assert_eq!(checker.sym(own).name.as_str(), "own");
+        assert_eq!(checker.symbol_at_slot(binder.id_slot(early)), Some(early));
     }
 }
 
@@ -2590,50 +2132,32 @@ impl Table {
     }
 }
 
-/// Owns all symbols and symbol tables. The binder fills one arena. Each
-/// checker starts from a copy (`for_checker`), so binder ids stay valid and
-/// checker (transient) symbols stay private to that checker. The API can add
-/// a copy of a symbol of another checker (`push_shadow`). The copy shares
-/// the binder's symbol and table chunks; a checker copies a chunk only when
-/// it first writes to it. The binder writes without atomic operations and
-/// then publishes what it wrote, so the copy copies at most the last chunk:
-/// the full chunks of a static file leak (`freeze_since`), because its
-/// symbols live until exit, and the chunks of a freeable file version are
-/// shared (`share_since`). The binder lineage (`program.rs`) binds a
-/// freeable version into whole chunks of its own (`end_chunk`) and frees
-/// them when the version dies (`free_range`, lsshells M3d).
+/// Owns all symbols and symbol tables. A program binds into one arena of its
+/// own (`program::bind_all`), and each checker starts from a copy
+/// (`for_checker`), so binder ids stay valid and checker (transient) symbols
+/// stay private to that checker. The copy shares the binder's symbol and table
+/// chunks; a checker copies a chunk only when it first writes to it. The
+/// binder writes without atomic operations and then publishes what it wrote,
+/// so the copy copies at most the last chunk: the full chunks leak
+/// (`freeze_since`), because the symbols of a program live until exit.
 ///
-/// apisym1c: the binder lineage and its copies are interleaved
-/// (`CowChunks::new_interleaved`): lineage symbols and tables are in the
-/// even chunks, and a checker arena makes its own in the odd chunks
-/// (`is_own_index`). So a lineage index names one lineage symbol or table
-/// in every arena, as a Go `*ast.Symbol` is one object for every checker,
-/// and a checker can add the lineage chunks bound after its copy
-/// (`catch_up`). A file arena (`new_file`) is not interleaved: its ids move
-/// to lineage ids when it joins (`ArenaOffsets`).
-#[derive(Clone, Debug)]
+/// apisym1c: a binder arena and its copies are interleaved
+/// (`CowChunks::new_interleaved`): binder symbols and tables are in the even
+/// chunks, and a checker arena makes its own in the odd chunks
+/// (`is_own_index`). So a binder index names one symbol or table in every
+/// copy of the arena, as a Go `*ast.Symbol` is one object for every checker.
+/// A file arena (`new_file`) is not interleaved: its ids move to binder ids
+/// when it joins (`ArenaOffsets`).
+#[derive(Debug)]
 pub struct SymbolArena {
     symbols: CowChunks<Symbol>,
     tables: CowChunks<Table>,
     /// Where `crate::ast::get_symbol_id` keeps the ids of these symbols.
     ids: SymbolIds,
-    /// The state of the binder lineage that this arena copies
-    /// (`program::catch_up_checker` read it until DEL-001 deleted the API).
-    seen: LineageSeen,
-}
-
-/// A state of the binder lineage (`program.rs`): its generation, which each
-/// bind and free makes new, and the number of ranges that it has freed. A
-/// copy of the lineage keeps the state that it copies, so a checker knows
-/// when it must catch up (`SymbolArena::catch_up`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LineageSeen {
-    pub generation: u64,
-    pub freed: usize,
 }
 
 /// Whether symbol or table index `index` of a checker arena is one that the
-/// checker made (an odd chunk, see `SymbolArena`), not a lineage index.
+/// checker made (an odd chunk, see `SymbolArena`), not a binder index.
 #[inline(always)]
 #[must_use]
 pub const fn is_own_index(index: u32) -> bool {
@@ -2641,12 +2165,11 @@ pub const fn is_own_index(index: u32) -> bool {
 }
 
 /// Where `crate::ast::get_symbol_id` keeps the ids of the symbols of one
-/// arena. Every binder arena of the process (the binder lineage in
-/// `program.rs` and its copies) gives a symbol one id, like Go, where a
-/// bound file keeps its symbols in every program. A checker arena
-/// (`SymbolArena::for_checker`) makes its own symbols (`is_own_index`),
-/// which other checkers do not have, so those symbols have ids of their
-/// own, kept by `key`.
+/// arena. A binder arena and its checker copies give a binder symbol one id,
+/// like Go, where a bound file keeps its symbols; `binder_key` says which
+/// binder arena. A checker arena (`SymbolArena::for_checker`) makes its own
+/// symbols (`is_own_index`), which other checkers do not have, so those
+/// symbols have ids of their own, kept by `key`.
 #[derive(Debug)]
 struct SymbolIds {
     /// `COW_CHUNK_LEN`, the index bit of an own symbol, in a checker arena;
@@ -2655,14 +2178,23 @@ struct SymbolIds {
     /// The first own chunk of a checker arena, as a chunk pair (chunk
     /// `2 * own_base + 1`): own symbol places count from it (`own_place`).
     own_base: u32,
-    /// The lineage symbol and table lengths that a checker arena copies
-    /// (`catch_up` moves them); `u32::MAX` in a binder arena.
-    lineage_symbols: u32,
-    lineage_tables: u32,
+    /// The binder symbol length that a checker arena copies; `u32::MAX` in
+    /// a binder arena.
+    binder_symbols: u32,
+    /// Keys the ids of the binder symbols. The binder arena of a program has
+    /// a key of its own, and its checker copies keep it. A file arena
+    /// (`new_file`) has 0, as no id is read from one.
+    binder_key: u32,
     /// Keys the ids of the own symbols. 0 in a binder arena.
     key: u32,
     /// The shadows in this arena (`SymbolArena::push_shadow`), if any.
     shadows: Option<Box<Shadows>>,
+}
+
+/// The next key of `SymbolIds::binder_key` or `SymbolIds::key`.
+fn next_id_key() -> u32 {
+    static NEXT_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The shadows of one checker arena: copies of symbols of other arenas.
@@ -2680,33 +2212,29 @@ impl SymbolIds {
     const SHARED: SymbolIds = SymbolIds {
         own_bit: 0,
         own_base: 0,
-        lineage_symbols: u32::MAX,
-        lineage_tables: u32::MAX,
+        binder_symbols: u32::MAX,
+        binder_key: 0,
         key: 0,
         shadows: None,
     };
 
-    /// The own symbols (from chunk pair `own_base` on) have ids of their
-    /// own, under a new key.
-    fn own(own_base: u32, lineage_symbols: usize, lineage_tables: usize) -> SymbolIds {
-        static NEXT_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    /// The own symbols (from chunk pair `own_base` on) of a checker copy of
+    /// the binder arena with key `binder_key` have ids of their own, under a
+    /// new key.
+    fn own(own_base: u32, binder_symbols: usize, binder_key: u32) -> SymbolIds {
         SymbolIds {
             own_bit: COW_CHUNK_LEN as u32,
             own_base,
-            lineage_symbols: u32::try_from(lineage_symbols).expect("symbol overflow"),
-            lineage_tables: u32::try_from(lineage_tables).expect("table overflow"),
-            key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            binder_symbols: u32::try_from(binder_symbols).expect("symbol overflow"),
+            binder_key,
+            key: next_id_key(),
             shadows: None,
         }
     }
 
     /// The place of own symbol index `index` among the own symbols: its
     /// index without the even chunks, from chunk pair `own_base` on. The
-    /// places are dense until the first catch-up that passes the own tail
-    /// (`CowChunks::catch_up`): the next own symbol then starts after the
-    /// lineage, so each odd chunk that the lineage passed is a gap of
-    /// `COW_CHUNK_LEN` places, 2 KiB in the own id table once a later own
-    /// symbol has an id (`ast::utilities_p1::OwnSymbolIds`).
+    /// places are dense.
     #[inline]
     fn own_place(&self, index: u32) -> u32 {
         (((index >> (COW_CHUNK_SHIFT + 1)) - self.own_base) << COW_CHUNK_SHIFT)
@@ -2718,22 +2246,6 @@ impl SymbolIds {
         (((place >> COW_CHUNK_SHIFT) + self.own_base) << (COW_CHUNK_SHIFT + 1))
             | self.own_bit
             | (place & COW_CHUNK_MASK as u32)
-    }
-}
-
-impl Clone for SymbolIds {
-    /// A copy of a checker arena holds copies of its own symbols, which are
-    /// other symbols, so they get new ids. Copies of shadows too.
-    fn clone(&self) -> Self {
-        if self.key == 0 {
-            SymbolIds::SHARED
-        } else {
-            SymbolIds::own(
-                self.own_base,
-                self.lineage_symbols as usize,
-                self.lineage_tables as usize,
-            )
-        }
     }
 }
 
@@ -2752,12 +2264,21 @@ impl Drop for SymbolIds {
 /// arenas, are the same Go symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IdSlot {
-    /// 0 for a binder lineage symbol, whose id every arena shares. Else the
-    /// key of the checker arena that made the symbol.
-    pub key: u32,
-    /// The lineage index (key 0), or the place of the symbol among the own
-    /// symbols of that arena.
+    pub owner: IdOwner,
+    /// The binder index, or the place of the symbol among the own symbols of
+    /// the checker arena.
     pub place: u32,
+}
+
+/// Which id table of a thread holds the id of a symbol (`IdSlot`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdOwner {
+    /// A binder symbol, whose id a binder arena and its copies share: the
+    /// key of the arena (`SymbolIds::binder_key`).
+    Binder(u32),
+    /// A symbol that a checker arena made: the key of that arena
+    /// (`SymbolIds::key`).
+    Checker(u32),
 }
 
 impl Default for SymbolArena {
@@ -2767,14 +2288,18 @@ impl Default for SymbolArena {
 }
 
 impl SymbolArena {
-    /// A binder lineage arena: interleaved (see `SymbolArena`).
+    /// The binder arena of a program: interleaved (see `SymbolArena`), with
+    /// a binder key of its own.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_arrays(CowChunks::new_interleaved(), CowChunks::new_interleaved())
+        let mut arena =
+            Self::with_arrays(CowChunks::new_interleaved(), CowChunks::new_interleaved());
+        arena.ids.binder_key = next_id_key();
+        arena
     }
 
     /// A file arena: one file binds into it on its own, and it joins a
-    /// lineage arena (`append_file_arena`, `prepare_file_arena`). It is not
+    /// binder arena (`append_file_arena`, `prepare_file_arena`). It is not
     /// interleaved, so its ids are dense.
     #[must_use]
     pub fn new_file() -> Self {
@@ -2788,12 +2313,11 @@ impl SymbolArena {
             symbols,
             tables,
             ids: SymbolIds::SHARED,
-            seen: LineageSeen::default(),
         }
     }
 
-    /// Whether this is a lineage arena or a copy of one (`new`), not a
-    /// file arena (`new_file`).
+    /// Whether this is a binder arena or a copy of one (`new`), not a file
+    /// arena (`new_file`).
     #[must_use]
     pub fn is_interleaved(&self) -> bool {
         self.symbols.interleaved
@@ -2808,63 +2332,22 @@ impl SymbolArena {
     pub fn for_checker(&self) -> SymbolArena {
         debug_assert!(
             self.ids.key == 0 && self.is_interleaved(),
-            "a checker arena is made from a binder lineage arena"
+            "a checker arena is made from a binder arena"
         );
         let symbols = self.symbols.for_checker();
         let own_base = u32::try_from(symbols.chunks.len() >> 1).expect("symbol overflow");
         SymbolArena {
             symbols,
             tables: self.tables.for_checker(),
-            ids: SymbolIds::own(own_base, self.symbols.len(), self.tables.len()),
-            seen: self.seen,
+            ids: SymbolIds::own(own_base, self.symbols.len(), self.ids.binder_key),
         }
     }
 
-    /// The state of the binder lineage that this arena copies (or is, for
-    /// the lineage itself).
+    /// Keys this thread's ids of the binder symbols of this arena and its
+    /// copies (`crate::ast::forget_binder_symbol_ids`).
     #[must_use]
-    pub fn lineage_seen(&self) -> LineageSeen {
-        self.seen
-    }
-
-    /// Notes that this binder arena (the lineage) is now in state `seen`, so
-    /// the copies made from now on keep it.
-    pub fn set_lineage_seen(&mut self, seen: LineageSeen) {
-        debug_assert!(self.ids.key == 0, "the lineage is a binder arena");
-        self.seen = seen;
-    }
-
-    /// Brings the lineage copy of this checker arena up to `lineage`, the
-    /// binder lineage now, which has freed the ranges `freed`
-    /// (`free_range`), in order. It adds the chunks that the lineage bound
-    /// after the copy (`CowChunks::catch_up`) and frees the ranges freed
-    /// after it, so a symbol of any live file version is the same index
-    /// here as in the lineage. The values that this arena holds stay as
-    /// they are, so its own writes to lineage symbols stay, and its own
-    /// symbols and tables keep their indexes.
-    // PORT: Go has one object per symbol, so a checker reads any bound file
-    // with no step like this. The frees are the lineage's (lsshells M3d):
-    // a request reaches a file version only while a snapshot holds it.
-    pub fn catch_up(&mut self, lineage: &SymbolArena, freed: &[(ArenaMark, ArenaMark)]) {
-        debug_assert!(
-            self.ids.key != 0 && lineage.ids.key == 0,
-            "a checker arena catches up to the binder lineage"
-        );
-        debug_assert_eq!(
-            lineage.seen.freed,
-            freed.len(),
-            "the lineage's freed ranges"
-        );
-        self.symbols
-            .catch_up(self.ids.lineage_symbols as usize, &lineage.symbols);
-        self.tables
-            .catch_up(self.ids.lineage_tables as usize, &lineage.tables);
-        self.ids.lineage_symbols = u32::try_from(lineage.symbols.len()).expect("symbol overflow");
-        self.ids.lineage_tables = u32::try_from(lineage.tables.len()).expect("table overflow");
-        for &(start, end) in &freed[self.seen.freed..] {
-            self.free_range(start, end);
-        }
-        self.seen = lineage.seen;
+    pub(crate) fn binder_key(&self) -> u32 {
+        self.ids.binder_key
     }
 
     /// Where `crate::ast::get_symbol_id` keeps the id of `symbol`: the
@@ -2876,7 +2359,7 @@ impl SymbolArena {
     pub fn id_slot(&self, symbol: SymbolId) -> IdSlot {
         if symbol.0 & self.ids.own_bit == 0 {
             return IdSlot {
-                key: 0,
+                owner: IdOwner::Binder(self.ids.binder_key),
                 place: symbol.0,
             };
         }
@@ -2886,7 +2369,7 @@ impl SymbolArena {
             }
         }
         IdSlot {
-            key: self.ids.key,
+            owner: IdOwner::Checker(self.ids.key),
             place: self.ids.own_place(symbol.0),
         }
     }
@@ -2903,11 +2386,16 @@ impl SymbolArena {
     /// symbol itself, or its shadow. None when this arena has neither.
     #[must_use]
     pub fn symbol_at_slot(&self, slot: IdSlot) -> Option<SymbolId> {
-        if slot.key == 0 && slot.place < self.ids.lineage_symbols {
-            return Some(SymbolId(slot.place));
-        }
-        if slot.key != 0 && slot.key == self.ids.key {
-            return Some(SymbolId(self.ids.own_index(slot.place)));
+        match slot.owner {
+            IdOwner::Binder(key)
+                if key == self.ids.binder_key && slot.place < self.ids.binder_symbols =>
+            {
+                return Some(SymbolId(slot.place));
+            }
+            IdOwner::Checker(key) if key == self.ids.key => {
+                return Some(SymbolId(self.ids.own_index(slot.place)));
+            }
+            _ => {}
         }
         let shadows = self.ids.shadows.as_ref()?;
         shadows.by_origin.get(&slot).copied()
@@ -2927,21 +2415,21 @@ impl SymbolArena {
         let shadows = self.ids.shadows.get_or_insert_with(Box::default);
         shadows.origins.insert(shadow.0, origin);
         shadows.by_origin.insert(origin, shadow);
-        if origin.key != 0 {
-            crate::ast::keep_own_symbol_ids(origin.key);
+        if let IdOwner::Checker(key) = origin.owner {
+            crate::ast::keep_own_symbol_ids(key);
         }
         shadow
     }
 
-    /// The index after the last lineage symbol, with the nil symbol at
+    /// The index after the last binder symbol, with the nil symbol at
     /// index 0: in a binder arena the next symbol's index, in a checker
-    /// arena that of the lineage copy.
+    /// arena that of the copy.
     #[must_use]
     pub fn symbol_count(&self) -> usize {
         if self.ids.key == 0 {
             self.symbols.next_index()
         } else {
-            self.ids.lineage_symbols as usize
+            self.ids.binder_symbols as usize
         }
     }
 
@@ -2986,7 +2474,7 @@ impl SymbolArena {
         self.push_table(table)
     }
 
-    /// The current symbol and table counts, for `share_since`.
+    /// The current symbol and table counts, for `freeze_since`.
     #[must_use]
     pub fn mark(&self) -> ArenaMark {
         ArenaMark {
@@ -2995,49 +2483,15 @@ impl SymbolArena {
         }
     }
 
-    /// Shares the symbols and tables added since `mark` with future clones
-    /// (`CowChunks::share_from`). Call it after binding, before the arena is
-    /// cloned.
-    pub fn share_since(&mut self, mark: ArenaMark) {
-        self.symbols.share_from(mark.symbols);
-        self.tables.share_from(mark.tables);
-    }
-
     /// Leaks the full chunks of the symbols and tables added since `mark`
-    /// (`CowChunks::freeze_from`), so clones share them for free. Only for
-    /// the binder lineage after it binds a static file, whose symbols live
-    /// until exit and are never freed (`free_range`).
+    /// (`CowChunks::freeze_from`), so checker copies share them for free.
+    /// Only for a binder arena after a file joins it, whose symbols live
+    /// until exit.
     // PERF: a read of a static chunk has no pointer hop, and a checker copy
     // changes no reference count.
     pub fn freeze_since(&mut self, mark: ArenaMark) {
         self.symbols.freeze_from(mark.symbols);
         self.tables.freeze_from(mark.tables);
-    }
-
-    /// Ends the last symbol chunk and the last table chunk, so the next
-    /// symbol and table start new chunks (`CowChunks::end_chunk`). The ids
-    /// skipped here hold nothing, and the ended chunks are shared.
-    /// `next_file_offsets` is then `ArenaOffsets::aligned`.
-    pub fn end_chunk(&mut self) {
-        self.symbols.end_chunk();
-        self.tables.end_chunk();
-    }
-
-    /// Frees the symbols and tables from `start` to `end`: the range of one
-    /// file version that `end_chunk` started and ended. Their ids become
-    /// holes, and a read of one panics. Other ids do not move. A clone that
-    /// shares the chunks (a program copy, a checker arena) keeps them until
-    /// it drops.
-    pub fn free_range(&mut self, start: ArenaMark, end: ArenaMark) {
-        self.symbols.free_chunks(start.symbols, end.symbols);
-        self.tables.free_chunks(start.tables, end.tables);
-    }
-
-    /// The symbol and table chunks that hold values. Tests use it to see
-    /// that `free_range` frees.
-    #[must_use]
-    pub fn live_chunk_count(&self) -> usize {
-        self.symbols.live_chunks() + self.tables.live_chunks()
     }
 
     /// Go `&ast.Symbol{Flags: flags, Name: name}`.
@@ -3147,7 +2601,7 @@ impl SymbolArena {
     pub fn next_file_offsets(&self) -> ArenaOffsets {
         debug_assert!(
             self.ids.key == 0 && self.is_interleaved(),
-            "a file arena joins a binder lineage arena"
+            "a file arena joins a binder arena"
         );
         ArenaOffsets {
             symbols: u32::try_from(self.symbols.dense_len() - 1).expect("symbol overflow"),
@@ -3158,30 +2612,27 @@ impl SymbolArena {
     /// Appends the symbols and tables of `file_arena`, an arena that one
     /// file was bound into on its own, and returns how its ids moved. The
     /// ids get the values that binding the file into this arena would give:
-    /// every id moves by the number of entries already here. `freeable` is
-    /// as in `prepare_file_arena`.
-    pub fn append_file_arena(&mut self, file_arena: SymbolArena, freeable: bool) -> ArenaOffsets {
+    /// every id moves by the number of entries already here.
+    pub fn append_file_arena(&mut self, file_arena: SymbolArena) -> ArenaOffsets {
         let offsets = self.next_file_offsets();
-        self.append_prepared_file_arena(file_arena.prepare_file_arena(offsets, freeable))
+        self.append_prepared_file_arena(file_arena.prepare_file_arena(offsets))
     }
 
     /// Moves every id in this file arena by `offsets`, in place, and puts
     /// the entries in chunks for `append_prepared_file_arena` with the same
     /// offsets. It can run on another thread once the offsets are known.
-    /// The declaration lists of a static file leak (`make_static`), because
-    /// its symbols live until exit. A freeable file version (`freeable`,
-    /// lsshells M3d) keeps them owned, so they go with its chunks.
+    /// The declaration lists leak (`make_static`), because the symbols live
+    /// until exit.
     // PORT: the names of private identifier symbols hold no symbol id
     // (`get_symbol_name_for_private_identifier`, edleak1), so no name moves.
     // PERF: the entries are changed in place and moved by chunk. Rebuilding
     // each symbol in an iterator chain was most of the join time.
     #[must_use]
-    pub fn prepare_file_arena(self, offsets: ArenaOffsets, freeable: bool) -> PreparedFileArena {
+    pub fn prepare_file_arena(self, offsets: ArenaOffsets) -> PreparedFileArena {
         let SymbolArena {
             symbols,
             tables,
             ids: _,
-            seen: _,
         } = self;
         // apisym1c: ids move with offset 0 too, from the second chunk on.
         let symbols = symbols.into_aligned(1, offsets.symbols as usize + 1, |symbol| {
@@ -3189,11 +2640,7 @@ impl SymbolArena {
             symbol.exports = offsets.table(symbol.exports);
             symbol.parent = offsets.symbol(symbol.parent);
             symbol.export_symbol = offsets.symbol(symbol.export_symbol);
-            // The symbols of a static file live until exit, so their lists
-            // can leak.
-            if !freeable {
-                symbol.declarations.make_static();
-            }
+            symbol.declarations.make_static();
         });
         let tables = tables.into_aligned(1, offsets.tables as usize + 1, |table| {
             for entry in &mut table.entries {
@@ -3209,8 +2656,7 @@ impl SymbolArena {
 
     /// Appends a file arena that `prepare_file_arena` prepared with the
     /// offsets that `next_file_offsets` gives now, and returns them. The
-    /// new chunks are owned; the caller publishes them (`freeze_since` or
-    /// `share_since`).
+    /// new chunks are owned; the caller publishes them (`freeze_since`).
     pub fn append_prepared_file_arena(&mut self, prepared: PreparedFileArena) -> ArenaOffsets {
         let offsets = self.next_file_offsets();
         assert_eq!(
@@ -3421,67 +2867,30 @@ pub struct PreparedFileArena {
 }
 
 /// How the ids of a file arena moved in `SymbolArena::append_file_arena`.
-/// An offset counts the lineage entries before the file, without the nil
+/// An offset counts the binder entries before the file, without the nil
 /// entry and the odd chunks (`CowChunks::dense_len`), so a file arena id
-/// plus its offset is a dense lineage place (`lineage_index`).
+/// plus its offset is a dense binder place (`binder_index`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArenaOffsets {
     symbols: u32,
     tables: u32,
 }
 
-/// The lineage index of dense lineage place `place`: chunk `n` of the
-/// places is the even chunk `2 * n` of the interleaved lineage
-/// (`SymbolArena`).
+/// The binder index of dense binder place `place`: chunk `n` of the places
+/// is the even chunk `2 * n` of the interleaved binder arena (`SymbolArena`).
 #[inline]
-const fn lineage_index(place: u32) -> u32 {
+const fn binder_index(place: u32) -> u32 {
     place + (place & !(COW_CHUNK_MASK as u32))
 }
 
 impl ArenaOffsets {
-    /// These offsets moved to the next chunk start: the offsets that
-    /// `SymbolArena::next_file_offsets` gives after `SymbolArena::end_chunk`.
-    /// Parallel binding gives a freeable file version, and the file after
-    /// it, these offsets (lsshells M3d).
-    #[must_use]
-    pub fn aligned(self) -> ArenaOffsets {
-        // An offset is the dense place of the next entry minus 1 (the nil
-        // entry). A dense chunk start is an even lineage chunk start.
-        let align = |offset: u32| {
-            let next = (offset as usize + 1).next_multiple_of(COW_CHUNK_LEN);
-            u32::try_from(next - 1).expect("arena overflow")
-        };
-        ArenaOffsets {
-            symbols: align(self.symbols),
-            tables: align(self.tables),
-        }
-    }
-
-    /// The offsets of the file after a file with these offsets, where
-    /// `file_arena` is the `SymbolArena::mark` of that file's own arena.
-    /// Parallel binding adds the counts of the earlier files this way.
-    #[must_use]
-    pub fn after(self, file_arena: ArenaMark) -> ArenaOffsets {
-        let count = |len: usize| u32::try_from(len - 1).expect("arena overflow");
-        ArenaOffsets {
-            symbols: self
-                .symbols
-                .checked_add(count(file_arena.symbols))
-                .expect("symbol overflow"),
-            tables: self
-                .tables
-                .checked_add(count(file_arena.tables))
-                .expect("table overflow"),
-        }
-    }
-
     /// The program id of file arena symbol `symbol`.
     #[must_use]
     pub fn symbol(self, symbol: SymbolId) -> SymbolId {
         if symbol.is_nil() {
             symbol
         } else {
-            SymbolId(lineage_index(symbol.0 + self.symbols))
+            SymbolId(binder_index(symbol.0 + self.symbols))
         }
     }
 
@@ -3491,7 +2900,7 @@ impl ArenaOffsets {
         if table.is_nil() {
             table
         } else {
-            SymbolTable(lineage_index(table.0 + self.tables))
+            SymbolTable(binder_index(table.0 + self.tables))
         }
     }
 }
@@ -3772,14 +3181,11 @@ pub enum LinkSlot {
     /// An arena handle (`TypeId`, ...): an index into one page table for
     /// the whole arena.
     Arena(usize),
-    /// A binder lineage index (`SymbolId`). The lineage never reuses an
-    /// index, so in a long watch or editor session most indexes belong to
-    /// dead file versions, which a new checker never reads. Indexes below
-    /// the store's flat bound (`link_flat_ids`) use the arena table, as
-    /// `Arena` does. The others use one page table per block of indexes
-    /// that the store reads (`LinkStore::far_page`), so a store pays only
-    /// for the blocks it uses.
-    Lineage(usize),
+    /// A symbol index (`SymbolId`). Indexes below the store's flat bound
+    /// (`LinkPage::FLAT_IDS`) use the arena table, as `Arena` does. The
+    /// others use one page table per block of indexes that the store reads
+    /// (`LinkStore::far_page`), so a store pays only for the blocks it uses.
+    Symbol(usize),
     /// A node or flow node handle: (file, local index + 1). Each file has
     /// its own page table.
     File(usize, usize),
@@ -3789,12 +3195,12 @@ pub enum LinkSlot {
 
 impl LinkSlot {
     /// The index of a key with slots in its table. Its place in its page is
-    /// `index % LINK_PAGE_SIZE`, also for a lineage key in a block table, as
+    /// `index % LINK_PAGE_SIZE`, also for a symbol key in a block table, as
     /// the flat bounds and the block size are multiples of the page size.
     #[inline(always)]
     fn index(self) -> usize {
         match self {
-            LinkSlot::Arena(index) | LinkSlot::Lineage(index) | LinkSlot::File(_, index) => index,
+            LinkSlot::Arena(index) | LinkSlot::Symbol(index) | LinkSlot::File(_, index) => index,
             LinkSlot::Map => unreachable!("map keys have no slot"),
         }
     }
@@ -3832,57 +3238,39 @@ arena_link_key!(
 impl LinkKey for SymbolId {
     #[inline]
     fn link_slot(self) -> LinkSlot {
-        LinkSlot::Lineage(self.index())
+        LinkSlot::Symbol(self.index())
     }
 }
 
-/// Lineage indexes below this use the flat arena table of a dense store in
-/// a CLI build (`LinkPage::CLI_FLAT_IDS`): at most 2 MiB of page pointers
-/// per store. Go `core.PagedLinkStore` keeps keys below 2^24 in its page
-/// list too (`maxPageCount` pages of 256 keys: a quarter of the page
-/// pointers). A Go key is a dense symbol id; a lineage index is about two
-/// per symbol (the lineage takes the even chunks, a checker's own symbols
-/// the odd ones). So the dense stores of Sentry (5.4 M symbols, index
-/// 10.8 M) are all flat, and VS Code (9.5 M symbols, index 19.0 M) keeps its
-/// keys from here on in blocks (linkflat1: VS Code st made 27.1 M far page
-/// calls with a bound of 2^22, and 4.1 M with this one).
+/// Symbol indexes below this use the flat arena table of a dense store
+/// (`LinkPage::FLAT_IDS`): at most 2 MiB of page pointers per store. Go
+/// `core.PagedLinkStore` keeps keys below 2^24 in its page list too
+/// (`maxPageCount` pages of 256 keys: a quarter of the page pointers). A Go
+/// key is a dense symbol id; a symbol index is about two per symbol (the
+/// binder takes the even chunks, a checker's own symbols the odd ones). So
+/// the dense stores of Sentry (5.4 M symbols, index 10.8 M) are all flat, and
+/// VS Code (9.5 M symbols, index 19.0 M) keeps its keys from here on in blocks
+/// (linkflat1: VS Code st made 27.1 M far page calls with a bound of 2^22, and
+/// 4.1 M with this one).
 const LINK_FLAT_IDS: usize = 1 << 24;
 
-/// The flat bound of a store made in a long session (`link_flat_ids`): at
-/// most 512 KiB of page pointers per store. (wgrowth1: a flat table for all
-/// indexes grew by 8 bytes per 64 indexes ever bound, in each symbol link
-/// store of each checker: about 7 MiB per config edit of a 600-file
-/// project.)
-const LINK_SESSION_FLAT_IDS: usize = 1 << 22;
+/// The flat bound of a sparse store: at most 512 KiB of page pointers per
+/// store.
+const LINK_SPARSE_FLAT_IDS: usize = 1 << 22;
 
-/// The flat bound of a new store with pages `P`: `LINK_SESSION_FLAT_IDS`
-/// in a language server, API or `tsc --watch` process, where the lineage
-/// grows with each edit (`ast::frees_file_versions_by_default`), else
-/// `P::CLI_FLAT_IDS`.
-// PORT: Go has one bound. A store keeps the bound it was made with, so a
-// store that lives across `ast::set_editor_process` (in a test process)
-// still finds its records.
-fn link_flat_ids<V: Default, P: LinkPage<V>>() -> usize {
-    if crate::ast::frees_file_versions_by_default() {
-        LINK_SESSION_FLAT_IDS
-    } else {
-        P::CLI_FLAT_IDS
-    }
-}
-
-/// Lineage indexes from the flat bound on are in blocks of this many, with
+/// Symbol indexes from the flat bound on are in blocks of this many, with
 /// one page table per block.
 const LINK_BLOCK_SHIFT: usize = 16;
 
 const _: () = assert!(
     LINK_FLAT_IDS % LINK_PAGE_SIZE == 0
-        && LINK_SESSION_FLAT_IDS % LINK_PAGE_SIZE == 0
+        && LINK_SPARSE_FLAT_IDS % LINK_PAGE_SIZE == 0
         && (1 << LINK_BLOCK_SHIFT) % LINK_PAGE_SIZE == 0,
     "a block page holds the keys of one flat page (`LinkSlot::index`)"
 );
 
 /// The block (an index into `LinkStore::files`) and the index in its block
-/// of lineage index `index`, in a store with flat bound `flat_ids`. An index
+/// of symbol index `index`, in a store with flat bound `flat_ids`. An index
 /// below the bound wraps to a block past every block table, so a lookup of
 /// it finds no page.
 #[inline]
@@ -3929,8 +3317,8 @@ const LINK_PAGE_SIZE: usize = 1 << 6;
 /// records that its keys have. `index` is the index of a key of the page in
 /// its table (`LinkSlot`); the page uses `index % LINK_PAGE_SIZE`.
 pub trait LinkPage<V: Default> {
-    /// The flat bound of lineage keys in a CLI build (`link_flat_ids`).
-    const CLI_FLAT_IDS: usize;
+    /// The flat bound of symbol keys.
+    const FLAT_IDS: usize;
     /// A page with no record.
     fn new_page() -> Box<Self>;
     /// The record of key `index`.
@@ -3949,7 +3337,7 @@ pub trait LinkPage<V: Default> {
 pub type DenseLinkPage<V> = [Option<V>; LINK_PAGE_SIZE];
 
 impl<V: Default> LinkPage<V> for DenseLinkPage<V> {
-    const CLI_FLAT_IDS: usize = LINK_FLAT_IDS;
+    const FLAT_IDS: usize = LINK_FLAT_IDS;
 
     fn new_page() -> Box<Self> {
         const {
@@ -4042,12 +3430,12 @@ impl<V> SparseLinkPage<V> {
 }
 
 impl<V: Default> LinkPage<V> for SparseLinkPage<V> {
-    // PERF: the session bound in a CLI build too. A sparse store has few
+    // PERF: a sparse store has few
     // records per page, so a flat table to 2^24 costs up to 2 MiB per store
     // for few records (linkflat1, VS Code st: the sparse stores made 1.35 M
     // of the 27.1 M far page calls, and flat tables to 2^24 for them cost
     // 12 MiB of peak RSS, 26 MiB in a default build).
-    const CLI_FLAT_IDS: usize = LINK_SESSION_FLAT_IDS;
+    const FLAT_IDS: usize = LINK_SPARSE_FLAT_IDS;
 
     fn new_page() -> Box<Self> {
         // A page is made for a new record, so its records are allocated now.
@@ -4137,14 +3525,13 @@ fn new_link_record<V: Default>(cell: &mut Option<V>) -> &mut V {
 #[derive(Clone, Debug)]
 pub struct LinkStore<K: LinkKey, V: Default, P: LinkPage<V> = DenseLinkPage<V>> {
     /// Page table of arena keys: one flat table for the whole arena (for
-    /// lineage keys, up to `flat_ids`).
+    /// symbol keys, up to `flat_ids`).
     arena: PageTable<P>,
-    /// Page tables of file keys, by file. A store of lineage keys has no
+    /// Page tables of file keys, by file. A store of symbol keys has no
     /// file keys: it keeps the page tables of its blocks here (`far_slot`).
     files: Vec<PageTable<P>>,
     map: FxHashMap<K, V>,
-    /// The flat bound of lineage keys (`link_flat_ids` when the store was
-    /// made).
+    /// The flat bound of symbol keys (`LinkPage::FLAT_IDS`).
     flat_ids: usize,
 }
 
@@ -4160,29 +3547,29 @@ impl<K: LinkKey, V: Default, P: LinkPage<V>> Default for LinkStore<K, V, P> {
             arena: Vec::new(),
             files: Vec::new(),
             map: FxHashMap::default(),
-            flat_ids: link_flat_ids::<V, P>(),
+            flat_ids: P::FLAT_IDS,
         }
     }
 }
 
 impl<K: LinkKey, V: Default, P: LinkPage<V>> LinkStore<K, V, P> {
     /// The page of a key with slots, or `None` when it is absent.
-    // PERF: a lineage key inside the flat table reads like an arena key.
+    // PERF: a symbol key inside the flat table reads like an arena key.
     #[inline(always)]
     fn page(&self, slot: LinkSlot) -> Option<&P> {
         let (table, index) = match slot {
             LinkSlot::Arena(index) => (&self.arena, index),
-            LinkSlot::Lineage(index) if index / LINK_PAGE_SIZE < self.arena.len() => {
+            LinkSlot::Symbol(index) if index / LINK_PAGE_SIZE < self.arena.len() => {
                 (&self.arena, index)
             }
-            LinkSlot::Lineage(index) => return self.far_page(index),
+            LinkSlot::Symbol(index) => return self.far_page(index),
             LinkSlot::File(file, index) => (self.files.get(file)?, index),
             LinkSlot::Map => return None,
         };
         table.get(index / LINK_PAGE_SIZE)?.as_deref()
     }
 
-    /// `page` of a lineage key past the flat table: its block page, or
+    /// `page` of a symbol key past the flat table: its block page, or
     /// `None` when the page is absent or the key belongs in the flat table.
     #[inline(never)]
     fn far_page(&self, index: usize) -> Option<&P> {
@@ -4198,11 +3585,10 @@ impl<K: LinkKey, V: Default, P: LinkPage<V>> LinkStore<K, V, P> {
             .as_deref()
     }
 
-    /// `page_mut` of a lineage key past the flat table.
+    /// `page_mut` of a symbol key past the flat table.
     // PERF: the page lookup runs twice, as in `page_mut`, and LLVM merges
     // them. `#[cold]` keeps the callers laid out for flat keys, which most
-    // reads of a CLI build are; a larger build or a long session that passes
-    // the flat bound pays the call.
+    // reads are; a build that passes the flat bound pays the call.
     #[cold]
     #[inline(never)]
     fn far_page_mut(&mut self, key: K, index: usize) -> &mut P {
@@ -4219,11 +3605,11 @@ impl<K: LinkKey, V: Default, P: LinkPage<V>> LinkStore<K, V, P> {
     // PERF: the page lookup runs twice in the source (a shared lookup, then
     // the mutable one, which the borrow checker needs), but the second one
     // reads the same memory with no store between, so LLVM merges them.
-    // A lineage key past the flat table goes to `far_page_mut` first, so
+    // A symbol key past the flat table goes to `far_page_mut` first, so
     // `page` takes only its flat arm here and the merge above still holds.
     #[inline(always)]
     fn page_mut(&mut self, key: K, slot: LinkSlot) -> &mut P {
-        if let LinkSlot::Lineage(index) = slot
+        if let LinkSlot::Symbol(index) = slot
             && index / LINK_PAGE_SIZE >= self.arena.len()
         {
             return self.far_page_mut(key, index);
@@ -4232,7 +3618,7 @@ impl<K: LinkKey, V: Default, P: LinkPage<V>> LinkStore<K, V, P> {
             return self.add_page(key);
         }
         let (table, index) = match slot {
-            LinkSlot::Arena(index) | LinkSlot::Lineage(index) => (&mut self.arena, index),
+            LinkSlot::Arena(index) | LinkSlot::Symbol(index) => (&mut self.arena, index),
             LinkSlot::File(file, index) => (&mut self.files[file], index),
             LinkSlot::Map => unreachable!("map keys have no slot"),
         };
@@ -4249,7 +3635,7 @@ impl<K: LinkKey, V: Default, P: LinkPage<V>> LinkStore<K, V, P> {
     fn add_page(&mut self, key: K) -> &mut P {
         let (file, index) = match key.link_slot() {
             LinkSlot::Arena(index) => return Self::table_page(&mut self.arena, index),
-            LinkSlot::Lineage(index) if index < self.flat_ids => {
+            LinkSlot::Symbol(index) if index < self.flat_ids => {
                 // The flat table stops at `flat_ids`; so does its capacity.
                 let pages = index / LINK_PAGE_SIZE + 1;
                 if pages > self.arena.capacity() {
@@ -4259,7 +3645,7 @@ impl<K: LinkKey, V: Default, P: LinkPage<V>> LinkStore<K, V, P> {
                 }
                 return Self::table_page(&mut self.arena, index);
             }
-            LinkSlot::Lineage(index) => far_slot(self.flat_ids, index),
+            LinkSlot::Symbol(index) => far_slot(self.flat_ids, index),
             LinkSlot::File(file, index) => (file, index),
             LinkSlot::Map => unreachable!("map keys have no slot"),
         };
@@ -4480,10 +3866,10 @@ mod link_store_tests {
     // Symbol keys from the flat bound on keep their records in pages by
     // block: a store with a few far keys has no page table entries for the
     // indexes between them, and every key still finds its own record. Both
-    // page kinds, at the CLI and the session bound.
+    // page kinds, at the dense and the sparse bound.
     #[test]
     fn link_store_far_symbol_keys_use_blocks() {
-        for flat_ids in [LINK_FLAT_IDS, LINK_SESSION_FLAT_IDS] {
+        for flat_ids in [LINK_FLAT_IDS, LINK_SPARSE_FLAT_IDS] {
             far_symbol_keys_use_blocks::<DenseLinkPage<u64>>(flat_ids);
             far_symbol_keys_use_blocks::<SparseLinkPage<u64>>(flat_ids);
         }
@@ -4608,8 +3994,7 @@ pub fn go_panic_text(f: impl FnOnce()) -> String {
 /// (`ast/store.rs`) owns it from `publish_file_stores` on, or the
 /// `FileVersion` of a freeable file version (lsshells M3b); read it with
 /// `crate::ast::go_file` (a `FileRef` guard) or `crate::ast::with_go_file`.
-/// Program versions that share a file version share this value. Parser
-/// data is ready when the file is published. The binder fills the
+/// Parser data is ready when the file is published. The binder fills the
 /// `OnceLock` fields once per file version.
 pub struct GoFile {
     /// The `SourceFile` node. Its nodes live in a node store (`ast::store`).
@@ -4626,23 +4011,20 @@ pub struct GoFile {
     pub flow_nodes: std::sync::OnceLock<Vec<FlowNode>>,
 }
 
-/// Go `Program` as the checker sees it: one per program version (Go makes a
-/// new `Program` for each edit). Read the current one with `prog()`. Its
-/// files live in the file registry (`crate::ast::go_file`), and versions
-/// share the file versions they have in common.
+/// Go `Program` as the checker sees it. Read the current one with `prog()`.
+/// Its files live in the file registry (`crate::ast::go_file`); each program
+/// loads its own.
 pub struct GoProgram {
     /// Unique in the process, from `next_program_id`. It keys the checker
     /// pool and the frontend of the program on the loading thread.
     pub id: u32,
     pub options: std::sync::Arc<crate::options::CompilerOptions>,
     // The binder symbols of the program and its file order
-    // (`source_file_order`) are in its tables (`program::bound_symbols`,
-    // lsshells M2c), so a release frees them.
+    // (`source_file_order`) are in its tables (`program::bound_symbols`).
     /// Program state (`program::state()`). Set once, after the files are
     /// published.
-    // PORT: the shell (this struct with its state) stays leaked, because
-    // checker code keeps `&'static GoProgram` borrows. It holds only small
-    // values; the per-version data is in the tables.
+    // PORT: this struct with its state and tables stays leaked, because
+    // checker code keeps `&'static GoProgram` borrows (ARC-002).
     pub(crate) state: std::sync::OnceLock<crate::program::ProgramState>,
 }
 
@@ -4669,7 +4051,7 @@ static DEFAULT: std::sync::OnceLock<&'static GoProgram> = std::sync::OnceLock::n
 /// Set by `register_program_version`. Then `set_prog` panics.
 static MULTI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// True in a multi-program process (watch, language server, tests): a
+/// True in a multi-program process (tests): a
 /// program version was registered, and `release_program` can free checkers.
 #[inline]
 pub fn is_multi_program() -> bool {
@@ -4688,8 +4070,8 @@ pub fn set_prog(program: &'static GoProgram) {
     CURRENT.set(Some(program));
 }
 
-/// Registers a program version of a multi-program process (watch, language
-/// server, tests). It does not make `program` current; use `enter_program`.
+/// Registers a program version of a multi-program process (tests). It does
+/// not make `program` current; use `enter_program`.
 pub fn register_program_version(program: &'static GoProgram) {
     MULTI.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(
@@ -4699,8 +4081,8 @@ pub fn register_program_version(program: &'static GoProgram) {
     );
 }
 
-/// Sets the current program of this thread with no restore: the program
-/// guards of `program::ls_program` and the setup of a test thread.
+/// Sets the current program of this thread with no restore: the setup of a
+/// test thread.
 pub fn set_thread_program(program: Option<&'static GoProgram>) {
     CURRENT.set(program);
 }

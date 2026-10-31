@@ -178,13 +178,6 @@ impl ParsedPatternsCache {
             .1
             .clone()
     }
-
-    /// Drops the entries (`Caches::release`).
-    // PORT: not in Go.
-    fn clear(&self) {
-        let entries = std::mem::take(&mut *self.cache.borrow_mut());
-        drop(entries);
-    }
 }
 
 // Go: module/cache.go:63 ResolutionData (ts#64519)
@@ -304,19 +297,6 @@ impl PackageScope {
             package_directory: entry.package_directory.clone(),
             type_: ok.then_some(value),
         })
-    }
-}
-
-impl Caches {
-    /// Drops the cached resolutions when no program uses this resolver any
-    /// more (`DefaultResolver::release_caches`).
-    // PORT: not in Go. Go's GC frees the resolver with its last program.
-    pub fn release(&self) {
-        let modules = std::mem::take(&mut *self.module_resolution_cache.cache.borrow_mut());
-        let type_ref_directives =
-            std::mem::take(&mut *self.type_ref_directive_resolution_cache.cache.borrow_mut());
-        self.parsed_patterns_for_paths.clear();
-        drop((type_ref_directives, modules));
     }
 }
 

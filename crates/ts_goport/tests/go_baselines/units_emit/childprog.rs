@@ -12,11 +12,14 @@ use crate::support::test_project::test_project_input;
 use crate::support::vfstest::MapFs;
 use std::sync::Arc;
 use ts_goport::frontend::bundled;
-use ts_goport::frontend::compiler::{NewProgram, ProgramInput, ProgramOptions, new_compiler_host};
+use ts_goport::frontend::compiler::{
+    NewProgram, ProgramInput, ProgramOptions, new_compiler_host,
+    new_program as new_frontend_program,
+};
 use ts_goport::frontend::parser::ParsedSourceFile;
 use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override};
 use ts_goport::prelude::*;
-use ts_goport::program::ls_program;
+use ts_goport::program::new_program_version;
 
 /// Runs `body` in a child process of its own. `module_path` is the
 /// `module_path!()` of the test and `name` its function name.
@@ -24,6 +27,28 @@ pub(crate) fn in_child(module_path: &str, name: &str, body: impl FnOnce() + Send
     // libtest names have no crate name.
     let module = module_path.split_once("::").map_or("", |(_, rest)| rest);
     run_test_in_child(&format!("{module}::{name}"), body);
+}
+
+/// A program of a test: the frontend program and its program version. Read
+/// the checker and diagnostics of the version inside `enter`.
+pub(crate) struct ChildProgram {
+    frontend: Rc<NewProgram>,
+    version: &'static GoProgram,
+}
+
+impl ChildProgram {
+    /// Makes this program current until the scope drops.
+    pub(crate) fn enter(&self) -> ProgramScope {
+        enter_program(Some(self.version))
+    }
+}
+
+impl std::ops::Deref for ChildProgram {
+    type Target = NewProgram;
+
+    fn deref(&self) -> &NewProgram {
+        &self.frontend
+    }
 }
 
 /// Makes `map_fs` the OS file system and `cwd` the OS current directory of
@@ -49,7 +74,7 @@ pub(crate) fn new_program(
     cwd: &str,
     file_names: &[&str],
     options: CompilerOptions,
-) -> Rc<NewProgram> {
+) -> ChildProgram {
     let library = Some(vec![DEFAULT_LIBRARY.to_string()]);
     new_program_with_library(fs, cwd, file_names, options, library)
 }
@@ -59,7 +84,7 @@ pub(crate) fn new_program_without_library(
     fs: Rc<dyn Fs>,
     cwd: &str,
     file_names: &[&str],
-) -> Rc<NewProgram> {
+) -> ChildProgram {
     new_program_with_library(fs, cwd, file_names, CompilerOptions::default(), None)
 }
 
@@ -69,7 +94,7 @@ fn new_program_with_library(
     file_names: &[&str],
     options: CompilerOptions,
     library: Option<Vec<String>>,
-) -> Rc<NewProgram> {
+) -> ChildProgram {
     let config = ProgramInput::new(
         Rc::new(options),
         file_names.iter().map(|name| name.to_string()).collect(),
@@ -80,11 +105,7 @@ fn new_program_with_library(
 }
 
 /// `new_program` of the project of the test's `config_file`.
-pub(crate) fn new_program_of_project(
-    fs: Rc<dyn Fs>,
-    cwd: &str,
-    config_file: &str,
-) -> Rc<NewProgram> {
+pub(crate) fn new_program_of_project(fs: Rc<dyn Fs>, cwd: &str, config_file: &str) -> ChildProgram {
     let config = test_project_input(fs.as_ref(), config_file, &[]);
     new_program_with_config(fs, cwd, Rc::new(config))
 }
@@ -94,16 +115,21 @@ pub(crate) fn new_program_with_config(
     fs: Rc<dyn Fs>,
     cwd: &str,
     config: Rc<ProgramInput>,
-) -> Rc<NewProgram> {
+) -> ChildProgram {
     let host = new_compiler_host(cwd, bundled::wrap_fs(fs), &bundled::lib_path(), None);
-    ls_program::new_program(ProgramOptions {
-        host,
-        config,
-        typings_location: String::new(),
-        project_name: String::new(),
-        create_module_resolver: None,
-        skip_module_resolution: false,
-    })
+    let frontend = {
+        let _scope = enter_program(None);
+        Rc::new(new_frontend_program(ProgramOptions {
+            host,
+            config,
+            typings_location: String::new(),
+            project_name: String::new(),
+            create_module_resolver: None,
+            skip_module_resolution: false,
+        }))
+    };
+    let version = new_program_version(&frontend).expect("a load gives new files");
+    ChildProgram { frontend, version }
 }
 
 /// Go `p.GetSourceFile(fileName)`.

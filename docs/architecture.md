@@ -157,13 +157,14 @@ drop, and the contract's types hold none.
 ## Ownership today
 
 D-001 to D-049 kept the Go port's state where it was. This is what remains,
-after DEL-011 and the ARC-001 prototype. Every thread-local and mutable static is
+after DEL-011, the ARC-001 prototype and ARC-009, which deleted the sharing
+between program versions. Every thread-local and mutable static is
 in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
 | Current program | `core::prog()`, `CURRENT`, `DEFAULT`, `MULTI`; 45 uses in 8 files, and 69 `program::` free functions read it | `Program`, by `&'a` | ARC-002 |
-| Program versions | The `previous` version of `new_program_version` and `update_program_version`, `Lineage`, `TablesSlot::Version`, `ls_program` guards | Deleted: programs share no file | ARC-009 |
+| Program tables | `VersionTables` and the binder's `SymbolArena` per program, leaked with `GoProgram` since sharing went (ARC-009, D-052); a release frees the checker, the synthetic nodes and the frontend program | `Program` | ARC-002 |
 | Node records | `FILE_BLOCKS`, `HIGH_BLOCKS` statics; per-file columns leaked as `&'static`; `BUILD`, `ACTIVE` and `DETACHED` thread-locals while parsing | `Ast::files` | ARC-003 |
 | Node data | `AST_ARENA` (leaked bump chunks) for a static parse, `OwnedAst` (owned boxes) for a freeable parse | `OwnedAst` only, inside `Ast::files` | ARC-003 |
 | File liveness | `FileVersion`, pins, hot slots, pooled blocks, node shells, `PerFileMap`, `FileRef` guards | Deleted: a `Program` owns all its files and nothing outlives it | ARC-003 |
@@ -171,8 +172,8 @@ in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 | Interner | `core::intern` statics, thread-local caches, `lib_names` preload, `LazyLock<Name>` constants | `Ast::names`; well-known names are constants of a fixed seed list | ARC-011 |
 | Per-file caches | `ECMA_LINE_MAPS`, `NAME_TABLES`, `POSITION_MAPS`, `DECLARATION_MAPS`, `IDENTIFIER_SETS`, `SUBTREE_FACTS`, `JOINED_TEXT`, `LAZY_JSDOC` | `Ast::files`, as "Storage inside `Ast`" says | ARC-004 |
 | Node ids | `NEXT_NODE_ID`, `NODE_IDS` | `Ast` | ARC-004 |
-| Symbol ids | `NEXT_SYMBOL_ID`, `NEXT_SYMBOL_BLOCK_ID`, `SYMBOL_IDS`, `OWN_SYMBOL_IDS`, `NEXT_KEY` | `SymbolArena`: the bind gives ids (`give_private_name_class_ids`) and the checker's arena continues them, so the order is Go's | ARC-004 |
-| Checker cache of a program | `CHECKERS`, `PROGRAM_CHECKERS` | The caller's `Checker` value | ARC-002 |
+| Symbol ids | `NEXT_SYMBOL_ID`, `NEXT_SYMBOL_BLOCK_ID`, `SYMBOL_IDS` (by the binder arena of a program, D-052), `OWN_SYMBOL_IDS`, `NEXT_KEY` | `SymbolArena`: the bind gives ids (`give_private_name_class_ids`) and the checker's arena continues them, so the order is Go's | ARC-004 |
+| Checker cache of a program | `CHECKERS` | The caller's `Checker` value | ARC-002 |
 | Module specifier caches | `CACHES`, `REGEX_PATTERN_CACHE` | `Checker` | ARC-004 |
 | Checker arena | `CHECKER_ARENA` (leaked) | Deleted, not owned: `SharedList` and `ArenaBox` in `Checker.types` keep arena references, so an arena in `Checker` would be a self-reference. The existing `Rc` and `Box` arm stays (+0.7% to +1.9% instructions) | ARC-005 |
 | File system | `OS_OVERRIDE`, `OS_VFS`, `OVERRIDE_FS`, `WRAPPED_OS_FS`, `OS_FS` | The host passed to `Program::load` | ARC-005 |
@@ -187,8 +188,8 @@ Reads in `ast/store.rs` keep their structure: one lookup (`file_block`, then
 
 ## Migration
 
-`docs/plan.md` holds the rows; this is the reasoning. Deletions come first so
-that later issues thread less code. The node context is threaded next, while the
+`docs/plan.md` holds the rows; this is the reasoning. Deletions came first so
+that later issues thread less code (ARC-009, D-052). The node context is threaded next, while the
 store is still global, as a mechanical change whose only runtime effect is one
 more argument: `Ast` starts as a `&'static` handle on the registry. Threading it
 before `Program` matters, because the AST predicates reach `Program` only through
@@ -198,13 +199,12 @@ then does state move, one owner at a time.
 
 | Order | Issue | What | Size | Kind |
 |---|---|---|---|---|
-| 1 | ARC-009 | Delete sharing between program versions | 9 cells, `Lineage`, the `ls_program` guards | Deletion |
-| 2 | ARC-010 | Thread `&Ast`, at first a `&'static` handle on the registry, as in the trial | 1,680 signatures, 14 holder fields, about 14,300 call sites; 13,677 lines added and 13,616 removed in 128 library files; about 630 test sites | Mechanical, `perf` |
-| 3 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | 131 signatures, about 240 call sites, 39 files; the 13 holders, 223 impl headers and the 12 stored closures that capture the context; 9 cells | Ownership |
-| 4 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go | `ast/store.rs`, `ast/file_version.rs`; 41 cells | Ownership, `perf` |
-| 5 | ARC-004 | Synthetic nodes, per-file caches, ids | `ast/synthetic.rs`; 36 cells | Ownership, `perf` |
-| 6 | ARC-011 | The interner and lib names | About 500 `Name` sites; 18 cells | Ownership, `perf` |
-| 7 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 37 cells, 29 of them immutable tables to list | Ownership, `perf` |
+| 1 | ARC-010 | Thread `&Ast`, at first a `&'static` handle on the registry, as in the trial | 1,680 signatures, 14 holder fields, about 14,300 call sites; 13,677 lines added and 13,616 removed in 128 library files; about 630 test sites | Mechanical, `perf` |
+| 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | 131 signatures, about 240 call sites, 39 files; the 13 holders, 223 impl headers and the 12 stored closures that capture the context; 7 cells | Ownership |
+| 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go | `ast/store.rs`, `ast/file_version.rs`; 38 cells | Ownership, `perf` |
+| 4 | ARC-004 | Synthetic nodes, per-file caches, ids | `ast/synthetic.rs`; 36 cells | Ownership, `perf` |
+| 5 | ARC-011 | The interner and lib names | About 500 `Name` sites; 18 cells | Ownership, `perf` |
+| 6 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 37 cells, 29 of them immutable tables to list | Ownership, `perf` |
 
 ARC-008 and SAF-002 own the last Go emulation cells, so the end state "no
 `thread_local!` in compiler code" is checked at SAF-002; each earlier row accepts

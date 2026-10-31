@@ -38,12 +38,12 @@
 //! Owners: the checker of every program version makes its nodes on the
 //! loading thread (D-005). There each program version owns the entries made
 //! while it is current (`open_synthetic_owner`), and its release frees them
-//! (`free_synthetic_owner`, called by `ls_program`). Other entries belong to
-//! the thread (the base owner). The tables are in chunks, and each chunk
-//! has one owner, so a handle stays an index and keeps Go pointer identity
-//! while its owner lives. A freed chunk leaves a hole that is never used
-//! again: a read of a freed entry panics, and a handle never names another
-//! node. The rules:
+//! (`free_synthetic_owner`, called by `program::release_program`). Other
+//! entries belong to the thread (the base owner). The tables are in chunks,
+//! and each chunk has one owner, so a handle stays an index and keeps Go
+//! pointer identity while its owner lives. A freed chunk leaves a hole that
+//! is never used again: a read of a freed entry panics, and a handle never
+//! names another node. The rules:
 //! - a new node, a factory list and a list copy go to the current program
 //!   version when it is an owner on this thread and no base scope
 //!   (`enter_base_synthetic_owner`) is open, else to the base owner;
@@ -1102,8 +1102,7 @@ thread_local! {
 
 /// Makes program version `id` an owner on this thread: the synthetic
 /// entries made while it is current go to its own chunks, until
-/// `free_synthetic_owner(id)` frees them. `ls_program` calls it for each
-/// language server program version. Other threads and programs have no
+/// `free_synthetic_owner(id)` frees them. Other threads and programs have no
 /// owners, so all their entries belong to their thread.
 pub fn open_synthetic_owner(id: u32) {
     ARENA.with(|a| {
@@ -1118,8 +1117,7 @@ pub fn open_synthetic_owner(id: u32) {
 
 /// `open_synthetic_owner(id)` unless program version `id` is an owner on
 /// this thread already: the checker of a program version
-/// (`program::program_checker`) opens it, and so does `ls_program` for its
-/// own checkers of the same version.
+/// (`program::program_checker`) opens it.
 pub fn open_synthetic_owner_once(id: u32) {
     if !ARENA.with(|a| a.borrow().owners.contains_key(&id)) {
         open_synthetic_owner(id);

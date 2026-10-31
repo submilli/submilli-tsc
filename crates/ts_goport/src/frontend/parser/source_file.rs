@@ -13,7 +13,7 @@ use crate::frontend::prelude::*;
 // ECMA line map and language service fields of Go `SourceFile` are not here:
 // the parser does not set them. The Go mutexes are not needed (one thread).
 // Go setters (`SetDiagnostics`, `SetJSDocCache`, ...) are field writes.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ParsedSourceFile {
     /// Node store id of the file (`new_file_store`).
     pub store: usize,
@@ -53,13 +53,6 @@ pub struct ParsedSourceFile {
     /// If this is the SourceFile itself, then this module was "forced"
     /// to be an external module (previously "true").
     pub external_module_indicator: Node,
-    /// The owner of this file version when it can be freed: set by the
-    /// language server parse cache for a path that was published before
-    /// (`ast::freeable_path`). Every holder of the parse keeps the version
-    /// alive (lsshells M3a).
-    // PORT: no Go field. Go's GC frees the `SourceFile` when no program and
-    // no parse cache entry holds it.
-    pub version: std::cell::OnceCell<std::sync::Arc<crate::ast::FileVersion>>,
 }
 
 impl ParsedSourceFile {
@@ -100,7 +93,6 @@ impl ParsedSourceFile {
             node_count: 0,
             text_count: 0,
             external_module_indicator: Node::NIL,
-            version: std::cell::OnceCell::new(),
         }
     }
 

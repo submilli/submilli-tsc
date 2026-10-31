@@ -519,7 +519,7 @@ impl FilesParser {
         // tests iterate this map, so its capacity changes no output (see
         // `FileIncludeReasons`).
         let mut include_processor = IncludeProcessor {
-            file_include_reasons: Rc::new(FileIncludeReasons::with_capacity(total_file_count)),
+            file_include_reasons: FileIncludeReasons::with_capacity(total_file_count),
             ..IncludeProcessor::default()
         };
         let mut type_resolutions_in_file: FxHashMap<
@@ -656,7 +656,8 @@ impl FilesParser {
                 };
                 let slot = &self.slots[index as usize];
                 if let Some(owner) = &slot.owner {
-                    Rc::make_mut(&mut self.include_processor.file_include_reasons)
+                    self.include_processor
+                        .file_include_reasons
                         .insert(owner.borrow().path.clone(), slot.reasons.clone());
                 }
             }
@@ -664,8 +665,7 @@ impl FilesParser {
             /// Go's `fileIncludeReasons` after the walk: the reasons of each
             /// slot under its data's path.
             fn finish(self) {
-                // The map is not shared yet, so `make_mut` copies nothing.
-                let reasons = Rc::make_mut(&mut self.include_processor.file_include_reasons);
+                let reasons = &mut self.include_processor.file_include_reasons;
                 for slot in self.slots {
                     if let Some(owner) = slot.owner {
                         reasons.insert(owner.borrow().path.clone(), slot.reasons);
@@ -995,16 +995,14 @@ impl FilesParser {
             duplicate_source_files,
             files_by_path,
             resolved_modules: Arc::new(resolved_modules),
-            type_resolutions_in_file: Rc::new(type_resolutions_in_file),
-            source_file_meta_datas: Rc::new(source_file_meta_datas),
-            source_files_found_searching_node_modules: Rc::new(
-                source_files_found_searching_node_modules,
-            ),
-            lib_files: Rc::new(lib_files_map),
+            type_resolutions_in_file,
+            source_file_meta_datas,
+            source_files_found_searching_node_modules,
+            lib_files: lib_files_map,
             missing_files,
             include_processor,
-            redirect_targets_map: redirect_targets_map.map(Rc::new),
-            redirect_files_by_path: redirect_files_by_path.map(Rc::new),
+            redirect_targets_map,
+            redirect_files_by_path,
         }
     }
 }

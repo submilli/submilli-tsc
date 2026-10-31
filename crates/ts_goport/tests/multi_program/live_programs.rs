@@ -134,14 +134,19 @@ fn live(out: &Path, projects: &[String], stdout: &mut String) {
     let checkers = check_on_this_thread(&lives);
 
     // 4.
-    let arenas: Vec<(&SymbolArena, usize)> = lives
+    let arenas: Vec<LiveArena> = lives
         .iter()
+        .enumerate()
         .zip(&checkers)
-        .flat_map(|(live, pair)| {
+        .flat_map(|((program, live), pair)| {
             let shared = ts_goport::program::bound_symbols_of(live.program)
                 .expect("program bound")
                 .symbol_count();
-            pair.iter().map(move |checker| (&checker.symbols, shared))
+            pair.iter().map(move |checker| LiveArena {
+                program,
+                arena: &checker.symbols,
+                shared,
+            })
         })
         .collect();
     check_symbol_ids(&arenas);
@@ -242,36 +247,47 @@ fn check_file(checker: &mut Checker, file: Node, text: &mut String) {
     }
 }
 
-/// Step 4 of `live`. `arenas` holds each checker arena with the symbol
-/// count of its program's binder arena. The ids of binder symbols (the
-/// even chunks below the count) must agree between arenas, and the ids of
-/// the symbols that a checker added (`SymbolArena::own_symbols`) must be
-/// unique.
-fn check_symbol_ids(arenas: &[(&SymbolArena, usize)]) {
-    let mut binder: BTreeMap<usize, u64> = BTreeMap::new();
-    for (arena, shared) in arenas {
-        for index in (1..*shared).filter(|&index| !is_own_index(symbol_at(index).0)) {
-            let id = get_symbol_id(arena, symbol_at(index));
-            let known = *binder.entry(index).or_insert(id);
+/// One checker arena of step 4 of `live`.
+struct LiveArena<'a> {
+    /// The position of its program.
+    program: usize,
+    arena: &'a SymbolArena,
+    /// The symbol count of its program's binder arena.
+    shared: usize,
+}
+
+/// Step 4 of `live`. The ids of the binder symbols of a program (the even
+/// chunks below the count) must agree between its checker arenas, and the ids
+/// of all binder symbols and of the symbols that a checker added
+/// (`SymbolArena::own_symbols`) must be unique: programs bind into arenas of
+/// their own, so one index names a symbol in each.
+fn check_symbol_ids(arenas: &[LiveArena]) {
+    let mut binder: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+    for live in arenas {
+        for index in (1..live.shared).filter(|&index| !is_own_index(symbol_at(index).0)) {
+            let id = get_symbol_id(live.arena, symbol_at(index));
+            let known = *binder.entry((live.program, index)).or_insert(id);
             assert!(
                 known == id,
-                "binder symbol {index} has id {known} in one checker and {id} in another"
+                "binder symbol {index} of program {} has id {known} in one checker and {id} in another",
+                live.program
             );
         }
     }
-    // Who has each id: (checker, index), where checker is None for binder
-    // symbols.
-    let mut owners: BTreeMap<u64, (Option<usize>, usize)> = BTreeMap::new();
-    for (&index, &id) in &binder {
-        if let Some(other) = owners.insert(id, (None, index)) {
+    // Who has each id: (checker, program, index), where checker is None for
+    // binder symbols.
+    let mut owners: BTreeMap<u64, (Option<usize>, usize, usize)> = BTreeMap::new();
+    for (&(program, index), &id) in &binder {
+        if let Some(other) = owners.insert(id, (None, program, index)) {
             panic!("binder symbols {index} and {other:?} have id {id}");
         }
     }
-    for (checker, (arena, _)) in arenas.iter().enumerate() {
+    for (checker, live) in arenas.iter().enumerate() {
+        let arena = live.arena;
         for symbol in arena.own_symbols() {
             let id = get_symbol_id(arena, symbol);
             let index = symbol.index();
-            if let Some(other) = owners.insert(id, (Some(checker), index)) {
+            if let Some(other) = owners.insert(id, (Some(checker), live.program, index)) {
                 panic!(
                     "own symbol {index:#x} of checker {checker} has id {id}, like symbol {other:?}"
                 );

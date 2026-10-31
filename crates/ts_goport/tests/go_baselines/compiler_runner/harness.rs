@@ -777,7 +777,7 @@ fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ProgramInput>) -> &'sta
         let _scope = enter_program(None);
         Rc::new(new_program(program_options))
     };
-    tsprogram::new_program_version(&np, None)
+    tsprogram::new_program_version(&np).expect("a load gives new files")
 }
 
 // Go: harnessutil.go:987 EnumerateFiles

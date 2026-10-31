@@ -13,6 +13,8 @@ pub trait CompilerHost {
     fn default_library_path(&self) -> String;
     fn get_current_directory(&self) -> String;
     fn trace(&self, msg: &'static Message, args: Vec<String>);
+    /// A new parse of the file: each program loads its own files, so a parse
+    /// that an earlier program published is refused (`build_program`).
     fn get_source_file(&self, opts: &SourceFileParseOptions) -> Option<Rc<ParsedSourceFile>>;
     // PORT: Go's `GetContentMappedSourceFiles` and `ContentMapperProject`
     // (tsgo#4712) went with the content mappers (DEL-001), and
@@ -27,15 +29,6 @@ pub trait CompilerHost {
     fn without_fs_tracking(&self, f: &mut dyn FnMut()) {
         f();
     }
-
-    /// Drops the data that the host keeps for its programs (for example a
-    /// snapshot file system). `ls_program` calls it when the last live
-    /// program that uses this host is released. The host must not read
-    /// files after this.
-    // PORT: not in Go. Go's GC frees the host with its last program. The
-    // port keeps each program shell (multiprog M2), and the shell keeps its
-    // host, so the host lets go of its data instead.
-    fn release(&self) {}
 }
 
 /// Go trace callback `func(msg *diagnostics.Message, args ...any)`.
@@ -163,12 +156,10 @@ impl CompilerHost for CompilerHostImpl {
                 FileText::new(text, freeable)
             }
         };
-        // Not in Go: while `ast::free_file_versions` is on (`tsc --watch`,
-        // or `ast::set_editor_process`), a new parse of a path that this
-        // thread published keeps its nodes in its store (lsshells M3c), as
-        // the language server parse cache does;
-        // `program::mark_freeable_parses` gives it a `FileVersion`. A store
-        // that gets none is published static (its nodes are then leaked).
+        // Not in Go: while `ast::free_file_versions` is on
+        // (`ast::set_editor_process`), a new parse of a path that this thread
+        // published keeps its nodes in its store (lsshells M3c). The publish
+        // makes the store static (its nodes are then leaked).
         let _owned_nodes = freeable.then(crate::ast::enter_freeable_parse);
         Some(Rc::new(parse_source_file(opts, text, script_kind)))
     }

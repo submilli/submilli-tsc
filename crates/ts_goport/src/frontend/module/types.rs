@@ -63,12 +63,6 @@ pub trait Resolver {
         containing_file: &str,
         resolution_mode: ResolutionMode,
     ) -> Option<ResolvedModule>;
-
-    /// Empties the resolution caches when no program uses this resolver any
-    /// more (`NewProgram::release_resolver_caches`).
-    // PORT: not in Go (Go's GC frees the resolver). Only `DefaultResolver`
-    // has caches to release.
-    fn release_caches(&self) {}
 }
 
 // Go: module/resolver.go:335 DefaultResolver as a module.Resolver
@@ -155,17 +149,6 @@ impl Resolver for DefaultResolver {
             containing_file,
             resolution_mode,
         )
-    }
-
-    fn release_caches(&self) {
-        self.caches.release();
-        // A package.json cache that another resolver or a program shares
-        // stays.
-        if Rc::strong_count(&self.resolution_data) == 1
-            && Rc::strong_count(&self.package_json_info_cache) == 1
-        {
-            self.package_json_info_cache.clear();
-        }
     }
 }
 

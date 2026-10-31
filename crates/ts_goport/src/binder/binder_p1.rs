@@ -139,27 +139,6 @@ impl FlowNode {
     }
 }
 
-// Go: binder/binder.go:95 BindSourceFile
-// Go: binder/binder.go:120 bindSourceFile
-//
-// PORT: `getBinder`/`putBinder` (a sync.Pool) are not needed. `symbols` is
-// the program-wide arena; it is moved into the binder and moved back when
-// binding ends. The binder writes the node records while it binds
-// (`NodeBindRecords`), and the install stores the rest of its output in the
-// file's `GoFile` `OnceCell`s (Go `file.BindOnce`). A file that is already
-// bound is skipped. The caller publishes what the file added to `symbols`
-// for the checkers' copies (`Lineage::add_file`).
-pub fn bind_source_file(file: Node, symbols: &mut SymbolArena) {
-    if crate::ast::go_file(file.file_index())
-        .file_bind
-        .get()
-        .is_some()
-    {
-        return;
-    }
-    bind_source_file_detached(file, symbols).install();
-}
-
 /// The binder output of the nodes of the file being bound, written while it
 /// binds, as Go writes it into the nodes (binder.go). The symbol, the added
 /// flags and the flow node of a node go into its node record (`records`,
@@ -170,8 +149,8 @@ pub fn bind_source_file(file: Node, symbols: &mut SymbolArena) {
 /// holds its flow node (the layout of `ast::bind_store_records`). The
 /// binder reads them back from there, as Go reads the node.
 ///
-/// A bind into a new arena (`bind_source_file_detached` from a parallel or
-/// `--singleThreaded` bind) writes the ids of that arena. `symbol_slots`
+/// A bind into a new arena (`bind_source_file_detached`) writes the ids of
+/// that arena. `symbol_slots`
 /// lists the slots whose record got a symbol, so `BoundFile::remap` moves
 /// only those.
 ///
@@ -396,9 +375,17 @@ pub struct BoundFile {
     pub file_bind: FileBindData,
 }
 
+// Go: binder/binder.go:95 BindSourceFile
+// Go: binder/binder.go:120 bindSourceFile
+//
+// PORT: `getBinder`/`putBinder` (a sync.Pool) are not needed. `symbols` is
+// moved into the binder and moved back when binding ends. The binder writes
+// the node records while it binds (`NodeBindRecords`), and the install stores
+// the rest of its output in the file's `GoFile` `OnceCell`s (Go
+// `file.BindOnce`).
 /// Binds `file` into `symbols` and returns the output without storing it.
-/// Parallel binding binds each file into its own arena with this, then
-/// moves the symbols into the program arena (`BoundFile::remap`).
+/// Each file binds into its own arena with this, then the symbols move into
+/// the program arena (`BoundFile::remap`).
 pub fn bind_source_file_detached(file: Node, symbols: &mut SymbolArena) -> BoundFile {
     let file_index = file.file_index();
     let parser_flags =

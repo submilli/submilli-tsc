@@ -3,7 +3,7 @@
 use super::childprog::{in_child, install_map_fs, new_program_without_library, source_file};
 use crate::support::vfstest::MapFs;
 use ts_goport::prelude::*;
-use ts_goport::program::ls_program;
+use ts_goport::program::bind_all;
 
 /// Go `&printer.NameGenerator{Context: ec}`, and with `with_text` also
 /// `GetTextOfNode: (*ast.Node).Text`.
@@ -35,8 +35,8 @@ fn with_bound_file(
         let map_fs = MapFs::from_map([("/main.ts", text)], true);
         install_map_fs(&map_fs, "/");
         let p = new_program_without_library(map_fs.fs(), "/", &["/main.ts"]);
-        let _current = ls_program::enter(&p);
-        ls_program::bind_source_files(&p);
+        let _current = p.enter();
+        bind_all();
         body(source_file(&p, "/main.ts").root);
     });
 }

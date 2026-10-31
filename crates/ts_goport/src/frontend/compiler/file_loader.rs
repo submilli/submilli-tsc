@@ -100,13 +100,9 @@ impl RedirectsFile {
 
 // Go: fileloader.go:117 processedFiles
 // PORT: Go nil maps that stay nil until first use are `Option`. Go
-// `*includeProcessor` is owned by value. Go `UpdateProgram` copies this
-// struct and so shares its maps with the old program. The maps that stay
-// the same after loading are behind `Rc`, so a clone shares them too; a
-// deep copy would cost time and memory once per edit. The module
-// resolutions are behind `Arc`, because the checker reads the same map
-// (`GoSharedState`) with no copy.
-#[derive(Clone)]
+// `*includeProcessor` is owned by value. The module resolutions are behind
+// `Arc`, because the checker reads the same map (`GoSharedState`) with no
+// copy.
 pub struct ProcessedFiles {
     pub resolver: Option<Rc<dyn Resolver>>,
     pub files: Vec<Rc<ParsedSourceFile>>,
@@ -120,16 +116,16 @@ pub struct ProcessedFiles {
     pub missing_files: Vec<String>,
     pub resolved_modules: Arc<FxHashMap<Path, ModeAwareCache<Arc<ResolvedModule>>>>,
     pub type_resolutions_in_file:
-        Rc<FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>>,
-    pub source_file_meta_datas: Rc<FxHashMap<Path, SourceFileMetaData>>,
-    pub lib_files: Rc<FxHashMap<Path, Rc<LibFile>>>,
+        FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
+    pub source_file_meta_datas: FxHashMap<Path, SourceFileMetaData>,
+    pub lib_files: FxHashMap<Path, Rc<LibFile>>,
     // List of present unsupported extensions
-    pub source_files_found_searching_node_modules: Rc<FxHashSet<Path>>,
+    pub source_files_found_searching_node_modules: FxHashSet<Path>,
     pub include_processor: IncludeProcessor,
     // Key is a file path. Value is the list of files that redirect to it (same package, different install location)
-    pub redirect_targets_map: Option<Rc<FxHashMap<Path, Vec<String>>>>,
+    pub redirect_targets_map: Option<FxHashMap<Path, Vec<String>>>,
     // filesByPath for redirect files
-    pub redirect_files_by_path: Option<Rc<FxHashMap<Path, RedirectsFile>>>,
+    pub redirect_files_by_path: Option<FxHashMap<Path, RedirectsFile>>,
     // Go `moduleResolutionError` (ts#64299) is a `Program` field since
     // ts#64519 (`NewProgram::module_resolution_error`).
     pub finished_processing: bool,
@@ -1541,9 +1537,10 @@ mod tests {
     }
 
     // Go: compiler/program_test.go:80 TestIncludeReasonDiagnosticsAreProgramLocal
-    // (ts#64519). PORT: Go compares the cached pointers of two programs; a
-    // reused program here shares the reason, and each program caches its own
-    // diagnostics.
+    // (ts#64519). PORT: Go compares the cached pointers of two programs that
+    // share a reason. Here a load of its own makes the second program, and a
+    // reason of the first still caches its diagnostics in the program that
+    // reads them.
     #[test]
     fn include_reason_diagnostics_are_program_local() {
         let (dir, cwd, config) = ts64519_project(
@@ -1553,16 +1550,13 @@ mod tests {
         );
         let _scope = crate::core::enter_program(None);
         let old = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let new = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
         let path = old
             .get_source_file(&format!("{cwd}/index.ts"))
             .unwrap()
             .path()
             .clone();
-        let (new, _, reused) = old.reuse_program(&path, ts64519_host(&cwd), None);
-        assert!(reused);
-        let new = new.unwrap();
         let reason = old.get_include_reasons()[&path][0].clone();
-        assert!(Rc::ptr_eq(&reason, &new.get_include_reasons()[&path][0]));
         for relative in [false, true] {
             let old_diagnostic = reason.to_diagnostic(&old, relative, "");
             assert_eq!(
@@ -1583,10 +1577,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Go: compiler/program.go:397 (ts#64519): a program whose module resolver
-    // failed is never reused; it is built again.
+    // Go: compiler/program.go:397 (ts#64519): a program keeps the error of its
+    // module resolver, and a program of the default resolver has none. (The
+    // reuse that the error blocks in Go went with program updates, ARC-009.)
     #[test]
-    fn module_resolution_error_blocks_reuse() {
+    fn module_resolver_error_is_kept_on_the_program() {
         let (dir, cwd, config) = ts64519_project(
             "resolver_error",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
@@ -1605,27 +1600,18 @@ mod tests {
         });
         let p = new_program(ts64519_options(ts64519_host(&cwd), &config, Some(failing)));
         assert!(p.module_resolution_error().is_some());
-        let path = p
-            .get_source_file(&format!("{cwd}/index.ts"))
-            .unwrap()
-            .path()
-            .clone();
-        let (cloned, new_file, reused) = p.reuse_program(&path, ts64519_host(&cwd), None);
-        assert!(!reused && cloned.is_none() && new_file.is_some());
-        // The full build with the default resolver resolves the import.
-        let (rebuilt, _, reused) = p.update_program(&path, ts64519_host(&cwd), None);
-        assert!(!reused);
-        assert!(rebuilt.module_resolution_error().is_none());
+        // The default resolver resolves the import.
+        let p = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        assert!(p.module_resolution_error().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Go: compiler/program_test.go:95 TestProgramHostsAndFactories (ts#64519):
-    // a program does not keep its factories. A reuse calls none of them, and
-    // an update that builds again uses only the factory that it is given.
-    // PORT: the checker pool factory is `ls_program`'s; this checks the
-    // module resolver factory.
+    // a load calls the module resolver factory that it is given once.
+    // PORT: the update half of the Go test went with program updates
+    // (ARC-009).
     #[test]
-    fn program_does_not_keep_its_factories() {
+    fn a_load_calls_its_resolver_factory_once() {
         let (dir, cwd, config) = ts64519_project(
             "factories",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
@@ -1647,33 +1633,7 @@ mod tests {
                 resolver
             })
         };
-        let p = new_program(ts64519_options(
-            ts64519_host(&cwd),
-            &config,
-            Some(counting.clone()),
-        ));
-        assert_eq!(resolvers.get(), 1);
-        let path = p
-            .get_source_file(&format!("{cwd}/index.ts"))
-            .unwrap()
-            .path()
-            .clone();
-        let new_host = ts64519_host(&cwd);
-        let (cloned, _, reused) = p.reuse_program(&path, new_host.clone(), Some(counting.clone()));
-        assert!(reused);
-        assert_eq!(resolvers.get(), 1);
-        assert!(Rc::ptr_eq(cloned.unwrap().host(), &new_host));
-        // An import change builds the program again.
-        std::fs::write(dir.join("index.ts"), "export const a = 2;").unwrap();
-        let (rebuilt, _, reused) = p.update_program(&path, ts64519_host(&cwd), None);
-        assert!(!reused);
-        assert_eq!(
-            resolvers.get(),
-            1,
-            "the old program's factory is not used again"
-        );
-        let (_, _, reused) = rebuilt.update_program(&path, ts64519_host(&cwd), Some(counting));
-        assert!(reused);
+        let _p = new_program(ts64519_options(ts64519_host(&cwd), &config, Some(counting)));
         assert_eq!(resolvers.get(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1715,7 +1675,6 @@ mod tests {
             );
             assert!(program.get_unresolved_imports().is_empty(), "{name}");
             assert!(program.unresolved_package_names().is_empty(), "{name}");
-            let path = file.path().clone();
             let assert_resolutions = |program: &NewProgram, file: &ParsedSourceFile| {
                 for &specifier in &file.imports {
                     let resolved =
@@ -1730,14 +1689,12 @@ mod tests {
 
             let edited = format!("{evaluation}{}", content.strip_prefix(source).unwrap());
             std::fs::write(dir.join("index.ts"), &edited).unwrap();
-            let (program, file, reused) = program.update_program(&path, ts64519_host(&cwd), None);
-            assert!(!reused, "{name}");
+            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
             assert!(program.get_source_file(&a).is_some(), "{name}");
-            assert_resolutions(&program, &file.unwrap());
+            assert_resolutions(&program, &program.get_source_file(&index).unwrap());
 
             std::fs::write(dir.join("index.ts"), &content).unwrap();
-            let (program, _, reused) = program.update_program(&path, ts64519_host(&cwd), None);
-            assert!(!reused, "{name}");
+            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
             assert!(program.get_source_file(&a).is_none(), "{name}");
 
             std::fs::write(dir.join("index.ts"), format!("{evaluation}{content}")).unwrap();

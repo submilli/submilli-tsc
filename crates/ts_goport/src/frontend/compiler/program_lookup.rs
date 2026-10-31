@@ -84,12 +84,12 @@ impl NewProgram {
         ) && equal_maps(
             self.processed_files
                 .redirect_files_by_path
-                .as_deref()
+                .as_ref()
                 .unwrap_or(&empty),
             other
                 .processed_files
                 .redirect_files_by_path
-                .as_deref()
+                .as_ref()
                 .unwrap_or(&empty),
             |a, b| a.file_name() == b.file_name(),
         )

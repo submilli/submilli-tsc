@@ -1,38 +1,23 @@
 //! The `multiprog` driver (the `goport_multiprog` bin until DEL-004 kept
-//! one binary): checks program versions in one process (the multi-program
-//! plan, wave 3). A multi-program process loads a version with
-//! `try_load_version`, makes a new one after each edit with
-//! `update_program_version` and frees old ones with `release_program`.
+//! one binary): checks two programs of one project in one process. A
+//! multi-program process loads each program with `try_load_version` and
+//! frees old ones with `release_program`. Each program loads its own files.
 //!
-//! `pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--free-file-versions] [--check-version-tables]`
-//! loads version A, writes the new text over the changed file, makes
-//! version B and checks the file versions of A and B. It writes to
-//! `<out-dir>`:
+//! `pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--owned-nodes] [--check-include-diagnostics]`
+//! loads program A, writes the new text over the changed file, loads program
+//! B and checks that they share no file. It writes to `<out-dir>`:
 //! - `a.txt`, `b.txt`: the `goport -p` stdout of A and B;
 //! - `a.status`, `b.status`: their exit codes (the number, no newline);
-//! - `b.reused`: `true` when B shares the unchanged files of A, else `false`;
 //! - `first.txt` (with `--first`): the report of the other project, which is
 //!   loaded, reported and released first, so A and B get later file ids.
 //!
-//! `cycles <tsconfig> <changed-file> <count> [--free-file-versions] [--check-version-tables]` adds or removes a comment line
-//! in the changed file `count` times. Each time it makes a new version,
-//! reports it, releases the previous one and prints
-//! `cycle <i> reused=<b> rss_kb=<VmRSS> hwm_kb=<VmHWM>`. The text of a
-//! version alternates, so each report must equal the report of the last
-//! version with the same text; a difference fails the run. After the last
-//! release it prints `file_versions made=<n> dead=<m>`: the freeable file
-//! versions (lsshells M3b) that the process made and freed. They are 0
-//! unless `--free-file-versions` (`ast::set_editor_process`), which gives
-//! each new parse of the changed file a freeable version, as the language
-//! server did.
+//! `--owned-nodes` (`ast::set_editor_process`) parses each path that a
+//! publish published before, so all of B, with owned nodes (lsshells M3c).
+//! `--check-include-diagnostics` loads each program with
+//! `program::try_load_version_checked`: a difference of its include processor
+//! diagnostics from the frontend's panics.
 //!
-//! With `--check-version-tables` each version is checked
-//! (`program::try_load_version_checked`, `update_program_version_checked`):
-//! its include processor diagnostics and, for a version that replaces files
-//! of the old one, its tables are made again from its files alone, and a
-//! difference panics.
-//!
-//! Both modes put the original text back into the changed file at the end,
+//! The mode puts the original text back into the changed file at the end,
 //! also after a failed check. A failed check or an unported hit panics.
 //! Exit codes: 0 when every check passes, 1 when one fails (a panic, see
 //! `drivers`), 2 for a usage error. The reports are `report::report`.
@@ -45,21 +30,12 @@ use std::fmt::Write as _;
 use ts_goport::frontend::tspath::{normalize_path, resolve_path};
 use ts_goport::prelude::*;
 
-use super::report::{load, report};
+use super::report::{load, load_checked, report};
 
-const USAGE: &str = "usage: multiprog pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--free-file-versions] [--check-version-tables]
-       multiprog cycles <tsconfig> <changed-file> <count> [--free-file-versions] [--check-version-tables]";
+const USAGE: &str = "usage: multiprog pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--owned-nodes] [--check-include-diagnostics]";
 
-/// How a mode loads a version and makes the next one
-/// (`--check-version-tables`).
-#[derive(Clone, Copy)]
-struct Versions {
-    load: fn(&str) -> &'static GoProgram,
-    update: fn(&'static GoProgram, &str) -> (&'static GoProgram, bool),
-}
-
-/// The comment line that `cycles` adds and removes.
-const CYCLE_LINE: &str = "\n// goport_multiprog cycle\n";
+/// How the driver loads a program (`--check-include-diagnostics`).
+type Load = fn(&str) -> &'static GoProgram;
 
 /// Runs the driver with `args`; `stdout` gets what it prints. Returns the
 /// exit code (a failed check panics).
@@ -76,22 +52,16 @@ pub fn main(args: &[String], stdout: &mut String) -> i32 {
 /// Reads the command line and runs one mode. `Err` is a usage error.
 fn run(args: &[String], stdout: &mut String) -> Result<(), String> {
     let mut first = None;
-    let mut versions = Versions {
-        load,
-        update: update_program_version,
-    };
+    let mut load_program: Load = load;
     let mut rest = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--first" {
             first = Some(iter.next().ok_or("--first needs a tsconfig")?.as_str());
-        } else if arg == "--free-file-versions" {
+        } else if arg == "--owned-nodes" {
             ts_goport::ast::set_editor_process();
-        } else if arg == "--check-version-tables" {
-            versions = Versions {
-                load: super::report::load_checked,
-                update: ts_goport::program::update_program_version_checked,
-            };
+        } else if arg == "--check-include-diagnostics" {
+            load_program = load_checked;
         } else {
             rest.push(arg.as_str());
         }
@@ -104,13 +74,9 @@ fn run(args: &[String], stdout: &mut String) -> Result<(), String> {
                 new_text_file,
                 Path::new(out_dir),
                 first,
-                versions,
+                load_program,
                 stdout,
             );
-        }
-        ["cycles", config, changed, count] if first.is_none() => {
-            let count = count.parse().map_err(|_| format!("bad count {count}"))?;
-            cycles(config, changed, count, versions, stdout);
         }
         _ => return Err(format!("wrong arguments {args:?}")),
     }
@@ -124,22 +90,22 @@ fn pair(
     new_text_file: &str,
     out: &Path,
     first: Option<&str>,
-    versions: Versions,
+    load_program: Load,
     stdout: &mut String,
 ) {
     std::fs::create_dir_all(out).unwrap_or_else(|e| panic!("create {}: {e}", out.display()));
     let new_text = read(new_text_file);
     let changed_name = go_file_name(changed);
 
-    // 1. An unrelated version first, so A and B are not in the first publish.
+    // 1. An unrelated program first, so A and B are not in the first publish.
     if let Some(first) = first {
-        let x = (versions.load)(first);
+        let x = load_program(first);
         write(&out.join("first.txt"), &report(x).0);
         release_program(x);
     }
 
-    // 2. Version A.
-    let a = (versions.load)(config);
+    // 2. Program A.
+    let a = load_program(config);
     let a_report = report(a);
     write(&out.join("a.txt"), &a_report.0);
     write(&out.join("a.status"), a_report.1.to_string().as_bytes());
@@ -148,12 +114,11 @@ fn pair(
     let restore = Restore::new(changed);
     write(Path::new(changed), new_text.as_bytes());
 
-    // 4. Version B.
-    let (b, reused) = (versions.update)(a, changed);
-    write(&out.join("b.reused"), reused.to_string().as_bytes());
+    // 4. Program B.
+    let b = load_program(config);
 
-    // 5. File versions.
-    check_versions(a, b, reused, &changed_name, &restore.text, &new_text);
+    // 5. The files of the two programs.
+    check_files(a, b, &changed_name, &restore.text, &new_text);
 
     // 6. A works while B exists.
     expect_same(out, "a.again.txt", &a_report, &report(a));
@@ -163,24 +128,22 @@ fn pair(
     write(&out.join("b.txt"), &b_report.0);
     write(&out.join("b.status"), b_report.1.to_string().as_bytes());
 
-    // 8. B works after A is released (its workers joined).
+    // 8. B works after A is released.
     release_program(a);
     expect_same(out, "b.again.txt", &b_report, &report(b));
 
     // 9.
     release_program(b);
     drop(restore);
-    let _ = writeln!(stdout, "pair: pass reused={reused}");
+    let _ = writeln!(stdout, "pair: pass");
 }
 
-/// Step 5 of `pair`: the changed file has a new version in B, both versions
-/// are published and keep their text, published nodes are read-only, a
-/// reused B shares every other file version of A in the same order, and the
-/// new version is freeable only when the flag turns freeing on.
-fn check_versions(
+/// Step 5 of `pair`: A and B share no file id, both have the changed file and
+/// keep their text, published nodes are read-only, no program file is a
+/// freeable file version, and B has owned nodes only with `--owned-nodes`.
+fn check_files(
     a: &'static GoProgram,
     b: &'static GoProgram,
-    reused: bool,
     changed: &str,
     old_text: &str,
     new_text: &str,
@@ -189,12 +152,27 @@ fn check_versions(
     let b_changed = file_id(b, changed);
     let a_max = a.source_file_order().iter().copied().max().unwrap_or(0);
     assert!(
-        b_changed > a_max,
-        "the changed file has id {b_changed} in B, not above every A id (max {a_max})"
+        b.source_file_order().iter().all(|&id| id > a_max),
+        "B has a file id of A or below it (max {a_max}): {:?}",
+        b.source_file_order()
     );
-    for &id in a.source_file_order().iter().chain(&*b.source_file_order()) {
+    assert_eq!(
+        a.source_file_order().len(),
+        b.source_file_order().len(),
+        "a text edit keeps the files"
+    );
+    for &id in a.source_file_order().iter().chain(b.source_file_order()) {
         assert!(is_published(id), "file {id} is not published");
+        assert!(
+            file_version_probe(go_file(id).root).is_none(),
+            "file {id} is a freeable file version"
+        );
     }
+    assert_eq!(
+        owned_node_count() > 0,
+        free_file_versions(),
+        "B parses with owned nodes exactly with --owned-nodes"
+    );
     assert!(
         file_store_text(a_changed) == old_text,
         "file {a_changed} (A) does not have the old text"
@@ -203,81 +181,12 @@ fn check_versions(
         file_store_text(b_changed) == new_text,
         "file {b_changed} (B) does not have the new text"
     );
-    if reused {
-        // Go `UpdateProgram` replaces the changed file in place.
-        let expected: Vec<usize> = a
-            .source_file_order()
-            .iter()
-            .map(|&id| if id == a_changed { b_changed } else { id })
-            .collect();
-        assert!(
-            *b.source_file_order() == *expected,
-            "B does not keep the file ids and order of A"
-        );
-        let pairs = a.source_files().zip(b.source_files());
-        for ((a_file, b_file), &id) in pairs.zip(b.source_file_order().iter()) {
-            assert!(
-                id == b_changed || std::ptr::eq(&raw const *a_file, &raw const *b_file),
-                "B does not share the GoFile of {}",
-                a_file.info.file_name
-            );
-        }
-    }
     for id in [a_changed, b_changed] {
         assert!(
             published_write_panics(go_file(id).root),
             "set_store_node_parent on a node of published file {id} did not panic"
         );
     }
-    // lsshells M3b: the first version of the changed file is static. Its
-    // version in B is a freeable file version exactly when
-    // `--free-file-versions` (see `cycles`).
-    assert!(
-        file_version_probe(go_file(a_changed).root).is_none(),
-        "file {a_changed} (A) is not static"
-    );
-    assert_eq!(
-        file_version_probe(go_file(b_changed).root).is_some(),
-        free_file_versions(),
-        "file {b_changed} (B) is a freeable file version only with --free-file-versions"
-    );
-}
-
-/// The `cycles` mode: a leak record over `count` edits.
-fn cycles(config: &str, changed: &str, count: usize, versions: Versions, stdout: &mut String) {
-    let restore = Restore::new(changed);
-    let edited = format!("{}{CYCLE_LINE}", restore.text);
-    let mut current = (versions.load)(config);
-    // The reports of the original and the edited text, by `i % 2`.
-    let mut reports = [Some(report(current)), None];
-    for i in 1..=count {
-        let text = if i % 2 == 1 { &edited } else { &restore.text };
-        write(Path::new(changed), text.as_bytes());
-        let (next, reused) = (versions.update)(current, changed);
-        let next_report = report(next);
-        match &reports[i % 2] {
-            Some(expected) => assert!(
-                *expected == next_report,
-                "cycle {i}: the report differs from the last version with the same text"
-            ),
-            None => reports[i % 2] = Some(next_report),
-        }
-        release_program(current);
-        current = next;
-        let (rss, hwm) = memory_kb();
-        let _ = writeln!(
-            stdout,
-            "cycle {i} reused={reused} rss_kb={rss} hwm_kb={hwm}"
-        );
-    }
-    release_program(current);
-    let _ = writeln!(
-        stdout,
-        "file_versions made={} dead={}",
-        file_versions_made(),
-        dead_file_versions()
-    );
-    drop(restore);
 }
 
 /// The id of the file of `p` named `file_name`.
@@ -320,19 +229,6 @@ fn expect_same(out: &Path, name: &str, first: &(Vec<u8>, i32), again: &(Vec<u8>,
             first.1, again.1
         );
     }
-}
-
-/// `VmRSS` and `VmHWM` of this process in KiB, from `/proc/self/status`.
-fn memory_kb() -> (u64, u64) {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let field = |name: &str| -> u64 {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
-            .unwrap_or(0)
-    };
-    (field("VmRSS:"), field("VmHWM:"))
 }
 
 /// Puts the original text back into the changed file on drop, also when a

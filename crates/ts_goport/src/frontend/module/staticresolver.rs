@@ -266,9 +266,4 @@ impl Resolver for StaticResolver {
         self.fallback
             .resolve_package_directory(module_name, containing_file, resolution_mode)
     }
-
-    // PORT: not in Go (see `Resolver::release_caches`).
-    fn release_caches(&self) {
-        self.fallback.release_caches();
-    }
 }

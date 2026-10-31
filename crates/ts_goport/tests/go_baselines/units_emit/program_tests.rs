@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::vfs::{Replacements, wrapvfs_wrap};
 use ts_goport::prelude::*;
-use ts_goport::program::ls_program;
+use ts_goport::program::{get_program_diagnostics, get_semantic_diagnostics, with_checker};
 
 // Go: compiler/program_test.go:247 esnextLibs
 #[rustfmt::skip]
@@ -355,8 +355,9 @@ fn test_include_processor_diagnostics_with_missing_file_casing() {
             // include processor diagnostics including the casing diagnostic whose
             // file path points to the missing /src/MyFile.ts. Before the fix this
             // panicked with a nil pointer dereference.
+            let _current = program.enter();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                ls_program::get_program_diagnostics(&program)
+                get_program_diagnostics()
             }));
             if let Err(payload) = result {
                 panic!(
@@ -466,9 +467,7 @@ foo.bar;";
         install_map_fs(&map_fs, "/");
         let cd = "/";
         let p = new_program_of_project(map_fs.fs(), cd, "/tsconfig.json");
-        let _current = ls_program::enter(&p);
-        ls_program::bind_source_files(&p);
-        let (c, done) = ls_program::get_type_checker(&p);
+        let _current = p.enter();
         let file = source_file(&p, "/foo.ts").root;
         let statements = file.statements();
         let interface_id = statements.get(0).name();
@@ -481,11 +480,12 @@ foo.bar;";
             .name();
         let prop_access = statements.get(2).expression();
         let nodes = [interface_id, var_id, prop_access];
-        for node in nodes {
-            let symbol = c.borrow_mut().get_symbol_at_location_exported(node);
-            assert!(symbol.is_some(), "Expected symbol to be non-nil");
-        }
-        done.call();
+        with_checker(|c| {
+            for node in nodes {
+                let symbol = c.get_symbol_at_location_exported(node);
+                assert!(symbol.is_some(), "Expected symbol to be non-nil");
+            }
+        });
     });
 }
 
@@ -519,9 +519,9 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
             );
             install_map_fs(&map_fs, "/");
             let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
-            let _current = ls_program::enter(&p);
+            let _current = p.enter();
             let file = source_file(&p, "/a.ts").root;
-            let codes: Vec<i32> = ls_program::get_semantic_diagnostics(&p, file)
+            let codes: Vec<i32> = get_semantic_diagnostics(file)
                 .iter()
                 .map(Diagnostic::code)
                 .collect();
@@ -624,13 +624,9 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
             );
             install_map_fs(&map_fs, "/");
             let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
-            let _current = ls_program::enter(&p);
-            ls_program::bind_source_files(&p);
-            let (checker, done) = ls_program::get_type_checker(&p);
+            let _current = p.enter();
             let statements = source_file(&p, "/a.ts").root.statements();
-            {
-                let mut c = checker.borrow_mut();
-                let c = &mut *c;
+            with_checker(|c| {
                 let mut declared = |i: usize| {
                     let symbol = c.get_symbol_at_location_exported(statements.get(i).name());
                     c.get_declared_type_of_symbol(symbol)
@@ -696,8 +692,7 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
                         assert_eq!(items, &shared[..], "detached base types of {t:?}");
                     }
                 }
-            }
-            done.call();
+            });
         },
     );
 }

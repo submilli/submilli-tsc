@@ -1,8 +1,6 @@
 //! Port of typescript-go `internal/ast/utilities.go` lines 1-905.
 
 use crate::prelude::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 // Atomic ids
 
@@ -23,10 +21,10 @@ thread_local! {
     // Their nodes are not read again, and an id is never given twice: a
     // node of a dead version that has no id here panics (`get_node_id`).
     static NODE_IDS: RefCell<PerFileMap<u64>> = const { RefCell::new(PerFileMap::new()) };
-    // By the lineage index of a binder symbol (`LineageIds`). Binder symbols
-    // only: every arena gives an index the same binder symbol
-    // (`SymbolArena::id_slot`, key 0).
-    static SYMBOL_IDS: RefCell<LineageIds> = const { RefCell::new(LineageIds::new()) };
+    // By the binder arena of a program and the index of a binder symbol
+    // (`BinderSymbolIds`): a binder arena and its checker copies give an
+    // index the same binder symbol (`SymbolArena::id_slot`).
+    static SYMBOL_IDS: RefCell<BinderSymbolIds> = const { RefCell::new(BinderSymbolIds::new()) };
     // The ids of the symbols that checker arenas add, by arena.
     static OWN_SYMBOL_IDS: RefCell<OwnSymbolIds> = const { RefCell::new(OwnSymbolIds::new()) };
 }
@@ -101,87 +99,37 @@ fn cell_id<K: Eq + std::hash::Hash>(
     }
 }
 
-/// The ids of the binder lineage symbols on one thread, by lineage index, in
-/// chunks of the symbol chunk size of `SymbolArena` (`LINEAGE_ID_CHUNK`),
-/// as `IdCell`s. A chunk is made at the first id in it.
-///
-/// lsshells M3d: when `program::Lineage` frees the chunks of a dead file
-/// version (`free_lineage_symbol_ids`), each thread frees its id chunks of
-/// that range the next time it makes a chunk. Only a new chunk grows the
-/// table, so the table does not grow with edits. A later id read of a freed
-/// chunk panics, as a read of the symbol in the lineage does.
-#[derive(Clone, Debug, Default)]
-struct LineageIds {
-    /// None: no id in this chunk yet, or a freed chunk (`freed`).
-    chunks: Vec<Option<Box<[IdCell; LINEAGE_ID_CHUNK]>>>,
-    /// The ids that have no cell (`BIG_ID`), by lineage index.
+/// The ids of the binder symbols of one arena, by index, in chunks of the
+/// symbol chunk size of `SymbolArena` (`BINDER_ID_CHUNK`), as `IdCell`s. A
+/// chunk is made at the first id in it.
+#[derive(Debug, Default)]
+struct BinderIdChunks {
+    /// None: no id in this chunk yet.
+    chunks: Vec<Option<Box<[IdCell; BINDER_ID_CHUNK]>>>,
+    /// The ids that have no cell (`BIG_ID`), by index.
     big: FxHashMap<usize, u64>,
-    /// The freed chunks, one bit each.
-    freed: Vec<u64>,
-    /// The entries of `FREED_LINEAGE` that this table has freed.
-    seen: usize,
 }
 
-/// The symbols of one `SymbolArena` chunk (core.rs `COW_CHUNK_LEN`), so a
-/// freed lineage range frees whole id chunks. A test checks that the two
-/// agree (`lineage_id_chunks_are_symbol_chunks`).
-// PORT: not shared with core.rs, which is a lib blob key.
-const LINEAGE_ID_SHIFT: usize = 8;
-const LINEAGE_ID_CHUNK: usize = 1 << LINEAGE_ID_SHIFT;
+/// The symbols of one `SymbolArena` chunk (core.rs `COW_CHUNK_LEN`).
+const BINDER_ID_SHIFT: usize = 8;
+const BINDER_ID_CHUNK: usize = 1 << BINDER_ID_SHIFT;
 
-/// A lineage range that `program::Lineage` freed: the symbol chunks from
-/// `first` to `end` of file version `file`.
-#[derive(Clone, Copy, Debug)]
-struct FreedLineage {
-    file: usize,
-    first: u32,
-    end: u32,
-}
-
-/// The lineage ranges freed so far, in order. Each `LineageIds` frees the
-/// entries after its `seen` count.
-// PERF: one entry per dead file version, so it grows by 16 bytes per edit.
-static FREED_LINEAGE: Mutex<Vec<FreedLineage>> = Mutex::new(Vec::new());
-
-/// The length of `FREED_LINEAGE`, so a table with nothing to free does not
-/// lock it.
-static FREED_LINEAGE_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-/// Notes that `program::Lineage` freed the symbols of file version `file`
-/// at lineage indexes `symbols`, whose ends are chunk starts
-/// (`SymbolArena::free_range`). Each thread frees its ids of those symbols
-/// when it next makes an id chunk (`LineageIds`).
-pub(crate) fn free_lineage_symbol_ids(file: usize, symbols: std::ops::Range<usize>) {
-    let chunk = |chunk: usize| u32::try_from(chunk).expect("symbol overflow");
-    // Only whole chunks, which the range is (`SymbolArena::end_chunk`).
-    let first = chunk(symbols.start.div_ceil(LINEAGE_ID_CHUNK));
-    let end = chunk(symbols.end >> LINEAGE_ID_SHIFT);
-    if first >= end {
-        return;
-    }
-    let mut freed = FREED_LINEAGE.lock().unwrap_or_else(PoisonError::into_inner);
-    freed.push(FreedLineage { file, first, end });
-    FREED_LINEAGE_COUNT.store(freed.len(), Ordering::Release);
-}
-
-impl LineageIds {
+impl BinderIdChunks {
     const fn new() -> Self {
         Self {
             chunks: Vec::new(),
             big: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
-            freed: Vec::new(),
-            seen: 0,
         }
     }
 
-    /// The id of lineage index `index`, assigned now when it has none.
+    /// The id of index `index`, assigned now when it has none.
     // PERF: the hot path of `get_symbol_id` is one more load and test than
-    // a dense `Vec`; a new chunk and the frees are out of line.
+    // a dense `Vec`; a new chunk is out of line.
     #[inline(always)]
     fn id(&mut self, index: usize, give: impl FnOnce() -> u64) -> u64 {
-        if let Some(Some(chunk)) = self.chunks.get_mut(index >> LINEAGE_ID_SHIFT) {
+        if let Some(Some(chunk)) = self.chunks.get_mut(index >> BINDER_ID_SHIFT) {
             return cell_id(
-                &mut chunk[index & (LINEAGE_ID_CHUNK - 1)],
+                &mut chunk[index & (BINDER_ID_CHUNK - 1)],
                 &mut self.big,
                 index,
                 give,
@@ -190,92 +138,121 @@ impl LineageIds {
         self.id_in_new_chunk(index, give)
     }
 
-    /// The id of lineage index `index` when it has one.
+    /// The id of index `index` when it has one.
     #[inline(always)]
     fn known(&self, index: usize) -> Option<u64> {
-        let Some(Some(chunk)) = self.chunks.get(index >> LINEAGE_ID_SHIFT) else {
+        let Some(Some(chunk)) = self.chunks.get(index >> BINDER_ID_SHIFT) else {
             return None;
         };
-        known_cell_id(chunk[index & (LINEAGE_ID_CHUNK - 1)], &self.big, index)
+        known_cell_id(chunk[index & (BINDER_ID_CHUNK - 1)], &self.big, index)
     }
 
-    /// `id` when the chunk of `index` has no ids: frees the chunks of the
-    /// lineage ranges freed since the last call, then makes the chunk.
-    /// Panics when the chunk is freed.
+    /// `id` when the chunk of `index` has no ids: makes the chunk.
     #[cold]
     #[inline(never)]
     fn id_in_new_chunk(&mut self, index: usize, give: impl FnOnce() -> u64) -> u64 {
-        self.free_dead();
-        let chunk = index >> LINEAGE_ID_SHIFT;
-        if self
-            .freed
-            .get(chunk / 64)
-            .is_some_and(|bits| bits & (1 << (chunk % 64)) != 0)
-        {
-            freed_lineage_read(chunk);
-        }
+        let chunk = index >> BINDER_ID_SHIFT;
         if chunk >= self.chunks.len() {
             self.chunks.resize_with(chunk + 1, || None);
         }
-        let ids = self.chunks[chunk].insert(Box::new([0; LINEAGE_ID_CHUNK]));
+        let ids = self.chunks[chunk].insert(Box::new([0; BINDER_ID_CHUNK]));
         cell_id(
-            &mut ids[index & (LINEAGE_ID_CHUNK - 1)],
+            &mut ids[index & (BINDER_ID_CHUNK - 1)],
             &mut self.big,
             index,
             give,
         )
     }
+}
 
-    /// Frees the chunks of the lineage ranges freed since the last call.
-    fn free_dead(&mut self) {
-        if self.seen == FREED_LINEAGE_COUNT.load(Ordering::Acquire) {
-            return;
+/// The ids of the binder symbols on one thread, by binder arena key. Each
+/// program binds into an arena of its own, whose indexes start at 0, so an
+/// index names a symbol of one arena only. One arena is in use at a time; a
+/// thread that runs several programs switches between them, as with
+/// `OwnSymbolIds`.
+struct BinderSymbolIds {
+    /// The arena whose ids are in `ids`.
+    key: Option<u32>,
+    ids: BinderIdChunks,
+    /// The ids of the other arenas.
+    others: FxHashMap<u32, BinderIdChunks>,
+}
+
+impl BinderSymbolIds {
+    const fn new() -> Self {
+        Self {
+            key: None,
+            ids: BinderIdChunks::new(),
+            others: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
         }
-        let freed = FREED_LINEAGE.lock().unwrap_or_else(PoisonError::into_inner);
-        for range in &freed[self.seen..] {
-            for chunk in range.first as usize..range.end as usize {
-                if chunk / 64 >= self.freed.len() {
-                    self.freed.resize(chunk / 64 + 1, 0);
-                }
-                self.freed[chunk / 64] |= 1 << (chunk % 64);
-                if let Some(ids) = self.chunks.get_mut(chunk) {
-                    *ids = None;
-                }
-            }
+    }
+
+    /// The id of binder index `index` of arena `key`, assigned now when it
+    /// has none.
+    #[inline(always)]
+    fn id(&mut self, key: u32, index: usize, give: impl FnOnce() -> u64) -> u64 {
+        if self.key != Some(key) {
+            self.switch_to(key);
         }
-        self.seen = freed.len();
+        self.ids.id(index, give)
+    }
+
+    /// The id of binder index `index` of arena `key` when it has one. None
+    /// also when `key` is not the arena in `ids` (`id` switches).
+    #[inline(always)]
+    fn known(&self, key: u32, index: usize) -> Option<u64> {
+        if self.key != Some(key) {
+            return None;
+        }
+        self.ids.known(index)
+    }
+
+    /// Makes arena `key` the one in `ids`.
+    #[cold]
+    #[inline(never)]
+    fn switch_to(&mut self, key: u32) {
+        let ids = self.others.remove(&key).unwrap_or_default();
+        let previous = std::mem::replace(&mut self.ids, ids);
+        if let Some(key) = self.key {
+            self.others.insert(key, previous);
+        }
+        self.key = Some(key);
     }
 }
 
-/// Panics for an id read of freed lineage chunk `chunk`, with the file
-/// version whose symbols it held.
-#[cold]
-#[inline(never)]
-fn freed_lineage_read(chunk: usize) -> ! {
-    let file = FREED_LINEAGE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|range| (range.first as usize..range.end as usize).contains(&chunk))
-        .map(|range| range.file);
-    match file {
-        Some(file) => crate::ast::file_version::released(file),
-        None => unreachable!("lineage id chunk {chunk} is not freed"),
-    }
+/// Frees this thread's ids of the binder symbols of the arena with key `key`.
+/// A release of its program calls it (`program::release_program`).
+pub(crate) fn forget_binder_symbol_ids(key: u32) {
+    SYMBOL_IDS.with(|ids| {
+        let mut ids = ids.borrow_mut();
+        if ids.key == Some(key) {
+            ids.key = None;
+            ids.ids = BinderIdChunks::new();
+        } else {
+            ids.others.remove(&key);
+        }
+    });
+}
+
+/// True while this thread has a table for the binder arena with key `key`.
+#[cfg(test)]
+pub(crate) fn has_binder_symbol_ids(key: u32) -> bool {
+    SYMBOL_IDS.with(|ids| {
+        let ids = ids.borrow();
+        ids.key == Some(key) || ids.others.contains_key(&key)
+    })
 }
 
 /// The ids of the symbols that checker arenas add on one thread, by arena
-/// key. Such a symbol has an index that other checkers and later binds use
-/// for other symbols, so its id cannot live in `SYMBOL_IDS`. A checker
+/// key. Such a symbol has an index that other checkers use for other
+/// symbols, so its id cannot live in `SYMBOL_IDS`. A checker
 /// worker has one arena; a thread that runs checkers of several programs
 /// (the language server's) switches between them.
 struct OwnSymbolIds {
     /// The arena whose ids are in `ids`, or 0.
     key: u32,
     /// By place among the arena's own symbols (`SymbolIds::own_place`), as
-    /// `IdCell`s. The places are dense until a catch-up of the arena passes
-    /// its own tail. After that, each odd chunk that the lineage passed is a
-    /// gap of 256 places (1 KiB) here.
+    /// `IdCell`s.
     ids: Vec<IdCell>,
     /// The ids of the other arenas.
     others: FxHashMap<u32, Vec<IdCell>>,
@@ -326,7 +303,7 @@ impl OwnSymbolIds {
     #[cold]
     #[inline(never)]
     fn id_past_end(&mut self, key: u32, place: usize, give: impl FnOnce() -> u64) -> u64 {
-        let len = (place + 1).max(self.ids.len() * 2).max(LINEAGE_ID_CHUNK);
+        let len = (place + 1).max(self.ids.len() * 2).max(BINDER_ID_CHUNK);
         self.ids.resize(len, 0);
         cell_id(&mut self.ids[place], &mut self.big, (key, place), give)
     }
@@ -447,10 +424,9 @@ pub fn get_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
 fn known_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> Option<u64> {
     let slot = symbols.id_slot(symbol);
     let place = slot.place as usize;
-    if slot.key == 0 {
-        SYMBOL_IDS.with(|ids| ids.borrow_mut().known(place))
-    } else {
-        OWN_SYMBOL_IDS.with(|own| own.borrow_mut().known(slot.key, place))
+    match slot.owner {
+        IdOwner::Binder(key) => SYMBOL_IDS.with(|ids| ids.borrow_mut().known(key, place)),
+        IdOwner::Checker(key) => OWN_SYMBOL_IDS.with(|own| own.borrow_mut().known(key, place)),
     }
 }
 
@@ -467,10 +443,9 @@ fn give_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
 fn symbol_id_or(symbols: &SymbolArena, symbol: SymbolId, give: impl FnOnce() -> u64) -> u64 {
     let slot = symbols.id_slot(symbol);
     let place = slot.place as usize;
-    if slot.key == 0 {
-        SYMBOL_IDS.with(|ids| ids.borrow_mut().id(place, give))
-    } else {
-        OWN_SYMBOL_IDS.with(|own| own.borrow_mut().id(slot.key, place, give))
+    match slot.owner {
+        IdOwner::Binder(key) => SYMBOL_IDS.with(|ids| ids.borrow_mut().id(key, place, give)),
+        IdOwner::Checker(key) => OWN_SYMBOL_IDS.with(|own| own.borrow_mut().id(key, place, give)),
     }
 }
 
@@ -1761,15 +1736,13 @@ mod symbol_id_tests {
 
     /// Two checker arenas made from one binder arena share the ids of the
     /// binder symbols. Their own symbols (`is_own_index`) get ids of their
-    /// own, also at one index in both arenas, and no later bind uses their
-    /// index, so a checker that catches up reads the later binder symbol
-    /// with its shared id.
+    /// own, also at one index in both arenas.
     #[test]
     fn checker_symbols_have_ids_of_their_own() {
         let mut binder = SymbolArena::new();
         let shared = binder.new_symbol(SymbolFlags::NONE, "shared");
         let mut first = binder.for_checker();
-        // A later program binds more files into the same binder arena.
+        // A symbol that the copy `first` does not have.
         let later = binder.new_symbol(SymbolFlags::NONE, "later");
         let mut second = binder.for_checker();
         let own_first = first.new_symbol(SymbolFlags::NONE, "own");
@@ -1794,17 +1767,12 @@ mod symbol_id_tests {
         // An id stays when the thread switches between arenas.
         assert_eq!(get_symbol_id(&first, own_first), id_own_first);
         assert_eq!(get_symbol_id(&second, own_second), id_own_second);
-        // `first` catches up to the later bind.
         assert_eq!(first.symbol_at_slot(second.id_slot(later)), None);
-        first.catch_up(&binder, &[]);
-        assert_eq!(first.symbol_at_slot(second.id_slot(later)), Some(later));
-        assert_eq!(first.sym(later).name.as_str(), "later");
-        assert_eq!(get_symbol_id(&first, later), id_later);
-        assert_eq!(get_symbol_id(&first, own_first), id_own_first);
 
         // A dropped checker arena frees its ids on this thread.
-        let key = first.id_slot(own_first).key;
-        assert_ne!(key, 0, "a checker symbol has an id of its own");
+        let IdOwner::Checker(key) = first.id_slot(own_first).owner else {
+            panic!("a checker symbol has an id of its own");
+        };
         drop(first);
         OWN_SYMBOL_IDS.with(|own| {
             let own = own.borrow();
@@ -1819,7 +1787,7 @@ mod symbol_id_tests {
     fn shadows_have_the_id_of_their_origin() {
         let mut binder = SymbolArena::new();
         let mut first = binder.for_checker();
-        // A later program binds a symbol that `first` does not have.
+        // A symbol that the copy `first` does not have.
         let later = binder.new_symbol(SymbolFlags::NONE, "later");
         let mut second = binder.for_checker();
         let own = first.new_symbol(SymbolFlags::TRANSIENT, "own");
@@ -1831,10 +1799,13 @@ mod symbol_id_tests {
         let id = get_symbol_id(&second, shadow);
         assert_eq!(get_symbol_id(&first, own), id);
 
-        let lineage = second.id_slot(later);
-        assert_eq!(lineage.key, 0, "a binder symbol has the shared slot");
-        assert_eq!(first.symbol_at_slot(lineage), None);
-        let shadow_later = first.push_shadow(second.sym(later).clone(), lineage);
+        let bound = second.id_slot(later);
+        assert!(
+            matches!(bound.owner, IdOwner::Binder(_)),
+            "a binder symbol has the shared slot"
+        );
+        assert_eq!(first.symbol_at_slot(bound), None);
+        let shadow_later = first.push_shadow(second.sym(later).clone(), bound);
         assert_eq!(
             get_symbol_id(&first, shadow_later),
             get_symbol_id(&binder, later)
@@ -1903,39 +1874,27 @@ mod symbol_id_tests {
         assert_eq!(given, ids);
     }
 
-    /// An id chunk of `LineageIds` holds the symbols of one `SymbolArena`
-    /// chunk, so a freed lineage range frees whole id chunks.
+    /// Two binder arenas have the same indexes for other symbols, so each
+    /// has ids of its own, an id stays when the thread switches between them,
+    /// and a released program's ids go.
     #[test]
-    fn lineage_id_chunks_are_symbol_chunks() {
-        let mut arena = SymbolArena::new_file();
-        arena.new_symbol(SymbolFlags::NONE, "a");
-        arena.end_chunk();
-        assert_eq!(arena.symbol_count(), LINEAGE_ID_CHUNK);
-    }
+    fn binder_arenas_of_two_programs_have_ids_of_their_own() {
+        let mut first = SymbolArena::new();
+        let mut second = SymbolArena::new();
+        let in_first = first.new_symbol(SymbolFlags::NONE, "a");
+        let in_second = second.new_symbol(SymbolFlags::NONE, "b");
+        assert_eq!(in_first, in_second, "the test needs one index");
+        assert_ne!(first.id_slot(in_first), second.id_slot(in_second));
+        let id_first = get_symbol_id(&first, in_first);
+        let id_second = get_symbol_id(&second, in_second);
+        assert_ne!(id_first, id_second);
+        assert_eq!(get_symbol_id(&first, in_first), id_first);
+        assert_eq!(get_symbol_id(&second, in_second), id_second);
+        assert_eq!(get_symbol_id(&first.for_checker(), in_first), id_first);
 
-    /// When the lineage frees the symbols of a dead file version, a thread
-    /// frees its id chunks of them when it next makes a chunk. The other
-    /// ids stay, and an id read of a freed symbol panics.
-    #[test]
-    #[should_panic(expected = "file version 4194297 is released")]
-    fn freed_lineage_symbols_free_their_ids() {
-        const FILE: usize = (1 << 22) - 7;
-        // Far above the indexes that other tests bind: every thread of the
-        // process frees this range.
-        const START: usize = 1 << 26;
-        let mut ids = LineageIds::new();
-        let kept = ids.id(START - 1, next_global_id);
-        let dying = ids.id(START + 5, next_global_id);
-        assert_eq!(ids.id(START + 5, next_global_id), dying);
-
-        free_lineage_symbol_ids(FILE, START..START + 2 * LINEAGE_ID_CHUNK);
-        // Until the next new chunk the id stays.
-        assert_eq!(ids.id(START + 5, next_global_id), dying);
-        let later = ids.id(START + 2 * LINEAGE_ID_CHUNK, next_global_id);
-        assert!(later > dying);
-        assert!(ids.chunks[START >> LINEAGE_ID_SHIFT].is_none());
-        assert_eq!(ids.id(START - 1, next_global_id), kept);
-        ids.id(START + LINEAGE_ID_CHUNK + 1, next_global_id);
+        forget_binder_symbol_ids(first.binder_key());
+        assert!(get_symbol_id(&first, in_first) > id_second, "a new id");
+        assert_eq!(get_symbol_id(&second, in_second), id_second);
     }
 }
 

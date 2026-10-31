@@ -7,7 +7,7 @@
 
 use super::childprog::{in_child, install_map_fs, new_program_of_project, source_file};
 use crate::support::vfstest::MapFs;
-use ts_goport::program::ls_program;
+use ts_goport::program::with_checker;
 
 // Go: checker/checker_test.go:65 TestGetTypeAtLocationOfTypeOnlyImportClause
 #[test]
@@ -49,29 +49,26 @@ export type E = D;"#,
             install_map_fs(&map_fs, "/");
             let cd = "/";
             let p = new_program_of_project(map_fs.fs(), cd, "/tsconfig.json");
-            let _current = ls_program::enter(&p);
-            ls_program::bind_source_files(&p);
-            let (c, done) = ls_program::get_type_checker(&p);
+            let _current = p.enter();
             let file = source_file(&p, "/main.ts").root;
             let import_clause_at = |index: usize| file.statements().get(index).import_clause();
-            // An import clause without a default binding has no symbol of its own. A type-only one
-            // should get the same type as the equivalent regular import instead of crashing.
-            let regular = c.borrow_mut().get_type_at_location(import_clause_at(2));
-            for index in [0, 1] {
-                let typ = c.borrow_mut().get_type_at_location(import_clause_at(index));
-                assert!(
-                    typ.is_some(),
-                    "Expected type of import clause {index} to be non-nil"
-                );
-                assert_eq!(typ, regular);
-            }
+            with_checker(|c| {
+                // An import clause without a default binding has no symbol of its own. A type-only one
+                // should get the same type as the equivalent regular import instead of crashing.
+                let regular = c.get_type_at_location(import_clause_at(2));
+                for index in [0, 1] {
+                    let typ = c.get_type_at_location(import_clause_at(index));
+                    assert!(
+                        typ.is_some(),
+                        "Expected type of import clause {index} to be non-nil"
+                    );
+                    assert_eq!(typ, regular);
+                }
 
-            let default_clause = c.borrow_mut().get_type_at_location(import_clause_at(3));
-            let default_reference = c
-                .borrow_mut()
-                .get_type_at_location(file.statements().get(7).type_());
-            assert_eq!(default_clause, default_reference);
-            done.call();
+                let default_clause = c.get_type_at_location(import_clause_at(3));
+                let default_reference = c.get_type_at_location(file.statements().get(7).type_());
+                assert_eq!(default_clause, default_reference);
+            });
         },
     );
 }

@@ -701,12 +701,10 @@ pub fn new_external_diagnostic(
 /// PORT (diagfix1): Go's stored `*Diagnostic` keeps its `*SourceFile` alive,
 /// so `Add` and the sorts can read the file name of a stored diagnostic at
 /// any time. Here a freeable file version can die while a diagnostic of it
-/// is stored (an API checker reads a symbol of a version that another
-/// snapshot holds, and that snapshot is released), and a read of its name
-/// then panics. So `add` keeps the name of each file that the stored
-/// diagnostic and its related information point at (`stored_file_names`),
-/// and the compares of stored diagnostics read the name there
-/// (`stored_diagnostic_path`).
+/// is stored, and a read of its name then panics. So `add` keeps the name of
+/// each file that the stored diagnostic and its related information point at
+/// (`stored_file_names`), and the compares of stored diagnostics read the name
+/// there (`stored_diagnostic_path`).
 /// Related information that a caller adds to a stored diagnostic after
 /// `add` is not in `stored_file_names`, so a compare reads its name from
 /// its file. Only four callers can put it in another file:

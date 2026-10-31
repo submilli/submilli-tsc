@@ -1361,7 +1361,7 @@ impl Checker {
     }
 
     /// `new` with `symbols` as the checker's symbol arena: a checker copy
-    /// (`SymbolArena::for_checker`) of a binder lineage copy that holds the
+    /// (`SymbolArena::for_checker`) of a binder arena that holds the
     /// files of the current program, which is bound (`bind_all`).
     pub fn with_symbols(checker_index: usize, symbols: SymbolArena) -> Checker {
         let program = prog();

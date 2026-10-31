@@ -126,9 +126,6 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 struct ProgramCaches {
     /// Go: compiler/program.go knownSymlinks (a lazily computed value).
     known_symlinks: Option<Rc<KnownSymlinks>>,
-    /// Go: compiler/program.go opts.TypingsLocation, which is also the
-    /// `typingsLocation` of the program's resolver. See `typings_location`.
-    typings_location: Option<Rc<str>>,
 }
 
 /// The most programs whose caches a thread keeps. A thread that serves
@@ -163,35 +160,10 @@ fn with_program_caches<R>(f: impl FnOnce(&mut ProgramCaches) -> R) -> R {
     })
 }
 
-/// The typings location of the current program (Go `p.opts.TypingsLocation`).
-// PORT: the frontend program holds it, and only the thread that loaded the
-// program can read the frontend program (`program::go_frontend_program`).
-// Only a language server program with type acquisition has a typings
-// location (Go project/project.go:391). The language server loads its
-// programs on the dispatch thread, and its language service and checkers
-// run there, so the location is read there. The probe for that thread is
-// `ls_program::parsed_source_file`: it finds only the programs that
-// `ls_program` made on this thread. Other programs get "": a program
-// version of `program::try_load_version` and the program of a one-program
-// process, as Go gives "" for them.
-fn typings_location() -> Rc<str> {
-    if let Some(location) = with_program_caches(|c| c.typings_location.clone()) {
-        return location;
-    }
-    let made_on_this_thread = try_prog()
-        .and_then(|program| program.source_files().next())
-        .is_some_and(|file| crate::program::ls_program::parsed_source_file(file.root).is_some());
-    let location: Rc<str> = if made_on_this_thread {
-        crate::program::go_frontend_program()
-            .map(|program| program.get_global_typings_cache_location())
-            .unwrap_or_default()
-            .into()
-    } else {
-        Rc::from("")
-    };
-    with_program_caches(|c| c.typings_location = Some(location.clone()));
-    location
-}
+/// The typings location of a program (Go `p.opts.TypingsLocation`).
+// PORT: only a language server program with type acquisition has one (Go
+// project/project.go:391); Go gives "" for any other program.
+const TYPINGS_LOCATION: &str = "";
 
 // Go: module/resolver.go:1985 getPackageJsonInfo
 // PORT: off the loading thread only (see `ProgramHost`). Tracing is not
@@ -279,7 +251,7 @@ fn frontend_package_json_entry(
 // Go: module/resolver.go:707 getPackageScopeForPath
 fn get_package_scope_for_path(directory: &str) -> Option<Arc<InfoCacheEntry>> {
     tspath::for_each_ancestor_directory_stopping_at_global_cache(
-        &typings_location(),
+        TYPINGS_LOCATION,
         directory,
         |directory| {
             if let Some(result) = get_package_json_info_for_directory(directory) {
@@ -304,7 +276,7 @@ impl ModuleSpecifierGenerationHost for ProgramHost {
 
     // Go: compiler/program.go:164 GetGlobalTypingsCacheLocation
     fn get_global_typings_cache_location(&self) -> String {
-        typings_location().to_string()
+        TYPINGS_LOCATION.to_string()
     }
 
     fn use_case_sensitive_file_names(&self) -> bool {

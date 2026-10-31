@@ -62,7 +62,7 @@ impl ProgramInput {
 // field list, so callers do not change; `split` gives the three parts, and
 // the program keeps only the config and the hosts.
 // PORT: `CreateCheckerPool` went with the language server's pool (DEL-001,
-// DEL-006); the checker pool is in program.rs and `ls_program`.
+// DEL-006); the checker pool is in program.rs.
 // `Tracing` went with tracing (DEL-004). `UseSourceOfProjectReference` went
 // with project references (DEL-012). `SingleThreaded` went with the
 // threads (DEL-006): every program is checked as Go checks a
@@ -102,8 +102,7 @@ impl ProgramOptions {
     }
 }
 
-/// Go `compiler.ProgramConfig`: the options that a program keeps and that
-/// an updated program shares (ts#64519).
+/// Go `compiler.ProgramConfig`: the options that a program keeps (ts#64519).
 // Go: program.go:44 ProgramConfig
 // PORT: no `UseSourceOfProjectReference` or `SingleThreaded` (see
 // `ProgramOptions`).
@@ -128,8 +127,7 @@ pub struct ProgramHosts {
 /// Go `compiler.ProgramFactories`: used while the program is built, not
 /// kept by it (ts#64519).
 // Go: program.go:60 ProgramFactories
-// PORT: `CreateCheckerPool` is the `create_checker_pool` argument of
-// `ls_program::new_program`.
+// PORT: `CreateCheckerPool` went with the language server's pool (DEL-001).
 #[derive(Clone, Default)]
 pub struct ProgramFactories {
     pub create_module_resolver: Option<CreateModuleResolver>,
@@ -137,7 +135,6 @@ pub struct ProgramFactories {
 
 /// Go `lazyValue[T]`.
 // PORT: Go `sync.Once` plus `initialized` is a `OnceCell` (single thread).
-// Go stores a `*T` and shares it in `tryReuse`; Rust clones the value.
 pub struct LazyValue<T> {
     value: OnceCell<T>,
 }
@@ -150,23 +147,15 @@ impl<T> Default for LazyValue<T> {
     }
 }
 
-impl<T: Clone> LazyValue<T> {
+impl<T> LazyValue<T> {
     // Go: program.go:75 (*lazyValue[T]).getValue
     pub fn get_value(&self, compute: impl FnOnce() -> T) -> &T {
         self.value.get_or_init(compute)
     }
 
-    /// The value when it is computed, else None (Go `initialized.Load()`,
-    /// as `tryReuse` reads it).
+    /// The value when it is computed, else None (Go `initialized.Load()`).
     pub fn get(&self) -> Option<&T> {
         self.value.get()
-    }
-
-    // Go: program.go:85 (*lazyValue[T]).tryReuse
-    pub fn try_reuse(&mut self, from: &LazyValue<T>) {
-        if let Some(value) = from.value.get() {
-            self.value = OnceCell::from(value.clone());
-        }
     }
 }
 
@@ -195,8 +184,7 @@ impl HasFileName for RedirectsFile {
 // PORT: Go `resolutionData` is not ported yet: the module part of ts#64519
 // (`module.ResolutionData`) is not in the port, so `ProcessedFiles` keeps
 // the loader's resolver. Go `includeProcessor` is
-// `processed_files.include_processor`; its `Clone` starts the caches empty
-// (see `IncludeProcessor`).
+// `processed_files.include_processor` (see `IncludeProcessor`).
 pub struct NewProgram {
     pub opts: ProgramConfig,
     pub hosts: ProgramHosts,
@@ -261,11 +249,6 @@ impl NewProgram {
     // `host().get_current_directory()`.
     pub fn get_current_directory(&self) -> String {
         self.base_directory()
-    }
-
-    // Go: program.go:164 (*Program).GetGlobalTypingsCacheLocation
-    pub fn get_global_typings_cache_location(&self) -> String {
-        self.opts.typings_location.clone()
     }
 
     // Go: program.go:169 (*Program).GetNearestAncestorDirectoryWithPackageJson
@@ -426,226 +409,12 @@ fn new_program_of_parts(
 }
 
 impl NewProgram {
-    // Go: program.go:336 (*Program).UpdateProgram
-    // Return an updated program for which it is known that only the file with the given path has changed.
-    // In addition to a new program, return a boolean indicating whether the data of the old program was reused.
-    // The returned source file is the changed file as acquired through newHost; it is None
-    // only if the host cannot locate the file (e.g. it was deleted).
-    // PORT: the `createCheckerPool` parameter is `ls_program::update_program`'s.
-    // PORT: a nil `createModuleResolver` is `None` (ts#64299). Since ts#64519
-    // a new program gets the factory that the caller passes, not the old
-    // program's: the program does not keep its factories.
-    pub fn update_program(
-        &self,
-        changed_file_path: &Path,
-        new_host: Rc<dyn CompilerHost>,
-        create_module_resolver: Option<CreateModuleResolver>,
-    ) -> (NewProgram, Option<Rc<ParsedSourceFile>>, bool) {
-        match self.reuse_program(
-            changed_file_path,
-            new_host.clone(),
-            create_module_resolver.clone(),
-        ) {
-            (Some(result), new_file, true) => (result, new_file, true),
-            (_, new_file, _) => {
-                let (config, hosts) = (self.opts.clone(), ProgramHosts { host: new_host });
-                (
-                    new_program_of_parts(
-                        config,
-                        hosts,
-                        ProgramFactories {
-                            create_module_resolver,
-                        },
-                    ),
-                    new_file,
-                    false,
-                )
-            }
-        }
-    }
-
-    // ReuseProgram attempts to produce a new program by replacing only
-    // changedFilePath in place, reusing the rest of p. It returns
-    // (newProgram, newFile, true) on success, or (nil, newFile, false) when the
-    // file cannot be replaced in place. Unlike UpdateProgram, it never constructs a
-    // full fallback program, so callers that build their own fallback (e.g. with a
-    // different host) do not pay for a discarded program build.
-    // Go: program.go:360 (*Program).ReuseProgram
-    // PORT: Go nil `*Program` is `None`. The `createCheckerPool` parameter is
-    // `ls_program::update_program`'s. Since ts#64519 Go does not call
-    // `createModuleResolver` here: a clone reuses the resolutions.
-    // PORT: Go re-runs the transform of a content-mapped file and replaces
-    // its supplemental files too (tsgo#4712); DEL-001 deleted the content
-    // mappers.
-    pub fn reuse_program(
-        &self,
-        changed_file_path: &Path,
-        new_host: Rc<dyn CompilerHost>,
-        _create_module_resolver: Option<CreateModuleResolver>,
-    ) -> (Option<NewProgram>, Option<Rc<ParsedSourceFile>>, bool) {
-        // PORT: Go dereferences a nil old file and panics; so does this.
-        let old_file = self
-            .files_by_path
-            .get(changed_file_path)
-            .cloned()
-            .expect("changed file is not in the program");
-        let new_file = new_host.get_source_file(old_file.parse_options());
-
-        // If this file is part of a package redirect group (same package installed in multiple
-        // node_modules locations), we need to rebuild the program because the redirect targets
-        // might need recalculation.
-        let in_redirect_files = self
-            .redirect_files_by_path
-            .as_ref()
-            .is_some_and(|redirects| redirects.contains_key(changed_file_path));
-        let is_redirect_target = self
-            .redirect_targets_map
-            .as_ref()
-            .is_some_and(|targets| targets.contains_key(changed_file_path));
-        if in_redirect_files || is_redirect_target {
-            return (None, new_file, false);
-        }
-
-        // #4792: `canReplaceFileInProgram` is a program method.
-        // ts#64519: a program whose module resolver failed is built again.
-        if self.module_resolution_error.is_some()
-            || !self.can_replace_file_in_program(&old_file, new_file.as_deref())
-        {
-            return (None, new_file, false);
-        }
-        let new_file = new_file.expect("checked by can_replace_file_in_program");
-        // TODO: reverify compiler options when config has changed?
-        // PORT: Go copies the `processedFiles` struct and shares its maps.
-        // Rust clones it.
-        // PORT: Go ts#64519 clones `resolutionData` here (not ported, see
-        // `NewProgram`); the processed files keep the loader's resolver.
-        let mut result = NewProgram {
-            opts: self.opts.clone(),
-            hosts: ProgramHosts { host: new_host },
-            module_resolution_error: None,
-            processed_files: self.processed_files.clone(),
-            uses_uri_style_node_core_modules: self.uses_uri_style_node_core_modules,
-            program_diagnostics: self.program_diagnostics.clone(),
-            unresolved_imports: LazyValue::default(),
-            known_symlinks: LazyValue::default(),
-            package_names: LazyValue::default(),
-            has_ts_file: OnceCell::new(),
-        };
-        result
-            .unresolved_imports
-            .try_reuse(&self.unresolved_imports);
-        result.known_symlinks.try_reuse(&self.known_symlinks);
-        result.package_names.try_reuse(&self.package_names);
-        // PORT: Go `core.FindIndex` returns -1 and the index panics; so does this.
-        let index = result
-            .files
-            .iter()
-            .position(|file| file.path() == new_file.path())
-            .expect("changed file is not in the file list");
-        result.processed_files.files[index] = new_file.clone();
-        result
-            .processed_files
-            .files_by_path
-            .insert(new_file.path().clone(), new_file.clone());
-        // Go: includeprocessor.go:28 updateFileIncludeProcessor (at
-        // 673a5f17d713; removed by ts#64519: each program has its own
-        // includeProcessor). The `IncludeProcessor` clone above starts its
-        // caches empty.
-        result.init_checker_pool();
-        (Some(result), Some(new_file), true)
-    }
-
     // Go: program.go:456 (*Program).initCheckerPool
-    // PORT: the checker pool stays in program.rs (`ls_program`), so only the
-    // check is kept.
+    // PORT: the checker pool stays in program.rs, so only the check is kept.
     pub fn init_checker_pool(&mut self) {
         if !self.finished_processing {
             panic!("Program must finish processing files before initializing checker pool");
         }
-    }
-
-    // Go: program.go:475 (*Program).canReplaceFileInProgram
-    // #4792: a method, so each import also compares its resolution mode.
-    pub fn can_replace_file_in_program(
-        &self,
-        file1: &ParsedSourceFile,
-        file2: Option<&ParsedSourceFile>,
-    ) -> bool {
-        let Some(file2) = file2 else {
-            return false;
-        };
-        file1.parse_options() == file2.parse_options()
-            // tsgo#4712
-            && file1.script_kind == file2.script_kind
-            && file1.external_module_indicator.is_some()
-                == file2.external_module_indicator.is_some()
-            && file1.uses_uri_style_node_core_modules == file2.uses_uri_style_node_core_modules
-            && slices_equal_func(&file1.imports, &file2.imports, |n1, n2| {
-                equal_module_specifiers(*n1, *n2)
-                    && self.get_mode_for_usage_location(file1, *n1)
-                        == self.get_mode_for_usage_location(file2, *n2)
-                    // ts#63915
-                    && is_source_phase_import(n1.parent()) == is_source_phase_import(n2.parent())
-            })
-            && slices_equal_func(
-                &file1.module_augmentations,
-                &file2.module_augmentations,
-                |n1, n2| equal_module_augmentation_names(*n1, *n2),
-            )
-            && file1.ambient_module_names == file2.ambient_module_names
-            && slices_equal_func(
-                &file1.referenced_files,
-                &file2.referenced_files,
-                equal_file_references,
-            )
-            && slices_equal_func(
-                &file1.type_reference_directives,
-                &file2.type_reference_directives,
-                equal_file_references,
-            )
-            && slices_equal_func(
-                &file1.lib_reference_directives,
-                &file2.lib_reference_directives,
-                equal_file_references,
-            )
-            && equal_check_js_directives(
-                file1.check_js_directive.as_ref(),
-                file2.check_js_directive.as_ref(),
-            )
-    }
-}
-
-/// Go `slices.EqualFunc`.
-fn slices_equal_func<T>(s1: &[T], s2: &[T], eq: impl Fn(&T, &T) -> bool) -> bool {
-    s1.len() == s2.len() && s1.iter().zip(s2).all(|(v1, v2)| eq(v1, v2))
-}
-
-// Go: program.go:517 equalModuleSpecifiers
-pub fn equal_module_specifiers(n1: Node, n2: Node) -> bool {
-    n1.kind() == n2.kind() && (!is_string_literal(n1) || n1.text() == n2.text())
-}
-
-// Go: program.go:521 equalModuleAugmentationNames
-pub fn equal_module_augmentation_names(n1: Node, n2: Node) -> bool {
-    n1.kind() == n2.kind() && n1.text() == n2.text()
-}
-
-// Go: program.go:525 equalFileReferences
-pub fn equal_file_references(f1: &FileReference, f2: &FileReference) -> bool {
-    f1.file_name == f2.file_name
-        && f1.resolution_mode == f2.resolution_mode
-        && f1.preserve == f2.preserve
-}
-
-// Go: program.go:529 equalCheckJSDirectives
-pub fn equal_check_js_directives(
-    d1: Option<&CheckJsDirective>,
-    d2: Option<&CheckJsDirective>,
-) -> bool {
-    match (d1, d2) {
-        (None, None) => true,
-        (Some(d1), Some(d2)) => d1.enabled == d2.enabled,
-        _ => false,
     }
 }
 
@@ -668,18 +437,6 @@ impl NewProgram {
     // Go: program.go:556 (*Program).Host
     pub fn host(&self) -> &Rc<dyn CompilerHost> {
         &self.hosts.host
-    }
-
-    /// Empties the caches of the resolver of this program's load
-    /// (`module::Caches::release`). `ls_program` calls it when no live
-    /// program shares this load's processed files: Go `UpdateProgram`
-    /// shares them, resolver included, with each clone.
-    // PORT: not in Go. Go's GC frees the resolver with its last program; the
-    // port keeps the program shell (multiprog M2).
-    pub fn release_resolver_caches(&self) {
-        if let Some(resolver) = &self.resolver {
-            resolver.release_caches();
-        }
     }
 
     // Go: program.go:564 (*Program).GetUnresolvedImports
