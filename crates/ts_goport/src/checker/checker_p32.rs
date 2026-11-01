@@ -12,7 +12,7 @@ use std::borrow::Cow;
 const MAX_TEMPLATE_LITERAL_TYPE_LENGTH: usize = 50_000_000;
 const MAX_TEMPLATE_LITERAL_TYPE_SPANS: usize = 100_000;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:29625 getTypeOfFirstParameterOfSignature
     pub fn get_type_of_first_parameter_of_signature(&mut self, signature: SignatureId) -> TypeId {
         let never_type = self.never_type;
@@ -628,12 +628,12 @@ impl Checker {
     // Go: checker/checker.go:29957 getTypeOfPropertyOrIndexSignatureOfType
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`). With a `Name`, the
     // property lookup compares name ids.
-    pub fn get_type_of_property_or_index_signature_of_type<'a>(
+    pub fn get_type_of_property_or_index_signature_of_type<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
     ) -> TypeId {
-        let name: TableKey<'a> = name.into();
+        let name: TableKey<'t> = name.into();
         let prop_type = self.get_type_of_property_of_type(t, name);
         if prop_type.is_some() {
             return prop_type;
@@ -650,7 +650,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:29986 getContextualType
     /**
      * Whoa! Do you really want to use this function?

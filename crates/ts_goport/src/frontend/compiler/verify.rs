@@ -5,7 +5,7 @@
 
 use crate::frontend::prelude::*;
 
-impl NewProgram {
+impl Program {
     // Go: program.go:957 createCompilerOptionsDiagnostic (closure)
     fn add_option_diagnostic(&mut self, message: &'static Message, args: Vec<String>) {
         self.program_diagnostics

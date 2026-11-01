@@ -66,6 +66,5 @@ fn test_submodule() {
 /// runner started it.
 #[test]
 fn __compiler_runner_child() {
-    let ast = ts_goport::ast::Ast::registry();
-    child::child_entry(ast);
+    child::child_entry();
 }

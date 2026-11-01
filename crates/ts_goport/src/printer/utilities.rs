@@ -949,10 +949,10 @@ pub(crate) fn make_identifier_from_module_name(module_name: &str) -> String {
 }
 
 // Go: printer/utilities.go:706 findSpanEndWithEmitContext
-pub(crate) fn find_span_end_with_emit_context<T: Copy>(
-    c: &EmitContext,
+pub(crate) fn find_span_end_with_emit_context<'a, T: Copy>(
+    c: &EmitContext<'a>,
     array: &[T],
-    test: impl Fn(&EmitContext, T) -> bool,
+    test: impl Fn(&EmitContext<'a>, T) -> bool,
     start: i32,
 ) -> i32 {
     let mut i = start;
@@ -1185,7 +1185,7 @@ mod tests {
     // KindSourceKeyword).
     #[test]
     fn unexpected_type_parameter_parent_panic_prints_the_kind_number() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         use std::panic::AssertUnwindSafe;
         let opts = SourceFileParseOptions {

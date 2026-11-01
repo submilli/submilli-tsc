@@ -518,7 +518,7 @@ pub fn is_var_using(ast: &Ast, node: Node) -> bool {
 
 // Go: ast/utilities.go:1272 GetJSDocDeprecatedTag
 /// Returns the first @deprecated JSDoc tag for the given node, or nil if none exists.
-pub fn get_js_doc_deprecated_tag(ast: &'static Ast, node: Node) -> Node {
+pub fn get_js_doc_deprecated_tag(ast: &Ast, node: Node) -> Node {
     for jsdoc in node.js_doc(ast, Node::NIL).to_vec() {
         let tags = jsdoc.tags(ast);
         if !tags.is_nil() {
@@ -539,7 +539,7 @@ pub fn get_js_doc_deprecated_tag(ast: &'static Ast, node: Node) -> Node {
 // PERF: U4 (CH7). A node of a store without the flag is not deprecated
 // (`frozen_store_lacks_deprecated_tag`). Otherwise only the flag bit of the
 // combined flags is read, which is a parser bit.
-pub fn is_deprecated_declaration(ast: &'static Ast, declaration: Node) -> bool {
+pub fn is_deprecated_declaration(ast: &Ast, declaration: Node) -> bool {
     if frozen_store_lacks_deprecated_tag(ast, declaration) {
         debug_assert!(
             !get_combined_node_flags(ast, declaration)
@@ -559,7 +559,7 @@ pub fn is_deprecated_declaration(ast: &'static Ast, declaration: Node) -> bool {
 /// The core logic for IsDeprecatedDeclaration, parameterized on pre-computed
 /// combined flags so the checker can supply cached flags.
 pub fn is_deprecated_declaration_with_cached_flags(
-    ast: &'static Ast,
+    ast: &Ast,
     declaration: Node,
     combined_flags: NodeFlags,
 ) -> bool {

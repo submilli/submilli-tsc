@@ -1001,7 +1001,7 @@ mod tests {
     /// (`crate::test_lock::hold`): the tests read the pin epoch, which other
     /// tests also use.
     fn publish_pinned(
-        ast: &'static Ast,
+        ast: &Ast,
         name: &'static str,
         names: &[&str],
     ) -> (Arc<FileVersion>, Weak<str>) {
@@ -1029,8 +1029,8 @@ mod tests {
     // threads (DEL-006).
     #[test]
     fn a_pin_release_frees_the_versions_that_die_in_it() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let (small_version, small_text) = publish_pinned(ast, "/fv/small.ts", &["a"]);
             let (big_version, big_text) = publish_pinned(ast, "/fv/big.ts", &["a", "b", "c", "d"]);
             let (kept, kept_text) = publish_pinned(ast, "/fv/kept.ts", &["a", "b", "c", "d"]);
@@ -1077,8 +1077,8 @@ mod tests {
     // (`crate::test_lock::hold`).
     #[test]
     fn a_pin_release_at_the_thread_end_frees_in_place() {
-        let ast = Ast::registry();
         let (probe, text) = std::thread::spawn(|| {
+            let ast = &Ast::new();
             // First, so its thread-local drops last, after the version dies.
             crate::test_lock::hold();
             // `PINS` before `LOCAL` (`keep_garbage`): the thread-local
@@ -1113,8 +1113,8 @@ mod tests {
     // thread holds the store build lock (`publish_pinned`).
     #[test]
     fn a_pin_release_takes_a_dying_version_out_of_the_registry() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let (version, text) = publish_pinned(ast, "/fv/registry.ts", &["a"]);
             let file = version.file();
             drop(version);
@@ -1137,8 +1137,8 @@ mod tests {
     // with it. Its thread holds the store build lock (`publish_pinned`).
     #[test]
     fn a_pin_release_keeps_a_version_that_a_guard_shares() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let (version, text) = publish_pinned(ast, "/fv/guard.ts", &["a"]);
             let file = version.file();
             let probe = file_version_probe(node(file)).expect("a live version");
@@ -1170,16 +1170,17 @@ mod tests {
     #[test]
     #[should_panic(expected = "file version 4194301 is released")]
     fn node_id_of_a_dead_file_version_panics() {
+        let ast = &Ast::new();
         const DYING: usize = (1 << 22) - 3;
         const OTHER: usize = DYING - 1;
         let version = FileVersion::new(DYING);
-        let id = crate::ast::get_node_id(node(DYING));
+        let id = crate::ast::get_node_id(ast, node(DYING));
         drop(version);
         // Before the next write the map still has the id.
-        assert_eq!(crate::ast::get_node_id(node(DYING)), id);
+        assert_eq!(crate::ast::get_node_id(ast, node(DYING)), id);
         // This write forgets the ids of the dead version.
-        crate::ast::get_node_id(node(OTHER));
-        crate::ast::get_node_id(node(DYING));
+        crate::ast::get_node_id(ast, node(OTHER));
+        crate::ast::get_node_id(ast, node(DYING));
     }
 
     // A reader that finds a registry entry that does not upgrade (the

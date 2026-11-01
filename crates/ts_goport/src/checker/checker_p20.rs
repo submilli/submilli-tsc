@@ -4,7 +4,7 @@
 
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:18139 getBindingElementTypeFromParentType
     pub fn get_binding_element_type_from_parent_type(
         &mut self,
@@ -1041,7 +1041,7 @@ impl WideningContext {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:18898 getPropertiesOfContext
     // PORT: Go tests `resolvedProperties == nil`. The Rust field is a `Vec`,
     // so an empty result is computed again on the next call. The inputs are

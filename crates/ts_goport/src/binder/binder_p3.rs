@@ -16,7 +16,7 @@ use crate::prelude::*;
 // - `self.active_label_list: Option<Rc<RefCell<ActiveLabel>>>`.
 // All direct access goes through the `p3_*` helpers below so a storage
 // mismatch is fixed in one place.
-impl Binder {
+impl<'a> Binder<'a> {
     fn p3_flow_flags(&self, flow: FlowNodeId) -> FlowFlags {
         self.flow_nodes[flow.local_index()].flags
     }
@@ -111,7 +111,7 @@ pub fn is_logical_assignment_expression(ast: &Ast, node: Node) -> bool {
     is_logical_or_coalescing_assignment_expression(ast, skip_parentheses(ast, node))
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:1822 bindAssignmentTargetFlow
     pub fn bind_assignment_target_flow(&mut self, node: Node) {
         match node.kind(self.ast) {
@@ -1160,19 +1160,19 @@ struct EnteredOperand {
 /// The binder with its binary frames from `base` up. A drop truncates the
 /// frames to `base`, so a panic (the LSP catches one for each request)
 /// leaves none behind.
-struct BindFrames<'a> {
-    b: &'a mut Binder,
+struct BindFrames<'a, 'b> {
+    b: &'a mut Binder<'b>,
     base: usize,
 }
 
-impl Drop for BindFrames<'_> {
+impl Drop for BindFrames<'_, '_> {
     fn drop(&mut self) {
         self.b.binary_frames.truncate(self.base);
     }
 }
 
-impl<'a> BindFrames<'a> {
-    fn new(b: &'a mut Binder) -> Self {
+impl<'a, 'b> BindFrames<'a, 'b> {
+    fn new(b: &'a mut Binder<'b>) -> Self {
         let base = b.binary_frames.len();
         Self { b, base }
     }
@@ -1368,7 +1368,7 @@ impl<'a> BindFrames<'a> {
     }
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     /// The end of Go `bindChildren` (binder.go:1742), `bind`
     /// (binder.go:740-748) and the operand's call, for a BinaryExpression
     /// operand of a binary frame.
@@ -1403,7 +1403,7 @@ pub fn is_generator_function_expression(ast: &Ast, node: Node) -> bool {
     is_function_expression(ast, node) && node.asterisk_token(ast).is_some()
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:2535 addToContainerChain
     pub fn add_to_container_chain(&mut self, next: Node) {
         if self.last_container.is_some() {
@@ -1451,7 +1451,7 @@ impl Binder {
     }
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     /// Go `newSymbol(flags, name)`, then `addDeclarationToSymbol(symbol,
     /// node, includes)` and `symbol.Parent = parent`: `declare_symbol`
     /// for a name that its table does not hold yet. The caller writes the
@@ -1791,7 +1791,7 @@ pub fn is_narrowing_type_of_operands(ast: &Ast, expr1: Node, expr2: Node) -> boo
         && is_string_literal_like(ast, expr2)
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:2728 errorOnNode
     pub fn error_on_node(
         &mut self,

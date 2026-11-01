@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 // functions.
 // PORT: a Go `[]*T` result is a `Vec<T>`.
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/services.go:16 GetSymbolsInScope
     pub fn get_symbols_in_scope_exported(
         &mut self,
@@ -851,7 +851,7 @@ pub fn is_export_specifier_alias(
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/services.go:699 GetTypeArgumentConstraint
     pub fn get_type_argument_constraint_exported(&mut self, node: Node) -> TypeId {
         if !is_type_node(self.ast, node) {
@@ -1220,7 +1220,7 @@ pub fn is_known_generic_type_name(name: &str) -> bool {
     KNOWN_GENERIC_TYPE_NAMES.contains(name)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/services.go:1007 GetFirstTypeArgumentFromKnownType
     pub fn get_first_type_argument_from_known_type(&mut self, t: TypeId) -> TypeId {
         let object_flags = self.ty(t).object_flags;
@@ -1471,7 +1471,11 @@ impl Checker {
         }
         for decl in self.sym(symbol).declarations.clone() {
             let sf = get_source_file_of_node(self.ast, decl);
-            if sf.is_some() && is_source_file_default_library(&source_file_info(self.ast, sf).path)
+            if sf.is_some()
+                && is_source_file_default_library(
+                    self.program,
+                    &source_file_info(self.ast, sf).path,
+                )
             {
                 return true;
             }

@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::hash::BuildHasher;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:25626 newUniqueESSymbolType
     pub fn new_unique_es_symbol_type(&mut self, symbol: SymbolId, name: &str) -> TypeId {
         let name = name.to_string();
@@ -278,11 +278,11 @@ impl Checker {
 
     // PERF: the data is made in its arena or heap slot (`new_with`) and
     // `types` is written there, so the 216-byte `UnionType` is not copied.
-    // The `new_type_with` closure only moves the `ArenaBox` and makes no call.
+    // The `new_type_with` closure only moves the `TypeBox` and makes no call.
     // Go: checker/checker.go:25776 newUnionType
     pub fn new_union_type(&mut self, object_flags: ObjectFlags, types: &[TypeId]) -> TypeId {
         let types = SharedList::from(types);
-        let mut data = ArenaBox::new_with(UnionType::default);
+        let mut data = TypeBox::new_with(UnionType::default);
         data.union_or_intersection.types = types;
         self.new_type_with(TypeFlags::UNION, object_flags, move || {
             TypeData::Union(data)
@@ -293,7 +293,7 @@ impl Checker {
     // Go: checker/checker.go:25782 newIntersectionType
     pub fn new_intersection_type(&mut self, object_flags: ObjectFlags, types: &[TypeId]) -> TypeId {
         let types = SharedList::from(types);
-        let mut data = ArenaBox::new_with(IntersectionType::default);
+        let mut data = TypeBox::new_with(IntersectionType::default);
         data.union_or_intersection.types = types;
         self.new_type_with(TypeFlags::INTERSECTION, object_flags, move || {
             TypeData::Intersection(data)

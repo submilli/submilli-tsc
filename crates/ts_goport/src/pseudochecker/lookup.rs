@@ -13,7 +13,7 @@ use super::types::*;
 // `nil` after it, which is unreachable, so the Rust return type is
 // `Rc<PseudoType>` without `Option`, and Go `expr != nil` checks are always
 // true.
-impl PseudoChecker {
+impl<'a> PseudoChecker<'a> {
     // Go: pseudochecker/lookup.go:11 GetReturnTypeOfSignature
     pub fn get_return_type_of_signature(
         &self,
@@ -977,7 +977,7 @@ mod debug_site_tests {
     }
 
     /// The last node of `kind` in a parse of `text`.
-    fn node_of_kind(ast: &'static Ast, text: &'static str, kind: SyntaxKind) -> Node {
+    fn node_of_kind(ast: &Ast, text: &'static str, kind: SyntaxKind) -> Node {
         let file = parse_source_file(
             ast,
             &SourceFileParseOptions {
@@ -999,7 +999,7 @@ mod debug_site_tests {
     // `debug.FailBadSyntaxKind` for a node the pseudochecker cannot type.
     #[test]
     fn bad_node_kinds_are_go_debug_failures() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let pc = new_pseudo_checker(ast, true, false);
         let symbols = SymbolArena::new();
         let ident = node_of_kind(ast, "x;", SyntaxKind::Identifier);

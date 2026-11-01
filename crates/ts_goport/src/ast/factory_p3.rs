@@ -9,7 +9,7 @@
 
 use crate::prelude::*;
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: ast/ast_generated.go:921 NewDoStatement
     pub fn new_do_statement(&self, statement: Node, expression: Node) -> Node {
         self.new_node(

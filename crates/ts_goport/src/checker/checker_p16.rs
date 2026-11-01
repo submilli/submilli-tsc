@@ -13,7 +13,7 @@
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:14280 errorOrSuggestion
     pub fn error_or_suggestion(
         &mut self,
@@ -490,7 +490,7 @@ pub fn get_adjusted_node_for_error(ast: &Ast, node: Node) -> Node {
     node
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:14546 lookupOrIssueError
     // PORT: Go (#4825) returns `c.addDiagnostic(NewDiagnosticForNode(...))`:
     // `Add` finds an equal stored diagnostic, so there is no `Lookup`. That is
@@ -577,7 +577,7 @@ fn maps_clone_symbol_table(symbols: &mut SymbolArena, table: SymbolTable) -> Sym
     symbols.clone_table(table)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:14613 cloneSymbol
     pub fn clone_symbol(&mut self, symbol: SymbolId) -> SymbolId {
         let flags = self.sym(symbol).flags;
@@ -1284,10 +1284,10 @@ impl Checker {
 
     // Go: checker/checker.go:15037 getPropertyOfVariable
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_property_of_variable<'a>(
+    pub fn get_property_of_variable<'t>(
         &mut self,
         symbol: SymbolId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
     ) -> SymbolId {
         if self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE) {
             let type_annotation = self.sym(symbol).value_declaration.type_(self.ast);
@@ -1368,15 +1368,15 @@ impl Checker {
     // Go: checker/checker.go:15088 getExportOfModule
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`). With a `Name`,
     // the exports lookup compares name ids.
-    pub fn get_export_of_module<'a>(
+    pub fn get_export_of_module<'t>(
         &mut self,
         symbol: SymbolId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
         specifier: Node,
         dont_resolve_alias: bool,
     ) -> SymbolId {
         if self.sym(symbol).flags.intersects(SymbolFlags::MODULE) {
-            let name: TableKey<'a> = name.into();
+            let name: TableKey<'t> = name.into();
             let name_text = name.text();
             let exports = self.get_exports_of_symbol(symbol);
             let export_symbol = self.symbols.get(exports, name);
@@ -1407,7 +1407,7 @@ impl Checker {
             usage_mode = self.get_emit_syntax_for_module_specifier_expression(usage);
         }
         if file.is_some() && usage_mode != ModuleKind::NONE {
-            let target_mode = get_implied_node_format_for_emit(self.ast, file);
+            let target_mode = get_implied_node_format_for_emit(self.program, file);
             if usage_mode == ModuleKind::ES_NEXT && target_mode == ModuleKind::ES_NEXT {
                 // No matter what the `module` setting is, if we're confident that both files
                 // are ESM, there cannot be a synthetic default.
@@ -1484,7 +1484,7 @@ impl Checker {
     ) -> ResolutionMode {
         if is_string_literal_like(self.ast, usage) {
             return get_emit_syntax_for_usage_location(
-                self.ast,
+                self.program,
                 get_source_file_of_node(self.ast, usage),
                 usage,
             );

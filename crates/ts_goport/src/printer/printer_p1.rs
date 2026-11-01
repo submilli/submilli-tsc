@@ -31,18 +31,18 @@ pub struct PrinterOptions {
 // PORT: Go func fields become `Option<Rc<dyn Fn>>`. The commented-out `!!!`
 // hooks in Go are not ported.
 #[derive(Clone, Default)]
-pub struct PrintHandlers {
+pub struct PrintHandlers<'a> {
     /// A hook used by the Printer when generating unique names to avoid collisions with
     /// globally defined names that exist outside of the current source file.
-    pub has_global_name: Option<Rc<dyn Fn(&str) -> bool>>,
+    pub has_global_name: Option<Rc<dyn Fn(&str) -> bool + 'a>>,
     // PORT: Go `MapSourcePosition` (source maps) went with the source map
     // writer (DEL-003).
-    pub on_before_emit_node: Option<Rc<dyn Fn(Node)>>,
-    pub on_after_emit_node: Option<Rc<dyn Fn(Node)>>,
-    pub on_before_emit_node_list: Option<Rc<dyn Fn(NodeList)>>,
-    pub on_after_emit_node_list: Option<Rc<dyn Fn(NodeList)>>,
-    pub on_before_emit_token: Option<Rc<dyn Fn(Node)>>,
-    pub on_after_emit_token: Option<Rc<dyn Fn(Node)>>,
+    pub on_before_emit_node: Option<Rc<dyn Fn(Node) + 'a>>,
+    pub on_after_emit_node: Option<Rc<dyn Fn(Node) + 'a>>,
+    pub on_before_emit_node_list: Option<Rc<dyn Fn(NodeList) + 'a>>,
+    pub on_after_emit_node_list: Option<Rc<dyn Fn(NodeList) + 'a>>,
+    pub on_before_emit_token: Option<Rc<dyn Fn(Node) + 'a>>,
+    pub on_after_emit_token: Option<Rc<dyn Fn(Node) + 'a>>,
 }
 
 /// Go `file.ScriptKind` of a parsed or factory SourceFile.
@@ -65,12 +65,12 @@ pub(crate) fn source_file_is_declaration_file(ast: &Ast, file: Node) -> bool {
 }
 
 // Go: printer/printer.go:117 Printer
-pub struct Printer {
-    pub(crate) ast: &'static Ast,
+pub struct Printer<'a> {
+    pub(crate) ast: &'a Ast,
     // PORT: Go embeds `PrintHandlers`. Embedding becomes nesting.
-    pub print_handlers: PrintHandlers,
+    pub print_handlers: PrintHandlers<'a>,
     pub options: PrinterOptions,
-    pub(crate) emit_context: Rc<EmitContext>,
+    pub(crate) emit_context: Rc<EmitContext<'a>>,
     pub(crate) current_source_file: Node,
     // PORT: a nil Go map is `None`. Go checks `uniqueHelperNames != nil`.
     pub(crate) unique_helper_names: Option<FxHashMap<String, Node>>,
@@ -92,7 +92,7 @@ pub struct Printer {
     pub(crate) detached_comments_info: Vec<DetachedCommentsInfo>,
     pub(crate) comments_disabled: bool,
     pub(crate) in_extends: bool, // whether we are emitting the `extends` clause of a ConditionalTypeNode or InferTypeNode
-    pub(crate) name_generator: NameGenerator,
+    pub(crate) name_generator: NameGenerator<'a>,
     // PORT: the name generator callbacks in Go read `p.currentSourceFile`
     // through the captured Printer. The Rust callbacks capture this cell
     // instead. `sync_name_generator` copies `current_source_file` into it
@@ -182,12 +182,12 @@ impl CommentRange {
 }
 
 // Go: printer/printer.go:173 NewPrinter
-pub fn new_printer(
-    ast: &'static Ast,
+pub fn new_printer<'a>(
+    ast: &'a Ast,
     options: PrinterOptions,
-    handlers: PrintHandlers,
-    emit_context: Option<Rc<EmitContext>>,
-) -> Printer {
+    handlers: PrintHandlers<'a>,
+    emit_context: Option<Rc<EmitContext<'a>>>,
+) -> Printer<'a> {
     // PORT: Go assigns the fields, then fills a nil emitContext. The Rust
     // struct needs the context at construction, so the nil check runs first.
     // wire up name generator
@@ -231,8 +231,8 @@ pub fn new_printer(
     {
         let source_file = Rc::clone(&printer.name_generator_source_file);
         let emit_context = Rc::clone(&emit_context);
-        printer.name_generator.get_text_of_node =
-            Some(Rc::new(move |generator: &mut NameGenerator, node: Node| {
+        printer.name_generator.get_text_of_node = Some(Rc::new(
+            move |generator: &mut NameGenerator<'a>, node: Node| {
                 let current_source_file = source_file.get();
                 let skip_trivia_memo = SkipTriviaMemo::default();
                 let state = NodeTextState {
@@ -242,7 +242,8 @@ pub fn new_printer(
                     skip_trivia_memo: &skip_trivia_memo,
                 };
                 get_text_of_node_worker(ast, generator, state, node, false).into_owned()
-            }));
+            },
+        ));
     }
     {
         let source_file = Rc::clone(&printer.name_generator_source_file);
@@ -272,7 +273,7 @@ pub fn new_printer(
     printer
 }
 
-impl Printer {
+impl<'a> Printer<'a> {
     /// Borrows the current writer for one call. Go reads `p.writer` directly.
     /// Panics when no writer is set, as a Go nil interface call would.
     pub(crate) fn writer(&self) -> RefMut<'_, dyn EmitTextWriter> {
@@ -292,7 +293,7 @@ impl Printer {
     /// Returns the name generator after its callbacks see the current
     /// source file. Use it for every call into the name generator.
     // PORT: no Go counterpart. See `name_generator_source_file`.
-    pub(crate) fn sync_name_generator(&mut self) -> &mut NameGenerator {
+    pub(crate) fn sync_name_generator(&mut self) -> &mut NameGenerator<'a> {
         self.name_generator_source_file
             .set(self.current_source_file);
         &mut self.name_generator
@@ -345,7 +346,7 @@ impl Printer {
     /// The state the text workers read, and the name generator synced to
     /// the current source file (see `sync_name_generator`).
     // PORT: split field borrows, so the emit context `Rc` is not cloned.
-    fn node_text_parts(&mut self) -> (NodeTextState<'_>, &mut NameGenerator) {
+    fn node_text_parts(&mut self) -> (NodeTextState<'_>, &mut NameGenerator<'a>) {
         let current_original = self.current_source_file_original();
         self.name_generator_source_file
             .set(self.current_source_file);
@@ -438,7 +439,7 @@ impl Printer {
 // `new_printer`), so the workers take this view.
 #[derive(Clone, Copy)]
 struct NodeTextState<'a> {
-    emit_context: &'a EmitContext,
+    emit_context: &'a EmitContext<'a>,
     current_source_file: Node,
     /// `emit_context.most_original(current_source_file)`.
     current_original: Node,
@@ -727,7 +728,7 @@ go_enum!(WriteKind, i32 {
     LITERAL = 8; // WriteKindLiteral
 });
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer/printer.go:282 writeAs
     pub(crate) fn write_as(&mut self, text: &str, write_kind: WriteKind) {
         match write_kind {

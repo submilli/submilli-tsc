@@ -19,7 +19,7 @@ fn msg_eq(m: Option<&'static Message>, target: &'static Message) -> bool {
     m.is_some_and(|m| std::ptr::eq(m, target))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:3936 typeArgumentsRelatedTo
     pub fn type_arguments_related_to(
         &mut self,
@@ -2003,7 +2003,7 @@ pub fn add_to_dotted_name(head: &str, tail: &str) -> String {
     prefix.to_string() + &head + "." + suffix
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:4935 getChainMessage
     pub fn get_chain_message(
         &self,
@@ -2071,7 +2071,7 @@ pub fn chain_depth(chain: &Option<Rc<ErrorChain>>) -> i32 {
     depth
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // An object type S is considered to be derived from an object type T if
     // S is a union type and every constituent of S is derived from T,
     // T is a union type and S is derived from at least one constituent of T, or
@@ -2144,7 +2144,6 @@ mod distribution_dependent_tests {
     /// distributive.
     #[test]
     fn distribution_dependence_is_the_walk() {
-        let ast = Ast::registry();
         const SOURCE: &str = r#"
 declare const v: string;
 type A<T> = T extends string ? T[] : never;
@@ -2153,7 +2152,8 @@ type C<T> = T extends string ? number : boolean;
 type D<T> = T extends string ? typeof v : 0;
 type E<T> = [T] extends [string] ? T : never;
 "#;
-        let got = with_alias_types(ast, SOURCE, |c, types| {
+        let got = with_alias_types(SOURCE, |c, types| {
+            let ast = c.ast;
             types
                 .iter()
                 .map(|&t| {

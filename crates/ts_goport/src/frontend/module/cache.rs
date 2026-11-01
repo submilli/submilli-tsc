@@ -1,7 +1,6 @@
 //! Port of module/cache.go.
 
 use crate::frontend::prelude::*;
-use std::sync::Arc;
 
 // Go: module/cache.go:10 ModeAwareCache
 pub type ModeAwareCache<T> = FxHashMap<ModeAwareCacheKey, T>;
@@ -87,24 +86,22 @@ impl ModuleResolutionCacheKey {
 
 // Go: module/cache.go:19 moduleResolutionCache
 // PORT: Go `collections.SyncMap` is a plain map behind a `RefCell`, so the
-// `DefaultResolver` methods can take `&self`. Cached Go pointers are `Arc`:
-// the checker reads the program's resolutions with no copy
-// (`GoSharedState`).
+// `DefaultResolver` methods can take `&self`.
 #[derive(Default)]
 pub struct ModuleResolutionCache {
-    pub cache: RefCell<FxHashMap<ModuleResolutionCacheKey, Arc<ResolvedModule>>>,
+    pub cache: RefCell<FxHashMap<ModuleResolutionCacheKey, Rc<ResolvedModule>>>,
 }
 
 impl ModuleResolutionCache {
     // Go: module/cache.go:23 moduleResolutionCache.Get
     #[must_use]
-    pub fn get(&self, key: &dyn ModuleKey) -> Option<Arc<ResolvedModule>> {
+    pub fn get(&self, key: &dyn ModuleKey) -> Option<Rc<ResolvedModule>> {
         self.cache.borrow().get(key).cloned()
     }
 
     // Go: module/cache.go:27 moduleResolutionCache.Set
     // PORT: Go `LoadOrStore`: the first stored value wins.
-    pub fn set(&self, key: ModuleResolutionCacheKey, value: Arc<ResolvedModule>) {
+    pub fn set(&self, key: ModuleResolutionCacheKey, value: Rc<ResolvedModule>) {
         self.cache.borrow_mut().entry(key).or_insert(value);
     }
 }

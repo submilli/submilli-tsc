@@ -4,7 +4,7 @@
 use crate::prelude::*;
 use smallvec::SmallVec;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:20888 reportErrorsFromWidening
     pub fn report_errors_from_widening(
         &mut self,
@@ -768,7 +768,7 @@ pub fn is_thisless_type_parameter(ast: &Ast, node: Node) -> bool {
     constraint.is_nil() || is_thisless_type(ast, constraint)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:21298 getDefaultConstructSignatures
     pub fn get_default_construct_signatures(&mut self, class_type: TypeId) -> Vec<SignatureId> {
         let base_constructor_type = self.get_base_constructor_type_of_class(class_type);

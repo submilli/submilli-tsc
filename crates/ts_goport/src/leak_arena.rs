@@ -1,10 +1,9 @@
 //! Rust-only: the leaked bump arena of a thread, in fixed-size chunks.
 //!
-//! PERF (rss2): the AST arena (`ast/store.rs`) and the checker arena
-//! (`checker/types.rs`) were one `bumpalo::Bump` per thread, with a 1 MiB
-//! first chunk. A `Bump` doubles its chunk size each time it grows, so the
-//! last chunk of a thread was up to half empty: 1 MiB at the start, then 2,
-//! 4 and 8 MiB. Memory that is allocated but never written costs no RSS on
+//! PERF (rss2): the AST arena (`ast/store.rs`) was one `bumpalo::Bump` per
+//! thread, with a 1 MiB first chunk. A `Bump` doubles its chunk size each time
+//! it grows, so the last chunk of a thread was up to half empty: 1 MiB at the
+//! start, then 2, 4 and 8 MiB. Memory that is allocated but never written costs no RSS on
 //! 4 KiB pages, but jemalloc gives the heap huge pages (`JEMALLOC_CONF` of
 //! the bins until DEL-004), and a huge page is resident as soon as one byte of it is
 //! written. That empty tail was 6 MiB of query's peak RSS and 20 MiB of zod's.

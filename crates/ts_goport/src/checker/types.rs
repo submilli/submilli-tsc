@@ -16,7 +16,6 @@
 //! write them like Go code in the same package does.
 
 use crate::jsnum::{Number, PseudoBigInt};
-use crate::leak_arena::LeakArena;
 use crate::prelude::*;
 
 /// An immutable list. It works like a Go slice over an array that is never
@@ -30,13 +29,12 @@ use crate::prelude::*;
 /// PORT: layout only. A list of up to `SHARED_LIST_INLINE` elements is kept
 /// inline, so it needs no heap copy and a read does not follow a pointer.
 /// The list stays 24 bytes (asserted below). All element types are `Copy`
-/// ids, and `Default` fills the unused inline slots. A longer list is in the
-/// checker arena of a one-program process, else owned (`use_checker_arena`).
+/// ids, and `Default` fills the unused inline slots. A longer list is an `Rc`
+/// copy, freed with the checker.
 ///
-/// PERF: only an `Owned` list holds a resource, and only a multi-program
-/// process makes one. `repr` is a `ManuallyDrop`, so a drop is the one tag
-/// test in `Drop::drop`, and the `Owned` clone and drop code is out of line
-/// (`clone_owned`, `drop_owned`) and not in every caller.
+/// PERF: only an `Owned` list holds a resource. `repr` is a `ManuallyDrop`, so
+/// a drop is the one tag test in `Drop::drop`, and the `Owned` clone and drop
+/// code is out of line (`clone_owned`, `drop_owned`) and not in every caller.
 pub struct SharedList<T: 'static> {
     repr: std::mem::ManuallyDrop<SharedListRepr<T>>,
 }
@@ -45,10 +43,9 @@ pub struct SharedList<T: 'static> {
 const SHARED_LIST_INLINE: usize = 3;
 
 enum SharedListRepr<T: 'static> {
-    /// A longer list, in this thread's checker arena. Never freed.
-    Arena(&'static [T]),
-    /// A longer list of a multi-program process, freed with its last copy.
-    /// `SharedList::drop` frees it.
+    /// Go's empty non-nil slice (`empty_non_nil`).
+    EmptyNonNil,
+    /// A longer list, freed with its last copy. `SharedList::drop` frees it.
     Owned(Rc<[T]>),
     /// `items[..len]` is the list. Empty is `len == 0`.
     Inline {
@@ -98,7 +95,7 @@ impl<T> SharedList<T> {
     /// for an empty result, so that the result is resolved once.
     pub const fn empty_non_nil() -> Self {
         Self {
-            repr: std::mem::ManuallyDrop::new(SharedListRepr::Arena(&[])),
+            repr: std::mem::ManuallyDrop::new(SharedListRepr::EmptyNonNil),
         }
     }
 
@@ -153,18 +150,10 @@ impl<T: Copy + Default> SharedList<T> {
     /// `SHARED_LIST_INLINE` elements.
     ///
     /// PERF: out of line, so the inlined `From<&[T]>` keeps only the short
-    /// inline path at each call site. In a one-program process the copy goes
-    /// in the checker arena, a pointer bump and not a malloc. It is never
-    /// freed, like the types that hold it. Else it is an `Rc` copy, freed
-    /// with the checker (`use_checker_arena`).
+    /// inline path at each call site.
     #[inline(never)]
     fn heap(items: &[T]) -> Self {
-        let repr = if use_checker_arena() {
-            SharedListRepr::Arena(checker_arena().alloc_slice_copy(items))
-        } else {
-            SharedListRepr::Owned(Rc::from(items))
-        };
-        Self::from_repr(repr)
+        Self::from_repr(SharedListRepr::Owned(Rc::from(items)))
     }
 
     /// Go `core.Concatenate`: `a` followed by `b`. When one list is empty,
@@ -182,28 +171,16 @@ impl<T: Copy + Default> SharedList<T> {
         Self::from(&items[..])
     }
 
-    /// The sub-list `range` of this list. A long sub-list of an arena list
-    /// shares the same storage; a short one is copied inline, and a long
-    /// one of an owned list is a new owned copy.
+    /// The sub-list `range` of this list: a short one is copied inline, and a
+    /// long one is a new owned copy.
     pub fn slice(&self, range: std::ops::Range<usize>) -> Self {
         assert!(range.start <= range.end && range.end <= self.len());
-        if range.len() <= SHARED_LIST_INLINE {
-            return Self::inline(&self[range]);
-        }
-        match &*self.repr {
-            SharedListRepr::Arena(items) => Self::from_repr(SharedListRepr::Arena(&items[range])),
-            SharedListRepr::Owned(items) => {
-                Self::from_repr(SharedListRepr::Owned(Rc::from(&items[range])))
-            }
-            // An inline list is never longer than `SHARED_LIST_INLINE`.
-            SharedListRepr::Inline { .. } => unreachable!(),
-        }
+        self.get(range).map_or_else(Self::default, Self::from)
     }
 
     /// The elements as a slice that does not borrow the list, so a caller
-    /// can read them across a `&mut Checker` call: an arena list itself, or
-    /// an inline list copied into `buf`. `None` for an owned list (a
-    /// multi-program process): clone it instead.
+    /// can read them across a `&mut Checker` call: an inline list copied into
+    /// `buf`. `None` for an owned list: clone it instead.
     ///
     /// PERF: no `SharedList` copy. A clone kept on the stack can be moved
     /// as its bytes 2 to 16, and the reads of that copy then miss store
@@ -211,7 +188,7 @@ impl<T: Copy + Default> SharedList<T> {
     #[inline(always)]
     pub fn detach<'a>(&self, buf: &'a mut SharedListBuf<T>) -> Option<&'a [T]> {
         match &*self.repr {
-            SharedListRepr::Arena(items) => Some(items),
+            SharedListRepr::EmptyNonNil => Some(&[]),
             SharedListRepr::Inline { len, items } => {
                 *buf = *items;
                 Some(&buf[..*len as usize])
@@ -228,7 +205,7 @@ impl<T: Copy> Clone for SharedList<T> {
     #[inline]
     fn clone(&self) -> Self {
         Self::from_repr(match &*self.repr {
-            SharedListRepr::Arena(items) => SharedListRepr::Arena(items),
+            SharedListRepr::EmptyNonNil => SharedListRepr::EmptyNonNil,
             SharedListRepr::Owned(items) => clone_owned(items),
             SharedListRepr::Inline { len, items } => SharedListRepr::Inline {
                 len: *len,
@@ -238,16 +215,15 @@ impl<T: Copy> Clone for SharedList<T> {
     }
 }
 
-/// The clone of an `Owned` list (multi-program only), out of line.
-#[cold]
+/// The clone of an `Owned` list, out of line.
 #[inline(never)]
 fn clone_owned<T: 'static>(items: &Rc<[T]>) -> SharedListRepr<T> {
     SharedListRepr::Owned(items.clone())
 }
 
 impl<T: 'static> Drop for SharedList<T> {
-    // `repr` is a `ManuallyDrop`, so this is its only drop. An arena or
-    // inline list owns nothing; an owned one is freed by `drop_owned`.
+    // `repr` is a `ManuallyDrop`, so this is its only drop. An inline list owns
+    // nothing; an owned one is freed by `drop_owned`.
     #[inline]
     fn drop(&mut self) {
         if matches!(*self.repr, SharedListRepr::Owned(_)) {
@@ -256,12 +232,11 @@ impl<T: 'static> Drop for SharedList<T> {
     }
 }
 
-/// Drops the `Rc` of an `Owned` list (multi-program only), out of line. The
-/// empty arena list put in its place owns nothing.
-#[cold]
+/// Drops the `Rc` of an `Owned` list, out of line. The empty list put in its
+/// place owns nothing.
 #[inline(never)]
 fn drop_owned<T: 'static>(repr: &mut SharedListRepr<T>) {
-    drop(std::mem::replace(repr, SharedListRepr::Arena(&[])));
+    drop(std::mem::replace(repr, SharedListRepr::EmptyNonNil));
 }
 
 impl<T: Copy + Default> Default for SharedList<T> {
@@ -280,7 +255,7 @@ impl<T> std::ops::Deref for SharedList<T> {
     #[inline]
     fn deref(&self) -> &[T] {
         match &*self.repr {
-            SharedListRepr::Arena(items) => items,
+            SharedListRepr::EmptyNonNil => &[],
             SharedListRepr::Owned(items) => items,
             SharedListRepr::Inline { len, items } => &items[..*len as usize],
         }
@@ -381,33 +356,6 @@ impl<T: Copy> DoubleEndedIterator for SharedListIter<T> {
 }
 
 impl<T: Copy> ExactSizeIterator for SharedListIter<T> {}
-
-thread_local! {
-    /// Long `SharedList`s and union and intersection data of a one-program
-    /// process. They live as long as the checker, which lives until the
-    /// compile thread ends (`program::CHECKERS`; the process ends then), so
-    /// each one costs a pointer bump, not a malloc. The arena is leaked and never frees, like
-    /// the AST arena in `ast/store.rs`. rss2: it grows in fixed-size chunks
-    /// (`LeakArena`).
-    static CHECKER_ARENA: &'static LeakArena = LeakArena::leak();
-}
-
-/// Whether new checker data goes in this thread's `CHECKER_ARENA`: only in
-/// a one-program process. A multi-program process (watch, language server)
-/// drops the checkers of a released program, so there the data is an `Rc`
-/// or `Box` that is freed with its checker. Else each released program
-/// would leave its arena data behind.
-#[inline(always)]
-fn use_checker_arena() -> bool {
-    !crate::core::is_multi_program()
-}
-
-/// This thread's leaked checker arena. The `&'static LeakArena` is taken
-/// out of the thread local first, so the allocation runs outside `with`.
-#[inline]
-fn checker_arena() -> &'static LeakArena {
-    CHECKER_ARENA.with(|arena| *arena)
-}
 
 // Go: checker/types.go:37 IndexKind
 // PORT: `flags.rs` was generated at an older pin, so this enum (ts#64264) is
@@ -1440,7 +1388,7 @@ impl Type {
     // port) and only `ls` calls it. It is skipped as a language-service API.
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/types.go:981 Type.TargetInterfaceType
     pub fn target_interface_type(&self, t: TypeId) -> &InterfaceType {
         let target = self.ty(t).as_type_reference().object.target;
@@ -1454,78 +1402,54 @@ impl Checker {
     }
 }
 
-/// A value in this thread's checker arena, or a `Box` in a multi-program
-/// process (`use_checker_arena`). It holds the union and intersection data
-/// of `TypeData`.
-///
-/// PERF: a `Box` cost one malloc for each union or intersection type. The
-/// arena costs a pointer bump. In a one-program process types are never
-/// dropped (the checker is leaked), so the arena memory is never freed
-/// either. When an arena `ArenaBox` is dropped, the value is not: its own
-/// heap fields stay allocated. A released program of a multi-program
-/// process frees its checkers, so there the value is a `Box`.
-pub struct ArenaBox<T: 'static>(ArenaBoxRepr<T>);
+/// A `Box` built in place. It holds the union and intersection data of
+/// `TypeData`.
+pub struct TypeBox<T: 'static>(Box<T>);
 
-enum ArenaBoxRepr<T: 'static> {
-    Arena(&'static mut T),
-    Owned(Box<T>),
-}
-
-impl<T> ArenaBox<T> {
-    /// Moves `value` into this thread's checker arena, or into a `Box`.
+impl<T> TypeBox<T> {
+    /// Moves `value` into a `Box`.
     #[inline(always)]
     pub fn new(value: T) -> Self {
         Self::new_with(move || value)
     }
 
-    /// Puts the value that `make` returns in this thread's checker arena,
-    /// or in a `Box`.
+    /// Puts the value that `make` returns in a `Box`.
     ///
     /// PERF: the slot is made first and `make` runs after, so a large value
-    /// is built straight in its slot (`Bump::alloc_with`, `Box::write`). A
-    /// value built before the call is copied with `memcpy`.
+    /// is built straight in its slot (`Box::write`). A value built before the
+    /// call is copied with `memcpy`.
     #[inline(always)]
     pub fn new_with(make: impl FnOnce() -> T) -> Self {
-        ArenaBox(if use_checker_arena() {
-            ArenaBoxRepr::Arena(checker_arena().alloc_with(make))
-        } else {
-            ArenaBoxRepr::Owned(Box::write(Box::new_uninit(), make()))
-        })
+        TypeBox(Box::write(Box::new_uninit(), make()))
     }
 }
 
-impl<T> std::ops::Deref for ArenaBox<T> {
+impl<T> std::ops::Deref for TypeBox<T> {
     type Target = T;
 
     #[inline(always)]
     fn deref(&self) -> &T {
-        match &self.0 {
-            ArenaBoxRepr::Arena(value) => value,
-            ArenaBoxRepr::Owned(value) => value,
-        }
+        &self.0
     }
 }
 
-impl<T> std::ops::DerefMut for ArenaBox<T> {
+impl<T> std::ops::DerefMut for TypeBox<T> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut T {
-        match &mut self.0 {
-            ArenaBoxRepr::Arena(value) => value,
-            ArenaBoxRepr::Owned(value) => value,
-        }
+        &mut self.0
     }
 }
 
-impl<T: std::fmt::Debug> std::fmt::Debug for ArenaBox<T> {
+impl<T: std::fmt::Debug> std::fmt::Debug for TypeBox<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Debug::fmt(&**self, f)
     }
 }
 
 /// A clone is a new copy, like a `Box` clone.
-impl<T: Clone> Clone for ArenaBox<T> {
+impl<T: Clone> Clone for TypeBox<T> {
     fn clone(&self) -> Self {
-        ArenaBox::new((**self).clone())
+        TypeBox::new((**self).clone())
     }
 }
 
@@ -1537,9 +1461,7 @@ impl<T: Clone> Clone for ArenaBox<T> {
 // where Go returns nil. Go `AsType()` has no port: `Type` owns its data.
 // PORT: the large variants are boxed so `Type` stays small in the arena.
 // Interface, tuple, mapped, reverse mapped, evolving array and instantiation
-// expression types are rare; union and intersection data is large, and in a
-// one-program process it is in the checker arena (`ArenaBox`), not a malloc
-// block.
+// expression types are rare; union and intersection data is large.
 // Go: checker/types.go:860 TypeData (at fed0bf24149f; ts#64774 makes it typeKind, checker/types.go:761)
 #[derive(Clone)]
 pub enum TypeData {
@@ -1561,8 +1483,8 @@ pub enum TypeData {
     Mapped(Box<MappedType>),
     ReverseMapped(Box<ReverseMappedType>),
     EvolvingArray(Box<EvolvingArrayType>),
-    Union(ArenaBox<UnionType>),
-    Intersection(ArenaBox<IntersectionType>),
+    Union(TypeBox<UnionType>),
+    Intersection(TypeBox<IntersectionType>),
 }
 
 impl TypeData {
@@ -1902,7 +1824,7 @@ pub struct StructuredType {
     pub members: SymbolTable,
     /// `None` is empty lists, a zero count and a nil
     /// `object_type_without_abstract_construct_signatures`.
-    pub signatures_data: Option<ArenaBox<StructuredSignatures>>,
+    pub signatures_data: Option<TypeBox<StructuredSignatures>>,
     pub properties: SharedList<SymbolId>,
 }
 
@@ -1988,7 +1910,7 @@ impl StructuredType {
             }
             None if signatures.is_empty() && index_infos.is_empty() => {}
             None => {
-                self.signatures_data = Some(ArenaBox::new(StructuredSignatures {
+                self.signatures_data = Some(TypeBox::new(StructuredSignatures {
                     signatures,
                     call_signature_count,
                     object_type_without_abstract_construct_signatures: TypeId::NIL,
@@ -2001,7 +1923,7 @@ impl StructuredType {
     /// Sets Go `objectTypeWithoutAbstractConstructSignatures`.
     pub fn set_object_type_without_abstract_construct_signatures(&mut self, t: TypeId) {
         self.signatures_data
-            .get_or_insert_with(|| ArenaBox::new(StructuredSignatures::default()))
+            .get_or_insert_with(|| TypeBox::new(StructuredSignatures::default()))
             .object_type_without_abstract_construct_signatures = t;
     }
 
@@ -2122,7 +2044,7 @@ pub struct TypeReference {
 ///
 /// PORT: layout only. An enum (not an integer) leaves invalid values that
 /// `TypeData` uses for its tag, so the tag does not grow `Type`. It is
-/// `u64`: the tags of `SharedList` and `Option<ArenaBox>` are 8 bytes wide
+/// `u64`: the tags of `SharedList` and `Option<TypeBox>` are 8 bytes wide
 /// too, and of fields with the same number of invalid values the compiler
 /// takes the first one. So the `TypeData` tag is this field, on the first
 /// cache line, and the other kinds fit after it (with a `u32` memo the

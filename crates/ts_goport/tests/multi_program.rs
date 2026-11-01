@@ -48,14 +48,12 @@ mod test_project;
 mod typesyms;
 
 use drivers::run_driver;
-use ts_goport::ast::Ast;
 
 /// The child entry of the drivers (see `drivers`). Returns at once unless a
 /// test started this process to run a driver.
 #[test]
 fn __driver_child() {
-    let ast = Ast::registry();
-    drivers::child_entry(ast);
+    drivers::child_entry();
 }
 
 const FIXTURE: &str = concat!(
@@ -120,7 +118,7 @@ fn owned_parses_report_like_fresh_runs() {
 
 /// With `--check-include-diagnostics` the driver checks the include processor
 /// diagnostics of each program against the frontend collection
-/// (`program::try_load_version_checked`).
+/// (`program::load_input_checked`).
 // PORT: no Go counterpart.
 #[test]
 fn checked_loads_report_like_fresh_runs() {
@@ -148,7 +146,7 @@ const LIVE_PROJECTS: [(&str, &str); 3] = [
 
 /// Three live projects, loaded in both orders, each checked like `goport`
 /// (DEL-003 deleted the `emit` mode). Each report equals a fresh run of that project alone. The checkers of all
-/// programs share the loading thread (`checker.txt`, see
+/// programs share one thread (`checker.txt`, see
 /// `goport_live_programs`), and what they write does not depend on the load
 /// order or the other programs.
 #[cfg(unix)]
@@ -197,6 +195,75 @@ fn three_live_projects_report_like_fresh_runs() {
             "{dir}: checker text has no line {line:?}:\n{}",
             texts[0]
         );
+    }
+    fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+}
+
+/// Two programs of one file with different options, live in one process and
+/// loaded in both orders, take turns on one thread (`live_programs`). Each
+/// report equals a fresh run, what each checker wrote at its turns (`checker.txt`)
+/// equals a run of that program alone, ids in the text included, and the options
+/// act: the strict program reports what the other does not.
+#[cfg(unix)]
+#[test]
+fn programs_with_different_options_report_like_fresh_runs() {
+    let root = scratch_dir("options");
+    write(
+        &root.join("a.ts"),
+        "export function f(x) { return x; }\nexport const n: number = null;\n\
+         export class C { p: string; }\nexport type O = { a?: string };\n\
+         export const o: O = { a: undefined };\n\
+         class D { static readonly #d: unique symbol; \
+         static t() { const n: number = D.#d; } }\n",
+    );
+    for (config, options) in [
+        (
+            "strict.json",
+            r#""strict": true, "exactOptionalPropertyTypes": true"#,
+        ),
+        ("loose.json", r#""strict": false, "noImplicitAny": false"#),
+    ] {
+        write(
+            &root.join(config),
+            &format!(
+                r#"{{ "compilerOptions": {{ {options}, "lib": ["es5"], "types": [] }}, "files": ["a.ts"] }}"#
+            ),
+        );
+    }
+    let projects = ["check:strict.json", "check:loose.json"];
+    run_live_programs(&root, &["live", "out-1", projects[0], projects[1]]);
+    run_live_programs(&root, &["live", "out-2", projects[1], projects[0]]);
+    run_live_programs(&root, &["live", "alone-strict", projects[0]]);
+    run_live_programs(&root, &["live", "alone-loose", projects[1]]);
+
+    let strict = goport(&root, Path::new("strict.json"));
+    let loose = goport(&root, Path::new("loose.json"));
+    for code in ["TS7006", "TS2564", "TS2375"] {
+        assert!(
+            strict.stdout.contains(code) && !loose.stdout.contains(code),
+            "{code} comes with the strict program's options:\n{}{}",
+            strict.stdout,
+            loose.stdout
+        );
+    }
+    // A private name prints its class's symbol id, which a program counts from
+    // the start of its own ids, whatever ran before it.
+    assert!(
+        strict.stdout.contains("#1@#d") && loose.stdout.contains("#1@#d"),
+        "a private name has the id of a first program:\n{}{}",
+        strict.stdout,
+        loose.stdout
+    );
+    let strict_text = read(&root.join("alone-strict/0/checker.txt"));
+    let loose_text = read(&root.join("alone-loose/0/checker.txt"));
+    assert_ne!(strict_text, loose_text, "the options reach the checkers");
+    for (out, index_strict, index_loose) in [("out-1", 0, 1), ("out-2", 1, 0)] {
+        let strict_dir = root.join(out).join(index_strict.to_string());
+        let loose_dir = root.join(out).join(index_loose.to_string());
+        assert_eq!(read_live_report(&strict_dir), strict);
+        assert_eq!(read_live_report(&loose_dir), loose);
+        assert_eq!(read(&strict_dir.join("checker.txt")), strict_text);
+        assert_eq!(read(&loose_dir.join("checker.txt")), loose_text);
     }
     fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
 }
@@ -277,9 +344,8 @@ fn link_shelf(project: &Path) {
         .unwrap_or_else(|error| panic!("link shelf in {}: {error}", project.display()));
 }
 
-/// A program is released (its checker dropped) while a check of another
-/// program on a second loading thread waits. Both still report like fresh
-/// runs.
+/// A program is dropped, with its checker, while a check of another program
+/// on a second thread waits. Both still report like fresh runs.
 #[test]
 fn release_while_another_program_checks_on_the_pool() {
     let root = scratch_dir("release");

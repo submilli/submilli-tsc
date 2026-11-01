@@ -47,7 +47,7 @@ impl SeenPropertyNames {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/grammarchecks.go:935 checkGrammarInterfaceDeclaration
     pub fn check_grammar_interface_declaration(&mut self, node: Node) -> bool {
         let heritage_clauses = node.heritage_clauses(self.ast);

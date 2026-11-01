@@ -7,7 +7,6 @@ use crate::frontend::prelude::*;
 use crate::gostd::{GoError, errors};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::sync::Arc;
 
 // Go: fileloader.go:38 LibFile
 #[derive(Clone, Debug, Default)]
@@ -31,8 +30,8 @@ pub struct SourceFileFromReferenceDiagnostic {
 // `process_all_program_files` sets it, as in Go.
 // Go: fileloader.go:50 fileLoader (ts#64519: `opts ProgramConfig`, `host`,
 // `tracing`). PORT: `tracing` went with DEL-004.
-pub struct FileLoader {
-    pub(crate) ast: &'static Ast,
+pub struct FileLoader<'a> {
+    pub(crate) ast: &'a Ast,
     pub opts: ProgramConfig,
     pub host: Rc<dyn CompilerHost>,
     pub resolver: Option<Rc<dyn Resolver>>,
@@ -101,9 +100,7 @@ impl RedirectsFile {
 
 // Go: fileloader.go:117 processedFiles
 // PORT: Go nil maps that stay nil until first use are `Option`. Go
-// `*includeProcessor` is owned by value. The module resolutions are behind
-// `Arc`, because the checker reads the same map (`GoSharedState`) with no
-// copy.
+// `*includeProcessor` is owned by value.
 pub struct ProcessedFiles {
     pub resolver: Option<Rc<dyn Resolver>>,
     pub files: Vec<Rc<ParsedSourceFile>>,
@@ -115,7 +112,7 @@ pub struct ProcessedFiles {
     pub duplicate_source_files: Vec<DuplicateSourceFile>,
     pub files_by_path: FxHashMap<Path, Rc<ParsedSourceFile>>,
     pub missing_files: Vec<String>,
-    pub resolved_modules: Arc<FxHashMap<Path, ModeAwareCache<Arc<ResolvedModule>>>>,
+    pub resolved_modules: FxHashMap<Path, ModeAwareCache<Rc<ResolvedModule>>>,
     pub type_resolutions_in_file:
         FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
     pub source_file_meta_datas: FxHashMap<Path, SourceFileMetaData>,
@@ -128,7 +125,7 @@ pub struct ProcessedFiles {
     // filesByPath for redirect files
     pub redirect_files_by_path: Option<FxHashMap<Path, RedirectsFile>>,
     // Go `moduleResolutionError` (ts#64299) is a `Program` field since
-    // ts#64519 (`NewProgram::module_resolution_error`).
+    // ts#64519 (`Program::module_resolution_error`).
     pub finished_processing: bool,
 }
 
@@ -173,7 +170,7 @@ impl ResolutionHost for CompilerResolutionHost {
 // ts#64519 is not ported, so the processed files keep the resolver and
 // this returns the files and the error.
 pub fn process_all_program_files(
-    ast: &'static Ast,
+    ast: &Ast,
     opts: ProgramConfig,
     hosts: ProgramHosts,
     factories: ProgramFactories,
@@ -262,42 +259,17 @@ pub fn process_all_program_files(
     let module_resolution_error = loader.module_resolution_error.borrow().clone();
     drop(files_parser);
     drop(root_tasks);
-    // PERF: in a one-program process the loader state (every parse task)
-    // lives until the process ends anyway; freeing it is serial work before
-    // the bind. Go leaves it to the garbage collector.
-    if FORGET_LOADER_STATE.with(Cell::get) {
-        std::mem::forget(loader);
-    }
     (processed_files, module_resolution_error)
 }
 
 /// `process_all_program_files` of the flat options, for the tests.
 #[cfg(test)]
-fn process_all_program_files_of(ast: &'static Ast, opts: ProgramOptions) -> ProcessedFiles {
+fn process_all_program_files_of(ast: &Ast, opts: ProgramOptions) -> ProcessedFiles {
     let (config, hosts, factories) = opts.split();
     process_all_program_files(ast, config, hosts, factories).0
 }
 
-thread_local! {
-    /// Set while `with_loader_state_forgotten` runs.
-    static FORGET_LOADER_STATE: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Runs `f`, in which `process_all_program_files` does not free the loader
-/// state (see there). Only for the program of a one-program process, which
-/// is never freed.
-pub fn with_loader_state_forgotten<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FORGET_LOADER_STATE.with(|forget| forget.set(self.0));
-        }
-    }
-    let _restore = Restore(FORGET_LOADER_STATE.with(|forget| forget.replace(true)));
-    f()
-}
-
-impl FileLoader {
+impl<'a> FileLoader<'a> {
     // Go: fileloader.go:239 (*fileLoader).toPath
     pub fn to_path(&self, file: &str) -> Path {
         to_path(
@@ -561,11 +533,11 @@ impl FileLoader {
     // a diagnostic, so a caller that owns `file_name` copies no name (Go
     // returns its string).
     // The canonical name and the diagnostic text are made only when read.
-    pub fn get_source_file_from_reference<'a>(
+    pub fn get_source_file_from_reference<'t>(
         &self,
-        file_name: &'a str,
+        file_name: &'t str,
         reference_text: &str,
-    ) -> (Cow<'a, str>, Option<SourceFileFromReferenceDiagnostic>) {
+    ) -> (Cow<'t, str>, Option<SourceFileFromReferenceDiagnostic>) {
         let options = self.opts.config.compiler_options();
         let allow_non_ts_extensions = options.allow_non_ts_extensions.is_true();
         let diagnostic_file_name = || normalize_slashes(reference_text);
@@ -806,7 +778,7 @@ impl FileLoader {
         if !module_names.is_empty() {
             let mut resolutions_trace: Vec<DiagAndArgs> = Vec::new();
             let mut file_emit_mode = None;
-            let mut resolutions_in_file: ModeAwareCache<Arc<ResolvedModule>> =
+            let mut resolutions_in_file: ModeAwareCache<Rc<ResolvedModule>> =
                 ModeAwareCache::default();
             resolutions_in_file.reserve(module_names.len());
 
@@ -847,7 +819,7 @@ impl FileLoader {
                             name: module_name.to_string(),
                             mode,
                         },
-                        Arc::new(ResolvedModule::default()),
+                        Rc::new(ResolvedModule::default()),
                     );
                     continue;
                 }
@@ -859,7 +831,7 @@ impl FileLoader {
                         self.note_module_resolution_error(err);
                     }
                     resolutions_trace.extend(trace);
-                    resolved_module.unwrap_or_else(|| Arc::new(ResolvedModule::default()))
+                    resolved_module.unwrap_or_else(|| Rc::new(ResolvedModule::default()))
                 };
                 resolutions_in_file.insert(
                     ModeAwareCacheKey {
@@ -1275,6 +1247,12 @@ pub(crate) fn is_js_file_name(file_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Program::load`, which these tests expect to pass.
+    fn new_program(opts: ProgramOptions) -> Program {
+        Program::load(opts).expect("a load gives new files")
+    }
+
     use crate::frontend::bundled;
     use crate::frontend::vfs::osvfs_fs;
 
@@ -1282,7 +1260,7 @@ mod tests {
     /// temp dir, loads the program and returns its file names in program
     /// order: paths relative to the dir, or the base name for a lib file.
     fn program_file_names(
-        ast: &'static Ast,
+        ast: &Ast,
         label: &str,
         tsconfig: &str,
         files: &[(&str, &str)],
@@ -1293,7 +1271,7 @@ mod tests {
     /// `program_file_names` with the read options edited by `edit`, for an
     /// internal option that a test project does not set.
     fn program_file_names_with(
-        ast: &'static Ast,
+        ast: &Ast,
         label: &str,
         tsconfig: &str,
         files: &[(&str, &str)],
@@ -1342,7 +1320,7 @@ mod tests {
 
     /// Loads a one-file project with `compilerOptions` and returns the base
     /// names of the lib files in the program.
-    fn lib_file_names(ast: &'static Ast, label: &str, compiler_options: &str) -> Vec<String> {
+    fn lib_file_names(ast: &Ast, label: &str, compiler_options: &str) -> Vec<String> {
         program_file_names(
             ast,
             label,
@@ -1358,7 +1336,7 @@ mod tests {
     // the pin, but not a `.tsx` root, in any case.
     #[test]
     fn allow_non_ts_extensions_does_not_admit_tsx_or_js() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let names: Vec<String> = program_file_names_with(
             ast,
             "non_ts_tsx",
@@ -1424,7 +1402,7 @@ mod tests {
     // empty list is not nil, so it loads no lib.
     #[test]
     fn empty_lib_list_loads_no_lib() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         assert_eq!(
             lib_file_names(ast, "empty", r#"{ "lib": [] }"#),
             Vec::<String>::new()
@@ -1436,7 +1414,7 @@ mod tests {
     // as under the pin's `noLib`.
     #[test]
     fn a_program_without_a_library_loads_no_lib_file() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let files = [(
             "a.ts",
             "/// <reference lib=\"es2015.core\" />\nexport const a = 1;\n",
@@ -1514,7 +1492,7 @@ mod tests {
             _containing_file: &str,
             _resolution_mode: ResolutionMode,
         ) -> (
-            Option<Arc<ResolvedModule>>,
+            Option<Rc<ResolvedModule>>,
             Vec<DiagAndArgs>,
             Option<GoError>,
         ) {
@@ -1526,7 +1504,7 @@ mod tests {
             containing_directory: &str,
             resolution_mode: ResolutionMode,
         ) -> (
-            Option<Arc<ResolvedModule>>,
+            Option<Rc<ResolvedModule>>,
             Vec<DiagAndArgs>,
             Option<GoError>,
         ) {
@@ -1576,15 +1554,13 @@ mod tests {
     // reads them.
     #[test]
     fn include_reason_diagnostics_are_program_local() {
-        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "reasons",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
             &[("index.ts", "export const a = 1;")],
         );
-        let _scope = crate::core::enter_program(None);
-        let old = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
-        let new = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+        let old = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let new = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
         let path = old
             .get_source_file(&format!("{cwd}/index.ts"))
             .unwrap()
@@ -1592,7 +1568,7 @@ mod tests {
             .clone();
         let reason = old.get_include_reasons()[&path][0].clone();
         for relative in [false, true] {
-            let old_diagnostic = reason.to_diagnostic(ast, &old, relative, "");
+            let old_diagnostic = reason.to_diagnostic(old.ast(), &old, relative, "");
             assert_eq!(
                 old.include_processor.reason_diagnostics.borrow().len(),
                 usize::from(relative) + 1
@@ -1601,7 +1577,7 @@ mod tests {
                 new.include_processor.reason_diagnostics.borrow().len(),
                 usize::from(relative)
             );
-            let new_diagnostic = reason.to_diagnostic(ast, &new, relative, "");
+            let new_diagnostic = reason.to_diagnostic(new.ast(), &new, relative, "");
             assert_eq!(
                 new.include_processor.reason_diagnostics.borrow().len(),
                 usize::from(relative) + 1
@@ -1616,7 +1592,6 @@ mod tests {
     // reuse that the error blocks in Go went with program updates, ARC-009.)
     #[test]
     fn module_resolver_error_is_kept_on_the_program() {
-        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "resolver_error",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
@@ -1628,18 +1603,14 @@ mod tests {
                 ("b.ts", "export const b = 1;"),
             ],
         );
-        let _scope = crate::core::enter_program(None);
         let failing: CreateModuleResolver = Rc::new(|options: ResolverOptions| {
             let resolver: Rc<dyn Resolver> = Rc::new(FailingResolver(new_resolver(options)));
             resolver
         });
-        let p = new_program(
-            ast,
-            ts64519_options(ts64519_host(&cwd), &config, Some(failing)),
-        );
+        let p = new_program(ts64519_options(ts64519_host(&cwd), &config, Some(failing)));
         assert!(p.module_resolution_error().is_some());
         // The default resolver resolves the import.
-        let p = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+        let p = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
         assert!(p.module_resolution_error().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1650,7 +1621,6 @@ mod tests {
     // (ARC-009).
     #[test]
     fn a_load_calls_its_resolver_factory_once() {
-        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "factories",
             r#"{"compilerOptions":{"noLib":true},"files":["index.ts"]}"#,
@@ -1662,7 +1632,6 @@ mod tests {
                 ("b.ts", "export const b = 1;"),
             ],
         );
-        let _scope = crate::core::enter_program(None);
         let resolvers = Rc::new(Cell::new(0));
         let counting: CreateModuleResolver = {
             let resolvers = resolvers.clone();
@@ -1672,10 +1641,7 @@ mod tests {
                 resolver
             })
         };
-        let _p = new_program(
-            ast,
-            ts64519_options(ts64519_host(&cwd), &config, Some(counting)),
-        );
+        let _p = new_program(ts64519_options(ts64519_host(&cwd), &config, Some(counting)));
         assert_eq!(resolvers.get(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1683,7 +1649,6 @@ mod tests {
     // Go: compiler/program_test.go:483 TestImportSourceProgram (ts#63915)
     #[test]
     fn import_source_program() {
-        let ast = Ast::registry();
         for (name, source, evaluation) in [
             (
                 "static",
@@ -1703,10 +1668,9 @@ mod tests {
                 r#"{"compilerOptions":{"module":"esnext","noLib":true},"files":["index.ts"]}"#,
                 &[("index.ts", &content), ("a.ts", "export const a = 1;")],
             );
-            let _scope = crate::core::enter_program(None);
             let index = format!("{cwd}/index.ts");
             let a = format!("{cwd}/a.ts");
-            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
             let file = program.get_source_file(&index).unwrap();
             assert!(program.get_source_file(&a).is_none(), "{name}");
             assert!(
@@ -1717,8 +1681,12 @@ mod tests {
                 "{name}"
             );
             assert!(program.get_unresolved_imports().is_empty(), "{name}");
-            assert!(program.unresolved_package_names(ast).is_empty(), "{name}");
-            let assert_resolutions = |program: &NewProgram, file: &ParsedSourceFile| {
+            assert!(
+                program.unresolved_package_names(program.ast()).is_empty(),
+                "{name}"
+            );
+            let assert_resolutions = |program: &Program, file: &ParsedSourceFile| {
+                let ast = program.ast();
                 for &specifier in &file.imports {
                     let resolved =
                         program.get_resolved_module_from_module_specifier(ast, file, specifier);
@@ -1732,16 +1700,16 @@ mod tests {
 
             let edited = format!("{evaluation}{}", content.strip_prefix(source).unwrap());
             std::fs::write(dir.join("index.ts"), &edited).unwrap();
-            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
             assert!(program.get_source_file(&a).is_some(), "{name}");
             assert_resolutions(&program, &program.get_source_file(&index).unwrap());
 
             std::fs::write(dir.join("index.ts"), &content).unwrap();
-            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
             assert!(program.get_source_file(&a).is_none(), "{name}");
 
             std::fs::write(dir.join("index.ts"), format!("{evaluation}{content}")).unwrap();
-            let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+            let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
             let file = program.get_source_file(&index).unwrap();
             assert_resolutions(&program, &file);
             let _ = std::fs::remove_dir_all(&dir);
@@ -1754,7 +1722,6 @@ mod tests {
     // another spelling that does not exist stays "not found".
     #[test]
     fn triple_slash_self_reference_is_checked_after_resolution() {
-        let ast = Ast::registry();
         let (dir, _cwd, config) = ts64519_project(
             "self_reference",
             r#"{"compilerOptions":{"noLib":true},"files":["a.ts","b.ts","c.ts"]}"#,
@@ -1773,9 +1740,9 @@ mod tests {
                 ),
             ],
         );
-        let _scope = crate::core::enter_program(None);
         let cwd = _cwd;
-        let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+        let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let ast = program.ast();
         let codes = |name: &str| {
             let file = program.get_source_file(&format!("{cwd}/{name}")).unwrap();
             program
@@ -1802,7 +1769,6 @@ mod tests {
     // TS6231 and TS6054 here.
     #[test]
     fn triple_slash_reference_drops_a_trailing_separator() {
-        let ast = Ast::registry();
         let (dir, cwd, config) = ts64519_project(
             "trailing_separator",
             r#"{"compilerOptions":{"noLib":true},"files":["main.ts","h.ts"]}"#,
@@ -1829,8 +1795,8 @@ mod tests {
                 ),
             ],
         );
-        let _scope = crate::core::enter_program(None);
-        let program = new_program(ast, ts64519_options(ts64519_host(&cwd), &config, None));
+        let program = new_program(ts64519_options(ts64519_host(&cwd), &config, None));
+        let ast = program.ast();
         let codes = |name: &str| {
             let file = program.get_source_file(&format!("{cwd}/{name}")).unwrap();
             program

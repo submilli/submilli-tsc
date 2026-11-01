@@ -1,7 +1,6 @@
 //! The `multiprog` driver (the `goport_multiprog` bin until DEL-004 kept
-//! one binary): checks two programs of one project in one process. A
-//! multi-program process loads each program with `try_load_version` and
-//! frees old ones with `release_program`. Each program loads its own files.
+//! one binary): checks two programs of one project in one process. Each
+//! program loads its own files, and its drop frees what its checker made.
 //!
 //! `pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--owned-nodes] [--check-include-diagnostics]`
 //! loads program A, writes the new text over the changed file, loads program
@@ -14,7 +13,7 @@
 //! `--owned-nodes` (`ast::set_editor_process`) parses each path that a
 //! publish published before, so all of B, with owned nodes (lsshells M3c).
 //! `--check-include-diagnostics` loads each program with
-//! `program::try_load_version_checked`: a difference of its include processor
+//! `program::load_input_checked`: a difference of its include processor
 //! diagnostics from the frontend's panics.
 //!
 //! The mode puts the original text back into the changed file at the end,
@@ -35,7 +34,7 @@ use super::report::{load, load_checked, report};
 const USAGE: &str = "usage: multiprog pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--owned-nodes] [--check-include-diagnostics]";
 
 /// How the driver loads a program (`--check-include-diagnostics`).
-type Load = fn(&'static Ast, &str) -> &'static GoProgram;
+type Load = fn(&str) -> Program;
 
 /// Runs the driver with `args`; `stdout` gets what it prints. Returns the
 /// exit code (a failed check panics).
@@ -93,21 +92,20 @@ fn pair(
     load_program: Load,
     stdout: &mut String,
 ) {
-    let ast = Ast::registry();
     std::fs::create_dir_all(out).unwrap_or_else(|e| panic!("create {}: {e}", out.display()));
     let new_text = read(new_text_file);
     let changed_name = go_file_name(changed);
 
     // 1. An unrelated program first, so A and B are not in the first publish.
     if let Some(first) = first {
-        let x = load_program(ast, first);
-        write(&out.join("first.txt"), &report(ast, x).0);
-        release_program(x);
+        let x = load_program(first);
+        write(&out.join("first.txt"), &report(&mut CheckerPool::new(&x)).0);
     }
 
     // 2. Program A.
-    let a = load_program(ast, config);
-    let a_report = report(ast, a);
+    let a = load_program(config);
+    let mut a_pool = CheckerPool::new(&a);
+    let a_report = report(&mut a_pool);
     write(&out.join("a.txt"), &a_report.0);
     write(&out.join("a.status"), a_report.1.to_string().as_bytes());
 
@@ -116,25 +114,26 @@ fn pair(
     write(Path::new(changed), new_text.as_bytes());
 
     // 4. Program B.
-    let b = load_program(ast, config);
+    let b = load_program(config);
+    let mut b_pool = CheckerPool::new(&b);
 
     // 5. The files of the two programs.
-    check_files(ast, a, b, &changed_name, &restore.text, &new_text);
+    check_files(&a, &b, &changed_name, &restore.text, &new_text);
 
     // 6. A works while B exists.
-    expect_same(out, "a.again.txt", &a_report, &report(ast, a));
+    expect_same(out, "a.again.txt", &a_report, &report(&mut a_pool));
 
     // 7. B.
-    let b_report = report(ast, b);
+    let b_report = report(&mut b_pool);
     write(&out.join("b.txt"), &b_report.0);
     write(&out.join("b.status"), b_report.1.to_string().as_bytes());
 
-    // 8. B works after A is released.
-    release_program(a);
-    expect_same(out, "b.again.txt", &b_report, &report(ast, b));
+    // 8. B works after A is dropped.
+    drop(a_pool);
+    drop(a);
+    expect_same(out, "b.again.txt", &b_report, &report(&mut b_pool));
 
     // 9.
-    release_program(b);
     drop(restore);
     let _ = writeln!(stdout, "pair: pass");
 }
@@ -142,33 +141,26 @@ fn pair(
 /// Step 5 of `pair`: A and B share no file id, both have the changed file and
 /// keep their text, published nodes are read-only, no program file is a
 /// freeable file version, and B has owned nodes only with `--owned-nodes`.
-fn check_files(
-    ast: &Ast,
-    a: &'static GoProgram,
-    b: &'static GoProgram,
-    changed: &str,
-    old_text: &str,
-    new_text: &str,
-) {
-    let a_changed = file_id(ast, a, changed);
-    let b_changed = file_id(ast, b, changed);
-    let a_max = a.source_file_order().iter().copied().max().unwrap_or(0);
+fn check_files(a: &Program, b: &Program, changed: &str, old_text: &str, new_text: &str) {
+    let a_order = source_file_order(a);
+    let b_order = source_file_order(b);
+    let a_changed = file_id(a, changed);
+    let b_changed = file_id(b, changed);
+    let a_max = a_order.iter().copied().max().unwrap_or(0);
     assert!(
-        b.source_file_order().iter().all(|&id| id > a_max),
-        "B has a file id of A or below it (max {a_max}): {:?}",
-        b.source_file_order()
+        b_order.iter().all(|&id| id > a_max),
+        "B has a file id of A or below it (max {a_max}): {b_order:?}"
     );
-    assert_eq!(
-        a.source_file_order().len(),
-        b.source_file_order().len(),
-        "a text edit keeps the files"
-    );
-    for &id in a.source_file_order().iter().chain(b.source_file_order()) {
-        assert!(is_published(ast, id), "file {id} is not published");
-        assert!(
-            file_version_probe(go_file(ast, id).root).is_none(),
-            "file {id} is a freeable file version"
-        );
+    assert_eq!(a_order.len(), b_order.len(), "a text edit keeps the files");
+    for (program, order) in [(a, a_order), (b, b_order)] {
+        let ast = program.ast();
+        for &id in order {
+            assert!(is_published(ast, id), "file {id} is not published");
+            assert!(
+                file_version_probe(go_file(ast, id).root).is_none(),
+                "file {id} is a freeable file version"
+            );
+        }
     }
     assert_eq!(
         owned_node_count() > 0,
@@ -176,14 +168,15 @@ fn check_files(
         "B parses with owned nodes exactly with --owned-nodes"
     );
     assert!(
-        file_store_text(ast, a_changed) == old_text,
+        file_store_text(a.ast(), a_changed) == old_text,
         "file {a_changed} (A) does not have the old text"
     );
     assert!(
-        file_store_text(ast, b_changed) == new_text,
+        file_store_text(b.ast(), b_changed) == new_text,
         "file {b_changed} (B) does not have the new text"
     );
-    for id in [a_changed, b_changed] {
+    for (program, id) in [(a, a_changed), (b, b_changed)] {
+        let ast = program.ast();
         assert!(
             published_write_panics(ast, go_file(ast, id).root),
             "set_store_node_parent on a node of published file {id} did not panic"
@@ -192,12 +185,13 @@ fn check_files(
 }
 
 /// The id of the file of `p` named `file_name`.
-fn file_id(ast: &Ast, p: &'static GoProgram, file_name: &str) -> usize {
-    p.source_file_order()
+fn file_id(p: &Program, file_name: &str) -> usize {
+    let ast = p.ast();
+    source_file_order(p)
         .iter()
         .copied()
         .find(|&id| go_file(ast, id).info.file_name == file_name)
-        .unwrap_or_else(|| panic!("program {} has no file {file_name}", p.id))
+        .unwrap_or_else(|| panic!("the program has no file {file_name}"))
 }
 
 /// The Go file name of `path`: absolute and normalized, like the program's.
@@ -211,7 +205,9 @@ fn go_file_name(path: &str) -> String {
 fn published_write_panics(ast: &Ast, node: Node) -> bool {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let result = catch_unwind(move || set_store_node_parent(ast, node, Node::NIL));
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        set_store_node_parent(ast, node, Node::NIL);
+    }));
     std::panic::set_hook(hook);
     let Err(payload) = result else {
         return false;

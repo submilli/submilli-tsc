@@ -1,7 +1,7 @@
 //! Go `internal/compiler/program.go` lines 1 to 444: program options, the
-//! `Program` struct, construction, update and the simple accessors.
-//! The `Program` type is `NewProgram` (the loader contract name), so it does
-//! not clash with the program state in program.rs.
+//! `Program` struct, construction and the simple accessors. `Program` owns one
+//! compilation: its `Ast`, options, loaded files, binder symbols and tables.
+//! `crate::program` holds the free functions that read it.
 
 use crate::frontend::prelude::*;
 use crate::gostd::GoError;
@@ -171,13 +171,14 @@ impl HasFileName for RedirectsFile {
     }
 }
 
-/// Go `compiler.Program`.
+/// Go `compiler.Program`: one compilation. It owns everything of the
+/// compilation, so its drop frees what its checker made; a `Checker<'a>`
+/// borrows it, and the caller holds both (`crate::program::CheckerPool`).
 // PORT: Go embeds `processedFiles`. Rust holds it in `processed_files` and
 // derefs to it, so `self.files` works as in Go.
 // PORT: dropped fields: `checkerPool` and `compilerCheckerPool` (the pool
-// stays in program.rs), `declarationDiagnosticCache` (declaration emit),
-// `knownSymlinks`, `packageNames`, `hasTSFile` and `packagesMap` (language
-// service and auto-imports). None of them is read during construction.
+// is `crate::program::CheckerPool`), `declarationDiagnosticCache` (declaration
+// emit).
 // Go: program.go:98 Program (ts#64519: `opts ProgramConfig`, `hosts
 // ProgramHosts`, `resolutionData`, `includeProcessor` and
 // `moduleResolutionError`)
@@ -185,7 +186,10 @@ impl HasFileName for RedirectsFile {
 // (`module.ResolutionData`) is not in the port, so `ProcessedFiles` keeps
 // the loader's resolver. Go `includeProcessor` is
 // `processed_files.include_processor` (see `IncludeProcessor`).
-pub struct NewProgram {
+pub struct Program {
+    /// Everything a node read needs. Nothing stored here borrows it: the
+    /// loader borrows it from a local, and the program takes it by move.
+    pub(crate) ast: Ast,
     pub opts: ProgramConfig,
     pub hosts: ProgramHosts,
     // ts#64299, ts#64519
@@ -201,22 +205,68 @@ pub struct NewProgram {
     pub package_names: LazyValue<Rc<PackageNamesInfo>>,
     // Go `hasTSFileOnce` plus `hasTSFile`.
     pub has_ts_file: OnceCell<bool>,
+    /// The host's current directory, against which the program's paths are
+    /// made (`crate::program::get_current_directory`).
+    pub(crate) cwd: String,
+    /// The OS file system's case sensitivity, which the node-side lookups use
+    /// (`crate::program::use_case_sensitive_file_names`).
+    pub(crate) os_use_case_sensitive_file_names: bool,
+    /// The Go `SourceFile` fields that the program sets, for each program
+    /// file, by slot (`Ast::file_slot`).
+    pub(crate) file_meta: Vec<crate::program::FileProgramMeta>,
+    /// The package.json copies of module specifier generation.
+    pub(crate) package_json_copies: crate::modulespecifiers::host::PackageJsonCopies,
+    /// The binder symbols of the program (`bind_all`). It owns their chunks,
+    /// and each checker borrows them (`SymbolArena::for_checker`), so `'static`
+    /// here says only that it borrows nothing.
+    pub(crate) bound_symbols: OnceCell<SymbolArena<'static>>,
+    /// Go `Program.packagesMap`, made on first use (`get_packages_map`).
+    pub(crate) packages_map: OnceCell<Rc<FxHashMap<String, bool>>>,
+    /// Go include processor diagnostics of each program file, by file index.
+    /// Go builds them at the first read (`includeProcessor.getDiagnostics`);
+    /// here at such a read, or after the bind that comes before any checker
+    /// read (`CheckerPool::checker`).
+    pub(crate) include_diagnostics: OnceCell<FxHashMap<usize, Vec<Diagnostic>>>,
+    /// True for a program that `load_input_checked` made: its include processor
+    /// diagnostics are checked against the frontend collection when they are
+    /// built (`go_frontend::fill_include_diagnostics`).
+    pub(crate) check_include_diagnostics: bool,
+    /// Memo of `get_source_file_for_resolved_module` by file name.
+    pub(crate) resolved_module_files: RefCell<FxHashMap<String, Node>>,
 }
 
-impl std::ops::Deref for NewProgram {
+impl Drop for Program {
+    /// Frees what the program's checker made in the thread's synthetic arena
+    /// and the thread's ids of its binder symbols. The node store stays until
+    /// ARC-003 moves it into `Ast`.
+    fn drop(&mut self) {
+        crate::ast::free_program_synthetic_owner(&self.ast);
+        if let Some(symbols) = self.bound_symbols.get() {
+            crate::ast::forget_binder_symbol_ids(symbols.binder_key());
+        }
+    }
+}
+
+impl std::ops::Deref for Program {
     type Target = ProcessedFiles;
     fn deref(&self) -> &ProcessedFiles {
         &self.processed_files
     }
 }
 
-impl std::ops::DerefMut for NewProgram {
+impl std::ops::DerefMut for Program {
     fn deref_mut(&mut self) -> &mut ProcessedFiles {
         &mut self.processed_files
     }
 }
 
-impl NewProgram {
+impl Program {
+    /// Everything a node read of this program needs.
+    #[must_use]
+    pub fn ast(&self) -> &Ast {
+        &self.ast
+    }
+
     // PORT: Go `p.resolver` and `p.projectReferenceFileMapper` are set by
     // `processAllProgramFiles`. `ProcessedFiles` holds them as `Option`, so
     // these read them and panic on the Go nil.
@@ -373,43 +423,57 @@ impl NewProgram {
     }
 }
 
-// Go: program.go:314 NewProgram
-pub fn new_program(ast: &'static Ast, opts: ProgramOptions) -> NewProgram {
-    let (config, hosts, factories) = opts.split();
-    new_program_of_parts(ast, config, hosts, factories)
+impl Program {
+    // Go: program.go:314 NewProgram
+    /// Loads a program: parses and resolves its files, verifies its options
+    /// and publishes its files. It runs on the caller's thread, and the
+    /// program stays there. `Err` when a host gives a parse of an earlier
+    /// program.
+    pub fn load(opts: ProgramOptions) -> Result<Program, String> {
+        Self::load_with(opts, false)
+    }
+
+    pub(crate) fn load_with(
+        opts: ProgramOptions,
+        check_include_diagnostics: bool,
+    ) -> Result<Program, String> {
+        let (config, hosts, factories) = opts.split();
+        let ast = Ast::new();
+        // PORT: Go builds `p` with a zero `processedFiles` and then processes
+        // the files. `ProcessedFiles` has no zero value, so the files are
+        // processed first.
+        let (processed_files, module_resolution_error) =
+            process_all_program_files(&ast, config.clone(), hosts.clone(), factories);
+        let mut p = Program {
+            ast,
+            opts: config,
+            hosts,
+            module_resolution_error,
+            processed_files,
+            uses_uri_style_node_core_modules: Tristate::default(),
+            program_diagnostics: Vec::new(),
+            unresolved_imports: LazyValue::default(),
+            known_symlinks: LazyValue::default(),
+            package_names: LazyValue::default(),
+            has_ts_file: OnceCell::new(),
+            cwd: String::new(),
+            os_use_case_sensitive_file_names: false,
+            file_meta: Vec::new(),
+            package_json_copies: Default::default(),
+            bound_symbols: OnceCell::new(),
+            packages_map: OnceCell::new(),
+            include_diagnostics: OnceCell::new(),
+            check_include_diagnostics,
+            resolved_module_files: RefCell::default(),
+        };
+        p.init_checker_pool();
+        p.verify_compiler_options();
+        crate::program::publish_program(&mut p)?;
+        Ok(p)
+    }
 }
 
-/// Go `NewProgram(ProgramOptions{ProgramConfig: .., ProgramHosts: ..,
-/// ProgramFactories: ..})` (ts#64519).
-fn new_program_of_parts(
-    ast: &'static Ast,
-    config: ProgramConfig,
-    hosts: ProgramHosts,
-    factories: ProgramFactories,
-) -> NewProgram {
-    // PORT: Go builds `p` with a zero `processedFiles` and then processes
-    // the files. `ProcessedFiles` has no zero value, so the files are
-    // processed first.
-    let (processed_files, module_resolution_error) =
-        process_all_program_files(ast, config.clone(), hosts.clone(), factories);
-    let mut p = NewProgram {
-        opts: config,
-        hosts,
-        module_resolution_error,
-        processed_files,
-        uses_uri_style_node_core_modules: Tristate::default(),
-        program_diagnostics: Vec::new(),
-        unresolved_imports: LazyValue::default(),
-        known_symlinks: LazyValue::default(),
-        package_names: LazyValue::default(),
-        has_ts_file: OnceCell::new(),
-    };
-    p.init_checker_pool();
-    p.verify_compiler_options();
-    p
-}
-
-impl NewProgram {
+impl Program {
     // Go: program.go:456 (*Program).initCheckerPool
     // PORT: the checker pool stays in program.rs, so only the check is kept.
     pub fn init_checker_pool(&mut self) {
@@ -419,7 +483,7 @@ impl NewProgram {
     }
 }
 
-impl NewProgram {
+impl Program {
     // Go: program.go:533 (*Program).SourceFiles
     pub fn source_files(&self) -> &[Rc<ParsedSourceFile>] {
         &self.files
@@ -488,5 +552,5 @@ impl NewProgram {
     // threads (DEL-006).
 
     // Go: program.go:600 (*Program).BindSourceFiles
-    // PORT: binding stays in program.rs (`bind_all`); not ported here.
+    // PORT: binding is in program.rs (`bind_all`).
 }

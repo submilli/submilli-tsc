@@ -15,7 +15,7 @@ use ts_goport::prelude::*;
 type NodeComparisonWorkItem = (Node, Node);
 
 // Go: ast/deepclone_test.go:16 getChildren
-fn get_children(ast: &'static Ast, node: Node) -> Vec<Node> {
+fn get_children(ast: &Ast, node: Node) -> Vec<Node> {
     let mut v = new_node_visitor(
         ast,
         |node: Node, v: &mut NodeVisitor<'_, Vec<Node>>| {
@@ -581,13 +581,13 @@ const DEEP_CLONE: &[(&str, &str, bool)] = &[
 // published (see `parse_type_script_published`).
 #[test]
 fn test_deep_clone_node_sanity_check() {
-    let ast = Ast::registry();
     in_child(module_path!(), "test_deep_clone_node_sanity_check", || {
+        let ast = &Ast::new();
         deep_clone_node_sanity_check(ast)
     });
 }
 
-fn deep_clone_node_sanity_check(ast: &'static Ast) {
+fn deep_clone_node_sanity_check(ast: &Ast) {
     let mut t = Subtests::new("TestDeepCloneNodeSanityCheck");
     for &(title, input, _jsx) in DEEP_CLONE {
         t.run(&format!("Clone {title}"), || {
@@ -632,7 +632,7 @@ fn deep_clone_node_sanity_check(ast: &'static Ast) {
 // between, and the other checks compare values.
 #[test]
 fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let new_diagnostic_with_related = |name: &str| {
         let mut diagnostic = new_compiler_diagnostic(diag::Cannot_find_name_0, args!["x"]);
         diagnostic.add_related_info(Some(new_compiler_diagnostic(
@@ -713,7 +713,7 @@ fn new_ad_hoc_compiler_diagnostic(text: &'static str) -> Diagnostic {
 // Go: ast/diagnostic_test.go:44 TestDiagnosticsCollectionPreservesDistinctAdHocMessages
 #[test]
 fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let mut collection = DiagnosticsCollection::default();
     let first = new_ad_hoc_compiler_diagnostic("first");
     let second = new_ad_hoc_compiler_diagnostic("second");
@@ -735,7 +735,7 @@ fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
 // returned pointer; here the stored diagnostic must keep its own file.
 #[test]
 fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let parse = |file_name: &str| {
         parse_source_file(
             ast,
@@ -777,7 +777,7 @@ fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
 // pointer `first`; here `first` is the entry at index 0.
 #[test]
 fn test_external_diagnostic_identity() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let file_name = "/src/file.vue";
     let file = parse_source_file(
         ast,

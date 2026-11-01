@@ -598,8 +598,8 @@ pub struct VarianceStackEntry {
 pub const MAX_SERIALIZATION_LEVEL: i32 = 2;
 
 // PORT: Go `Program` and `Host` interfaces (checker.go:555-583) are not
-// ported as types. The checker reads the installed program through
-// `prog()` and the free functions in `program.rs`.
+// ported as types. The checker reads its `program` through the free functions
+// in `program.rs`.
 
 // PORT: Go `map[jsnum.Number]*Type` key. `crate::jsnum::Number` is not `Hash`.
 // Go compares float map keys with `==`, so -0 and +0 are one key. NaN never
@@ -661,8 +661,10 @@ pub type TypeTestFn = Rc<dyn Fn(&mut Checker, TypeId) -> bool>;
 pub type NodeTestFn = Rc<dyn Fn(&mut Checker, Node) -> bool>;
 /// Go `func(location, name, meaning, nameNotFoundMessage, isUse, excludeGlobals) *ast.Symbol`.
 /// A nil Go message is `None` (see `NameNotFound`).
-pub type ResolveNameFn =
-    Rc<dyn Fn(&mut Checker, Node, &str, SymbolFlags, Option<NameNotFound>, bool, bool) -> SymbolId>;
+pub type ResolveNameFn<'a> = Rc<
+    dyn Fn(&mut Checker, Node, &str, SymbolFlags, Option<NameNotFound>, bool, bool) -> SymbolId
+        + 'a,
+>;
 /// Go `func(*ast.Symbol, *ast.Symbol) int`.
 pub type CompareSymbolsFn = Rc<dyn Fn(&mut Checker, SymbolId, SymbolId) -> i32>;
 /// Go `func([]*ast.Symbol, []*ast.Symbol) int`.
@@ -686,7 +688,7 @@ fn nil_node_test_fn() -> NodeTestFn {
     Rc::new(|_: &mut Checker, _: Node| -> bool { panic!("call of nil func") })
 }
 
-fn nil_resolve_name_fn() -> ResolveNameFn {
+fn nil_resolve_name_fn() -> ResolveNameFn<'static> {
     Rc::new(
         |_: &mut Checker,
          _: Node,
@@ -837,7 +839,7 @@ impl FlatKey for TypeId {
 
 // Go: checker/checker.go:588 Checker
 // PORT: Go fields keep their order and snake names. Differences:
-// - `program Program` is `&'static GoProgram` (the installed `prog()`).
+// - `program Program` is `&'a Program`, which the caller holds.
 // - `symbolArena`, `signatureArena`, `indexInfoArena` are replaced by the
 //   arenas at the end (`symbols`, `types`, `signatures`, `index_infos`,
 //   `type_predicates`, `mappers`, `inference_contexts`), see `docs/architecture.md`.
@@ -852,11 +854,11 @@ impl FlatKey for TypeId {
 //   `*FlowState` is `&mut FlowState` on the walk's stack, with no free list
 //   (see `FlowState`).
 // - `ast.NodeId` map keys are `Node` handles.
-pub struct Checker {
-    pub(crate) ast: &'static Ast,
+pub struct Checker<'a> {
+    pub(crate) ast: &'a Ast,
     pub id: u32,
-    pub program: &'static GoProgram,
-    pub compiler_options: std::sync::Arc<CompilerOptions>,
+    pub program: &'a Program,
+    pub compiler_options: &'a CompilerOptions,
     pub files: Vec<Node>,
     pub file_index_map: FxHashMap<Node, i32>,
     pub compare_symbols: CompareSymbolsFn,
@@ -934,8 +936,8 @@ pub struct Checker {
     pub global_this_symbol: SymbolId,
     pub symbol_table_alias_cache: FxHashMap<SymbolTableID, Vec<SymbolId>>,
     pub class_expression_name_tables: FxHashMap<Node, SymbolTable>,
-    pub resolve_name: ResolveNameFn,
-    pub resolve_name_for_symbol_suggestion: ResolveNameFn,
+    pub resolve_name: ResolveNameFn<'a>,
+    pub resolve_name_for_symbol_suggestion: ResolveNameFn<'a>,
     /// PORT: port-only memo of the spelling suggestion from the globals
     /// table, by name id and meaning (`get_suggestion_for_symbol_name_lookup`),
     /// with the `merge_version` from before its scan. Read and filled only
@@ -954,7 +956,7 @@ pub struct Checker {
     pub merged_symbols: FxHashMap<SymbolId, SymbolId>,
     // Go N' checker.go:673 mergedExportsChecked (ts#64566)
     pub merged_exports_checked: FxHashSet<SymbolId>,
-    pub factory: NodeFactory,
+    pub factory: NodeFactory<'a>,
     // Link stores (lspage1). Sparse pages where few keys of a page have a
     // record (2% to 30% on VS Code). Dense pages for `value_symbol_links`
     // (80% to 98%), for the symbols made in runs (`mapped_symbol_links`,
@@ -1199,7 +1201,7 @@ pub struct Checker {
     pub non_existent_properties: FxHashSet<NonExistentPropertyKey>,
     pub deferred_diagnostic_callbacks: Vec<Rc<dyn Fn(&mut Checker)>>,
     /// Go `typeToStringNodeBuilder` (`getNodeBuilder` caches it).
-    pub type_to_string_nodebuilder: Option<Rc<RefCell<NodeBuilder>>>,
+    pub type_to_string_nodebuilder: Option<Rc<RefCell<NodeBuilder<'a>>>>,
     /// PORT: not in Go. Reusable buffers of `get_named_members`.
     pub(crate) named_members_scratch: crate::checker::checker_p24::NamedMembersScratch,
     /// PERF: not in Go. The `(symbol, enclosing declaration)` calls of
@@ -1224,7 +1226,7 @@ pub struct Checker {
 
     // Arenas (docs/architecture.md "Checker data"). Index 0 of each is a dummy entry
     // so handle value 0 stays nil.
-    pub symbols: SymbolArena,
+    pub symbols: SymbolArena<'a>,
     pub types: ChunkedArena<Type>,
     /// PORT: Go `ObjectType.instantiations` of the object types that are
     /// not interfaces or tuples, at `ObjectType::instantiations` (see
@@ -1254,7 +1256,7 @@ pub struct Checker {
 
 // Arena accessors (docs/architecture.md "Checker data"). Handles index their arena
 // directly; index 0 is the nil dummy.
-impl Checker {
+impl<'a> Checker<'a> {
     #[must_use]
     #[inline(always)]
     pub fn sym(&self, s: SymbolId) -> &Symbol {
@@ -1338,8 +1340,8 @@ impl Checker {
 
 // Go: checker/checker.go:936 NewChecker
 // PORT: Go `NewChecker(program) (*Checker, *sync.Mutex)` becomes
-// `Checker::new(checker_index)`. The program is the installed `prog()`; the
-// mutex is dropped, and there is no tracer (DEL-004 deleted tracing). Go `c.id = nextCheckerID.Add(1)` numbers
+// `Checker::new(program, checker_index)`; the mutex is dropped, and there is no
+// tracer (DEL-004 deleted tracing). Go `c.id = nextCheckerID.Add(1)` numbers
 // checkers from 1 in creation order; the pool creates them in index order,
 // so `id = checker_index + 1`.
 // PORT: Go binds every file (`program.BindSourceFiles`) before it creates
@@ -1348,36 +1350,35 @@ impl Checker {
 // (`program::bound_symbols`) as its own symbol arena
 // (`SymbolArena::for_checker`). `with_symbols` takes another copy (it was
 // the API's persistent checker's; DEL-001 deleted the API).
-// PORT: the checker reads its program through `program` and
-// `compiler_options`, but the `program.rs` functions it calls read the
-// current program (`prog()`). A thread that holds checkers of several
-// programs makes the checker's program current while it uses the checker
-// (`core::enter_program`).
 // PORT: Go `make(map...)` initializations are the `Default` values in the
 // struct literal; Go nil fields not set here keep their nil value.
-impl Checker {
-    pub fn new(ast: &'static Ast, checker_index: usize) -> Checker {
-        bind_all(ast);
+impl<'a> Checker<'a> {
+    pub fn new(program: &'a Program, checker_index: usize) -> Checker<'a> {
+        bind_all(program);
         Self::with_symbols(
-            ast,
+            program,
             checker_index,
-            crate::program::bound_symbols().for_checker(),
+            crate::program::bound_symbols(program).for_checker(),
         )
     }
 
     /// `new` with `symbols` as the checker's symbol arena: a checker copy
     /// (`SymbolArena::for_checker`) of a binder arena that holds the
-    /// files of the current program, which is bound (`bind_all`).
-    pub fn with_symbols(ast: &'static Ast, checker_index: usize, symbols: SymbolArena) -> Checker {
-        let program = prog();
-        let compiler_options = &program.options;
-        let files: Vec<Node> = program.source_files(ast).map(|f| f.root).collect();
+    /// files of `program`, which is bound (`bind_all`).
+    pub fn with_symbols(
+        program: &'a Program,
+        checker_index: usize,
+        symbols: SymbolArena<'a>,
+    ) -> Checker<'a> {
+        let ast = program.ast();
+        let compiler_options = program.options();
+        let files = source_files(program);
         let file_index_map = create_file_index_map(&files);
         let mut c = Checker {
             ast,
             id: u32::try_from(checker_index + 1).expect("checker id overflow"),
             program,
-            compiler_options: std::sync::Arc::clone(compiler_options),
+            compiler_options,
             files,
             file_index_map,
             compare_symbols: nil_compare_symbols_fn(),
@@ -1724,7 +1725,6 @@ impl Checker {
             usize::try_from(c.count_global_symbols(&c.files)).expect("negative symbol count");
         c.globals = c.symbols.new_table_with_capacity(global_symbol_count);
         c.evaluate = new_evaluator(
-            ast,
             Rc::new(
                 |c: &mut Checker, expr: Node, location: Node| -> EvaluatorResult {
                     c.evaluate_entity(expr, location)

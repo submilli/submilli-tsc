@@ -44,7 +44,6 @@ pub type Evaluator = Rc<dyn Fn(&mut Checker, Node, Node) -> EvaluatorResult>;
 
 // Go: evaluator/evaluator.go:24 NewEvaluator
 pub fn new_evaluator(
-    ast: &'static Ast,
     evaluate_entity: Evaluator,
     outer_expressions_to_skip: OuterExpressionKinds,
 ) -> Evaluator {
@@ -52,7 +51,7 @@ pub fn new_evaluator(
     // through `evaluate_expression`, which receives the same captured state.
     Rc::new(move |checker: &mut Checker, expr: Node, location: Node| {
         evaluate_expression(
-            ast,
+            checker.ast,
             checker,
             &evaluate_entity,
             outer_expressions_to_skip,

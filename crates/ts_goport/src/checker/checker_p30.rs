@@ -13,7 +13,7 @@ const BASE_CONSTRAINT_FLAGS: TypeFlags = TypeFlags::INSTANTIABLE_NON_PRIMITIVE
     .union(TypeFlags::STRING_MAPPING)
     .union(TypeFlags::INDEX);
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:27606 getPropertyTypeForIndexType
     pub fn get_property_type_for_index_type(
         &mut self,
@@ -581,7 +581,7 @@ pub fn get_index_node_for_access_expression(ast: &Ast, access_node: Node) -> Nod
     access_node
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:27874 errorIfWritingToReadonlyIndex
     pub fn error_if_writing_to_readonly_index(
         &mut self,
@@ -1334,7 +1334,7 @@ pub fn compare_types_equal(s: TypeId, t: TypeId) -> Ternary {
     Ternary::FALSE
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:28311 markPropertyAsReferenced
     pub fn mark_property_as_referenced(
         &mut self,
@@ -1472,7 +1472,7 @@ pub fn is_rest_parameter(ast: &Ast, param: Node) -> bool {
     param.dot_dot_dot_token(ast).is_some()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:28401 getNameFromIndexInfo
     // PORT: a Checker method because it reads the IndexInfo arena.
     pub fn get_name_from_index_info(&self, info: IndexInfoId) -> String {

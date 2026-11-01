@@ -22,36 +22,53 @@ use crate::prelude::*;
 use crate::printer::semicolon_writer::get_trailing_semicolon_deferring_writer;
 use crate::printer::*;
 
-thread_local! {
-    /// Go `p.emitContext.Factory.AsNodeFactory()` for the comment range
-    /// scanner. The scanner only uses it to build `CommentRange` values.
-    static COMMENT_RANGE_FACTORY: NodeFactory = NodeFactory::new(Ast::registry());
-}
-
 // Go: scanner/scanner.go:2799 GetLeadingCommentRanges
-// PORT: the free functions below have no printer, so they use a plain
-// `ast` factory; the scanner does not allocate nodes with it.
-fn get_leading_comment_ranges(text: &str, pos: i32) -> Vec<CommentRange> {
-    COMMENT_RANGE_FACTORY
-        .with(|f| crate::frontend::scanner::get_leading_comment_ranges(f, text, pos))
-}
 
-// Go: scanner/scanner.go:2814 iterateCommentRanges (an iter.Seq in Go). The
-// hot printer paths take each range through a callback: no Vec is returned by
-// value (effectemit1).
-#[inline]
-fn for_each_leading_comment_range(text: &str, pos: i32, yield_: impl FnMut(CommentRange) -> bool) {
-    COMMENT_RANGE_FACTORY
-        .with(|f| crate::frontend::scanner::for_each_comment_range(f, text, pos, false, yield_))
-}
+impl<'a> Printer<'a> {
+    // Go: scanner/scanner.go:2799 GetLeadingCommentRanges
+    fn get_leading_comment_ranges(&self, text: &str, pos: i32) -> Vec<CommentRange> {
+        crate::frontend::scanner::get_leading_comment_ranges(
+            self.emit_context.factory().as_node_factory(),
+            text,
+            pos,
+        )
+    }
 
-#[inline]
-fn for_each_trailing_comment_range(text: &str, pos: i32, yield_: impl FnMut(CommentRange) -> bool) {
-    COMMENT_RANGE_FACTORY
-        .with(|f| crate::frontend::scanner::for_each_comment_range(f, text, pos, true, yield_))
-}
+    // Go: scanner/scanner.go:2814 iterateCommentRanges (an iter.Seq in Go). The
+    // hot printer paths take each range through a callback: no Vec is returned by
+    // value (effectemit1).
+    #[inline]
+    fn for_each_leading_comment_range(
+        &self,
+        text: &str,
+        pos: i32,
+        yield_: impl FnMut(CommentRange) -> bool,
+    ) {
+        crate::frontend::scanner::for_each_comment_range(
+            self.emit_context.factory().as_node_factory(),
+            text,
+            pos,
+            false,
+            yield_,
+        );
+    }
 
-impl Printer {
+    #[inline]
+    fn for_each_trailing_comment_range(
+        &self,
+        text: &str,
+        pos: i32,
+        yield_: impl FnMut(CommentRange) -> bool,
+    ) {
+        crate::frontend::scanner::for_each_comment_range(
+            self.emit_context.factory().as_node_factory(),
+            text,
+            pos,
+            true,
+            yield_,
+        );
+    }
+
     // PORT: shorthand for Go `p.writer` method calls. Panics on a nil writer,
     // like Go.
     fn writer_p5(&self) -> std::cell::RefMut<'_, dyn EmitTextWriter> {
@@ -65,7 +82,7 @@ impl Printer {
     // Go: printer/printer.go:4726 emitList
     pub(crate) fn emit_list(
         &mut self,
-        emit: fn(&mut Printer, Node),
+        emit: fn(&mut Printer<'a>, Node),
         parent_node: Node,
         children: NodeList,
         mut format: ListFormat,
@@ -87,7 +104,7 @@ impl Printer {
     // Go: printer/printer.go:4734 emitListRange
     pub(crate) fn emit_list_range(
         &mut self,
-        emit: fn(&mut Printer, Node),
+        emit: fn(&mut Printer<'a>, Node),
         parent_node: Node,
         children: NodeList,
         format: ListFormat,
@@ -311,7 +328,7 @@ impl Printer {
     // Go: printer/printer.go:4897 emitListItems
     pub(crate) fn emit_list_items(
         &mut self,
-        emit: fn(&mut Printer, Node),
+        emit: fn(&mut Printer<'a>, Node),
         parent_node: Node,
         children: &[Node],
         format: ListFormat,
@@ -1072,7 +1089,7 @@ impl Printer {
         let mut comments: Vec<CommentRange> = Vec::new();
         {
             let text = self.current_source_file_text();
-            for_each_leading_comment_range(&text, pos, |comment| {
+            self.for_each_leading_comment_range(&text, pos, |comment| {
                 if self.should_write_comment(comment)
                     && self.should_emit_comment_if_triple_slash(comment, triple_slash)
                 {
@@ -1145,7 +1162,7 @@ impl Printer {
         let mut comments: Vec<CommentRange> = Vec::new();
         {
             let text = self.current_source_file_text();
-            for_each_trailing_comment_range(&text, pos, |comment| {
+            self.for_each_trailing_comment_range(&text, pos, |comment| {
                 if self.should_write_comment(comment) {
                     comments.push(comment);
                 }
@@ -1176,7 +1193,7 @@ impl Printer {
         let mut comments = Vec::new();
         {
             let text = self.current_source_file_text();
-            for_each_trailing_comment_range(&text, pos, |c| {
+            self.for_each_trailing_comment_range(&text, pos, |c| {
                 comments.push(c);
                 true
             });
@@ -1249,7 +1266,7 @@ impl Printer {
             //
             //      var x = 10;
             if text_range.pos() == 0 {
-                for comment in get_leading_comment_ranges(&text, text_range.pos()) {
+                for comment in self.get_leading_comment_ranges(&text, text_range.pos()) {
                     if is_pinned_comment(&text, comment) {
                         leading_comments.push(comment);
                     }
@@ -1257,7 +1274,7 @@ impl Printer {
             }
         } else {
             // removeComments is false, just get detached as normal and bypass the process to filter comment
-            leading_comments = get_leading_comment_ranges(&text, text_range.pos());
+            leading_comments = self.get_leading_comment_ranges(&text, text_range.pos());
         }
 
         let mut result = None;

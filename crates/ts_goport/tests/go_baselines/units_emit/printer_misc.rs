@@ -118,7 +118,7 @@ fn test_is_recognized_triple_slash_comment() {
 // Go: printer/printer_test.go:2433 TestNameGeneration
 #[test]
 fn test_name_generation() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let ec = new_emit_context(ast);
     let f = ec.factory();
     let file = f.new_source_file(
@@ -193,11 +193,11 @@ fn strip_non_null(ast: &Ast, emit_context: &Rc<EmitContext>, file: Node) -> Node
 // `parse_type_script_published`).
 #[test]
 fn test_no_trailing_comma_after_transform() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_no_trailing_comma_after_transform",
         || {
+            let ast = &Ast::new();
             let file = parse_type_script_published(ast, "[a!]");
             let emit_context = new_emit_context(ast);
             let file = strip_non_null(ast, &emit_context, file);
@@ -210,11 +210,11 @@ fn test_no_trailing_comma_after_transform() {
 // Go: printer/printer_test.go:2487 TestTrailingCommaAfterTransform
 #[test]
 fn test_trailing_comma_after_transform() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_trailing_comma_after_transform",
         || {
+            let ast = &Ast::new();
             let file = parse_type_script_published(ast, "[a!,]");
             let emit_context = new_emit_context(ast);
             let file = strip_non_null(ast, &emit_context, file);
@@ -232,13 +232,13 @@ fn test_trailing_comma_after_transform() {
 // files published (see `parse_type_script_published`).
 #[test]
 fn test_omit_trailing_semicolon() {
-    let ast = Ast::registry();
     in_child(module_path!(), "test_omit_trailing_semicolon", || {
+        let ast = &Ast::new();
         omit_trailing_semicolon(ast)
     });
 }
 
-fn omit_trailing_semicolon(ast: &'static Ast) {
+fn omit_trailing_semicolon(ast: &Ast) {
     let factory = NodeFactory::new_with_hooks(ast, NodeFactoryHooks::default());
     let method_signature = factory.new_method_signature_declaration(
         nil(), /*modifiers*/

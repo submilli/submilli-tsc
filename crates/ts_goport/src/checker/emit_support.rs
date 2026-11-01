@@ -25,7 +25,7 @@ pub struct EmitResolverLinks {
 // Go: checker/emitsupport.go (ts#64649): the declaration visibility and
 // implicit undefined helpers that ts#64649 moved from the emit resolver to the
 // checker.
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/emitsupport.go:12 isDeclarationVisible (ts#64649 moved it from the emit resolver)
     pub fn is_declaration_visible(&mut self, node: Node) -> bool {
         if !is_parse_tree_node(self.ast, node) {
@@ -413,7 +413,7 @@ pub(super) fn get_meaning_of_entity_name_reference(ast: &Ast, entity_name: Node)
 
 // Go: checker/emitsupport.go (ts#64649): the implicit undefined helpers that
 // ts#64649 moved from the emit resolver to the checker.
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/emitsupport.go:304 requiresAddingImplicitUndefinedWorker (ts#64649 moved it from the emit resolver)
     pub fn requires_adding_implicit_undefined_worker(
         &mut self,

@@ -20,7 +20,7 @@ fn new_source_file(f: &NodeFactory, statements: NodeList, end_of_file_token: Nod
 // Go: printer/printer_test.go:592 TestParenthesizeDecorator
 #[test]
 fn parenthesize_decorator() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -45,7 +45,7 @@ fn parenthesize_decorator() {
 // Go: printer/printer_test.go:624 TestParenthesizeComputedPropertyName
 #[test]
 fn parenthesize_computed_property_name() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -79,7 +79,7 @@ fn parenthesize_computed_property_name() {
 // Go: printer/printer_test.go:661 TestParenthesizeArrayLiteral
 #[test]
 fn parenthesize_array_literal() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -104,7 +104,7 @@ fn parenthesize_array_literal() {
 // Go: printer/printer_test.go:691 TestParenthesizePropertyAccess1
 #[test]
 fn parenthesize_property_access1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -131,7 +131,7 @@ fn parenthesize_property_access1() {
 // Go: printer/printer_test.go:719 TestParenthesizePropertyAccess2
 #[test]
 fn parenthesize_property_access2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -159,7 +159,7 @@ fn parenthesize_property_access2() {
 // Go: printer/printer_test.go:746 TestParenthesizePropertyAccess3
 #[test]
 fn parenthesize_property_access3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -186,7 +186,7 @@ fn parenthesize_property_access3() {
 // Go: printer/printer_test.go:772 TestParenthesizeElementAccess1
 #[test]
 fn parenthesize_element_access1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -213,7 +213,7 @@ fn parenthesize_element_access1() {
 // Go: printer/printer_test.go:800 TestParenthesizeElementAccess2
 #[test]
 fn parenthesize_element_access2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -241,7 +241,7 @@ fn parenthesize_element_access2() {
 // Go: printer/printer_test.go:827 TestParenthesizeElementAccess3
 #[test]
 fn parenthesize_element_access3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -268,7 +268,7 @@ fn parenthesize_element_access3() {
 // Go: printer/printer_test.go:853 TestParenthesizeCall1
 #[test]
 fn parenthesize_call1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -294,7 +294,7 @@ fn parenthesize_call1() {
 // Go: printer/printer_test.go:882 TestParenthesizeCall2
 #[test]
 fn parenthesize_call2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -321,7 +321,7 @@ fn parenthesize_call2() {
 // Go: printer/printer_test.go:910 TestParenthesizeCall3
 #[test]
 fn parenthesize_call3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -347,7 +347,7 @@ fn parenthesize_call3() {
 // Go: printer/printer_test.go:937 TestParenthesizeCall4
 #[test]
 fn parenthesize_call4() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -372,7 +372,7 @@ fn parenthesize_call4() {
 // Go: printer/printer_test.go:967 TestParenthesizeNew1
 #[test]
 fn parenthesize_new1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -396,7 +396,7 @@ fn parenthesize_new1() {
 // Go: printer/printer_test.go:994 TestParenthesizeNew2
 #[test]
 fn parenthesize_new2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -422,7 +422,7 @@ fn parenthesize_new2() {
 // Go: printer/printer_test.go:1021 TestParenthesizeNew3
 #[test]
 fn parenthesize_new3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -445,7 +445,7 @@ fn parenthesize_new3() {
 // Go: printer/printer_test.go:1049 TestParenthesizeTaggedTemplate1
 #[test]
 fn parenthesize_tagged_template1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -473,7 +473,7 @@ fn parenthesize_tagged_template1() {
 // Go: printer/printer_test.go:1078 TestParenthesizeTaggedTemplate2
 #[test]
 fn parenthesize_tagged_template2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -502,7 +502,7 @@ fn parenthesize_tagged_template2() {
 // Go: printer/printer_test.go:1106 TestParenthesizeTypeAssertion1
 #[test]
 fn parenthesize_type_assertion1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -525,7 +525,7 @@ fn parenthesize_type_assertion1() {
 // Go: printer/printer_test.go:1135 TestParenthesizeArrowFunction1
 #[test]
 fn parenthesize_arrow_function1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -548,7 +548,7 @@ fn parenthesize_arrow_function1() {
 // Go: printer/printer_test.go:1163 TestParenthesizeArrowFunction2
 #[test]
 fn parenthesize_arrow_function2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -576,7 +576,7 @@ fn parenthesize_arrow_function2() {
 // Go: printer/printer_test.go:1196 TestParenthesizeDelete
 #[test]
 fn parenthesize_delete() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -598,7 +598,7 @@ fn parenthesize_delete() {
 // Go: printer/printer_test.go:1221 TestParenthesizeVoid
 #[test]
 fn parenthesize_void() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -620,7 +620,7 @@ fn parenthesize_void() {
 // Go: printer/printer_test.go:1246 TestParenthesizeTypeOf
 #[test]
 fn parenthesize_type_of() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -642,7 +642,7 @@ fn parenthesize_type_of() {
 // Go: printer/printer_test.go:1271 TestParenthesizeAwait
 #[test]
 fn parenthesize_await() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -664,7 +664,7 @@ fn parenthesize_await() {
 // Go: printer/printer_test.go:1422 TestParenthesizeConditional1
 #[test]
 fn parenthesize_conditional1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -690,7 +690,7 @@ fn parenthesize_conditional1() {
 // Go: printer/printer_test.go:1451 TestParenthesizeConditional2
 #[test]
 fn parenthesize_conditional2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -716,7 +716,7 @@ fn parenthesize_conditional2() {
 // Go: printer/printer_test.go:1480 TestParenthesizeConditional3
 #[test]
 fn parenthesize_conditional3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -745,7 +745,7 @@ fn parenthesize_conditional3() {
 // Go: printer/printer_test.go:1514 TestParenthesizeConditional4
 #[test]
 fn parenthesize_conditional4() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -767,7 +767,7 @@ fn parenthesize_conditional4() {
 // Go: printer/printer_test.go:1537 TestParenthesizeConditional5
 #[test]
 fn parenthesize_conditional5() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -793,7 +793,7 @@ fn parenthesize_conditional5() {
 // Go: printer/printer_test.go:1566 TestParenthesizeConditional6
 #[test]
 fn parenthesize_conditional6() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -819,7 +819,7 @@ fn parenthesize_conditional6() {
 // Go: printer/printer_test.go:1595 TestParenthesizeYield1
 #[test]
 fn parenthesize_yield1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -842,7 +842,7 @@ fn parenthesize_yield1() {
 // Go: printer/printer_test.go:1625 TestParenthesizeSpreadElement1
 #[test]
 fn parenthesize_spread_element1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -867,7 +867,7 @@ fn parenthesize_spread_element1() {
 // Go: printer/printer_test.go:1657 TestParenthesizeSpreadElement2
 #[test]
 fn parenthesize_spread_element2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -895,7 +895,7 @@ fn parenthesize_spread_element2() {
 // Go: printer/printer_test.go:1692 TestParenthesizeSpreadElement3
 #[test]
 fn parenthesize_spread_element3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -921,7 +921,7 @@ fn parenthesize_spread_element3() {
 // Go: printer/printer_test.go:1725 TestParenthesizeExpressionWithTypeArguments
 #[test]
 fn parenthesize_expression_with_type_arguments() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -946,7 +946,7 @@ fn parenthesize_expression_with_type_arguments() {
 // Go: printer/printer_test.go:1758 TestParenthesizeAsExpression
 #[test]
 fn parenthesize_as_expression() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -969,7 +969,7 @@ fn parenthesize_as_expression() {
 // Go: printer/printer_test.go:1787 TestParenthesizeSatisfiesExpression
 #[test]
 fn parenthesize_satisfies_expression() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -992,7 +992,7 @@ fn parenthesize_satisfies_expression() {
 // Go: printer/printer_test.go:1816 TestParenthesizeNonNullExpression
 #[test]
 fn parenthesize_non_null_expression() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1015,7 +1015,7 @@ fn parenthesize_non_null_expression() {
 // Go: printer/printer_test.go:1842 TestParenthesizeExpressionStatement1
 #[test]
 fn parenthesize_expression_statement1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1032,7 +1032,7 @@ fn parenthesize_expression_statement1() {
 // Go: printer/printer_test.go:1863 TestParenthesizeExpressionStatement2
 #[test]
 fn parenthesize_expression_statement2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1055,7 +1055,7 @@ fn parenthesize_expression_statement2() {
 // Go: printer/printer_test.go:1893 TestParenthesizeExpressionStatement3
 #[test]
 fn parenthesize_expression_statement3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1076,7 +1076,7 @@ fn parenthesize_expression_statement3() {
 // Go: printer/printer_test.go:1917 TestParenthesizeExpressionDefault1
 #[test]
 fn parenthesize_expression_default1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1102,7 +1102,7 @@ fn parenthesize_expression_default1() {
 // Go: printer/printer_test.go:1945 TestParenthesizeExpressionDefault2
 #[test]
 fn parenthesize_expression_default2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1135,7 +1135,7 @@ fn parenthesize_expression_default2() {
 // Go: printer/printer_test.go:1981 TestParenthesizeExpressionDefault3
 #[test]
 fn parenthesize_expression_default3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1159,7 +1159,7 @@ fn parenthesize_expression_default3() {
 // Go: printer/printer_test.go:2007 TestParenthesizeArrayType
 #[test]
 fn parenthesize_array_type() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1185,7 +1185,7 @@ fn parenthesize_array_type() {
 // Go: printer/printer_test.go:2036 TestParenthesizeOptionalType
 #[test]
 fn parenthesize_optional_type() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1211,7 +1211,7 @@ fn parenthesize_optional_type() {
 // Go: printer/printer_test.go:2071 TestParenthesizeUnionType1
 #[test]
 fn parenthesize_union_type1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1239,7 +1239,7 @@ fn parenthesize_union_type1() {
 // Go: printer/printer_test.go:2104 TestParenthesizeUnionType2
 #[test]
 fn parenthesize_union_type2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1274,7 +1274,7 @@ fn parenthesize_union_type2() {
 // Go: printer/printer_test.go:2139 TestParenthesizeIntersectionType
 #[test]
 fn parenthesize_intersection_type() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1301,7 +1301,7 @@ fn parenthesize_intersection_type() {
 // Go: printer/printer_test.go:2173 TestParenthesizeReadonlyTypeOperator1
 #[test]
 fn parenthesize_readonly_type_operator1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1328,7 +1328,7 @@ fn parenthesize_readonly_type_operator1() {
 // Go: printer/printer_test.go:2203 TestParenthesizeReadonlyTypeOperator2
 #[test]
 fn parenthesize_readonly_type_operator2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1355,7 +1355,7 @@ fn parenthesize_readonly_type_operator2() {
 // Go: printer/printer_test.go:2229 TestParenthesizeKeyofTypeOperator
 #[test]
 fn parenthesize_keyof_type_operator() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1382,7 +1382,7 @@ fn parenthesize_keyof_type_operator() {
 // Go: printer/printer_test.go:2259 TestParenthesizeIndexedAccessType
 #[test]
 fn parenthesize_indexed_access_type() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1409,7 +1409,7 @@ fn parenthesize_indexed_access_type() {
 // Go: printer/printer_test.go:2289 TestParenthesizeConditionalType1
 #[test]
 fn parenthesize_conditional_type1() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1444,7 +1444,7 @@ fn parenthesize_conditional_type1() {
 // Go: printer/printer_test.go:2320 TestParenthesizeConditionalType2
 #[test]
 fn parenthesize_conditional_type2() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1480,7 +1480,7 @@ fn parenthesize_conditional_type2() {
 // Go: printer/printer_test.go:2350 TestParenthesizeConditionalType3
 #[test]
 fn parenthesize_conditional_type3() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1524,7 +1524,7 @@ fn parenthesize_conditional_type3() {
 // Go: printer/printer_test.go:2389 TestParenthesizeConditionalType4
 #[test]
 fn parenthesize_conditional_type4() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     let f = NodeFactory::new(ast);
     let file = new_source_file(
         &f,
@@ -1647,7 +1647,7 @@ fn make_side(label: &str, kind: SyntaxKind, factory: &NodeFactory) -> Node {
 // Go: printer/printer_test.go:1372 TestParenthesizeBinary
 #[test]
 fn parenthesize_binary() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     use SyntaxKind as K;
     // PORT: Go leaves `left` and `right` zero (ast.KindUnknown) when unset.
     // (left, operator, right, output)
@@ -1695,7 +1695,7 @@ fn parenthesize_binary() {
 // Go: printer/printer_test.go:2526 TestParenthesizeBinaryExpressionMixingNullishCoalescing
 #[test]
 fn parenthesize_binary_expression_mixing_nullish_coalescing() {
-    let ast = Ast::registry();
+    let ast = &Ast::new();
     use SyntaxKind as K;
     // (title, innerOp, outerOp, side, output)
     #[rustfmt::skip]

@@ -19,7 +19,6 @@
 use crate::frontend::prelude::*;
 use crate::gostd::GoError;
 use std::borrow::Cow;
-use std::sync::Arc;
 
 /// Go `if r.tracer != nil { r.tracer.write(diag, args...) }`.
 macro_rules! trace_write {
@@ -522,7 +521,7 @@ impl DefaultResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-    ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>, Option<GoError>) {
+    ) -> (Rc<ResolvedModule>, Vec<DiagAndArgs>, Option<GoError>) {
         let (result, trace) = self.resolve_module_name_worker(
             module_name,
             containing_file,
@@ -539,7 +538,7 @@ impl DefaultResolver {
         module_name: &str,
         containing_directory: &str,
         resolution_mode: ResolutionMode,
-    ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>, Option<GoError>) {
+    ) -> (Rc<ResolvedModule>, Vec<DiagAndArgs>, Option<GoError>) {
         let (result, trace) = self.resolve_module_name_worker(
             module_name,
             containing_directory,
@@ -560,7 +559,7 @@ impl DefaultResolver {
         containing_file: &str,
         containing_directory: &str,
         resolution_mode: ResolutionMode,
-    ) -> (Arc<ResolvedModule>, Vec<DiagAndArgs>) {
+    ) -> (Rc<ResolvedModule>, Vec<DiagAndArgs>) {
         let trace_builder = self.new_trace_builder();
 
         // PORT: the cache lookups use the key's parts; the key itself is
@@ -627,7 +626,7 @@ impl DefaultResolver {
             }
         }
 
-        let final_result = Arc::new(self.try_resolve_from_typings_location(
+        let final_result = Rc::new(self.try_resolve_from_typings_location(
             module_name,
             containing_directory,
             result,

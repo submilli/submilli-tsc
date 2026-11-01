@@ -3,7 +3,7 @@
 use crate::prelude::*;
 use crate::printer::{SymbolAccessibility, SymbolAccessibilityResult};
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/symbolaccessibility.go:13 IsTypeSymbolAccessible
     pub fn is_type_symbol_accessible(
         &mut self,
@@ -372,7 +372,7 @@ impl Checker {
 
     // Go: checker/symbolaccessibility.go:253 buildExternalModuleContainerIndex (ts#64469)
     pub fn build_external_module_container_index(&mut self) {
-        let files = source_files(self.ast);
+        let files = source_files(self.program);
         self.external_module_containers = Some(Box::new(ExternalModuleContainerIndex {
             complete: false,
             containers_by_target: FxHashMap::default(),
@@ -414,7 +414,7 @@ impl Checker {
     // The search that getAlternativeContainingModules made before ts#64469.
     pub fn scan_external_module_containers(&mut self, symbol: SymbolId) -> Vec<SymbolId> {
         let mut containers = Vec::new();
-        for file in source_files(self.ast) {
+        for file in source_files(self.program) {
             if !is_external_module(self.ast, file) {
                 continue;
             }
@@ -1120,7 +1120,7 @@ impl Checker {
                 if callback(
                     self,
                     location.locals(self.ast),
-                    SymbolTableID::from_locals(location),
+                    SymbolTableID::from_locals(self.ast, location),
                     false,
                     true,
                     location,
@@ -1192,7 +1192,7 @@ impl Checker {
                             && callback(
                                 self,
                                 name_table,
-                                SymbolTableID::from_locals(location),
+                                SymbolTableID::from_locals(self.ast, location),
                                 false,
                                 true,
                                 location,
@@ -1386,8 +1386,8 @@ impl SymbolTableID {
 
     // Go: checker/symbolaccessibility.go:479 symbolTableIDFromLocals
     #[must_use]
-    pub fn from_locals(node: Node) -> Self {
-        Self(Self::KIND_LOCALS.0 | get_node_id(node))
+    pub fn from_locals(ast: &Ast, node: Node) -> Self {
+        Self(Self::KIND_LOCALS.0 | get_node_id(ast, node))
     }
 
     // Go: checker/symbolaccessibility.go:483 symbolTableIDFromExports

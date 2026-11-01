@@ -539,8 +539,8 @@ const DATA: &[(&str, &str, &str)] = &[
 // published (see `parse_type_script_published`).
 #[test]
 fn test_emit() {
-    let ast = Ast::registry();
     in_child(module_path!(), "test_emit", || {
+        let ast = &Ast::new();
         let mut t = Subtests::new("TestEmit");
         for &(title, input, output) in DATA {
             t.run(title, || {

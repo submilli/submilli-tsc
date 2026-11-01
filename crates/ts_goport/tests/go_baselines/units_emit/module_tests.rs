@@ -11,7 +11,6 @@ use super::Subtests;
 use crate::support::vfstest;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use ts_goport::frontend::module::{
     DefaultResolver, ResolutionHost, Resolver, ResolverOptions, StaticResolutionEntry,
     new_resolver, new_static_resolutions, new_static_resolver,
@@ -205,7 +204,7 @@ fn test_resolution_data_caches() {
     let (cached, _, err) =
         resolver.resolve_module_name("pkg", "/src/index.ts", ModuleKind::COMMON_JS);
     assert!(err.is_none());
-    assert!(Arc::ptr_eq(&cached, &resolved));
+    assert!(Rc::ptr_eq(&cached, &resolved));
 
     let _ = resolver.resolve_type_reference_directive(
         "missing",
@@ -1668,7 +1667,7 @@ fn test_static_resolver() {
     }));
     let esm = ResolutionMode::ESM;
     let resolved = |resolved_file_name: &str| {
-        Some(Arc::new(ts_goport::program::ResolvedModule {
+        Some(Rc::new(ts_goport::program::ResolvedModule {
             resolved_file_name: resolved_file_name.to_string(),
             ..Default::default()
         }))
@@ -1826,7 +1825,7 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
     fn get_nearest_ancestor_directory_with_package_json(&self, _dirname: &str) -> String {
         String::new()
     }
-    fn get_package_json_info(&self, _pkg_json_path: &str) -> Option<Arc<InfoCacheEntry>> {
+    fn get_package_json_info(&self, _pkg_json_path: &str) -> Option<std::rc::Rc<InfoCacheEntry>> {
         None
     }
     fn get_default_resolution_mode_for_file(&self, _ast: &Ast, _file: Node) -> ResolutionMode {
@@ -2090,15 +2089,14 @@ fn test_module_specifier_contains_node_modules() {
 // published (see `parse_type_script_published`).
 #[test]
 fn test_get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
-    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_get_module_specifier_prefers_relative_over_dot_dot_paths_result",
-        || get_module_specifier_prefers_relative_over_dot_dot_paths_result(ast),
+        || get_module_specifier_prefers_relative_over_dot_dot_paths_result(&Ast::new()),
     );
 }
 
-fn get_module_specifier_prefers_relative_over_dot_dot_paths_result(ast: &'static Ast) {
+fn get_module_specifier_prefers_relative_over_dot_dot_paths_result(ast: &Ast) {
     use indexmap::IndexMap;
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
@@ -2141,15 +2139,14 @@ fn get_module_specifier_prefers_relative_over_dot_dot_paths_result(ast: &'static
 // published (see `parse_type_script_published`).
 #[test]
 fn test_process_ending_checks_rooted_file_path() {
-    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_process_ending_checks_rooted_file_path",
-        || process_ending_checks_rooted_file_path(ast),
+        || process_ending_checks_rooted_file_path(&Ast::new()),
     );
 }
 
-fn process_ending_checks_rooted_file_path(ast: &'static Ast) {
+fn process_ending_checks_rooted_file_path(ast: &Ast) {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
     let mut host = mock_host(KnownSymlinks::new("/wrong", true));
@@ -2181,15 +2178,14 @@ fn process_ending_checks_rooted_file_path(ast: &'static Ast) {
 // the importing file must be published.
 #[test]
 fn test_node_modules_search_root_contains_the_importing_directory() {
-    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_node_modules_search_root_contains_the_importing_directory",
-        || node_modules_search_root_contains_the_importing_directory(ast),
+        || node_modules_search_root_contains_the_importing_directory(&Ast::new()),
     );
 }
 
-fn node_modules_search_root_contains_the_importing_directory(ast: &'static Ast) {
+fn node_modules_search_root_contains_the_importing_directory(ast: &Ast) {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
     let file = super::parsetestutil::parse_type_script_published(ast, "");
@@ -2234,15 +2230,14 @@ fn node_modules_search_root_contains_the_importing_directory(ast: &'static Ast) 
 // importing file must be published.
 #[test]
 fn test_node_modules_search_root_tests_rooted_paths_like_go() {
-    let ast = Ast::registry();
     super::childprog::in_child(
         module_path!(),
         "test_node_modules_search_root_tests_rooted_paths_like_go",
-        || node_modules_search_root_tests_rooted_paths_like_go(ast),
+        || node_modules_search_root_tests_rooted_paths_like_go(&Ast::new()),
     );
 }
 
-fn node_modules_search_root_tests_rooted_paths_like_go(ast: &'static Ast) {
+fn node_modules_search_root_tests_rooted_paths_like_go(ast: &Ast) {
     use ts_goport::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
     let file = super::parsetestutil::parse_type_script_published(ast, "");

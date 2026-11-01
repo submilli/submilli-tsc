@@ -22,7 +22,7 @@ fn clone_node_from(ast: &Ast, updated: Node, original: Node, hooks: &NodeFactory
     updated
 }
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: ast/ast_generated.go:9459 (n *Node) Clone
     /// Go `node.Clone(f)`: a new node with the same kind, children, flags and
     /// `Loc`. Children are shared, not cloned.
@@ -2409,8 +2409,8 @@ impl NodeFactory {
 // it is made, so the hooks make a new list with the same nodes and the new
 // `Loc`. The returned list is the same as in Go.
 fn get_deep_clone_visitor<'a>(
-    ast: &'static Ast,
-    f: &'a NodeFactory,
+    ast: &'a Ast,
+    f: &'a NodeFactory<'a>,
     synthetic_location: bool,
 ) -> NodeVisitor<'a, ()> {
     new_node_visitor(
@@ -2491,7 +2491,7 @@ fn get_deep_clone_visitor<'a>(
     )
 }
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: ast/deepclone.go:71 DeepCloneNode
     #[must_use]
     pub fn deep_clone_node(&self, node: Node) -> Node {

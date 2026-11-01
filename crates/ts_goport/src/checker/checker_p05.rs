@@ -90,7 +90,7 @@ fn visit_condition_body_child(
     })
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:3943 isSymbolUsedInBinaryExpressionChain
     pub fn is_symbol_used_in_binary_expression_chain(
         &mut self,

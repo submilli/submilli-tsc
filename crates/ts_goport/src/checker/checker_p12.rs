@@ -14,7 +14,7 @@ struct InstantiationExpressionTypeState {
     non_applicable_type: TypeId,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:10523 createUnionSignature
     pub fn create_union_signature(
         &mut self,
@@ -299,7 +299,7 @@ impl Checker {
     // Go: checker/checker.go:10839 checkClassNameCollisionWithObject
     pub fn check_class_name_collision_with_object(&mut self, name: Node) {
         if name.text(self.ast) == "Object"
-            && get_emit_module_format_of_file(self.ast, get_source_file_of_node(self.ast, name))
+            && get_emit_module_format_of_file(self.program, get_source_file_of_node(self.ast, name))
                 == ModuleKind::COMMON_JS
         {
             self.error(

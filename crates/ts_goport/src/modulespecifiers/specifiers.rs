@@ -14,7 +14,7 @@ use super::util::*;
 // PORT: `checker` is `&mut` because the Rust checker methods take `&mut self`.
 #[allow(clippy::too_many_arguments)]
 pub fn get_module_specifiers(
-    ast: &'static Ast,
+    ast: &Ast,
     module_symbol: SymbolId,
     checker: &mut dyn CheckerShape,
     compiler_options: &CompilerOptions,
@@ -40,7 +40,7 @@ pub fn get_module_specifiers(
 // Go: modulespecifiers/specifiers.go:41 GetModuleSpecifiersWithInfo
 #[allow(clippy::too_many_arguments)]
 pub fn get_module_specifiers_with_info(
-    ast: &'static Ast,
+    ast: &Ast,
     module_symbol: SymbolId,
     checker: &mut dyn CheckerShape,
     compiler_options: &CompilerOptions,
@@ -101,7 +101,7 @@ pub fn get_module_specifiers_with_info(
 
 // Go: modulespecifiers/specifiers.go:79 GetModuleSpecifiersForFileWithInfo
 pub fn get_module_specifiers_for_file_with_info(
-    ast: &'static Ast,
+    ast: &Ast,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
     module_file_name: &str,
     compiler_options: &CompilerOptions,
@@ -451,7 +451,7 @@ pub fn get_each_file_name_of_module(
 
 // Go: modulespecifiers/specifiers.go:352 computeModuleSpecifiers
 fn compute_module_specifiers(
-    ast: &'static Ast,
+    ast: &Ast,
     module_paths: &[ModulePath],
     compiler_options: &CompilerOptions,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
@@ -980,7 +980,7 @@ fn try_get_module_name_from_root_dirs(
 // Go: modulespecifiers/specifiers.go:745 tryGetModuleNameAsNodeModule
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_get_module_name_as_node_module(
-    ast: &'static Ast,
+    ast: &Ast,
     path_obj: &ModulePath,
     info: &Info,
     importing_source_file: &dyn SourceFileForSpecifierGeneration,
@@ -1916,7 +1916,7 @@ fn try_get_module_name_from_exports_or_imports(
 // just to get its `impliedNodeFormat` and to detect certain preferences from existing import module
 // specifiers.
 pub fn get_module_specifier(
-    ast: &'static Ast,
+    ast: &Ast,
     compiler_options: &CompilerOptions,
     host: &dyn ModuleSpecifierGenerationHost,
     importing_source_file: Node, // !!! | FutureSourceFile
@@ -1941,7 +1941,7 @@ pub fn get_module_specifier(
 // Go: modulespecifiers/specifiers.go:1390 UpdateModuleSpecifier
 #[allow(clippy::too_many_arguments)]
 pub fn update_module_specifier(
-    ast: &'static Ast,
+    ast: &Ast,
     compiler_options: &CompilerOptions,
     host: &dyn ModuleSpecifierGenerationHost,
     importing_source_file: Node,
@@ -1967,7 +1967,7 @@ pub fn update_module_specifier(
 // Go: modulespecifiers/specifiers.go:1412 getModuleSpecifierWithPreferences
 #[allow(clippy::too_many_arguments)]
 fn get_module_specifier_with_preferences(
-    ast: &'static Ast,
+    ast: &Ast,
     compiler_options: &CompilerOptions,
     host: &dyn ModuleSpecifierGenerationHost,
     importing_source_file: Node, // !!! | FutureSourceFile
@@ -2032,7 +2032,7 @@ mod tests {
     use super::*;
     use crate::modulespecifiers::packagejson::InfoCacheEntry;
     use crate::modulespecifiers::symlinks::KnownSymlinks;
-    use std::sync::Arc;
+    use std::rc::Rc;
 
     /// A host that answers only the case sensitivity and the current
     /// directory, the reads of the "exports" directory match.
@@ -2062,7 +2062,7 @@ mod tests {
         fn get_nearest_ancestor_directory_with_package_json(&self, _dirname: &str) -> String {
             unreachable!()
         }
-        fn get_package_json_info(&self, _pkg_json_path: &str) -> Option<Arc<InfoCacheEntry>> {
+        fn get_package_json_info(&self, _pkg_json_path: &str) -> Option<Rc<InfoCacheEntry>> {
             unreachable!()
         }
         fn get_default_resolution_mode_for_file(&self, ast: &Ast, _file: Node) -> ResolutionMode {

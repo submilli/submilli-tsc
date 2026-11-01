@@ -11,7 +11,7 @@ use crate::frontend::prelude::*;
 /// Go `TokenFlagsNone` in astdata form.
 const NO_TOKEN_FLAGS: crate::astdata::TokenFlags = crate::astdata::TokenFlags(0);
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: ast/ast.go:2451 NewSourceFile
     // PORT: Go stores `fileName`, `parseOptions` and `text` on the
     // SourceFile data. Here the file name and text live in the node store

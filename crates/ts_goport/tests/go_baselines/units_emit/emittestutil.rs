@@ -6,7 +6,7 @@ use ts_goport::prelude::*;
 // Go: testutil/emittestutil/emittestutil.go:15 CheckEmit
 /// Checks that pretty-printing the given file matches the expected output.
 pub(crate) fn check_emit(
-    ast: &'static Ast,
+    ast: &Ast,
     emit_context: Option<Rc<EmitContext>>,
     file: Node,
     expected: &str,

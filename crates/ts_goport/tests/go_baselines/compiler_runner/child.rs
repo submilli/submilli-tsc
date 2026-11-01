@@ -53,7 +53,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use ts_goport::ast::Ast;
 
 use super::runner::{
     CompilerTestType, ConfigCase, EnumerationFailure, Outcome, case_key, enumerate_config_cases,
@@ -136,7 +135,7 @@ fn truncate(text: &str) -> &str {
 
 /// The child test body: runs the case of `COMPILER_RUNNER_REQUEST`, or
 /// returns at once when the variable is not set.
-pub fn child_entry(ast: &'static Ast) {
+pub fn child_entry() {
     let Some(request_path) = std::env::var_os(REQUEST_ENV) else {
         return;
     };
@@ -208,7 +207,7 @@ pub fn child_entry(ast: &'static Ast) {
                 ));
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_single_config_test(ast, &case, &mut report);
+                run_single_config_test(&case, &mut report);
             }));
             if let Err(payload) = result {
                 report(

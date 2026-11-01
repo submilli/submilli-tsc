@@ -173,7 +173,7 @@ pub fn is_parameter_property_modifier(kind: SyntaxKind) -> bool {
 // PORT: Go `Visitor` (`func(*Node) bool`) -> `&mut dyn FnMut(Node) -> bool`.
 // `visitNodes` is inlined as a loop over `node.js_doc(file)`.
 pub fn for_each_child_and_js_doc(
-    ast: &'static Ast,
+    ast: &Ast,
     node: Node,
     source_file: Node,
     v: &mut dyn FnMut(Node) -> bool,

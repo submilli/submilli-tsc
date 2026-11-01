@@ -1459,12 +1459,7 @@ pub fn is_parse_tree_node(ast: &Ast, node: Node) -> bool {
 
 // Returns a token if position is in [start-of-leading-trivia, end), includes JSDoc only if requested
 // Go: ast/utilities.go:2785 GetNodeAtPosition
-pub fn get_node_at_position(
-    ast: &'static Ast,
-    file: Node,
-    position: i32,
-    include_js_doc: bool,
-) -> Node {
+pub fn get_node_at_position(ast: &Ast, file: Node, position: i32, include_js_doc: bool) -> Node {
     let mut current = file;
     loop {
         let mut child = Node::NIL;
@@ -1598,13 +1593,7 @@ impl CursorLevel {
 
 impl NodeAtPositionCursor {
     // Go: ast/utilities.go:2785 GetNodeAtPosition
-    fn node_at(
-        &mut self,
-        ast: &'static Ast,
-        file: Node,
-        position: i32,
-        include_js_doc: bool,
-    ) -> Node {
+    fn node_at(&mut self, ast: &Ast, file: Node, position: i32, include_js_doc: bool) -> Node {
         if position < self.last_position {
             // The skips may pass the node of a smaller position. Go has no
             // cursor and descends from the root for each position, so do
@@ -1675,7 +1664,7 @@ pub fn find_import_or_require(text: &str, start: i32) -> (i32, i32) {
 
 // Go: ast/utilities.go:2844 ForEachDynamicImportOrRequireCall
 pub fn for_each_dynamic_import_or_require_call(
-    ast: &'static Ast,
+    ast: &Ast,
     file: Node,
     include_type_space_imports: bool,
     require_string_literal_like_argument: bool,
@@ -1720,7 +1709,7 @@ mod node_at_position_cursor_tests {
     use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
     use crate::frontend::tspath::Path;
 
-    fn parse(ast: &'static Ast, name: &str, text: &'static str, kind: ScriptKind) -> Node {
+    fn parse(ast: &Ast, name: &str, text: &'static str, kind: ScriptKind) -> Node {
         parse_source_file(
             ast,
             &SourceFileParseOptions {
@@ -1738,7 +1727,7 @@ mod node_at_position_cursor_tests {
     /// position in order, and at every `import`/`require` word (the
     /// positions of `for_each_dynamic_import_or_require_call`, also in
     /// comments, strings and names), with and without JSDoc.
-    fn check(ast: &'static Ast, file: Node) {
+    fn check(ast: &Ast, file: Node) {
         let text = source_file_text(ast, file);
         let mut words = Vec::new();
         let (mut index, mut size) = find_import_or_require(&text, 0);
@@ -1764,7 +1753,7 @@ mod node_at_position_cursor_tests {
 
     #[test]
     fn the_cursor_finds_the_node_of_a_root_descent() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         // A wide type literal, as @redis/client `commands/index.d.ts`.
         let mut wide = String::from("// import require\ndeclare const _default: {\n");
         for i in 0..300 {
@@ -1843,7 +1832,7 @@ mod node_at_position_cursor_tests {
     /// `last_position` down fails (the followups33 skeptic's mutant CURS).
     #[test]
     fn a_smaller_position_gets_the_node_of_a_root_descent() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let mut wide = String::from("declare const _default: {\n");
         for i in 0..20 {
             wide += &format!("    m{i}: typeof import(\"./m{i}\");\n");
@@ -1872,7 +1861,7 @@ mod module_instance_state_tests {
 
     /// The state of namespace `O` in `body`, which goes in
     /// `declare const y: number; declare namespace O { ... }`.
-    fn state_of_o(ast: &'static Ast, body: &str) -> ModuleInstanceState {
+    fn state_of_o(ast: &Ast, body: &str) -> ModuleInstanceState {
         let text: &'static str =
             format!("export {{}};\ndeclare const y: number;\ndeclare namespace O {{\n{body}\n}}\n")
                 .leak();
@@ -1898,7 +1887,7 @@ mod module_instance_state_tests {
     /// (ancshare1 go-note, cases s1 to s4 and ladder m1).
     #[test]
     fn state_reads_shared_ancestor_arrays_like_go() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let non = ModuleInstanceState::NON_INSTANTIATED;
         let inst = ModuleInstanceState::INSTANTIATED;
         let cases = [

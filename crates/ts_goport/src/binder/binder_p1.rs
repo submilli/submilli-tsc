@@ -32,8 +32,8 @@ pub struct ExpandoAssignmentInfo {
 // `singleDeclarationsArena` are not needed: `FlowList` is a
 // `Vec<FlowNodeId>` and declaration lists are `Vec<Node>`. The last five
 // fields are Rust-only storage for data Go writes onto nodes and the file.
-pub struct Binder {
-    pub(crate) ast: &'static Ast,
+pub struct Binder<'a> {
+    pub(crate) ast: &'a Ast,
     pub file: Node,
     pub unreachable_flow: FlowNodeId,
 
@@ -59,7 +59,7 @@ pub struct Binder {
     pub symbol_count: i32,
     pub not_const_enum_only_modules: FxHashSet<SymbolId>,
     /// Go `symbolArena`. The program-wide symbol arena, moved in while binding.
-    pub symbols: SymbolArena,
+    pub symbols: SymbolArena<'static>,
     /// Go `flowNodeArena`. Flow nodes of this file, indexed by
     /// `FlowNodeId::local_index`.
     pub flow_nodes: Vec<FlowNode>,
@@ -387,9 +387,9 @@ pub struct BoundFile {
 /// Each file binds into its own arena with this, then the symbols move into
 /// the program arena (`BoundFile::remap`).
 pub fn bind_source_file_detached(
-    ast: &'static Ast,
+    ast: &Ast,
     file: Node,
-    symbols: &mut SymbolArena,
+    symbols: &mut SymbolArena<'static>,
 ) -> BoundFile {
     let file_index = file.file_index();
     let parser_flags =
@@ -502,9 +502,9 @@ impl BoundFile {
 }
 
 /// Rust-only accessors for data Go stores on nodes, symbols and flow nodes.
-impl Binder {
+impl<'a> Binder<'a> {
     /// A binder with every field at its zero value.
-    fn new(ast: &'static Ast) -> Self {
+    fn new(ast: &'a Ast) -> Self {
         Self {
             ast,
             file: Default::default(),
@@ -543,7 +543,7 @@ impl Binder {
     }
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     /// Go `symbol` field reads: `self.sym(s).flags`.
     pub fn sym(&self, symbol: SymbolId) -> &Symbol {
         self.symbols.sym(symbol)
@@ -762,7 +762,7 @@ impl Binder {
     }
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:132 newSymbol
     pub fn new_symbol(&mut self, flags: SymbolFlags, name: impl Into<Name>) -> SymbolId {
         self.symbol_count += 1;
@@ -1034,7 +1034,7 @@ impl Binder {
                     if attributes.is_some() {
                         return Name::from(format!(
                             "{INTERNAL_SYMBOL_NAME_PREFIX}\"{module_name}\"pattern@{}",
-                            get_node_id(attributes)
+                            get_node_id(self.ast, attributes)
                         ));
                     }
                 }
@@ -1258,7 +1258,7 @@ pub fn go_private_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> Op
     ))
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:378 declareModuleMember
     pub fn declare_module_member(
         &mut self,
@@ -1691,7 +1691,7 @@ impl Binder {
     }
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:577 bind
     pub fn bind(&mut self, node: Node) -> bool {
         if node.is_nil() {
@@ -2381,7 +2381,6 @@ mod tests {
     /// gives the output of a first bind.
     #[test]
     fn a_bind_that_is_not_installed_resets_the_node_records() {
-        let ast = Ast::registry();
         let dir = std::env::temp_dir().join(format!("ts_goport_bindonce2_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -2399,18 +2398,16 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let _scope = crate::core::enter_program(Some(program));
-        let file = program
-            .source_files(ast)
-            .find(|file| file.info.file_name.ends_with("/a.ts"))
-            .expect("a.ts is in the program")
-            .root;
+        let ast = program.ast();
+        let file = crate::program::source_files(&program)
+            .into_iter()
+            .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+            .expect("a.ts is in the program");
         let parsed = record_fields(ast, file.file_index());
         let bind = || bind_source_file_detached(ast, file, &mut SymbolArena::new_file());
 

@@ -495,10 +495,9 @@ pub struct TypeAndSymbolResults {
 }
 
 // Go: type_symbol_baseline.go:30 DoTypeAndSymbolBaseline
-// PORT: the program is the current one (see `CompilationResult::enter`).
 // A panic in one subtest is caught by `catch`, as Go `RecoverAndFail`.
 pub fn do_type_and_symbol_baseline(
-    ast: &'static Ast,
+    pool: &mut CheckerPool<'_>,
     baseline_path: &str,
     header: &str,
     all_files: &[TestFile],
@@ -521,7 +520,7 @@ pub fn do_type_and_symbol_baseline(
     // These types are equivalent, but depend on what order the compiler observed
     // certain parts of the program.
 
-    let full_walker = std::cell::RefCell::new(new_type_writer_walker(ast, has_error_baseline));
+    let full_walker = std::cell::RefCell::new(new_type_writer_walker(pool, has_error_baseline));
 
     let types = catch(
         &format!("Panic on creating type baseline for test {header}"),
@@ -620,7 +619,7 @@ fn is_type_baseline_node_reuse_line(line: &str) -> bool {
 fn check_baselines(
     baseline_path: &str,
     all_files: &[TestFile],
-    full_walker: &mut ts_goport::baseline::type_symbol::TypeWriterWalker,
+    full_walker: &mut ts_goport::baseline::type_symbol::TypeWriterWalker<'_, '_>,
     header: &str,
     opts: &Options,
     is_symbol_baseline: bool,

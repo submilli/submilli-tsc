@@ -4,7 +4,6 @@
 use crate::frontend::prelude::*;
 use rustc_hash::FxBuildHasher;
 use std::rc::Weak;
-use std::sync::Arc;
 
 // Go: filesparser.go:19 parseTask
 // PORT: Go `*parseTask` is shared by the root task list, sub task lists,
@@ -28,7 +27,7 @@ pub struct ParseTask {
     pub package_id: PackageId,
 
     pub metadata: SourceFileMetaData,
-    pub resolutions_in_file: ModeAwareCache<Arc<ResolvedModule>>,
+    pub resolutions_in_file: ModeAwareCache<Rc<ResolvedModule>>,
     pub resolutions_trace: Vec<DiagAndArgs>,
     pub type_resolutions_in_file: ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>,
     pub type_resolutions_trace: Vec<DiagAndArgs>,
@@ -295,9 +294,7 @@ pub struct FilesParser {
 // freed. Every task that has links is in `task_data_by_path` (only those
 // tasks load), so taking their links out lets the whole graph go
 // (`ParseTaskLinks`). On the dispatch thread of the LSP server that free
-// waits until the answer is sent (`gostd::local::drop_later`). A
-// one-program process does not drop the parser
-// (`with_loader_state_forgotten`).
+// waits until the answer is sent (`gostd::local::drop_later`).
 impl Drop for FilesParser {
     fn drop(&mut self) {
         crate::gostd::local::drop_later(Box::new(ParseTaskLinks(std::mem::take(
@@ -564,8 +561,8 @@ impl FilesParser {
 
         // PORT: the Go closure `collectFiles` is an explicit recursive
         // function over a struct that holds its captured variables.
-        struct Collector<'a> {
-            loader: &'a FileLoader,
+        struct Collector<'a, 'b> {
+            loader: &'a FileLoader<'b>,
             // PORT: Go `seen map[*parseTaskData]string` is keyed by pointer.
             // The key here is the `Rc` pointer of the task data, and the
             // value the index of its slot in `slots` (slots in the order
@@ -600,7 +597,7 @@ impl FilesParser {
             total_file_count: usize,
         }
 
-        impl Collector<'_> {
+        impl Collector<'_, '_> {
             /// The slot key of loaded task `t`: the pointer of its task
             /// data, Go's `seen` key. Only a task that `FilesParser::start`
             /// queued is loaded, and `start` sets its link
@@ -994,7 +991,7 @@ impl FilesParser {
             files: all_files,
             duplicate_source_files,
             files_by_path,
-            resolved_modules: Arc::new(resolved_modules),
+            resolved_modules,
             type_resolutions_in_file,
             source_file_meta_datas,
             source_files_found_searching_node_modules,
@@ -1013,7 +1010,7 @@ enum FileMapEntry {
     /// whether the load found it searching node_modules.
     File {
         path: Path,
-        resolutions: ModeAwareCache<Arc<ResolvedModule>>,
+        resolutions: ModeAwareCache<Rc<ResolvedModule>>,
         meta: SourceFileMetaData,
         found_searching_node_modules: bool,
     },
@@ -1027,7 +1024,7 @@ enum FileMapEntry {
 /// `sourceFilesFoundSearchingNodeModules`.
 #[derive(Default)]
 struct FileMaps {
-    resolved_modules: FxHashMap<Path, ModeAwareCache<Arc<ResolvedModule>>>,
+    resolved_modules: FxHashMap<Path, ModeAwareCache<Rc<ResolvedModule>>>,
     source_file_meta_datas: FxHashMap<Path, SourceFileMetaData>,
     source_files_found_searching_node_modules: FxHashSet<Path>,
 }

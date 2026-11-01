@@ -13,7 +13,7 @@ fn node_slice_element_or_nil(nodes: NodeSlice, index: usize) -> Node {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:9603 getEffectiveCheckNode
     pub fn get_effective_check_node(&mut self, argument: Node) -> Node {
         let flags = OuterExpressionKinds::OEK_PARENTHESES | OuterExpressionKinds::OEK_SATISFIES;
@@ -897,7 +897,7 @@ pub fn get_error_node_for_call_node(ast: &Ast, node: Node) -> Node {
     node
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:10075 getTypeArgumentArityError
     // PORT: Go `int` sentinels (math.MaxInt/MinInt) are kept as i64 locals.
     pub fn get_type_argument_arity_error(

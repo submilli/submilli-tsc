@@ -8,7 +8,7 @@ use crate::prelude::*;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:966 getInstanceType
     pub fn get_instance_type(&mut self, constructor_type: TypeId) -> TypeId {
         let prototype_property_type =
@@ -918,7 +918,7 @@ pub fn get_candidate_variable_declaration_initializer(ast: &Ast, node: Node) -> 
     Node::NIL
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // An evolving array type tracks the element types that have so far been seen in an
     // 'x.push(value)' or 'x[n] = value' operation along the control flow graph. Evolving
     // array types are ultimately converted into manifest array types (using getFinalArrayType)
@@ -1545,7 +1545,7 @@ pub static NON_DOTTED_NAME_CACHE_KEY: LazyLock<CacheHashKey> = LazyLock::new(|| 
     b.hash()
 });
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Return the flow cache key for a "dotted name" (i.e. a sequence of identifiers
     // separated by dots). The key consists of the id of the symbol referenced by the
     // leftmost identifier followed by zero or more property names separated by dots.
@@ -1600,7 +1600,7 @@ impl Checker {
                 }
                 if flow_container.is_some() {
                     b.write_byte(b'@');
-                    b.write_node(flow_container);
+                    b.write_node(self.ast, flow_container);
                 }
                 return true;
             }
@@ -1672,7 +1672,7 @@ impl Checker {
             | SyntaxKind::FunctionExpression
             | SyntaxKind::ArrowFunction
             | SyntaxKind::MethodDeclaration => {
-                b.write_node(node);
+                b.write_node(self.ast, node);
                 b.write_byte(b'#');
                 b.write_type(declared_type);
                 return true;
@@ -1803,7 +1803,7 @@ pub fn try_get_name_from_type(c: &Checker, t: TypeId) -> (String, bool) {
     (String::new(), false)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:1792 getDestructuringPropertyName
     pub fn get_destructuring_property_name(&mut self, node: Node) -> (Cow<'static, str>, bool) {
         let parent = node.parent(self.ast);

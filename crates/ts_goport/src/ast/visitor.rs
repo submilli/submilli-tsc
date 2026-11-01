@@ -98,21 +98,21 @@ impl<C> Clone for NodeVisitorHooks<'_, C> {
 // Go: ast/visitor.go:9 NodeVisitor
 /// Go `ast.NodeVisitor`.
 pub struct NodeVisitor<'a, C = ()> {
-    pub(crate) ast: &'static Ast,
+    pub(crate) ast: &'a Ast,
     /// Required. The callback used to visit a node. `None` is Go `nil`.
     pub visit: Option<VisitFn<'a, C>>,
     /// Required. The NodeFactory used to produce new nodes when passed to VisitEachChild.
     // PORT: Go stores `*NodeFactory`; `None` means the visitor's own default
     // factory (Go `&NodeFactory{}` in `NewNodeVisitor`). Read it with `factory()`.
-    pub factory: Option<&'a NodeFactory>,
-    default_factory: NodeFactory,
+    pub factory: Option<&'a NodeFactory<'a>>,
+    default_factory: NodeFactory<'a>,
     /// Hooks to be invoked when visiting a node.
     pub hooks: NodeVisitorHooks<'a, C>,
     /// The emit context whose visit methods stand in for the parameters,
     /// function body, iteration body, top-level statements and embedded
     /// statement hooks when those hooks are unset. It replaces five `Rc`
     /// closures that `EmitContext::new_node_visitor` allocated per visitor.
-    pub emit_context: Option<&'a crate::printer::EmitContext>,
+    pub emit_context: Option<&'a crate::printer::EmitContext<'a>>,
     /// PORT: state that Go callbacks capture. See the module comment.
     pub ctx: C,
 }
@@ -124,9 +124,9 @@ pub type Visitor<'a, C = ()> = NodeVisitor<'a, C>;
 // PORT: Go takes a nilable func; set `visit` to `None` after creation for a
 // nil callback. `ctx` is the callback state (see the module comment).
 pub fn new_node_visitor<'a, C>(
-    ast: &'static Ast,
+    ast: &'a Ast,
     visit: impl Fn(Node, &mut NodeVisitor<'a, C>) -> Node + 'a,
-    factory: Option<&'a NodeFactory>,
+    factory: Option<&'a NodeFactory<'a>>,
     hooks: NodeVisitorHooks<'a, C>,
     ctx: C,
 ) -> NodeVisitor<'a, C> {
@@ -143,9 +143,9 @@ pub fn new_node_visitor<'a, C>(
 
 /// As `new_node_visitor`, with a borrowed callback (no allocation).
 pub fn new_node_visitor_ref<'a, C>(
-    ast: &'static Ast,
+    ast: &'a Ast,
     visit: &'a (dyn Fn(Node, &mut NodeVisitor<'a, C>) -> Node + 'a),
-    factory: Option<&'a NodeFactory>,
+    factory: Option<&'a NodeFactory<'a>>,
     hooks: NodeVisitorHooks<'a, C>,
     ctx: C,
 ) -> NodeVisitor<'a, C> {
@@ -180,7 +180,7 @@ pub fn syntax_list_children(ast: &Ast, node: Node) -> Vec<Node> {
 impl<'a, C> NodeVisitor<'a, C> {
     /// Go `v.Factory`.
     #[must_use]
-    pub fn factory(&self) -> &NodeFactory {
+    pub fn factory(&self) -> &NodeFactory<'a> {
         self.factory.unwrap_or(&self.default_factory)
     }
 
@@ -417,7 +417,7 @@ impl<'a, C> NodeVisitor<'a, C> {
 /// The `NodeVisitor` methods that the `visit_each_child_*` functions call:
 /// `factory` and the Go unexported, hook-aware methods.
 trait ChildVisitor {
-    fn factory(&self) -> &NodeFactory;
+    fn factory(&self) -> &NodeFactory<'_>;
     fn visit_node_hooked(&mut self, node: Node) -> Node;
     fn visit_embedded_statement_hooked(&mut self, node: Node) -> Node;
     fn visit_iteration_body(&mut self, node: Node) -> Node;
@@ -430,7 +430,7 @@ trait ChildVisitor {
 }
 
 impl<C> ChildVisitor for NodeVisitor<'_, C> {
-    fn factory(&self) -> &NodeFactory {
+    fn factory(&self) -> &NodeFactory<'_> {
         NodeVisitor::factory(self)
     }
 

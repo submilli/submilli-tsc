@@ -11,7 +11,6 @@ use super::factory::NodeFactory;
 use super::helpers::EmitHelper;
 use super::types::{EmitFlags, GeneratedIdentifierFlags};
 use super::utilities::{find_span_end, find_span_end_with_emit_context};
-use std::cell::OnceCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Go `*EmitHelper`. Go compares helpers by pointer.
@@ -25,14 +24,16 @@ pub type EmitHelperRef = &'static EmitHelper;
 // PORT: Go mutates the context through a pointer that many objects share.
 // Here the context is shared as `Rc<EmitContext>`, so each field is a
 // `RefCell`. Methods never hold a borrow across a factory or visitor call.
-pub struct EmitContext {
-    pub(crate) ast: &'static Ast,
+pub struct EmitContext<'a> {
+    pub(crate) ast: &'a Ast,
+    /// The binder symbols of the program, when the context has one.
+    pub(crate) symbols: Option<&'a SymbolArena<'a>>,
     /// Go `Factory`. Required. The NodeFactory to use to create new nodes.
     // PORT: the printer factory holds a `Weak<EmitContext>` and the context
-    // holds the factory, as in Go. The factory is set once after the `Rc`
-    // exists (see `new_emit_context`). The `Weak` breaks the cycle, so a
-    // context is freed with its last `Rc`.
-    pub(crate) factory: EmitContextFactory,
+    // holds the factory, as in Go. The `Weak` breaks the cycle, so a context
+    // is freed with its last `Rc`. `new_emit_context` makes the two together,
+    // so no cell is needed and `EmitContext<'a>` is covariant in `'a`.
+    pub(crate) factory: NodeFactory<'a>,
     pub(crate) auto_generate: RefCell<FxHashMap<Node, AutoGenerateInfo>>,
     pub(crate) text_source: RefCell<FxHashMap<Node, Node>>,
     pub(crate) original: RefCell<Originals>,
@@ -62,36 +63,37 @@ pub(crate) struct VarScope {
     pub(crate) initialization_statements: Vec<Node>,
 }
 
-/// Go `EmitContext.Factory`. Set once by `new_emit_context`; it derefs to the
-/// printer `NodeFactory`, so `c.factory.new_x(..)` reads like Go.
-#[derive(Default)]
-pub struct EmitContextFactory(OnceCell<NodeFactory>);
-
-impl std::ops::Deref for EmitContextFactory {
-    type Target = NodeFactory;
-
-    fn deref(&self) -> &NodeFactory {
-        self.0.get().expect("EmitContext has no Factory")
-    }
-}
-
 // Go: printer/emitcontext.go:44 NewEmitContext
 #[must_use]
-pub fn new_emit_context(ast: &'static Ast) -> Rc<EmitContext> {
-    let c = Rc::new(EmitContext::new(ast));
-    let factory = NodeFactory::new(ast, &c);
-    if c.factory.0.set(factory).is_err() {
-        unreachable!("EmitContext factory set twice");
-    }
-    c
+pub fn new_emit_context(ast: &Ast) -> Rc<EmitContext<'_>> {
+    new_emit_context_in(ast, None)
 }
 
-impl EmitContext {
-    /// A context with every field at its zero value.
-    fn new(ast: &'static Ast) -> Self {
+/// `new_emit_context` of a bound program: the name generator reads the locals
+/// of its files in `symbols` (`is_unique_local_name`).
+#[must_use]
+pub fn new_emit_context_with_symbols<'a>(
+    ast: &'a Ast,
+    symbols: &'a SymbolArena<'a>,
+) -> Rc<EmitContext<'a>> {
+    new_emit_context_in(ast, Some(symbols))
+}
+
+fn new_emit_context_in<'a>(
+    ast: &'a Ast,
+    symbols: Option<&'a SymbolArena<'a>>,
+) -> Rc<EmitContext<'a>> {
+    Rc::new_cyclic(|context| EmitContext::new(ast, symbols, NodeFactory::new(ast, context)))
+}
+
+impl<'a> EmitContext<'a> {
+    /// A context with `symbols`, `factory` and every other field at its zero
+    /// value.
+    fn new(ast: &'a Ast, symbols: Option<&'a SymbolArena<'a>>, factory: NodeFactory<'a>) -> Self {
         Self {
             ast,
-            factory: Default::default(),
+            symbols,
+            factory,
             auto_generate: Default::default(),
             text_source: Default::default(),
             original: Default::default(),
@@ -106,7 +108,7 @@ impl EmitContext {
 
     /// Go `c.Factory`.
     #[must_use]
-    pub fn factory(&self) -> &NodeFactory {
+    pub fn factory(&self) -> &NodeFactory<'a> {
         &self.factory
     }
 
@@ -140,11 +142,11 @@ impl EmitContext {
     // `'a` in `emit_context` and calls it when those hooks are unset, so no
     // hook closure is allocated. The visitor factory is
     // `c.Factory.AsNodeFactory()`, the `ast` factory inside the printer one.
-    pub fn new_node_visitor<'a, C>(
-        &'a self,
-        visit: impl Fn(Node, &mut NodeVisitor<'a, C>) -> Node + 'a,
+    pub fn new_node_visitor<'t, C>(
+        &'t self,
+        visit: impl Fn(Node, &mut NodeVisitor<'t, C>) -> Node + 't,
         ctx: C,
-    ) -> NodeVisitor<'a, C> {
+    ) -> NodeVisitor<'t, C> {
         let mut visitor = new_node_visitor(
             self.ast,
             visit,
@@ -157,11 +159,11 @@ impl EmitContext {
     }
 
     /// As `new_node_visitor`, with a borrowed callback (no allocation).
-    pub fn new_node_visitor_ref<'a, C>(
-        &'a self,
-        visit: &'a (dyn Fn(Node, &mut NodeVisitor<'a, C>) -> Node + 'a),
+    pub fn new_node_visitor_ref<'t, C>(
+        &'t self,
+        visit: &'t (dyn Fn(Node, &mut NodeVisitor<'t, C>) -> Node + 't),
         ctx: C,
-    ) -> NodeVisitor<'a, C> {
+    ) -> NodeVisitor<'t, C> {
         let mut visitor = crate::ast::visitor::new_node_visitor_ref(
             self.ast,
             visit,
@@ -882,7 +884,7 @@ fn append_helper_if_unique(helpers: &mut Vec<EmitHelperRef>, helper: EmitHelperR
     }
 }
 
-impl EmitContext {
+impl<'a> EmitContext<'a> {
     // Go: printer/emitcontext.go:555 EmitFlags
     #[must_use]
     pub fn emit_flags(&self, node: Node) -> EmitFlags {
@@ -1808,7 +1810,7 @@ impl EmitNodes {
     }
 }
 
-impl EmitContext {
+impl<'a> EmitContext<'a> {
     /// Drops the emit nodes and original links of the freed nodes of a
     /// to-string call (slot index `ranges` from
     /// `ast::synthetic::exit_print_scope`). Their handles are never given

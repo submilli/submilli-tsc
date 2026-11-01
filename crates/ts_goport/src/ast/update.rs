@@ -12,16 +12,16 @@ use crate::prelude::*;
 // Go: ast/ast.go:62 NodeFactoryHooks
 /// Go `ast.NodeFactoryHooks`. The printer's `EmitContext` sets them.
 #[derive(Clone, Default)]
-pub struct NodeFactoryHooks {
+pub struct NodeFactoryHooks<'a> {
     /// Hooks the creation of a node.
-    pub on_create: Option<Rc<dyn Fn(Node)>>,
+    pub on_create: Option<Rc<dyn Fn(Node) + 'a>>,
     /// Hooks the updating of a node: `(updated, original)`.
-    pub on_update: Option<Rc<dyn Fn(Node, Node)>>,
+    pub on_update: Option<Rc<dyn Fn(Node, Node) + 'a>>,
     /// Hooks the cloning of a node: `(updated, original)`.
-    pub on_clone: Option<Rc<dyn Fn(Node, Node)>>,
+    pub on_clone: Option<Rc<dyn Fn(Node, Node) + 'a>>,
 }
 
-impl std::fmt::Debug for NodeFactoryHooks {
+impl std::fmt::Debug for NodeFactoryHooks<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NodeFactoryHooks")
             .field("on_create", &self.on_create.is_some())
@@ -45,7 +45,7 @@ pub fn update_node(ast: &Ast, updated: Node, original: Node, hooks: &NodeFactory
     updated
 }
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: ast/ast_generated.go:731 UpdateQualifiedName
     pub fn update_qualified_name(&self, node: Node, left: Node, right: Node) -> Node {
         if left != node.left(self.ast) || right != node.right(self.ast) {

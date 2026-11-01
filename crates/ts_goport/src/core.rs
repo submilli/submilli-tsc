@@ -5,7 +5,8 @@
 
 use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-use std::sync::Arc;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// `IndexMap` with the Fx hasher. Keys are small ids or short names, so Fx
 /// is faster than SipHash. Iteration order is still insertion order.
@@ -1026,13 +1027,9 @@ mod intern {
 /// `Symbol::declarations` (Go `[]*ast.Node`). An empty list allocates
 /// nothing and a single declaration is stored inline. Longer lists share one
 /// `Vec` between clones; the first write copies it, so each symbol still owns
-/// its own list, like a Go slice that is copied before an append. Program
-/// symbols keep longer lists in a leaked `Vec` (`make_static`), with the same
-/// copy on the first write.
-// PERF (memper1): every list is behind a thin pointer, so a `Declarations`
-// is 16 bytes and a `Symbol` 56 (a leaked `&'static [Node]` made both 8
-// bytes larger). A static list reads through its `Vec` header, as a shared
-// list reads through its `Arc`.
+/// its own list, like a Go slice that is copied before an append.
+// PERF (memper1): a list is behind a thin pointer, so a `Declarations` is 16
+// bytes and a `Symbol` 56.
 #[derive(Clone, Default)]
 pub struct Declarations(DeclarationList);
 
@@ -1041,8 +1038,7 @@ enum DeclarationList {
     #[default]
     Empty,
     One(Node),
-    Many(Arc<Vec<Node>>),
-    Static(&'static Vec<Node>),
+    Many(Rc<Vec<Node>>),
 }
 
 impl Declarations {
@@ -1058,28 +1054,9 @@ impl Declarations {
         match &mut self.0 {
             DeclarationList::Empty => self.0 = DeclarationList::One(node),
             DeclarationList::One(first) => {
-                self.0 = DeclarationList::Many(Arc::new(vec![*first, node]));
+                self.0 = DeclarationList::Many(Rc::new(vec![*first, node]));
             }
-            DeclarationList::Many(list) => Arc::make_mut(list).push(node),
-            DeclarationList::Static(list) => {
-                let mut owned = Vec::with_capacity(list.len() + 1);
-                owned.extend_from_slice(*list);
-                owned.push(node);
-                self.0 = DeclarationList::Many(Arc::new(owned));
-            }
-        }
-    }
-
-    /// Moves a `Many` list into a leaked `Vec`. Call it only for symbols
-    /// that live until exit (program symbols, like the AST).
-    // PERF: a clone of a `Static` list copies a pointer. A clone of a `Many`
-    // list changes a reference count that the checker threads share
-    // (`instantiate_symbol`, `clone_symbol`, member code).
-    fn make_static(&mut self) {
-        if matches!(self.0, DeclarationList::Many(_)) {
-            if let DeclarationList::Many(list) = std::mem::take(&mut self.0) {
-                self.0 = DeclarationList::Static(Box::leak(Box::new(Arc::unwrap_or_clone(list))));
-            }
+            DeclarationList::Many(list) => Rc::make_mut(list).push(node),
         }
     }
 }
@@ -1092,22 +1069,17 @@ impl std::ops::Deref for Declarations {
             DeclarationList::Empty => &[],
             DeclarationList::One(node) => std::slice::from_ref(node),
             DeclarationList::Many(list) => list,
-            DeclarationList::Static(list) => list,
         }
     }
 }
 
 impl std::ops::DerefMut for Declarations {
     fn deref_mut(&mut self) -> &mut [Node] {
-        if let DeclarationList::Static(list) = self.0 {
-            // The first write copies the list, so the symbol owns it.
-            self.0 = DeclarationList::Many(Arc::new(list.to_vec()));
-        }
+        // The first write to a shared list copies it, so the symbol owns it.
         match &mut self.0 {
             DeclarationList::Empty => &mut [],
             DeclarationList::One(node) => std::slice::from_mut(node),
-            DeclarationList::Many(list) => Arc::make_mut(list).as_mut_slice(),
-            DeclarationList::Static(_) => unreachable!("static list was just copied"),
+            DeclarationList::Many(list) => Rc::make_mut(list).as_mut_slice(),
         }
     }
 }
@@ -1123,7 +1095,7 @@ impl From<Vec<Node>> for Declarations {
         Declarations(match v.as_slice() {
             [] => DeclarationList::Empty,
             [node] => DeclarationList::One(*node),
-            _ => DeclarationList::Many(Arc::new(v)),
+            _ => DeclarationList::Many(Rc::new(v)),
         })
     }
 }
@@ -1133,8 +1105,7 @@ impl From<Declarations> for Vec<Node> {
         match d.0 {
             DeclarationList::Empty => Vec::new(),
             DeclarationList::One(node) => vec![node],
-            DeclarationList::Many(list) => Arc::unwrap_or_clone(list),
-            DeclarationList::Static(list) => list.to_vec(),
+            DeclarationList::Many(list) => Rc::unwrap_or_clone(list),
         }
     }
 }
@@ -1204,10 +1175,10 @@ const _: () = assert!(std::mem::size_of::<Symbol>() == 56);
 /// A growable array split into fixed-size chunks. Index `i` is value
 /// `i % COW_CHUNK_LEN` of chunk `i / COW_CHUNK_LEN`. The values after the last
 /// chunk are the tail, one `Vec` of at most one chunk. A chunk is owned by
-/// this array, static (a chunk that lives until exit, `freeze_from`) or a gap
-/// of an interleaved array, which holds nothing. The first write to a static
-/// chunk copies it. A read at or above the length panics (index out of
-/// bounds), as a `Vec` read does.
+/// this array, shared (a chunk of the binder array that a checker copy borrows
+/// for `'a`, `for_checker`) or a gap of an interleaved array, which holds
+/// nothing. The first write to a shared chunk copies it. A read at or above the
+/// length panics (index out of bounds), as a `Vec` read does.
 ///
 /// Interleaved arrays (`new_interleaved`): the binder arena of a program puts
 /// its values in the even chunks only, and a checker copy of it
@@ -1217,7 +1188,7 @@ const _: () = assert!(std::mem::size_of::<Symbol>() == 56);
 /// checker copy, the binder chunk that held the copy's last values is an
 /// owned chunk padded with default values: its indexes after those values
 /// read as default.
-// PERF: an owned or static chunk is a fixed array behind a thin pointer at
+// PERF: an owned or shared chunk is a fixed array behind a thin pointer at
 // the same place in the chunk entry, so `get` of one is one bounds test (the
 // chunk list), one kind test and one load, with no branch between the two
 // kinds and no pointer hop. A read of the tail is one bounds test more (its
@@ -1226,8 +1197,8 @@ const _: () = assert!(std::mem::size_of::<Symbol>() == 56);
 // PERF (apisym1c): the parity is in the index, so `get` does not select a
 // part (a second array cost 0.8 to 2.5 percent instructions in a check).
 #[derive(Debug)]
-pub struct CowChunks<T: 'static> {
-    chunks: Vec<Chunk<T>>,
+pub struct CowChunks<'a, T: 'static> {
+    chunks: Vec<Chunk<'a, T>>,
     /// The values from index `chunks.len() * COW_CHUNK_LEN` on.
     tail: Vec<T>,
     len: usize,
@@ -1241,10 +1212,10 @@ const COW_CHUNK_MASK: usize = COW_CHUNK_LEN - 1;
 
 type ChunkValues<T> = [T; COW_CHUNK_LEN];
 
-#[derive(Clone, Debug)]
-enum Chunk<T: 'static> {
+#[derive(Debug)]
+enum Chunk<'a, T: 'static> {
     /// Read in place (`get` tests for this kind once). Always full.
-    Fixed(Fixed<T>),
+    Fixed(Fixed<'a, T>),
     /// An odd chunk of an interleaved array, or an even chunk of a checker
     /// copy past the binder values. It holds nothing.
     Gap,
@@ -1252,16 +1223,16 @@ enum Chunk<T: 'static> {
 
 // PERF: the two kinds keep the pointer at the same place, so `get` reads
 // both with one load and no branch.
-#[derive(Clone, Debug)]
-enum Fixed<T: 'static> {
+#[derive(Debug)]
+enum Fixed<'a, T: 'static> {
     Owned(Box<ChunkValues<T>>),
-    /// A leaked full chunk (`CowChunks::freeze_from`).
-    Static(&'static ChunkValues<T>),
+    /// A full chunk of the binder array (`CowChunks::for_checker`).
+    Shared(&'a ChunkValues<T>),
 }
 
 /// An owned chunk of `values`, which must be exactly `COW_CHUNK_LEN`. No
 /// copy when their capacity is one chunk.
-fn full_chunk<T>(values: Vec<T>) -> Chunk<T> {
+fn full_chunk<'a, T>(values: Vec<T>) -> Chunk<'a, T> {
     let values: Box<ChunkValues<T>> = values
         .into_boxed_slice()
         .try_into()
@@ -1269,18 +1240,29 @@ fn full_chunk<T>(values: Vec<T>) -> Chunk<T> {
     Chunk::Fixed(Fixed::Owned(values))
 }
 
-impl<T> Fixed<T> {
+impl<T> Fixed<'_, T> {
     #[inline(always)]
     fn values(&self) -> &ChunkValues<T> {
         match self {
             Fixed::Owned(values) => values,
-            Fixed::Static(values) => values,
+            Fixed::Shared(values) => values,
         }
     }
 }
 
-impl<T: Clone> Chunk<T> {
-    /// Value `k` for a write. Copies a static chunk first.
+impl<T> Chunk<'_, T> {
+    /// This chunk for a checker copy: shared with this array, whatever its
+    /// kind here. A gap stays a gap.
+    fn shared(&self) -> Chunk<'_, T> {
+        match self {
+            Chunk::Fixed(fixed) => Chunk::Fixed(Fixed::Shared(fixed.values())),
+            Chunk::Gap => Chunk::Gap,
+        }
+    }
+}
+
+impl<T: Clone> Chunk<'_, T> {
+    /// Value `k` for a write. Copies a shared chunk first.
     #[inline]
     fn value_mut(&mut self, k: usize) -> &mut T {
         if !matches!(self, Chunk::Fixed(Fixed::Owned(_))) {
@@ -1292,13 +1274,13 @@ impl<T: Clone> Chunk<T> {
         }
     }
 
-    /// `value_mut` of a chunk that is not owned: a static chunk becomes
+    /// `value_mut` of a chunk that is not owned: a shared chunk becomes
     /// owned.
     #[cold]
     #[inline(never)]
     fn take_back_value(&mut self, k: usize) -> &mut T {
         *self = match std::mem::replace(self, Chunk::Gap) {
-            Chunk::Fixed(Fixed::Static(values)) => full_chunk(values.to_vec()),
+            Chunk::Fixed(Fixed::Shared(values)) => full_chunk(values.to_vec()),
             Chunk::Fixed(Fixed::Owned(values)) => Chunk::Fixed(Fixed::Owned(values)),
             Chunk::Gap => panic!("write to a gap chunk"),
         };
@@ -1308,17 +1290,17 @@ impl<T: Clone> Chunk<T> {
         }
     }
 
-    /// The values, moved out (or copied from a static chunk).
+    /// The values, moved out (or copied from a shared chunk).
     fn into_values(self) -> Vec<T> {
         match self {
             Chunk::Fixed(Fixed::Owned(values)) => Vec::from(values as Box<[T]>),
-            Chunk::Fixed(Fixed::Static(values)) => values.to_vec(),
+            Chunk::Fixed(Fixed::Shared(values)) => values.to_vec(),
             Chunk::Gap => Vec::new(),
         }
     }
 }
 
-impl<T: Clone> CowChunks<T> {
+impl<'a, T: Clone> CowChunks<'a, T> {
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -1458,7 +1440,7 @@ impl<T: Clone> CowChunks<T> {
         panic!("read of index {i}, in a gap chunk")
     }
 
-    /// Copies a static chunk first.
+    /// Copies a shared chunk first.
     #[inline]
     pub fn get_mut(&mut self, i: usize) -> &mut T {
         let tail_start = self.tail_start();
@@ -1468,22 +1450,9 @@ impl<T: Clone> CowChunks<T> {
         }
     }
 
-    /// Leaks the owned chunks from index `from` on, so a checker copy
-    /// (`for_checker`) shares them with no copy and no reference count. Only
-    /// for values that live until exit. A later write to one copies it
-    /// (`Chunk::value_mut`) and leaves the leaked chunk. The tail stays owned
-    /// until it is full.
-    pub fn freeze_from(&mut self, from: usize) {
+    /// Makes a full tail a chunk, so a checker copy (`for_checker`) shares it.
+    pub fn seal(&mut self) {
         self.seal_full_tail();
-        for chunk in self.chunks.iter_mut().skip(from >> COW_CHUNK_SHIFT) {
-            if matches!(chunk, Chunk::Fixed(Fixed::Owned(_))) {
-                let Chunk::Fixed(Fixed::Owned(values)) = std::mem::replace(chunk, Chunk::Gap)
-                else {
-                    unreachable!("chunk was just tested")
-                };
-                *chunk = Chunk::Fixed(Fixed::Static(Box::leak(values)));
-            }
-        }
     }
 
     /// Moves the values from index `skip` on into chunks for `append_aligned`
@@ -1491,14 +1460,14 @@ impl<T: Clone> CowChunks<T> {
     /// order. The chunks start where the chunks of that array start, so the
     /// append moves whole chunks and moves no value, except the values that
     /// fill a partial tail there (`head`).
-    // PERF: a bind thread does the id remap (`f`) and the moves here, so
-    // the loading thread only appends chunks (`SymbolArena::append_file_arena`).
+    // PERF: the id remap (`f`) and the moves are here, so a join only appends
+    // chunks (`SymbolArena::append_file_arena`).
     pub fn into_aligned(
         mut self,
         skip: usize,
         at: usize,
         mut f: impl FnMut(&mut T),
-    ) -> AlignedChunks<T> {
+    ) -> AlignedChunks<'a, T> {
         debug_assert!(!self.interleaved, "a file arena is not interleaved");
         let len = self.len.saturating_sub(skip);
         let room = (COW_CHUNK_LEN - (at & COW_CHUNK_MASK)) & COW_CHUNK_MASK;
@@ -1544,7 +1513,7 @@ impl<T: Clone> CowChunks<T> {
     /// Appends the values of `aligned`, which `into_aligned` made for the
     /// current length (`dense_len`). In an interleaved array a gap follows
     /// each of its chunks.
-    pub fn append_aligned(&mut self, aligned: AlignedChunks<T>) {
+    pub fn append_aligned(&mut self, aligned: AlignedChunks<'a, T>) {
         assert_eq!(
             self.dense_len(),
             aligned.at,
@@ -1594,7 +1563,7 @@ impl<T: Clone> CowChunks<T> {
 
 /// An owned chunk that holds `values` (at most one chunk) and default
 /// values after them (see `CowChunks`).
-fn padded_chunk<T: Clone + Default>(values: &[T]) -> Chunk<T> {
+fn padded_chunk<'a, T: Clone + Default>(values: &[T]) -> Chunk<'a, T> {
     let mut padded = Vec::with_capacity(COW_CHUNK_LEN);
     padded.extend_from_slice(values);
     padded.resize_with(COW_CHUNK_LEN, T::default);
@@ -1602,16 +1571,16 @@ fn padded_chunk<T: Clone + Default>(values: &[T]) -> Chunk<T> {
 }
 
 // apisym1c: the checker copies of a binder arena.
-impl<T: Clone + Default> CowChunks<T> {
-    /// A checker copy of this interleaved binder array. It shares the static
-    /// chunks, copies the owned ones, holds the tail as an owned chunk padded
-    /// with default values, and pushes its own values from the next odd chunk
-    /// on.
+impl<T: Clone + Default> CowChunks<'_, T> {
+    /// A checker copy of this interleaved binder array. It shares the chunks,
+    /// which it borrows, so a copy costs no value and no reference count. It
+    /// holds the tail as an owned chunk padded with default values, and pushes
+    /// its own values from the next odd chunk on.
     #[must_use]
-    pub fn for_checker(&self) -> CowChunks<T> {
+    pub fn for_checker(&self) -> CowChunks<'_, T> {
         debug_assert!(self.interleaved, "a checker copies a binder array");
         let mut chunks = Vec::with_capacity(self.chunks.len() + 2);
-        chunks.extend(self.chunks.iter().cloned());
+        chunks.extend(self.chunks.iter().map(Chunk::shared));
         if !self.tail.is_empty() {
             chunks.push(padded_chunk(&self.tail));
         }
@@ -1631,15 +1600,15 @@ impl<T: Clone + Default> CowChunks<T> {
 /// index `at`: the values that fill the partial tail at `at`, then whole
 /// chunks and the values after them (the new tail).
 #[derive(Debug)]
-pub struct AlignedChunks<T: 'static> {
+pub struct AlignedChunks<'a, T: 'static> {
     at: usize,
     len: usize,
     head: Vec<T>,
-    chunks: Vec<Chunk<T>>,
+    chunks: Vec<Chunk<'a, T>>,
     tail: Vec<T>,
 }
 
-impl<T: Clone> Default for CowChunks<T> {
+impl<T: Clone> Default for CowChunks<'_, T> {
     fn default() -> Self {
         Self::new()
     }
@@ -1659,7 +1628,7 @@ mod chunk_tests {
     }
 
     // A read at or above the length panics, as a `Vec` read does: in the
-    // tail with no chunk, in the tail after chunks, and after a static chunk.
+    // tail with no chunk and in the tail after chunks.
     #[test]
     fn reads_at_or_above_the_length_panic() {
         let read = |values: &CowChunks<usize>, index: usize| {
@@ -1672,7 +1641,6 @@ mod chunk_tests {
         assert!(!read(&values, 299) && read(&values, 300) && read(&values, 511));
 
         push_to(&mut values, 600);
-        values.freeze_from(0);
         assert!(!read(&values, 599) && read(&values, 600) && read(&values, 767));
         *values.get_mut(10) = 2;
         assert_eq!((*values.get(10), values.len()), (2, 600));
@@ -1746,7 +1714,6 @@ mod chunk_tests {
     fn a_checker_copy_makes_its_own_values_in_the_odd_chunks() {
         let mut binder = CowChunks::new_interleaved();
         let bound = push_indexes(&mut binder, 300);
-        binder.freeze_from(0);
         let mut checker = binder.for_checker();
         let own: Vec<usize> = (0..300)
             .map(|n| {
@@ -1770,6 +1737,102 @@ mod chunk_tests {
         }
         for (n, &index) in own.iter().enumerate() {
             assert_eq!(*checker.get(index), 10_000 + n, "own {index}");
+        }
+    }
+
+    // A checker copy borrows the binder chunks, so they go with the binder
+    // array and not with a copy; what a copy owns goes with it.
+    #[test]
+    fn binder_chunks_are_freed_with_the_binder_array() {
+        #[derive(Clone, Default)]
+        struct Held(Option<Rc<()>>);
+        let value = Rc::new(());
+        let mut binder: CowChunks<'_, Held> = CowChunks::new_interleaved();
+        for _ in 0..2 * COW_CHUNK_LEN + 10 {
+            binder.push(Held(Some(Rc::clone(&value))));
+        }
+        binder.seal();
+        let held = Rc::strong_count(&value);
+        {
+            let mut checker = binder.for_checker();
+            assert_eq!(
+                Rc::strong_count(&value),
+                held + 10,
+                "a copy shares the chunks and copies the tail"
+            );
+            *checker.get_mut(0) = Held::default();
+            assert_eq!(
+                Rc::strong_count(&value),
+                held + 10 + COW_CHUNK_LEN - 1,
+                "a write copies the chunk"
+            );
+        }
+        assert_eq!(Rc::strong_count(&value), held, "a copy drops what it owns");
+        drop(binder);
+        assert_eq!(Rc::strong_count(&value), 1, "the array frees its chunks");
+    }
+
+    /// A handle on the list of `declarations`, which has more than one.
+    fn list_of(declarations: &Declarations) -> Rc<Vec<Node>> {
+        match &declarations.0 {
+            DeclarationList::Many(list) => Rc::clone(list),
+            _ => panic!("a list of more than one declaration"),
+        }
+    }
+
+    // A list of more than one declaration goes with the arena that holds it;
+    // a checker copy shares it and copies it on its first write.
+    #[test]
+    fn declaration_lists_are_freed_with_their_arena() {
+        let mut binder = SymbolArena::new();
+        let symbol = binder.new_symbol(SymbolFlags::NONE, "s");
+        for _ in 0..2 {
+            binder.sym_mut(symbol).declarations.push(Node::NIL);
+        }
+        let list = list_of(&binder.sym(symbol).declarations);
+        assert_eq!(Rc::strong_count(&list), 2, "the arena and this test");
+        {
+            // The symbol is in the binder's tail, which a copy holds a copy of.
+            let mut checker = binder.for_checker();
+            assert_eq!(Rc::strong_count(&list), 3, "a copy shares the list");
+            let copy = checker.sym(symbol).declarations.clone();
+            assert_eq!(Rc::strong_count(&list), 4, "a clone shares the list");
+            drop(copy);
+            checker.sym_mut(symbol).declarations.push(Node::NIL);
+            assert_eq!(checker.sym(symbol).declarations.len(), 3);
+        }
+        assert_eq!(binder.sym(symbol).declarations.len(), 2, "a write copies");
+        drop(binder);
+        assert_eq!(Rc::strong_count(&list), 1, "the arena frees its lists");
+    }
+
+    // A file arena's lists move to the array it joins and go with that array:
+    // the path every bound program takes.
+    #[test]
+    fn declaration_lists_of_a_file_arena_are_freed_with_the_array_it_joins() {
+        let mut file = SymbolArena::new_file();
+        // The first symbol joins through the head that fills the binder's
+        // first chunk; the second, a chunk on, in a chunk that moves whole.
+        let symbols: Vec<SymbolId> = (0..3 * COW_CHUNK_LEN)
+            .map(|_| file.new_symbol(SymbolFlags::NONE, "s"))
+            .collect();
+        let symbols = [symbols[0], symbols[COW_CHUNK_LEN]];
+        let lists = symbols.map(|symbol| {
+            for _ in 0..2 {
+                file.sym_mut(symbol).declarations.push(Node::NIL);
+            }
+            list_of(&file.sym(symbol).declarations)
+        });
+        let mut binder = SymbolArena::new();
+        let offsets = binder.append_file_arena(file);
+        for (symbol, list) in symbols.into_iter().zip(&lists) {
+            assert_eq!(Rc::strong_count(list), 2, "the join moves the list");
+            let joined = &binder.sym(offsets.symbol(symbol)).declarations;
+            assert!(Rc::ptr_eq(list, &list_of(joined)));
+        }
+        drop(binder);
+        for list in &lists {
+            assert_eq!(Rc::strong_count(list), 1, "the array frees the list");
         }
     }
 
@@ -2137,10 +2200,9 @@ impl Table {
 /// own (`program::bind_all`), and each checker starts from a copy
 /// (`for_checker`), so binder ids stay valid and checker (transient) symbols
 /// stay private to that checker. The copy shares the binder's symbol and table
-/// chunks; a checker copies a chunk only when it first writes to it. The
-/// binder writes without atomic operations and then publishes what it wrote,
-/// so the copy copies at most the last chunk: the full chunks leak
-/// (`freeze_since`), because the symbols of a program live until exit.
+/// chunks, which it borrows for `'a`; a checker copies a chunk only when it
+/// first writes to it. The binder arena of a program owns its chunks, and a
+/// checker holds a copy for less long, so the program's drop frees them.
 ///
 /// apisym1c: a binder arena and its copies are interleaved
 /// (`CowChunks::new_interleaved`): binder symbols and tables are in the even
@@ -2150,9 +2212,9 @@ impl Table {
 /// A file arena (`new_file`) is not interleaved: its ids move to binder ids
 /// when it joins (`ArenaOffsets`).
 #[derive(Debug)]
-pub struct SymbolArena {
-    symbols: CowChunks<Symbol>,
-    tables: CowChunks<Table>,
+pub struct SymbolArena<'a> {
+    symbols: CowChunks<'a, Symbol>,
+    tables: CowChunks<'a, Table>,
     /// Where `crate::ast::get_symbol_id` keeps the ids of these symbols.
     ids: SymbolIds,
 }
@@ -2190,6 +2252,20 @@ struct SymbolIds {
     key: u32,
     /// The shadows in this arena (`SymbolArena::push_shadow`), if any.
     shadows: Option<Box<Shadows>>,
+    /// The id counters of the program: a binder arena and its checker copies
+    /// share them, so the ids of a program do not depend on what else ran.
+    counters: Rc<SymbolIdCounters>,
+}
+
+/// Go `nextSymbolId` and `nextSymbolBlockId`, of one program. Symbol ids reach
+/// output (`docs/architecture.md` "Checker data").
+#[derive(Debug, Default)]
+pub(crate) struct SymbolIdCounters {
+    /// The last symbol id given.
+    symbol_id: Cell<u64>,
+    /// The start of the next block of symbol ids that a link store takes
+    /// (`crate::ast::SymbolIdGenerator`).
+    symbol_block_id: Cell<u64>,
 }
 
 /// The next key of `SymbolIds::binder_key` or `SymbolIds::key`.
@@ -2210,19 +2286,27 @@ struct Shadows {
 
 impl SymbolIds {
     /// Every symbol has the shared id of its index.
-    const SHARED: SymbolIds = SymbolIds {
-        own_bit: 0,
-        own_base: 0,
-        binder_symbols: u32::MAX,
-        binder_key: 0,
-        key: 0,
-        shadows: None,
-    };
+    fn shared() -> SymbolIds {
+        SymbolIds {
+            own_bit: 0,
+            own_base: 0,
+            binder_symbols: u32::MAX,
+            binder_key: 0,
+            key: 0,
+            shadows: None,
+            counters: Rc::default(),
+        }
+    }
 
     /// The own symbols (from chunk pair `own_base` on) of a checker copy of
     /// the binder arena with key `binder_key` have ids of their own, under a
     /// new key.
-    fn own(own_base: u32, binder_symbols: usize, binder_key: u32) -> SymbolIds {
+    fn own(
+        own_base: u32,
+        binder_symbols: usize,
+        binder_key: u32,
+        counters: Rc<SymbolIdCounters>,
+    ) -> SymbolIds {
         SymbolIds {
             own_bit: COW_CHUNK_LEN as u32,
             own_base,
@@ -2230,6 +2314,7 @@ impl SymbolIds {
             binder_key,
             key: next_id_key(),
             shadows: None,
+            counters,
         }
     }
 
@@ -2282,13 +2367,13 @@ pub enum IdOwner {
     Checker(u32),
 }
 
-impl Default for SymbolArena {
+impl Default for SymbolArena<'_> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl SymbolArena {
+impl<'a> SymbolArena<'a> {
     /// The binder arena of a program: interleaved (see `SymbolArena`), with
     /// a binder key of its own.
     #[must_use]
@@ -2296,6 +2381,16 @@ impl SymbolArena {
         let mut arena =
             Self::with_arrays(CowChunks::new_interleaved(), CowChunks::new_interleaved());
         arena.ids.binder_key = next_id_key();
+        arena
+    }
+
+    /// A binder arena with the binder key of `other`: what `other` was before
+    /// its later symbols, for a test of a checker copy that does not have them.
+    #[cfg(test)]
+    pub(crate) fn new_with_key_of(other: &SymbolArena<'_>) -> Self {
+        let mut arena = Self::new();
+        arena.ids.binder_key = other.ids.binder_key;
+        arena.ids.counters = Rc::clone(&other.ids.counters);
         arena
     }
 
@@ -2307,13 +2402,13 @@ impl SymbolArena {
         Self::with_arrays(CowChunks::new(), CowChunks::new())
     }
 
-    fn with_arrays(mut symbols: CowChunks<Symbol>, mut tables: CowChunks<Table>) -> Self {
+    fn with_arrays(mut symbols: CowChunks<'a, Symbol>, mut tables: CowChunks<'a, Table>) -> Self {
         symbols.push(Symbol::default());
         tables.push(Table::default());
         Self {
             symbols,
             tables,
-            ids: SymbolIds::SHARED,
+            ids: SymbolIds::shared(),
         }
     }
 
@@ -2330,7 +2425,7 @@ impl SymbolArena {
     /// (`crate::ast::get_symbol_id`), so checkers of any program can share
     /// a thread.
     #[must_use]
-    pub fn for_checker(&self) -> SymbolArena {
+    pub fn for_checker(&self) -> SymbolArena<'_> {
         debug_assert!(
             self.ids.key == 0 && self.is_interleaved(),
             "a checker arena is made from a binder arena"
@@ -2340,8 +2435,55 @@ impl SymbolArena {
         SymbolArena {
             symbols,
             tables: self.tables.for_checker(),
-            ids: SymbolIds::own(own_base, self.symbols.len(), self.ids.binder_key),
+            ids: SymbolIds::own(
+                own_base,
+                self.symbols.len(),
+                self.ids.binder_key,
+                Rc::clone(&self.ids.counters),
+            ),
         }
+    }
+
+    /// Go `nextSymbolId.Add(1)`, for this arena's program.
+    pub(crate) fn next_symbol_id(&self) -> u64 {
+        let counters = &self.ids.counters;
+        let id = counters.symbol_id.get().wrapping_add(1);
+        counters.symbol_id.set(id);
+        id
+    }
+
+    /// Takes a block of `size` symbol ids of this arena's program and gives
+    /// its start (Go `nextSymbolBlockId.Add(size) - size`).
+    pub(crate) fn next_symbol_block(&self, size: u64) -> u64 {
+        let counters = &self.ids.counters;
+        let start = counters.symbol_block_id.get();
+        counters.symbol_block_id.set(start.wrapping_add(size));
+        start
+    }
+
+    /// A handle that lives as long as this arena and its copies, for tests of
+    /// their drop.
+    #[cfg(test)]
+    pub(crate) fn id_counters_of_arena(&self) -> std::rc::Weak<SymbolIdCounters> {
+        Rc::downgrade(&self.ids.counters)
+    }
+
+    /// A handle on the declaration list of `symbol`, which lives as long as
+    /// the arenas that hold the list, for tests of their drop.
+    #[cfg(test)]
+    pub(crate) fn declaration_list_of_arena(&self, symbol: SymbolId) -> std::rc::Weak<Vec<Node>> {
+        match &self.sym(symbol).declarations.0 {
+            DeclarationList::Many(list) => Rc::downgrade(list),
+            _ => std::rc::Weak::new(),
+        }
+    }
+
+    /// The last symbol id given and the start of the next block, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn id_counters(&self) -> (u64, u64) {
+        let counters = &self.ids.counters;
+        (counters.symbol_id.get(), counters.symbol_block_id.get())
     }
 
     /// Keys this thread's ids of the binder symbols of this arena and its
@@ -2475,24 +2617,11 @@ impl SymbolArena {
         self.push_table(table)
     }
 
-    /// The current symbol and table counts, for `freeze_since`.
-    #[must_use]
-    pub fn mark(&self) -> ArenaMark {
-        ArenaMark {
-            symbols: self.symbols.next_index(),
-            tables: self.tables.next_index(),
-        }
-    }
-
-    /// Leaks the full chunks of the symbols and tables added since `mark`
-    /// (`CowChunks::freeze_from`), so checker copies share them for free.
-    /// Only for a binder arena after a file joins it, whose symbols live
-    /// until exit.
-    // PERF: a read of a static chunk has no pointer hop, and a checker copy
-    // changes no reference count.
-    pub fn freeze_since(&mut self, mark: ArenaMark) {
-        self.symbols.freeze_from(mark.symbols);
-        self.tables.freeze_from(mark.tables);
+    /// Makes a full tail of the symbols and of the tables a chunk, so that
+    /// checker copies share it. Only for a binder arena after a file joins it.
+    pub fn seal(&mut self) {
+        self.symbols.seal();
+        self.tables.seal();
     }
 
     /// Go `&ast.Symbol{Flags: flags, Name: name}`.
@@ -2614,22 +2743,20 @@ impl SymbolArena {
     /// file was bound into on its own, and returns how its ids moved. The
     /// ids get the values that binding the file into this arena would give:
     /// every id moves by the number of entries already here.
-    pub fn append_file_arena(&mut self, file_arena: SymbolArena) -> ArenaOffsets {
+    pub fn append_file_arena(&mut self, file_arena: SymbolArena<'a>) -> ArenaOffsets {
         let offsets = self.next_file_offsets();
         self.append_prepared_file_arena(file_arena.prepare_file_arena(offsets))
     }
 
     /// Moves every id in this file arena by `offsets`, in place, and puts
     /// the entries in chunks for `append_prepared_file_arena` with the same
-    /// offsets. It can run on another thread once the offsets are known.
-    /// The declaration lists leak (`make_static`), because the symbols live
-    /// until exit.
+    /// offsets.
     // PORT: the names of private identifier symbols hold no symbol id
     // (`get_symbol_name_for_private_identifier`, edleak1), so no name moves.
     // PERF: the entries are changed in place and moved by chunk. Rebuilding
     // each symbol in an iterator chain was most of the join time.
     #[must_use]
-    pub fn prepare_file_arena(self, offsets: ArenaOffsets) -> PreparedFileArena {
+    pub fn prepare_file_arena(self, offsets: ArenaOffsets) -> PreparedFileArena<'a> {
         let SymbolArena {
             symbols,
             tables,
@@ -2641,7 +2768,6 @@ impl SymbolArena {
             symbol.exports = offsets.table(symbol.exports);
             symbol.parent = offsets.symbol(symbol.parent);
             symbol.export_symbol = offsets.symbol(symbol.export_symbol);
-            symbol.declarations.make_static();
         });
         let tables = tables.into_aligned(1, offsets.tables as usize + 1, |table| {
             for entry in &mut table.entries {
@@ -2656,15 +2782,14 @@ impl SymbolArena {
     }
 
     /// Appends a file arena that `prepare_file_arena` prepared with the
-    /// offsets that `next_file_offsets` gives now, and returns them. The
-    /// new chunks are owned; the caller publishes them (`freeze_since`).
-    pub fn append_prepared_file_arena(&mut self, prepared: PreparedFileArena) -> ArenaOffsets {
+    /// offsets that `next_file_offsets` gives now, and returns them.
+    pub fn append_prepared_file_arena(&mut self, prepared: PreparedFileArena<'a>) -> ArenaOffsets {
         let offsets = self.next_file_offsets();
         assert_eq!(
             offsets, prepared.offsets,
             "file arena prepared for other offsets"
         );
-        // The entries were moved on the bind thread; their chunks stay in
+        // The entries were moved at the prepare; their chunks stay in
         // use here.
         self.symbols.append_aligned(prepared.symbols);
         self.tables.append_aligned(prepared.tables);
@@ -2698,7 +2823,7 @@ impl SymbolArena {
     /// (`get_name`), so a caller that holds one passes it.
     #[inline]
     #[must_use]
-    pub fn get<'a>(&self, table: SymbolTable, name: impl Into<TableKey<'a>>) -> SymbolId {
+    pub fn get<'t>(&self, table: SymbolTable, name: impl Into<TableKey<'t>>) -> SymbolId {
         match name.into() {
             TableKey::Text(text) => self.get_text(table, text),
             TableKey::Name(name) => self.get_name(table, name),
@@ -2850,20 +2975,12 @@ pub struct TableSlot {
     position: Option<usize>,
 }
 
-/// Symbol and table counts of a `SymbolArena` at one point
-/// (`SymbolArena::mark`).
-#[derive(Clone, Copy, Debug)]
-pub struct ArenaMark {
-    symbols: usize,
-    tables: usize,
-}
-
 /// A file arena with its ids moved to program ids
 /// (`SymbolArena::prepare_file_arena`).
 #[derive(Debug)]
-pub struct PreparedFileArena {
-    symbols: AlignedChunks<Symbol>,
-    tables: AlignedChunks<Table>,
+pub struct PreparedFileArena<'a> {
+    symbols: AlignedChunks<'a, Symbol>,
+    tables: AlignedChunks<'a, Table>,
     offsets: ArenaOffsets,
 }
 
@@ -3164,8 +3281,8 @@ pub struct Diagnostic {
     pub reports_unnecessary: bool,
     pub reports_deprecated: bool,
     /// Go `repopulateInfo`: lets an incremental build recompute a module
-    /// resolution diagnostic chain. `Arc` as the port's checker threads
-    /// shared diagnostics until DEL-006 (ARC-002 may make it `Rc`).
+    /// resolution diagnostic chain. `Arc` as the process-wide file store holds
+    /// diagnostics and must be `Sync` (ARC-003 makes it `Rc`, with the store).
     pub repopulate_info: Option<std::sync::Arc<crate::ast::RepopulateDiagnosticInfo>>,
 }
 
@@ -4010,128 +4127,6 @@ pub struct GoFile {
     pub node_bind: std::sync::OnceLock<FileNodeBind>,
     pub file_bind: std::sync::OnceLock<FileBindData>,
     pub flow_nodes: std::sync::OnceLock<Vec<FlowNode>>,
-}
-
-/// Go `Program` as the checker sees it. Read the current one with `prog()`.
-/// Its files live in the file registry (`crate::ast::go_file`); each program
-/// loads its own.
-pub struct GoProgram {
-    /// Unique in the process, from `next_program_id`. It keys the checker
-    /// pool and the frontend of the program on the loading thread.
-    pub id: u32,
-    pub options: std::sync::Arc<crate::options::CompilerOptions>,
-    // The binder symbols of the program and its file order
-    // (`source_file_order`) are in its tables (`program::bound_symbols`).
-    /// Program state (`program::state()`). Set once, after the files are
-    /// published.
-    // PORT: this struct with its state and tables stays leaked, because
-    // checker code keeps `&'static GoProgram` borrows (ARC-002).
-    pub(crate) state: std::sync::OnceLock<crate::program::ProgramState>,
-}
-
-static NEXT_PROGRAM_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-
-/// A new `GoProgram::id`: 1 for the first program of the process, then 2, 3...
-#[must_use]
-pub fn next_program_id() -> u32 {
-    NEXT_PROGRAM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-thread_local! {
-    /// The current program of this thread. Const init with no destructor,
-    /// so `prog()` reads it with one thread-local load.
-    static CURRENT: std::cell::Cell<Option<&'static GoProgram>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// The program of a one-program process (`set_prog`). A thread with no
-/// current program reads it. A multi-program process never sets it, so a
-/// missed `enter_program` panics and does not read the wrong program.
-static DEFAULT: std::sync::OnceLock<&'static GoProgram> = std::sync::OnceLock::new();
-
-/// Set by `register_program_version`. Then `set_prog` panics.
-static MULTI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// True in a multi-program process (tests): a
-/// program version was registered, and `release_program` can free checkers.
-#[inline]
-pub fn is_multi_program() -> bool {
-    MULTI.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Installs the program of a one-program process and makes it current on
-/// this thread. Call once. The caller publishes the files of the program
-/// first (`crate::ast::publish_file_stores`).
-pub fn set_prog(program: &'static GoProgram) {
-    assert!(
-        !MULTI.load(std::sync::atomic::Ordering::SeqCst),
-        "set_prog in a multi-program process"
-    );
-    assert!(DEFAULT.set(program).is_ok(), "GoProgram already installed");
-    CURRENT.set(Some(program));
-}
-
-/// Registers a program version of a multi-program process (tests). It does
-/// not make `program` current; use `enter_program`.
-pub fn register_program_version(program: &'static GoProgram) {
-    MULTI.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(
-        DEFAULT.get().is_none(),
-        "program version {} registered in a one-program process",
-        program.id
-    );
-}
-
-/// Sets the current program of this thread with no restore: the setup of a
-/// test thread.
-pub fn set_thread_program(program: Option<&'static GoProgram>) {
-    CURRENT.set(program);
-}
-
-/// Makes `program` current on this thread until the scope drops. `None`
-/// clears it, for example while the frontend parses a new version.
-#[must_use = "the program is current only while the scope lives"]
-pub fn enter_program(program: Option<&'static GoProgram>) -> ProgramScope {
-    ProgramScope {
-        previous: CURRENT.replace(program),
-        _not_send: std::marker::PhantomData,
-    }
-}
-
-/// From `enter_program`. On drop it restores the previous current program.
-/// It is `!Send`, so it drops on the thread that made it.
-pub struct ProgramScope {
-    previous: Option<&'static GoProgram>,
-    _not_send: std::marker::PhantomData<*const ()>,
-}
-
-impl Drop for ProgramScope {
-    fn drop(&mut self) {
-        CURRENT.set(self.previous);
-    }
-}
-
-/// The current program of this thread, or `None`. The ported parser reads
-/// nodes before the program exists.
-#[inline]
-#[must_use]
-pub fn try_prog() -> Option<&'static GoProgram> {
-    CURRENT.get().or_else(default_prog)
-}
-
-/// `try_prog` on a thread with no current program.
-#[cold]
-#[inline(never)]
-fn default_prog() -> Option<&'static GoProgram> {
-    DEFAULT.get().copied()
-}
-
-/// The current program of this thread. Go code reads nodes without a
-/// context; this is how node accessors reach the AST.
-#[inline]
-#[must_use]
-pub fn prog() -> &'static GoProgram {
-    try_prog().expect("no current program; use core::enter_program")
 }
 
 // Go: core/version.go:8 version

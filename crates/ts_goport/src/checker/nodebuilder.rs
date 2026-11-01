@@ -3,26 +3,25 @@
 //!
 //! PORT: Go `NodeBuilder` methods reach the checker through `b.impl.ch`. Here
 //! the entry points are `impl Checker` methods named `node_builder_<name>`
-//! that take `nb: &Rc<RefCell<NodeBuilder>>`. Methods that do not need the
+//! that take `nb: &Rc<RefCell<NodeBuilder<'a>>>`. Methods that do not need the
 //! checker stay on `NodeBuilder`.
 
 use crate::prelude::*;
-use crate::printer::{EmitContext, new_emit_context};
+use crate::printer::EmitContext;
 
 // Go: checker/nodebuilder.go:10 NodeBuilder
 // PORT: Go `VerbosityContext` (line 21) is defined in printer_impl.rs, with
 // shared cells for the two output fields.
-pub struct NodeBuilder {
+pub struct NodeBuilder<'a> {
     pub ctx_stack: Vec<Rc<RefCell<NodeBuilderContext>>>,
-    pub host: &'static GoProgram,
-    pub impl_: Rc<RefCell<NodeBuilderImpl>>,
+    pub impl_: Rc<RefCell<NodeBuilderImpl<'a>>>,
     pub verbosity: Option<VerbosityContext>, // nil for non-hover callers
 }
 
-impl NodeBuilder {
+impl<'a> NodeBuilder<'a> {
     // Go: checker/nodebuilder.go:29 NodeBuilder.EmitContext
     // EmitContext implements NodeBuilderInterface.
-    pub fn emit_context(&self) -> Rc<EmitContext> {
+    pub fn emit_context(&self) -> Rc<EmitContext<'a>> {
         self.impl_.borrow().e.clone()
     }
 
@@ -43,7 +42,7 @@ impl NodeBuilder {
         }
         let old_ctx = self.impl_.borrow().ctx.clone();
         self.ctx_stack.push(old_ctx);
-        let mut ctx = NodeBuilderContext::new(self.host);
+        let mut ctx = NodeBuilderContext::new();
         ctx.flags = flags;
         ctx.internal_flags = internal_flags;
         ctx.max_expansion_depth = verbosity_level;
@@ -84,7 +83,7 @@ impl NodeBuilder {
             self.impl_.borrow_mut().ctx = ctx;
         } else {
             // PORT: Go sets `ctx` to nil. See `nil_context`.
-            self.impl_.borrow_mut().ctx = nil_context(self.host);
+            self.impl_.borrow_mut().ctx = nil_context();
         }
     }
 }
@@ -156,14 +155,14 @@ fn simplify_modifiers(
 }
 
 /// Go `b.impl`.
-fn nb_impl(nb: &Rc<RefCell<NodeBuilder>>) -> Rc<RefCell<NodeBuilderImpl>> {
+fn nb_impl<'a>(nb: &Rc<RefCell<NodeBuilder<'a>>>) -> Rc<RefCell<NodeBuilderImpl<'a>>> {
     nb.borrow().impl_.clone()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/nodebuilder.go:84 NodeBuilder.exitContext
     // PORT: a Checker method, because the truncation check calls the tracker.
-    fn nb_exit_context(&mut self, nb: &Rc<RefCell<NodeBuilder>>, result: Node) -> Node {
+    fn nb_exit_context(&mut self, nb: &Rc<RefCell<NodeBuilder<'a>>>, result: Node) -> Node {
         nb.borrow().propagate_verbosity_out();
         self.nb_exit_context_check(nb);
         let encountered_error = nb_impl(nb).borrow().ctx.borrow().encountered_error;
@@ -178,7 +177,7 @@ impl Checker {
     // PORT: Go returns a nil slice on error. Here it is an empty `Vec`.
     fn nb_exit_context_slice(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         result: Vec<Node>,
     ) -> Vec<Node> {
         nb.borrow().propagate_verbosity_out();
@@ -192,7 +191,7 @@ impl Checker {
     }
 
     // Go: checker/nodebuilder.go:104 NodeBuilder.exitContextCheck
-    fn nb_exit_context_check(&mut self, nb: &Rc<RefCell<NodeBuilder>>) {
+    fn nb_exit_context_check(&mut self, nb: &Rc<RefCell<NodeBuilder<'a>>>) {
         let ctx = nb_impl(nb).borrow().ctx.clone();
         let tracker = {
             let c = ctx.borrow();
@@ -211,7 +210,7 @@ impl Checker {
     // IndexInfoToIndexSignatureDeclaration implements NodeBuilderInterface.
     pub fn node_builder_index_info_to_index_signature_declaration(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         info: IndexInfoId,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -234,7 +233,7 @@ impl Checker {
     // SerializeReturnTypeForSignature implements NodeBuilderInterface.
     pub fn node_builder_serialize_return_type_for_signature(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         signature_declaration: Node,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -259,7 +258,7 @@ impl Checker {
     // Go: checker/nodebuilder.go:126 NodeBuilder.SerializeTypeParametersForSignature
     pub fn node_builder_serialize_type_parameters_for_signature(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         signature_declaration: Node,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -289,7 +288,7 @@ impl Checker {
     // SerializeTypeForDeclaration implements NodeBuilderInterface.
     pub fn node_builder_serialize_type_for_declaration(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         declaration: Node,
         symbol: SymbolId,
         enclosing_declaration: Node,
@@ -314,7 +313,7 @@ impl Checker {
     // SerializeTypeForExpression implements NodeBuilderInterface.
     pub fn node_builder_serialize_type_for_expression(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         expr: Node,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -337,7 +336,7 @@ impl Checker {
     // SignatureToSignatureDeclaration implements NodeBuilderInterface.
     pub fn node_builder_signature_to_signature_declaration(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         signature: SignatureId,
         kind: SyntaxKind,
         enclosing_declaration: Node,
@@ -361,7 +360,7 @@ impl Checker {
     // ExpandSymbolForHover produces declaration nodes for a symbol with verbosity level support.
     pub fn node_builder_expand_symbol_for_hover(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         symbol: SymbolId,
         meaning: SymbolFlags,
     ) -> Vec<Node> {
@@ -442,7 +441,7 @@ impl Checker {
     // SymbolToEntityName implements NodeBuilderInterface.
     pub fn node_builder_symbol_to_entity_name(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         symbol: SymbolId,
         meaning: SymbolFlags,
         enclosing_declaration: Node,
@@ -466,7 +465,7 @@ impl Checker {
     // SymbolToExpression implements NodeBuilderInterface.
     pub fn node_builder_symbol_to_expression(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         symbol: SymbolId,
         meaning: SymbolFlags,
         enclosing_declaration: Node,
@@ -490,7 +489,7 @@ impl Checker {
     // SymbolToNode implements NodeBuilderInterface.
     pub fn node_builder_symbol_to_node(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         symbol: SymbolId,
         meaning: SymbolFlags,
         enclosing_declaration: Node,
@@ -517,7 +516,7 @@ impl Checker {
     // the same as with a pointer receiver. This port uses the shared builder.
     pub fn node_builder_symbol_to_parameter_declaration(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         symbol: SymbolId,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -540,7 +539,7 @@ impl Checker {
     // SymbolToTypeParameterDeclarations implements NodeBuilderInterface.
     pub fn node_builder_symbol_to_type_parameter_declarations(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         symbol: SymbolId,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -563,7 +562,7 @@ impl Checker {
     // TypeParameterToDeclaration implements NodeBuilderInterface.
     pub fn node_builder_type_parameter_to_declaration(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         parameter: TypeId,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -586,7 +585,7 @@ impl Checker {
     // TypePredicateToTypePredicateNode implements NodeBuilderInterface.
     pub fn node_builder_type_predicate_to_type_predicate_node(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         predicate: TypePredicateId,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -609,7 +608,7 @@ impl Checker {
     // TypeToTypeNode implements NodeBuilderInterface.
     pub fn node_builder_type_to_type_node(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         typ: TypeId,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -631,7 +630,7 @@ impl Checker {
     // Go: checker/nodebuilder.go:272 NodeBuilder.TryJSTypeNodeToTypeNode
     pub fn node_builder_try_js_type_node_to_type_node(
         &mut self,
-        nb: &Rc<RefCell<NodeBuilder>>,
+        nb: &Rc<RefCell<NodeBuilder<'a>>>,
         node: Node,
         enclosing_declaration: Node,
         flags: NodeBuilderFlags,
@@ -656,7 +655,7 @@ impl Checker {
     // (`PrintScope` in printer_impl.rs), and this builder's factory puts its
     // nodes in the print owner while one is open, so the end of the call
     // frees them.
-    pub fn get_node_builder(&mut self) -> Rc<RefCell<NodeBuilder>> {
+    pub fn get_node_builder(&mut self) -> Rc<RefCell<NodeBuilder<'a>>> {
         if let Some(nb) = &self.type_to_string_nodebuilder {
             return nb.clone();
         }
@@ -674,33 +673,32 @@ impl Checker {
     pub fn get_node_builder_ex(
         &mut self,
         id_to_symbol: Option<FxHashMap<Node, SymbolId>>,
-    ) -> Rc<RefCell<NodeBuilder>> {
+    ) -> Rc<RefCell<NodeBuilder<'a>>> {
         Rc::new(RefCell::new(new_node_builder_ex(
             self.ast,
             self,
-            new_emit_context(self.ast),
+            new_emit_context_with_symbols(self.ast, bound_symbols(self.program)),
             id_to_symbol,
         )))
     }
 }
 
 // Go: checker/nodebuilder.go:279 NewNodeBuilder
-pub fn new_node_builder(ast: &'static Ast, ch: &Checker, e: Rc<EmitContext>) -> NodeBuilder {
+pub fn new_node_builder<'a>(ast: &'a Ast, ch: &Checker, e: Rc<EmitContext<'a>>) -> NodeBuilder<'a> {
     new_node_builder_ex(ast, ch, e, None /*idToSymbol*/)
 }
 
 // Go: checker/nodebuilder.go:283 NewNodeBuilderEx
-pub fn new_node_builder_ex(
-    ast: &'static Ast,
+pub fn new_node_builder_ex<'a>(
+    ast: &'a Ast,
     ch: &Checker,
-    e: Rc<EmitContext>,
+    e: Rc<EmitContext<'a>>,
     id_to_symbol: Option<FxHashMap<Node, SymbolId>>,
-) -> NodeBuilder {
+) -> NodeBuilder<'a> {
     let impl_ = new_node_builder_impl(ast, ch, e, id_to_symbol);
     NodeBuilder {
         impl_: Rc::new(RefCell::new(impl_)),
         ctx_stack: Vec::with_capacity(1),
-        host: ch.program,
         verbosity: None,
     }
 }

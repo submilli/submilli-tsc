@@ -3,9 +3,7 @@
 //! the program.
 
 use crate::frontend::prelude::*;
-use std::cell::OnceCell;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::{Cell, OnceCell};
 
 /// Go `fileIncludeData` and `includeProcessor`.
 // Go: includeprocessor.go:15 fileIncludeData, includeprocessor.go:20
@@ -46,10 +44,8 @@ pub struct IncludeProcessor {
     /// lines with relative names, as in Go.
     pub(crate) collection_redirect_and_file_format: RefCell<FxHashMap<Path, Vec<Diagnostic>>>,
     /// True once the port reached a point where Go builds
-    /// `computed_diagnostics`. The checker sets it
-    /// (`GoSharedState::get_include_processor_diagnostics`) through the
-    /// program's shared state.
-    pub(crate) diagnostics_read: Arc<AtomicBool>,
+    /// `computed_diagnostics` (`mark_diagnostics_read`).
+    pub(crate) diagnostics_read: Cell<bool>,
 }
 
 /// Go `fileIncludeReasons`: the include reasons of each file, by path.
@@ -112,7 +108,7 @@ pub struct IncludeReasonDiagnosticKey {
 
 impl IncludeProcessor {
     // Go: includeprocessor.go:37 (*includeProcessor).getDiagnostics
-    pub fn get_diagnostics(&self, ast: &Ast, p: &NewProgram) -> &RefCell<DiagnosticsCollection> {
+    pub fn get_diagnostics(&self, ast: &Ast, p: &Program) -> &RefCell<DiagnosticsCollection> {
         self.computed_diagnostics.get_or_init(|| {
             let mut computed_diagnostics = DiagnosticsCollection::default();
             for d in self
@@ -145,7 +141,7 @@ impl IncludeProcessor {
     /// `GetProgramDiagnostics` and `GetIncludeProcessorDiagnostics` when the
     /// file is checked. See `collection_redirect_and_file_format`.
     pub fn mark_diagnostics_read(&self) {
-        self.diagnostics_read.store(true, Ordering::Relaxed);
+        self.diagnostics_read.set(true);
     }
 
     // Go: includeprocessor.go:61 (*fileIncludeData).addProcessingDiagnostic
@@ -199,7 +195,7 @@ impl IncludeProcessor {
         &self,
         ast: &Ast,
         r: &FileIncludeReason,
-        program: &NewProgram,
+        program: &Program,
     ) -> Rc<ReferenceFileLocation> {
         let key: *const FileIncludeReason = r;
         if let Some(existing) = self.reason_to_reference_location.borrow().get(&key) {
@@ -220,7 +216,7 @@ impl IncludeProcessor {
         &self,
         ast: &Ast,
         r: &FileIncludeReason,
-        program: &NewProgram,
+        program: &Program,
     ) -> Option<Diagnostic> {
         let key: *const FileIncludeReason = r;
         if let Some(existing) = self.include_reason_to_related_info.borrow().get(&key) {
@@ -242,7 +238,7 @@ impl IncludeProcessor {
     // collection calls `explain_redirect_and_implied_format_for_collection`.
     pub fn explain_redirect_and_implied_format(
         &self,
-        program: &NewProgram,
+        program: &Program,
         file_path: &Path,
         to_file_name: impl Fn(&str) -> String,
     ) -> Vec<Diagnostic> {
@@ -251,7 +247,7 @@ impl IncludeProcessor {
         }
         // Go built the collection before this call, so its lines are in
         // the cache.
-        if self.diagnostics_read.load(Ordering::Relaxed)
+        if self.diagnostics_read.get()
             && let Some(lines) = self
                 .collection_redirect_and_file_format
                 .borrow()
@@ -281,7 +277,7 @@ impl IncludeProcessor {
     // the Go cache (see that field).
     pub fn explain_redirect_and_implied_format_for_collection(
         &self,
-        program: &NewProgram,
+        program: &Program,
         file_path: &Path,
     ) -> Vec<Diagnostic> {
         if let Some(existing) = self.redirect_and_file_format.borrow().get(file_path) {
@@ -312,7 +308,7 @@ impl IncludeProcessor {
     // caches nothing.
     fn redirect_and_implied_format(
         &self,
-        program: &NewProgram,
+        program: &Program,
         file_path: &Path,
         to_file_name: impl Fn(&str) -> String,
     ) -> Option<Vec<Diagnostic>> {

@@ -41,7 +41,7 @@ pub struct InheritanceInfo {
     pub containing_type: TypeId,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:4916 checkIndexConstraintForProperty
     pub fn check_index_constraint_for_property(
         &mut self,
@@ -759,7 +759,7 @@ impl Checker {
                 && node
                     .modifier_flags(self.ast)
                     .intersects(ModifierFlags::EXPORT)
-                && get_emit_module_format_of_file(self.ast, node.parent(self.ast))
+                && get_emit_module_format_of_file(self.program, node.parent(self.ast))
                     == ModuleKind::COMMON_JS
             {
                 let export_modifier = node
@@ -880,7 +880,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:5375 getFirstNonAmbientClassOrFunctionDeclaration
     // PORT: package-level Go function that reads symbol data, so it is a
     // `Checker` method per the contract.
@@ -1105,7 +1105,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:5555 checkImportAttributes
     pub fn check_import_attributes(&mut self, declaration: Node) {
         let node = get_import_attributes(self.ast, declaration);
@@ -1448,7 +1448,7 @@ pub fn is_contained_by_namespace(ast: &Ast, node: Node) -> bool {
     is_module_declaration(ast, container) && !is_ambient_module(ast, container)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:5766 checkExportAssignment
     pub fn check_export_assignment(&mut self, node: Node) {
         let is_export_equals = node.is_export_equals(self.ast);
@@ -1504,8 +1504,10 @@ impl Checker {
         let is_illegal_export_default_in_cjs = !is_export_equals
             && !node.flags(self.ast).intersects(NodeFlags::AMBIENT)
             && self.compiler_options.verbatim_module_syntax.is_true()
-            && get_emit_module_format_of_file(self.ast, get_source_file_of_node(self.ast, node))
-                == ModuleKind::COMMON_JS;
+            && get_emit_module_format_of_file(
+                self.program,
+                get_source_file_of_node(self.ast, node),
+            ) == ModuleKind::COMMON_JS;
         if is_identifier(self.ast, node.expression(self.ast)) {
             let id = node.expression(self.ast);
             let resolved = self.resolve_entity_name(
@@ -1633,12 +1635,12 @@ impl Checker {
             // Forbid export= in esm implementation files, and esm mode declaration files
             if (node.flags(self.ast).intersects(NodeFlags::AMBIENT)
                 && get_implied_node_format_for_emit(
-                    self.ast,
+                    self.program,
                     get_source_file_of_node(self.ast, node),
                 ) == ModuleKind::ES_NEXT)
                 || (!node.flags(self.ast).intersects(NodeFlags::AMBIENT)
                     && get_implied_node_format_for_emit(
-                        self.ast,
+                        self.program,
                         get_source_file_of_node(self.ast, node),
                     ) != ModuleKind::COMMON_JS)
             {
@@ -1666,7 +1668,7 @@ pub fn get_verbatim_module_syntax_error_message(ast: &Ast, node: Node) -> &'stat
     diag::ECMAScript_imports_and_exports_cannot_be_written_in_a_CommonJS_file_under_verbatimModuleSyntax_Adjust_the_type_field_in_the_nearest_package_json_to_make_this_file_an_ECMAScript_module_or_adjust_your_verbatimModuleSyntax_module_and_moduleResolution_settings_in_TypeScript
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:5876 checkExternalModuleExports
     pub fn check_external_module_exports(&mut self, node: Node) {
         let module_symbol = self.get_symbol_of_declaration(node);

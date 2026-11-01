@@ -188,7 +188,7 @@ pub fn get_allowed_endings_in_preferred_order(
 
 // Go: modulespecifiers/preferences.go:213 getModuleSpecifierPreferences
 pub(crate) fn get_module_specifier_preferences<'a>(
-    ast: &'static Ast,
+    ast: &'a Ast,
     prefs: &'a UserPreferences,
     compiler_options: &'a CompilerOptions,
     importing_source_file: &'a dyn SourceFileForSpecifierGeneration,

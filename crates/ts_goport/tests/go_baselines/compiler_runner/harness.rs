@@ -3,14 +3,12 @@
 //! the option setup, `CompilationResult`, the file based test
 //! configurations, `SkipUnsupportedCompilerOptions`, `EnumerateFiles`).
 //!
-//! PORT: the program is process state in the port. Each compilation is a
-//! program version (`program::new_program_version`) that a caller reads
-//! inside `core::enter_program` (`CompilationResult::enter`). The OS
-//! override is for the whole process, so every compilation of one test
-//! shares one `MapFs` (`GLOBAL_FS`): a compilation imports its files into
-//! it, and `CompilationResult::enter` imports the files of that
-//! compilation again. A test process runs one test configuration (see
-//! child.rs).
+//! PORT: a compilation owns its `Program`s, so `CompileFiles` runs its caller
+//! inside the frame that holds them (`compile_files`'s `body`). The OS override
+//! is for the whole process, so every compilation of one test shares one
+//! `MapFs` (`GLOBAL_FS`): a compilation imports its files into it, and
+//! `CompilationResult::enter` imports the files of that compilation again. A
+//! test process runs one test configuration (see child.rs).
 //!
 //! PORT: Go `t.Fatalf` and `t.Skipf` are panics here (`fatal`, `skip`); the
 //! child catches them per subtest.
@@ -20,7 +18,6 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use ts_goport::baseline::type_symbol::TestFile;
-use ts_goport::core::{ProgramScope, enter_program};
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{
     CompilerHost, ProgramInput, ProgramOptions, new_compiler_host,
@@ -32,7 +29,7 @@ use ts_goport::frontend::tspath::{
     has_trailing_directory_separator, has_url_root,
 };
 use ts_goport::frontend::vfs::{OsOverride, install_os_override};
-use ts_goport::program as tsprogram;
+use ts_goport::program::{self as tsprogram, CheckerPool, Program};
 
 use crate::support::baseline::{is_merged_layout, test_data_path};
 use crate::support::directives::{Directive, Kind, TestOptions, Value, get_directive, parse_list};
@@ -97,23 +94,23 @@ pub fn skip(message: String) -> ! {
 }
 
 // Go: harnessutil.go:81 CompileFiles
-pub fn compile_files(
-    ast: &'static Ast,
+pub fn compile_files<R>(
     input_files: &[TestFile],
     other_files: &[TestFile],
     test_config: Option<&TestConfiguration>,
     current_directory: &str,
     symlinks: &BTreeMap<String, String>,
-) -> CompilationResult {
+    body: impl FnOnce(CompilationResult<'_>) -> R,
+) -> R {
     let (options, harness_options) = options_of_config(test_config, current_directory);
     compile_files_ex(
-        ast,
         input_files,
         other_files,
         &harness_options,
         &options,
         current_directory,
         symlinks,
+        body,
     )
 }
 
@@ -147,15 +144,15 @@ pub fn options_of_config(
 }
 
 // Go: harnessutil.go:115 CompileFilesEx
-pub fn compile_files_ex(
-    ast: &'static Ast,
+pub fn compile_files_ex<R>(
     input_files: &[TestFile],
     other_files: &[TestFile],
     harness_options: &HarnessOptions,
     options: &TestOptions,
     current_directory: &str,
     symlinks: &BTreeMap<String, String>,
-) -> CompilationResult {
+    body: impl FnOnce(CompilationResult<'_>) -> R,
+) -> R {
     let mut program_file_names = Vec::new();
     for file in input_files {
         let file_name = to_rooted_path(&file.unit_name, current_directory);
@@ -248,10 +245,11 @@ pub fn compile_files_ex(
         Some(tracer_bytes),
     )));
     let host = create_compiler_host(current_directory, tracer.clone());
-    let mut result = compile_files_with_host(ast, host, config, harness_options, options);
-    result.symlinks = symlinks.clone();
-    result.trace = tracer.borrow().string();
-    result
+    compile_files_with_host(host, config, harness_options, options, |mut result| {
+        result.symlinks = symlinks.clone();
+        result.trace = tracer.borrow().string();
+        body(result)
+    })
 }
 
 // Go: harnessutil.go:238 testLibFolderMap
@@ -532,13 +530,13 @@ fn create_compiler_host(
 }
 
 // Go: harnessutil.go:602 compileFilesWithHost
-fn compile_files_with_host(
-    ast: &'static Ast,
+fn compile_files_with_host<R>(
     host: Rc<dyn CompilerHost>,
     config: Rc<ProgramInput>,
     harness_options: &HarnessOptions,
     options: &TestOptions,
-) -> CompilationResult {
+    body: impl FnOnce(CompilationResult<'_>) -> R,
+) -> R {
     // !!!
     // if (compilerOptions.project || !rootFiles || rootFiles.length === 0) { ... readProject ... }
 
@@ -552,20 +550,19 @@ fn compile_files_with_host(
         config.library.clone(),
         config.base_directory.clone(),
     ));
-    let pre_program = create_program(ast, host.clone(), pre_config);
-    let pre_errors = {
-        let _scope = enter_program(Some(pre_program));
-        tsprogram::sort_and_deduplicate_diagnostics(
-            ast,
-            get_program_like_diagnostics(ast, harness_options),
-        )
-    };
+    let pre_program = create_program(host.clone(), pre_config);
+    let mut pre_pool = CheckerPool::new(&pre_program);
+    let pre_errors = tsprogram::sort_and_deduplicate_diagnostics(
+        pre_program.ast(),
+        get_program_like_diagnostics(&mut pre_pool, harness_options),
+    );
 
-    let post_program = create_program(ast, host, config);
-    let _scope = enter_program(Some(post_program));
+    let post_program = create_program(host, config);
+    let ast = post_program.ast();
+    let mut post_pool = CheckerPool::new(&post_program);
     let post_errors = tsprogram::sort_and_deduplicate_diagnostics(
         ast,
-        get_program_like_diagnostics(ast, harness_options),
+        get_program_like_diagnostics(&mut post_pool, harness_options),
     );
 
     let errors = if post_errors.len() != pre_errors.len() {
@@ -599,19 +596,18 @@ fn compile_files_with_host(
 
     // ts#64159 (harnessutil.go:695): the result's current directory is the
     // harness option, not the host's.
-    new_compilation_result(
-        ast,
+    body(new_compilation_result(
         harness_options.current_directory.clone(),
         use_case_sensitive_file_names,
-        post_program,
+        post_pool,
         errors,
         harness_options,
         options,
-    )
+    ))
 }
 
 /// The diagnostics that Go `compileFilesWithHost` collects from one program,
-/// in its order. The program is current. Go's `preProgram` reads the
+/// in its order. Go's `preProgram` reads the
 /// suggestions before the declaration diagnostics (ts#64479,
 /// harnessutil.go:643) and `postProgram` after them (:659); the declaration
 /// diagnostics (Go `GetDeclarationDiagnostics` when the options emit
@@ -619,17 +615,18 @@ fn compile_files_with_host(
 /// same list in the same order.
 // PORT: Go writes these lines out twice, for `preProgram` and `postProgram`.
 fn get_program_like_diagnostics(
-    ast: &'static Ast,
+    pool: &mut CheckerPool<'_>,
     harness_options: &HarnessOptions,
 ) -> Vec<Diagnostic> {
+    let program = pool.program();
     let capture_suggestions = harness_options.capture_suggestions;
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    diagnostics.extend(tsprogram::get_program_diagnostics(ast));
-    diagnostics.extend(tsprogram::get_syntactic_diagnostics(ast, Node::NIL));
-    diagnostics.extend(tsprogram::get_semantic_diagnostics(ast, Node::NIL));
-    diagnostics.extend(tsprogram::get_global_diagnostics(ast));
+    diagnostics.extend(tsprogram::get_program_diagnostics(program));
+    diagnostics.extend(tsprogram::get_syntactic_diagnostics(program, Node::NIL));
+    diagnostics.extend(tsprogram::get_semantic_diagnostics(pool, Node::NIL));
+    diagnostics.extend(tsprogram::get_global_diagnostics(pool));
     if capture_suggestions {
-        diagnostics.extend(tsprogram::get_suggestion_diagnostics(ast, Node::NIL));
+        diagnostics.extend(tsprogram::get_suggestion_diagnostics(pool, Node::NIL));
     }
     diagnostics
 }
@@ -663,14 +660,17 @@ fn new_ad_hoc_compiler_diagnostic(message: String) -> Diagnostic {
 }
 
 // Go: harnessutil.go:698 CompilationResult
-// PORT: `Program` is the program version, read inside `enter`. `Host` is
-// kept as its case sensitivity. `inputsAndOutputs` is not kept: the
+// PORT: `Program` is the caller's, with its checker pool. `Host` is kept as its
+// case sensitivity. `inputsAndOutputs` is not kept: the
 // compiler runner does not read it. Go's `JS`, `DTS`, `Maps`, `outputs` and
 // `Repeat` held and remade the emitted files, which went with emit
 // (DEL-003).
-pub struct CompilationResult {
+pub struct CompilationResult<'a> {
     pub diagnostics: Vec<Diagnostic>,
-    pub program: &'static GoProgram,
+    pub program: &'a Program,
+    /// The checker of `program`, which the baselines read after the
+    /// diagnostics, so it keeps its ids.
+    pub pool: RefCell<CheckerPool<'a>>,
     pub options: CompilerOptions,
     /// The configuration's `@pretty`.
     pub pretty: bool,
@@ -688,19 +688,21 @@ pub struct CompilationResult {
 }
 
 // Go: harnessutil.go:724 newCompilationResult
-fn new_compilation_result(
-    ast: &Ast,
+fn new_compilation_result<'a>(
     current_directory: String,
     use_case_sensitive_file_names: bool,
-    program: &'static GoProgram,
+    pool: CheckerPool<'a>,
     diagnostics: Vec<Diagnostic>,
     harness_options: &HarnessOptions,
     options: &TestOptions,
-) -> CompilationResult {
+) -> CompilationResult<'a> {
+    let program = pool.program();
+    let ast = program.ast();
     let mut c = CompilationResult {
         diagnostics,
         program,
-        options: (*program.options).clone(),
+        pool: RefCell::new(pool),
+        options: program.options().clone(),
         pretty: options.pretty.is_true(),
         harness_options: harness_options.clone(),
         symlinks: BTreeMap::new(),
@@ -712,7 +714,7 @@ fn new_compilation_result(
     };
 
     // The inputs in program order.
-    for source_file in tsprogram::source_files(ast) {
+    for source_file in tsprogram::source_files(program) {
         let file_name = source_file_file_name(ast, source_file).to_string();
         let input = TestFile {
             unit_name: file_name.clone(),
@@ -724,35 +726,28 @@ fn new_compilation_result(
     c
 }
 
-impl CompilationResult {
+impl CompilationResult<'_> {
     // PORT: Go's `GetSourceFile(..).ContentMapper()`, the content-mapped
     // files and `Program.GetContentMapper` (tsgo#4712) went with the content
     // mappers (DEL-001).
 
-    /// Makes the program current on this thread and its file system the
-    /// shared one, until the scope drops.
-    pub fn enter(&self) -> ProgramScope {
+    /// Makes the file system of the compilation the shared one.
+    pub fn enter(&self) {
         global_fs().import_state(self.fs_state.clone());
-        enter_program(Some(self.program))
-    }
-
-    /// Makes the program current without touching the file system.
-    fn enter_program_only(&self) -> ProgramScope {
-        enter_program(Some(self.program))
     }
 
     /// Go `Program.GetSourceFile(fileName).FileName()`, or `None`.
-    pub fn source_file_name(&self, ast: &Ast, file_name: &str) -> Option<String> {
-        let _scope = self.enter_program_only();
-        let file = tsprogram::get_source_file(ast, file_name);
+    pub fn source_file_name(&self, file_name: &str) -> Option<String> {
+        let ast = self.program.ast();
+        let file = tsprogram::get_source_file(self.program, file_name);
         file.is_some()
             .then(|| source_file_file_name(ast, file).to_string())
     }
 
     /// Go `Program.GetSourceFile(fileName).Text()`, or `None`.
-    pub fn source_file_text(&self, ast: &Ast, file_name: &str) -> Option<String> {
-        let _scope = self.enter_program_only();
-        let file = tsprogram::get_source_file(ast, file_name);
+    pub fn source_file_text(&self, file_name: &str) -> Option<String> {
+        let ast = self.program.ast();
+        let file = tsprogram::get_source_file(self.program, file_name);
         file.is_some()
             .then(|| source_file_text(ast, file).to_string())
     }
@@ -773,11 +768,7 @@ impl CompilationResult {
 // configuration through the plain program. No result changes: every corpus
 // entry, the `incremental` configurations included, equals the base's
 // (D-038 C).
-fn create_program(
-    ast: &'static Ast,
-    host: Rc<dyn CompilerHost>,
-    config: Rc<ProgramInput>,
-) -> &'static GoProgram {
+fn create_program(host: Rc<dyn CompilerHost>, config: Rc<ProgramInput>) -> Program {
     // PORT: Go passes `SingleThreaded: testutil.TestProgramIsSingleThreaded()`
     // (true unless TS_TEST_PROGRAM_SINGLE_THREADED says otherwise or the
     // race detector runs). Every program is single-threaded here (D-005),
@@ -790,13 +781,7 @@ fn create_program(
         create_module_resolver: None,
         skip_module_resolution: false,
     };
-    // PORT: the frontend parses with no current program; the result is a
-    // program version (see the module comment).
-    let np = {
-        let _scope = enter_program(None);
-        Rc::new(new_program(ast, program_options))
-    };
-    tsprogram::new_program_version(ast, &np).expect("a load gives new files")
+    Program::load(program_options).expect("a load gives new files")
 }
 
 // Go: harnessutil.go:987 EnumerateFiles

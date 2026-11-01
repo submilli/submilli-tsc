@@ -31,25 +31,23 @@
 //! freeable parse owns (lsshells M3c, `ast/store.rs` `OwnedAst`) is read the
 //! same way as a synthetic node: in a scope (`with_scoped_ast_node`,
 //! `read_scoped_ast_node`), with lists as handles (`ast::StoreList`, whose
-//! selector has a small id, `SelectorSite`). The release of a program
-//! version frees the entries that it owns (`free_synthetic_owner`, called
-//! by `program::release_program`); the other entries go with the thread.
+//! selector has a small id, `SelectorSite`). The drop of a `Program` frees the
+//! entries that it owns (`free_program_synthetic_owner`); the other entries go
+//! with the thread.
 //!
-//! Owners: the checker of every program version makes its nodes on the
-//! loading thread (D-005). There each program version owns the entries made
-//! while it is current (`open_synthetic_owner`), and its release frees them
-//! (`free_synthetic_owner`, called by `program::release_program`). Other
-//! entries belong to the thread (the base owner). The tables are in chunks,
+//! Owners: the checker of a program makes its nodes on the thread of the
+//! program (D-005). There the program owns the entries made with its `Ast` from
+//! its first checker on (`open_program_synthetic_owner`), and its drop frees
+//! them. Other entries belong to the thread (the base owner). The tables are in chunks,
 //! and each chunk has one owner, so a handle stays an index and keeps Go
 //! pointer identity while its owner lives. A freed chunk leaves a hole that
 //! is never used again: a read of a freed entry panics, and a handle never
 //! names another node. The rules:
-//! - a new node, a factory list and a list copy go to the current program
-//!   version when it is an owner on this thread and no base scope
-//!   (`enter_base_synthetic_owner`) is open, else to the base owner;
+//! - a new node, a factory list and a list copy go to the program of the
+//!   `Ast` it is made with when that is an owner, else to the base owner;
 //! - a data write (`replace_node_data`, and `set_node_modifiers` with its
 //!   new list) goes to the owner of the node,
-//!   so a base node never points into a program version;
+//!   so a base node never points into a program;
 //! - an alias slot goes to the file version of its parsed node when that is
 //!   a freeable version (`ast/file_version.rs`), else to the base owner. An
 //!   alias lives as long as the node it names: after the version dies, the
@@ -67,9 +65,6 @@
 //!   thread. The end of the call frees them, unless the call is pinned
 //!   (`pin_print_scope`): then they go to the current owner.
 //!
-//! Code whose nodes a cache keeps across program versions (the token cache,
-//! parses) opens a base scope.
-//!
 //! d.ts twins (DEL-003 deleted them with emit): a checker thread and the
 //! thread that printed its d.ts files took new chunk numbers from one
 //! counter per table, and the twin got the checker entries in print packs.
@@ -78,7 +73,7 @@
 //! synthetic arenas per-program.
 //!
 //! PORT: the Go GC frees request garbage at once and checker nodes with
-//! their checker. Here they stay until their program version is released.
+//! their checker. Here they stay until their program is dropped.
 //!
 //! PORT: parsed nodes are immutable. The setters panic on a parsed node,
 //! except on a node of a ported-parser file that the parser has not finished
@@ -522,13 +517,17 @@ pub struct SharedChunks {
     next: [AtomicU32; 3],
 }
 
+/// The id of a program's owner (`open_synthetic_owner`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ProgramOwner(u32);
+
 /// The owner of an arena chunk (see "Owners" in the module comment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OwnerKey {
     /// The thread. Its chunks go only with the whole arena.
     Base,
-    /// A language server program version (`GoProgram::id`).
-    Program(u32),
+    /// A program (the id of `open_synthetic_owner`).
+    Program(ProgramOwner),
     /// The alias slots of the nodes of a freeable file version (its file
     /// id) and the entries made in its file scopes, in chunks of their own.
     File(u32),
@@ -584,17 +583,17 @@ struct SyntheticArena {
     lists: ChunkTable<Vec<OwnList>>,
     /// The chunks of the thread (the base owner).
     base: OwnerChunks,
-    /// The chunks of each program version that is an owner on this thread,
-    /// by `GoProgram::id`.
-    owners: FxHashMap<u32, OwnerChunks>,
+    /// The chunks of each program that is an owner on this thread, by the id
+    /// that `open_synthetic_owner` gave it.
+    owners: FxHashMap<ProgramOwner, OwnerChunks>,
+    /// The id of the next owner.
+    next_owner: u32,
     /// The chunks of each freeable file version (`OwnerKey::File`), by
     /// file id.
     alias_files: FxHashMap<u32, OwnerChunks>,
     /// The number of dead file versions when `free_dead_aliases` last ran
     /// (`ast::dead_file_versions`).
     dead_seen: usize,
-    /// The last program that `current_owner` looked up, and its owner.
-    last: Option<(&'static GoProgram, OwnerKey)>,
     /// The number of slots made on this thread, freed or not.
     slots_made: usize,
     /// Set on a checker thread that had a d.ts twin, and on the twin: new
@@ -647,9 +646,9 @@ impl SyntheticArena {
             lists: ChunkTable::new(),
             base: OwnerChunks::EMPTY,
             owners: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
+            next_owner: 1,
             alias_files: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
             dead_seen: 0,
-            last: None,
             slots_made: 1,
             shared: None,
             print: PrintState::EMPTY,
@@ -671,42 +670,29 @@ impl SyntheticArena {
     }
 
     /// The owner of a new node, factory list or list copy: the owner of the
-    /// innermost open scope, else the current program version when it is
-    /// an owner on this thread, else the thread. A thread with no program
-    /// owner gives every entry to the thread.
+    /// innermost open scope, else the program of `ast` when it is an owner,
+    /// else the thread. A thread with no program owner gives every entry to
+    /// the thread.
     #[inline]
-    fn current_owner(&mut self) -> OwnerKey {
+    fn current_owner(&mut self, ast: &Ast) -> OwnerKey {
         if self.owners.is_empty() {
             return OwnerKey::Base;
         }
         if let Some(owner) = SCOPE_OWNER.with(Cell::get) {
             return owner;
         }
-        let Some(program) = crate::core::try_prog() else {
-            return OwnerKey::Base;
-        };
-        if let Some((last, owner)) = self.last
-            && std::ptr::eq(last, program)
-        {
-            return owner;
-        }
-        let owner = if self.owners.contains_key(&program.id) {
-            OwnerKey::Program(program.id)
-        } else {
-            OwnerKey::Base
-        };
-        self.last = Some((program, owner));
-        owner
+        ast.synthetic_owner()
+            .map_or(OwnerKey::Base, OwnerKey::Program)
     }
 
     /// The owner of a new node or list: the print owner for a to-string
     /// factory (`print`) in a print scope, else `current_owner`.
     #[inline]
-    fn owner_for(&mut self, print: bool) -> OwnerKey {
+    fn owner_for(&mut self, ast: &Ast, print: bool) -> OwnerKey {
         if print && self.print.depth > 0 {
             return OwnerKey::Print;
         }
-        self.current_owner()
+        self.current_owner(ast)
     }
 
     /// The owner of a new alias slot for parsed node `n`, or of a file
@@ -988,7 +974,7 @@ fn new_chunk_number(
 /// caller can still borrow its tables.
 fn owner_chunks<'a>(
     base: &'a mut OwnerChunks,
-    owners: &'a mut FxHashMap<u32, OwnerChunks>,
+    owners: &'a mut FxHashMap<ProgramOwner, OwnerChunks>,
     alias_files: &'a mut FxHashMap<u32, OwnerChunks>,
     print: &'a mut OwnerChunks,
     owner: OwnerKey,
@@ -1096,35 +1082,41 @@ static EMPTY_BIND: NodeBindData = NodeBindData {
 thread_local! {
     static ARENA: RefCell<SyntheticArena> = const { RefCell::new(SyntheticArena::new()) };
     /// The owner of the innermost open scope on this thread
-    /// (`enter_base_synthetic_owner`, `enter_file_synthetic_owner`).
+    /// (`enter_file_synthetic_owner`).
     static SCOPE_OWNER: Cell<Option<OwnerKey>> = const { Cell::new(None) };
 }
 
-/// Makes program version `id` an owner on this thread: the synthetic
-/// entries made while it is current go to its own chunks, until
+/// Makes a new owner on this thread and gives its id: the synthetic entries
+/// made with an `Ast` that holds the id go to its own chunks, until
 /// `free_synthetic_owner(id)` frees them. Other threads and programs have no
 /// owners, so all their entries belong to their thread.
-pub fn open_synthetic_owner(id: u32) {
+fn open_synthetic_owner() -> ProgramOwner {
     ARENA.with(|a| {
         let mut a = a.borrow_mut();
-        assert!(
-            a.owners.insert(id, OwnerChunks::default()).is_none(),
-            "synthetic owner {id} is opened twice"
-        );
-        a.last = None;
-    });
+        let id = ProgramOwner(a.next_owner);
+        a.next_owner = id.0.wrapping_add(1);
+        a.owners.insert(id, OwnerChunks::default());
+        id
+    })
 }
 
-/// `open_synthetic_owner(id)` unless program version `id` is an owner on
-/// this thread already: the checker of a program version
-/// (`program::program_checker`) opens it.
-pub fn open_synthetic_owner_once(id: u32) {
-    if !ARENA.with(|a| a.borrow().owners.contains_key(&id)) {
-        open_synthetic_owner(id);
+/// Makes the program of `ast` an owner on this thread, unless it is one: the
+/// checker of a program opens it (`CheckerPool::checker`).
+pub(crate) fn open_program_synthetic_owner(ast: &Ast) {
+    if ast.synthetic_owner().is_none() {
+        ast.set_synthetic_owner(Some(open_synthetic_owner()));
     }
 }
 
-/// Frees the synthetic entries of program version `id` on this thread.
+/// Frees the synthetic entries of the program of `ast`, when it is an owner.
+pub(crate) fn free_program_synthetic_owner(ast: &Ast) {
+    if let Some(id) = ast.synthetic_owner() {
+        ast.set_synthetic_owner(None);
+        free_synthetic_owner(id);
+    }
+}
+
+/// Frees the synthetic entries of owner `id` on this thread.
 /// Their handles must not be read again: a read panics. It does nothing
 /// when `id` is not an owner. A read that holds a node (`with_ast_data`)
 /// keeps the data chunk of that node until the read ends. The chunks leave
@@ -1133,11 +1125,11 @@ pub fn open_synthetic_owner_once(id: u32) {
 // Not in Go: the GC frees the nodes that nothing reaches.
 // PERF (freecheck1): hono frees 30 MiB (4.1 ms) here on each edit once the
 // lsMix declaration of the long ls_edit_bench plan grows the Hono class type.
-pub fn free_synthetic_owner(id: u32) {
-    let freed = ARENA.with(|a| {
+fn free_synthetic_owner(id: ProgramOwner) {
+    // The thread may be ending, after its thread-locals: its arena is gone.
+    let freed = ARENA.try_with(|a| {
         let mut a = a.borrow_mut();
         let chunks = a.owners.remove(&id)?;
-        a.last = None;
         let slots: Vec<_> = chunks
             .slots
             .iter()
@@ -1156,7 +1148,7 @@ pub fn free_synthetic_owner(id: u32) {
         a.compact();
         Some((slots, datas, lists))
     });
-    if let Some(freed) = freed {
+    if let Ok(Some(freed)) = freed {
         crate::gostd::local::drop_after_pause(Box::new(freed));
     }
 }
@@ -1265,7 +1257,7 @@ pub fn print_range_nodes(ranges: &[(u32, u32)]) -> impl Iterator<Item = Node> + 
 /// chunks of a pinned call go to the current owner and live on, as before
 /// print scopes. During a panic it frees nothing (as for a pinned call).
 /// Returns `None` when it frees nothing.
-pub fn exit_print_scope() -> Option<Vec<(u32, u32)>> {
+pub fn exit_print_scope(ast: &Ast) -> Option<Vec<(u32, u32)>> {
     let panicking = std::thread::panicking();
     let (ranges, freed) = ARENA.with(|a| {
         let mut a = a.borrow_mut();
@@ -1279,7 +1271,7 @@ pub fn exit_print_scope() -> Option<Vec<(u32, u32)>> {
             return (None, None);
         }
         if std::mem::take(&mut a.print.pinned) || panicking {
-            a.adopt_print_chunks();
+            a.adopt_print_chunks(ast);
             return (None, None);
         }
         let ranges = a.print_call_ranges();
@@ -1324,8 +1316,8 @@ impl SyntheticArena {
     /// Gives all print chunks to the current owner, before the chunk that
     /// the owner fills now, so the owner keeps filling that one. The next
     /// print call starts new chunks.
-    fn adopt_print_chunks(&mut self) {
-        let owner = self.current_owner();
+    fn adopt_print_chunks(&mut self, ast: &Ast) {
+        let owner = self.current_owner(ast);
         let chunks = std::mem::take(&mut self.print.chunks);
         for &c in &chunks.slots {
             self.slots.at_mut(c as usize).owner = owner;
@@ -1444,21 +1436,11 @@ fn take_full_print_chunks(
     )
 }
 
-/// New synthetic entries of this thread belong to the thread (the base
-/// owner) while the scope lives, whatever program is current. Open it
-/// around code whose nodes a cache keeps across program versions: the token
-/// cache and parses.
-#[must_use = "new entries go to the thread only while the scope lives"]
-pub fn enter_base_synthetic_owner() -> SyntheticOwnerScope {
-    enter_owner_scope(OwnerKey::Base)
-}
-
 /// New synthetic entries of this thread belong to the file version of
 /// parsed node `n` while the scope lives, when that is a live freeable
-/// version and this thread has program owners; else to the thread, as in a
-/// base scope. After the version dies, they go with its alias slots
-/// (`free_dead_aliases`). Open it around code whose nodes a cache keeps for
-/// as long as `n` lives: lazy JSDoc.
+/// version and this thread has program owners; else to the thread. After the
+/// version dies, they go with its alias slots (`free_dead_aliases`). Open it
+/// around code whose nodes a cache keeps for as long as `n` lives: lazy JSDoc.
 #[must_use = "new entries go to the file version only while the scope lives"]
 pub fn enter_file_synthetic_owner(ast: &Ast, n: Node) -> SyntheticOwnerScope {
     let owner = ARENA.with(|a| {
@@ -1479,8 +1461,7 @@ fn enter_owner_scope(owner: OwnerKey) -> SyntheticOwnerScope {
     }
 }
 
-/// From `enter_base_synthetic_owner` or `enter_file_synthetic_owner`. It
-/// is `!Send`, so it drops on the thread that made it.
+/// From `enter_file_synthetic_owner`. It is `!Send`, so it drops on the thread that made it.
 pub struct SyntheticOwnerScope {
     /// The owner of the scope that was open around this one.
     outer: Option<OwnerKey>,
@@ -1616,11 +1597,10 @@ fn synthetic_ast_node(ast: &Ast, n: Node) -> HeldNode {
 /// M3c): read those with `with_scoped_ast_node`. Go dereferences the
 /// pointer, so nil panics. A store keeps only the data of a node (astmem1
 /// P1): its kind and the Go `NodeBase` fields are in the slot.
-// In a one-program process almost every read after the publish is a published
-// store node, so only that path is inlined into callers. The synthetic file
-// index is never a store id, so checking the store tables first gives the
-// same result as the order that `static_ast_node_slow` keeps (synthetic,
-// store).
+// Almost every read after the publish is a published store node, so only that
+// path is inlined into callers. The synthetic file index is never a store id,
+// so checking the store tables first gives the same result as the order that
+// `static_ast_node_slow` keeps (synthetic, store).
 // PERF: step 4b. `inline(always)`: the node column read (`BlockFile`) is one
 // load longer since step 4, and LLVM then left it out of line at about 60
 // call sites, the binder's child walks among them.
@@ -2289,22 +2269,25 @@ pub fn synthetic_list_ptr(ast: &Ast, list: SyntheticList) -> *const () {
 #[must_use]
 pub fn synthetic_missing_list(ast: &Ast, list: SyntheticList) -> SyntheticList {
     let range = with_synthetic_list(ast, list, |l| l.range);
-    push_own_list(OwnList::List(SyntheticListData {
-        range,
-        nodes: Vec::new(),
-        has_trailing_comma: true,
-        flags: crate::astdata::ModifierFlags::default(),
-    }))
+    push_own_list(
+        ast,
+        OwnList::List(SyntheticListData {
+            range,
+            nodes: Vec::new(),
+            has_trailing_comma: true,
+            flags: crate::astdata::ModifierFlags::default(),
+        }),
+    )
 }
 
-fn push_own_list(list: OwnList) -> SyntheticList {
-    push_own_list_in(false, list)
+fn push_own_list(ast: &Ast, list: OwnList) -> SyntheticList {
+    push_own_list_in(ast, false, list)
 }
 
-fn push_own_list_in(print: bool, list: OwnList) -> SyntheticList {
+fn push_own_list_in(ast: &Ast, print: bool, list: OwnList) -> SyntheticList {
     ARENA.with(|a| {
         let mut a = a.borrow_mut();
-        let owner = a.owner_for(print);
+        let owner = a.owner_for(ast, print);
         SyntheticList {
             index: a.push_list(owner, list),
         }
@@ -2489,21 +2472,21 @@ pub fn set_node_locals(ast: &Ast, n: Node, locals: SymbolTable) {
 /// Go `newNode(kind, data, hooks)`: a new factory node with
 /// `Loc = UndefinedTextRange()`, nil parent, no flags and no binder data. It
 /// belongs to the current owner (see "Owners" in the module comment).
-pub fn alloc_synthetic_node(kind: SyntaxKind, data: BoxedData) -> Node {
-    alloc_synthetic_node_in(false, kind, data)
+pub fn alloc_synthetic_node(ast: &Ast, kind: SyntaxKind, data: BoxedData) -> Node {
+    alloc_synthetic_node_in(ast, false, kind, data)
 }
 
 /// `alloc_synthetic_node` for a to-string factory
 /// (`NodeFactory::set_print_owned`): in a print scope the node belongs to
 /// the print owner.
-pub fn alloc_synthetic_print_node(kind: SyntaxKind, data: BoxedData) -> Node {
-    alloc_synthetic_node_in(true, kind, data)
+pub fn alloc_synthetic_print_node(ast: &Ast, kind: SyntaxKind, data: BoxedData) -> Node {
+    alloc_synthetic_node_in(ast, true, kind, data)
 }
 
 // SIZE (inlineout1): out of line, as `synthetic_child_id`: PGO put a copy
 // in the synthetic arm of hot `NodeFactory::new_node` callers.
 #[inline(never)]
-fn alloc_synthetic_node_in(print: bool, kind: SyntaxKind, data: BoxedData) -> Node {
+fn alloc_synthetic_node_in(ast: &Ast, print: bool, kind: SyntaxKind, data: BoxedData) -> Node {
     debug_assert!(
         data.view().matches_syntax_kind(kind),
         "{kind:?} does not fit its NodeData"
@@ -2511,7 +2494,7 @@ fn alloc_synthetic_node_in(print: bool, kind: SyntaxKind, data: BoxedData) -> No
     let node = new_ts_node(kind, data);
     ARENA.with(|a| {
         let mut a = a.borrow_mut();
-        let owner = a.owner_for(print);
+        let owner = a.owner_for(ast, print);
         handle(a.push_node(owner, node, |data| {
             Slot::Node(SyntheticNode {
                 data,
@@ -2736,7 +2719,7 @@ pub fn new_synthetic_node_list_in(
         false,
         crate::astdata::ModifierFlags::default(),
     );
-    NodeList::synthetic(push_own_list_in(print, OwnList::List(list)))
+    NodeList::synthetic(push_own_list_in(ast, print, OwnList::List(list)))
 }
 
 /// Go `f.NewModifierList(nodes)` with a given `Loc`. `modifier_flags()` in
@@ -2756,7 +2739,7 @@ pub fn new_synthetic_modifier_list_in(
 ) -> ModifierList {
     let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, nodes).0 as u32);
     let list = ts_list(ast, nodes, loc, false, flags);
-    ModifierList::synthetic(push_own_list_in(print, OwnList::List(list)))
+    ModifierList::synthetic(push_own_list_in(ast, print, OwnList::List(list)))
 }
 
 /// A list value to store inside new synthetic `NodeData`: the index of a
@@ -2776,7 +2759,7 @@ pub fn synthetic_list_value(
     list: NodeList,
 ) -> Option<crate::astdata::NodeList> {
     let copy = list_copy(ast, list)?;
-    Some(own_list_field(print, copy))
+    Some(own_list_field(ast, print, copy))
 }
 
 /// The list that a list value copies, or `None` for Go `nil`.
@@ -2812,7 +2795,7 @@ pub fn synthetic_req_list_value(
 ) -> crate::astdata::NodeList {
     synthetic_list_value(ast, print, list).unwrap_or_else(|| {
         let empty = ts_list(ast, &[], TextRange::undefined(), false, Default::default());
-        own_list_field(print, empty)
+        own_list_field(ast, print, empty)
     })
 }
 
@@ -2826,7 +2809,7 @@ pub fn synthetic_modifiers_value(
 ) -> Option<crate::astdata::ModifierList> {
     let copy = modifiers_copy(ast, modifiers)?;
     Some(crate::astdata::ModifierList {
-        list: own_list_field(print, copy),
+        list: own_list_field(ast, print, copy),
     })
 }
 
@@ -2883,8 +2866,8 @@ fn modifiers_copy(ast: &Ast, modifiers: ModifierList) -> Option<SyntheticListDat
 }
 
 /// Adds `list` to the arena for a list field of new node data.
-fn own_list_field(print: bool, list: SyntheticListData) -> crate::astdata::NodeList {
-    crate::astdata::NodeList::new(push_own_list_in(print, OwnList::List(list)).index)
+fn own_list_field(ast: &Ast, print: bool, list: SyntheticListData) -> crate::astdata::NodeList {
+    crate::astdata::NodeList::new(push_own_list_in(ast, print, OwnList::List(list)).index)
 }
 
 #[cfg(test)]
@@ -2895,8 +2878,8 @@ mod tests {
     // the nodes it made.
     #[test]
     fn synthetic_lists_keep_go_pointer_identity_until_freed() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let f = NodeFactory::new(ast);
             let a = f.new_identifier("a");
             let statements = f.new_node_list(&[a]);
@@ -2930,8 +2913,8 @@ mod tests {
     // earlier entry, and a read that holds a node can make more nodes.
     #[test]
     fn synthetic_entries_stay_in_place_across_chunks() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let f = NodeFactory::new(ast);
             let first = f.new_identifier("first");
             let list = f.new_node_list(&[first]);
@@ -2963,26 +2946,59 @@ mod tests {
             .or_else(|| payload.downcast_ref::<&str>().copied())
     }
 
-    // A program version that is an owner owns the entries made while it is
-    // current, and keeps their identity while it lives. Its free drops them
+    // A node belongs to the program whose `Ast` made it, whichever is used or
+    // freed around it: freeing one program leaves the nodes of another.
+    #[test]
+    fn a_node_belongs_to_the_program_of_its_ast() {
+        std::thread::spawn(|| {
+            for free_first in [true, false] {
+                let programs = [Ast::new(), Ast::new()];
+                programs.iter().for_each(open_program_synthetic_owner);
+                let nodes = [("a", 0), ("b", 1), ("c", 0)].map(|(text, program)| {
+                    (
+                        NodeFactory::new(&programs[program]).new_identifier(text),
+                        program,
+                        text,
+                    )
+                });
+                let freed = usize::from(!free_first);
+                free_program_synthetic_owner(&programs[freed]);
+                for (node, program, text) in nodes {
+                    let ast = &programs[program];
+                    if program == freed {
+                        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            node.kind(ast)
+                        }))
+                        .expect_err("a node of a freed program is read");
+                        assert_eq!(panic_message(&*read), Some(FREED));
+                    } else {
+                        assert_eq!(node.text(ast), text);
+                    }
+                }
+                free_program_synthetic_owner(&programs[1 - freed]);
+            }
+            free_synthetic_nodes();
+        })
+        .join()
+        .expect("test thread panicked");
+    }
+
+    // A program that is an owner owns the entries made with its `Ast`, and
+    // keeps their identity while it lives. Its free drops them
     // and keeps the base entries. A freed handle panics, and a new node gets
     // a new index.
     #[test]
     fn program_owner_frees_its_entries() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
-                id: next_program_id(),
-                options: std::sync::Arc::default(),
-                state: std::sync::OnceLock::new(),
-            }));
+            let ast = &Ast::new();
+            let program = &Ast::new();
             let f = NodeFactory::new(ast);
             let base = f.new_identifier("base");
             let base_slots = synthetic_live_slot_count();
 
-            open_synthetic_owner(program.id);
+            open_program_synthetic_owner(program);
             let (statement, list, block) = {
-                let _program = enter_program(Some(program));
+                let f = NodeFactory::new(program);
                 let statement = f.new_expression_statement(base);
                 let list = f.new_node_list(&[statement]);
                 let block = f.new_block(list, false);
@@ -2997,11 +3013,11 @@ mod tests {
                 assert!(synthetic_live_slot_count() > base_slots);
                 (statement, list, block)
             };
-            free_synthetic_owner(program.id);
+            free_program_synthetic_owner(program);
 
             assert_eq!(synthetic_live_slot_count(), base_slots);
             assert_eq!(base.text(ast), "base");
-            let freed = std::panic::catch_unwind(|| block.kind(ast))
+            let freed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| block.kind(ast)))
                 .expect_err("a node of a freed owner is read");
             assert_eq!(panic_message(&*freed), Some(FREED));
             let freed =
@@ -3023,29 +3039,25 @@ mod tests {
     // `drop_garbage` (`gostd::local::drop_after_pause`).
     #[test]
     fn owner_chunks_wait_for_drop_garbage_after_a_client_pause() {
-        let ast = Ast::registry();
         use crate::gostd::local;
         std::thread::spawn(|| {
-            let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
-                id: next_program_id(),
-                options: std::sync::Arc::default(),
-                state: std::sync::OnceLock::new(),
-            }));
+            let ast = &Ast::new();
+            let program = &Ast::new();
             local::keep_garbage();
             local::note_message_gap(std::time::Duration::from_millis(20));
             let f = NodeFactory::new(ast);
             let base = f.new_identifier("base");
             let base_slots = synthetic_live_slot_count();
 
-            open_synthetic_owner(program.id);
+            open_program_synthetic_owner(program);
             let owned = {
-                let _program = enter_program(Some(program));
+                let f = NodeFactory::new(program);
                 f.new_identifier("owned")
             };
-            free_synthetic_owner(program.id);
+            free_program_synthetic_owner(program);
 
             assert_eq!(synthetic_live_slot_count(), base_slots);
-            let freed = std::panic::catch_unwind(|| owned.kind(ast))
+            let freed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owned.kind(ast)))
                 .expect_err("a node of a freed owner is read");
             assert_eq!(panic_message(&*freed), Some(FREED));
             assert_eq!(base.text(ast), "base");
@@ -3064,8 +3076,8 @@ mod tests {
     // case (a type parameter) gets the list.
     #[test]
     fn set_node_modifiers_skips_the_kinds_that_go_skips() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let f = NodeFactory::new(ast);
             let mods = f.new_modifier_list(&[f.new_modifier(SyntaxKind::ExportKeyword)]);
             let member = f.new_enum_member(f.new_identifier("a"), Node::NIL);
@@ -3093,21 +3105,17 @@ mod tests {
     // `set_node_modifiers` on a synthetic node puts the new list in the
     // owner of the node, with its new data, not in the current owner. A
     // base node or a program node changed in a file scope, and a base node
-    // changed while a program version is current, keep their modifiers
-    // after that file version or program version is freed.
+    // changed by a program, keep their modifiers after that file version or
+    // program is freed.
     #[test]
     fn set_node_modifiers_puts_the_list_in_the_node_owner() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
-            let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
-                id: next_program_id(),
-                options: std::sync::Arc::default(),
-                state: std::sync::OnceLock::new(),
-            }));
+            let ast = &Ast::new();
+            let program = &Ast::new();
             let f = NodeFactory::new(ast);
             let export = f.new_modifier(SyntaxKind::ExportKeyword);
             let mods = f.new_modifier_list(&[export]);
-            let member = |name: &str| {
+            let member = |f: &NodeFactory, name: &str| {
                 f.new_type_parameter_declaration(
                     ModifierList::NIL,
                     f.new_identifier(name),
@@ -3116,13 +3124,13 @@ mod tests {
                     Node::NIL,
                 )
             };
-            let (in_program, in_file) = (member("a"), member("b"));
+            let (in_program, in_file) = (member(&f, "a"), member(&f, "b"));
 
-            open_synthetic_owner(program.id);
+            open_program_synthetic_owner(program);
             let program_node = {
-                let _program = enter_program(Some(program));
-                set_node_modifiers(ast, in_program, mods);
-                let program_node = member("c");
+                let f = NodeFactory::new(program);
+                set_node_modifiers(program, in_program, mods);
+                let program_node = member(&f, "c");
                 // A file scope of a freeable file version (`alias_owner`).
                 let file = u32::MAX;
                 ARENA.with(|a| {
@@ -3131,8 +3139,8 @@ mod tests {
                 });
                 {
                     let _file = enter_owner_scope(OwnerKey::File(file));
-                    set_node_modifiers(ast, in_file, mods);
-                    set_node_modifiers(ast, program_node, mods);
+                    set_node_modifiers(program, in_file, mods);
+                    set_node_modifiers(program, program_node, mods);
                 }
                 // The file version dies (`free_dead_aliases`).
                 ARENA.with(|a| a.borrow_mut().free_file_owner(file));
@@ -3147,7 +3155,7 @@ mod tests {
                 vec![export]
             );
 
-            free_synthetic_owner(program.id);
+            free_program_synthetic_owner(program);
             assert_eq!(read(in_program), None);
             assert_eq!(in_program.modifiers(ast).nodes(ast).to_vec(), vec![export]);
             free_synthetic_nodes();
@@ -3176,8 +3184,8 @@ mod tests {
     // factories and of earlier calls stay, and a handle is never used again.
     #[test]
     fn print_scope_frees_the_nodes_of_its_call() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             let plain = NodeFactory::new(ast);
@@ -3195,7 +3203,7 @@ mod tests {
                 block.statement_list(ast).nodes(ast).to_vec(),
                 vec![a, before]
             );
-            let ranges = exit_print_scope().expect("an unpinned call frees");
+            let ranges = exit_print_scope(ast).expect("an unpinned call frees");
 
             let freed: Vec<Node> = print_range_nodes(&ranges).collect();
             assert_eq!(freed, vec![a, block]);
@@ -3219,7 +3227,7 @@ mod tests {
             enter_print_scope();
             let b = printer.new_identifier("b");
             assert!(b != a && b != block && b != after);
-            exit_print_scope();
+            exit_print_scope(ast);
             assert_eq!(after.text(ast), "after");
             free_synthetic_nodes();
         })
@@ -3232,19 +3240,19 @@ mod tests {
     // in the same data chunk.
     #[test]
     fn a_pinned_print_scope_keeps_its_nodes() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             enter_print_scope();
             let gone = printer.new_identifier("gone");
-            exit_print_scope();
+            exit_print_scope(ast);
 
             enter_print_scope();
             let kept = printer.new_identifier("kept");
             let list = printer.new_node_list(&[kept]);
             pin_print_scope();
-            assert_eq!(exit_print_scope(), None);
+            assert_eq!(exit_print_scope(ast), None);
             assert!(!is_print_node(ast, kept));
             assert_eq!(print_chunk_counts(), (0, 0, 0));
             assert_eq!(kept.text(ast), "kept");
@@ -3254,7 +3262,7 @@ mod tests {
             // The next call starts new chunks, and the base keeps filling its own.
             enter_print_scope();
             let next = printer.new_identifier("next");
-            exit_print_scope();
+            exit_print_scope(ast);
             assert!(read_panic(|| next.text(ast)).is_some());
             let base = printer.new_identifier("base");
             assert_eq!(base.text(ast), "base");
@@ -3268,18 +3276,18 @@ mod tests {
     // outermost scope ends.
     #[test]
     fn nested_print_scopes_free_at_the_outermost_end() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             enter_print_scope();
             let outer = printer.new_identifier("outer");
             enter_print_scope();
             let inner = printer.new_identifier("inner");
-            assert_eq!(exit_print_scope(), None);
+            assert_eq!(exit_print_scope(ast), None);
             assert_eq!(inner.text(ast), "inner");
             let late = printer.new_identifier("late");
-            let ranges = exit_print_scope().expect("the outermost scope frees");
+            let ranges = exit_print_scope(ast).expect("the outermost scope frees");
             assert_eq!(
                 print_range_nodes(&ranges).collect::<Vec<_>>(),
                 vec![outer, inner, late]
@@ -3297,8 +3305,8 @@ mod tests {
     // chunks go, and the print owner keeps one chunk per table.
     #[test]
     fn print_scopes_free_full_chunks() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             let mut last = Vec::new();
@@ -3308,7 +3316,7 @@ mod tests {
                 let list = printer.new_node_list(&[id, id]);
                 last = vec![printer.new_type_literal_node(list)];
                 assert_eq!(list.nodes(ast).len(), 2);
-                exit_print_scope().expect("an unpinned call frees");
+                exit_print_scope(ast).expect("an unpinned call frees");
                 assert!(print_chunk_counts().0 <= 1);
             }
             assert_eq!(print_chunk_counts(), (1, 1, 1));
@@ -3324,14 +3332,14 @@ mod tests {
     // A scope that ends while its call panics keeps the call's nodes.
     #[test]
     fn a_print_scope_that_unwinds_keeps_its_nodes() {
-        let ast = Ast::registry();
         struct Scope;
         impl Drop for Scope {
             fn drop(&mut self) {
-                assert_eq!(exit_print_scope(), None);
+                assert_eq!(exit_print_scope(&Ast::new()), None);
             }
         }
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             let made = std::cell::Cell::new(Node::NIL);
@@ -3448,24 +3456,20 @@ mod tests {
         assert_eq!(table.get(50), None);
     }
 
-    /// Opens `count` program versions as owners on this thread, one after
-    /// the other. Each makes one node with `f` and is freed, so the slot and
+    /// Opens `count` programs as owners on this thread, one after
+    /// the other. Each makes one node and is freed, so the slot and
     /// data tables get a hole per version and compact. Returns the node of
     /// the last version.
-    fn free_program_versions(f: &NodeFactory, count: usize) -> Node {
+    fn free_program_versions(count: usize) -> Node {
         let mut freed = Node::NIL;
         for i in 0..count {
-            let program: &'static GoProgram = Box::leak(Box::new(GoProgram {
-                id: next_program_id(),
-                options: std::sync::Arc::default(),
-                state: std::sync::OnceLock::new(),
-            }));
-            open_synthetic_owner(program.id);
+            let program = &Ast::new();
+            open_program_synthetic_owner(program);
             {
-                let _program = enter_program(Some(program));
+                let f = NodeFactory::new(program);
                 freed = f.new_identifier(format!("v{i}"));
             }
-            free_synthetic_owner(program.id);
+            free_program_synthetic_owner(program);
         }
         freed
     }
@@ -3474,19 +3478,19 @@ mod tests {
     /// COMPACT_MIN_EMPTY: the tables end between two compacts.
     const FREED_PROGRAMS: usize = 2 * COMPACT_MIN_EMPTY + COMPACT_MIN_EMPTY / 2;
 
-    // edleak3: the chunks of freed program versions leave the tables
+    // edleak3: the chunks of freed programs leave the tables
     // (`ChunkTable::compact`). A node of the thread made before stays
     // readable from below the base, and a node of a freed version panics.
     // followups59: a new node of the thread fills the thread's open chunk,
     // which is below the base.
     #[test]
     fn freed_program_chunks_leave_the_tables() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let f = NodeFactory::new(ast);
             let kept = f.new_identifier("kept");
             let programs = FREED_PROGRAMS;
-            let freed = free_program_versions(&f, programs);
+            let freed = free_program_versions(programs);
             let kept_chunk = slot_index(kept) / SLOT_CHUNK;
             ARENA.with(|a| {
                 let a = a.borrow();
@@ -3543,21 +3547,21 @@ mod tests {
     // call panic, and the print owner keeps one chunk per table.
     #[test]
     fn a_print_chunk_in_far_fills_and_goes_at_the_print_exit() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let printer = NodeFactory::new(ast);
             printer.set_print_owned();
             let f = NodeFactory::new(ast);
             let kept = f.new_identifier("kept");
             enter_print_scope();
             printer.new_identifier("first");
-            exit_print_scope().expect("an unpinned call frees");
+            exit_print_scope(ast).expect("an unpinned call frees");
             assert_eq!(print_chunk_counts(), (1, 1, 0));
             let (slot_chunk, data_chunk) = ARENA.with(|a| {
                 let c = &a.borrow().print.chunks;
                 (c.slots[0] as usize, c.datas[0] as usize)
             });
-            free_program_versions(&f, FREED_PROGRAMS);
+            free_program_versions(FREED_PROGRAMS);
             ARENA.with(|a| {
                 let a = a.borrow();
                 assert!(a.slots.far.contains_key(&slot_chunk), "slot chunk in far");
@@ -3574,7 +3578,7 @@ mod tests {
                 let datas = (c.datas.len(), c.datas[0] as usize);
                 assert_eq!((c.slots.len(), datas), (2, (2, data_chunk)));
             });
-            let ranges = exit_print_scope().expect("an unpinned call frees");
+            let ranges = exit_print_scope(ast).expect("an unpinned call frees");
             assert_eq!(print_range_nodes(&ranges).collect::<Vec<_>>(), nodes);
             assert_eq!(print_chunk_counts(), (1, 1, 0));
             ARENA.with(|a| {
@@ -3591,7 +3595,7 @@ mod tests {
             enter_print_scope();
             let next = printer.new_identifier("next");
             assert_eq!(next.text(ast), "next");
-            exit_print_scope();
+            exit_print_scope(ast);
             free_synthetic_nodes();
         })
         .join()

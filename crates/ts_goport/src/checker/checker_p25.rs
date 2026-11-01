@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 // - Go `*ConditionalRoot` is `Rc<RefCell<ConditionalRoot>>` (see types.rs), so
 //   `get_conditional_type` takes it by value (a cloned `Rc`).
 
-impl Checker {
+impl<'a> Checker<'a> {
     /// Go `t.AsObjectType().instantiations` (nil is `None`). An interface or
     /// tuple keeps the map in `InterfaceType`, any other object type in
     /// `object_type_instantiations` (see `ObjectType`).
@@ -76,10 +76,9 @@ impl Checker {
         // declaration, as in Go.
         // PERF (instfast1): the cached list is read in place. An empty list
         // (about 65% of the calls on T3 server) returns at once. Another list
-        // is detached (an arena list) or copied (an inline list) into `buf`,
-        // so no `SharedList` copy moves through the stack. An owned list (a
-        // multi-program process) is cloned. Go computes the target first;
-        // that is only reads, so here it waits until the list is known.
+        // is copied (an inline list) into `buf`, so no `SharedList` copy moves
+        // through the stack. An owned list is cloned. Go computes the target
+        // first; that is only reads, so here it waits until the list is known.
         let mut buf = SharedListBuf::<TypeId>::default();
         let owned: SharedList<TypeId>;
         let outer_type_parameters: &[TypeId] = match &links.outer_type_parameters {
@@ -809,7 +808,7 @@ pub fn get_modified_readonly_state(state: bool, modifiers: MappedTypeModifiers) 
     state
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:23196 getTypeParameterFromMappedType
     pub fn get_type_parameter_from_mapped_type(&mut self, t: TypeId) -> TypeId {
         if self.ty(t).as_mapped_type().type_parameter.is_nil() {
@@ -1049,7 +1048,7 @@ impl Checker {
         &mut self,
         values: &[T],
         m: MapperId,
-        instantiator: fn(&mut Checker, T, MapperId) -> T,
+        instantiator: fn(&mut Checker<'a>, T, MapperId) -> T,
     ) -> Vec<T> {
         for (i, &value) in values.iter().enumerate() {
             let mapped = instantiator(self, value, m);
@@ -1072,7 +1071,7 @@ impl Checker {
         &mut self,
         values: &[T],
         m: MapperId,
-        instantiator: fn(&mut Checker, T, MapperId) -> T,
+        instantiator: fn(&mut Checker<'a>, T, MapperId) -> T,
     ) -> Option<Vec<T>> {
         for (i, &value) in values.iter().enumerate() {
             let mapped = instantiator(self, value, m);

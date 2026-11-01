@@ -48,7 +48,7 @@ fn set_candidates_out(out: Option<&mut Vec<SignatureId>>, s: &mut CallState) {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:8675 resolveCallExpression
     pub fn resolve_call_expression(
         &mut self,

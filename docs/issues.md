@@ -153,3 +153,30 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-003, whose nesting limit keeps source below these depths (its
   acceptance has 20,000-deep type literals), with the checker's own bound in SAF-013.
   Both choose limits from frame sizes measured after ARC-010.
+
+## I-011 — A factory SourceFile with no published file reads file 0
+
+- Repro: read `source_file_info` of a factory SourceFile whose path is no file of
+  the `Ast` it is read with, with a published file 0 (found by the ARC-002 review,
+  2026-10-31). No source input reaches this: a factory SourceFile takes the path of a
+  program file.
+- Observed: `published_source_file` gives `Node::NIL`, whose file index is 0, so the
+  read gives the info of file 0 where one is published, and panics `file 0 is not
+  published` where none is. The base reads file 0 the same way on a miss with a
+  program, and panicked in `prog()` with none.
+- Pin behavior: not applicable (Go copies the fields onto the factory node).
+- Owner: SAF-004, which gives the accessors `Option`s.
+
+## I-012 — Deep object literals and long member chains take minutes
+
+- Repro: a file of a 20,000-deep object literal `{a:{a:...}}`, or a 300,000-member chain
+  `a.b.b...`, checked with `submilli-tsc check` (found by the ARC-002 review,
+  2026-10-31; the base and ARC-002 behave alike).
+- Observed: the literal did not end in 280 s on either binary; the chain took 149 s on
+  the base and 110 s on ARC-002. Deep array types `let x: number[][]...` grow faster than
+  their depth on both: 0.2 s at 5,000 levels, 1.6 s (base) and 1.1 s (ARC-002) at 20,000,
+  9.2 s and 5.7 s at 50,000, and ARC-002 did not end in 10 minutes at 2,000,000.
+- Pin behavior: not measured; the product must end such input within its budget.
+- Owner: SAF-003 (nesting limit), with SAF-002's work budget and SAF-013 if the time is
+  in the checker.
+

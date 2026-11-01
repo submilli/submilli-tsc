@@ -77,7 +77,7 @@ const EXCLUSIVELY_PREFIXED_NODE_CORE_MODULES: [&str; 5] = [
 ];
 
 // Go: parser/references.go:11 collectExternalModuleReferences
-pub fn collect_external_module_references(ast: &'static Ast, file: &mut ParsedSourceFile) {
+pub fn collect_external_module_references(ast: &Ast, file: &mut ParsedSourceFile) {
     let root = file.root;
     for node in root.statements(ast).iter() {
         collect_module_references(ast, file, node, false /*inAmbientModule*/);

@@ -17,22 +17,22 @@ pub(crate) const TEMP_FLAGS_COUNT_MASK: TempFlags = 0x0FFF_FFFF; // Temp variabl
 pub(crate) const TEMP_FLAGS_I: TempFlags = 0x1000_0000; // Use/preference flag for '_i'
 
 /// Go `func(string, bool) bool` (Printer.isFileLevelUniqueNameInCurrentFile).
-pub type IsFileLevelUniqueNameFn = Rc<dyn Fn(&str, bool) -> bool>;
+pub type IsFileLevelUniqueNameFn<'a> = Rc<dyn Fn(&str, bool) -> bool + 'a>;
 /// Go `func(*ast.Node) string` (Printer.getTextOfNode).
 // PORT: the Go closure captures the Printer, and Printer.getTextOfNode can
 // call back into this same NameGenerator (GenerateName). Rust cannot give the
 // closure a second mutable path to the generator, so the generator passes
 // itself to the callback.
-pub type GetTextOfNodeFn = Rc<dyn Fn(&mut NameGenerator, Node) -> String>;
+pub type GetTextOfNodeFn<'a> = Rc<dyn Fn(&mut NameGenerator<'a>, Node) -> String + 'a>;
 
 /// Go `NameGenerator`.
 // PORT: Go func fields are `Option<Rc<dyn Fn>>`; `None` is Go `nil`. Nil
 // maps are empty maps (Go reads of a nil map see no entries).
-pub struct NameGenerator {
-    pub(crate) ast: &'static Ast,
-    pub context: Option<Rc<EmitContext>>,
-    pub is_file_level_unique_name_in_current_file: Option<IsFileLevelUniqueNameFn>, // callback for Printer.isFileLevelUniqueNameInCurrentFile
-    pub get_text_of_node: Option<GetTextOfNodeFn>, // callback for Printer.getTextOfNode
+pub struct NameGenerator<'a> {
+    pub(crate) ast: &'a Ast,
+    pub context: Option<Rc<EmitContext<'a>>>,
+    pub is_file_level_unique_name_in_current_file: Option<IsFileLevelUniqueNameFn<'a>>, // callback for Printer.isFileLevelUniqueNameInCurrentFile
+    pub get_text_of_node: Option<GetTextOfNodeFn<'a>>, // callback for Printer.getTextOfNode
     node_id_to_generated_name: FxHashMap<u64, String>, // Map of generated names for specific nodes
     node_id_to_generated_private_name: FxHashMap<u64, String>, // Map of generated private names for specific nodes
     auto_generated_id_to_generated_name: FxHashMap<AutoGenerateId, String>, // Map of generated names for temp and loop variables
@@ -51,10 +51,10 @@ struct NameGenerationScope {
                                        // generatedNames         collections.Set[string] // NOTE: generated names should be scoped after Strada port is complete.
 }
 
-impl NameGenerator {
+impl<'a> NameGenerator<'a> {
     /// A generator with every field at its zero value.
     #[must_use]
-    pub fn new(ast: &'static Ast) -> Self {
+    pub fn new(ast: &'a Ast) -> Self {
         Self {
             ast,
             context: Default::default(),
@@ -225,7 +225,7 @@ impl NameGenerator {
         prefix: &str,
         suffix: &str,
     ) -> String {
-        let node_id = get_node_id(node);
+        let node_id = get_node_id(self.ast, node);
         let cache = if private_name {
             &self.node_id_to_generated_private_name
         } else {
@@ -352,7 +352,8 @@ impl NameGenerator {
     ) -> String {
         let name = self.text_of_node(node.name(self.ast));
         // Use module/enum name itself if it is unique, otherwise make a unique variation
-        if is_unique_local_name(self.ast, &name, node) {
+        let symbols = self.context.as_ref().and_then(|context| context.symbols);
+        if is_unique_local_name(self.ast, symbols, &name, node) {
             name
         } else {
             self.make_unique_name(
@@ -670,9 +671,17 @@ fn next_container(ast: &Ast, node: Node) -> Node {
 
 // Go: printer/namegenerator.go:363 isUniqueLocalName
 // PORT: Go reads `local.Flags` from the symbol. Locals are binder symbols, so
-// this reads them from the program's bound symbol arena.
-fn is_unique_local_name(ast: &Ast, name: &str, container: Node) -> bool {
-    let symbols = crate::program::bound_symbols();
+// this reads them from the program's bound symbol arena. A context with no
+// program has no locals.
+fn is_unique_local_name(
+    ast: &Ast,
+    symbols: Option<&SymbolArena>,
+    name: &str,
+    container: Node,
+) -> bool {
+    let Some(symbols) = symbols else {
+        return true;
+    };
     let mut node = container;
     while node.is_some()
         && is_node_descendant_of(ast, node, container)

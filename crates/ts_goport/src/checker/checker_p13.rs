@@ -9,7 +9,7 @@
 
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:11435 isSameScopedBindingElement
     pub fn is_same_scoped_binding_element(&mut self, node: Node, declaration: Node) -> bool {
         if is_binding_element(self.ast, declaration) {
@@ -963,7 +963,7 @@ impl Checker {
 
     // Go: checker/checker.go:11888 containerSeemsToBeEmptyDomElement
     pub fn container_seems_to_be_empty_dom_element(&mut self, containing_type: TypeId) -> bool {
-        !crate::program::library_includes("lib.dom.d.ts")
+        !crate::program::library_includes(self.program, "lib.dom.d.ts")
             && self.every_contained_type(containing_type, &mut |c: &mut Checker, t: TypeId| {
                 c.has_common_dom_type_name(t)
             })
@@ -1580,7 +1580,7 @@ pub fn get_this_parameter_from_node_context(ast: &Ast, node: Node) -> Node {
     Node::NIL
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:12257 getContextualThisParameterType
     pub fn get_contextual_this_parameter_type(&mut self, func: Node) -> TypeId {
         if is_arrow_function(self.ast, func) {
@@ -1776,7 +1776,6 @@ mod tests {
     // one).
     #[test]
     fn private_names_are_found_after_the_file_arena_moves() {
-        let ast = Ast::registry();
         let mut source = String::new();
         for (class, size) in [1, 7, 8, 40].into_iter().enumerate() {
             source.push_str(&format!("export class C{class} {{\n"));
@@ -1795,20 +1794,19 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let file = program
-            .source_files(ast)
-            .find(|file| file.info.file_name.ends_with("/a.ts"))
-            .expect("a.ts is not in the program")
-            .root;
+        let ast = program.ast();
+        let mut pool = CheckerPool::new(&program);
+        let file = crate::program::source_files(&program)
+            .into_iter()
+            .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+            .expect("a.ts is not in the program");
         let (found, missing) =
-            crate::program::with_type_checker_for_file(ast, file, move |checker| {
+            crate::program::with_type_checker_for_file(&mut pool, file, move |checker| {
                 let (mut found, mut missing) = (0, Vec::new());
                 for class in file.statements(ast).iter() {
                     let method = class.members(ast).iter().last().expect("m");
@@ -1830,8 +1828,6 @@ mod tests {
                 }
                 (found, missing)
             });
-        drop(scope);
-        crate::program::release_program(program);
         assert!(missing.is_empty(), "not found: {missing:?}");
         assert_eq!(found, 2 * (1 + 7 + 8 + 40));
     }
@@ -1860,7 +1856,6 @@ mod tests {
     // each answer must be the walk's answer, from the table or not.
     #[test]
     fn control_flow_container_memo_gives_the_walk_answer() {
-        let ast = Ast::registry();
         let a = r#"
 namespace N { export const x = 1; function f() { return x; } namespace M { export let y = x; } }
 declare module "m" { export const z: number; }
@@ -1908,22 +1903,21 @@ module.exports.k = k;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let roots: Vec<Node> = program
-            .source_files(ast)
-            .filter(|file| {
-                let name = &file.info.file_name;
+        let ast = program.ast();
+        let mut pool = CheckerPool::new(&program);
+        let roots: Vec<Node> = crate::program::source_files(&program)
+            .into_iter()
+            .filter(|&file| {
+                let name = source_file_file_name(ast, file);
                 name.ends_with("/a.ts")
                     || name.ends_with("/b.ts")
                     || name.ends_with("/lib.es5.d.ts")
             })
-            .map(|file| file.root)
             .collect();
         assert_eq!(roots.len(), 3, "a.ts, b.ts and lib.es5.d.ts");
         let mut nodes = Vec::new();
@@ -1943,7 +1937,7 @@ module.exports.k = k;
             .collect();
         let total = nodes.len();
         let (wrong, kept) =
-            crate::program::with_type_checker_for_file(ast, roots[0], move |checker| {
+            crate::program::with_type_checker_for_file(&mut pool, roots[0], move |checker| {
                 let (mut wrong, mut kept) = (Vec::new(), 0usize);
                 let mut check = |checker: &mut Checker, i: usize| {
                     let got = checker.get_control_flow_container(nodes[i]);
@@ -1965,8 +1959,6 @@ module.exports.k = k;
                 }
                 (wrong, kept)
             });
-        drop(scope);
-        crate::program::release_program(program);
         assert!(
             wrong.is_empty(),
             "{} wrong answers, first: {:?}",
@@ -1993,7 +1985,7 @@ module.exports.k = k;
     // (`crate::test_lock`).
     #[test]
     fn control_flow_container_memo_keeps_only_stores_with_local_parents() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let a = new_file_store("/cfcache_local/a.ts", "x;");
         let b = new_file_store("/cfcache_local/b.ts", "y;");
         let c = new_file_store("/cfcache_local/c.ts", "x;");
@@ -2030,19 +2022,18 @@ module.exports.k = k;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let root = program
-            .source_files(ast)
-            .find(|file| file.info.file_name.ends_with("/main.ts"))
-            .expect("main.ts is not in the program")
-            .root;
-        let answers = crate::program::with_type_checker_for_file(ast, root, move |checker| {
+        let ast = program.ast();
+        let mut pool = CheckerPool::new(&program);
+        let root = crate::program::source_files(&program)
+            .into_iter()
+            .find(|&file| source_file_info(ast, file).file_name.ends_with("/main.ts"))
+            .expect("main.ts is not in the program");
+        let answers = crate::program::with_type_checker_for_file(&mut pool, root, move |checker| {
             [x_a, x_c].map(|x| {
                 let got = checker.get_control_flow_container(x);
                 let kept =
@@ -2050,8 +2041,6 @@ module.exports.k = k;
                 (got, kept)
             })
         });
-        drop(scope);
-        crate::program::release_program(program);
         assert_eq!(answers, [(block_a, false), (block_c, true)]);
     }
 }

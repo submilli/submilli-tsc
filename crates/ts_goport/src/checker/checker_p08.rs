@@ -4,7 +4,7 @@
 
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Gets the *yield* and *return* types of an `IteratorResult`-like type.
     //
     // If we are unable to determine a *yield* or a *return* type, `noIterationTypes` is
@@ -197,7 +197,7 @@ pub fn is_es2015_or_later_iterable(n: &str) -> bool {
     )
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:6933 checkAliasSymbol
     pub fn check_alias_symbol(&mut self, node: Node) {
         let mut symbol = self.get_symbol_of_declaration(node);
@@ -361,8 +361,10 @@ impl Checker {
             }
             if self.compiler_options.verbatim_module_syntax.is_true()
                 && !is_import_equals_declaration(self.ast, node)
-                && get_emit_module_format_of_file(self.ast, get_source_file_of_node(self.ast, node))
-                    == ModuleKind::COMMON_JS
+                && get_emit_module_format_of_file(
+                    self.program,
+                    get_source_file_of_node(self.ast, node),
+                ) == ModuleKind::COMMON_JS
             {
                 self.error(
                     node,
@@ -1130,7 +1132,7 @@ pub fn import_clause_from_imported(ast: &Ast, node: Node) -> Node {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:7480 checkUnusedInferTypeParameter
     pub fn check_unused_infer_type_parameter(&mut self, node: Node) {
         let type_parameter = node.type_parameter(self.ast);

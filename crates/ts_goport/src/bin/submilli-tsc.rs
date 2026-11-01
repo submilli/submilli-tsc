@@ -37,6 +37,7 @@
     clippy::exit
 )]
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -54,7 +55,7 @@ use ts_goport::frontend::tspath::{ComparePathsOptions, convert_to_relative_path,
 use ts_goport::frontend::vfs::os_current_dir;
 use ts_goport::frontend::vfs::osvfs::osvfs_fs;
 use ts_goport::prelude::{CompilerOptions, Diagnostic, Tristate};
-use ts_goport::program;
+use ts_goport::program::{self, CheckerPool, Program};
 use ts_goport::scanner_util::go_string_bytes;
 
 const CHECK_LIBRARY: &str = "lib.esnext.full.d.ts";
@@ -85,7 +86,6 @@ struct Report {
 }
 
 fn main() -> ExitCode {
-    let ast = Ast::registry();
     // Port form strings (Go `osutil.Args`), as the program reads paths.
     let args = ts_goport::frontend::osutil::args();
     let check = match parse_args(args.get(1..).unwrap_or_default()) {
@@ -101,7 +101,7 @@ fn main() -> ExitCode {
     let worker = std::thread::Builder::new()
         .name("submilli-tsc".to_string())
         .stack_size(program::COMPILE_STACK_BYTES)
-        .spawn(move || run_check(ast, &check));
+        .spawn(move || run_check(&check));
     let report = match worker {
         Ok(handle) => handle.join(),
         Err(err) => {
@@ -164,7 +164,7 @@ fn parse_args(args: &[String]) -> Result<Check, String> {
 
 /// Loads the program of `check.paths`, checks it and renders its
 /// diagnostics. `Err` when the program cannot load.
-fn run_check(ast: &'static Ast, check: &Check) -> Result<Report, String> {
+fn run_check(check: &Check) -> Result<Report, String> {
     let current_directory = os_current_dir()
         .map(|dir| normalize_path(&dir))
         .map_err(|err| {
@@ -193,28 +193,27 @@ fn run_check(ast: &'static Ast, check: &Check) -> Result<Report, String> {
     // Go: execute/tsc.go:293 NewCachedFSCompilerHost and :321 NewProgram,
     // as `tsc` makes the program of a command line with file names.
     let host = new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None);
-    program::install_new_program(
-        ast,
-        ProgramOptions {
-            host,
-            config: Rc::new(input),
-            typings_location: String::new(),
-            project_name: String::new(),
-            create_module_resolver: None,
-            skip_module_resolution: false,
-        },
-    )?;
+    let program = Program::load(ProgramOptions {
+        host,
+        config: Rc::new(input),
+        typings_location: String::new(),
+        project_name: String::new(),
+        create_module_resolver: None,
+        skip_module_resolution: false,
+    })?;
+    let ast = program.ast();
+    let pool = RefCell::new(CheckerPool::new(&program));
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
     // the diagnostics of `GetDiagnosticsOfAnyProgram`, sorted and
     // deduplicated.
     let diagnostics = program::sort_and_deduplicate_diagnostics(
         ast,
         program::get_diagnostics_of_any_program(
-            ast,
+            &program,
             None,
-            &mut |file| program::get_bind_diagnostics(ast, file),
-            &mut |file| program::get_semantic_diagnostics(ast, file),
-            &mut || program::get_global_diagnostics(ast),
+            &mut |file| program::get_bind_diagnostics(&program, file),
+            &mut |file| program::get_semantic_diagnostics(&mut pool.borrow_mut(), file),
+            &mut || program::get_global_diagnostics(&mut pool.borrow_mut()),
             true,
         ),
     );
@@ -227,7 +226,7 @@ fn run_check(ast: &'static Ast, check: &Check) -> Result<Report, String> {
     };
     let output = match check.format {
         Format::Text => {
-            let buffer = Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+            let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
             let writer: Writer = buffer.clone();
             write_format_diagnostics_to(ast, &writer, &diagnostics, &format_options);
             drop(writer);

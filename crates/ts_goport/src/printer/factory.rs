@@ -19,30 +19,30 @@ use std::rc::Weak;
 // diagnostic and emit makes one, so a cycle leaked one per file and program
 // version). Only `new_emit_context` makes a factory, and the context owns it,
 // so the context is alive while its factory is used.
-pub struct NodeFactory {
-    pub base: crate::ast::NodeFactory,
-    context: Weak<EmitContext>,
+pub struct NodeFactory<'a> {
+    pub base: crate::ast::NodeFactory<'a>,
+    context: Weak<EmitContext<'a>>,
 }
 
-impl std::ops::Deref for NodeFactory {
-    type Target = crate::ast::NodeFactory;
+impl<'a> std::ops::Deref for NodeFactory<'a> {
+    type Target = crate::ast::NodeFactory<'a>;
 
-    fn deref(&self) -> &crate::ast::NodeFactory {
+    fn deref(&self) -> &crate::ast::NodeFactory<'a> {
         &self.base
     }
 }
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: printer/factory.go:19 NewNodeFactory
     // PORT: an associated fn, so the name does not clash with Go
     // `ast.NewNodeFactory`. `new_emit_context` (U3) calls it. The hooks hold a
     // `Weak` to the context, so they add no second `Rc` cycle; Go closes over
     // the pointer.
     #[must_use]
-    pub fn new(ast: &'static Ast, context: &Rc<EmitContext>) -> Self {
-        let on_create: Weak<EmitContext> = Rc::downgrade(context);
-        let on_update: Weak<EmitContext> = Rc::downgrade(context);
-        let on_clone: Weak<EmitContext> = Rc::downgrade(context);
+    pub fn new(ast: &'a Ast, context: &Weak<EmitContext<'a>>) -> Self {
+        let on_create: Weak<EmitContext<'a>> = context.clone();
+        let on_update: Weak<EmitContext<'a>> = context.clone();
+        let on_clone: Weak<EmitContext<'a>> = context.clone();
         Self {
             base: crate::ast::NodeFactory::new_with_hooks(
                 ast,
@@ -64,13 +64,13 @@ impl NodeFactory {
                     })),
                 },
             ),
-            context: Rc::downgrade(context),
+            context: context.clone(),
         }
     }
 
     /// Go `f.emitContext`.
     #[must_use]
-    pub fn emit_context(&self) -> Rc<EmitContext> {
+    pub fn emit_context(&self) -> Rc<EmitContext<'a>> {
         self.context
             .upgrade()
             .expect("a printer factory outlived its EmitContext")
@@ -78,7 +78,7 @@ impl NodeFactory {
 
     // Go: ast/ast.go:98 AsNodeFactory (promoted from the embedded ast.NodeFactory)
     #[must_use]
-    pub fn as_node_factory(&self) -> &crate::ast::NodeFactory {
+    pub fn as_node_factory(&self) -> &crate::ast::NodeFactory<'a> {
         &self.base
     }
 
@@ -102,6 +102,7 @@ impl NodeFactory {
                 text = format!(
                     "(generated@{})",
                     get_node_id(
+                        self.ast,
                         self.emit_context()
                             .get_node_for_generated_name_worker(node, id)
                     )
@@ -226,6 +227,7 @@ impl NodeFactory {
                 text = format!(
                     "(generated@{})",
                     get_node_id(
+                        self.ast,
                         self.emit_context()
                             .get_node_for_generated_name_worker(node, id)
                     )
@@ -425,7 +427,7 @@ fn flatten_comma_elements(ast: &Ast, expressions: &[Node]) -> Vec<Node> {
     result
 }
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: printer/factory.go:265 InlineExpressions
     /// Converts a slice of expressions into a single comma-delimited expression. Returns nil if expressions is nil or empty.
     pub fn inline_expressions(&self, expressions: &[Node]) -> Node {
@@ -717,7 +719,7 @@ impl NodeFactory {
     // PORT: Go returns a nil `rest` slice when every statement is a prologue;
     // here it is an empty slice.
     #[must_use]
-    pub fn split_standard_prologue<'a>(&self, source: &'a [Node]) -> (&'a [Node], &'a [Node]) {
+    pub fn split_standard_prologue<'t>(&self, source: &'t [Node]) -> (&'t [Node], &'t [Node]) {
         for (i, &statement) in source.iter().enumerate() {
             if !is_prologue_directive(self.ast, statement) {
                 return (&source[..i], &source[i..]);
@@ -731,7 +733,7 @@ impl NodeFactory {
     // PORT: Go returns a nil `prologue` slice when no statement stops the
     // scan; here it is an empty slice.
     #[must_use]
-    pub fn split_custom_prologue<'a>(&self, source: &'a [Node]) -> (&'a [Node], &'a [Node]) {
+    pub fn split_custom_prologue<'t>(&self, source: &'t [Node]) -> (&'t [Node], &'t [Node]) {
         for (i, &statement) in source.iter().enumerate() {
             if is_prologue_directive(self.ast, statement)
                 || !self
@@ -770,7 +772,7 @@ pub struct AssignedNameOptions {
     pub ignore_assigned_name: bool,
 }
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: printer/factory.go:497 getName
     fn get_name(&self, node: Node, mut emit_flags: EmitFlags, opts: AssignedNameOptions) -> Node {
         let mut node_name = Node::NIL;
@@ -1048,7 +1050,7 @@ impl PrivateIdentifierKind {
     pub const UNTRANSFORMED: Self = Self("untransformed");
 }
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     // Go: printer/factory.go:687 NewClassPrivateFieldGetHelper
     pub fn new_class_private_field_get_helper(
         &self,
@@ -1975,9 +1977,9 @@ mod tests {
     // outerExpression.Kind))`), which is `Kind.String()`.
     #[test]
     fn unexpected_outer_expression_panic_names_the_go_kind() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let context = super::super::emit_context::new_emit_context(ast);
-        let f = NodeFactory::new(ast, &context);
+        let f = NodeFactory::new(ast, &Rc::downgrade(&context));
         let (outer, inner) = (f.new_identifier("x"), f.new_identifier("y"));
         let payload =
             std::panic::catch_unwind(AssertUnwindSafe(|| f.update_outer_expression(outer, inner)))

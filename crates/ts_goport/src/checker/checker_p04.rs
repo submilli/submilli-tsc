@@ -20,7 +20,7 @@ fn element_or_nil_p04(nodes: &[Node], i: usize) -> Node {
     if i < nodes.len() { nodes[i] } else { Node::NIL }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:3054 checkTypeReferenceNode
     pub fn check_type_reference_node(&mut self, node: Node) {
         self.check_grammar_type_arguments(node, node.type_argument_list(self.ast));

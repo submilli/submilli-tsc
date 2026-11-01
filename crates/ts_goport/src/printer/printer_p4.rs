@@ -17,7 +17,7 @@ use crate::prelude::*;
 // Declarations
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer.go:3702 emitVariableDeclaration
     pub(crate) fn emit_variable_declaration(&mut self, node: Node) {
         let state = self.enter_node(node);
@@ -781,7 +781,7 @@ impl Printer {
 // Module references
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer.go:4241 emitExternalModuleReference
     pub(crate) fn emit_external_module_reference(&mut self, node: Node) {
         let state = self.enter_node(node);
@@ -800,7 +800,7 @@ impl Printer {
 // Clauses
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer.go:4449 emitCaseOrDefaultClauseStatements
     pub(crate) fn emit_case_or_default_clause_statements(&mut self, node: Node, colon_pos: i32) {
         let statements = node.statement_list(self.ast);
@@ -946,7 +946,7 @@ impl Printer {
 // Property assignments
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer.go:4542 emitPropertyAssignment
     pub(crate) fn emit_property_assignment(&mut self, node: Node) {
         let state = self.enter_node(node);
@@ -1012,7 +1012,7 @@ impl Printer {
 // Enum
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer.go:4588 emitEnumMember
     pub(crate) fn emit_enum_member(&mut self, node: Node) {
         let state = self.enter_node(node);
@@ -1035,7 +1035,7 @@ impl Printer {
 // JSDoc
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer.go:4603 emitJSDocNode
     pub(crate) fn emit_js_doc_node(&mut self, _node: Node) {
         // !!!
@@ -1047,7 +1047,7 @@ impl Printer {
 // Top-level nodes
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer.go:4612 emitShebangIfNeeded
     pub(crate) fn emit_shebang_if_needed(&mut self, node: Node) {
         if node_is_synthesized(self.ast, node) {
@@ -1204,7 +1204,7 @@ mod tests {
     // has the invalid precedence -1 (gaps2a skeptic repro r-prec).
     #[test]
     fn unhandled_precedence_panic_prints_the_number() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let f = NodeFactory::new(ast);
         let (left, right) = (f.new_identifier("x"), f.new_identifier("y"));
         let operator = f.new_token(SyntaxKind::OpenBraceToken);

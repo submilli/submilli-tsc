@@ -20,7 +20,7 @@ pub fn create_file_index_map(files: &[Node]) -> FxHashMap<Node, i32> {
     result
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:1162 countGlobalSymbols
     // PORT: Go reads `len(file.Locals)` directly; the symbol tables live in the
     // checker's symbol arena, so this is a `Checker` method.
@@ -774,7 +774,7 @@ impl Checker {
     // PORT: Go binds checker methods as closures. Here each callback takes the
     // checker as its first argument (see `nameresolver.rs`). Go
     // `c.compilerOptions` is `program.Options()`, which is `self.compiler_options`.
-    pub fn create_name_resolver(&self) -> NameResolver {
+    pub fn create_name_resolver(&self) -> NameResolver<'a> {
         let get_symbol_of_declaration: NameResolverGetSymbolOfDeclarationFn =
             Rc::new(|c: &mut Checker, node: Node| -> SymbolId {
                 c.get_symbol_of_declaration(node)
@@ -850,7 +850,7 @@ impl Checker {
         );
         NameResolver {
             ast: self.ast,
-            compiler_options: std::sync::Arc::clone(&self.compiler_options),
+            compiler_options: self.compiler_options,
             get_symbol_of_declaration: Some(get_symbol_of_declaration),
             error: Some(error),
             globals: self.globals,
@@ -866,7 +866,7 @@ impl Checker {
     }
 
     // Go: checker/checker.go:1551 createNameResolverForSuggestion
-    pub fn create_name_resolver_for_suggestion(&self) -> NameResolver {
+    pub fn create_name_resolver_for_suggestion(&self) -> NameResolver<'a> {
         let get_symbol_of_declaration: NameResolverGetSymbolOfDeclarationFn =
             Rc::new(|c: &mut Checker, node: Node| -> SymbolId {
                 c.get_symbol_of_declaration(node)
@@ -901,7 +901,7 @@ impl Checker {
             });
         NameResolver {
             ast: self.ast,
-            compiler_options: std::sync::Arc::clone(&self.compiler_options),
+            compiler_options: self.compiler_options,
             get_symbol_of_declaration: Some(get_symbol_of_declaration),
             error: Some(error),
             globals: self.globals,
@@ -1207,7 +1207,7 @@ pub fn is_primitive_type_name(s: &str) -> bool {
     s == "any" || s == "string" || s == "number" || s == "boolean" || s == "never" || s == "unknown"
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:1708 checkAndReportErrorForUsingNamespaceAsTypeOrValue
     pub fn check_and_report_error_for_using_namespace_as_type_or_value(
         &mut self,
@@ -1364,7 +1364,7 @@ pub fn is_es2015_or_later_constructor_name(s: &str) -> bool {
     s == "Promise" || s == "Symbol" || s == "Map" || s == "WeakMap" || s == "Set" || s == "WeakSet"
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:1775 maybeMappedType
     pub fn maybe_mapped_type(&mut self, node: Node, symbol: SymbolId) -> bool {
         let mut node = node;

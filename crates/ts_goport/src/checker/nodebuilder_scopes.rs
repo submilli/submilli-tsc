@@ -53,13 +53,13 @@ struct LocalsRecord {
 }
 
 // PORT: private accessor, see `p1_ctx` in nodebuilder_impl_p1.rs.
-fn scopes_ctx(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<RefCell<NodeBuilderContext>> {
+fn scopes_ctx(b: &Rc<RefCell<NodeBuilderImpl<'_>>>) -> Rc<RefCell<NodeBuilderContext>> {
     b.borrow().ctx.clone()
 }
 
 /// Reports whether `node` has node builder links that mark it as the fake
 /// scope of kind `kind`.
-fn is_fake_scope_of_kind(b: &Rc<RefCell<NodeBuilderImpl>>, node: Node, kind: &str) -> bool {
+fn is_fake_scope_of_kind(b: &Rc<RefCell<NodeBuilderImpl<'_>>>, node: Node, kind: &str) -> bool {
     let bi = b.borrow();
     if !bi.links.has(node) {
         return false;
@@ -69,11 +69,11 @@ fn is_fake_scope_of_kind(b: &Rc<RefCell<NodeBuilderImpl>>, node: Node, kind: &st
         .is_some_and(|links| links.fake_scope_for_signature_declaration.as_deref() == Some(kind))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/nodebuilderscopes.go:40 addSymbolTypeToContext
     pub fn add_symbol_type_to_context(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         symbol: SymbolId,
         t: TypeId,
     ) -> Box<dyn FnOnce()> {
@@ -97,7 +97,7 @@ impl Checker {
     // Go: checker/nodebuilderscopes.go:53 enterSignatureScope
     pub fn enter_signature_scope(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         signature: SignatureId,
     ) -> (Vec<SymbolId>, Box<dyn FnOnce(&mut Checker)>) {
         let expanded_params = self
@@ -128,7 +128,7 @@ impl Checker {
     // scope writes to the symbol tables that the checker owns.
     pub fn enter_new_scope(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         declaration: Node,
         expanded_params: &[SymbolId],
         type_parameters: &[TypeId],
@@ -266,7 +266,7 @@ impl Checker {
     // Go: checker/nodebuilderscopes.go:97 pushFakeScope (closure in enterNewScope)
     fn push_fake_scope(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         kind: &str,
         adds: Vec<(String, SymbolId)>,
     ) -> Option<Box<dyn FnOnce(&mut Checker)>> {

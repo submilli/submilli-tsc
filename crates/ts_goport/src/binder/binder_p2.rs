@@ -25,12 +25,12 @@ fn node_flags(b: &Binder, node: Node) -> NodeFlags {
     b.node_flags(node)
 }
 
-fn flow_data(b: &Binder, flow: FlowNodeId) -> &FlowNode {
+fn flow_data<'b>(b: &'b Binder<'_>, flow: FlowNodeId) -> &'b FlowNode {
     debug_assert!(flow.is_some(), "nil flow node dereference");
     &b.flow_nodes[flow.local_index()]
 }
 
-fn flow_data_mut(b: &mut Binder, flow: FlowNodeId) -> &mut FlowNode {
+fn flow_data_mut<'b>(b: &'b mut Binder<'_>, flow: FlowNodeId) -> &'b mut FlowNode {
     debug_assert!(flow.is_some(), "nil flow node dereference");
     &mut b.flow_nodes[flow.local_index()]
 }
@@ -78,7 +78,7 @@ fn has_body_data(ast: &Ast, node: Node) -> bool {
     )
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:914 bindFunctionExpression
     pub fn bind_function_expression(&mut self, node: Node) {
         if !with_source_file_info(self.ast, self.file, |info| info.is_declaration_file)
@@ -334,7 +334,7 @@ pub fn get_initializer_symbol(ast: &Ast, b: &Binder, symbol: SymbolId) -> Symbol
     SymbolId::NIL
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:1164 bindEnumDeclaration
     pub fn bind_enum_declaration(&mut self, node: Node) {
         if is_enum_const(self.ast, node) {
@@ -737,7 +737,7 @@ pub fn find_use_strict_prologue(ast: &Ast, source_file: Node, statements: &[Node
     Node::NIL
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:1374 checkStrictModeFunctionName
     pub fn check_strict_mode_function_name(&mut self, node: Node) {
         if !node_flags(self, node).intersects(NodeFlags::AMBIENT) {
@@ -863,7 +863,7 @@ pub fn is_eval_or_arguments_identifier(ast: &Ast, node: Node) -> bool {
     false
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:1457 checkStrictModeEvalOrArguments
     pub fn check_strict_mode_eval_or_arguments(&mut self, context_node: Node, name: Node) {
         if name.is_some() && is_eval_or_arguments_identifier(self.ast, name) {
@@ -892,7 +892,7 @@ impl Binder {
     }
 }
 
-impl Binder {
+impl<'a> Binder<'a> {
     // Go: binder/binder.go:1479 bindContainer
     // All container nodes are kept on a linked list in declaration order. This list is used by
     // the getLocalNameOfContainer function in the type checker to validate that the local name
@@ -1266,7 +1266,7 @@ impl Binder {
     // Go: binder/binder.go:1790 doWithConditionalBranches
     pub fn do_with_conditional_branches(
         &mut self,
-        action: &mut dyn FnMut(&mut Binder, Node) -> bool,
+        action: &mut dyn FnMut(&mut Binder<'a>, Node) -> bool,
         value: Node,
         true_target: FlowNodeId,
         false_target: FlowNodeId,

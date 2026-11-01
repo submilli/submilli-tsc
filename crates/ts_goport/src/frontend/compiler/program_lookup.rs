@@ -3,7 +3,6 @@
 //! cache and the `plainJSErrors` set.
 
 use crate::frontend::prelude::*;
-use std::sync::Arc;
 
 // Go: program.go:92 packageNamesInfo
 // PORT: U21 dropped the `packageNames` field and this type. It is here
@@ -19,7 +18,7 @@ pub struct PackageNamesInfo {
 /// Go callback `func(resolution T, moduleName string, mode core.ResolutionMode, filePath tspath.Path)`.
 pub type ResolutionCallback<'f, T> = dyn FnMut(&T, &str, ResolutionMode, &Path) + 'f;
 
-impl NewProgram {
+impl Program {
     // Go: program.go:2067 (*Program).toPath (at 673a5f17d713; ts#64159 makes it PathKeyForFileName, compiler/program.go:2103)
     // PORT: the host's current directory, as the loader's keys
     // (`FileLoader::to_path`). Go N' keys a rooted name with no directory.
@@ -63,7 +62,7 @@ impl NewProgram {
     // Go: program.go:2134 (*Program).HasSameFileNames
     // PORT: Go `maps.EqualFunc` treats a nil map as empty; a `None`
     // `redirect_files_by_path` is an empty map here.
-    pub fn has_same_file_names(&self, other: &NewProgram) -> bool {
+    pub fn has_same_file_names(&self, other: &Program) -> bool {
         fn equal_maps<V>(
             a: &FxHashMap<Path, V>,
             b: &FxHashMap<Path, V>,
@@ -417,12 +416,6 @@ impl NewProgram {
             .clone()
     }
 
-    /// The symlink cache when the program has computed it (Go
-    /// `knownSymlinks.initialized`).
-    pub fn symlink_cache_if_built(&self) -> Option<Rc<KnownSymlinks>> {
-        self.known_symlinks.get().cloned()
-    }
-
     /// The value that Go `GetSymlinkCache` computes on first use, without
     /// storing it in the program.
     // Go: program.go:2344 (the getValue callback)
@@ -454,7 +447,7 @@ impl NewProgram {
             || !self.processed_files.type_resolutions_in_file.is_empty()
         {
             known_symlinks.set_symlinks_from_resolutions(
-                &|callback: &mut ResolutionCallback<'_, Arc<ResolvedModule>>,
+                &|callback: &mut ResolutionCallback<'_, Rc<ResolvedModule>>,
                   file: Option<&ParsedSourceFile>| {
                     self.for_each_resolved_module(callback, file);
                 },
@@ -507,7 +500,7 @@ impl NewProgram {
     // Go: program.go:2393 (*Program).ForEachResolvedModule
     pub fn for_each_resolved_module(
         &self,
-        callback: &mut ResolutionCallback<'_, Arc<ResolvedModule>>,
+        callback: &mut ResolutionCallback<'_, Rc<ResolvedModule>>,
         file: Option<&ParsedSourceFile>,
     ) {
         for_each_resolution(&self.processed_files.resolved_modules, callback, file);
@@ -554,7 +547,7 @@ impl KnownSymlinks {
     pub fn set_symlinks_from_resolutions(
         &mut self,
         for_each_resolved_module: &dyn Fn(
-            &mut ResolutionCallback<'_, Arc<ResolvedModule>>,
+            &mut ResolutionCallback<'_, Rc<ResolvedModule>>,
             Option<&ParsedSourceFile>,
         ),
         for_each_resolved_type_reference_directive: &dyn Fn(
@@ -563,7 +556,7 @@ impl KnownSymlinks {
         ),
     ) {
         for_each_resolved_module(
-            &mut |resolution: &Arc<ResolvedModule>,
+            &mut |resolution: &Rc<ResolvedModule>,
                   _module_name: &str,
                   _mode: ResolutionMode,
                   _file_path: &Path| {
@@ -583,14 +576,14 @@ impl KnownSymlinks {
     }
 }
 
-impl NewProgram {
+impl Program {
     // Go: program.go:649 (*Program).GetResolvedModule
     pub fn get_resolved_module(
         &self,
         file: &dyn HasFileName,
         module_reference: &str,
         mode: ResolutionMode,
-    ) -> Option<Arc<ResolvedModule>> {
+    ) -> Option<Rc<ResolvedModule>> {
         if let Some(resolutions) = self.processed_files.resolved_modules.get(&file.path()) {
             if let Some(resolved) = resolutions.get(&ModeAwareCacheKey {
                 name: module_reference.to_string(),
@@ -608,7 +601,7 @@ impl NewProgram {
         ast: &Ast,
         file: &dyn HasFileName,
         module_specifier: Node,
-    ) -> Option<Arc<ResolvedModule>> {
+    ) -> Option<Rc<ResolvedModule>> {
         if !is_string_literal_like(ast, module_specifier) {
             panic!("moduleSpecifier must be a StringLiteralLike");
         }
@@ -733,7 +726,7 @@ impl NewProgram {
 // PORT: the Go host is `SourceFileMayBeEmittedHost`; the program is the only
 // host the frontend uses. No emit is forced, and a JSON file needs an
 // `outDir`, which does not exist, to be emitted (D-049).
-pub fn source_file_may_be_emitted(source_file: &ParsedSourceFile, host: &NewProgram) -> bool {
+pub fn source_file_may_be_emitted(source_file: &ParsedSourceFile, host: &Program) -> bool {
     // Declaration files are not emitted
     if source_file.is_declaration_file {
         return false;
@@ -749,13 +742,13 @@ pub fn source_file_may_be_emitted(source_file: &ParsedSourceFile, host: &NewProg
 }
 
 /// Go `GetSymlinkCache` (program.go:2330) up to its `ResolvePackageDirectory`
-/// calls, with no file system call (`NewProgram::symlink_cache_seed`):
+/// calls, with no file system call (`Program::symlink_cache_seed`):
 /// the symlinks of the resolutions, and the runtime dependencies of each
 /// package.json of an emitted file. `finish` resolves the dependencies,
 /// which makes the `realpath` calls.
 // PORT: Go builds the cache in one step on first use. The port splits the
 // step in two: the part that reads the program, and the resolutions that
-// read the file system (`NewProgram::build_symlink_cache`).
+// read the file system (`Program::build_symlink_cache`).
 pub struct SymlinkCacheSeed {
     known_symlinks: KnownSymlinks,
     packages: Vec<SymlinkCachePackage>,

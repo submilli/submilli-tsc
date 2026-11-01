@@ -1,4 +1,4 @@
-//! The `goport -p` report of a program version: what the deleted `goport`
+//! The `goport -p` report of a program: what the deleted `goport`
 //! bin (the tsc command line with `--noEmit --pretty false`) printed for it,
 //! from library calls (DEL-004).
 //!
@@ -37,32 +37,33 @@ pub fn project_input(config: &str) -> ProgramInput {
     test_project_input(fs.as_ref(), &config_path, &[])
 }
 
-/// A new program version of `config`.
-pub fn load(ast: &'static Ast, config: &str) -> &'static GoProgram {
-    try_load_version(ast, project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
+/// A new program of `config`.
+pub fn load(config: &str) -> Program {
+    load_input(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
 }
 
-/// `load` with the checks of `program::try_load_version_checked`.
-pub fn load_checked(ast: &'static Ast, config: &str) -> &'static GoProgram {
-    ts_goport::program::try_load_version_checked(ast, project_input(config))
-        .unwrap_or_else(|e| panic!("load {config}: {e}"))
+/// `load` with the checks of `program::load_input_checked`.
+pub fn load_checked(config: &str) -> Program {
+    load_input_checked(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
 }
 
-/// The report of `p`: the stdout text (port form bytes) and the exit code.
-/// Panics when any unported code was hit.
-pub fn report(ast: &'static Ast, p: &'static GoProgram) -> (Vec<u8>, i32) {
-    report_of(ast, p, false)
+/// The report of the program of `pool`: the stdout text (port form bytes) and
+/// the exit code. Panics when any unported code was hit.
+pub fn report(pool: &mut CheckerPool<'_>) -> (Vec<u8>, i32) {
+    report_of(pool, false)
 }
 
 /// `report`, then the `--listFiles` names when `list_files`.
-pub fn report_of(ast: &'static Ast, p: &'static GoProgram, list_files: bool) -> (Vec<u8>, i32) {
-    let _scope = enter_program(Some(p));
+pub fn report_of(pool: &mut CheckerPool<'_>, list_files: bool) -> (Vec<u8>, i32) {
+    let program = pool.program();
+    let ast = program.ast();
+    let pool = RefCell::new(pool);
     let diagnostics = get_diagnostics_of_any_program(
-        ast,
+        program,
         None,
-        &mut |file| get_bind_diagnostics(ast, file),
-        &mut |file| get_semantic_diagnostics(ast, file),
-        &mut || get_global_diagnostics(ast),
+        &mut |file| get_bind_diagnostics(program, file),
+        &mut |file| get_semantic_diagnostics(&mut pool.borrow_mut(), file),
+        &mut || get_global_diagnostics(&mut pool.borrow_mut()),
         true,
     );
     let diagnostics = sort_and_deduplicate_diagnostics(ast, diagnostics);
@@ -78,13 +79,13 @@ pub fn report_of(ast: &'static Ast, p: &'static GoProgram, list_files: bool) -> 
             new_line: "\n".to_string(),
             compare_paths_options: ComparePathsOptions {
                 current_directory: cwd,
-                use_case_sensitive_file_names: use_case_sensitive_file_names(),
+                use_case_sensitive_file_names: use_case_sensitive_file_names(program),
             },
         },
     );
     // Go: execute/tsc/emit.go:144 listFiles.
     if list_files {
-        for file in source_files(ast) {
+        for file in source_files(program) {
             buffer
                 .borrow_mut()
                 .extend_from_slice(format!("{}\n", source_file_file_name(ast, file)).as_bytes());
@@ -92,11 +93,7 @@ pub fn report_of(ast: &'static Ast, p: &'static GoProgram, list_files: bool) -> 
     }
     drop(writer);
     let hits = unported_report();
-    assert!(
-        hits.is_empty(),
-        "program {} hit unported code: {hits:?}",
-        p.id
-    );
+    assert!(hits.is_empty(), "the program hit unported code: {hits:?}");
     let status = if diagnostics.is_empty() {
         0
     } else {

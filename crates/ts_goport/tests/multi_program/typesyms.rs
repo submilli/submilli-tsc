@@ -4,9 +4,9 @@
 //! the Go tool `tools/tsgo-src/cmd/typesymdump`.
 //!
 //! Flow (same as the Go dumper):
-//! 1. Load the tsconfig as is (no `noEmit` override). PORT: as a program
-//!    version (`try_load_version`); the bin installed the program for the
-//!    process (`try_load`, deleted with the command line).
+//! 1. Load the tsconfig as is (no `noEmit` override). PORT: with
+//!    `load_input`; the bin installed the program for the process
+//!    (`try_load`, deleted with the command line).
 //! 2. Run the `tsgo --noEmit` diagnostics pass. Type ids and union order
 //!    depend on the check order, so the walk must follow the same pass.
 //! 3. Walk types for every non-default-lib file, then symbols for every file.
@@ -39,7 +39,6 @@ const UNPORTED_PREFIX: &str = "unported Go code";
 /// Runs the driver with `args`. Returns the exit code. It prints nothing
 /// on stdout.
 pub fn main(args: &[String], _stdout: &mut String) -> i32 {
-    let ast = Ast::registry();
     let (mut project, mut out_dir) = (None, None);
     let mut iter = args.iter().cloned();
     while let Some(arg) = iter.next() {
@@ -57,7 +56,7 @@ pub fn main(args: &[String], _stdout: &mut String) -> i32 {
         return 1;
     };
     install_panic_hook();
-    match catch_unwind(AssertUnwindSafe(|| run(ast, &project, &out_dir))) {
+    match catch_unwind(AssertUnwindSafe(|| run(&project, &out_dir))) {
         Ok(code) => code,
         Err(payload) if print_go_panic(payload.as_ref()) => {
             for (name, count) in unported_report() {
@@ -129,26 +128,34 @@ fn guard<T: Default>(f: impl FnOnce() -> T) -> T {
 /// program.GetBindDiagnostics, program.GetSemanticDiagnostics)`, with the
 /// same per-file guards as `goport`. A file whose check panics gets a new
 /// checker, as in `goport`, so the walk sees the `goport` checker state.
-fn collect_all_diagnostics(ast: &'static Ast) -> Vec<Diagnostic> {
+fn collect_all_diagnostics(pool: &mut CheckerPool<'_>) -> Vec<Diagnostic> {
+    let program = pool.program();
+    let pool = RefCell::new(pool);
     get_diagnostics_of_any_program(
-        ast,
+        program,
         None, // #4699: Go nil files
-        &mut |file| guard(|| get_bind_diagnostics(ast, file)),
-        &mut |file| collect_checker_diagnostics_with(ast, file, check_file_guarded),
-        &mut || guard(|| get_global_diagnostics(ast)),
+        &mut |file| guard(|| get_bind_diagnostics(program, file)),
+        &mut |file| {
+            collect_checker_diagnostics_with(&mut pool.borrow_mut(), file, check_file_guarded)
+        },
+        &mut || guard(|| get_global_diagnostics(&mut pool.borrow_mut())),
         true, // #64452: Go `program.(*Program)` ok
     )
 }
 
-fn check_file_guarded(ast: &'static Ast, checker: &mut Checker, file: Node) -> Vec<Diagnostic> {
+fn check_file_guarded<'a>(
+    program: &'a Program,
+    checker: &mut Checker<'a>,
+    file: Node,
+) -> Vec<Diagnostic> {
     match catch_unwind(AssertUnwindSafe(|| {
-        get_semantic_diagnostics_with_checker(ast, checker, file)
+        get_semantic_diagnostics_with_checker(program, checker, file)
     })) {
         Ok(diagnostics) => diagnostics,
         Err(payload) => {
             note_panic(resume_go_panic(payload).as_ref());
             let index = (checker.id - 1) as usize;
-            *checker = Checker::new(ast, index);
+            *checker = Checker::new(program, index);
             Vec::new()
         }
     }
@@ -204,9 +211,9 @@ struct Unit {
     name: String,
 }
 
-fn run(ast: &'static Ast, project: &str, out_dir: &str) -> i32 {
+fn run(project: &str, out_dir: &str) -> i32 {
     let program = match catch_unwind(AssertUnwindSafe(|| {
-        try_load_version(ast, super::report::project_input(project))
+        load_input(super::report::project_input(project))
     })) {
         Ok(Ok(program)) => program,
         Ok(Err(message)) => {
@@ -224,17 +231,16 @@ fn run(ast: &'static Ast, project: &str, out_dir: &str) -> i32 {
             return 2;
         }
     };
-    // The bin's program was current for the process; a version is current
-    // in this scope.
-    let _scope = enter_program(Some(program));
+    let ast = program.ast();
+    let mut pool = CheckerPool::new(&program);
 
-    let diagnostics = guard(|| collect_all_diagnostics(ast));
+    let diagnostics = guard(|| collect_all_diagnostics(&mut pool));
     let had_error_baseline = !diagnostics.is_empty();
 
     let dir = project_dir(project);
-    let units: Vec<Unit> = source_files(ast)
+    let units: Vec<Unit> = source_files(&program)
         .into_iter()
-        .filter(|&f| !is_source_file_default_library(&source_file_info(ast, f).path))
+        .filter(|&f| !is_source_file_default_library(&program, &source_file_info(ast, f).path))
         .map(|f| {
             let file_name = source_file_file_name(ast, f);
             let header = relative_path(&dir, file_name);
@@ -250,7 +256,7 @@ fn run(ast: &'static Ast, project: &str, out_dir: &str) -> i32 {
         .collect();
 
     std::fs::create_dir_all(os_path(out_dir)).expect("create output directory");
-    let mut walker = new_type_writer_walker(ast, had_error_baseline);
+    let mut walker = new_type_writer_walker(&mut pool, had_error_baseline);
     walker.catch_panics = true;
     for is_symbol in [false, true] {
         let ext = if is_symbol { ".symbols" } else { ".types" };

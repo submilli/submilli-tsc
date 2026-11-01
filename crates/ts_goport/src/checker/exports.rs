@@ -13,7 +13,7 @@ use crate::prelude::*;
 // PORT: a Go `[]*T` result is a `Vec<T>`. Where the twin returns a
 // `SharedList`, the wrapper copies it into a `Vec`.
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/exports.go:8 GetStringType
     pub fn get_string_type(&self) -> TypeId {
         self.string_type

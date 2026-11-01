@@ -1,7 +1,6 @@
 //! Port of module/types.go.
 
 use crate::frontend::prelude::*;
-use std::sync::Arc;
 
 // Go: module/types.go:14 ResolutionHost
 // PORT: Go interface. `FS()` returns a borrowed trait object; the host
@@ -24,7 +23,7 @@ pub trait Resolver {
         containing_file: &str,
         resolution_mode: ResolutionMode,
     ) -> (
-        Option<Arc<ResolvedModule>>,
+        Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
         Option<crate::gostd::GoError>,
     );
@@ -34,7 +33,7 @@ pub trait Resolver {
         containing_directory: &str,
         resolution_mode: ResolutionMode,
     ) -> (
-        Option<Arc<ResolvedModule>>,
+        Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
         Option<crate::gostd::GoError>,
     );
@@ -76,7 +75,7 @@ impl Resolver for DefaultResolver {
         containing_file: &str,
         resolution_mode: ResolutionMode,
     ) -> (
-        Option<Arc<ResolvedModule>>,
+        Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
         Option<crate::gostd::GoError>,
     ) {
@@ -95,7 +94,7 @@ impl Resolver for DefaultResolver {
         containing_directory: &str,
         resolution_mode: ResolutionMode,
     ) -> (
-        Option<Arc<ResolvedModule>>,
+        Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
         Option<crate::gostd::GoError>,
     ) {

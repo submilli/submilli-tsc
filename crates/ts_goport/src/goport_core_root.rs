@@ -25,7 +25,7 @@ pub use goport_util::diag;
 pub use goport_util::diagnostics;
 pub mod evaluator;
 pub mod flags;
-/// The leaked bump arena of a thread (AST and checker arenas).
+/// The leaked bump arena of a thread (the AST arena).
 pub mod leak_arena;
 /// `go_enum!` and `go_flags!` (`#[macro_export]` in goport_util).
 mod flags_macros {

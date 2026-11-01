@@ -91,7 +91,7 @@ impl ChangeTrackerWriter {
     // Go: printer/changetrackerwriter.go:39 GetPrintHandlers
     // PORT: the handlers hold the shared `positions` instead of `ct`.
     #[must_use]
-    pub fn get_print_handlers(&self, ast: &'static Ast) -> PrintHandlers {
+    pub fn get_print_handlers<'a>(&self, ast: &'a Ast) -> PrintHandlers<'a> {
         let before_node = self.positions.clone();
         let after_node = self.positions.clone();
         let before_list = self.positions.clone();
@@ -188,9 +188,9 @@ impl ChangeTrackerWriter {
     // Go: printer/changetrackerwriter.go:107 AssignPositionsToNode
     pub fn assign_positions_to_node<'a>(
         &'a self,
-        ast: &'static Ast,
+        ast: &'a Ast,
         node: Node,
-        factory: &'a NodeFactory,
+        factory: &'a NodeFactory<'a>,
     ) -> Node {
         let mut visitor: NodeVisitor<'a, ()> = new_node_visitor(
             ast,

@@ -49,8 +49,7 @@
 //!   next unused id), and a published file is never changed. A static
 //!   published file is never freed; a freeable file version is freed with
 //!   its last holder (lsshells M3b, `ast/file_version.rs`), and a read of
-//!   its id after that panics. A new program version shares the ids of its
-//!   unchanged files.
+//!   its id after that panics.
 //! - AST node records, step 3: each published file id has one entry, its
 //!   block (`FileBlock`, `file_block`): a static array for the ids below
 //!   `LOW_BLOCKS` (`FILE_BLOCKS`), chunks made on demand above
@@ -93,7 +92,7 @@ use crate::astdata::{AstData, BoxedData, NodeData};
 use crate::frontend::parser::SourceFileParseOptions;
 use crate::leak_arena::LeakArena;
 use crate::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -1731,13 +1730,63 @@ static HIGH_BLOCKS: [OnceLock<Box<[BlockEntry; HIGH_CHUNK]>>;
     [const { OnceLock::new() }; (FILE_ID_LIMIT - LOW_BLOCKS) / HIGH_CHUNK];
 
 /// Everything a node read needs (`docs/architecture.md`). Every read takes it,
-/// as the first parameter after the receiver. Until ARC-003 moves the node
-/// store here, it is a handle on the process registry; the fields keep a read
-/// loading the context first, as a read of an owned table will.
+/// as the first parameter after the receiver, and a `Program` owns it. Until
+/// ARC-003 moves the node store here, the node reads go through a handle on
+/// the process registry; the fields keep a read loading the context first, as
+/// a read of an owned table will.
 pub struct Ast {
     low_blocks: &'static [BlockEntry; LOW_BLOCKS],
     high_blocks: &'static [OnceLock<Box<[BlockEntry; HIGH_CHUNK]>>;
                  (FILE_ID_LIMIT - LOW_BLOCKS) / HIGH_CHUNK],
+    /// The files of the program, set once at its publish.
+    files: OnceCell<ProgramFiles>,
+    /// The synthetic owner of the program (`ast::synthetic`): its checker's
+    /// nodes go there, and the program's drop frees them. ARC-004 moves the
+    /// synthetic arena itself here.
+    synthetic_owner: Cell<Option<crate::ast::synthetic::ProgramOwner>>,
+    /// The last node id given (Go `nextNodeId`). A node id goes into the name
+    /// of a pattern module with attributes (`pattern@<id>`), so ids count from
+    /// the start in each program.
+    node_id: Cell<u64>,
+}
+
+/// The files of a program: its file order and the lookup by path that a
+/// factory SourceFile reads (`published_source_file`).
+pub struct ProgramFiles {
+    /// File ids in Go `Program.SourceFiles()` order. The slot of a program
+    /// file is its position here.
+    source_file_order: Vec<usize>,
+    /// The ids of the files that `by_path` names and that are not program
+    /// files: slot `source_file_order.len() + i` is file `other_files[i]`.
+    other_files: Vec<usize>,
+    /// The slot of the file at each path (Go `filesByPath`).
+    by_path: FxHashMap<String, usize>,
+}
+
+impl ProgramFiles {
+    #[must_use]
+    pub fn new(
+        source_file_order: Vec<usize>,
+        other_files: Vec<usize>,
+        by_path: FxHashMap<String, usize>,
+    ) -> Self {
+        ProgramFiles {
+            source_file_order,
+            other_files,
+            by_path,
+        }
+    }
+
+    /// The id of the file in `slot` of `by_path`.
+    fn file_at_slot(&self, slot: usize) -> Option<usize> {
+        match self.source_file_order.get(slot) {
+            Some(&file) => Some(file),
+            None => {
+                let other = slot.checked_sub(self.source_file_order.len())?;
+                self.other_files.get(other).copied()
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for Ast {
@@ -1746,18 +1795,69 @@ impl std::fmt::Debug for Ast {
     }
 }
 
-static REGISTRY: Ast = Ast {
-    low_blocks: &FILE_BLOCKS,
-    high_blocks: &HIGH_BLOCKS,
-};
-
 impl Ast {
-    /// The one context of the process, for what has no caller to pass it:
-    /// `main`, a test root, a thread-local initializer. ARC-002 gives them an
-    /// owned `Ast` instead (`docs/architecture.md` "Ownership today").
+    /// A context with no files. `Program::load` makes the one of a program; a
+    /// test that parses with no program makes its own.
     #[must_use]
-    pub fn registry() -> &'static Ast {
-        &REGISTRY
+    pub fn new() -> Ast {
+        Ast {
+            low_blocks: &FILE_BLOCKS,
+            high_blocks: &HIGH_BLOCKS,
+            files: OnceCell::new(),
+            synthetic_owner: Cell::new(None),
+            node_id: Cell::new(0),
+        }
+    }
+
+    /// Sets the files of the program, once, at its publish. `Err` gives
+    /// `files` back when they are set.
+    pub(crate) fn set_program_files(&self, files: ProgramFiles) -> Result<(), ProgramFiles> {
+        self.files.set(files)
+    }
+
+    /// The file ids of the program in Go `Program.SourceFiles()` order; none
+    /// before its publish.
+    #[must_use]
+    pub fn source_file_order(&self) -> &[usize] {
+        self.files
+            .get()
+            .map_or(&[], |files| files.source_file_order.as_slice())
+    }
+
+    /// The slot of the file at `path`, or None (`ProgramFiles::by_path`).
+    pub(crate) fn file_slot(&self, path: &str) -> Option<usize> {
+        self.files.get()?.by_path.get(path).copied()
+    }
+
+    /// The id of the file at `path` (Go `filesByPath`), or None.
+    #[must_use]
+    pub fn file_at_path(&self, path: &str) -> Option<usize> {
+        let files = self.files.get()?;
+        files.file_at_slot(*files.by_path.get(path)?)
+    }
+
+    /// Go `nextNodeId.Add(1)`, for this program.
+    pub(crate) fn next_node_id(&self) -> u64 {
+        let id = self.node_id.get().wrapping_add(1);
+        self.node_id.set(id);
+        id
+    }
+
+    /// The synthetic owner of the program, once it has one.
+    #[inline]
+    pub(crate) fn synthetic_owner(&self) -> Option<crate::ast::synthetic::ProgramOwner> {
+        self.synthetic_owner.get()
+    }
+
+    /// Sets the synthetic owner of the program.
+    pub(crate) fn set_synthetic_owner(&self, owner: Option<crate::ast::synthetic::ProgramOwner>) {
+        self.synthetic_owner.set(owner);
+    }
+}
+
+impl Default for Ast {
+    fn default() -> Self {
+        Ast::new()
     }
 }
 
@@ -4586,11 +4686,7 @@ pub fn set_file_store_lazy_js_doc(
 // The lists are leaked so reads can return `&'static` slices; a store that
 // owns its nodes keeps them (lsshells M3c).
 #[must_use]
-pub fn resolve_file_store_js_doc(
-    ast: &'static Ast,
-    file: usize,
-    node: Node,
-) -> Option<NodeSlice<'static>> {
+pub fn resolve_file_store_js_doc(ast: &Ast, file: usize, node: Node) -> Option<NodeSlice<'_>> {
     if let Some(jsdocs) = file_store_js_doc(ast, file, node) {
         return Some(jsdocs);
     }
@@ -4872,7 +4968,7 @@ pub fn file_store_parser_flags(ast: &Ast, file: usize) -> Vec<NodeFlags> {
 
 /// Publishes the build stores of this thread: `go_files[i]` is the
 /// `GoFile` of id `unpublished_file_ids().start + i`. The loader calls this
-/// once per program, before `core::set_prog`. The stores are then
+/// once per program. The stores are then
 /// read-only, and any thread can read them through the block of their id
 /// (`file_block`). A freeable file version (lsshells M3b) owns its store
 /// and `GoFile`, and the block of its id is its node shell (`node_shell`).
@@ -8071,6 +8167,29 @@ pub fn is_nil_list_range(range: &crate::astdata::text::TextRange) -> bool {
 mod tests {
     use super::*;
 
+    /// The lookup by path of a program: a program file by its slot, another
+    /// file past the program files, and a miss. An `Ast` with no program has
+    /// no files, and a program sets its files once.
+    #[test]
+    fn the_file_lookup_of_a_program() {
+        let ast = Ast::new();
+        assert_eq!(ast.file_at_path("/a.ts"), None);
+        assert!(ast.source_file_order().is_empty());
+        let by_path = [("/a.ts", 0), ("/b.ts", 1), ("/redirect.ts", 2)]
+            .map(|(path, slot)| (path.to_string(), slot))
+            .into_iter()
+            .collect();
+        let files = ProgramFiles::new(vec![7, 8], vec![9], by_path);
+        assert!(ast.set_program_files(files).is_ok());
+        assert_eq!(ast.source_file_order(), [7, 8]);
+        assert_eq!(ast.file_slot("/b.ts"), Some(1));
+        assert_eq!(ast.file_at_path("/a.ts"), Some(7));
+        assert_eq!(ast.file_at_path("/redirect.ts"), Some(9));
+        assert_eq!(ast.file_at_path("/missing.ts"), None);
+        let again = ProgramFiles::new(Vec::new(), Vec::new(), FxHashMap::default());
+        assert!(ast.set_program_files(again).is_err());
+    }
+
     /// astchunks2: a node column entry is Go's 16 B interface word (tag and
     /// reference), and the owning enum has the same layout (`view` is a copy).
     #[test]
@@ -8082,7 +8201,7 @@ mod tests {
 
     #[test]
     fn parser_factory_writes_into_the_file_store() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/a.ts", "a.b");
         let f = NodeFactory::for_file(ast, file);
         let a = f.new_identifier("a");
@@ -8114,12 +8233,15 @@ mod tests {
         assert_eq!(list.nodes(ast).get(0), a);
 
         freeze_file_store(ast, file);
-        assert!(std::panic::catch_unwind(|| set_node_parent(ast, b, q)).is_err());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set_node_parent(ast, b, q)))
+                .is_err()
+        );
     }
 
     #[test]
     fn freeze_makes_the_name_and_modifier_columns() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/c.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let keyword = f.new_identifier("await");
@@ -8158,7 +8280,7 @@ mod tests {
 
     #[test]
     fn replaced_data_updates_the_name_and_modifier_columns() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/d.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = f.new_identifier("a");
@@ -8198,7 +8320,7 @@ mod tests {
 
     #[test]
     fn slots_get_the_children_column() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/g.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = |n: Node| slot_index(n) as u32;
@@ -8287,7 +8409,7 @@ mod tests {
 
     #[test]
     fn slots_get_the_typed_column() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/i.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = |n: Node| slot_index(n) as u32;
@@ -8377,7 +8499,7 @@ mod tests {
     // recovers that panic must still find the other lists.
     #[test]
     fn set_parent_in_store_children_keeps_the_lists_after_a_panic() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/walk-panic.ts", "a;");
         let f = NodeFactory::for_file(ast, file);
         let a = f.new_identifier("a");
@@ -8392,7 +8514,9 @@ mod tests {
             d.statements = crate::astdata::NodeList::new(u32::MAX - 1);
         }
         replace_store_node_data(ast, block, data);
-        let walk = std::panic::catch_unwind(|| set_parent_in_store_children(ast, block));
+        let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            set_parent_in_store_children(ast, block)
+        }));
         assert!(walk.is_err(), "the walk reads a list that is not there");
 
         assert_eq!(with_store(ast, file, |s| s.lists.len()), lists);
@@ -8406,7 +8530,7 @@ mod tests {
     // a static list there would be lost. The check runs in every build.
     #[test]
     fn leak_owned_nodes_with_a_static_list_panics_in_every_build() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = {
             let _scope = enter_owned_parse();
             let file = new_file_store("/owned-static-list.ts", "");
@@ -8415,13 +8539,13 @@ mod tests {
             freeze_file_store(ast, file);
             file
         };
-        let leak = std::panic::catch_unwind(|| {
+        let leak = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             with_store_mut(ast, file, |s| {
                 let nil_list = s.lists[0];
                 s.lists.push(nil_list);
                 s.leak_owned_nodes();
             });
-        });
+        }));
         let payload = leak.expect_err("a static list in a store with owned nodes");
         let message = payload.downcast_ref::<String>().map_or("", String::as_str);
         assert!(
@@ -8432,7 +8556,7 @@ mod tests {
 
     #[test]
     fn child_links_follow_the_parent_writes() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/h.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let a = f.new_identifier("a");
@@ -8484,7 +8608,7 @@ mod tests {
 
     #[test]
     fn parsed_chains_equal_for_each_child() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         let text = "function f(a: number, b = 1) { return a + b; }\n\
             let x: Array<string> = [1, 2].map(y => `${y}`);\n\
@@ -8667,7 +8791,7 @@ mod tests {
 
     #[test]
     fn store_identifier_text_lives_in_the_name_column() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let file = new_file_store("/e.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = f.new_identifier("abc");
@@ -8696,7 +8820,7 @@ mod tests {
 
     #[test]
     fn pending_lists_are_built_once_into_node_data() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         assert_eq!(std::mem::size_of::<NodeList>(), 16);
         assert_eq!(std::mem::size_of::<ModifierList>(), 16);
         let file = new_file_store("/f.ts", "");
@@ -8745,7 +8869,7 @@ mod tests {
 
     #[test]
     fn adopted_detached_parse_equals_a_serial_parse() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use crate::frontend::parser::{
             ParsedSourceFile, SourceFileParseOptions, adopt_detached_parse, parse_source_file,
             parse_source_file_detached,
@@ -8759,6 +8883,7 @@ mod tests {
         let serial = parse_source_file(ast, &opts, text, ScriptKind::TS);
         let worker_opts = opts.clone();
         let detached = std::thread::spawn(move || {
+            let ast = &Ast::new();
             parse_source_file_detached(ast, 7, &worker_opts, text, ScriptKind::TS)
         })
         .join()
@@ -8804,7 +8929,7 @@ mod tests {
     // store and text when it is dropped.
     #[test]
     fn owned_detached_parse_reads_like_a_static_parse() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use crate::frontend::parser::{
             SourceFileParseOptions, adopt_detached_parse, parse_source_file,
             parse_source_file_detached,
@@ -8822,6 +8947,7 @@ mod tests {
             let text = FileText::Shared(Arc::from(text));
             let weak = text.weak().expect("a shared text");
             let parse = std::thread::spawn(move || {
+                let ast = &Ast::new();
                 let _scope = enter_owned_parse();
                 parse_source_file_detached(ast, job, &worker_opts, text, ScriptKind::TS)
             })
@@ -8877,7 +9003,7 @@ mod tests {
 
     /// What the node reads give for `n` (lsshells M3c twin parses): header,
     /// text, modifiers, JSDoc and the lists of its data.
-    fn twin_facts(ast: &'static Ast, n: Node) -> String {
+    fn twin_facts(ast: &Ast, n: Node) -> String {
         let mut lists = Vec::new();
         n.for_each_child_and_lists(ast, &mut |_| false, &mut |l, is_mod| {
             lists.push((l.nodes(ast).len(), l.pos(ast), l.end(ast), is_mod));
@@ -8899,7 +9025,7 @@ mod tests {
     // and answers every node read as a static parse of the same text.
     #[test]
     fn owned_parse_reads_like_a_static_parse() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         let text = "/** doc */\nexport async function f(a: number, b = 1) { return a + b; }\n\
             let x: Array<string> = [1, 2].map(y => `${y}`);\n\
@@ -8945,7 +9071,7 @@ mod tests {
     // `*NodeList` pointer), and the pending lists are the store's.
     #[test]
     fn owned_data_write_keeps_old_list_handles() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let _scope = enter_owned_parse();
         let file = new_file_store("/owned-write.ts", "");
         let f = NodeFactory::for_file(ast, file);
@@ -8989,7 +9115,7 @@ mod tests {
     // the pool, so it holds the store build lock (`crate::test_lock::hold`).
     #[test]
     fn foreign_parents_read_through_the_file_block() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         crate::test_lock::hold();
         let a = new_file_store("/foreign/a.ts", "x;");
         let b = new_file_store("/foreign/b.ts", "y; w;");
@@ -9119,7 +9245,7 @@ mod tests {
     // its node through the node reads.
     #[test]
     fn high_file_ids_read_their_block_from_a_chunk() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         set_and_read_high_file_block(ast, FILE_ID_LIMIT - 1);
     }
 
@@ -9128,7 +9254,7 @@ mod tests {
     // panic ("too many file ids"). The id at the old limit has a block now.
     #[test]
     fn file_ids_past_the_old_limit_read_their_block() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         set_and_read_high_file_block(ast, 1 << 22);
     }
 
@@ -9138,9 +9264,9 @@ mod tests {
     // (`crate::test_lock::hold`).
     #[test]
     fn new_file_ids_stop_at_the_cap() {
-        let ast = Ast::registry();
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let message = std::thread::spawn(|| {
+            let ast = &Ast::new();
             crate::test_lock::hold();
             let cap = PUBLISHED.load(Ordering::Acquire) + 1;
             TEST_FILE_ID_CAP.set(cap);
@@ -9171,7 +9297,7 @@ mod tests {
     // the blocks of two file ids that no publish reaches.
     #[test]
     fn static_files_keep_subtree_facts_in_a_column() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         fn block(file: usize, store: Option<&'static FileStore>) -> FileBlock {
             let mut records = vec![NodeRecord::target(Node::NIL), NodeRecord::node(false)];
             *records[0].bind.get_mut() = NodeRecord::owner_word(file);
@@ -9208,6 +9334,7 @@ mod tests {
             .get();
         assert_eq!(column.map(|c| c.len()), Some(2), "one word per slot");
         let other_thread = std::thread::spawn(move || {
+            let ast = &Ast::new();
             static_facts_word(ast, n).map(|w| w.load(Ordering::Relaxed))
         });
         assert_eq!(other_thread.join().unwrap(), Some(7));
@@ -9265,8 +9392,8 @@ mod tests {
     // server edit leaks no store cell in the AST arena.
     #[test]
     fn next_build_stores_reuse_published_cells() {
-        let ast = Ast::registry();
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let a = new_file_store("/cells/a.ts", "a;");
             let a_cell = active_store(ast, a).expect("a is the active store");
             NodeFactory::for_file(ast, a).new_identifier("a");
@@ -9292,7 +9419,7 @@ mod tests {
     // lock (`crate::test_lock`).
     #[test]
     fn a_bind_flag_outside_binder_added_flags_panics_in_every_build() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let file = new_file_store("/bindflags/a.ts", "x;");
         let x = NodeFactory::for_file(ast, file).new_identifier("x");
@@ -9337,7 +9464,7 @@ mod tests {
     // lock (`crate::test_lock::hold`).
     #[test]
     fn pooled_node_blocks_wait_two_releases_and_check_their_owner() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use super::super::file_version::{FileVersion, release_file_version_pins};
         use std::panic::{AssertUnwindSafe, catch_unwind};
         crate::test_lock::hold();
@@ -9490,7 +9617,7 @@ mod tests {
     // (`crate::test_lock::hold`).
     #[test]
     fn node_shells_share_any_equal_kind_column() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use super::super::file_version::FileVersion;
         crate::test_lock::hold();
         clear_block_pool();
@@ -9588,7 +9715,7 @@ mod tests {
     // (`crate::test_lock::hold`).
     #[test]
     fn later_new_kinds_go_in_the_pooled_block_past_the_budget() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use super::super::file_version::FileVersion;
         crate::test_lock::hold();
         // Empties the pool again when the test ends, after its versions
@@ -9663,9 +9790,9 @@ mod tests {
     /// identifier name cache of its thread back when it drops.
     #[test]
     fn unfinished_store_gives_the_identifier_cache_back_on_drop() {
-        let ast = Ast::registry();
         // Its own thread, so it has its own cache and no detached store.
         std::thread::spawn(|| {
+            let ast = &Ast::new();
             let thread_has_cache = || {
                 IDENTIFIER_NAMES.with(|spare| {
                     let idents = spare.take();

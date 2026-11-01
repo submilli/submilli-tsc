@@ -25,7 +25,7 @@ const INTERSECTION_ARM: TypeFlags = TypeFlags::STRING
     .union(TypeFlags::UNION)
     .union(TypeFlags::INTERSECTION);
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:31499 instantiateInstantiableTypes
     pub fn instantiate_instantiable_types(&mut self, t: TypeId, mapper: MapperId) -> TypeId {
         let flags = self.ty(t).flags;
@@ -1495,12 +1495,11 @@ mod tests {
     /// can have type parameters), with `strictNullChecks` set to `strict`,
     /// and runs `f` on the checker of `a.ts` with the type of each alias, in
     /// order.
-    fn with_alias_types<R: Send + 'static>(
-        ast: &'static Ast,
+    fn with_alias_types<R>(
         label: &str,
         aliases: &[&str],
         strict: bool,
-        f: impl FnOnce(&mut Checker, &[TypeId]) -> R + Send + 'static,
+        f: impl FnOnce(&mut Checker, &[TypeId]) -> R,
     ) -> R {
         let dir =
             std::env::temp_dir().join(format!("ts_goport_{label}_{strict}_{}", std::process::id()));
@@ -1525,19 +1524,18 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let file = program
-            .source_files(ast)
-            .find(|file| file.info.file_name.ends_with("/a.ts"))
-            .expect("a.ts is not in the program")
-            .root;
-        let result = crate::program::with_type_checker_for_file(ast, file, move |checker| {
+        let ast = program.ast();
+        let mut pool = CheckerPool::new(&program);
+        let file = crate::program::source_files(&program)
+            .into_iter()
+            .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+            .expect("a.ts is not in the program");
+        let result = crate::program::with_type_checker_for_file(&mut pool, file, move |checker| {
             let types: Vec<TypeId> = file
                 .statements(ast)
                 .iter()
@@ -1545,8 +1543,6 @@ mod tests {
                 .collect();
             f(checker, &types)
         });
-        drop(scope);
-        crate::program::release_program(program);
         result
     }
 
@@ -1558,10 +1554,9 @@ mod tests {
     /// gives its own type, and "c" makes a new type once.
     #[test]
     fn string_literal_types_compare_values_in_a_hash_bucket() {
-        let ast = Ast::registry();
         use std::hash::BuildHasher;
         let aliases = [r#""a""#, r#""b""#];
-        let got = with_alias_types(ast, "strlit_bucket", &aliases, true, |checker, types| {
+        let got = with_alias_types("strlit_bucket", &aliases, true, |checker, types| {
             let (a, b) = (types[0], types[1]);
             assert_eq!(checker.get_string_literal_type("a"), a);
             assert_eq!(checker.get_string_literal_type("b"), b);
@@ -1590,13 +1585,12 @@ mod tests {
     /// constituents in its loop.
     #[test]
     fn maybe_type_of_kind_looks_into_nested_constituents() {
-        let ast = Ast::registry();
         let aliases = [
             "(string & { a: 1 }) | { b: 1 }",
             "{ a: 1 } | { b: 1 }",
             "number | { b: 1 }",
         ];
-        let got = with_alias_types(ast, "maybe_kind", &aliases, true, |checker, types| {
+        let got = with_alias_types("maybe_kind", &aliases, true, |checker, types| {
             types
                 .iter()
                 .map(|&t| {
@@ -1616,7 +1610,6 @@ mod tests {
     /// union and intersection constituents in its own loops.
     #[test]
     fn type_facts_match_go_arms() {
-        let ast = Ast::registry();
         type F = TypeFacts;
         let object = |strict: bool| {
             if strict {
@@ -1713,7 +1706,7 @@ mod tests {
         ];
         let aliases: Vec<&str> = cases.iter().map(|case| case.0).collect();
         for strict in [true, false] {
-            let got = with_alias_types(ast, "type_facts", &aliases, strict, |checker, types| {
+            let got = with_alias_types("type_facts", &aliases, strict, |checker, types| {
                 types
                     .iter()
                     .map(|&t| checker.get_type_facts(t, TypeFacts::ALL))
@@ -1737,7 +1730,6 @@ mod tests {
     /// caller that needs no object facts.
     #[test]
     fn intersection_type_facts_match_go() {
-        let ast = Ast::registry();
         type F = TypeFacts;
         let aliases = [
             r#"{ __kind: "name" } & string"#,
@@ -1768,23 +1760,17 @@ mod tests {
             let objects = ((object_for_needs & F::OR_FACTS_MASK)
                 | (object_for_needs & F::AND_FACTS_MASK))
                 & needs;
-            let got = with_alias_types(
-                ast,
-                "isect_facts",
-                &aliases,
-                strict,
-                move |checker, types| {
-                    vec![
-                        checker.get_type_facts(types[0], F::ALL),
-                        checker.get_intersection_type_facts(types[1], F::ALL),
-                        // The base constraint of the intersection is
-                        // `{ a: 1 } & string`.
-                        checker.get_type_facts(types[1], F::ALL),
-                        checker.get_type_facts(types[2], F::ALL),
-                        checker.get_type_facts(types[2], needs),
-                    ]
-                },
-            );
+            let got = with_alias_types("isect_facts", &aliases, strict, move |checker, types| {
+                vec![
+                    checker.get_type_facts(types[0], F::ALL),
+                    checker.get_intersection_type_facts(types[1], F::ALL),
+                    // The base constraint of the intersection is
+                    // `{ a: 1 } & string`.
+                    checker.get_type_facts(types[1], F::ALL),
+                    checker.get_type_facts(types[2], F::ALL),
+                    checker.get_type_facts(types[2], needs),
+                ]
+            });
             assert_eq!(
                 got,
                 [string, both, string, object, objects],
@@ -1799,14 +1785,13 @@ mod tests {
     /// intersection (its own constraint).
     #[test]
     fn base_constraint_of_type_when_resolved() {
-        let ast = Ast::registry();
         let aliases = [
             "<X extends string> = X",
             "<X> = X",
             "<X extends Y, Y extends X> = X",
             "{ a: 1 } & { b: 2 }",
         ];
-        let got = with_alias_types(ast, "base_constraint", &aliases, true, |checker, types| {
+        let got = with_alias_types("base_constraint", &aliases, true, |checker, types| {
             let string_type = checker.string_type;
             types
                 .iter()

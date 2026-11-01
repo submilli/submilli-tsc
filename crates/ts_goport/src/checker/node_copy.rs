@@ -2,7 +2,7 @@
 //! builder, with a recovery boundary that discards the copy on error.
 //!
 //! Relater pattern (printer plan contract item 8): NodeBuilderImpl methods are
-//! `impl Checker` methods that take `b: &Rc<RefCell<NodeBuilderImpl>>`. No
+//! `impl Checker` methods that take `b: &Rc<RefCell<NodeBuilderImpl<'a>>>`. No
 //! `RefCell` borrow is held across a Checker call.
 //!
 //! PORT: Go builds the existing-node visitor from closures over `b`, `bound`
@@ -18,21 +18,21 @@ use super::emit_support::get_meaning_of_entity_name_reference;
 
 // PORT: private accessors for NodeBuilderImpl fields (owned by U11). Clone
 // the handle out, then drop the borrow before any Checker call.
-fn nb_ctx(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<RefCell<NodeBuilderContext>> {
+fn nb_ctx(b: &Rc<RefCell<NodeBuilderImpl<'_>>>) -> Rc<RefCell<NodeBuilderContext>> {
     b.borrow().ctx.clone()
 }
 
-fn nb_e(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<EmitContext> {
+fn nb_e<'a>(b: &Rc<RefCell<NodeBuilderImpl<'a>>>) -> Rc<EmitContext<'a>> {
     b.borrow().e.clone()
 }
 
-fn nb_tracker(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<dyn SymbolTracker> {
+fn nb_tracker(b: &Rc<RefCell<NodeBuilderImpl<'_>>>) -> Rc<dyn SymbolTracker> {
     b.borrow().ctx.borrow().tracker.clone()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/nodecopy.go:13 reuseNode
-    pub fn reuse_node(&mut self, b: &Rc<RefCell<NodeBuilderImpl>>, node: Node) -> Node {
+    pub fn reuse_node(&mut self, b: &Rc<RefCell<NodeBuilderImpl<'a>>>, node: Node) -> Node {
         if node.is_nil() {
             return node;
         }
@@ -43,7 +43,7 @@ impl Checker {
     // Go: checker/nodecopy.go:21 tryJSTypeNodeToTypeNode
     pub fn try_js_type_node_to_type_node(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         node: Node,
     ) -> Node {
         self.reuse_node(b, node)
@@ -52,7 +52,7 @@ impl Checker {
     // Go: checker/nodecopy.go:25 reuseName
     pub fn reuse_name(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         node: Node,
         is_method: bool,
     ) -> Node {
@@ -86,7 +86,7 @@ impl Checker {
     }
 
     // Go: checker/nodecopy.go:57 reuseTypeNode
-    pub fn reuse_type_node(&mut self, b: &Rc<RefCell<NodeBuilderImpl>>, node: Node) -> Node {
+    pub fn reuse_type_node(&mut self, b: &Rc<RefCell<NodeBuilderImpl<'a>>>, node: Node) -> Node {
         if node.is_nil() {
             return node;
         }
@@ -115,7 +115,11 @@ impl Checker {
     // walkNodeForExpandability walks a reused AST node tree, calling checkTypeExpandability
     // on each type reference, type predicate, or import type node.
     // Short-circuits once canIncreaseExpansionDepth is set.
-    pub fn walk_node_for_expandability(&mut self, b: &Rc<RefCell<NodeBuilderImpl>>, node: Node) {
+    pub fn walk_node_for_expandability(
+        &mut self,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
+        node: Node,
+    ) {
         let ctx = nb_ctx(b);
         if ctx.borrow().can_increase_expansion_depth || node.is_nil() {
             return;
@@ -337,11 +341,11 @@ pub fn new_wrapping_tracker(
     })
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/nodecopy.go:196 createRecoveryBoundary
     pub fn create_recovery_boundary(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
     ) -> Rc<RefCell<RecoveryBoundary>> {
         let ctx = nb_ctx(b);
         let bound = {
@@ -373,7 +377,7 @@ impl Checker {
     // Go: checker/nodecopy.go:205 finalizeBoundary
     pub fn finalize_boundary(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         bound: &Rc<RefCell<RecoveryBoundary>>,
     ) -> bool {
         let ctx = nb_ctx(b);
@@ -408,7 +412,7 @@ impl Checker {
     // Go: checker/nodecopy.go:223 tryReuseExistingNodeHelper
     pub fn try_reuse_existing_node_helper(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         existing: Node,
     ) -> Node {
         let bound = self.create_recovery_boundary(b);
@@ -429,7 +433,7 @@ impl Checker {
     // Go: checker/nodecopy.go:235 getModuleSpecifierOverride
     pub fn get_module_specifier_override(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         parent: Node,
         lit: Node,
     ) -> String {
@@ -487,7 +491,7 @@ impl Checker {
     // Go: checker/nodecopy.go:271 rewriteModuleSpecifier
     pub fn rewrite_module_specifier(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         parent: Node,
         lit: Node,
     ) -> Node {
@@ -507,7 +511,7 @@ impl Checker {
     // Go: checker/nodecopy.go:284 getEnclosingDeclarationIgnoringFakeScope
     pub fn get_enclosing_declaration_ignoring_fake_scope(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
     ) -> Node {
         let mut enc = b.borrow().ctx.borrow().enclosing_declaration;
         while enc.is_some()
@@ -530,25 +534,27 @@ impl Checker {
 // Their captured state is the visitor's `ctx`, and `nonLocalNode` starts true.
 // `e` is Go `b.e`; the caller keeps it alive so the visitor can borrow its
 // factory (Go `b.f`).
-pub fn get_existing_node_tree_visitor<'a>(
-    ast: &'static Ast,
-    c: &'a mut Checker,
-    b: &'a Rc<RefCell<NodeBuilderImpl>>,
-    e: &'a EmitContext,
+pub fn get_existing_node_tree_visitor<'a, 'c>(
+    ast: &'a Ast,
+    c: &'a mut Checker<'c>,
+    b: &'a Rc<RefCell<NodeBuilderImpl<'c>>>,
+    e: &'a EmitContext<'c>,
     bound: Rc<RefCell<RecoveryBoundary>>,
-) -> ExistingNodeTreeVisitor<'a> {
+) -> ExistingNodeTreeVisitor<'a, 'c> {
     let hooks = NodeVisitorHooks {
         visit_nodes: Some(Rc::new(
-            |nodes: NodeList, v: &mut ExistingNodeTreeVisitor<'a>| v.hook_visit_nodes(ast, nodes),
+            move |nodes: NodeList, v: &mut ExistingNodeTreeVisitor<'a, 'c>| {
+                v.hook_visit_nodes(ast, nodes)
+            },
         )),
         visit_node: Some(Rc::new(
-            move |node: Node, v: &mut ExistingNodeTreeVisitor<'a>| v.hook_visit_node(ast, node),
+            move |node: Node, v: &mut ExistingNodeTreeVisitor<'a, 'c>| v.hook_visit_node(ast, node),
         )),
         ..NodeVisitorHooks::default()
     };
     new_node_visitor(
         ast,
-        move |node: Node, v: &mut ExistingNodeTreeVisitor<'a>| {
+        move |node: Node, v: &mut ExistingNodeTreeVisitor<'a, 'c>| {
             v.existing_node_tree_visit(ast, node)
         },
         Some(e.factory().as_node_factory()),
@@ -564,31 +570,31 @@ pub fn get_existing_node_tree_visitor<'a>(
 }
 
 /// The state that Go's getExistingNodeTreeVisitor closures capture.
-pub struct ExistingNodeTreeState<'a> {
-    c: &'a mut Checker,
-    b: &'a Rc<RefCell<NodeBuilderImpl>>,
+pub struct ExistingNodeTreeState<'a, 'c> {
+    c: &'a mut Checker<'c>,
+    b: &'a Rc<RefCell<NodeBuilderImpl<'c>>>,
     bound: Rc<RefCell<RecoveryBoundary>>,
-    e: &'a EmitContext,
+    e: &'a EmitContext<'c>,
     non_local_node: bool,
 }
 
 /// Go's `visitor` inside getExistingNodeTreeVisitor.
-pub type ExistingNodeTreeVisitor<'a> = NodeVisitor<'a, ExistingNodeTreeState<'a>>;
+pub type ExistingNodeTreeVisitor<'a, 'c> = NodeVisitor<'a, ExistingNodeTreeState<'a, 'c>>;
 
 /// The state that Go `attachSymbolToLeftmostIdentifier`'s inner visitor captures.
-struct AttachSymbolState<'a> {
-    c: &'a mut Checker,
-    b: &'a Rc<RefCell<NodeBuilderImpl>>,
-    e: &'a EmitContext,
+struct AttachSymbolState<'a, 'c> {
+    c: &'a mut Checker<'c>,
+    b: &'a Rc<RefCell<NodeBuilderImpl<'c>>>,
+    e: &'a EmitContext<'c>,
     leftmost: Node,
     sym: SymbolId,
 }
 
 /// Go `vis` inside attachSymbolToLeftmostIdentifier (no hooks).
-type AttachSymbolVisitor<'a> = NodeVisitor<'a, AttachSymbolState<'a>>;
+type AttachSymbolVisitor<'a, 'c> = NodeVisitor<'a, AttachSymbolState<'a, 'c>>;
 
 // Go: checker/nodecopy.go:299 visitorFunc (inside attachSymbolToLeftmostIdentifier)
-fn attach_symbol_visitor_func(ast: &Ast, node: Node, v: &mut AttachSymbolVisitor<'_>) -> Node {
+fn attach_symbol_visitor_func(ast: &Ast, node: Node, v: &mut AttachSymbolVisitor<'_, '_>) -> Node {
     let st = &mut v.ctx;
     if node == st.leftmost {
         let mut name = Node::NIL;
@@ -617,18 +623,20 @@ fn attach_symbol_visitor_func(ast: &Ast, node: Node, v: &mut AttachSymbolVisitor
 
 // Go: checker/nodecopy.go:297 attachSymbolToLeftmostIdentifier
 // PORT: builds Go `vis` over a reborrow of the checker. See the method below.
-fn attach_symbol_to_leftmost_identifier_with<'x>(
-    ast: &'static Ast,
-    c: &'x mut Checker,
-    b: &'x Rc<RefCell<NodeBuilderImpl>>,
-    e: &'x EmitContext,
+fn attach_symbol_to_leftmost_identifier_with<'x, 'c>(
+    ast: &'x Ast,
+    c: &'x mut Checker<'c>,
+    b: &'x Rc<RefCell<NodeBuilderImpl<'c>>>,
+    e: &'x EmitContext<'c>,
     leftmost: Node,
     node: Node,
     sym: SymbolId,
 ) -> Node {
     let mut vis = new_node_visitor(
         ast,
-        move |node: Node, v: &mut AttachSymbolVisitor<'x>| attach_symbol_visitor_func(ast, node, v),
+        move |node: Node, v: &mut AttachSymbolVisitor<'x, 'c>| {
+            attach_symbol_visitor_func(ast, node, v)
+        },
         Some(e.factory().as_node_factory()),
         NodeVisitorHooks::default(),
         AttachSymbolState {
@@ -642,12 +650,12 @@ fn attach_symbol_to_leftmost_identifier_with<'x>(
     attach_symbol_visitor_func(ast, node, &mut vis)
 }
 
-impl<'a> ExistingNodeTreeVisitor<'a> {
+impl<'a, 'c> ExistingNodeTreeVisitor<'a, 'c> {
     // Go: checker/nodecopy.go:297 attachSymbolToLeftmostIdentifier
     // note: also handles renaming type parameters renamed within the current context
     fn attach_symbol_to_leftmost_identifier(
         &mut self,
-        ast: &'static Ast,
+        ast: &Ast,
         leftmost: Node,
         node: Node,
         sym: SymbolId,
@@ -659,7 +667,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     // Go: checker/nodecopy.go:321 trackExistingEntityName
     fn track_existing_entity_name(
         &mut self,
-        ast: &'static Ast,
+        ast: &Ast,
         node: Node,
         override_enclosing: Node,
     ) -> (bool, Node, SymbolId) {
@@ -802,7 +810,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:389 tryVisitIndexedAccess
-    fn try_visit_indexed_access(&mut self, ast: &'static Ast, node: Node) -> Node {
+    fn try_visit_indexed_access(&mut self, ast: &Ast, node: Node) -> Node {
         let result_object_type = self.try_visit_simple_type_node(ast, node.object_type(ast));
         if result_object_type.is_nil() {
             return Node::NIL;
@@ -816,7 +824,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:396 tryVisitKeyOf
-    fn try_visit_key_of(&mut self, ast: &'static Ast, node: Node) -> Node {
+    fn try_visit_key_of(&mut self, ast: &Ast, node: Node) -> Node {
         let t = self.try_visit_simple_type_node(ast, node.type_(ast));
         if t.is_nil() {
             return Node::NIL;
@@ -829,7 +837,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:404 tryVisitTypeQuery
-    fn try_visit_type_query(&mut self, ast: &'static Ast, node: Node) -> Node {
+    fn try_visit_type_query(&mut self, ast: &Ast, node: Node) -> Node {
         let (introduces_error, expr_name, _) =
             self.track_existing_entity_name(ast, node.expr_name(ast), Node::NIL);
         if !introduces_error {
@@ -856,7 +864,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:420 tryVisitTypeReference
-    fn try_visit_type_reference(&mut self, ast: &'static Ast, node: Node) -> Node {
+    fn try_visit_type_reference(&mut self, ast: &Ast, node: Node) -> Node {
         if is_const_type_reference(ast, node) {
             return Node::NIL;
         }
@@ -922,7 +930,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:456 tryVisitSimpleTypeNode
-    fn try_visit_simple_type_node(&mut self, ast: &'static Ast, node: Node) -> Node {
+    fn try_visit_simple_type_node(&mut self, ast: &Ast, node: Node) -> Node {
         let inner_node = skip_parentheses(ast, node);
         match inner_node.kind(ast) {
             SyntaxKind::TypeReference => return self.try_visit_type_reference(ast, inner_node),
@@ -939,11 +947,7 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 
     // Go: checker/nodecopy.go:472 visitExistingNodeTreeSymbolsWorker
-    fn visit_existing_node_tree_symbols_worker(
-        &mut self,
-        ast: &'static Ast,
-        mut node: Node,
-    ) -> Node {
+    fn visit_existing_node_tree_symbols_worker(&mut self, ast: &Ast, mut node: Node) -> Node {
         let b = self.ctx.b;
         let e = self.ctx.e;
         let factory: &NodeFactory = e.factory();
@@ -1393,9 +1397,9 @@ impl<'a> ExistingNodeTreeVisitor<'a> {
     }
 }
 
-impl<'a> ExistingNodeTreeVisitor<'a> {
+impl<'a, 'c> ExistingNodeTreeVisitor<'a, 'c> {
     // Go: checker/nodecopy.go:831 visitor Visit func (inside getExistingNodeTreeVisitor)
-    fn existing_node_tree_visit(&mut self, ast: &'static Ast, node: Node) -> Node {
+    fn existing_node_tree_visit(&mut self, ast: &Ast, node: Node) -> Node {
         // If there was an error in a sibling node bail early, the result will be discarded anyway
         if self.ctx.bound.borrow().had_error {
             return node;

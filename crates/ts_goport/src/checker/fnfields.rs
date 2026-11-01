@@ -4,7 +4,7 @@
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     pub fn compare_symbols(&mut self, a: SymbolId, b: SymbolId) -> i32 {
         let f = self.compare_symbols.clone();
         f(self, a, b)

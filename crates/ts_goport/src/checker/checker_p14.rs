@@ -13,7 +13,7 @@
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:12370 tryGetThisTypeAt
     pub fn try_get_this_type_at(&mut self, node: Node) -> TypeId {
         self.try_get_this_type_at_ex(
@@ -1818,8 +1818,8 @@ enum CheckStage {
 /// The checker with its binary frames from `base` up. A drop pops the frames
 /// down to `base`, the last first, so a panic (the LSP catches one for each
 /// request) leaves none behind, and their trace events end in order.
-struct CheckFrames<'a> {
-    c: &'a mut Checker,
+struct CheckFrames<'a, 'c> {
+    c: &'a mut Checker<'c>,
     base: usize,
 }
 
@@ -1829,7 +1829,7 @@ struct CheckFrames<'a> {
 /// code, keeps it and pays one compare.
 const KEEP_BINARY_FRAMES: usize = 1024;
 
-impl Drop for CheckFrames<'_> {
+impl Drop for CheckFrames<'_, '_> {
     fn drop(&mut self) {
         while self.c.binary_frames.len() > self.base {
             self.c.binary_frames.pop();
@@ -1840,8 +1840,8 @@ impl Drop for CheckFrames<'_> {
     }
 }
 
-impl<'a> CheckFrames<'a> {
-    fn new(c: &'a mut Checker) -> Self {
+impl<'a, 'c> CheckFrames<'a, 'c> {
+    fn new(c: &'a mut Checker<'c>) -> Self {
         let base = c.binary_frames.len();
         Self { c, base }
     }
@@ -1963,7 +1963,6 @@ mod binary_chain_tests {
     /// program loads on that thread too (`singleThreaded`, so the bind runs
     /// there).
     fn on_a_stack<R: Send + 'static>(
-        ast: &'static Ast,
         stack: usize,
         name: &'static str,
         text: String,
@@ -1984,24 +1983,24 @@ mod binary_chain_tests {
         .unwrap();
         let config = dir.join("tsconfig.json").to_string_lossy().into_owned();
         let run = move || {
-            let program = crate::program::try_load_version(
-                ast,
+            let program = crate::program::load_input(
                 crate::frontend::compiler::test_config::input_of(&config),
             )
             .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
-            let scope = crate::core::enter_program(Some(program));
-            let file = program
-                .source_files(ast)
-                .find(|file| file.info.file_name.ends_with(&format!("/{name}")))
-                .expect("the file is in the program")
-                .root;
-            let mut checker = Box::new(Checker::new(ast, 0));
+            let ast = program.ast();
+            let file = crate::program::source_files(&program)
+                .into_iter()
+                .find(|&file| {
+                    source_file_info(ast, file)
+                        .file_name
+                        .ends_with(&format!("/{name}"))
+                })
+                .expect("the file is in the program");
+            let mut checker = Box::new(Checker::new(&program, 0));
             let result = f(&mut checker, file);
             // A chain longer than KEEP_BINARY_FRAMES gave its memory back.
             assert!(checker.binary_frames.capacity() <= KEEP_BINARY_FRAMES);
             drop(checker);
-            drop(scope);
-            crate::program::release_program(program);
             result
         };
         let result = std::thread::Builder::new()
@@ -2018,21 +2017,17 @@ mod binary_chain_tests {
     /// The diagnostics of `text` as file `name`, from a bind and a check on
     /// a thread with a `stack`-byte stack, one line each as tsc prints them,
     /// with the file name only.
-    fn check_on_a_stack(
-        ast: &'static Ast,
-        stack: usize,
-        name: &'static str,
-        text: String,
-    ) -> Vec<String> {
-        on_a_stack(ast, stack, name, text, move |checker, file| {
+    fn check_on_a_stack(stack: usize, name: &'static str, text: String) -> Vec<String> {
+        on_a_stack(stack, name, text, move |checker, file| {
+            let program = checker.program;
             let diagnostics = crate::program::sort_and_deduplicate_diagnostics(
-                ast,
-                crate::program::get_semantic_diagnostics_with_checker(ast, checker, file),
+                program.ast(),
+                crate::program::get_semantic_diagnostics_with_checker(program, checker, file),
             );
             diagnostics
                 .iter()
                 .map(|d| {
-                    let line = crate::program::format_diagnostic(ast, d);
+                    let line = crate::program::format_diagnostic(program, d);
                     let at = line.find(name).expect("the line names the file");
                     line[at..].trim_end().to_string()
                 })
@@ -2071,10 +2066,9 @@ mod binary_chain_tests {
 
     #[test]
     fn plus_chain_checks_on_a_small_stack() {
-        let ast = Ast::registry();
         let text = total(chain(20_000, " + ", &[]));
         assert_eq!(
-            check_on_a_stack(ast, SMALL_STACK, "plus.ts", text),
+            check_on_a_stack(SMALL_STACK, "plus.ts", text),
             Vec::<String>::new()
         );
     }
@@ -2083,7 +2077,6 @@ mod binary_chain_tests {
     /// analysis, so the stack holds only the bind and the check.
     #[test]
     fn logical_chains_check_on_a_small_stack() {
-        let ast = Ast::registry();
         for (name, op) in [
             ("and.ts", " && "),
             ("or.ts", " || "),
@@ -2094,7 +2087,7 @@ mod binary_chain_tests {
                 vec!["f()"; 20_000].join(op)
             );
             assert_eq!(
-                check_on_a_stack(ast, SMALL_STACK, name, text),
+                check_on_a_stack(SMALL_STACK, name, text),
                 Vec::<String>::new(),
                 "{name}"
             );
@@ -2109,7 +2102,6 @@ mod binary_chain_tests {
     /// MB) overflowed.
     #[test]
     fn logical_chains_of_references_reach_the_flow_limit() {
-        let ast = Ast::registry();
         for (name, op) in [
             ("and.ts", " && "),
             ("or.ts", " || "),
@@ -2117,7 +2109,7 @@ mod binary_chain_tests {
         ] {
             let text = total(chain(20_000, op, &[]));
             assert_eq!(
-                check_on_a_stack(ast, 4 << 20, name, text),
+                check_on_a_stack(4 << 20, name, text),
                 [format!("{name}(1,1): {TS2563}")],
                 "{name}"
             );
@@ -2126,7 +2118,6 @@ mod binary_chain_tests {
 
     #[test]
     fn comma_chain_checks_on_a_small_stack() {
-        let ast = Ast::registry();
         // One term on each line, as in the measurements: the error span of
         // each Left starts at the first term.
         let text = total(format!("({})", chain(20_000, ",\n", &[])));
@@ -2134,10 +2125,7 @@ mod binary_chain_tests {
             "comma.ts(2,23): error TS2695: Left side of comma operator is unused and has no side effects.";
             19_999
         ];
-        assert_eq!(
-            check_on_a_stack(ast, SMALL_STACK, "comma.ts", text),
-            expected
-        );
+        assert_eq!(check_on_a_stack(SMALL_STACK, "comma.ts", text), expected);
     }
 
     /// Terms for the M1 and M2 tests. Go recurses once for each level, and a
@@ -2151,10 +2139,9 @@ mod binary_chain_tests {
     /// at each level, which takes quadratic time, as in Go.)
     #[test]
     fn side_effect_free_loops_down_a_comma_chain() {
-        let ast = Ast::registry();
         let text = total(format!("({})", chain(LOOP_TERMS, ", ", &[])));
-        let free = on_a_stack(ast, SMALL_STACK, "m1.ts", text, |checker, file| {
-            checker.is_side_effect_free(last_initializer(ast, file))
+        let free = on_a_stack(SMALL_STACK, "m1.ts", text, |checker, file| {
+            checker.is_side_effect_free(last_initializer(checker.ast, file))
         });
         assert!(free);
     }
@@ -2164,13 +2151,12 @@ mod binary_chain_tests {
     /// test overflows the stack.
     #[test]
     fn nullishness_semantics_loops_down_a_coalesce_chain() {
-        let ast = Ast::registry();
         let text = format!(
             "declare function f(): number | undefined;\nexport const total = {};\n",
             vec!["f()"; LOOP_TERMS].join(" ?? ")
         );
-        let semantics = on_a_stack(ast, SMALL_STACK, "m2.ts", text, |checker, file| {
-            checker.get_syntactic_nullishness_semantics(last_initializer(ast, file))
+        let semantics = on_a_stack(SMALL_STACK, "m2.ts", text, |checker, file| {
+            checker.get_syntactic_nullishness_semantics(last_initializer(checker.ast, file))
         });
         assert_eq!(semantics, PredicateSemantics::SOMETIMES);
     }
@@ -2180,7 +2166,6 @@ mod binary_chain_tests {
     /// many in one chain give a TS2554 for each, at Go's positions.
     #[test]
     fn chain_diagnostics_keep_go_positions_on_a_small_stack() {
-        let ast = Ast::registry();
         const N: usize = 5_000;
         let marks = [2, N / 4, N / 2, N - 1];
         let nulls: Vec<(String, String)> = marks
@@ -2190,7 +2175,7 @@ mod binary_chain_tests {
             .collect();
         let null = "error TS18050: The value 'null' cannot be used here.";
         assert_eq!(
-            check_on_a_stack(ast, SMALL_STACK, "null.ts", module(&nulls)),
+            check_on_a_stack(SMALL_STACK, "null.ts", module(&nulls)),
             [
                 format!("null.ts(2,29): {null}"),
                 format!("null.ts(3,5021): {null}"),
@@ -2203,7 +2188,6 @@ mod binary_chain_tests {
         let arity = "error TS2554: Expected 1 arguments, but got 2.";
         assert_eq!(
             check_on_a_stack(
-                ast,
                 SMALL_STACK,
                 "call.ts",
                 module(&[("bad".to_string(), chain(N, " + ", &calls))])

@@ -3,7 +3,7 @@
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/grammarchecks.go:19 grammarErrorOnFirstToken
     pub fn grammar_error_on_first_token(
         &mut self,
@@ -58,7 +58,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/grammarchecks.go:69 checkGrammarRegularExpressionLiteral
     // PORT: Go caches the scanner in `c.regExpScanner`; that field is not part
     // of the Rust `Checker` (see checker_p01), so a fresh scanner is used here.
@@ -565,7 +565,7 @@ impl Checker {
                             && node_kind != SyntaxKind::ModuleDeclaration
                             && parent.kind(self.ast) == SyntaxKind::SourceFile
                             && get_emit_module_format_of_file(
-                                self.ast,
+                                self.program,
                                 get_source_file_of_node(self.ast, node),
                             ) == ModuleKind::COMMON_JS
                         {
@@ -1611,7 +1611,7 @@ fn file_extension_is_one_of_gc1(path: &str, extensions: &[&str]) -> bool {
     false
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/grammarchecks.go:2142 checkGrammarImportAttributeValues
     // PORT: in Go this follows checkGrammarImportClause (grammarchecks_p3.rs);
     // it is here because the checker lane owns this file. The children of an

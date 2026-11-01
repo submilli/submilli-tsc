@@ -7,7 +7,7 @@ use crate::prelude::*;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:19065 addOptionality
     pub fn add_optionality(&mut self, t: TypeId) -> TypeId {
         self.add_optionality_ex(t, false /*isProperty*/, true /*isOptional*/)
@@ -478,10 +478,10 @@ impl Checker {
     // Go: checker/checker.go:19323 getPropertyOfType
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`), as in
     // `get_property_of_type_ex`.
-    pub fn get_property_of_type<'a>(
+    pub fn get_property_of_type<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
     ) -> SymbolId {
         self.get_property_of_type_ex(
             t, name, false, /*skipObjectFunctionPropertyAugment*/
@@ -515,10 +515,10 @@ impl Checker {
     // stalls, most in discriminate_type_by_discriminable_items; with the
     // get_reduced_apparent_type intersection fast path, -0.5% cycles).
     #[inline(always)]
-    pub fn get_property_of_type_ex<'a>(
+    pub fn get_property_of_type_ex<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
         skip_object_function_property_augment: bool,
         include_type_only_members: bool,
     ) -> SymbolId {
@@ -539,14 +539,14 @@ impl Checker {
     }
 
     /// The body of `get_property_of_type_ex`, for a `&Name` or a `&str`.
-    fn get_property_of_type_ex_body<'a>(
+    fn get_property_of_type_ex_body<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
         skip_object_function_property_augment: bool,
         include_type_only_members: bool,
     ) -> SymbolId {
-        let name: TableKey<'a> = name.into();
+        let name: TableKey<'t> = name.into();
         let t = self.get_reduced_apparent_type(t);
         let flags = self.ty(t).flags;
         if flags.intersects(TypeFlags::OBJECT) {
@@ -790,10 +790,10 @@ impl Checker {
     // Go: checker/checker.go:19387 getTypeOfPropertyOfType
     // Return the type of the given property in the given type, or nil if no such property exists
     // PERF: intern1 fix 7. A `Name` key looks the property up by id.
-    pub fn get_type_of_property_of_type<'a>(
+    pub fn get_type_of_property_of_type<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
     ) -> TypeId {
         let prop = self.get_property_of_type_ex(
             t, name, false, /*skipObjectFunctionPropertyAugment*/
@@ -1252,7 +1252,7 @@ impl Checker {
         &mut self,
         values: SharedList<T>,
         m: MapperId,
-        instantiator: fn(&mut Checker, T, MapperId) -> T,
+        instantiator: fn(&mut Checker<'a>, T, MapperId) -> T,
     ) -> SharedList<T> {
         match self.instantiate_list_if_changed(&values, m, instantiator) {
             Some(list) => list.into(),
@@ -1289,7 +1289,7 @@ impl Type {
 // Go: checker/checker.go:19594 findIndexInfo
 // PORT: package-level Go function that reads index info data, so it is a
 // `Checker` method (`&self`).
-impl Checker {
+impl<'a> Checker<'a> {
     pub fn find_index_info(&self, index_infos: &[IndexInfoId], key_type: TypeId) -> IndexInfoId {
         for &info in index_infos {
             if self.index_info(info).key_type == key_type {
@@ -2112,11 +2112,10 @@ type T9 = string;
     /// `a.ts`, and calls `f` on its checker with the codes of its
     /// diagnostics and the types of its type aliases. Each call writes its
     /// files in a temp dir of its own.
-    pub(super) fn with_checked_a<R: Send + 'static>(
-        ast: &'static Ast,
+    pub(super) fn with_checked_a<R>(
         files: &[(&str, String)],
         options: &str,
-        f: impl FnOnce(&mut Checker, Vec<i32>, Vec<TypeId>) -> R + Send + 'static,
+        f: impl FnOnce(&mut Checker, Vec<i32>, Vec<TypeId>) -> R,
     ) -> R {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2136,19 +2135,18 @@ type T9 = string;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let file = program
-            .source_files(ast)
-            .find(|file| file.info.file_name.ends_with("/a.ts"))
-            .expect("a.ts is not in the program")
-            .root;
-        let result = crate::program::with_type_checker_for_file(ast, file, move |checker| {
+        let ast = program.ast();
+        let mut pool = CheckerPool::new(&program);
+        let file = crate::program::source_files(&program)
+            .into_iter()
+            .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+            .expect("a.ts is not in the program");
+        let result = crate::program::with_type_checker_for_file(&mut pool, file, move |checker| {
             let codes = checker
                 .get_diagnostics_exported(file)
                 .iter()
@@ -2162,8 +2160,6 @@ type T9 = string;
                 .collect();
             f(checker, codes, types)
         });
-        drop(scope);
-        crate::program::release_program(program);
         result
     }
 
@@ -2298,7 +2294,6 @@ type T9 = string;
     /// through the fallback.
     #[test]
     fn filter_keeps_global_augmentations() {
-        let ast = Ast::registry();
         let a = format!(
             r#"export {{}};
 declare global {{
@@ -2320,23 +2315,23 @@ ctor.newAug; ctor.fnAug; ctor.objAug(); both.callAug; K.newAug; K.fnAug;
 plain.absentMember;
 {ALIASES}"#
         );
-        let (codes, rejected, found) =
-            with_checked_a(ast, &[("a.ts", a)], STRICT, |c, codes, types| {
-                let found = [
-                    (types[0], "objAug"),
-                    (types[1], "objAug"),
-                    (types[1], "fnAug"),
-                    (types[1], "callAug"),
-                    (types[2], "newAug"),
-                    (types[2], "fnAug"),
-                    (types[4], "newAug"),
-                    (types[5], "objAug"),
-                    (types[9], "objAug"),
-                ]
-                .map(|(t, name)| found_in_test_file(ast, c, t, name));
-                let extra = ["objAug", "fnAug", "callAug", "newAug", "absentMember"];
-                (codes, assert_lookups_match_go(c, &types, &extra), found)
-            });
+        let (codes, rejected, found) = with_checked_a(&[("a.ts", a)], STRICT, |c, codes, types| {
+            let ast = c.ast;
+            let found = [
+                (types[0], "objAug"),
+                (types[1], "objAug"),
+                (types[1], "fnAug"),
+                (types[1], "callAug"),
+                (types[2], "newAug"),
+                (types[2], "fnAug"),
+                (types[4], "newAug"),
+                (types[5], "objAug"),
+                (types[9], "objAug"),
+            ]
+            .map(|(t, name)| found_in_test_file(ast, c, t, name));
+            let extra = ["objAug", "fnAug", "callAug", "newAug", "absentMember"];
+            (codes, assert_lookups_match_go(c, &types, &extra), found)
+        });
         // Go N gives only TS2339 for `absentMember`.
         assert_eq!(codes, [2339]);
         assert_eq!(found, [true; 9]);
@@ -2348,7 +2343,6 @@ plain.absentMember;
     /// tables.
     #[test]
     fn filter_keeps_merged_and_late_bound_members() {
-        let ast = Ast::registry();
         let b = r#"interface Object { scriptObj: number }
 interface Function { scriptFn(): void }
 declare const fnKey: unique symbol;
@@ -2371,10 +2365,10 @@ plain.scriptObj; call.scriptFn(); call.scriptObj; K.scriptFn();
 {ALIASES}"#
         );
         let (codes, rejected, found) = with_checked_a(
-            ast,
             &[("a.ts", a), ("b.ts", b.to_string())],
             STRICT,
             |c, codes, types| {
+                let ast = c.ast;
                 let found = [
                     (types[0], "scriptObj"),
                     (types[1], "scriptFn"),
@@ -2395,7 +2389,6 @@ plain.scriptObj; call.scriptFn(); call.scriptObj; K.scriptFn();
     /// are the Function type, and the es5 lib has no `Symbol` members.
     #[test]
     fn filter_follows_lib_es5_without_strict_bind_call_apply() {
-        let ast = Ast::registry();
         let a = format!(
             r#"export {{}};
 declare global {{
@@ -2410,12 +2403,11 @@ call.fnAug; ctor.fnAug; K.fnAug; plain.fnAug;
 {ALIASES}"#
         );
         let options = r#""strict": true, "strictBindCallApply": false, "target": "es2015", "lib": ["es5"], "types": []"#;
-        let (codes, rejected, same) =
-            with_checked_a(ast, &[("a.ts", a)], options, |c, codes, types| {
-                let same = c.global_callable_function_type == c.global_function_type
-                    && c.global_newable_function_type == c.global_function_type;
-                (codes, assert_lookups_match_go(c, &types, &["fnAug"]), same)
-            });
+        let (codes, rejected, same) = with_checked_a(&[("a.ts", a)], options, |c, codes, types| {
+            let same = c.global_callable_function_type == c.global_function_type
+                && c.global_newable_function_type == c.global_function_type;
+            (codes, assert_lookups_match_go(c, &types, &["fnAug"]), same)
+        });
         // Go N gives only TS2339 for `plain.fnAug`.
         assert_eq!(codes, [2339]);
         assert!(same);
@@ -2427,7 +2419,6 @@ call.fnAug; ctor.fnAug; K.fnAug; plain.fnAug;
     /// empty object type, which has no members.
     #[test]
     fn filter_follows_no_lib_globals() {
-        let ast = Ast::registry();
         let globals = r#"interface Object { o1: number }
 interface Function { f1: number }
 interface CallableFunction extends Function { c1: number }
@@ -2451,7 +2442,6 @@ ctor.f1; ctor.n1;
         );
         let options = r#""strict": true, "noLib": true, "target": "es2020", "types": []"#;
         let (codes, rejected, empty) = with_checked_a(
-            ast,
             &[("a.ts", a), ("globals.d.ts", globals.to_string())],
             options,
             |c, codes, types| {
@@ -2476,58 +2466,56 @@ ctor.f1; ctor.n1;
     /// reset drops the filter of its type.
     #[test]
     fn filter_follows_members_changes() {
-        let ast = Ast::registry();
         let a = format!(
             r#"export {{}};
 declare class K {{ static s: number }}
 {ALIASES}"#
         );
-        let (added_found, reset_dropped) =
-            with_checked_a(ast, &[("a.ts", a)], STRICT, |c, _, types| {
-                build_filter(c, &types);
-                let function = c.global_function_type;
-                // A name that the filters reject (ids, and so bits, depend on
-                // intern order).
-                let any_function = c.any_function_type;
-                let added = (0..)
-                    .map(|i| Name::from(format!("addedLater{i}")))
-                    .find(|name| c.augment_lookups_miss(any_function, name))
-                    .unwrap();
-                let table = c
-                    .symbols
-                    .clone_table(c.ty(function).as_interface_type().declared_members);
-                let symbol = c.new_symbol(SymbolFlags::PROPERTY, &added);
-                c.symbols.set(table, &added, symbol);
-                c.ty_mut(function).as_interface_type_mut().declared_members = table;
-                let flags = c
-                    .ty(function)
-                    .object_flags
-                    .without(ObjectFlags::MEMBERS_RESOLVED);
-                c.ty_mut(function).object_flags = flags;
-                c.resolve_structured_type_members(function);
-                assert!(all_filters_built(c));
-                assert!(!c.augment_lookups_miss(any_function, &added));
-                let added_found =
-                    c.get_property_of_type_ex(any_function, &added, false, false) == symbol;
+        let (added_found, reset_dropped) = with_checked_a(&[("a.ts", a)], STRICT, |c, _, types| {
+            build_filter(c, &types);
+            let function = c.global_function_type;
+            // A name that the filters reject (ids, and so bits, depend on
+            // intern order).
+            let any_function = c.any_function_type;
+            let added = (0..)
+                .map(|i| Name::from(format!("addedLater{i}")))
+                .find(|name| c.augment_lookups_miss(any_function, name))
+                .unwrap();
+            let table = c
+                .symbols
+                .clone_table(c.ty(function).as_interface_type().declared_members);
+            let symbol = c.new_symbol(SymbolFlags::PROPERTY, &added);
+            c.symbols.set(table, &added, symbol);
+            c.ty_mut(function).as_interface_type_mut().declared_members = table;
+            let flags = c
+                .ty(function)
+                .object_flags
+                .without(ObjectFlags::MEMBERS_RESOLVED);
+            c.ty_mut(function).object_flags = flags;
+            c.resolve_structured_type_members(function);
+            assert!(all_filters_built(c));
+            assert!(!c.augment_lookups_miss(any_function, &added));
+            let added_found =
+                c.get_property_of_type_ex(any_function, &added, false, false) == symbol;
 
-                build_filter(c, &types);
-                let callable = c.global_callable_function_type;
-                c.ty_mut(callable)
-                    .as_interface_type_mut()
-                    .base_types_resolved = false;
-                c.ty_mut(callable)
-                    .as_interface_type_mut()
-                    .resolved_base_types = SharedList::default();
-                c.get_base_types(callable);
-                let reset_dropped = c.augment_filters.of[AUGMENT_CALLABLE].is_nil()
-                    && c.augment_filters.all.is_none()
-                    && !c
-                        .ty(callable)
-                        .object_flags
-                        .intersects(ObjectFlags::MEMBERS_RESOLVED);
-                assert_lookups_match_go(c, &types, &[added.as_str()]);
-                (added_found, reset_dropped)
-            });
+            build_filter(c, &types);
+            let callable = c.global_callable_function_type;
+            c.ty_mut(callable)
+                .as_interface_type_mut()
+                .base_types_resolved = false;
+            c.ty_mut(callable)
+                .as_interface_type_mut()
+                .resolved_base_types = SharedList::default();
+            c.get_base_types(callable);
+            let reset_dropped = c.augment_filters.of[AUGMENT_CALLABLE].is_nil()
+                && c.augment_filters.all.is_none()
+                && !c
+                    .ty(callable)
+                    .object_flags
+                    .intersects(ObjectFlags::MEMBERS_RESOLVED);
+            assert_lookups_match_go(c, &types, &[added.as_str()]);
+            (added_found, reset_dropped)
+        });
         assert!(added_found);
         assert!(reset_dropped);
     }
@@ -2539,13 +2527,12 @@ declare class K {{ static s: number }}
     /// union.
     #[test]
     fn filter_of_each_type_is_built_once() {
-        let ast = Ast::registry();
         let a = r#"export {};
 type T0 = { a: number };
 type T1 = () => void;
 type T2 = new () => {};
 "#;
-        with_checked_a(ast, &[("a.ts", a.to_string())], STRICT, |c, _, types| {
+        with_checked_a(&[("a.ts", a.to_string())], STRICT, |c, _, types| {
             let (plain, callable, newable) = (types[0], types[1], types[2]);
             let newable_function = c.global_newable_function_type;
             let resolved = |c: &Checker| {
@@ -2600,14 +2587,13 @@ type T2 = new () => {};
     /// once Function is set, the lookups of its names would skip it.
     #[test]
     fn union_waits_for_all_4_types() {
-        let ast = Ast::registry();
         let a = r#"export {};
 type T0 = { a: number };
 type T1 = () => void;
 type T2 = new () => {};
 "#;
         let (early_union, skipped) =
-            with_checked_a(ast, &[("a.ts", a.to_string())], STRICT, |c, _, types| {
+            with_checked_a(&[("a.ts", a.to_string())], STRICT, |c, _, types| {
                 build_filter(c, &types);
                 let globals = c.augment_globals();
                 c.global_function_type = TypeId::NIL;
@@ -2656,12 +2642,11 @@ type T2 = new () => {};
     /// Gives the codes of `a.ts`, the types that the 4 slots hold, the 4
     /// types, and whether the union is built.
     fn check_augmentation(
-        ast: &'static Ast,
         files: &[(&str, String)],
         options: &str,
     ) -> (Vec<i32>, [TypeId; 4], [TypeId; 4], bool) {
         let options = format!(r#"{options}, "module": "commonjs""#);
-        with_checked_a(ast, files, &options, |c, codes, _| {
+        with_checked_a(files, &options, |c, codes, _| {
             let filters = c.augment_filters;
             (
                 codes,
@@ -2702,7 +2687,6 @@ export = o.r3;
     /// :14414). The filter is built again with them.
     #[test]
     fn filter_follows_augmentation_merged_into_object() {
-        let ast = Ast::registry();
         let a = r#"import "./x";
 import "./g";
 declare global { interface Object { a1: number } }
@@ -2714,7 +2698,7 @@ const s2 = p2["late2"];
 const s3: { late3: number } = p2;
 "#;
         let files = [("a.ts", a.to_string()), x_ts(false), g_ts()];
-        let (codes, of, globals, _) = check_augmentation(ast, &files, STRICT);
+        let (codes, of, globals, _) = check_augmentation(&files, STRICT);
         // Go N gives only TS2671 for `./x`.
         assert_eq!(codes, [2671]);
         assert_eq!(of[AUGMENT_OBJECT], globals[AUGMENT_OBJECT]);
@@ -2724,7 +2708,6 @@ const s3: { late3: number } = p2;
     /// types, so lookups test the union.
     #[test]
     fn union_follows_augmentation_merged_into_object() {
-        let ast = Ast::registry();
         let (decls, uses) = late_members("Object", "zq", "p2");
         let reads: Vec<String> = (0..40).map(|i| format!("p2[\"zq{i}\"]")).collect();
         let a = format!(
@@ -2743,7 +2726,7 @@ export const r = [{}];
             reads.join(", ")
         );
         let files = [("a.ts", a), x_ts(true), g_ts()];
-        let (codes, of, globals, all) = check_augmentation(ast, &files, STRICT);
+        let (codes, of, globals, all) = check_augmentation(&files, STRICT);
         // Go N gives only TS2671 for `./x` (and TS2339 in `x.ts`).
         assert_eq!(codes, [2671]);
         assert_eq!(of, globals);
@@ -2754,7 +2737,6 @@ export const r = [{}];
     /// alone.
     #[test]
     fn object_filter_follows_augmentation_merged_into_object() {
-        let ast = Ast::registry();
         let (decls, uses) = late_members("Object", "zq", "p2");
         let a = format!(
             r#"import "./x";
@@ -2767,7 +2749,7 @@ declare const p2: {{ b: number }};
 {uses}"#
         );
         let files = [("a.ts", a), x_ts(false), g_ts()];
-        let (codes, of, globals, all) = check_augmentation(ast, &files, STRICT);
+        let (codes, of, globals, all) = check_augmentation(&files, STRICT);
         // Go N gives only TS2671 for `./x`.
         assert_eq!(codes, [2671]);
         assert_eq!(of[AUGMENT_OBJECT], globals[AUGMENT_OBJECT]);
@@ -2778,7 +2760,6 @@ declare const p2: {{ b: number }};
     /// `strictBindCallApply` off, the 3 function slots are all Function.
     #[test]
     fn function_filter_follows_augmentation_merged_into_function() {
-        let ast = Ast::registry();
         let (decls, uses) = late_members("Function", "fq", "f2");
         let a = format!(
             r#"import "./x";
@@ -2794,7 +2775,7 @@ declare function f2(): void;
         let x = x.replace("export =", "const t1: { fx1: number } = f;\nexport =");
         let files = [("a.ts", a), ("x.ts", x), g_ts()];
         let options = r#""strict": true, "strictBindCallApply": false, "target": "es2015", "lib": ["es5"], "types": []"#;
-        let (codes, of, globals, _) = check_augmentation(ast, &files, options);
+        let (codes, of, globals, _) = check_augmentation(&files, options);
         // Go N gives only TS2671 for `./x` (and TS2322 and TS2339 in
         // `x.ts`).
         assert_eq!(codes, [2671]);
@@ -2806,7 +2787,6 @@ declare function f2(): void;
     /// globalThis; }`.
     #[test]
     fn filter_follows_augmentation_of_ambient_module() {
-        let ast = Ast::registry();
         let (decls, uses) = late_members("Object", "zq", "p2");
         let a = format!(
             r#"import "./x";
@@ -2820,7 +2800,7 @@ declare const p2: {{ b: number }};
         );
         let ambient = r#"declare module "glob" { export = globalThis; }"#;
         let files = [("amb.d.ts", ambient.to_string()), ("a.ts", a), x_ts(false)];
-        let (codes, of, globals, _) = check_augmentation(ast, &files, STRICT);
+        let (codes, of, globals, _) = check_augmentation(&files, STRICT);
         // Go N gives only TS2671 for `./x`.
         assert_eq!(codes, [2671]);
         assert_eq!(of[AUGMENT_OBJECT], globals[AUGMENT_OBJECT]);
@@ -2834,7 +2814,6 @@ declare const p2: {{ b: number }};
     /// each merge, not once after the loop (mutant M2).
     #[test]
     fn filter_follows_each_module_augmentation_merge() {
-        let ast = Ast::registry();
         let a = r#"import "./x";
 import "./y";
 import "./g";
@@ -2858,7 +2837,8 @@ export = o.s;
             ("y.ts", y.to_string()),
             g_ts(),
         ];
-        let (a_codes, y_codes) = with_checked_a(ast, &files, STRICT, |c, codes, _| {
+        let (a_codes, y_codes) = with_checked_a(&files, STRICT, |c, codes, _| {
+            let ast = c.ast;
             let y = c
                 .files
                 .iter()
@@ -2892,7 +2872,6 @@ mod object_literal_name_tests {
     /// (o11) and after the ninth name (o12).
     #[test]
     fn object_literal_duplicate_names_are_one_key() {
-        let ast = Ast::registry();
         let a = r#"const K = "c";
 const K2 = "k8";
 declare const sym: unique symbol;
@@ -2912,18 +2891,20 @@ export const o12 = { k0: 0, k1: 0, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0, k7: 0, k8:
 "#;
         let files = [("a.ts", a.to_string())];
         let options = r#""strict": true, "noEmit": true, "target": "es2022", "module": "commonjs""#;
-        let lines = with_checked_a(ast, &files, options, |c, _, _| {
+        let lines = with_checked_a(&files, options, |c, _, _| {
+            let program = c.program;
+            let ast = c.ast;
             let file = c
                 .files
                 .iter()
                 .copied()
                 .find(|&file| source_file_file_name(ast, file).ends_with("/a.ts"))
                 .expect("a.ts is not in the program");
-            let diags = crate::program::get_semantic_diagnostics_with_checker(ast, c, file);
+            let diags = crate::program::get_semantic_diagnostics_with_checker(program, c, file);
             crate::program::sort_and_deduplicate_diagnostics(ast, diags)
                 .iter()
                 .map(|d| {
-                    let text = crate::program::format_diagnostic(ast, d);
+                    let text = crate::program::format_diagnostic(program, d);
                     text[text.find("a.ts(").expect("a.ts diagnostic")..]
                         .trim_end()
                         .to_string()
@@ -2966,13 +2947,12 @@ mod member_resolution_tests {
     /// member asked for.
     #[test]
     fn a_member_lookup_resolves_the_full_table() {
-        let ast = Ast::registry();
         const SOURCE: &str = r#"
 interface Base<T> { value: T; shared: string; }
 interface Derived<T> extends Base<T[]> { own: T; shared: "derived"; }
 type T0 = Derived<number>;
 "#;
-        let got = with_alias_types(ast, SOURCE, |c, types| {
+        let got = with_alias_types(SOURCE, |c, types| {
             let t = types[0];
             let resolved = |c: &Checker| {
                 c.ty(t)

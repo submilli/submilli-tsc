@@ -142,7 +142,7 @@ mod tests {
     /// (ts#64711) that id is a block id of the store's generator, not a
     /// global id: the global counter does not move. A symbol with a global
     /// id keeps it. The port memo read gives none. A second store (another
-    /// checker) takes the next block. A test thread starts with no ids.
+    /// checker) takes the next block. A new arena starts with no ids.
     #[test]
     fn each_go_read_gives_the_symbol_its_id_once() {
         let mut symbols = SymbolArena::new();
@@ -150,7 +150,7 @@ mod tests {
             ["tried", "had", "got", "inserted", "memo", "global", "other"]
                 .map(|name| symbols.new_symbol(SymbolFlags::NONE, name));
         let mut store = ValueSymbolLinkStore::default();
-        let next = || (next_ids().1, next_symbol_block_id());
+        let next = || symbols.id_counters();
         assert_eq!(next(), (0, 0));
 
         assert!(store.try_get_by_id(&symbols, tried).is_none());
@@ -181,7 +181,7 @@ mod tests {
 
     /// The TS2322 message texts of `a.ts` (`source`) with `options`, in a
     /// program loaded on a new thread, with and without `singleThreaded`.
-    fn messages(ast: &'static Ast, name: &str, options: &str, source: &str) -> [Vec<String>; 2] {
+    fn messages(name: &str, options: &str, source: &str) -> [Vec<String>; 2] {
         [false, true].map(|single_threaded| {
             let dir = std::env::temp_dir().join(format!(
                 "goport-link-ids-{name}-{single_threaded}-{}",
@@ -199,20 +199,18 @@ mod tests {
             )
             .unwrap();
             let messages = std::thread::spawn(move || {
-                let program = crate::program::try_load_version(
-                    ast,
+                let program = crate::program::load_input(
                     crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
                 )
                 .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
-                let scope = crate::core::enter_program(Some(program));
-                let messages: Vec<String> = program
-                    .source_files(ast)
-                    .filter(|file| file.info.file_name.ends_with("/a.ts"))
-                    .flat_map(|file| crate::program::get_semantic_diagnostics(ast, file.root))
-                    .map(|d| crate::program::format_diagnostic(ast, &d))
+                let ast = program.ast();
+                let mut pool = CheckerPool::new(&program);
+                let messages: Vec<String> = crate::program::source_files(&program)
+                    .into_iter()
+                    .filter(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+                    .flat_map(|file| crate::program::get_semantic_diagnostics(&mut pool, file))
+                    .map(|d| crate::program::format_diagnostic(&program, &d))
                     .collect();
-                drop(scope);
-                crate::program::release_program(program);
                 messages
             })
             .join()
@@ -229,7 +227,6 @@ mod tests {
     /// ids (Go fed0bf24149f) it printed more members.
     #[test]
     fn late_bound_names_hold_block_ids() {
-        let ast = Ast::registry();
         let keys: Vec<String> = (1..=12).map(|i| format!("k{i}")).collect();
         let mut source: String = keys
             .iter()
@@ -241,7 +238,7 @@ mod tests {
             members.concat()
         );
         let lib = r#""target": "es2022", "lib": ["es2022"]"#;
-        for messages in messages(ast, "trunc", lib, &source) {
+        for messages in messages("trunc", lib, &source) {
             assert!(
                 messages.len() == 1
                     && messages[0].contains(
@@ -260,7 +257,7 @@ mod tests {
              {}}};\nconst x: string = o;\n",
             props.concat()
         );
-        for messages in messages(ast, "iter", lib, &source) {
+        for messages in messages("iter", lib, &source) {
             assert!(
                 messages.len() == 1
                     && messages[0].contains(
@@ -281,7 +278,6 @@ mod tests {
     /// Go fed0bf24149f printed 5 to 13, then 0 to 4.
     #[test]
     fn mapped_members_over_unique_symbols_keep_read_order() {
-        let ast = Ast::registry();
         let mut source = String::new();
         for global in [
             "Array<T>",
@@ -312,7 +308,7 @@ mod tests {
         let members: String = (0..14).map(|i| format!("[k]: {i}; ")).collect();
         let expected = format!("Type '{{ {members}}}' is not assignable to type 'string'.");
         let options = r#""noLib": true, "noErrorTruncation": true"#;
-        for messages in messages(ast, "mapord", options, &source) {
+        for messages in messages("mapord", options, &source) {
             assert!(
                 messages.len() == 1 && messages[0].contains(&expected),
                 "{messages:?}"

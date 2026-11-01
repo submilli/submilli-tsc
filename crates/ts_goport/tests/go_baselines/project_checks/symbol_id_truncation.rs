@@ -22,10 +22,9 @@
 //!
 //! followups38 added the ids that `NewChecker` gives to binder symbols
 //! (merge errors) and the programs of one process with `--singleThreaded`
-//! (`tsc -b`, watch), whose counters run on from one program to the next.
-//! Since DEL-006 one checker checks each program, so `--checkers N` and the
-//! default give the `--checkers 1` output, and the counters are the
-//! loading thread's.
+//! (`tsc -b`, watch). Since DEL-006 one checker checks each program, so
+//! `--checkers N` and the default give the `--checkers 1` output, and since
+//! ARC-002 each program has its own counters.
 
 use crate::support::project_check::ProjectCheck;
 

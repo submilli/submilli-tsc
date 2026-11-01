@@ -10,7 +10,7 @@ use crate::prelude::*;
 /// there, so the id means nothing to another checker.
 pub const SYNTHETIC_FLOW_FILE: usize = 0xffff_ffff;
 
-impl Checker {
+impl<'a> Checker<'a> {
     /// Go `&ast.FlowNode{Flags: flags, Node: node, Antecedent: antecedent}` in the checker.
     pub fn new_synthetic_flow_node(
         &mut self,
@@ -85,15 +85,12 @@ mod tests {
 
     /// Runs `f` on the checker of a new program of `text`, and releases the
     /// program after it.
-    fn with_program_checker<R>(
-        ast: &'static Ast,
-        text: &str,
-        f: impl FnOnce(&mut Checker) -> R,
-    ) -> R {
+    fn with_program_checker<R>(text: &str, f: impl FnOnce(&mut Checker) -> R) -> R {
+        static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "flow_owner-{}-{}",
             std::process::id(),
-            crate::core::next_program_id()
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.ts"), text).unwrap();
@@ -103,16 +100,13 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let result = crate::program::with_checker(ast, f);
-        drop(scope);
-        crate::program::release_program(program);
+        let mut pool = CheckerPool::new(&program);
+        let result = crate::program::with_checker(&mut pool, f);
         result
     }
 
@@ -122,8 +116,7 @@ mod tests {
 
     #[test]
     fn synthetic_flows_are_read_through_their_checker() {
-        let ast = Ast::registry();
-        with_program_checker(ast, "export {};\n", |c| {
+        with_program_checker("export {};\n", |c| {
             let start = new_flow(c, FlowFlags::START, FlowNodeId::NIL);
             let condition = new_flow(c, FlowFlags::TRUE_CONDITION, start);
             assert_eq!(c.flow_ref(start).flags, FlowFlags::START);
@@ -139,8 +132,7 @@ mod tests {
     // reader still holds it.
     #[test]
     fn synthetic_flows_go_with_their_checker() {
-        let ast = Ast::registry();
-        let (first, held) = with_program_checker(ast, "export {};\n", |c| {
+        let (first, held) = with_program_checker("export {};\n", |c| {
             assert!(c.synthetic_flows.is_empty());
             let first = new_flow(c, FlowFlags::START, FlowNodeId::NIL);
             let held = c.flow_ref(first);
@@ -158,11 +150,10 @@ mod tests {
     // checker (`synthetic_flow`).
     #[test]
     fn checkers_of_one_thread_own_separate_synthetic_flows() {
-        let ast = Ast::registry();
-        let first = with_program_checker(ast, "export {};\n", |c| {
+        let first = with_program_checker("export {};\n", |c| {
             new_flow(c, FlowFlags::START, FlowNodeId::NIL)
         });
-        let second = with_program_checker(ast, "export {};\n", |c| {
+        let second = with_program_checker("export {};\n", |c| {
             let id = new_flow(c, FlowFlags::UNREACHABLE, FlowNodeId::NIL);
             assert_eq!(c.flow_ref(id).flags, FlowFlags::UNREACHABLE);
             id
@@ -173,8 +164,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "is past the end of this checker's list")]
     fn a_flow_id_past_the_list_stops_at_the_invariant_site() {
-        let ast = Ast::registry();
-        with_program_checker(ast, "export {};\n", |c| {
+        with_program_checker("export {};\n", |c| {
             let _ = c.synthetic_flow(FlowNodeId::new(SYNTHETIC_FLOW_FILE, 0));
         });
     }

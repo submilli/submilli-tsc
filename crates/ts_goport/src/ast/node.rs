@@ -1679,7 +1679,7 @@ fn store_list_node(ast: &Ast, list: StoreList, i: usize) -> Node {
 
 // PERF: 32 bytes with the context, and 24 without it. The synthetic list is a
 // variant of `SyntheticList`, whose tag and index fit next to the length.
-const _: () = assert!(std::mem::size_of::<NodeSlice<'static>>() == 32);
+const _: () = assert!(std::mem::size_of::<NodeSlice<'_>>() == 32);
 
 /// How a `NodeSliceIter` turns position `i` into a node, read once for the
 /// whole loop.
@@ -2865,7 +2865,9 @@ pub fn with_source_file_info<R>(
 fn published_source_file(ast: &Ast, file: Node) -> Node {
     if is_synthetic_node(file) {
         let path = with_synthetic_source_file(ast, file, |d| d.path.clone());
-        return crate::program::get_source_file_by_path(ast, &path);
+        return ast
+            .file_at_path(&path)
+            .map_or(Node::NIL, |index| crate::ast::go_file(ast, index).root);
     }
     file
 }
@@ -6002,7 +6004,7 @@ impl Node {
     // `program::resolve_lazy_js_doc`, with the inputs of the file itself.
     // PERF: U4 (CH7). `HAS_JS_DOC` is a parser bit (`Node::parser_flags`).
     #[must_use]
-    pub fn js_doc(self, ast: &'static Ast, file: Node) -> NodeSlice<'static> {
+    pub fn js_doc(self, ast: &Ast, file: Node) -> NodeSlice<'_> {
         if self.parser_flags(ast, NodeFlags::HAS_JS_DOC).is_empty() {
             return NodeSlice::NIL;
         }
@@ -6321,10 +6323,7 @@ pub fn source_file_ecma_line_map(ast: &Ast, file: Node) -> FileRef<[i32]> {
 /// All names in the file mapped to their position. A name that appears
 /// more than once maps to -1.
 #[must_use]
-pub fn source_file_get_name_table(
-    ast: &'static Ast,
-    file: Node,
-) -> FileRef<FxHashMap<String, i32>> {
+pub fn source_file_get_name_table(ast: &Ast, file: Node) -> FileRef<FxHashMap<String, i32>> {
     if let Some(version) = file_version_of(ast, file) {
         version
             .name_table
@@ -6344,13 +6343,8 @@ pub fn source_file_get_name_table(
 }
 
 /// Go `(*SourceFile).GetNameTable` without the cache.
-fn compute_name_table(ast: &'static Ast, file: Node) -> FxHashMap<String, i32> {
-    fn walk(
-        ast: &'static Ast,
-        file: Node,
-        node: Node,
-        name_table: &mut FxHashMap<String, i32>,
-    ) -> bool {
+fn compute_name_table(ast: &Ast, file: Node) -> FxHashMap<String, i32> {
+    fn walk(ast: &Ast, file: Node, node: Node, name_table: &mut FxHashMap<String, i32>) -> bool {
         if is_identifier(ast, node) && !is_tag_name(ast, node) && !node.text(ast).is_empty()
             || is_string_or_numeric_literal_like(ast, node) && literal_is_name(ast, node)
             || is_private_identifier(ast, node)
@@ -6603,6 +6597,25 @@ pub fn get_declaration_name(ast: &Ast, declaration: Node) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ast::free_synthetic_nodes;
+
+    // A factory SourceFile reads the parsed file at its path; with no such
+    // file the lookup gives nil (I-011).
+    #[test]
+    fn a_factory_source_file_with_no_file_reads_as_nil() {
+        std::thread::spawn(|| {
+            let ast = &Ast::new();
+            let f = NodeFactory::new(ast);
+            let statements = f.new_node_list(&[]);
+            let end = f.new_token(SyntaxKind::EndOfFile);
+            let file = f.new_source_file("/file.ts", "/file.ts", "", statements, end);
+            assert_eq!(published_source_file(ast, file), Node::NIL);
+            free_synthetic_nodes();
+        })
+        .join()
+        .unwrap();
+    }
+
     use super::*;
     use crate::astdata::BoxedData;
 
@@ -6612,7 +6625,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "nil node dereference")]
     fn subtree_facts_of_nil_is_a_nil_dereference() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let _ = Node::NIL.subtree_facts(ast);
     }
 
@@ -6621,7 +6634,7 @@ mod tests {
     /// their facts on each call (`ast.go:1234`), with the same values.
     #[test]
     fn subtree_facts_are_cached_only_for_composite_kinds() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         fn collect(ast: &Ast, n: Node, out: &mut Vec<Node>) {
             out.push(n);
@@ -6666,7 +6679,6 @@ mod tests {
     /// protected tests run release builds, so this test checks a sample.
     #[test]
     fn child_chains_are_the_data_walk() {
-        let ast = Ast::registry();
         const SOURCE: &str = "@dec export abstract class C<T extends object = {}> extends B implements I {\n\
             ;  #p?: T; static { debugger; } constructor(private a: number) { super(); }\n\
             get g(): this { return this; } set g(v) {} [k: string]: any; m?<U>(...r: U[]): void;\n\
@@ -6693,18 +6705,16 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let root = program
-            .source_files(ast)
-            .find(|file| file.info.file_name.ends_with("/a.ts"))
-            .expect("a.ts is not in the program")
-            .root;
+        let ast = program.ast();
+        let root = crate::program::source_files(&program)
+            .into_iter()
+            .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+            .expect("a.ts is not in the program");
         // (nodes, nodes with a known chain, those with children).
         let mut counts = (0, 0, 0);
         let mut stack = vec![root];
@@ -6718,8 +6728,6 @@ mod tests {
             }
             stack.extend(by_data);
         }
-        drop(scope);
-        crate::program::release_program(program);
         assert!(counts.1 > 250 && counts.2 > 100, "{counts:?}");
     }
 
@@ -6729,7 +6737,7 @@ mod tests {
     /// is not one of them.
     #[test]
     fn no_child_kinds_are_the_kinds_of_the_leaf_arm() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         use crate::astdata as a;
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         let (s, f) = (String::new, a::TokenFlags(0));

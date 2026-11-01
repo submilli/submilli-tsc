@@ -14,9 +14,10 @@ use crate::prelude::*;
 /// Runs `f` on a new thread and frees the factory nodes it made.
 // PORT: Go builds bare `ast.Node` values. The port builds factory nodes,
 // which belong to the thread that made them (see `free_synthetic_nodes`).
-fn with_factory(ast: &'static Ast, f: impl FnOnce(&NodeFactory) + Send + 'static) {
+fn with_factory(f: impl FnOnce(&Ast, &NodeFactory<'_>) + Send + 'static) {
     std::thread::spawn(move || {
-        f(&NodeFactory::new(ast));
+        let ast = &Ast::new();
+        f(ast, &NodeFactory::new(ast));
         free_synthetic_nodes();
     })
     .join()
@@ -59,8 +60,7 @@ fn test_normalize_js_doc_type_source_text() {
 // Go: scanner/scanner_test.go:49 TestIsJSDocTypeExpressionOrChild
 #[test]
 fn test_is_js_doc_type_expression_or_child() {
-    let ast = Ast::registry();
-    with_factory(ast, |f| {
+    with_factory(|ast: &Ast, f| {
         let type_reference = || f.new_type_reference_node(f.new_identifier("T"), NodeList::NIL);
 
         let js_doc_type = with_fields(ast, type_reference(), NodeFlags::JS_DOC, Node::NIL);
@@ -111,8 +111,7 @@ fn test_is_js_doc_type_expression_or_child() {
 // Go: scanner/scanner_test.go:82 TestGetTextOfNodeFromJSDocTypePreservesAsteriskType
 #[test]
 fn test_get_text_of_node_from_js_doc_type_preserves_asterisk_type() {
-    let ast = Ast::registry();
-    with_factory(ast, |f| {
+    with_factory(|ast: &Ast, f| {
         let source_text = ["", " * *"].join(NewLineKind::LF.get_new_line_character());
         let node = with_fields(ast, f.new_js_doc_all_type(), NodeFlags::JS_DOC, Node::NIL);
         set_node_loc(ast, node, TextRange::new(0, source_text.len() as i32));

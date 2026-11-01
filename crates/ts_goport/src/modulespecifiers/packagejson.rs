@@ -1,20 +1,16 @@
 //! The parts of Go `internal/packagejson` that modulespecifiers uses.
 //!
-//! PORT: the full port in `src/frontend/packagejson.rs` is not thread-safe
-//! (`Rc`), and module specifier generation ran on checker threads until
-//! DEL-006 (ARC-003 or ARC-007 may drop the copy). This file keeps the same data model (JSONValue, Expected, ExportsOrImports,
-//! VersionPaths, InfoCacheEntry) as a thread-safe copy of a frontend value
-//! (`PackageJson::of_frontend`), or with a small strict JSON parser:
-//! - Duplicate object members are allowed and the last one wins, as with
-//!   `json.AllowDuplicateNames(true)`. In objects kept as `JSONValue`, the
-//!   member keeps the position of its first occurrence (OrderedMap.Set).
-//! - Any syntax error makes the whole file unparseable (`parseable ==
-//!   false`, empty fields), as a fatal Go v2 error does.
+//! PORT: module specifier generation ran on checker threads until DEL-006,
+//! and the full port in `src/frontend/packagejson.rs` was not thread-safe.
+//! ARC-007 drops the copy, when the crate split puts both in one crate. This
+//! file keeps the same
+//! data model (JSONValue, Expected, ExportsOrImports, VersionPaths,
+//! InfoCacheEntry) as a copy of a frontend value (`PackageJson::of_frontend`).
 
 use crate::prelude::*;
 
 use super::semver;
-use std::sync::Arc;
+use std::rc::Rc;
 
 // Go: packagejson/jsonvalue.go:10 JSONValueType
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -243,92 +239,6 @@ impl Fields {
     }
 }
 
-// Go: packagejson/packagejson.go:128 Parse
-// PORT: `data` is the file's Go bytes. Go fails on invalid UTF-8 in a
-// string. Each string value is in the port form (see
-// `scanner_util::GO_STRING_MARKER`).
-pub fn parse(data: &[u8]) -> Result<Fields, String> {
-    let value = JsonParser { s: data, pos: 0 }.parse_document()?;
-    let mut f = Fields::default();
-    let JSONValue::Object(obj) = value else {
-        return Err("package.json must be an object".to_string());
-    };
-    // PORT: `obj` already holds the last value of each duplicate member.
-    for (key, v) in obj {
-        match key.as_str() {
-            "name" => f.name = expected_string(v),
-            "version" => f.version = expected_string(v),
-            "type" => f.type_ = expected_string(v),
-            "main" => f.main = expected_string(v),
-            "types" => f.types = expected_string(v),
-            "typings" => f.typings = expected_string(v),
-            "typesVersions" => f.types_versions = v,
-            "imports" => f.imports = v,
-            "exports" => f.exports = v,
-            "dependencies" => f.dependencies = expected_string_map(v),
-            "devDependencies" => f.dev_dependencies = expected_string_map(v),
-            "peerDependencies" => f.peer_dependencies = expected_string_map(v),
-            "optionalDependencies" => f.optional_dependencies = expected_string_map(v),
-            _ => {}
-        }
-    }
-    Ok(f)
-}
-
-// Go: packagejson/expected.go:16 UnmarshalJSON
-fn expected_string(v: JSONValue) -> Expected<String> {
-    match v {
-        JSONValue::Null => Expected {
-            null: true,
-            valid: false,
-            value: String::new(),
-        },
-        JSONValue::String(s) => Expected {
-            null: false,
-            valid: true,
-            value: s,
-        },
-        _ => Expected::default(),
-    }
-}
-
-// Go: packagejson/expected.go:16 UnmarshalJSON
-// PORT: Go decodes the map up to the first non-string value and keeps that
-// partial map with `Valid == false`. This keeps the entries before the
-// first non-string value too.
-fn expected_string_map(v: JSONValue) -> Expected<IndexMap<String, String>> {
-    match v {
-        JSONValue::Null => Expected {
-            null: true,
-            valid: false,
-            value: IndexMap::default(),
-        },
-        JSONValue::Object(obj) => {
-            let mut map = IndexMap::default();
-            for (k, v) in obj {
-                match v {
-                    JSONValue::String(s) => {
-                        map.insert(k, s);
-                    }
-                    _ => {
-                        return Expected {
-                            null: false,
-                            valid: false,
-                            value: map,
-                        };
-                    }
-                }
-            }
-            Expected {
-                null: false,
-                valid: true,
-                value: map,
-            }
-        }
-        _ => Expected::default(),
-    }
-}
-
 // Go: packagejson/cache.go:15 PackageJson
 #[derive(Debug, Default)]
 pub struct PackageJson {
@@ -347,8 +257,8 @@ impl PackageJson {
     }
 
     /// A copy of `package_json`, a package.json that the frontend resolver
-    /// read (Go has one type). Module specifier generation uses it on the
-    /// loading thread (`modulespecifiers::host`).
+    /// read (Go has one type). Module specifier generation uses it
+    /// (`modulespecifiers::host`).
     // PORT: the frontend dependency maps have no order, so the dependency
     // fields of a copy are in that map order, not the package.json order.
     pub(crate) fn of_frontend(package_json: &crate::frontend::packagejson::PackageJson) -> Self {
@@ -463,13 +373,11 @@ impl VersionPaths {
 }
 
 // Go: packagejson/cache.go:182 InfoCacheEntry
-// PORT: Go `Contents *PackageJson` is an `Arc`, so the copy that
-// `with_package_directory` makes shares it, as Go's shallow copy does.
 #[derive(Debug, Default)]
 pub struct InfoCacheEntry {
     pub package_directory: String,
     pub directory_exists: bool,
-    pub contents: Option<Arc<PackageJson>>,
+    pub contents: Option<Rc<PackageJson>>,
 }
 
 impl InfoCacheEntry {
@@ -487,253 +395,5 @@ impl InfoCacheEntry {
     // removed by ts#64159; the entry keeps a PackageDirectory, packagejson/cache.go:123)
     pub fn get_directory(&self) -> &str {
         &self.package_directory
-    }
-
-    // Go: packagejson/cache.go:208 WithPackageDirectory
-    // WithPackageDirectory returns an entry whose PackageDirectory matches the
-    // caller's value. The package.json info cache is keyed by the canonical
-    // path of the package.json file, so a lookup with another spelling of
-    // the directory (another case on a case-insensitive file system, or a
-    // trailing separator) gets the entry of the first spelling.
-    #[must_use]
-    pub fn with_package_directory(self: &Arc<Self>, package_directory: &str) -> Arc<Self> {
-        if self.package_directory == package_directory {
-            return self.clone();
-        }
-        Arc::new(InfoCacheEntry {
-            package_directory: package_directory.to_string(),
-            directory_exists: self.directory_exists,
-            contents: self.contents.clone(),
-        })
-    }
-}
-
-/// Strict RFC 8259 JSON parser for package.json text.
-struct JsonParser<'a> {
-    s: &'a [u8],
-    pos: usize,
-}
-
-impl JsonParser<'_> {
-    fn parse_document(mut self) -> Result<JSONValue, String> {
-        // A UTF-8 byte order mark is not valid JSON, but the Go file reader
-        // strips it before decoding.
-        if self.s.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            self.pos = 3;
-        }
-        let v = self.parse_value()?;
-        self.skip_ws();
-        if self.pos != self.s.len() {
-            return Err(self.err("unexpected data after top-level value"));
-        }
-        Ok(v)
-    }
-
-    fn err(&self, msg: &str) -> String {
-        format!("{msg} at offset {}", self.pos)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(&c) = self.s.get(self.pos) {
-            if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn expect_literal(&mut self, lit: &str, v: JSONValue) -> Result<JSONValue, String> {
-        if self.s[self.pos..].starts_with(lit.as_bytes()) {
-            self.pos += lit.len();
-            Ok(v)
-        } else {
-            Err(self.err("invalid literal"))
-        }
-    }
-
-    fn parse_value(&mut self) -> Result<JSONValue, String> {
-        self.skip_ws();
-        match self.s.get(self.pos) {
-            None => Err(self.err("unexpected end of input")),
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
-            Some(b'"') => Ok(JSONValue::String(self.parse_string()?)),
-            Some(b't') => self.expect_literal("true", JSONValue::Boolean(true)),
-            Some(b'f') => self.expect_literal("false", JSONValue::Boolean(false)),
-            Some(b'n') => self.expect_literal("null", JSONValue::Null),
-            Some(b'-' | b'0'..=b'9') => self.parse_number(),
-            Some(_) => Err(self.err("invalid character")),
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<JSONValue, String> {
-        self.pos += 1;
-        let mut obj: IndexMap<String, JSONValue> = IndexMap::default();
-        self.skip_ws();
-        if self.s.get(self.pos) == Some(&b'}') {
-            self.pos += 1;
-            return Ok(JSONValue::Object(obj));
-        }
-        loop {
-            self.skip_ws();
-            if self.s.get(self.pos) != Some(&b'"') {
-                return Err(self.err("expected object name"));
-            }
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.s.get(self.pos) != Some(&b':') {
-                return Err(self.err("expected ':'"));
-            }
-            self.pos += 1;
-            let v = self.parse_value()?;
-            obj.insert(key, v);
-            self.skip_ws();
-            match self.s.get(self.pos) {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JSONValue::Object(obj));
-                }
-                _ => return Err(self.err("expected ',' or '}'")),
-            }
-        }
-    }
-
-    fn parse_array(&mut self) -> Result<JSONValue, String> {
-        self.pos += 1;
-        let mut arr = Vec::new();
-        self.skip_ws();
-        if self.s.get(self.pos) == Some(&b']') {
-            self.pos += 1;
-            return Ok(JSONValue::Array(arr));
-        }
-        loop {
-            arr.push(self.parse_value()?);
-            self.skip_ws();
-            match self.s.get(self.pos) {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JSONValue::Array(arr));
-                }
-                _ => return Err(self.err("expected ',' or ']'")),
-            }
-        }
-    }
-
-    fn parse_hex4(&mut self) -> Result<u32, String> {
-        let hex = self
-            .s
-            .get(self.pos..self.pos + 4)
-            .ok_or_else(|| self.err("short unicode escape"))?;
-        let text = std::str::from_utf8(hex).map_err(|_| self.err("invalid unicode escape"))?;
-        let v = u32::from_str_radix(text, 16).map_err(|_| self.err("invalid unicode escape"))?;
-        self.pos += 4;
-        Ok(v)
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        self.pos += 1;
-        let mut out: Vec<u8> = Vec::new();
-        loop {
-            let Some(&c) = self.s.get(self.pos) else {
-                return Err(self.err("unterminated string"));
-            };
-            match c {
-                b'"' => {
-                    self.pos += 1;
-                    return String::from_utf8(out)
-                        .map(crate::scanner_util::go_string_from_utf8)
-                        .map_err(|_| self.err("invalid UTF-8"));
-                }
-                b'\\' => {
-                    self.pos += 1;
-                    let Some(&e) = self.s.get(self.pos) else {
-                        return Err(self.err("unterminated escape"));
-                    };
-                    self.pos += 1;
-                    let ch = match e {
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        b'/' => '/',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => {
-                            let hi = self.parse_hex4()?;
-                            let code = if (0xD800..0xDC00).contains(&hi)
-                                && self.s[self.pos..].starts_with(b"\\u")
-                            {
-                                let save = self.pos;
-                                self.pos += 2;
-                                let lo = self.parse_hex4()?;
-                                if (0xDC00..0xE000).contains(&lo) {
-                                    0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
-                                } else {
-                                    self.pos = save;
-                                    0xFFFD
-                                }
-                            } else {
-                                hi
-                            };
-                            char::from_u32(code).unwrap_or('\u{FFFD}')
-                        }
-                        _ => return Err(self.err("invalid escape")),
-                    };
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                }
-                0..=0x1F => return Err(self.err("control character in string")),
-                _ => {
-                    out.push(c);
-                    self.pos += 1;
-                }
-            }
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<JSONValue, String> {
-        let start = self.pos;
-        if self.s.get(self.pos) == Some(&b'-') {
-            self.pos += 1;
-        }
-        match self.s.get(self.pos) {
-            Some(b'0') => self.pos += 1,
-            Some(b'1'..=b'9') => {
-                while matches!(self.s.get(self.pos), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(self.err("invalid number")),
-        }
-        if self.s.get(self.pos) == Some(&b'.') {
-            self.pos += 1;
-            if !matches!(self.s.get(self.pos), Some(b'0'..=b'9')) {
-                return Err(self.err("invalid number"));
-            }
-            while matches!(self.s.get(self.pos), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.s.get(self.pos), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.s.get(self.pos), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.s.get(self.pos), Some(b'0'..=b'9')) {
-                return Err(self.err("invalid number"));
-            }
-            while matches!(self.s.get(self.pos), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        let text = std::str::from_utf8(&self.s[start..self.pos])
-            .map_err(|_| self.err("invalid number"))?;
-        text.parse::<f64>()
-            .map(JSONValue::Number)
-            .map_err(|_| self.err("invalid number"))
     }
 }

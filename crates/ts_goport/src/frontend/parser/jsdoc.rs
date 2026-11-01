@@ -34,7 +34,7 @@ use crate::frontend::prelude::*;
 // the heap like any other node). Go `getParser`/`putParser` pooling is not
 // ported.
 pub fn parse_js_doc_for_node(
-    ast: &'static Ast,
+    ast: &Ast,
     opts: &SourceFileParseOptions,
     source_text: &str,
     script_kind: ScriptKind,
@@ -1503,7 +1503,7 @@ impl<'a> Parser<'a> {
     fn parse_simple_tag(
         &mut self,
         start: i32,
-        create_tag: fn(&NodeFactory, Node, NodeList) -> Node,
+        create_tag: fn(&NodeFactory<'a>, Node, NodeList) -> Node,
         tag_name: Node,
         margin: i32,
         indent_text: &'a str,
@@ -2237,7 +2237,7 @@ mod tests {
     /// The tree, the diagnostics and the Go counts of a parse of `text`.
     /// A `@see` tag makes the parse read each JSDoc comment at once (Go
     /// `withJSDoc`); it is otherwise lazy.
-    fn parse(ast: &'static Ast, text: &str, replay: bool) -> String {
+    fn parse(ast: &Ast, text: &str, replay: bool) -> String {
         NO_REPLAY.set(!replay);
         let text = text.replace("/**", "/** @see S ");
         let file = parse_source_file(
@@ -2266,7 +2266,7 @@ mod tests {
     /// diagnostics and counts (Go parses each speculative tag again).
     #[test]
     fn replayed_speculative_jsdoc_tags_match_a_full_parse() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let tags = |tag: &str, n: usize| (0..n).map(|_| tag).collect::<Vec<_>>().join(" ");
         let cases = [
             format!("/** {} */\nfunction f() {{}}\n", tags("@overload", 7)),
@@ -2318,7 +2318,7 @@ mod tests {
     /// --extendedDiagnostics`: 71, Go 70).
     #[test]
     fn replay_reads_the_not_parenthesized_arrow_set() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         // Parse 1: the true side of `c ? ... : ...` allows `in`. The arrow
         // `(y): U => ...` parses its body, then fails at the `;`. Parse 2:
         // the false side keeps the DisallowIn of the `for` initializer, and

@@ -7,13 +7,11 @@
 
 use super::childprog::{in_child, install_map_fs, new_program_of_project, source_file};
 use crate::support::vfstest::MapFs;
-use ts_goport::ast::Ast;
-use ts_goport::program::with_checker;
+use ts_goport::program::{CheckerPool, with_checker};
 
 // Go: checker/checker_test.go:65 TestGetTypeAtLocationOfTypeOnlyImportClause
 #[test]
 fn test_get_type_at_location_of_type_only_import_clause() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_get_type_at_location_of_type_only_import_clause",
@@ -50,12 +48,13 @@ export type E = D;"#,
             );
             install_map_fs(&map_fs, "/");
             let cd = "/";
-            let p = new_program_of_project(ast, map_fs.fs(), cd, "/tsconfig.json");
-            let _current = p.enter();
+            let p = new_program_of_project(map_fs.fs(), cd, "/tsconfig.json");
+            let ast = p.ast();
+            let mut pool = CheckerPool::new(&p);
             let file = source_file(&p, "/main.ts").root;
             let import_clause_at =
                 |index: usize| file.statements(ast).get(index).import_clause(ast);
-            with_checker(ast, |c| {
+            with_checker(&mut pool, |c| {
                 // An import clause without a default binding has no symbol of its own. A type-only one
                 // should get the same type as the equivalent regular import instead of crashing.
                 let regular = c.get_type_at_location(import_clause_at(2));

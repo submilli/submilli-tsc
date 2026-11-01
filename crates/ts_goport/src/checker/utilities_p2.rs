@@ -73,7 +73,7 @@ pub fn is_variable_declaration_in_variable_statement(ast: &Ast, node: Node) -> b
         && is_variable_statement(ast, node.parent(ast).parent(ast))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1097 IsKnownSymbol
     // PERF: intern1 fix 2. A name that is not internal is not late bound,
     // with no text read.
@@ -104,7 +104,7 @@ pub fn is_late_bound_name(name: &str) -> bool {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1112 isObjectOrArrayLiteralType
     pub fn is_object_or_array_literal_type(&self, t: TypeId) -> bool {
         self.ty(t)
@@ -113,7 +113,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1135 isThisTypeParameter
     pub fn is_this_type_parameter(&self, t: TypeId) -> bool {
         let ty = self.ty(t);
@@ -151,7 +151,7 @@ pub fn is_infinity_or_nan_string(name: &str) -> bool {
     name == "Infinity" || name == "-Infinity" || name == "NaN"
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1162 isConstantVariable
     pub fn is_constant_variable(&mut self, symbol: SymbolId) -> bool {
         self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE)
@@ -304,7 +304,7 @@ pub fn is_call_chain(ast: &Ast, node: Node) -> bool {
     is_call_expression(ast, node) && !node.parser_flags(ast, NodeFlags::OPTIONAL_CHAIN).is_empty()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1211 callLikeExpressionMayHaveTypeArguments
     pub fn call_like_expression_may_have_type_arguments(&self, node: Node) -> bool {
         is_call_or_new_expression(self.ast, node) || is_tagged_template_expression(self.ast, node)
@@ -420,7 +420,7 @@ pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference_r
         || is_name_of_heritage_clause_type_reference_ref(ast, node)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1276 getIndexSymbolFromSymbolTable
     pub fn get_index_symbol_from_symbol_table(&self, symbol_table: SymbolTable) -> SymbolId {
         self.symbols.get(symbol_table, INTERNAL_SYMBOL_NAME_INDEX)
@@ -588,7 +588,7 @@ pub fn get_enclosing_container(ast: &Ast, node: Node) -> Node {
     })
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1383 getDeclarationsOfKind
     pub fn get_declarations_of_kind(&self, symbol: SymbolId, kind: SyntaxKind) -> Vec<Node> {
         self.sym(symbol)
@@ -605,7 +605,7 @@ pub fn has_type(ast: &Ast, node: Node) -> bool {
     node.type_(ast).is_some()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1391 getNonRestParameterCount
     pub fn get_non_rest_parameter_count(&self, sig: SignatureId) -> i32 {
         self.sig(sig).parameters.len() as i32
@@ -1210,7 +1210,7 @@ pub fn try_get_property_access_or_identifier_to_string(ast: &Ast, expr: Node) ->
     String::new()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1712 allDeclarationsInSameSourceFile
     pub fn all_declarations_in_same_source_file(&self, symbol: SymbolId) -> bool {
         let declarations = &self.sym(symbol).declarations;
@@ -1278,7 +1278,7 @@ pub fn introduces_arguments_exotic_object(ast: &Ast, node: Node) -> bool {
     )
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1769 symbolsToArray
     // PORT: Go ranges over a map (random order). The port returns the
     // symbols in table insertion order.
@@ -1319,7 +1319,7 @@ impl Checker {
     // `Program.GetPackagesMap`; here it is a copy of the program's map.
     pub fn get_packages_map(&mut self) -> &FxHashMap<String, bool> {
         if self.packages_map.is_empty() {
-            self.packages_map = FxHashMap::clone(&crate::program::get_packages_map());
+            self.packages_map = FxHashMap::clone(&crate::program::get_packages_map(self.program));
         }
         &self.packages_map
     }
@@ -1383,36 +1383,13 @@ pub struct DiagnosticDetails {
 // error chain entry. This is shared between the checker (initial diagnostic creation) and the
 // incremental builder (repopulation of cached diagnostics).
 // Mirrors createModuleNotFoundChain in the TypeScript compiler's utilities.ts.
-// PORT: Go `program Program` is the installed `&'static GoProgram`. Its
-// methods are the program.rs free functions, so the parameter is unused.
-// `program.GetPackagesMap()` is `program::get_packages_map()`.
-pub fn create_module_not_found_chain(
-    ast: &Ast,
-    program: &GoProgram,
-    file: Node,
-    module_reference: &str,
-    mode: ResolutionMode,
-    package_name: &str,
-) -> DiagnosticDetails {
-    create_module_not_found_chain_with(
-        ast,
-        program,
-        file,
-        module_reference,
-        mode,
-        package_name,
-        crate::program::get_packages_map,
-    )
-}
-
-/// `create_module_not_found_chain` that reads the packages map from
+/// Go `CreateModuleNotFoundChain`, which reads the packages map from
 /// `packages_map`, called only when the map is needed.
 // PERF: chkport1 item 3. The checker passes its own memo
 // (`Checker::get_packages_map`, Go `c.packagesMap`). Others pass the
 // program's map (`program::get_packages_map`, made once per program).
 pub fn create_module_not_found_chain_with<M: std::borrow::Borrow<FxHashMap<String, bool>>>(
-    ast: &Ast,
-    _program: &GoProgram,
+    program: &Program,
     file: Node,
     module_reference: &str,
     mode: ResolutionMode,
@@ -1420,7 +1397,7 @@ pub fn create_module_not_found_chain_with<M: std::borrow::Borrow<FxHashMap<Strin
     packages_map: impl FnOnce() -> M,
 ) -> DiagnosticDetails {
     let mut package_name = package_name.to_string();
-    let resolved_module = get_resolved_module(ast, file, module_reference, mode);
+    let resolved_module = get_resolved_module(program, file, module_reference, mode);
 
     if let Some(resolved_module) = resolved_module
         .as_deref()

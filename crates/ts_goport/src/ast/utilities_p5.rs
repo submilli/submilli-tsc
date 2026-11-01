@@ -851,7 +851,7 @@ mod tests {
     // nothing in an empty list.
     #[test]
     fn index_of_node_in_an_empty_list_is_minus_one() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         assert_eq!(index_of_node(ast, NodeSlice::default(), Node::NIL), -1);
     }
 }

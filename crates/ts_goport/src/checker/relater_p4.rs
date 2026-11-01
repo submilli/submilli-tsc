@@ -107,7 +107,7 @@ fn relate_variances(
     (Ternary::FALSE, false)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:2830 getTypeOfPropertyInTypes
     // PERF (jsxname1): `name` is the property symbol's `Name`, so the
     // lookups compare name ids.
@@ -2292,7 +2292,6 @@ mod union_subset_tests {
     /// entries (`contains_types_by_entries`).
     #[test]
     fn kept_subset_answers_are_go_answers() {
-        let ast = Ast::registry();
         let literals = |r: std::ops::Range<usize>| {
             r.map(|i| format!("\"a{i}\""))
                 .collect::<Vec<_>>()
@@ -2312,7 +2311,7 @@ mod union_subset_tests {
             literals(0..200),
             numbers(0..60),
         );
-        with_alias_types(ast, &source, |c, types| {
+        with_alias_types(&source, |c, types| {
             let unions: Vec<TypeId> = types
                 .iter()
                 .copied()

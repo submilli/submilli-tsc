@@ -9,7 +9,7 @@
 use crate::prelude::*;
 use smallvec::SmallVec;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Infer a suitable input type for a homomorphic mapped type { [P in keyof T]: X }. We construct
     // an object type with the same set of properties as the source type, where the type of each
     // property is computed by inferring from the source property type to X for the type
@@ -1244,7 +1244,7 @@ impl Checker {
     pub fn find_leftmost_type(
         &mut self,
         types: &[TypeId],
-        f: fn(&mut Checker, TypeId, TypeId) -> bool,
+        f: fn(&mut Checker<'a>, TypeId, TypeId) -> bool,
     ) -> TypeId {
         let mut candidate = TypeId::NIL;
         for &t in types {
@@ -1345,7 +1345,7 @@ pub fn clone_inference_info(info: &InferenceInfo) -> InferenceInfo {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // PORT: Go package function over `[]*InferenceInfo`; takes the context
     // that owns the list.
     // Go: checker/inference.go:1655 clearCachedInferences
@@ -1394,7 +1394,7 @@ pub fn has_type_parameter_default(ast: &Ast, c: &Checker, tp: TypeId) -> bool {
     false
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // PORT: Go package function over two `[]*InferenceInfo`; takes the
     // contexts that own the lists.
     // Go: checker/inference.go:1682 hasOverlappingInferences

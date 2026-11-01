@@ -21,7 +21,7 @@ impl FlowType {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:28 newFlowType
     pub fn new_flow_type(&mut self, t: TypeId, incomplete: bool) -> FlowType {
         let mut t = t;
@@ -133,7 +133,7 @@ impl Default for FlowState {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     /// Go `*flow` for a step of walk `f`. A flow node of a static file is
     /// read from the cached slice of its file; any other flow node (this
     /// checker's own, a freeable file version) through `guard`.
@@ -181,7 +181,7 @@ pub fn get_flow_node_of_node(ast: &Ast, node: Node) -> FlowNodeId {
     node.flow_node(ast)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:77 getFlowTypeOfReference
     pub fn get_flow_type_of_reference(&mut self, reference: Node, declared_type: TypeId) -> TypeId {
         self.get_flow_type_of_reference_ex(
@@ -423,7 +423,7 @@ pub fn get_branch_label_antecedents<'a>(
     Cow::Borrowed(&flow_data.antecedents)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:220 getTypeAtFlowAssignment
     // PERF: `flow_data` is `flow.get_flow()`, which the caller has read
     // (perf14), so a freeable file version is not pinned again (lsshells M3
@@ -1162,7 +1162,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:556 narrowTypeByEquality
     pub fn narrow_type_by_equality(
         &mut self,
@@ -1306,7 +1306,7 @@ pub static TYPEOF_NE_FACTS: LazyLock<FxHashMap<&'static str, TypeFacts>> = LazyL
     m
 });
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:646 narrowTypeByLiteralExpression
     pub fn narrow_type_by_literal_expression(
         &mut self,

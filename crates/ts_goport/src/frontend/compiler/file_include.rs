@@ -12,7 +12,7 @@ use crate::frontend::prelude::*;
 pub(crate) fn relative_file_name_from_directory(
     directory: &str,
     file_name: &str,
-    program: &NewProgram,
+    program: &Program,
 ) -> String {
     let directory_root = &directory[..get_root_length(directory)];
     let file_root = &file_name[..get_root_length(file_name)];
@@ -201,11 +201,7 @@ impl FileIncludeReason {
     // PORT: Go dereferences a nil file or resolution and panics; `expect`
     // does the same.
     #[must_use]
-    pub fn get_referenced_location(
-        &self,
-        ast: &Ast,
-        program: &NewProgram,
-    ) -> ReferenceFileLocation {
+    pub fn get_referenced_location(&self, ast: &Ast, program: &Program) -> ReferenceFileLocation {
         let ref_ = self.as_referenced_file_data();
         let file = program
             .get_source_file_by_path(&ref_.file)
@@ -279,7 +275,7 @@ impl FileIncludeReason {
     pub fn to_diagnostic(
         &self,
         ast: &Ast,
-        program: &NewProgram,
+        program: &Program,
         relative_file_name: bool,
         relative_to: &str,
     ) -> Diagnostic {
@@ -311,7 +307,7 @@ impl FileIncludeReason {
     pub fn compute_diagnostic(
         &self,
         ast: &Ast,
-        program: &NewProgram,
+        program: &Program,
         to_file_name: &dyn Fn(&str) -> String,
     ) -> Diagnostic {
         if self.is_referenced_file() {
@@ -361,7 +357,7 @@ impl FileIncludeReason {
     pub fn compute_reference_file_diagnostic(
         &self,
         ast: &Ast,
-        program: &NewProgram,
+        program: &Program,
         to_file_name: &dyn Fn(&str) -> String,
     ) -> Diagnostic {
         let reference_location = program
@@ -421,7 +417,7 @@ impl FileIncludeReason {
     // Go: fileInclude.go:258 (*FileIncludeReason).toRelatedInfo
     // PORT: Go nil is `None`.
     #[must_use]
-    pub fn to_related_info(&self, ast: &Ast, program: &NewProgram) -> Option<Diagnostic> {
+    pub fn to_related_info(&self, ast: &Ast, program: &Program) -> Option<Diagnostic> {
         if self.is_referenced_file() {
             return self.compute_reference_file_related_info(ast, program);
         }
@@ -435,7 +431,7 @@ impl FileIncludeReason {
     pub fn compute_reference_file_related_info(
         &self,
         ast: &Ast,
-        program: &NewProgram,
+        program: &Program,
     ) -> Option<Diagnostic> {
         let reference_location = program
             .processed_files

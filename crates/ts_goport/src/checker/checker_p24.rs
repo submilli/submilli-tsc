@@ -50,7 +50,7 @@ fn is_reserved_member_name_of(name: &Name) -> bool {
     reserved
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:21806 findMixins
     pub fn find_mixins(&mut self, types: &[TypeId]) -> (Vec<bool>, i32) {
         let mut mixin_flags: Vec<bool> = Vec::with_capacity(types.len());
@@ -108,10 +108,10 @@ impl Checker {
      */
     // Go: checker/checker.go:21844 getPropertyOfObjectType
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_property_of_object_type<'a>(
+    pub fn get_property_of_object_type<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
     ) -> SymbolId {
         self.get_property_of_object_type_key(t, name.into())
     }
@@ -131,10 +131,10 @@ impl Checker {
 
     // Go: checker/checker.go:21855 getPropertyOfUnionOrIntersectionType
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_property_of_union_or_intersection_type<'a>(
+    pub fn get_property_of_union_or_intersection_type<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
         skip_object_function_property_augment: bool,
     ) -> SymbolId {
         self.get_property_of_union_or_intersection_type_key(
@@ -175,10 +175,10 @@ impl Checker {
     // and do not appear to be present in the union type.
     // Go: checker/checker.go:21869 getUnionOrIntersectionProperty
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_union_or_intersection_property<'a>(
+    pub fn get_union_or_intersection_property<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
         skip_object_function_property_augment: bool,
     ) -> SymbolId {
         self.get_union_or_intersection_property_key(
@@ -1254,7 +1254,7 @@ impl Checker {
         &mut self,
         owner: TypeId,
         count: usize,
-        read: fn(&Checker, TypeId, usize) -> TypeId,
+        read: fn(&Checker<'a>, TypeId, usize) -> TypeId,
         map: &mut dyn FnMut(&mut Checker, TypeId) -> TypeId,
     ) -> Option<SmallVec<[TypeId; 8]>> {
         for i in 0..count {
@@ -2228,7 +2228,7 @@ impl Checker {
                     // is "no element changed" (`None`) here.
                     // PERF (instfast1): the stored list never changes, so it
                     // is detached once (`instantiate_types_if_changed`). An
-                    // owned list (a multi-program process) is read in place.
+                    // owned list is read in place.
                     let mut buf = SharedListBuf::<TypeId>::default();
                     let changed = match self
                         .ty(t)
@@ -2275,7 +2275,7 @@ impl Checker {
             }
             // PERF (instfast1): the constituents never change, so the list
             // is detached once (`instantiate_types_if_changed`). An owned
-            // list (a multi-program process) is read in place.
+            // list is read in place.
             let mut buf = SharedListBuf::<TypeId>::default();
             let detached = self
                 .ty(source)
@@ -2518,12 +2518,11 @@ mod tests {
     /// `resolvedProperties` are `== nil` tests).
     #[test]
     fn empty_resolved_lists_are_not_nil() {
-        let ast = Ast::registry();
         const SOURCE: &str = r#"
 type E = [];
 type I<T, U> = T & U;
 "#;
-        let got = with_alias_types(ast, SOURCE, |c, types| {
+        let got = with_alias_types(SOURCE, |c, types| {
             let (e, i) = (types[0], types[1]);
             let nil = |c: &Checker| {
                 [
@@ -2553,7 +2552,6 @@ type I<T, U> = T & U;
     /// and the property cache of the intersection has no `m`.
     #[test]
     fn never_reduction_tests_names_in_first_seen_order() {
-        let ast = Ast::registry();
         const SOURCE: &str = r#"
 interface A { m(): string; kind: "a" }
 interface B { m(): number; kind: "b" }
@@ -2562,7 +2560,7 @@ interface D { kind: "d"; m(): number }
 type MK = A & B;
 type KM = C & D;
 "#;
-        let got = with_alias_types(ast, SOURCE, |c, types| {
+        let got = with_alias_types(SOURCE, |c, types| {
             types[..2]
                 .iter()
                 .map(|&i| {
@@ -2589,8 +2587,7 @@ type KM = C & D;
     /// dropped; a map that held 4,096 is kept.
     #[test]
     fn temporary_property_counts() {
-        let ast = Ast::registry();
-        let got = with_alias_types(ast, "type T = {};", |c, _| {
+        let got = with_alias_types("type T = {};", |c, _| {
             c.free_property_counts.clear();
             let (first, second) = (10, 20);
             let mut outer = c.get_temporary_property_counts();
@@ -2664,8 +2661,7 @@ type KM = C & D;
     /// empty: the free list is the same.
     #[test]
     fn intersection_reduction_reentrancy() {
-        let ast = Ast::registry();
-        let got = with_alias_types(ast, "type T = {};", |c, _| {
+        let got = with_alias_types("type T = {};", |c, _| {
             c.free_property_counts.clear();
             let property = c.new_symbol(SymbolFlags::PROPERTY, "value");
             let members = c.create_symbol_table(&[property]);
@@ -2721,7 +2717,6 @@ type KM = C & D;
     /// `getApplicableIndexInfoForName`, checker.go:19419, per member).
     #[test]
     fn reduced_apparent_types_and_index_members_of_union_properties() {
-        let ast = Ast::registry();
         const SOURCE: &str = r#"
 interface A { a: string }
 interface B { [k: string]: number }
@@ -2734,7 +2729,7 @@ type H<T> = { [K in keyof T]: T[K] };
 type HA = H<string[]>;
 type I = A & M;
 "#;
-        let got = with_alias_types(ast, SOURCE, |c, types| {
+        let got = with_alias_types(SOURCE, |c, types| {
             let same: Vec<bool> = types
                 .iter()
                 .map(|&t| {

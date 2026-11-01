@@ -18,7 +18,7 @@
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:5921 hasExportedMembersOfKind
     pub fn has_exported_members_of_kind(
         &mut self,
@@ -60,7 +60,7 @@ pub fn is_not_overload(ast: &Ast, node: Node) -> bool {
         || node.body(ast).is_some()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:5947 checkVariableStatement
     pub fn check_variable_statement(&mut self, node: Node) {
         let declaration_list = node.declaration_list(self.ast);
@@ -1069,7 +1069,7 @@ impl IterationTypesResolver {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:6589 isReferenceToType
     pub fn is_reference_to_type(&self, t: TypeId, target: TypeId) -> bool {
         t.is_some()
@@ -1111,7 +1111,7 @@ impl IterationTypes {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:6617 combineIterationTypes
     pub fn combine_iteration_types(
         &mut self,

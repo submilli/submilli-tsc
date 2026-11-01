@@ -14,13 +14,13 @@ use ts_goport::program::{note_parsed_source_file, publish_parsed_files};
 // Its parse diagnostics, tokens and syntax can be read.
 // PORT: no `jsx` parameter: JSX is deleted (R-11), so the file is always
 // `/main.ts` (Go `/main.tsx` for `jsx` true).
-pub(crate) fn parse_type_script(ast: &'static Ast, text: &str) -> Node {
+pub(crate) fn parse_type_script(ast: &Ast, text: &str) -> Node {
     parse_type_script_file(ast, text).root
 }
 
 /// `parse_type_script` with the whole parse result (Go reads fields such as
 /// `ExternalModuleIndicator` from the returned `*ast.SourceFile`).
-pub(crate) fn parse_type_script_file(ast: &'static Ast, text: &str) -> ParsedSourceFile {
+pub(crate) fn parse_type_script_file(ast: &Ast, text: &str) -> ParsedSourceFile {
     let file_name = "/main.ts";
     parse_source_file(
         ast,
@@ -41,7 +41,7 @@ pub(crate) fn parse_type_script_file(ast: &'static Ast, text: &str) -> ParsedSou
 // such step). Publishing is process-wide, and a store parsed on another
 // thread at the same time could get the same file id, so only a test in a
 // child process of its own (`childprog::in_child`) may call this.
-pub(crate) fn parse_type_script_published(ast: &'static Ast, text: &str) -> Node {
+pub(crate) fn parse_type_script_published(ast: &Ast, text: &str) -> Node {
     let parsed = Rc::new(parse_type_script_file(ast, text));
     note_parsed_source_file(ast, &parsed);
     publish_parsed_files(ast, "/");
@@ -50,16 +50,13 @@ pub(crate) fn parse_type_script_published(ast: &'static Ast, text: &str) -> Node
 
 /// Go `diagnosticwriter.WriteFormatDiagnostics(&b, ..., &FormattingOptions{NewLine: "\n"})`
 /// of the parse diagnostics of `file`, or None when there are none.
-// PORT: the text is only a failure message; the port's plain formatter is
-// used.
+// PORT: the text is only a failure message, so `Debug` of the diagnostics.
 fn format_parse_diagnostics(ast: &Ast, file: Node) -> Option<String> {
     let diagnostics = source_file_diagnostics(ast, file);
     if diagnostics.is_empty() {
         return None;
     }
-    let mut b = String::new();
-    ts_goport::program::write_format_diagnostics(ast, &mut b, &diagnostics);
-    Some(b)
+    Some(format!("{:?}", &*diagnostics))
 }
 
 // Go: testutil/parsetestutil/parsetestutil.go:25 CheckDiagnostics
@@ -91,7 +88,7 @@ pub(crate) fn check_diagnostics_message(
 // (see `ast::factory::new_node_list_with_loc`), so the list hooks cannot
 // write it. The Go tests call this only on factory trees, whose lists
 // already have an undefined `Loc`.
-pub(crate) fn mark_synthetic_recursive(ast: &'static Ast, node: Node) {
+pub(crate) fn mark_synthetic_recursive(ast: &Ast, node: Node) {
     let hooks = NodeVisitorHooks::<()> {
         visit_node: Some(Rc::new(|node: Node, v: &mut _| {
             if node.is_some() {

@@ -39,34 +39,45 @@ Program                         one compilation; dropped at the end of it
 │   ├── file_by_path            the lookup that a factory SourceFile reads
 │   ├── synthetic               nodes that the factories make
 │   └── names                   the interner
-├── symbols                     the binder's SymbolArena, with the symbol id counters
+├── symbols                     the binder's SymbolArena, with the symbol id counters; a checker's copy borrows its chunks
 ├── options                     CompilerOptions
 └── tables                      file metadata, resolved modules, include diagnostics
 
-Checker<'a>                     borrows the Program; one per Program
-├── program: &'a Program
-├── ast: &'a Ast
-└── its own state               types, symbols, links, relations, synthetic flow nodes
+CheckerPool<'a>                 borrows the Program; Go's pool of one checker, made at its first use
+└── Checker<'a>
+    ├── program: &'a Program
+    ├── ast: &'a Ast
+    └── its own state           types, symbols, links, relations, synthetic flow nodes
 ```
 
-`Program` is the merge of today's `core::GoProgram`, `frontend::compiler::
-NewProgram` and `program::VersionTables`. `Ast` is new. A `Checker` is a value
-the caller holds next to its `Program`:
+`Program` (`frontend::compiler::Program`) is the merge of `core::GoProgram`,
+`NewProgram` and `program::VersionTables`. `Ast` is new. A `Checker` is a value
+the caller holds next to its `Program`, in a `CheckerPool` that keeps Go's order
+(a program with syntactic errors never binds):
 
 ```rust
-let program = Program::load(input, host)?;   // parses, resolves
-program.bind();                              // Go NewChecker binds first
-let mut checker = Checker::new(&program);
-let output = render(&checker, checker.get_semantic_diagnostics(file));
-drop(checker);
-drop(program);                               // frees every file, node and name
+let program = Program::load(options)?;       // parses, resolves, publishes
+let mut pool = CheckerPool::new(&program);
+let diagnostics = get_semantic_diagnostics(&mut pool, file);  // binds, makes the checker
+let output = render(&program, &diagnostics);
+drop(pool);
+drop(program);                               // frees what the checker made
 ```
 
 `Program` and `Checker` are two values, not one: a `Program` that held its
 `Checker` would borrow itself, which safe Rust cannot express. For the same
 reason nothing stored in `Program` borrows its `Ast`. While a program loads,
 `Ast` is a local that the loader borrows; `Program` takes it by move when the
-load returns, and a `Program` method reads `self.ast`.
+load returns, and a `Program` reads `self.ast`. A `Program` is not `Send`: the
+whole of a compilation stays on its thread.
+
+`Program` is in `frontend::compiler` and names `crate::program` and
+`crate::modulespecifiers::host`, the two modules that read it, so the three go in
+one crate at the split, or the shared types move (ARC-007).
+
+The Go `Program` methods that read a node are free functions in `program.rs`,
+with the program first (`get_resolved_module(program, file, name, mode)`), where
+the frontend's methods of the same Go names read a `ParsedSourceFile`.
 
 The file lookup by path is in `Ast`, not in `Program`, because a node read needs
 it: `source_file_info` of a factory SourceFile reads the parsed file with its
@@ -90,9 +101,13 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
   `self.check_type(node.parent(self.ast))`. The holders are `Checker`, `Binder`,
   `Parser`, `Printer`, both `NodeFactory`s, `EmitContext`, `PseudoChecker`,
   `NameResolver`, `NameGenerator`, `NodeVisitor`, `TypeWriterWalker` and
-  `FileLoader`, the set the trial needed, without its `NewProgram`, which becomes
+  `FileLoader`, the set the trial needed, without its `NewProgram`, which became
   the owner. The printer's `NodeFactory` reads the field of the `ast::NodeFactory`
-  it holds (`base`) through `Deref`.
+  it holds (`base`) through `Deref`. Each is generic over the lifetime of the
+  `Ast`; a borrow of a checker in a visitor state is a second lifetime
+  (`ExistingNodeTreeState<'a, 'c>`), because `Checker<'c>` is invariant.
+  `EmitContext<'a>` is covariant: `new_emit_context` makes it and its factory
+  together (`Rc::new_cyclic`), so `&'s EmitContext<'a>` is `&'s EmitContext<'s>`.
 - **Free functions and helpers take `ast: &Ast`.** That is how Go's implicit
   global becomes visible, and it is the whole cost of the model: 1,680
   signatures and about 14,300 call sites
@@ -108,7 +123,8 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
   issue that makes it records it.
 - **A closure that must outlive a borrow copies the reference first**
   (`let ast = self.ast;`). The trial needed this at 14 sites. A stored closure
-  (`Rc<dyn Fn ..>`) that captures the context gets `+ 'a` on its `dyn` type.
+  (`Rc<dyn Fn ..>`) that captures the context gets `+ 'a` on its `dyn` type; one
+  that takes the checker reads `c.ast` instead, so it needs no lifetime.
 - **A list handle read at each use carries the owner** (`NodeSlice<'a>`), so
   `for child in node.statements(ast)` stays a plain loop; an iterator's `next`
   has no parameter to take it from. The variants that read a store or an arena
@@ -143,11 +159,15 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
   program, so a second compilation in a process computes what a first one does.
 
 **A new failure mode.** Handles have no lifetime and file ids start at 0 in each
-`Ast`, so a `Node` read with another `Ast` gives wrong data and no error; at the
-base file ids are unique in the process. A flow id of another checker is the same
-(`Checker::synthetic_flow`). The rule is that no id leaves the scope of its
-`Program`: a `Diagnostic` holds a `Node`, so it is rendered or projected before the
-drop, and the contract's types hold none.
+`Ast`, so a `Node` read with another `Ast` gives wrong data and no error; until
+ARC-003 file ids are unique in the process, so such a read still works, and test
+roots that parse with no program hold an `Ast` of their own. A flow id of another
+checker is the same (`Checker::synthetic_flow`). The rule is that no id leaves the
+scope of its `Program`: a `Diagnostic` holds a `Node`, so it is rendered or
+projected before the drop, and the contract's types hold none. The corpus harness
+is the one place that breaks it today: when the two programs of a configuration
+disagree on a count, `compile_files_with_host` renders diagnostics of the first
+through the second's `Ast`. ARC-003 makes it render them with their own program.
 
 ## Rejected models
 
@@ -160,27 +180,24 @@ drop, and the contract's types hold none.
 ## Ownership today
 
 D-001 to D-049 kept the Go port's state where it was. This is what remains,
-after DEL-011, the ARC-001 prototype and ARC-009, which deleted the sharing
-between program versions. Every thread-local and mutable static is
+after DEL-011, the ARC-001 prototype, ARC-009, which deleted the sharing between
+program versions, and ARC-002, which made `Program` the owner of a compilation
+(D-054). Every thread-local and mutable static is
 in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
-| AST context | `Ast` is a handle on `FILE_BLOCKS` and `HIGH_BLOCKS` (ARC-010): every node read takes it, a holder keeps `&'static Ast`, and a parameter is `&'static Ast` where a holder or a stored closure is made from it, directly or through a call. `Ast::registry()` gives it at the top of a compilation: the CLI's `main`, test roots and `COMMENT_RANGE_FACTORY` | `Program`, by `&'a` | ARC-002 |
-| Current program | `core::prog()`, `CURRENT`, `DEFAULT`, `MULTI`; 45 uses in 8 files, and 69 `program::` free functions read it | `Program`, by `&'a` | ARC-002 |
-| Program tables | `VersionTables` and the binder's `SymbolArena` per program, leaked with `GoProgram` since sharing went (ARC-009, D-052); a release frees the checker, the synthetic nodes and the frontend program | `Program` | ARC-002 |
+| AST context | `Ast` is owned by `Program` and holds the file lookup and the program's synthetic owner; its node reads still go through a handle on `FILE_BLOCKS` and `HIGH_BLOCKS`. A holder keeps `&'a Ast`. A test that parses with no program makes its own with `Ast::new` | `Program` | ARC-003 |
 | Node records | `FILE_BLOCKS`, `HIGH_BLOCKS` statics; per-file columns leaked as `&'static`; `BUILD`, `ACTIVE` and `DETACHED` thread-locals while parsing | `Ast::files` | ARC-003 |
 | Node data | `AST_ARENA` (leaked bump chunks) for a static parse, `OwnedAst` (owned boxes) for a freeable parse | `OwnedAst` only, inside `Ast::files` | ARC-003 |
 | File liveness | `FileVersion`, pins, hot slots, pooled blocks, node shells, `PerFileMap`, `FileRef` guards | Deleted: a `Program` owns all its files and nothing outlives it | ARC-003 |
 | Synthetic nodes | `ARENA` thread-local, owners, print scopes | `Ast::synthetic`; a print scope becomes a guard that holds `&Ast` (SAF-014 finishes it) | ARC-004 |
 | Interner | `core::intern` statics, thread-local caches, `lib_names` preload, `LazyLock<Name>` constants | `Ast::names`; well-known names are constants of a fixed seed list | ARC-011 |
 | Per-file caches | `ECMA_LINE_MAPS`, `NAME_TABLES`, `POSITION_MAPS`, `DECLARATION_MAPS`, `IDENTIFIER_SETS`, `SUBTREE_FACTS`, `JOINED_TEXT`, `LAZY_JSDOC` | `Ast::files`, as "Storage inside `Ast`" says | ARC-004 |
-| Node ids | `NEXT_NODE_ID`, `NODE_IDS` | `Ast` | ARC-004 |
-| Symbol ids | `NEXT_SYMBOL_ID`, `NEXT_SYMBOL_BLOCK_ID`, `SYMBOL_IDS` (by the binder arena of a program, D-052), `OWN_SYMBOL_IDS`, `NEXT_KEY` | `SymbolArena`: the bind gives ids (`give_private_name_class_ids`) and the checker's arena continues them, so the order is Go's | ARC-004 |
-| Checker cache of a program | `CHECKERS` | The caller's `Checker` value | ARC-002 |
-| Module specifier caches | `CACHES`, `REGEX_PATTERN_CACHE` | `Checker` | ARC-004 |
-| Checker arena | `CHECKER_ARENA` (leaked) | Deleted, not owned: `SharedList` and `ArenaBox` in `Checker.types` keep arena references, so an arena in `Checker` would be a self-reference. The existing `Rc` and `Box` arm stays (+0.7% to +1.9% instructions) | ARC-005 |
-| File system | `OS_OVERRIDE`, `OS_VFS`, `OVERRIDE_FS`, `WRAPPED_OS_FS`, `OS_FS` | The host passed to `Program::load` | ARC-005 |
+| Node ids | `NODE_IDS`; the counter is `Ast`'s | `Ast` | ARC-004 |
+| Symbol ids | `SYMBOL_IDS` (by the binder arena of a program, D-052), `OWN_SYMBOL_IDS`, `NEXT_KEY`; the counters are per program (`SymbolIdCounters`, D-054), shared by a binder arena and its checker copies | `SymbolArena` | ARC-004 |
+| Module specifier cache | `REGEX_PATTERN_CACHE` | `Checker` | ARC-004 |
+| File system | `OS_OVERRIDE`, `OS_VFS`, `OVERRIDE_FS`, `WRAPPED_OS_FS` | The host passed to `Program::load` | ARC-005 |
 | Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES`, `gostd::local` | Deleted with R-17 and R-18 | SAF-002, ARC-008 |
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog, regular expression aliases | Stay: constants, no program data | ARC-005 lists them |
 
@@ -204,11 +221,11 @@ then does state move, one owner at a time.
 | Order | Issue | What | Size | Kind |
 |---|---|---|---|---|
 | 1 | ARC-010 | Thread `&Ast`, at first a `&'static` handle on the registry, as in the trial | Measured on the change: 1,831 library signatures (102 of them `&'static Ast`), 12 holder fields; 156 files. The figures of the trial were 1,680, 14 and 14,300 | Mechanical, `perf` |
-| 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | 131 signatures, about 240 call sites, 39 files; the 13 holders, about 220 impl headers and the 12 stored closures that capture the context; 7 cells | Ownership |
-| 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go | `ast/store.rs`, `ast/file_version.rs`; 38 cells | Ownership, `perf` |
-| 4 | ARC-004 | Synthetic nodes, per-file caches, ids | `ast/synthetic.rs`; 36 cells | Ownership, `perf` |
+| 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | Measured on the change: 162 files, 4,061 lines added and 5,143 removed (`docs/work-items/ARC-002.md`); the 13 holders and 221 impl headers; 15 cells | Ownership |
+| 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go | `ast/store.rs`, `ast/file_version.rs`; 37 cells | Ownership, `perf` |
+| 4 | ARC-004 | Synthetic nodes, per-file caches, ids | `ast/synthetic.rs`; 31 cells | Ownership, `perf` |
 | 5 | ARC-011 | The interner and lib names | About 500 `Name` sites; 18 cells | Ownership, `perf` |
-| 6 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 37 cells, 29 of them immutable tables to list | Ownership, `perf` |
+| 6 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 35 cells, 29 of them immutable tables to list | Ownership, `perf` |
 
 ARC-008 and SAF-002 own the last Go emulation cells, so the end state "no
 `thread_local!` in compiler code" is checked at SAF-002; each earlier row accepts

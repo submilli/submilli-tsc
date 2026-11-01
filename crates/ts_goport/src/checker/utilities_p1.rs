@@ -80,7 +80,7 @@ pub fn has_readonly_modifier(ast: &Ast, node: Node) -> bool {
     has_modifier(ast, node, ModifierFlags::READONLY)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:72 isStaticPrivateIdentifierProperty
     pub fn is_static_private_identifier_property(&self, s: SymbolId) -> bool {
         let sym = self.sym(s);
@@ -283,7 +283,7 @@ pub fn can_have_locals(ast: &Ast, node: Node) -> bool {
     )
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:198 isShorthandAmbientModuleSymbol
     pub fn is_shorthand_ambient_module_symbol(&self, module_symbol: SymbolId) -> bool {
         is_shorthand_ambient_module(self.ast, self.sym(module_symbol).value_declaration)
@@ -356,7 +356,7 @@ pub fn is_syntactic_default(ast: &Ast, node: Node) -> bool {
         || is_namespace_export(ast, node)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:257 hasExportAssignmentSymbol
     pub fn has_export_assignment_symbol(&self, module_symbol: SymbolId) -> bool {
         self.symbols
@@ -396,7 +396,7 @@ pub fn has_dot_dot_dot_token(ast: &Ast, node: Node) -> bool {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:287 IsTypeAny
     pub fn is_type_any(&self, t: TypeId) -> bool {
         t.is_some() && self.ty(t).flags.intersects(TypeFlags::ANY)
@@ -418,7 +418,7 @@ pub fn is_optional_declaration(ast: &Ast, declaration: Node) -> bool {
     has_question_token(ast, declaration)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:303 isOptionalParameter
     pub fn is_optional_parameter(&mut self, node: Node) -> bool {
         // !!! TODO: JSDoc support
@@ -497,7 +497,7 @@ pub fn checker_is_type_assertion(ast: &Ast, node: Node) -> bool {
     is_assertion_expression(ast, skip_parentheses(ast, node))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:351 createSymbolTable
     pub fn create_symbol_table(&mut self, symbols: &[SymbolId]) -> SymbolTable {
         if symbols.is_empty() {
@@ -827,7 +827,7 @@ fn compare_numbers(a: crate::jsnum::Number, b: crate::jsnum::Number) -> i32 {
     0
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:418 CompareTypes
     // PORT: Go panics when the types come from different checkers; one
     // checker owns all `TypeId`s here, so that check is dropped. Go calls
@@ -1288,7 +1288,7 @@ impl LargeSortEntry {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     /// The union sort key of `t` (see the PERF note above).
     #[inline]
     pub(crate) fn union_sort_key(&self, t: TypeId) -> u128 {
@@ -1594,7 +1594,7 @@ pub fn get_sort_order_flags(t: &Type) -> i64 {
     i64::from(t.flags.0)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:636 compareTypeNames
     // PERF: chkA. It takes the two types as `compare_types` read them from
     // the arena. unionfn1: inlined into `compare_types`, its one caller.
@@ -1713,7 +1713,7 @@ pub fn compare_element_labels(ast: &Ast, n1: Node, n2: Node) -> i32 {
     compare_strings(n1.name(ast).text(ast), n2.name(ast).text(ast))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:708 compareTypeLists
     pub fn compare_type_lists(&self, s1: &[TypeId], s2: &[TypeId]) -> i32 {
         if s1.len() != s2.len() {
@@ -1954,7 +1954,7 @@ pub fn checker_is_binary_operator(kind: SyntaxKind) -> bool {
     checker_is_assignment_operator_or_higher(kind) || kind == SyntaxKind::CommaToken
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:881 isObjectLiteralType
     pub fn is_object_literal_type(&self, t: TypeId) -> bool {
         self.ty(t)
@@ -2041,7 +2041,7 @@ pub fn checker_is_node_descendant_of(ast: &Ast, mut node: Node, ancestor: Node) 
     false
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1001 isTypeUsableAsPropertyName
     pub fn is_type_usable_as_property_name(&self, t: TypeId) -> bool {
         self.ty(t)
@@ -2198,10 +2198,9 @@ pub(crate) mod union_sort_tests {
     /// the members of those that are unions or intersections, on the
     /// checker of that file. Each call writes its files in a temp dir of
     /// its own, so no call reads or removes the files of another.
-    pub(crate) fn with_alias_types<R: Send + 'static>(
-        ast: &'static Ast,
+    pub(crate) fn with_alias_types<R>(
         source: &str,
-        f: impl FnOnce(&mut Checker, &[TypeId]) -> R + Send + 'static,
+        f: impl FnOnce(&mut Checker, &[TypeId]) -> R,
     ) -> R {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2215,19 +2214,18 @@ pub(crate) mod union_sort_tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::try_load_version(
-            ast,
-            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
-        )
+        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+            &config.to_string_lossy(),
+        ))
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
-        let scope = crate::core::enter_program(Some(program));
-        let file = program
-            .source_files(ast)
-            .find(|file| file.info.file_name.ends_with("/a.ts"))
-            .expect("a.ts is not in the program")
-            .root;
-        let result = crate::program::with_type_checker_for_file(ast, file, move |checker| {
+        let ast = program.ast();
+        let mut pool = CheckerPool::new(&program);
+        let file = crate::program::source_files(&program)
+            .into_iter()
+            .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+            .expect("a.ts is not in the program");
+        let result = crate::program::with_type_checker_for_file(&mut pool, file, move |checker| {
             let mut types: Vec<TypeId> = file
                 .statements(ast)
                 .iter()
@@ -2251,8 +2249,6 @@ pub(crate) mod union_sort_tests {
             }
             f(checker, &types)
         });
-        drop(scope);
-        crate::program::release_program(program);
         result
     }
 
@@ -2276,8 +2272,7 @@ type U = I & M & O;
     /// `compare_symbols_worker`) on many orders of the symbols.
     #[test]
     fn symbol_sort_order_agrees_with_compare_symbols() {
-        let ast = Ast::registry();
-        with_alias_types(ast, SYMBOL_SOURCE, |c, types| {
+        with_alias_types(SYMBOL_SOURCE, |c, types| {
             let mut symbols: Vec<SymbolId> = Vec::new();
             for &t in types {
                 for &s in c.get_properties_of_type(t).iter() {
@@ -2440,8 +2435,7 @@ type T72 = { x: 1 } | { y: 2 } | ReturnType<typeof f<string>> | ReturnType<typeo
     /// the ties named in `SOURCE` tie.
     #[test]
     fn union_sort_key_agrees_with_compare_types() {
-        let ast = Ast::registry();
-        with_alias_types(ast, SOURCE, |c, types| {
+        with_alias_types(SOURCE, |c, types| {
             let mut decided = 0;
             let mut ties = 0;
             for &a in types {
@@ -2475,8 +2469,7 @@ type T72 = { x: 1 } | { y: 2 } | ReturnType<typeof f<string>> | ReturnType<typeo
     /// duplicates.
     #[test]
     fn keyed_sort_and_search_match_go() {
-        let ast = Ast::registry();
-        with_alias_types(ast, SOURCE, |c, types| {
+        with_alias_types(SOURCE, |c, types| {
             let mut state = 0x9e37_79b9_7f4a_7c15u64;
             for round in 0..64 {
                 // A deterministic shuffle with duplicates, of 8 to 80 types.
@@ -2525,8 +2518,7 @@ type U1 = (A | SvelteProgram) & (B | Box<string>) & ({ p: 1 } | SvelteShorthandA
     /// list for shuffles with many repeated types and tied keys.
     #[test]
     fn large_union_sort_matches_go() {
-        let ast = Ast::registry();
-        with_alias_types(ast, &format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
+        with_alias_types(&format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
             // The aliases and the members of the union aliases.
             let mut types = aliases.to_vec();
             for &t in aliases {
@@ -2578,8 +2570,7 @@ type U1 = (A | SvelteProgram) & (B | Box<string>) & ({ p: 1 } | SvelteShorthandA
     /// `large_union_sort_matches_go`; the targets lack some of them.
     #[test]
     fn entry_searches_match_go() {
-        let ast = Ast::registry();
-        with_alias_types(ast, &format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
+        with_alias_types(&format!("{SOURCE}{LARGE_SOURCE}"), |c, aliases| {
             let mut types = aliases.to_vec();
             for &t in aliases {
                 if c.ty(t).flags.intersects(TypeFlags::UNION) {
@@ -2640,66 +2631,61 @@ type U1 = (A | SvelteProgram) & (B | Box<string>) & ({ p: 1 } | SvelteShorthandA
     /// same symbols, in the same order.
     #[test]
     fn large_union_sort_assigns_go_symbol_ids() {
-        let ast = Ast::registry();
         let run = |large: bool| {
-            with_alias_types(
-                ast,
-                &format!("{SOURCE}{LARGE_SOURCE}"),
-                move |c, aliases| {
-                    let mut types = aliases.to_vec();
-                    for &t in aliases {
-                        if c.ty(t).flags.intersects(TypeFlags::UNION) {
-                            types.extend_from_slice(c.ty(t).types());
-                        }
+            with_alias_types(&format!("{SOURCE}{LARGE_SOURCE}"), move |c, aliases| {
+                let mut types = aliases.to_vec();
+                for &t in aliases {
+                    if c.ty(t).flags.intersects(TypeFlags::UNION) {
+                        types.extend_from_slice(c.ty(t).types());
                     }
-                    types.sort_unstable();
-                    types.dedup();
-                    let a = aliases[0];
-                    let bare: Vec<SymbolId> = (0..24)
-                        .map(|_| {
-                            c.new_symbol(
-                                SymbolFlags::TYPE_LITERAL,
-                                crate::ast::INTERNAL_SYMBOL_NAME_TYPE,
-                            )
-                        })
-                        .collect();
-                    for &symbol in &bare {
-                        let t = c.new_anonymous_type(symbol, SymbolTable::NIL, &[], &[], &[]);
-                        let both = c.get_intersection_type(&[t, a]);
-                        types.extend([t, both]);
-                    }
-                    let mut state = 0x6a09_e667_f3bc_c908u64;
-                    let mut list: Vec<TypeId> = (0..=KEYED_SORT_MAX)
-                        .map(|_| {
-                            state ^= state << 13;
-                            state ^= state >> 7;
-                            state ^= state << 17;
-                            types[(state % types.len() as u64) as usize]
-                        })
-                        .collect();
-                    let first = crate::ast::next_ids().1;
-                    if large {
-                        c.sort_union_types(&mut list);
-                    } else {
-                        sort_stable_func(&mut list, |&x, &y| c.compare_types(x, y));
-                    }
-                    let last = crate::ast::next_ids().1;
-                    // The id that the sort gave each bare symbol, from 1 in the
-                    // order the sort gave them; 0 for none.
-                    let ids: Vec<u64> = bare
-                        .iter()
-                        .map(|&symbol| {
-                            let id = crate::ast::get_symbol_id(&c.symbols, symbol);
-                            if id <= last { id - first } else { 0 }
-                        })
-                        .collect();
-                    let order: Vec<usize> = list
-                        .iter()
-                        .map(|t| types.iter().position(|x| x == t).unwrap())
-                        .collect();
-                    (order, last - first, ids)
-                },
-            )
+                }
+                types.sort_unstable();
+                types.dedup();
+                let a = aliases[0];
+                let bare: Vec<SymbolId> = (0..24)
+                    .map(|_| {
+                        c.new_symbol(
+                            SymbolFlags::TYPE_LITERAL,
+                            crate::ast::INTERNAL_SYMBOL_NAME_TYPE,
+                        )
+                    })
+                    .collect();
+                for &symbol in &bare {
+                    let t = c.new_anonymous_type(symbol, SymbolTable::NIL, &[], &[], &[]);
+                    let both = c.get_intersection_type(&[t, a]);
+                    types.extend([t, both]);
+                }
+                let mut state = 0x6a09_e667_f3bc_c908u64;
+                let mut list: Vec<TypeId> = (0..=KEYED_SORT_MAX)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        types[(state % types.len() as u64) as usize]
+                    })
+                    .collect();
+                let first = c.symbols.id_counters().0;
+                if large {
+                    c.sort_union_types(&mut list);
+                } else {
+                    sort_stable_func(&mut list, |&x, &y| c.compare_types(x, y));
+                }
+                let last = c.symbols.id_counters().0;
+                // The id that the sort gave each bare symbol, from 1 in the
+                // order the sort gave them; 0 for none.
+                let ids: Vec<u64> = bare
+                    .iter()
+                    .map(|&symbol| {
+                        let id = crate::ast::get_symbol_id(&c.symbols, symbol);
+                        if id <= last { id - first } else { 0 }
+                    })
+                    .collect();
+                let order: Vec<usize> = list
+                    .iter()
+                    .map(|t| types.iter().position(|x| x == t).unwrap())
+                    .collect();
+                (order, last - first, ids)
+            })
         };
         let (large, go) = (run(true), run(false));
         assert!(go.1 >= 12, "Go's sort gave {} symbol ids", go.1);

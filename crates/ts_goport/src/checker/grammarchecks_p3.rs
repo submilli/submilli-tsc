@@ -1,6 +1,6 @@
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/grammarchecks.go:1841 checkGrammarConstructorTypeParameters
     pub fn check_grammar_constructor_type_parameters(&mut self, node: Node) -> bool {
         // PORT: Go reads the `TypeParameters` *NodeList field; the Node method
@@ -235,7 +235,7 @@ pub fn is_initializer_big_int_literal_expression(ast: &Ast, expr: Node) -> bool 
     false
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/grammarchecks.go:1978 isInitializerSimpleLiteralEnumReference
     pub fn is_initializer_simple_literal_enum_reference(&mut self, expr: Node) -> bool {
         if is_property_access_expression(self.ast, expr) {

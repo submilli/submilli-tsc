@@ -371,7 +371,7 @@ pub enum RelationKind {
     Comparable,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     /// The relation of `kind`.
     #[inline]
     pub fn relation_of(&self, kind: RelationKind) -> &Rc<RefCell<Relation>> {
@@ -402,7 +402,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:117 isTypeIdenticalTo
     pub fn is_type_identical_to(&mut self, source: TypeId, target: TypeId) -> bool {
         self.is_type_related_to_kind(source, target, RelationKind::Identity)
@@ -1098,7 +1098,7 @@ pub fn create_diagnostic_chain_from_error_chain(
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:414 reportDiagnostic
     // PORT: Go takes a nil-able `*ast.Diagnostic`; every Go caller except
     // `checkTypeRelatedToEx` passes a non-nil value, so this takes an owned
@@ -1599,6 +1599,7 @@ impl Checker {
                 // `SourceFileInfo.path` field.
                 if declaration.is_some()
                     && !is_source_file_default_library(
+                        self.program,
                         &source_file_info(self.ast, get_source_file_of_node(self.ast, declaration))
                             .path,
                     )
@@ -1633,6 +1634,7 @@ impl Checker {
                 property_name = self.type_to_string(name_type);
             }
             if !is_source_file_default_library(
+                self.program,
                 &source_file_info(self.ast, get_source_file_of_node(self.ast, target_node)).path,
             ) {
                 let target_string = self.type_to_string(target);

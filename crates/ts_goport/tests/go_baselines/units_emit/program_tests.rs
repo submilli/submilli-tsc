@@ -17,7 +17,9 @@ use std::cell::{Cell, RefCell};
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::vfs::{Replacements, wrapvfs_wrap};
 use ts_goport::prelude::*;
-use ts_goport::program::{get_program_diagnostics, get_semantic_diagnostics, with_checker};
+use ts_goport::program::{
+    CheckerPool, get_program_diagnostics, get_semantic_diagnostics, with_checker,
+};
 
 // Go: compiler/program_test.go:247 esnextLibs
 #[rustfmt::skip]
@@ -204,7 +206,6 @@ const PROGRAM_TEST_CASES: &[ProgramTest] = &[
 // every case writes the same eleven file names.
 #[test]
 fn test_program() {
-    let ast = Ast::registry();
     in_child(module_path!(), "test_program", || {
         let map_fs = MapFs::from_map(
             Vec::<(String, MapFile)>::new(),
@@ -220,7 +221,7 @@ fn test_program() {
                     let _ = fs.write_file(file_name, contents);
                 }
 
-                let program = new_program(ast,
+                let program = new_program(
                     map_fs.fs(),
                     "c:/dev/src",
                     &["c:/dev/src/index.ts"],
@@ -258,7 +259,6 @@ fn test_program() {
 // loads a program of the file, so the test runs in a child process.
 #[test]
 fn test_get_source_file_for_resolved_module_uses_resolved_path() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_get_source_file_for_resolved_module_uses_resolved_path",
@@ -271,7 +271,7 @@ fn test_get_source_file_for_resolved_module_uses_resolved_path() {
             let _ = map_fs
                 .fs()
                 .write_file("/resolved.ts", "export const x = 1;\n");
-            let program = new_program_without_library(ast, map_fs.fs(), "/", &["/resolved.ts"]);
+            let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
             let resolved = ts_goport::program::ResolvedModule {
                 resolved_file_name: "/different.ts".to_string(),
                 resolved_path: ts_goport::frontend::tspath::Path("/resolved.ts".to_string()),
@@ -293,7 +293,6 @@ fn test_get_source_file_for_resolved_module_uses_resolved_path() {
 // resolver makes such a resolution). The port did a `to_path` of the name.
 #[test]
 fn test_get_source_file_for_resolved_module_empty_path_misses() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_get_source_file_for_resolved_module_empty_path_misses",
@@ -306,7 +305,7 @@ fn test_get_source_file_for_resolved_module_empty_path_misses() {
             let _ = map_fs
                 .fs()
                 .write_file("/resolved.ts", "export const x = 1;\n");
-            let program = new_program_without_library(ast, map_fs.fs(), "/", &["/resolved.ts"]);
+            let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
             let resolved = ts_goport::program::ResolvedModule {
                 resolved_file_name: "/resolved.ts".to_string(),
                 ..Default::default()
@@ -324,7 +323,6 @@ fn test_get_source_file_for_resolved_module_empty_path_misses() {
 // Go: compiler/program_test.go:540 TestIncludeProcessorDiagnosticsWithMissingFileCasing
 #[test]
 fn test_include_processor_diagnostics_with_missing_file_casing() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_include_processor_diagnostics_with_missing_file_casing",
@@ -346,7 +344,6 @@ fn test_include_processor_diagnostics_with_missing_file_casing() {
             // List both casings as root files. The first one (/src/MyFile.ts) will fail
             // to load because it does not exist on the case-sensitive filesystem.
             let program = new_program(
-                ast,
                 map_fs.fs(),
                 "/",
                 &["/src/MyFile.ts", "/src/myFile.ts"],
@@ -360,9 +357,8 @@ fn test_include_processor_diagnostics_with_missing_file_casing() {
             // include processor diagnostics including the casing diagnostic whose
             // file path points to the missing /src/MyFile.ts. Before the fix this
             // panicked with a nil pointer dereference.
-            let _current = program.enter();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                get_program_diagnostics(ast)
+                get_program_diagnostics(&program)
             }));
             if let Err(payload) = result {
                 panic!(
@@ -383,7 +379,6 @@ fn test_include_processor_diagnostics_with_missing_file_casing() {
 // PORT: no Go counterpart.
 #[test]
 fn test_collect_package_names_looks_up_the_scope_of_the_file_directory() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_collect_package_names_looks_up_the_scope_of_the_file_directory",
@@ -432,13 +427,8 @@ fn test_collect_package_names_looks_up_the_scope_of_the_file_directory() {
                     },
                 )
             };
-            let program = new_program(
-                ast,
-                fs,
-                "/src",
-                &["/src/index.ts"],
-                CompilerOptions::default(),
-            );
+            let program = new_program(fs, "/src", &["/src/index.ts"], CompilerOptions::default());
+            let ast = program.ast();
 
             recording.set(true);
             assert!(program.resolved_package_names(ast).contains("pkg"));
@@ -455,7 +445,6 @@ fn test_collect_package_names_looks_up_the_scope_of_the_file_directory() {
 // Go: checker/checker_test.go:22 TestGetSymbolAtLocation
 #[test]
 fn test_get_symbol_at_location() {
-    let ast = Ast::registry();
     in_child(module_path!(), "test_get_symbol_at_location", || {
         let content = "interface Foo {
   bar: string;
@@ -479,8 +468,9 @@ foo.bar;";
         );
         install_map_fs(&map_fs, "/");
         let cd = "/";
-        let p = new_program_of_project(ast, map_fs.fs(), cd, "/tsconfig.json");
-        let _current = p.enter();
+        let p = new_program_of_project(map_fs.fs(), cd, "/tsconfig.json");
+        let ast = p.ast();
+        let mut pool = CheckerPool::new(&p);
         let file = source_file(&p, "/foo.ts").root;
         let statements = file.statements(ast);
         let interface_id = statements.get(0).name(ast);
@@ -493,7 +483,7 @@ foo.bar;";
             .name(ast);
         let prop_access = statements.get(2).expression(ast);
         let nodes = [interface_id, var_id, prop_access];
-        with_checker(ast, |c| {
+        with_checker(&mut pool, |c| {
             for node in nodes {
                 let symbol = c.get_symbol_at_location_exported(node);
                 assert!(symbol.is_some(), "Expected symbol to be non-nil");
@@ -512,7 +502,6 @@ foo.bar;";
 // "'Foo' is declared but its value is never read".
 #[test]
 fn test_lazy_js_doc_link_marks_its_target_used() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_lazy_js_doc_link_marks_its_target_used",
@@ -532,10 +521,10 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
                 false, /*useCaseSensitiveFileNames*/
             );
             install_map_fs(&map_fs, "/");
-            let p = new_program_of_project(ast, map_fs.fs(), "/", "/tsconfig.json");
-            let _current = p.enter();
+            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
+            let mut pool = CheckerPool::new(&p);
             let file = source_file(&p, "/a.ts").root;
-            let codes: Vec<i32> = get_semantic_diagnostics(ast, file)
+            let codes: Vec<i32> = get_semantic_diagnostics(&mut pool, file)
                 .iter()
                 .map(Diagnostic::code)
                 .collect();
@@ -544,19 +533,15 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
     );
 }
 
-// PORT: no Go test (followups22, R169 reviewer on basetype1). The test
-// above runs in a multi-program process (the test harness registers its
-// programs as versions), where a list of more than 3 base types is an owned
-// list that `SharedList::detach` does not read in place. This one installs
-// its program as `tsc` does (`install_like_tsc`, one program in the process),
-// so such a list is in the checker arena, and the `has_base_type` walk reads
-// it in place. The answers must be Go `hasBaseType`'s (checker.go:19987).
+// PORT: no Go test (followups22, R169 reviewer on basetype1). A list of more
+// than 3 base types is an owned list that `SharedList::detach` does not read in
+// place, so the `has_base_type` walk clones it. The answers must be Go
+// `hasBaseType`'s (checker.go:19987).
 #[test]
-fn test_has_base_type_reads_arena_base_types_in_place() {
-    let ast = Ast::registry();
+fn test_has_base_type_walks_long_base_type_lists() {
     in_child(
         module_path!(),
-        "test_has_base_type_reads_arena_base_types_in_place",
+        "test_has_base_type_walks_long_base_type_lists",
         || {
             let map_fs = MapFs::from_map(
                 [
@@ -572,32 +557,29 @@ fn test_has_base_type_reads_arena_base_types_in_place() {
                 false, /*useCaseSensitiveFileNames*/
             );
             install_map_fs(&map_fs, "/");
-            install_like_tsc(ast, "/tsconfig.json");
-            assert!(!ts_goport::core::is_multi_program());
-            ts_goport::program::bind_all(ast);
-            let file = ts_goport::program::get_source_file(ast, "/a.ts");
-            ts_goport::program::with_type_checker_for_file(ast, file, |c| {
-                let statements = ts_goport::program::get_source_file(ast, "/a.ts").statements(ast);
+            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
+            let ast = p.ast();
+            let mut pool = CheckerPool::new(&p);
+            let file = ts_goport::program::get_source_file(&p, "/a.ts");
+            ts_goport::program::with_type_checker_for_file(&mut pool, file, |c| {
+                let statements = file.statements(ast);
                 let mut declared = |i: usize| {
                     let symbol = c.get_symbol_at_location_exported(statements.get(i).name(ast));
                     c.get_declared_type_of_symbol(symbol)
                 };
                 let [a, i, b, cc, j, k, l] = [0, 1, 2, 3, 4, 5, 6].map(&mut declared);
                 // Resolve the base types first, so each step of the walk
-                // reads them in place.
+                // reads the resolved lists.
                 for t in [a, i, b, cc, j, k, l] {
                     c.get_base_types_shared(t);
                 }
                 for (t, bases) in [(k, vec![a, b, cc, i]), (l, vec![k, a, b, cc])] {
                     let mut buf = Default::default();
                     let list = c.ty(t).resolved_base_types().expect("resolved");
-                    assert_eq!(
-                        list.detach(&mut buf),
-                        Some(&bases[..]),
-                        "base types of {t:?} in the checker arena"
-                    );
+                    assert_eq!(list.detach(&mut buf), None, "a long list is owned");
+                    assert_eq!(&list[..], &bases[..], "base types of {t:?}");
                 }
-                // L -> K -> I and L -> K -> C -> B -> A, through two arena
+                // L -> K -> I and L -> K -> C -> B -> A, through two long
                 // lists. J is no base of either.
                 assert!(c.has_base_type(l, i));
                 assert!(c.has_base_type(l, a));
@@ -620,7 +602,6 @@ fn test_has_base_type_reads_arena_base_types_in_place() {
 // and must equal `get_base_types_shared` after it.
 #[test]
 fn test_has_base_type_reads_resolved_base_types_in_place() {
-    let ast = Ast::registry();
     in_child(
         module_path!(),
         "test_has_base_type_reads_resolved_base_types_in_place",
@@ -639,10 +620,11 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
                 false, /*useCaseSensitiveFileNames*/
             );
             install_map_fs(&map_fs, "/");
-            let p = new_program_of_project(ast, map_fs.fs(), "/", "/tsconfig.json");
-            let _current = p.enter();
+            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
+            let ast = p.ast();
+            let mut pool = CheckerPool::new(&p);
             let statements = source_file(&p, "/a.ts").root.statements(ast);
-            with_checker(ast, |c| {
+            with_checker(&mut pool, |c| {
                 let mut declared = |i: usize| {
                     let symbol = c.get_symbol_at_location_exported(statements.get(i).name(ast));
                     c.get_declared_type_of_symbol(symbol)
@@ -703,7 +685,7 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
                     assert_eq!(resolved(c, t), Some(shared.clone()), "base types of {t:?}");
                     let mut buf = Default::default();
                     let list = c.ty(t).resolved_base_types().expect("resolved");
-                    // `None` only for an owned list (a multi-program process).
+                    // `None` only for an owned list.
                     if let Some(items) = list.detach(&mut buf) {
                         assert_eq!(items, &shared[..], "detached base types of {t:?}");
                     }
@@ -711,33 +693,6 @@ fn test_has_base_type_reads_resolved_base_types_in_place() {
             });
         },
     );
-}
-
-/// Installs the program of `config` for the process as `tsc -p` did:
-/// the config parsed on the host's file system, then
-/// `program::install_new_program` (Go `compiler.NewProgram`). It was
-/// `program::load` until DEL-004 deleted the command line's loader.
-fn install_like_tsc(ast: &'static Ast, config: &str) {
-    let fs = bundled::wrap_fs(ts_goport::frontend::vfs::osvfs_fs());
-    let input = crate::support::test_project::test_project_input(fs.as_ref(), config, &[]);
-    let host = ts_goport::frontend::compiler::new_cached_fs_compiler_host(
-        "/",
-        fs,
-        &bundled::lib_path(),
-        None,
-    );
-    ts_goport::program::install_new_program(
-        ast,
-        ts_goport::frontend::compiler::ProgramOptions {
-            host,
-            config: Rc::new(input),
-            typings_location: String::new(),
-            project_name: String::new(),
-            create_module_resolver: None,
-            skip_module_resolution: false,
-        },
-    )
-    .expect("install the program");
 }
 
 // PORT: Go checker/tracer_test.go (`TestTracerPushPreservesEndArgMutations`)

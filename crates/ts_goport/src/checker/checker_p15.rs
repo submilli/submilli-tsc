@@ -19,7 +19,7 @@ struct ObjectLiteralBuildState {
     offset: usize,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:13318 checkInExpression
     pub fn check_in_expression(
         &mut self,

@@ -12,11 +12,6 @@ use crate::prelude::*;
 // `nextNodeBlockId` has no port: node link stores give no node ids (their
 // ids reach no output).
 thread_local! {
-    static NEXT_NODE_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static NEXT_SYMBOL_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    // Go `nextSymbolBlockId`: the start of the next block of symbol ids
-    // that a link store takes (`SymbolIdGenerator`).
-    static NEXT_SYMBOL_BLOCK_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Forgets the ids of dead file versions (`PerFileMap`, lsshells M3a).
     // Their nodes are not read again, and an id is never given twice: a
     // node of a dead version that has no id here panics (`get_node_id`).
@@ -35,7 +30,7 @@ thread_local! {
 // PERF: 4 bytes per symbol. Each checker gives an id to most symbols that it
 // reads, up to 2 million of its own on zod. Most are block ids (Go
 // `symbolLinkStore` reads), the rest global ids (Go `GetSymbolId`). Both
-// count per thread from 0, so a CLI run stays far below `BIG_ID`.
+// count per program from 0, so a CLI run stays far below `BIG_ID`.
 type IdCell = u32;
 const BIG_ID: IdCell = IdCell::MAX;
 const BLOCK_CELL: IdCell = 1 << 31;
@@ -221,9 +216,10 @@ impl BinderSymbolIds {
 }
 
 /// Frees this thread's ids of the binder symbols of the arena with key `key`.
-/// A release of its program calls it (`program::release_program`).
+/// The drop of its program calls it.
 pub(crate) fn forget_binder_symbol_ids(key: u32) {
-    SYMBOL_IDS.with(|ids| {
+    // The thread may be ending, after its thread-locals.
+    let _ = SYMBOL_IDS.try_with(|ids| {
         let mut ids = ids.borrow_mut();
         if ids.key == Some(key) {
             ids.key = None;
@@ -355,34 +351,9 @@ pub(crate) fn keep_own_symbol_ids(key: u32) {
     });
 }
 
-/// The next node and symbol ids of this thread.
-#[must_use]
-pub fn next_ids() -> (u64, u64) {
-    (
-        NEXT_NODE_ID.with(std::cell::Cell::get),
-        NEXT_SYMBOL_ID.with(std::cell::Cell::get),
-    )
-}
-
-/// The start of the next block of symbol ids of this thread (Go
-/// `nextSymbolBlockId`, `SymbolIdGenerator`).
-#[must_use]
-pub fn next_symbol_block_id() -> u64 {
-    NEXT_SYMBOL_BLOCK_ID.with(std::cell::Cell::get)
-}
-
-/// The next symbol id of this thread (Go `nextSymbolId.Add(1)`).
-fn next_global_id() -> u64 {
-    NEXT_SYMBOL_ID.with(|next| {
-        let id = next.get() + 1;
-        next.set(id);
-        id
-    })
-}
-
 // Go: ast/utilities.go:24 GetNodeId
 // PORT: Go `ast.NodeId` is a `uint64`; returned here as `u64`.
-pub fn get_node_id(node: Node) -> u64 {
+pub fn get_node_id(ast: &Ast, node: Node) -> u64 {
     NODE_IDS.with(|ids| {
         let mut ids = ids.borrow_mut();
         if let Some(id) = ids.get(&node) {
@@ -392,11 +363,7 @@ pub fn get_node_id(node: Node) -> u64 {
         if ids.is_dead(node) {
             crate::ast::file_version::released(node.file_index());
         }
-        let id = NEXT_NODE_ID.with(|next| {
-            let id = next.get() + 1;
-            next.set(id);
-            id
-        });
+        let id = ast.next_node_id();
         ids.write().insert(node, id);
         id
     })
@@ -435,7 +402,7 @@ fn known_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> Option<u64> {
 #[cold]
 #[inline(never)]
 fn give_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
-    symbol_id_or(symbols, symbol, next_global_id)
+    symbol_id_or(symbols, symbol, || symbols.next_symbol_id())
 }
 
 /// The id of `symbol`, assigned now by `give` when it has none.
@@ -451,7 +418,7 @@ fn symbol_id_or(symbols: &SymbolArena, symbol: SymbolId, give: impl FnOnce() -> 
 
 // Go: ast/utilities.go:74 SymbolIdGenerator
 /// The block ids of one link store (`checker::ValueSymbolLinkStore`). It
-/// takes a block of `BLOCK_ID_SIZE` ids from this thread's block counter
+/// takes a block of `BLOCK_ID_SIZE` ids from its program's block counter
 /// when it has given the last one, and gives them in order. The rest of a
 /// block is lost with the store, as in Go.
 // PORT: `Cell`s, as the store's `TryGet` reads take `&self`.
@@ -471,15 +438,15 @@ impl SymbolIdGenerator {
     // 3 calls (hono +0.6% instructions).
     #[inline(never)]
     pub fn get_symbol_id(&self, symbols: &SymbolArena, symbol: SymbolId) -> u64 {
-        symbol_id_or(symbols, symbol, || self.next_id())
+        symbol_id_or(symbols, symbol, || self.next_id(symbols))
     }
 
     /// The next block id, from a new block when the last one is used up
     /// (Go `nextSymbolBlockId.Add(BlockIdSize) - BlockIdSize`).
-    fn next_id(&self) -> u64 {
+    fn next_id(&self, symbols: &SymbolArena) -> u64 {
         let mut next = self.next.get();
         if next == self.end.get() {
-            next = NEXT_SYMBOL_BLOCK_ID.with(|block| block.replace(block.get() + BLOCK_ID_SIZE));
+            next = symbols.next_symbol_block(BLOCK_ID_SIZE);
             self.end.set(next + BLOCK_ID_SIZE);
         }
         self.next.set(next + 1);
@@ -1755,7 +1722,9 @@ mod symbol_id_tests {
     fn checker_symbols_have_ids_of_their_own() {
         let mut binder = SymbolArena::new();
         let shared = binder.new_symbol(SymbolFlags::NONE, "shared");
-        let mut first = binder.for_checker();
+        let mut earlier = SymbolArena::new_with_key_of(&binder);
+        assert_eq!(earlier.new_symbol(SymbolFlags::NONE, "shared"), shared);
+        let mut first = earlier.for_checker();
         // A symbol that the copy `first` does not have.
         let later = binder.new_symbol(SymbolFlags::NONE, "later");
         let mut second = binder.for_checker();
@@ -1800,7 +1769,8 @@ mod symbol_id_tests {
     #[test]
     fn shadows_have_the_id_of_their_origin() {
         let mut binder = SymbolArena::new();
-        let mut first = binder.for_checker();
+        let earlier = SymbolArena::new_with_key_of(&binder);
+        let mut first = earlier.for_checker();
         // A symbol that the copy `first` does not have.
         let later = binder.new_symbol(SymbolFlags::NONE, "later");
         let mut second = binder.for_checker();
@@ -1831,7 +1801,7 @@ mod symbol_id_tests {
 
     /// linkids1: a block id lives in the 4-byte cell of a binder symbol
     /// and of a checker symbol. A second generator takes the next block of
-    /// the thread's block counter, not the block of an id that a cell
+    /// the program's block counter, not the block of an id that a cell
     /// already holds.
     #[test]
     fn block_ids_come_with_the_block_counter() {
@@ -1847,7 +1817,7 @@ mod symbol_id_tests {
             assert_eq!(get_symbol_id(&binder, a), BLOCK_ID_OFFSET);
             let ids = SymbolIdGenerator::default();
             assert_eq!(ids.get_symbol_id(&binder, b), BLOCK_ID_OFFSET + 256);
-            assert_eq!(next_symbol_block_id(), 512);
+            assert_eq!(binder.id_counters().1, 512);
         })
         .join()
         .unwrap();
@@ -1889,8 +1859,8 @@ mod symbol_id_tests {
     }
 
     /// Two binder arenas have the same indexes for other symbols, so each
-    /// has ids of its own, an id stays when the thread switches between them,
-    /// and a released program's ids go.
+    /// has ids of its own, from a counter of its own. An id stays when the
+    /// thread switches between them, and a dropped program's ids go.
     #[test]
     fn binder_arenas_of_two_programs_have_ids_of_their_own() {
         let mut first = SymbolArena::new();
@@ -1900,15 +1870,49 @@ mod symbol_id_tests {
         assert_eq!(in_first, in_second, "the test needs one index");
         assert_ne!(first.id_slot(in_first), second.id_slot(in_second));
         let id_first = get_symbol_id(&first, in_first);
+        let later = first.new_symbol(SymbolFlags::NONE, "later");
+        assert_eq!(get_symbol_id(&first, later), id_first + 1);
         let id_second = get_symbol_id(&second, in_second);
-        assert_ne!(id_first, id_second);
+        assert_eq!(id_first, id_second, "each program counts from the start");
+        let [block_first, block_second] =
+            [&first, &second].map(|arena| SymbolIdGenerator::default().next_id(arena));
+        assert_eq!(
+            (block_first, block_second),
+            (BLOCK_ID_OFFSET, BLOCK_ID_OFFSET),
+            "each program takes its own blocks"
+        );
         assert_eq!(get_symbol_id(&first, in_first), id_first);
         assert_eq!(get_symbol_id(&second, in_second), id_second);
         assert_eq!(get_symbol_id(&first.for_checker(), in_first), id_first);
 
         forget_binder_symbol_ids(first.binder_key());
-        assert!(get_symbol_id(&first, in_first) > id_second, "a new id");
+        assert!(get_symbol_id(&first, in_first) > id_first + 1, "a new id");
         assert_eq!(get_symbol_id(&second, in_second), id_second);
+    }
+}
+
+#[cfg(test)]
+mod node_id_tests {
+    use super::*;
+
+    /// A node id goes into a symbol name (`pattern@<id>`), so each program
+    /// counts from the start, whatever else ran on the thread.
+    #[test]
+    fn each_ast_counts_its_node_ids() {
+        std::thread::spawn(|| {
+            let (first, second) = (Ast::new(), Ast::new());
+            let id_of = |ast: &Ast| {
+                let node = NodeFactory::new(ast).new_identifier("n");
+                let id = get_node_id(ast, node);
+                assert_eq!(get_node_id(ast, node), id, "an id stays");
+                id
+            };
+            assert_eq!([id_of(&first), id_of(&first)], [1, 2]);
+            assert_eq!(id_of(&second), 1);
+            free_synthetic_nodes();
+        })
+        .join()
+        .unwrap();
     }
 }
 
@@ -1923,7 +1927,7 @@ mod binary_view_tests {
     /// build takes the store build lock (`crate::test_lock`).
     #[test]
     fn binary_view_reads_what_the_accessors_read() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let plain = new_file_store("/binaryview/a.ts", "x = y;");
         let aliased = new_file_store("/binaryview/b.ts", "x + s;");
         let make = |file: usize, operator: SyntaxKind, right: Node| {

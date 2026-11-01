@@ -29,13 +29,13 @@ pub struct VerbosityContext {
 /// node builder and puts the old value back on drop. A Go defer also runs when
 /// the function panics, and so does this drop, so a caught `unported!` panic
 /// does not leave a hover verbosity on the checker's shared node builder.
-struct VerbosityRestore {
-    node_builder: Rc<RefCell<NodeBuilder>>,
+struct VerbosityRestore<'a> {
+    node_builder: Rc<RefCell<NodeBuilder<'a>>>,
     old: Option<VerbosityContext>,
 }
 
-impl VerbosityRestore {
-    fn install(node_builder: &Rc<RefCell<NodeBuilder>>, vc: Option<&VerbosityContext>) -> Self {
+impl<'a> VerbosityRestore<'a> {
+    fn install(node_builder: &Rc<RefCell<NodeBuilder<'a>>>, vc: Option<&VerbosityContext>) -> Self {
         let old = std::mem::replace(&mut node_builder.borrow_mut().verbosity, vc.cloned());
         VerbosityRestore {
             node_builder: node_builder.clone(),
@@ -44,7 +44,7 @@ impl VerbosityRestore {
     }
 }
 
-impl Drop for VerbosityRestore {
+impl Drop for VerbosityRestore<'_> {
     fn drop(&mut self) {
         // `try_borrow_mut` so a drop during unwinding cannot panic again.
         if let Ok(mut nb) = self.node_builder.try_borrow_mut() {
@@ -54,7 +54,10 @@ impl Drop for VerbosityRestore {
 }
 
 // Go: checker/printer.go:13 createPrinterWithDefaults
-pub fn create_printer_with_defaults(ast: &'static Ast, emit_context: Rc<EmitContext>) -> Printer {
+pub fn create_printer_with_defaults<'a>(
+    ast: &'a Ast,
+    emit_context: Rc<EmitContext<'a>>,
+) -> Printer<'a> {
     new_printer(
         ast,
         PrinterOptions::default(),
@@ -64,10 +67,10 @@ pub fn create_printer_with_defaults(ast: &'static Ast, emit_context: Rc<EmitCont
 }
 
 // Go: checker/printer.go:17 createPrinterWithRemoveComments
-pub fn create_printer_with_remove_comments(
-    ast: &'static Ast,
-    emit_context: Rc<EmitContext>,
-) -> Printer {
+pub fn create_printer_with_remove_comments<'a>(
+    ast: &'a Ast,
+    emit_context: Rc<EmitContext<'a>>,
+) -> Printer<'a> {
     new_printer(
         ast,
         PrinterOptions {
@@ -80,10 +83,10 @@ pub fn create_printer_with_remove_comments(
 }
 
 // Go: checker/printer.go:21 createPrinterWithRemoveCommentsOmitTrailingSemicolon
-pub fn create_printer_with_remove_comments_omit_trailing_semicolon(
-    ast: &'static Ast,
-    emit_context: Rc<EmitContext>,
-) -> Printer {
+pub fn create_printer_with_remove_comments_omit_trailing_semicolon<'a>(
+    ast: &'a Ast,
+    emit_context: Rc<EmitContext<'a>>,
+) -> Printer<'a> {
     new_printer(
         ast,
         PrinterOptions {
@@ -97,10 +100,10 @@ pub fn create_printer_with_remove_comments_omit_trailing_semicolon(
 }
 
 // Go: checker/printer.go:28 createPrinterWithRemoveCommentsOmitTrailingSemicolonNeverAsciiEscape
-pub fn create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_escape(
-    ast: &'static Ast,
-    emit_context: Rc<EmitContext>,
-) -> Printer {
+pub fn create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_escape<'a>(
+    ast: &'a Ast,
+    emit_context: Rc<EmitContext<'a>>,
+) -> Printer<'a> {
     new_printer(
         ast,
         PrinterOptions {
@@ -115,10 +118,10 @@ pub fn create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_e
 }
 
 // Go: checker/printer.go:36 createPrinterWithRemoveCommentsNeverAsciiEscape
-pub fn create_printer_with_remove_comments_never_ascii_escape(
-    ast: &'static Ast,
-    emit_context: Rc<EmitContext>,
-) -> Printer {
+pub fn create_printer_with_remove_comments_never_ascii_escape<'a>(
+    ast: &'a Ast,
+    emit_context: Rc<EmitContext<'a>>,
+) -> Printer<'a> {
     new_printer(
         ast,
         PrinterOptions {
@@ -147,7 +150,7 @@ fn source_file_of_enclosing(ast: &Ast, enclosing_declaration: Node) -> Node {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/printer.go:43 TypeToString
     pub fn type_to_string_exported(&mut self, t: TypeId) -> String {
         self.type_to_string_enclosing(t, Node::NIL)
@@ -203,7 +206,7 @@ impl Checker {
         // the call when it ends; it drops after the printer.
         let node_builder = self.get_node_builder();
         // Go `defer release()`: the nodes of this call are freed when it ends.
-        let _print = PrintScope::open(&node_builder);
+        let _print = PrintScope::open(self.ast, &node_builder);
         let _verbosity = VerbosityRestore::install(&node_builder, vc);
         self.serialization_level += 1;
         // PORT: Go does not restore serializationLevel when TypeToTypeNode
@@ -318,7 +321,7 @@ impl Checker {
         // PORT: see type_to_string_ex about the release func.
         let node_builder = self.get_node_builder();
         // Go `defer release()`: the nodes of this call are freed when it ends.
-        let _print = PrintScope::open(&node_builder);
+        let _print = PrintScope::open(self.ast, &node_builder);
         let source_file = source_file_of_enclosing(self.ast, enclosing_declaration);
         let emit_context = node_builder.borrow().emit_context();
         // add neverAsciiEscape for GH#39027
@@ -393,7 +396,7 @@ impl Checker {
         // PORT: see type_to_string_ex about the release func.
         let node_builder = self.get_node_builder();
         // Go `defer release()`: the nodes of this call are freed when it ends.
-        let _print = PrintScope::open(&node_builder);
+        let _print = PrintScope::open(self.ast, &node_builder);
         let _verbosity = VerbosityRestore::install(&node_builder, vc);
         let combined_flags = to_node_builder_flags(flags)
             | NodeBuilderFlags::IGNORE_ERRORS
@@ -447,7 +450,7 @@ impl Checker {
         // PORT: see type_to_string_ex about the release func.
         let node_builder = self.get_node_builder();
         // Go `defer release()`: the nodes of this call are freed when it ends.
-        let _print = PrintScope::open(&node_builder);
+        let _print = PrintScope::open(self.ast, &node_builder);
         let combined_flags = to_node_builder_flags(flags)
             | NodeBuilderFlags::IGNORE_ERRORS
             | NodeBuilderFlags::WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME;
@@ -576,7 +579,7 @@ impl Checker {
         // PORT: see type_to_string_ex about the release func.
         let node_builder = self.get_node_builder();
         // Go `defer release()`: the nodes of this call are freed when it ends.
-        let _print = PrintScope::open(&node_builder);
+        let _print = PrintScope::open(self.ast, &node_builder);
         let _verbosity = VerbosityRestore::install(&node_builder, vc);
         let nodes = self.node_builder_expand_symbol_for_hover(&node_builder, symbol, meaning);
         let result = if nodes.is_empty() {
@@ -613,7 +616,7 @@ impl Checker {
         // PORT: see type_to_string_ex about the release func.
         let node_builder = self.get_node_builder();
         // Go `defer release()`: the nodes of this call are freed when it ends.
-        let _print = PrintScope::open(&node_builder);
+        let _print = PrintScope::open(self.ast, &node_builder);
         let _verbosity = VerbosityRestore::install(&node_builder, vc);
         let type_param_node = self.node_builder_type_parameter_to_declaration(
             &node_builder,
@@ -689,22 +692,28 @@ impl Checker {
 // call. The one later reader is the serialized type cache under an
 // enclosing declaration, and a store there pins the call
 // (`visit_and_transform_type`).
-struct PrintScope(Option<Rc<RefCell<NodeBuilder>>>);
+struct PrintScope<'a> {
+    ast: &'a Ast,
+    nb: Option<Rc<RefCell<NodeBuilder<'a>>>>,
+}
 
-impl PrintScope {
-    fn open(nb: &Rc<RefCell<NodeBuilder>>) -> Self {
+impl<'a> PrintScope<'a> {
+    fn open(ast: &'a Ast, nb: &Rc<RefCell<NodeBuilder<'a>>>) -> Self {
         crate::ast::synthetic::enter_print_scope();
-        Self(Some(nb.clone()))
+        Self {
+            ast,
+            nb: Some(nb.clone()),
+        }
     }
 }
 
-impl Drop for PrintScope {
+impl Drop for PrintScope<'_> {
     fn drop(&mut self) {
-        let Some(nb) = self.0.take() else {
+        let Some(nb) = self.nb.take() else {
             return;
         };
         // `None` for a nested scope, a pinned call and a panic.
-        let Some(ranges) = crate::ast::synthetic::exit_print_scope() else {
+        let Some(ranges) = crate::ast::synthetic::exit_print_scope(self.ast) else {
             return;
         };
         if ranges.is_empty() {
@@ -764,9 +773,55 @@ fn forget_print_keys<V>(map: &mut FxHashMap<Node, V>, ranges: &[(u32, u32)]) {
 
 #[cfg(test)]
 mod print_scope_tests {
-    use crate::ast::synthetic::is_print_node;
+    use super::PrintScope;
+    use crate::ast::synthetic::{is_print_node, pin_print_scope};
     use crate::checker::utilities_p1::union_sort_tests::with_alias_types;
     use crate::prelude::*;
+    use crate::program::{CheckerPool, with_checker};
+
+    /// A pinned call's nodes go to the program that printed: the program's
+    /// drop frees them, and no other owner keeps them.
+    #[test]
+    fn a_pinned_print_call_gives_its_nodes_to_its_program() {
+        let dir = std::env::temp_dir().join(format!("goport-pinned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.ts"), "export const a = 1;\n").unwrap();
+        std::fs::write(
+            dir.join("tsconfig.json"),
+            r#"{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["a.ts"] }"#,
+        )
+        .unwrap();
+        let config = dir.join("tsconfig.json");
+        std::thread::spawn(move || {
+            let program = crate::program::load_input(
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+            )
+            .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+            let mut pool = CheckerPool::new(&program);
+            let kept = with_checker(&mut pool, |checker| {
+                let node_builder = checker.get_node_builder();
+                let _print = PrintScope::open(checker.ast, &node_builder);
+                let factory = NodeFactory::new(checker.ast);
+                factory.set_print_owned();
+                let kept = factory.new_identifier("kept");
+                pin_print_scope();
+                kept
+            });
+            let ast = program.ast();
+            assert!(!is_print_node(ast, kept));
+            assert_eq!(kept.text(ast), "kept");
+            drop(pool);
+            drop(program);
+            let thread_ast = Ast::new();
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                kept.text(&thread_ast).to_string()
+            }));
+            assert!(read.is_err(), "the drop frees the node");
+        })
+        .join()
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// n1free: a to-string call that stores a serialized type under an
     /// enclosing declaration pins its print scope (`pin_print_scope` in
@@ -776,9 +831,9 @@ mod print_scope_tests {
     /// read of it panics.
     #[test]
     fn a_cached_type_pins_its_print_call() {
-        let ast = Ast::registry();
         const SOURCE: &str = "type U = { a: 1 } | string;\n";
-        let got = with_alias_types(ast, SOURCE, |c, types| {
+        let got = with_alias_types(SOURCE, |c, types| {
+            let ast = c.ast;
             let object = *types
                 .iter()
                 .find(|&&t| c.ty(t).flags.intersects(TypeFlags::OBJECT))

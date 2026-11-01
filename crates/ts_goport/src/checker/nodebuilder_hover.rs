@@ -1,7 +1,7 @@
 //! Port of checker/nodebuilder_hover.go: declaration nodes for expandable hover.
 //!
 //! Every NodeBuilderImpl method uses the Relater pattern: an `impl Checker`
-//! method that takes `b: &Rc<RefCell<NodeBuilderImpl>>`. No `RefCell` borrow is
+//! method that takes `b: &Rc<RefCell<NodeBuilderImpl<'a>>>`. No `RefCell` borrow is
 //! held across a Checker call.
 
 use crate::prelude::*;
@@ -20,15 +20,15 @@ fn modifier_list_from_flags(f: &NodeFactory, flags: ModifierFlags) -> ModifierLi
 
 // PORT: Go reads `b.ctx` directly. The context is its own RefCell here, so
 // clone the handle out and drop the builder borrow before any Checker call.
-fn hv_ctx(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<RefCell<NodeBuilderContext>> {
+fn hv_ctx(b: &Rc<RefCell<NodeBuilderImpl<'_>>>) -> Rc<RefCell<NodeBuilderContext>> {
     b.borrow().ctx.clone()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/nodebuilder_hover.go:25 expandSymbolForHover
     pub fn expand_symbol_for_hover(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         symbol: SymbolId,
     ) -> Vec<Node> {
         let mut results = Vec::new();
@@ -64,7 +64,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:52 expandEnumDecl
     pub(crate) fn expand_enum_decl(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         symbol: SymbolId,
     ) -> Node {
         let name = symbol_name(self.ast, &self.symbols, symbol);
@@ -145,7 +145,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:92 enumMemberInitializer
     pub(crate) fn enum_member_initializer(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         p: SymbolId,
     ) -> Node {
         let member_decl = self
@@ -174,7 +174,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:111 expandClassDecl
     pub(crate) fn expand_class_decl(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         symbol: SymbolId,
     ) -> Node {
         let name = symbol_name(self.ast, &self.symbols, symbol);
@@ -306,7 +306,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:187 addClassModifiers
     pub(crate) fn add_class_modifiers(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         mut members: Vec<Node>,
         is_static: bool,
     ) -> Vec<Node> {
@@ -344,7 +344,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:234 expandInterfaceDecl
     pub(crate) fn expand_interface_decl(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         symbol: SymbolId,
     ) -> Node {
         let name = symbol_name(self.ast, &self.symbols, symbol);
@@ -425,7 +425,7 @@ impl Checker {
     // PORT: no Checker call is needed, so `&self` is enough.
     pub(crate) fn hover_heritage_clauses(
         &self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         declarations: &[Node],
     ) -> Vec<Node> {
         let bb = b.borrow();
@@ -459,7 +459,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:299 serializePropertiesWithTruncation
     pub(crate) fn serialize_properties_with_truncation(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         properties: Vec<SymbolId>,
         mut elements: Vec<Node>,
     ) -> Vec<Node> {
@@ -497,7 +497,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:317 serializeConstructors
     pub(crate) fn serialize_constructors(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         static_type: TypeId,
         static_base_type: TypeId,
     ) -> Vec<Node> {
@@ -572,7 +572,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:369 serializeIndexSignaturesOfType
     pub(crate) fn serialize_index_signatures_of_type(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         input: TypeId,
         base_type: TypeId,
     ) -> Vec<Node> {
@@ -597,7 +597,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:385 serializeNamespaceMember
     pub(crate) fn serialize_namespace_member(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         resolved: SymbolId,
         name: &str,
     ) -> Node {
@@ -637,7 +637,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:413 expandModuleDecl
     pub(crate) fn expand_module_decl(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         symbol: SymbolId,
     ) -> Node {
         let exports = self.get_exports_of_symbol(symbol);
@@ -899,7 +899,7 @@ impl Checker {
     // Go: checker/nodebuilder_hover.go:558 serializeTypeAliasForNamespace
     pub(crate) fn serialize_type_alias_for_namespace(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         symbol: SymbolId,
         name: &str,
     ) -> Node {

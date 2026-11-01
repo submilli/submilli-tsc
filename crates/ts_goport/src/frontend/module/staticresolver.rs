@@ -2,7 +2,6 @@
 
 use crate::frontend::prelude::*;
 use crate::gostd::{GoError, errors, strconv};
-use std::sync::Arc;
 
 // Go: module/staticresolver.go:11 StaticResolutionEntry
 // PORT: Go `*core.ResolutionMode` and `*ResolvedModule` are `Option`.
@@ -11,7 +10,7 @@ pub struct StaticResolutionEntry {
     pub module_name: String,
     pub containing_directory: String,
     pub resolution_mode: Option<ResolutionMode>,
-    pub result: Option<Arc<ResolvedModule>>,
+    pub result: Option<Rc<ResolvedModule>>,
 }
 
 // Go: module/staticresolver.go:18 staticResolutionKey
@@ -27,7 +26,7 @@ struct StaticResolutionKey {
 // Go: module/staticresolver.go:26 StaticResolutions
 pub struct StaticResolutions {
     fallback_to_resolver: bool,
-    entries: FxHashMap<StaticResolutionKey, Option<Arc<ResolvedModule>>>,
+    entries: FxHashMap<StaticResolutionKey, Option<Rc<ResolvedModule>>>,
     current_directory: String,
     use_case_sensitive_file_names: bool,
 }
@@ -87,7 +86,7 @@ impl StaticResolutions {
         module_name: &str,
         containing_directory: &str,
         resolution_mode: ResolutionMode,
-    ) -> Option<Option<Arc<ResolvedModule>>> {
+    ) -> Option<Option<Rc<ResolvedModule>>> {
         let directory = to_path(
             containing_directory,
             &self.current_directory,
@@ -156,7 +155,7 @@ impl StaticResolver {
         containing_directory: &str,
         resolution_mode: ResolutionMode,
     ) -> (
-        Option<Arc<ResolvedModule>>,
+        Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
         Option<GoError>,
     ) {
@@ -182,7 +181,7 @@ impl Resolver for StaticResolver {
         containing_file: &str,
         resolution_mode: ResolutionMode,
     ) -> (
-        Option<Arc<ResolvedModule>>,
+        Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
         Option<GoError>,
     ) {
@@ -201,7 +200,7 @@ impl Resolver for StaticResolver {
         containing_directory: &str,
         resolution_mode: ResolutionMode,
     ) -> (
-        Option<Arc<ResolvedModule>>,
+        Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
         Option<GoError>,
     ) {

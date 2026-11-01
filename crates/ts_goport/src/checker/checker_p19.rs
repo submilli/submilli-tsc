@@ -6,7 +6,7 @@ use crate::prelude::*;
 
 use std::hash::Hasher as _;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:17205 checkDeclarationInitializer
     pub fn check_declaration_initializer(
         &mut self,
@@ -1550,9 +1550,9 @@ impl KeyBuilder {
     }
 
     // Go: checker/checker.go:17922 keyBuilder.writeNode
-    pub fn write_node(&mut self, node: Node) {
+    pub fn write_node(&mut self, ast: &Ast, node: Node) {
         if node.is_some() {
-            self.write_node_id(get_node_id(node));
+            self.write_node_id(get_node_id(ast, node));
         }
     }
 }
@@ -1758,7 +1758,11 @@ fn intersection_key_with_builder(
 }
 
 // Go: checker/checker.go:17975 getTupleKey
-pub fn get_tuple_key(element_infos: &[TupleElementInfo], readonly: bool) -> CacheHashKey {
+pub fn get_tuple_key(
+    ast: &Ast,
+    element_infos: &[TupleElementInfo],
+    readonly: bool,
+) -> CacheHashKey {
     let mut b = KeyBuilder::default();
     for e in element_infos {
         if e.flags.intersects(ElementFlags::REQUIRED) {
@@ -1771,7 +1775,7 @@ pub fn get_tuple_key(element_infos: &[TupleElementInfo], readonly: bool) -> Cach
             b.write_byte(b'*');
         }
         if e.labeled_declaration.is_some() {
-            b.write_node(e.labeled_declaration);
+            b.write_node(ast, e.labeled_declaration);
         }
     }
     if readonly {
@@ -1904,16 +1908,16 @@ pub fn get_conditional_type_key(
 }
 
 // Go: checker/checker.go:18063 getNodeListKey
-pub fn get_node_list_key(nodes: &[Node]) -> CacheHashKey {
+pub fn get_node_list_key(ast: &Ast, nodes: &[Node]) -> CacheHashKey {
     let mut b = KeyBuilder::default();
     b.write_int(nodes.len() as i32);
     for &n in nodes {
-        b.write_node(n);
+        b.write_node(ast, n);
     }
     b.hash()
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:17928 getTypeListKey
     pub fn get_type_list_key(&self, types: &[TypeId]) -> CacheHashKey {
         get_type_list_key(types)
@@ -1972,7 +1976,7 @@ impl Checker {
         element_infos: &[TupleElementInfo],
         readonly: bool,
     ) -> CacheHashKey {
-        get_tuple_key(element_infos, readonly)
+        get_tuple_key(self.ast, element_infos, readonly)
     }
 
     // Go: checker/checker.go:17998 getTypeAliasInstantiationKey
@@ -2074,7 +2078,7 @@ impl Checker {
 
     // Go: checker/checker.go:18063 getNodeListKey
     pub fn get_node_list_key(&self, nodes: &[Node]) -> CacheHashKey {
-        get_node_list_key(nodes)
+        get_node_list_key(self.ast, nodes)
     }
 
     // Go: checker/checker.go:18072 isTypeReferenceWithGenericArguments

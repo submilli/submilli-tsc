@@ -149,11 +149,12 @@ pub fn iterate_baseline(
 }
 
 // Go: type_symbol_baseline.go:263 typeWriterWalker
-// PORT: `program` is the thread-local loaded program, so it is not a field.
-// `declarationTextCache` is only read in this pin (never written), so it is
-// left out; its lookup always misses.
-pub struct TypeWriterWalker {
-    pub(crate) ast: &'static Ast,
+// PORT: `declarationTextCache` is only read in this pin (never written), so it
+// is left out; its lookup always misses.
+pub struct TypeWriterWalker<'p, 'a> {
+    pub(crate) ast: &'a Ast,
+    /// Go `program`, with its checker pool.
+    pool: &'p mut CheckerPool<'a>,
     pub had_error_baseline: bool,
     pub current_source_file: Node,
     /// Rust-only: when true, a panic in one node's checker work becomes a
@@ -165,9 +166,13 @@ pub struct TypeWriterWalker {
 }
 
 // Go: type_symbol_baseline.go:270 newTypeWriterWalker
-pub fn new_type_writer_walker(ast: &'static Ast, had_error_baseline: bool) -> TypeWriterWalker {
+pub fn new_type_writer_walker<'p, 'a>(
+    pool: &'p mut CheckerPool<'a>,
+    had_error_baseline: bool,
+) -> TypeWriterWalker<'p, 'a> {
     TypeWriterWalker {
-        ast,
+        ast: pool.program().ast(),
+        pool,
         had_error_baseline,
         current_source_file: Node::NIL,
         catch_panics: false,
@@ -201,37 +206,34 @@ fn payload_message(payload: &(dyn Any + Send)) -> String {
 /// (ts#64159, type_symbol_baseline.go:293): the name of `getTypes` and
 /// `getSymbols` is rooted against the program's base directory.
 // PORT: Go `ToRootedFilePath` is `get_normalized_absolute_path` here; the
-// names that callers give are absolute or relative, never empty. A process
-// without a frontend program looks the name up as given.
-fn program_file_name(filename: &str) -> String {
-    match crate::program::go_frontend_program() {
-        Some(program) => get_normalized_absolute_path(filename, &program.base_directory()),
-        None => filename.to_string(),
-    }
+// names that callers give are absolute or relative, never empty.
+fn program_file_name(program: &Program, filename: &str) -> String {
+    get_normalized_absolute_path(filename, &program.base_directory())
 }
 
-impl TypeWriterWalker {
+impl<'a> TypeWriterWalker<'_, 'a> {
     // Go: type_symbol_baseline.go:278 getTypeCheckerForCurrentFile
     // PORT: Go returns the checker and a release func. The Rust pool lends
-    // the same checker (`GetTypeCheckerForFile`) to a closure on the
-    // checker's own thread, so the closure and its result must be `Send`.
-    fn with_type_checker_for_current_file<R: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut Checker) -> R + Send + 'static,
+    // the same checker (`GetTypeCheckerForFile`) to a closure.
+    fn with_type_checker_for_current_file<R>(
+        &mut self,
+        f: impl FnOnce(&mut Checker<'a>) -> R,
     ) -> R {
-        with_type_checker_for_file(self.ast, self.current_source_file, f)
+        with_type_checker_for_file(self.pool, self.current_source_file, f)
     }
 
     // Go: type_symbol_baseline.go:292 getTypes
     pub fn get_types(&mut self, filename: &str) -> Vec<TypeWriterResult> {
-        let source_file = get_source_file(self.ast, &program_file_name(filename));
+        let program = self.pool.program();
+        let source_file = get_source_file(program, &program_file_name(program, filename));
         self.current_source_file = source_file;
         self.visit_node(source_file, false /*isSymbolWalk*/)
     }
 
     // Go: type_symbol_baseline.go:298 getSymbols
     pub fn get_symbols(&mut self, filename: &str) -> Vec<TypeWriterResult> {
-        let source_file = get_source_file(self.ast, &program_file_name(filename));
+        let program = self.pool.program();
+        let source_file = get_source_file(program, &program_file_name(program, filename));
         self.current_source_file = source_file;
         self.visit_node(source_file, true /*isSymbolWalk*/)
     }
@@ -329,7 +331,7 @@ impl TypeWriterWalker {
         self.with_type_checker_for_current_file(move |file_checker| {
             // ts#64649 (type_symbol_baseline.go:353): a new emit context per
             // call, not a pooled one that is reset before each node builder.
-            let ctx = new_emit_context(ast);
+            let ctx = new_emit_context_with_symbols(ast, bound_symbols(file_checker.program));
             write_type_or_symbol_with_checker(
                 ast,
                 file_checker,
@@ -348,10 +350,10 @@ impl TypeWriterWalker {
 /// The body of Go `writeTypeOrSymbol` after the checker and emit context
 /// are acquired.
 #[allow(clippy::too_many_arguments)]
-fn write_type_or_symbol_with_checker(
-    ast: &'static Ast,
-    file_checker: &mut Checker,
-    ctx: &Rc<EmitContext>,
+fn write_type_or_symbol_with_checker<'a>(
+    ast: &'a Ast,
+    file_checker: &mut Checker<'a>,
+    ctx: &Rc<EmitContext<'a>>,
     current_source_file: Node,
     had_error_baseline: bool,
     node: Node,

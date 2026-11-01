@@ -508,7 +508,7 @@ pub struct InferenceState {
     pub next: Option<Rc<RefCell<InferenceState>>>,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/inference.go:35 getInferenceState
     pub fn get_inference_state(&mut self) -> Rc<RefCell<InferenceState>> {
         match self.freeinference_state.take() {
@@ -1137,7 +1137,7 @@ impl Checker {
         n: &mut InferenceState,
         source: TypeId,
         target: TypeId,
-        action: fn(&mut Checker, &mut InferenceState, TypeId, TypeId),
+        action: fn(&mut Checker<'a>, &mut InferenceState, TypeId, TypeId),
     ) {
         // PORT: a type handle equals its Go `id`, so the key needs no type read.
         let key = InferenceKey {

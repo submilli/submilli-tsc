@@ -72,28 +72,28 @@ impl NameNotFound {
 /// one.
 // PORT: not in Go. The method names differ from `CheckerShape::symbols` so
 // that both traits can be in scope for a `Checker`.
-pub trait NameResolverHost {
+pub trait NameResolverHost<'a> {
     /// The arena that holds the symbols and tables the names resolve to.
-    fn symbol_arena(&self) -> &SymbolArena;
+    fn symbol_arena(&self) -> &SymbolArena<'a>;
     /// The same arena, for the transient `arguments` symbol.
-    fn symbol_arena_mut(&mut self) -> &mut SymbolArena;
+    fn symbol_arena_mut(&mut self) -> &mut SymbolArena<'a>;
     /// The checker for a resolver callback.
-    fn hook_checker(&mut self) -> &mut Checker;
+    fn hook_checker(&mut self) -> &mut Checker<'a>;
 }
 
-impl NameResolverHost for Checker {
+impl<'a> NameResolverHost<'a> for Checker<'a> {
     #[inline(always)]
-    fn symbol_arena(&self) -> &SymbolArena {
+    fn symbol_arena(&self) -> &SymbolArena<'a> {
         &self.symbols
     }
 
     #[inline(always)]
-    fn symbol_arena_mut(&mut self) -> &mut SymbolArena {
+    fn symbol_arena_mut(&mut self) -> &mut SymbolArena<'a> {
         &mut self.symbols
     }
 
     #[inline(always)]
-    fn hook_checker(&mut self) -> &mut Checker {
+    fn hook_checker(&mut self) -> &mut Checker<'a> {
         self
     }
 }
@@ -102,9 +102,9 @@ impl NameResolverHost for Checker {
 /// `create_name_resolver` / `create_name_resolver_for_suggestion` and calls
 /// `resolve(c, ...)` on it. The binder reference resolver builds one with no
 /// callbacks and calls it with the binder symbols.
-pub struct NameResolver {
-    pub(crate) ast: &'static Ast,
-    pub compiler_options: std::sync::Arc<CompilerOptions>,
+pub struct NameResolver<'a> {
+    pub(crate) ast: &'a Ast,
+    pub compiler_options: &'a CompilerOptions,
     pub get_symbol_of_declaration: Option<NameResolverGetSymbolOfDeclarationFn>,
     pub error: Option<NameResolverErrorFn>,
     pub globals: SymbolTable,
@@ -146,13 +146,13 @@ pub fn resolver_name_text(name: Name) -> &'static str {
     text
 }
 
-impl NameResolver {
+impl<'a> NameResolver<'a> {
     // Go: binder/nameresolver.go:25 Resolve
     // PORT: Go `nameNotFoundMessage *diagnostics.Message` may be nil, so it is
     // `Option<NameNotFound>`.
     // PERF: `name` is interned once here (see `resolve_name`), or taken from
     // the note of `resolver_name_text`.
-    pub fn resolve<H: NameResolverHost>(
+    pub fn resolve<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
         location: Node,
@@ -183,7 +183,7 @@ impl NameResolver {
     // PERF: each scope lookup below uses `name_key`, so a table lookup reads
     // the hash the interner keeps and compares name ids, with no hashing
     // and no text compare per scope.
-    pub fn resolve_name<H: NameResolverHost>(
+    pub fn resolve_name<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
         location: Node,
@@ -742,7 +742,7 @@ impl NameResolver {
     }
 
     // Go: binder/nameresolver.go:354 useOuterVariableScopeInParameter
-    pub fn use_outer_variable_scope_in_parameter<H: NameResolverHost>(
+    pub fn use_outer_variable_scope_in_parameter<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
         result: SymbolId,
@@ -842,7 +842,7 @@ impl NameResolver {
     }
 
     // Go: binder/nameresolver.go:410 error
-    pub fn error<H: NameResolverHost>(
+    pub fn error<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
         location: Node,
@@ -856,7 +856,7 @@ impl NameResolver {
     }
 
     // Go: binder/nameresolver.go:417 getSymbolOfDeclaration
-    pub fn get_symbol_of_declaration<H: NameResolverHost>(
+    pub fn get_symbol_of_declaration<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
         node: Node,
@@ -871,7 +871,7 @@ impl NameResolver {
 
     // Go: binder/nameresolver.go:426 lookup
     // PORT: takes the name interned (see `resolve`).
-    pub fn lookup<H: NameResolverHost>(
+    pub fn lookup<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
         symbols: SymbolTable,
@@ -894,7 +894,7 @@ impl NameResolver {
     }
 
     // Go: binder/nameresolver.go:442 argumentsSymbol
-    pub fn arguments_symbol<H: NameResolverHost>(&self, c: &mut H) -> SymbolId {
+    pub fn arguments_symbol<'c, H: NameResolverHost<'c>>(&self, c: &mut H) -> SymbolId {
         if self.arguments_symbol.get().is_nil() {
             // Default implementation synthesizes a transient symbol for `arguments`
             // PORT: Go allocates a free-standing `&ast.Symbol`; here it lives in the

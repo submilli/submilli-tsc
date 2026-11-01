@@ -2,7 +2,7 @@
 //! into type nodes, and compares pseudo types with checker types.
 //!
 //! Methods use the Relater pattern: `impl Checker` methods take `&mut self`
-//! and `b: &Rc<RefCell<NodeBuilderImpl>>`. No `RefCell` borrow of `b` is held
+//! and `b: &Rc<RefCell<NodeBuilderImpl<'a>>>`. No `RefCell` borrow of `b` is held
 //! across a Checker call.
 
 use crate::prelude::*;
@@ -27,12 +27,12 @@ pub fn is_structural_pseudo_type(t: &PseudoType) -> bool {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     /// Runs `type_to_type_node(checker_type)` with inference fallback reports suppressed.
     // PORT: Go repeats this block inline twice in pseudoTypeToNodeWithCheckerFallback.
     fn pseudo_type_checker_fallback_type_node(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         checker_type: TypeId,
     ) -> Node {
         let old_suppress = nb_ctx(b, |c| c.suppress_report_inference_fallback);
@@ -49,7 +49,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:15 pseudoTypeToNodeWithCheckerFallback
     pub fn pseudo_type_to_node_with_checker_fallback(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         t: &PseudoType,
         checker_type: TypeId,
     ) -> Node {
@@ -81,7 +81,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:48 pseudoTypeToNode
     pub fn pseudo_type_to_node(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         t: &PseudoType,
     ) -> Node {
         // PORT: Go asserts `t != nil`; a `&PseudoType` is never nil.
@@ -470,7 +470,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:327 pseudoParametersToNodeList
     pub fn pseudo_parameters_to_node_list(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         params: &[Rc<PseudoParameter>],
     ) -> NodeList {
         let mut res = Vec::with_capacity(params.len());
@@ -483,7 +483,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:335 pseudoParameterToNode
     pub fn pseudo_parameter_to_node(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         p: &PseudoParameter,
     ) -> Node {
         let e = nb_e(b);
@@ -524,7 +524,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:362 pseudoTypeEquivalentToType
     pub fn pseudo_type_equivalent_to_type(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         t: &PseudoType,
         type_: TypeId,
         is_optional_annotated: bool,
@@ -874,7 +874,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:585 pseudoParametersEquivalentToParameters
     pub fn pseudo_parameters_equivalent_to_parameters(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         mut params: &[Rc<PseudoParameter>],
         target_sig: SignatureId,
         report_errors: bool,
@@ -940,7 +940,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:645 pseudoReturnTypeMatchesPredicate
     pub fn pseudo_return_type_matches_predicate(
         &mut self,
-        _b: &Rc<RefCell<NodeBuilderImpl>>,
+        _b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         rt: &PseudoType,
         predicate: TypePredicateId,
     ) -> bool {
@@ -995,7 +995,7 @@ impl Checker {
     // Go: checker/pseudotypenodebuilder.go:689 pseudoTypeToType
     pub fn pseudo_type_to_type(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         t: &PseudoType,
     ) -> TypeId {
         // !!! TODO: only literal types currently mapped because this is only used to determine if literal contextual typing need apply to the pseudotype

@@ -13,7 +13,6 @@
 //! `is_node_modules_or_scoped_package_directory` is private too).
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use ts_goport::frontend::prelude::{
     ParsedSourceFile, ResolutionCallback, ResolutionMode, ResolvedModule,
@@ -179,10 +178,10 @@ fn test_set_symlinks_from_resolutions() {
     let file_path = tspath::to_path("/test/source.ts", "/test/dir", true);
 
     let for_each_resolved_module =
-        |callback: &mut ResolutionCallback<'_, Arc<ResolvedModule>>,
+        |callback: &mut ResolutionCallback<'_, Rc<ResolvedModule>>,
          _file: Option<&ParsedSourceFile>| {
             for (original_path, resolved_path, module_name) in resolved_modules {
-                let resolution = Arc::new(ResolvedModule {
+                let resolution = Rc::new(ResolvedModule {
                     original_path: original_path.to_string(),
                     resolved_file_name: resolved_path.to_string(),
                     ..Default::default()

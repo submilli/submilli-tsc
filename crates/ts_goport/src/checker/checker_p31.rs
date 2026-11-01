@@ -5,7 +5,7 @@
 
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:28590 distributeObjectOverIndexType
     pub fn distribute_object_over_index_type(
         &mut self,
@@ -502,7 +502,7 @@ pub fn should_mark_identifier_alias_referenced(ast: &Ast, node: Node) -> bool {
     true
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:29017 markIdentifierAliasReferenced
     pub fn mark_identifier_alias_referenced(&mut self, location: Node) {
         if is_this_in_type_query(self.ast, location) {
@@ -626,7 +626,7 @@ pub fn is_part_of_import_equals_module_reference(ast: &Ast, location: Node) -> b
     false
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:29112 markExportAssignmentAliasReferenced
     pub fn mark_export_assignment_alias_referenced(
         &mut self,
@@ -857,7 +857,7 @@ pub fn get_entity_name_from_type_node(ast: &Ast, node: Node /*TypeNode*/) -> Nod
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // If a TypeNode can be resolved to a value symbol imported from an external module, it is
     // marked as referenced to prevent import elision.
     // Go: checker/checker.go:29537 markTypeNodeAsReferenced

@@ -18,7 +18,7 @@ fn or_else_type_p22(t: TypeId, fallback: TypeId) -> TypeId {
     if t.is_some() { t } else { fallback }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:19973 isValidBaseType
     pub fn is_valid_base_type(&mut self, t: TypeId) -> bool {
         if self.ty(t).flags.intersects(TypeFlags::TYPE_PARAMETER) {
@@ -777,7 +777,7 @@ pub fn is_late_bindable_ast(ast: &Ast, node: Node) -> bool {
     expr.is_some() && is_entity_name_expression(ast, expr)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:20437 getReturnTypeOfSignature
     pub fn get_return_type_of_signature(&mut self, sig: SignatureId) -> TypeId {
         if self.sig(sig).resolved_return_type.is_some() {
@@ -921,7 +921,7 @@ pub fn get_effective_set_accessor_type_annotation_node(ast: &Ast, node: Node) ->
     Node::NIL
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:20562 getReturnTypeFromBody
     pub fn get_return_type_from_body(&mut self, fn_: Node, check_mode: CheckMode) -> TypeId {
         let body = fn_.body(self.ast);
@@ -1222,7 +1222,7 @@ pub fn may_return_never(ast: &Ast, fn_: Node) -> bool {
     false
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:20758 checkAndAggregateYieldOperandTypes
     pub fn check_and_aggregate_yield_operand_types(
         &mut self,

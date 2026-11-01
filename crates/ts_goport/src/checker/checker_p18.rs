@@ -48,7 +48,7 @@ fn checker_entity_name_to_string(ast: &Ast, name: Node) -> String {
     entity_name_to_string(ast, name, Some(&|n| get_text_of_node(ast, n)))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:16236 resolveQualifiedName
     pub fn resolve_qualified_name(
         &mut self,

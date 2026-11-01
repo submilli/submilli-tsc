@@ -11,15 +11,15 @@ use crate::prelude::*;
 // `Slice` is that list; it is `Copy`, so a caller that needs only a length
 // or a position reads it in place. The other cases build a new list.
 #[derive(Debug)]
-pub enum EffectiveArgs {
+pub enum EffectiveArgs<'a> {
     /// The call's arguments, with no spread (`node.arguments()`).
-    Slice(NodeSlice<'static>),
+    Slice(NodeSlice<'a>),
     /// Synthetic arguments: spreads of tuple types, tagged templates and
     /// `instanceof`.
     Owned(Vec<Node>),
 }
 
-impl EffectiveArgs {
+impl<'a> EffectiveArgs<'a> {
     #[must_use]
     pub fn len(&self) -> usize {
         match self {
@@ -53,7 +53,7 @@ impl EffectiveArgs {
 
 /// Iterator over `EffectiveArgs`. Yields `Node` by value.
 pub enum EffectiveArgsIter<'a> {
-    Slice(NodeSliceIter<'static>),
+    Slice(NodeSliceIter<'a>),
     Owned(std::slice::Iter<'a, Node>),
 }
 
@@ -78,7 +78,7 @@ impl Iterator for EffectiveArgsIter<'_> {
 
 impl ExactSizeIterator for EffectiveArgsIter<'_> {}
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:30564 getContextualTypeForObjectLiteralElement
     pub fn get_contextual_type_for_object_literal_element(
         &mut self,
@@ -286,7 +286,7 @@ impl Checker {
     // Go: checker/checker.go:30686 getEffectiveCallArguments
     // PERF: portonly1 item 5. Go tests the kind with `ast.IsX(node)`, a field
     // read each. Here each test was a store read, so the kind is read once.
-    pub fn get_effective_call_arguments(&mut self, node: Node) -> EffectiveArgs {
+    pub fn get_effective_call_arguments(&mut self, node: Node) -> EffectiveArgs<'a> {
         let kind = node.kind(self.ast);
         if kind == SyntaxKind::TaggedTemplateExpression {
             let template = node.template(self.ast);
@@ -382,7 +382,7 @@ pub fn is_spread_argument(ast: &Ast, arg: Node) -> bool {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:30760 createSyntheticExpression
     pub fn create_synthetic_expression(
         &mut self,
@@ -421,10 +421,10 @@ impl Checker {
     }
 
     // Go: checker/checker.go:31195 getTypeOfPropertyOfContextualType
-    pub fn get_type_of_property_of_contextual_type<'a>(
+    pub fn get_type_of_property_of_contextual_type<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
     ) -> TypeId {
         self.get_type_of_property_of_contextual_type_ex(t, name, TypeId::NIL)
     }
@@ -433,13 +433,13 @@ impl Checker {
     // PERF: intern1 fix 7. A `Name` key looks the properties up by id
     // (`get_type_of_concrete_property_of_contextual_type`); the text is read
     // only for a mapped type or an index info.
-    pub fn get_type_of_property_of_contextual_type_ex<'a>(
+    pub fn get_type_of_property_of_contextual_type_ex<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
         name_type: TypeId,
     ) -> TypeId {
-        let key: TableKey<'a> = name.into();
+        let key: TableKey<'t> = name.into();
         self.map_type_ex(
             t,
             &mut |c: &mut Checker, t: TypeId| -> TypeId {
@@ -773,7 +773,7 @@ impl Discriminator for ObjectLiteralDiscriminator {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:31399 discriminateContextualTypeByObjectMembers
     pub fn discriminate_contextual_type_by_object_members(
         &mut self,

@@ -14,25 +14,15 @@ pub trait CompilerHost {
     fn get_current_directory(&self) -> String;
     fn trace(&self, msg: &'static Message, args: Vec<String>);
     /// A new parse of the file: each program loads its own files, so a parse
-    /// that an earlier program published is refused (`build_program`).
+    /// that an earlier program published is refused (`publish_program`).
     fn get_source_file(
         &self,
-        ast: &'static Ast,
+        ast: &Ast,
         opts: &SourceFileParseOptions,
     ) -> Option<Rc<ParsedSourceFile>>;
     // PORT: Go's `GetContentMappedSourceFiles` and `ContentMapperProject`
     // (tsgo#4712) went with the content mappers (DEL-001), and
     // `GetResolvedProjectReference` with project references (DEL-012).
-
-    /// Runs `f` with no tracking of the file system calls of `fs()`. Only
-    /// the language server's project host tracks them (Go `sourceFS`
-    /// `tracking`); Go stops that when it freezes the host
-    /// (project/compilerhost.go:57), so a lazy program value that Go
-    /// computes after the freeze makes no tracked calls.
-    // PORT: not in Go. Go computes such values on first use.
-    fn without_fs_tracking(&self, f: &mut dyn FnMut()) {
-        f();
-    }
 }
 
 /// Go trace callback `func(msg *diagnostics.Message, args ...any)`.
@@ -142,7 +132,7 @@ impl CompilerHost for CompilerHostImpl {
     // version.
     fn get_source_file(
         &self,
-        ast: &'static Ast,
+        ast: &Ast,
         opts: &SourceFileParseOptions,
     ) -> Option<Rc<ParsedSourceFile>> {
         let script_kind = ensure_script_kind_from_file_name(&opts.file_name);

@@ -107,7 +107,7 @@ fn type_parameter_declaration_expression(ast: &Ast, node: Node) -> Node {
     })
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:2200 getTypeOnlyAliasDeclaration
     // Return the type-only declaration node (if any) for the given alias symbol (non-transitively)
     pub fn get_type_only_alias_declaration(&mut self, symbol: SymbolId) -> Node {
@@ -193,10 +193,10 @@ impl Checker {
 
     // Go: checker/checker.go:2243 getSymbol
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_symbol<'a>(
+    pub fn get_symbol<'t>(
         &mut self,
         symbols: SymbolTable,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
         meaning: SymbolFlags,
     ) -> SymbolId {
         self.get_symbol_key(symbols, name.into(), meaning)
@@ -1344,7 +1344,7 @@ pub fn node_immediately_references_super_or_this(ast: &Ast, node: Node) -> bool 
     })
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:3002 checkAccessorDeclaration
     pub fn check_accessor_declaration(&mut self, node: Node) {
         // Grammar checking accessors

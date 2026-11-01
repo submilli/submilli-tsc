@@ -19,7 +19,7 @@ use crate::printer::*;
 // Signature elements
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer/printer.go:1363 emitModifierList
     pub(crate) fn emit_modifier_list(
         &mut self,
@@ -334,7 +334,7 @@ pub(crate) fn can_emit_simple_arrow_head(
         is_identifier(ast, parameter.name(ast)) // parameter name must be identifier
 }
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer/printer.go:1572 emitParametersForArrow
     pub(crate) fn emit_parameters_for_arrow(
         &mut self,

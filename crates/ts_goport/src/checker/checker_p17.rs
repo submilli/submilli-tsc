@@ -29,7 +29,7 @@ fn is_resolved_p17(resolved_module: Option<&ResolvedModule>) -> bool {
     resolved_module.is_some_and(|r| !r.resolved_file_name.is_empty())
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:15208 reportNonExportedMember
     pub fn report_non_exported_member(
         &mut self,
@@ -292,7 +292,7 @@ pub fn get_module_specifier_from_node(ast: &Ast, node: Node) -> Node {
     );
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:15382 markSymbolOfAliasDeclarationIfTypeOnly
     //
     // Marks a symbol as type-only if its declaration is syntactically type-only.
@@ -526,21 +526,22 @@ impl Checker {
         }
 
         if context_specifier.is_some() && is_string_literal_like(self.ast, context_specifier) {
-            mode = get_mode_for_usage_location(self.ast, importing_source_file, context_specifier);
+            mode =
+                get_mode_for_usage_location(self.program, importing_source_file, context_specifier);
         } else {
-            mode = get_default_resolution_mode_for_file(self.ast, importing_source_file);
+            mode = get_default_resolution_mode_for_file(self.program, importing_source_file);
         }
 
         // PERF: borrow the program's resolution instead of cloning it.
         let resolved_module_owner =
-            get_resolved_module(self.ast, importing_source_file, module_reference, mode);
+            get_resolved_module(self.program, importing_source_file, module_reference, mode);
         let resolved_module = resolved_module_owner.as_deref();
 
         let mut resolution_diagnostic: Option<&'static Message> = None;
         if error_node.is_some() && is_resolved_p17(resolved_module) {
             resolution_diagnostic = module_p17::get_resolution_diagnostic(
                 self.ast,
-                &self.compiler_options,
+                self.compiler_options,
                 resolved_module.unwrap(),
                 importing_source_file,
             );
@@ -553,8 +554,9 @@ impl Checker {
                     resolution_diagnostic,
                     diag::Module_0_was_resolved_to_1_but_jsx_is_not_set,
                 ))
+            && let Some(resolved) = resolved_module
         {
-            source_file = get_source_file_for_resolved_module(self.ast, resolved_module.unwrap());
+            source_file = get_source_file_for_resolved_module(self.program, resolved);
             // PORT: Go's autoimport alias resolver read and bound the file
             // here (DEL-001 deleted it with the language service).
         }
@@ -864,7 +866,7 @@ pub fn resolution_extension_is_ts_or_json(ext: &str) -> bool {
     tspath_p17::extension_is_ts(ext) || ext == tspath_p17::EXTENSION_JSON
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:15837 getSuggestedImportSource
     pub fn get_suggested_import_source(
         &mut self,
@@ -957,7 +959,6 @@ impl Checker {
         // checker's memo (Go `c.packagesMap`) is passed in.
         let program = self.program;
         let details = create_module_not_found_chain_with(
-            self.ast,
             program,
             get_source_file_of_node(self.ast, error_node),
             module_reference,
@@ -1092,7 +1093,7 @@ impl Checker {
                 let is_esm_cjs_ref = target_file.is_some()
                     && is_esm_format_import_importing_commonjs_format_file(
                         usage_mode,
-                        get_implied_node_format_for_emit(self.ast, target_file),
+                        get_implied_node_format_for_emit(self.program, target_file),
                     );
                 if self.has_signatures(typ)
                     || self
@@ -1146,7 +1147,7 @@ pub fn is_esm_format_import_importing_commonjs_format_file(
     usage_mode == ModuleKind::ES_NEXT && target_mode == ModuleKind::COMMON_JS
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:16054 getTypeWithSyntheticDefaultImportType
     pub fn get_type_with_synthetic_default_import_type(
         &mut self,

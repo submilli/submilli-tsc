@@ -26,9 +26,9 @@ use crate::prelude::*;
 // `Cell` so a shared `&NodeFactory` can create nodes while the checker is
 // borrowed.
 #[derive(Debug)]
-pub struct NodeFactory {
-    pub(crate) ast: &'static Ast,
-    hooks: NodeFactoryHooks,
+pub struct NodeFactory<'a> {
+    pub(crate) ast: &'a Ast,
+    hooks: NodeFactoryHooks<'a>,
     node_count: std::cell::Cell<usize>,
     text_count: std::cell::Cell<usize>,
     target: NodeFactoryTarget,
@@ -59,9 +59,9 @@ fn token_flags(flags: TokenFlags) -> crate::astdata::TokenFlags {
 
 const NO_TOKEN_FLAGS: crate::astdata::TokenFlags = crate::astdata::TokenFlags(0);
 
-impl NodeFactory {
+impl<'a> NodeFactory<'a> {
     #[must_use]
-    pub fn new(ast: &'static Ast) -> Self {
+    pub fn new(ast: &'a Ast) -> Self {
         Self {
             ast,
             hooks: NodeFactoryHooks::default(),
@@ -75,7 +75,7 @@ impl NodeFactory {
     /// The parser's factory: new nodes and lists go into node store `store`
     /// (`new_file_store`).
     #[must_use]
-    pub fn for_file(ast: &'static Ast, store: usize) -> Self {
+    pub fn for_file(ast: &'a Ast, store: usize) -> Self {
         Self {
             target: NodeFactoryTarget::File(store),
             ..Self::new(ast)
@@ -168,7 +168,7 @@ impl NodeFactory {
 
     // Go: ast/ast.go:72 NewNodeFactory
     #[must_use]
-    pub fn new_with_hooks(ast: &'static Ast, hooks: NodeFactoryHooks) -> Self {
+    pub fn new_with_hooks(ast: &'a Ast, hooks: NodeFactoryHooks<'a>) -> Self {
         Self {
             hooks,
             ..Self::new(ast)
@@ -176,7 +176,7 @@ impl NodeFactory {
     }
 
     /// Go `f.hooks`.
-    pub(crate) fn hooks(&self) -> &NodeFactoryHooks {
+    pub(crate) fn hooks(&self) -> &NodeFactoryHooks<'a> {
         &self.hooks
     }
 
@@ -189,9 +189,9 @@ impl NodeFactory {
         self.node_count.set(self.node_count.get().wrapping_add(1));
         let node = match self.target {
             NodeFactoryTarget::Synthetic if self.print_owned.get() => {
-                crate::ast::synthetic::alloc_synthetic_print_node(kind, data.into_boxed())
+                crate::ast::synthetic::alloc_synthetic_print_node(self.ast, kind, data.into_boxed())
             }
-            NodeFactoryTarget::Synthetic => alloc_synthetic_node(kind, data.into_boxed()),
+            NodeFactoryTarget::Synthetic => alloc_synthetic_node(self.ast, kind, data.into_boxed()),
             NodeFactoryTarget::File(store) => alloc_store_node(self.ast, store, kind, data),
         };
         // Go: ast.go:79
@@ -2057,7 +2057,7 @@ mod tests {
 
     #[test]
     fn factory_nodes_read_like_go_nodes() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let f = NodeFactory::new(ast);
         let this = f.new_keyword_expression(SyntaxKind::ThisKeyword);
         let name = f.new_identifier("x");
@@ -2094,7 +2094,7 @@ mod tests {
 
     #[test]
     fn literal_flags_are_masked_like_go() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let f = NodeFactory::new(ast);
         let s = f.new_string_literal("a", TokenFlags(-1));
         assert_eq!(s.token_flags(ast), TokenFlags::STRING_LITERAL_FLAGS);
@@ -2105,7 +2105,7 @@ mod tests {
 
     #[test]
     fn synthetic_expression_keeps_its_type() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let f = NodeFactory::new(ast);
         let e = f.new_synthetic_expression(TypeId(42), true, Node::NIL);
         assert_eq!(synthetic_expression_type(ast, e), TypeId(42));

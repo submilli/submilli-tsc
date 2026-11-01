@@ -1,6 +1,6 @@
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:26625 intersectTypes
     pub fn intersect_types(&mut self, type1: TypeId, type2: TypeId) -> TypeId {
         if type1.is_nil() {
@@ -1060,7 +1060,7 @@ pub fn compare_type_ids(t1: TypeId, t2: TypeId) -> i32 {
     t1.index() as i32 - t2.index() as i32
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:27253 checkCrossProductUnion
     pub fn check_cross_product_union(&mut self, types: &[TypeId]) -> bool {
         let size = self.get_cross_product_union_size(types);
@@ -1305,7 +1305,7 @@ pub fn is_invalid_computed_property_name(ast: &Ast, node: Node) -> bool {
         && !is_accessor(ast, node.parent(ast))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:27407 checkComputedPropertyName
     // PORT: Go holds a pointer to the links; here each access reads
     // `self.type_node_links.get(node)` again.

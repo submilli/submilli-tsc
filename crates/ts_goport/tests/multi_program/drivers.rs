@@ -10,21 +10,18 @@
 //!
 //! `fresh <tsconfig> [--listFiles]` is the `goport -p <tsconfig>` run of a
 //! process of its own: it loads the project as `tsc -p` did (the config
-//! parsed with the `goport` options, then `program::install_new_program`,
-//! the installed program of a one-program process, not a program version)
-//! and prints its report (`report::report`) as Go bytes. (The bin also
+//! parsed with the `goport` options, then `Program::load`) and prints its report (`report::report`) as Go bytes. (The bin also
 //! started the default lib parses early, `start_lib_prefetch`, a perf step
 //! that this driver leaves out.)
 
 use std::io::Write as _;
 use std::path::Path;
 
-use ts_goport::ast::Ast;
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{ProgramOptions, new_cached_fs_compiler_host};
 use ts_goport::frontend::tspath::normalize_path;
 use ts_goport::frontend::vfs::{os_current_dir, osvfs_fs};
-use ts_goport::program::install_new_program;
+use ts_goport::program::{CheckerPool, Program};
 use ts_goport::scanner_util::go_string_bytes;
 
 const DRIVER_ENV: &str = "MULTI_PROGRAM_DRIVER";
@@ -86,7 +83,7 @@ pub fn run_driver(cwd: &Path, name: &str, args: &[String]) -> DriverRun {
 
 /// The child entry (test `__driver_child`). Returns at once unless
 /// `run_driver` started this process; else it ends the process.
-pub fn child_entry(ast: &'static Ast) {
+pub fn child_entry() {
     let Some(name) = std::env::var_os(DRIVER_ENV) else {
         return;
     };
@@ -98,8 +95,8 @@ pub fn child_entry(ast: &'static Ast) {
         .map(str::to_string)
         .collect();
     let stdout_file = std::env::var_os(STDOUT_ENV).expect("the stdout file");
-    // The loading thread keeps the frontends and checkers of every
-    // version, so the whole run stays on it.
+    // A program stays on the thread that loaded it, so the whole run stays
+    // on one thread.
     let worker = std::thread::Builder::new()
         .name(name.clone())
         .stack_size(ts_goport::program::COMPILE_STACK_BYTES)
@@ -109,7 +106,7 @@ pub fn child_entry(ast: &'static Ast) {
                 "multiprog" => super::multiprog::main(&args, &mut stdout),
                 "live_programs" => super::live_programs::main(&args, &mut stdout),
                 "typesyms" => super::typesyms::main(&args, &mut stdout),
-                "fresh" => fresh(ast, &args, &mut stdout),
+                "fresh" => fresh(&args, &mut stdout),
                 _ => panic!("unknown driver {name}"),
             };
             (code, stdout)
@@ -128,7 +125,7 @@ pub fn child_entry(ast: &'static Ast) {
 }
 
 /// The `fresh` driver: `goport -p <tsconfig> [--listFiles]`.
-fn fresh(ast: &'static Ast, args: &[String], stdout: &mut String) -> i32 {
+fn fresh(args: &[String], stdout: &mut String) -> i32 {
     let (config, list_files) = match args {
         [config] => (config, false),
         [config, flag] if flag == "--listFiles" => (config, true),
@@ -140,19 +137,16 @@ fn fresh(ast: &'static Ast, args: &[String], stdout: &mut String) -> i32 {
     let fs = bundled::wrap_fs(osvfs_fs());
     let input = super::report::project_input(config);
     let compiler_host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
-    let program = install_new_program(
-        ast,
-        ProgramOptions {
-            host: compiler_host,
-            config: std::rc::Rc::new(input),
-            typings_location: String::new(),
-            project_name: String::new(),
-            create_module_resolver: None,
-            skip_module_resolution: false,
-        },
-    )
+    let program = Program::load(ProgramOptions {
+        host: compiler_host,
+        config: std::rc::Rc::new(input),
+        typings_location: String::new(),
+        project_name: String::new(),
+        create_module_resolver: None,
+        skip_module_resolution: false,
+    })
     .unwrap_or_else(|e| panic!("load {config}: {e}"));
-    let (text, status) = super::report::report_of(ast, program, list_files);
+    let (text, status) = super::report::report_of(&mut CheckerPool::new(&program), list_files);
     stdout.push_str(&String::from_utf8(text).expect("port form text"));
     status
 }

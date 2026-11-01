@@ -29,6 +29,5 @@ mod units_platform;
 /// a project check started it.
 #[test]
 fn __project_check_child() {
-    let ast = ts_goport::ast::Ast::registry();
-    support::project_check::project_check_child_entry(ast);
+    support::project_check::project_check_child_entry();
 }

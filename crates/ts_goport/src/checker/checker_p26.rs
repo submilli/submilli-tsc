@@ -6,7 +6,7 @@
 use crate::jsnum::Number;
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:23778 getTypeArgumentsFromNode
     pub fn get_type_arguments_from_node(&mut self, node: Node) -> Vec<TypeId> {
         let mut result = Vec::new();
@@ -402,7 +402,7 @@ pub fn get_total_fixed_element_count(t: &TupleType) -> i32 {
     t.fixed_length + get_end_element_count(t, ElementFlags::FIXED)
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:24030 getElementTypes
     pub fn get_element_types(&mut self, t: TypeId) -> SharedList<TypeId> {
         let type_arguments = self.get_type_arguments(t);
@@ -798,7 +798,7 @@ pub fn get_type_reference_name(ast: &Ast, node: Node) -> Node {
     Node::NIL
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:24273 getAliasForTypeNode
     pub fn get_alias_for_type_node(&mut self, node: Node) -> Option<Rc<TypeAlias>> {
         let symbol = self.get_alias_symbol_for_type_node(node);

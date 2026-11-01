@@ -3,13 +3,13 @@
 //! parameters, signatures and index infos.
 //!
 //! Methods follow the NodeBuilder pattern: `impl Checker` methods take
-//! `b: &Rc<RefCell<NodeBuilderImpl>>`. No `RefCell` borrow of `b` is held
+//! `b: &Rc<RefCell<NodeBuilderImpl<'a>>>`. No `RefCell` borrow of `b` is held
 //! across a Checker call.
 
 use crate::prelude::*;
 use crate::printer::{EmitContext, EmitFlags};
 
-type Nb = Rc<RefCell<NodeBuilderImpl>>;
+type Nb<'a> = Rc<RefCell<NodeBuilderImpl<'a>>>;
 
 // PORT: small readers for `b.ctx` and `b.e`. Each one takes and drops the
 // borrow, so callers never hold it across a Checker call.
@@ -26,41 +26,41 @@ type Nb = Rc<RefCell<NodeBuilderImpl>>;
 // the rule: the tests, CI and the gate run release builds only, so a
 // `debug_assertions` check would never run.
 
-fn nb_flags(b: &Nb) -> NodeBuilderFlags {
+fn nb_flags(b: &Nb<'_>) -> NodeBuilderFlags {
     b.borrow().ctx.borrow().flags
 }
 
-fn nb_clear_flags(b: &Nb, flags: NodeBuilderFlags) {
+fn nb_clear_flags(b: &Nb<'_>, flags: NodeBuilderFlags) {
     let b = b.borrow();
     let mut ctx = b.ctx.borrow_mut();
     ctx.flags = ctx.flags.without(flags);
 }
 
-fn nb_enclosing_declaration(b: &Nb) -> Node {
+fn nb_enclosing_declaration(b: &Nb<'_>) -> Node {
     b.borrow().ctx.borrow().enclosing_declaration
 }
 
-fn nb_enclosing_file(b: &Nb) -> Node {
+fn nb_enclosing_file(b: &Nb<'_>) -> Node {
     b.borrow().ctx.borrow().enclosing_file
 }
 
-fn nb_mapper(b: &Nb) -> MapperId {
+fn nb_mapper(b: &Nb<'_>) -> MapperId {
     b.borrow().ctx.borrow().mapper
 }
 
-fn nb_add_approximate_length(b: &Nb, n: i32) {
+fn nb_add_approximate_length(b: &Nb<'_>, n: i32) {
     b.borrow().ctx.borrow_mut().approximate_length += n;
 }
 
 // Go `b.ctx.tracker`. Clone the tracker out so no borrow is held across the
 // tracker call.
-fn nb_tracker(b: &Nb) -> Rc<dyn SymbolTracker> {
+fn nb_tracker(b: &Nb<'_>) -> Rc<dyn SymbolTracker> {
     b.borrow().ctx.borrow().tracker.clone()
 }
 
 // PORT: Go `b.e`. Node creation uses `b.e.factory` for Go `b.f`, since the
 // printer NodeFactory derefs to the same `ast::NodeFactory`.
-fn nb_e(b: &Nb) -> Rc<EmitContext> {
+fn nb_e<'a>(b: &Nb<'a>) -> Rc<EmitContext<'a>> {
     b.borrow().e.clone()
 }
 
@@ -125,13 +125,13 @@ pub fn has_type_annotation(ast: &Ast, declaration: Node) -> bool {
     true
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/nodebuilderimpl.go:1037 lookupTypeParameterNodes
     // PORT: `typeParameterSymbolList` is keyed by `SymbolId` for Go
     // `ast.GetSymbolId(symbol)`. The two are one to one.
     pub fn lookup_type_parameter_nodes(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         chain: &[SymbolId],
         index: i32,
     ) -> NodeList {
@@ -171,7 +171,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1062 lookupSymbolChain
     pub fn lookup_symbol_chain(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         symbol: SymbolId,
         meaning: SymbolFlags,
         yield_module_symbol: bool,
@@ -184,7 +184,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1067 lookupSymbolChainWorker
     pub fn lookup_symbol_chain_worker(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         symbol: SymbolId,
         meaning: SymbolFlags,
         yield_module_symbol: bool,
@@ -227,7 +227,7 @@ impl Checker {
     /// `end_of_chain` is false for recursive calls. Non-recursive calls always output something.
     fn get_symbol_chain(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         symbol: SymbolId,
         meaning: SymbolFlags,
         end_of_chain: bool,
@@ -375,7 +375,7 @@ impl Checker {
     // `module.ModeAwareCacheKey{Name, Mode}`.
     pub fn get_specifier_for_module_symbol(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         symbol: SymbolId,
         override_import_mode: ResolutionMode,
     ) -> ModuleSpecifierResult {
@@ -473,9 +473,9 @@ impl Checker {
         let mut resolution_mode = override_import_mode;
         if resolution_mode == ResolutionMode::NONE && original_module_specifier.is_some() {
             resolution_mode =
-                get_mode_for_usage_location(self.ast, context_file, original_module_specifier);
+                get_mode_for_usage_location(self.program, context_file, original_module_specifier);
         } else if resolution_mode == ResolutionMode::NONE && context_file.is_some() {
-            resolution_mode = get_default_resolution_mode_for_file(self.ast, context_file);
+            resolution_mode = get_default_resolution_mode_for_file(self.program, context_file);
         }
         let cache_key = (
             source_file_info(self.ast, context_file).path.clone(),
@@ -499,12 +499,11 @@ impl Checker {
         // just like how the declaration emitter does for the ambient module declarations - we can easily accomplish this
         // using the `baseUrl` compiler option (which we would otherwise never use in declaration emit) and a non-relative
         // specifier preference
-        // PORT: Go uses `b.ctx.host`, which is the program. The program state
-        // is global here, so `ProgramHost` has no fields.
+        // PORT: Go uses `b.ctx.host`, which is the program.
         let module_specifiers_result = {
             use crate::modulespecifiers as ms;
-            let host = ms::ProgramHost;
-            let specifier_compiler_options = std::sync::Arc::clone(&self.compiler_options);
+            let host = ms::host::ProgramHost::new(self.program);
+            let specifier_compiler_options = self.compiler_options;
             let specifier_pref = ms::ImportModuleSpecifierPreference::ProjectRelative;
             let mut ending_pref = ms::ImportModuleSpecifierEndingPreference::None;
             if resolution_mode == ResolutionMode::ESM {
@@ -514,7 +513,7 @@ impl Checker {
                 self.ast,
                 symbol,
                 self,
-                &specifier_compiler_options,
+                specifier_compiler_options,
                 &context_file,
                 &host,
                 &ms::UserPreferences {
@@ -550,7 +549,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1341 moduleSpecifierResultForSymbol
     pub fn module_specifier_result_for_symbol(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         mut result: ModuleSpecifierResult,
         import_attributes_type: TypeId,
         symbol: SymbolId,
@@ -574,7 +573,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1361 moduleSpecifierResolvesToSymbol
     pub fn module_specifier_resolves_to_symbol(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         specifier: &str,
         import_attributes_type: TypeId,
         symbol: SymbolId,
@@ -601,7 +600,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1373 createImportAttributesForModuleSpecifier
     pub fn create_import_attributes_for_module_specifier(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         result: &ModuleSpecifierResult,
         import_mode_override: ResolutionMode,
     ) -> Node {
@@ -671,7 +670,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1415 typeParameterToDeclarationWithConstraint
     pub fn type_parameter_to_declaration_with_constraint(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         type_parameter: TypeId,
         constraint_node: Node,
     ) -> Node {
@@ -710,7 +709,7 @@ impl Checker {
     /// information.
     ///
     /// It also calls `setOriginalNode` to setup a `.original` pointer, since you basically *always* want these in the node builder.
-    pub fn set_text_range(&mut self, b: &Nb, mut range: Node, location: Node) -> Node {
+    pub fn set_text_range(&mut self, b: &Nb<'a>, mut range: Node, location: Node) -> Node {
         if range.is_nil() {
             return range;
         }
@@ -756,7 +755,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1482 typeParameterShadowsOtherTypeParameterInScope
     fn type_parameter_shadows_other_type_parameter_in_scope(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         name: &str,
         type_parameter: TypeId,
     ) -> bool {
@@ -775,7 +774,7 @@ impl Checker {
 
     // Go: checker/nodebuilderimpl.go:1490 typeParameterToName
     // PORT: `typeParameterNames` is keyed by `TypeId` for Go `typeParameter.id`.
-    pub fn type_parameter_to_name(&mut self, b: &Nb, type_parameter: TypeId) -> Node {
+    pub fn type_parameter_to_name(&mut self, b: &Nb<'a>, type_parameter: TypeId) -> Node {
         if nb_flags(b).intersects(NodeBuilderFlags::GENERATE_NAMES_FOR_SHADOWED_TYPE_PARAMS) {
             if let Some(cached) = b
                 .borrow()
@@ -873,7 +872,7 @@ impl Checker {
     }
 
     // Go: checker/nodebuilderimpl.go:1544 createMappedTypeNodeFromType
-    pub fn create_mapped_type_node_from_type(&mut self, b: &Nb, t: TypeId) -> Node {
+    pub fn create_mapped_type_node_from_type(&mut self, b: &Nb<'a>, t: TypeId) -> Node {
         debug_assert!(self.ty(t).flags.intersects(TypeFlags::OBJECT));
         let e = nb_e(b);
         let (declaration, mapped_mapper) = {
@@ -1085,7 +1084,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1660 typePredicateToTypePredicateNode
     pub fn type_predicate_to_type_predicate_node(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         predicate: TypePredicateId,
     ) -> Node {
         let e = nb_e(b);
@@ -1116,7 +1115,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1683 typeToTypeNodeHelperWithPossibleReusableTypeNode
     fn type_to_type_node_helper_with_possible_reusable_type_node(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         t: TypeId,
         type_node: Node,
     ) -> Node {
@@ -1139,7 +1138,7 @@ impl Checker {
     }
 
     // Go: checker/nodebuilderimpl.go:1697 typeParameterToDeclaration
-    pub fn type_parameter_to_declaration(&mut self, b: &Nb, parameter: TypeId) -> Node {
+    pub fn type_parameter_to_declaration(&mut self, b: &Nb<'a>, parameter: TypeId) -> Node {
         let constraint = self.get_constraint_of_type_parameter(parameter);
         let mut constraint_node = Node::NIL;
         if constraint.is_some() {
@@ -1154,14 +1153,18 @@ impl Checker {
     }
 
     // Go: checker/nodebuilderimpl.go:1706 symbolToTypeParameterDeclarations
-    pub fn symbol_to_type_parameter_declarations(&mut self, b: &Nb, symbol: SymbolId) -> Vec<Node> {
+    pub fn symbol_to_type_parameter_declarations(
+        &mut self,
+        b: &Nb<'a>,
+        symbol: SymbolId,
+    ) -> Vec<Node> {
         self.type_parameters_to_type_parameter_declarations(b, symbol)
     }
 
     // Go: checker/nodebuilderimpl.go:1710 typeParametersToTypeParameterDeclarations
     pub fn type_parameters_to_type_parameter_declarations(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         symbol: SymbolId,
     ) -> Vec<Node> {
         let target_symbol = self.get_target_symbol(symbol);
@@ -1208,7 +1211,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1740 symbolToParameterDeclaration
     pub fn symbol_to_parameter_declaration(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         parameter_symbol: SymbolId,
         preserve_modifier_flags: bool,
     ) -> Node {
@@ -1276,7 +1279,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1777 parameterToParameterDeclarationName
     pub(crate) fn parameter_to_parameter_declaration_name(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         parameter_symbol: SymbolId,
         parameter_declaration: Node,
     ) -> Node {
@@ -1309,7 +1312,7 @@ impl Checker {
     // `b.cloneBindingName`. Here the visitor is built per call, because its
     // callback needs `&mut self`. The checker and `b` travel in the visitor
     // `ctx`.
-    fn clone_binding_name(&mut self, b: &Nb, node: Node) -> Node {
+    fn clone_binding_name(&mut self, b: &Nb<'a>, node: Node) -> Node {
         if is_computed_property_name(self.ast, node) && self.is_late_bindable_name(node) {
             let enclosing = nb_enclosing_declaration(b);
             self.track_computed_name(b, node.expression(self.ast), enclosing);
@@ -1352,7 +1355,7 @@ impl Checker {
     }
 
     // Go: checker/nodebuilderimpl.go:1825 serializeTypeForExpression
-    pub fn serialize_type_for_expression(&mut self, b: &Nb, expr: Node) -> Node {
+    pub fn serialize_type_for_expression(&mut self, b: &Nb<'a>, expr: Node) -> Node {
         // !!! TODO: shim, add node reuse
         let regular = self.get_regular_type_of_expression(expr);
         let widened = self.get_widened_type(regular);
@@ -1364,7 +1367,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1831 serializeInferredReturnTypeForSignature
     fn serialize_inferred_return_type_for_signature(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         signature: SignatureId,
         return_type: TypeId,
     ) -> Node {
@@ -1398,7 +1401,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1851 typePredicateToTypePredicateNodeHelper
     fn type_predicate_to_type_predicate_node_helper(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         type_predicate: TypePredicateId,
     ) -> Node {
         let e = nb_e(b);
@@ -1432,7 +1435,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:1878 signatureToSignatureDeclarationHelper
     pub fn signature_to_signature_declaration_helper(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         signature: SignatureId,
         kind: SyntaxKind,
         options: Option<&SignatureToSignatureDeclarationOptions>,
@@ -1800,7 +1803,7 @@ impl Checker {
     }
 
     // Go: checker/nodebuilderimpl.go:2086 tryGetThisParameterDeclaration
-    fn try_get_this_parameter_declaration(&mut self, b: &Nb, signature: SignatureId) -> Node {
+    fn try_get_this_parameter_declaration(&mut self, b: &Nb<'a>, signature: SignatureId) -> Node {
         let this_parameter = self.sig(signature).this_parameter;
         if this_parameter.is_some() {
             return self.symbol_to_parameter_declaration(b, this_parameter, false);
@@ -1815,7 +1818,7 @@ impl Checker {
     // `Option` so the Go `pt = nil` step has a value.
     pub fn serialize_return_type_for_signature(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         signature: SignatureId,
         try_reuse: bool,
     ) -> Node {
@@ -1917,7 +1920,7 @@ impl Checker {
     }
 
     // Go: checker/nodebuilderimpl.go:2164 isTriviallySerializableComputedName
-    fn is_trivially_serializable_computed_name(&mut self, b: &Nb, e: Node) -> bool {
+    fn is_trivially_serializable_computed_name(&mut self, b: &Nb<'a>, e: Node) -> bool {
         let shape_good = e.is_some()
             && e.name(self.ast).is_some()
             && is_computed_property_name(self.ast, e.name(self.ast))
@@ -1939,7 +1942,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:2172 indexInfoToObjectComputedNamesOrSignatureDeclaration
     pub fn index_info_to_object_computed_names_or_signature_declaration(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         index_info: IndexInfoId,
         type_node: Node,
     ) -> Vec<Node> {
@@ -2023,7 +2026,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:2223 indexInfoToIndexSignatureDeclarationHelper
     pub fn index_info_to_index_signature_declaration_helper(
         &mut self,
-        b: &Nb,
+        b: &Nb<'a>,
         index_info: IndexInfoId,
         mut type_node: Node,
     ) -> Node {

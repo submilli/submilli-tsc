@@ -21,7 +21,6 @@ pub mod util;
 
 pub use compare::*;
 pub use entrypoint_ending::*;
-pub use host::ProgramHost;
 pub use preferences::*;
 pub use specifiers::*;
 pub use types::*;

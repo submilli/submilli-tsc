@@ -1270,7 +1270,7 @@ pub fn get_range_of_token_at_position(ast: &Ast, source_file: Node, pos: i32) ->
 
 // Go: scanner/scanner.go:2525 GetTokenPosOfNode
 pub fn get_token_pos_of_node(
-    ast: &'static Ast,
+    ast: &Ast,
     node: Node,
     source_file: Node,
     include_js_doc: bool,
@@ -4542,7 +4542,7 @@ mod position_panic_tests {
     // Go, not with a Rust index panic.
     #[test]
     fn a_position_out_of_the_text_panics_as_go() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let text = "let a = 1;\nlet é = 2;\n";
         let file = parse_source_file(
             ast,

@@ -142,9 +142,9 @@ impl ParseDiagnostics {
 // field; p5 `override_parent_in_immediate_children` uses `current_parent`
 // directly. `store` is the node store of the file (Go has no store).
 pub struct Parser<'a> {
-    pub(crate) ast: &'static Ast,
+    pub(crate) ast: &'a Ast,
     pub scanner: Scanner<'a>,
-    pub factory: NodeFactory,
+    pub factory: NodeFactory<'a>,
 
     pub opts: SourceFileParseOptions,
     /// The text of the parsed file. The parse borrows it (textleak1): the
@@ -194,7 +194,7 @@ pub struct Parser<'a> {
 // PORT: Go keeps parsers in a `sync.Pool` (`getParser`/`putParser`). A new
 // parser is made for each parse here.
 #[must_use]
-pub fn new_parser<'a>(ast: &'static Ast) -> Parser<'a> {
+pub fn new_parser<'a>(ast: &'a Ast) -> Parser<'a> {
     let mut res = Parser {
         ast,
         scanner: new_scanner(),
@@ -264,7 +264,7 @@ pub fn is_missing_node_list(ast: &Ast, list: NodeList) -> bool {
 // it while it runs.
 #[must_use]
 pub fn parse_source_file(
-    ast: &'static Ast,
+    ast: &Ast,
     opts: &SourceFileParseOptions,
     source_text: impl Into<FileText>,
     script_kind: ScriptKind,
@@ -312,7 +312,7 @@ pub struct DetachedParse {
 // order, so a worker parse gets its id only when the loader asks for it.
 #[must_use]
 pub fn parse_source_file_detached(
-    ast: &'static Ast,
+    ast: &Ast,
     job: usize,
     opts: &SourceFileParseOptions,
     source_text: impl Into<FileText>,
@@ -325,7 +325,7 @@ pub fn parse_source_file_detached(
 /// its nodes are on this thread.
 #[must_use]
 pub fn parse_source_file_detached_reading<R>(
-    ast: &'static Ast,
+    ast: &Ast,
     job: usize,
     opts: &SourceFileParseOptions,
     source_text: impl Into<FileText>,
@@ -2193,7 +2193,7 @@ mod debug_site_tests {
     // `debug.Assert(p.parsingContexts != 0, "Missing parsing context")`.
     #[test]
     fn missing_parsing_context_is_a_go_debug_failure() {
-        let ast = Ast::registry();
+        let ast = &Ast::new();
         let text = go_panic_text(|| {
             new_parser(ast).is_in_some_parsing_context();
         });

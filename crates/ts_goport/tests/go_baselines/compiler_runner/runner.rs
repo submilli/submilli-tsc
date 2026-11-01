@@ -274,7 +274,7 @@ pub fn get_compiler_file_based_test(filename: &str) -> CompilerFileBasedTest {
 }
 
 // Go: compiler_runner.go:209 compilerTest
-pub struct CompilerTest {
+pub struct CompilerTest<'a> {
     pub test_name: String,
     pub filename: String,
     pub basename: String,
@@ -282,7 +282,7 @@ pub struct CompilerTest {
     pub current_directory: String,
     pub options: CompilerOptions,
     pub harness_options: HarnessOptions,
-    pub result: CompilationResult,
+    pub result: CompilationResult<'a>,
     pub to_be_compiled: Vec<TestFile>, // equivalent to the files that will be passed on the command line
     pub other_files: Vec<TestFile>, // equivalent to other files on the file system not directly passed to the compiler (ie things that are referenced by other files)
 }
@@ -380,46 +380,43 @@ pub fn precompute_options(inputs: &CompilerTestInputs) -> TestOptions {
 }
 
 // Go: compiler_runner.go:229 newCompilerTest (CompileFiles and the result)
-pub fn new_compiler_test(
-    ast: &'static Ast,
+pub fn new_compiler_test<R>(
     test_name: &str,
     filename: &str,
     inputs: CompilerTestInputs,
     named_configuration: Option<&NamedTestConfiguration>,
-) -> CompilerTest {
+    body: impl FnOnce(CompilerTest<'_>) -> R,
+) -> R {
     let basename = get_base_file_name(filename);
     let configured_name = configured_name(
         filename,
         named_configuration.map(|named| named.name.as_str()),
     );
 
-    let result = compile_files(
-        ast,
+    compile_files(
         &inputs.to_be_compiled,
         &inputs.other_files,
         inputs.harness_config.as_ref(),
         &inputs.current_directory,
         &inputs.symlinks,
-    );
-
-    // PORT: Go baselines the transformed text of a content-mapped file here
-    // (compiler_runner.go:350, tsgo#4712); DEL-001 deleted the content
-    // mappers.
-    let to_be_compiled = inputs.to_be_compiled;
-    let other_files = inputs.other_files;
-
-    CompilerTest {
-        test_name: test_name.to_string(),
-        filename: filename.to_string(),
-        basename,
-        configured_name,
-        current_directory: inputs.current_directory,
-        options: result.options.clone(),
-        harness_options: result.harness_options.clone(),
-        result,
-        to_be_compiled,
-        other_files,
-    }
+        |result| {
+            // PORT: Go baselines the transformed text of a content-mapped file
+            // here (compiler_runner.go:350, tsgo#4712); DEL-001 deleted the
+            // content mappers.
+            body(CompilerTest {
+                test_name: test_name.to_string(),
+                filename: filename.to_string(),
+                basename,
+                configured_name,
+                current_directory: inputs.current_directory.clone(),
+                options: result.options.clone(),
+                harness_options: result.harness_options.clone(),
+                result,
+                to_be_compiled: inputs.to_be_compiled.clone(),
+                other_files: inputs.other_files.clone(),
+            })
+        },
+    )
 }
 
 // Go: compiler_runner.go:522 createHarnessTestFile
@@ -481,7 +478,7 @@ pub fn run_subtest(
     report(kind, outcome);
 }
 
-impl CompilerTest {
+impl CompilerTest<'_> {
     fn header(&self, is_submodule: bool) -> String {
         let test_data = baseline::test_data_path();
         let mut header_components = get_path_components_relative_to(
@@ -496,13 +493,7 @@ impl CompilerTest {
     }
 
     // Go: compiler_runner.go:341 verifyDiagnostics
-    pub fn verify_diagnostics(
-        &self,
-        ast: &Ast,
-        report: Report<'_>,
-        suite_name: &str,
-        is_submodule: bool,
-    ) {
+    pub fn verify_diagnostics(&self, report: Report<'_>, suite_name: &str, is_submodule: bool) {
         run_subtest(
             report,
             "error",
@@ -511,7 +502,7 @@ impl CompilerTest {
                 self.filename
             ),
             || {
-                let _scope = self.result.enter();
+                self.result.enter();
                 let files: Vec<TestFile> = self
                     .to_be_compiled
                     .iter()
@@ -523,7 +514,7 @@ impl CompilerTest {
                 // their diagnostics here (tsgo#4712); DEL-001 deleted the
                 // content mappers.
                 tsbaseline::do_error_baseline(
-                    ast,
+                    self.result.program.ast(),
                     &self.configured_name,
                     &files,
                     &diagnostics,
@@ -551,7 +542,6 @@ impl CompilerTest {
     // Go: compiler_runner.go:479 verifyTypesAndSymbols
     pub fn verify_types_and_symbols(
         &self,
-        ast: &'static Ast,
         report: Report<'_>,
         suite_name: &str,
         is_submodule: bool,
@@ -560,7 +550,7 @@ impl CompilerTest {
         if no_types_and_symbols {
             return;
         }
-        let _scope = self.result.enter();
+        self.result.enter();
         let all_files: Vec<TestFile> = self
             .to_be_compiled
             .iter()
@@ -568,7 +558,7 @@ impl CompilerTest {
             .filter(|f| {
                 // ts#64159 (compiler_runner.go:488)
                 tsprogram::get_source_file(
-                    ast,
+                    self.result.program,
                     &to_rooted_path(&f.unit_name, &self.current_directory),
                 )
                 .is_some()
@@ -578,7 +568,7 @@ impl CompilerTest {
 
         let header = self.header(is_submodule);
         let results = tsbaseline::do_type_and_symbol_baseline(
-            ast,
+            &mut self.result.pool.borrow_mut(),
             &self.configured_name,
             &header,
             &all_files,
@@ -638,12 +628,13 @@ impl CompilerTest {
     }
 
     // Go: compiler_runner.go:529 verifyUnionOrdering
-    pub fn verify_union_ordering(&self, ast: &'static Ast, report: Report<'_>) {
+    pub fn verify_union_ordering(&self, report: Report<'_>) {
         run_subtest(report, "unionordering", "Panic on union ordering", || {
-            let _scope = self.result.enter();
-            let failures: Vec<String> = tsprogram::for_each_checker_parallel(ast, |_, checker| {
-                check_union_ordering(checker)
-            })
+            self.result.enter();
+            let failures: Vec<String> = tsprogram::for_each_checker_parallel(
+                &mut self.result.pool.borrow_mut(),
+                |_, checker| check_union_ordering(checker),
+            )
             .into_iter()
             .flatten()
             .collect();
@@ -656,15 +647,20 @@ impl CompilerTest {
     }
 
     // Go: compiler_runner.go:554 verifyParentPointers
-    pub fn verify_parent_pointers(&self, ast: &Ast, report: Report<'_>) {
+    pub fn verify_parent_pointers(&self, report: Report<'_>) {
         run_subtest(
             report,
             "parentpointers",
             "Panic on source file parent pointers",
             || {
-                let _scope = self.result.enter();
-                for f in tsprogram::source_files(ast) {
-                    if tsprogram::is_source_file_default_library(&source_file_info(ast, f).path) {
+                self.result.enter();
+                let program = self.result.program;
+                let ast = program.ast();
+                for f in tsprogram::source_files(program) {
+                    if tsprogram::is_source_file_default_library(
+                        program,
+                        &source_file_info(ast, f).path,
+                    ) {
                         continue;
                     }
                     let mut parent = f;
@@ -931,7 +927,7 @@ pub fn enumerate_config_cases(
 // PORT: the child side of one case. Each Go subtest reports through
 // `report`; `compile` is the Go test itself (its `RecoverAndFail` covers
 // `newCompilerTest`), and `config` reports a skipped configuration.
-pub fn run_single_config_test(ast: &'static Ast, case: &ConfigCase, report: Report<'_>) {
+pub fn run_single_config_test(case: &ConfigCase, report: Report<'_>) {
     let test = get_compiler_file_based_test(&case.filename);
     let config = match &case.configuration {
         Some(name) => {
@@ -951,6 +947,7 @@ pub fn run_single_config_test(ast: &'static Ast, case: &ConfigCase, report: Repo
         None => None,
     };
 
+    let mut compile_passed = false;
     let compiled = catch_unwind(AssertUnwindSafe(|| {
         let payload = make_units_from_test(&test.content, &test.filename);
         let inputs = new_compiler_test_inputs(payload, config.as_ref());
@@ -960,24 +957,35 @@ pub fn run_single_config_test(ast: &'static Ast, case: &ConfigCase, report: Repo
         if let Some(unsupported) = skip_unsupported_compiler_options(&precompute_options(&inputs)) {
             return Err(unsupported);
         }
-        Ok(new_compiler_test(
-            ast,
+        new_compiler_test(
             &case.test_name,
             &test.filename,
             inputs,
             config.as_ref(),
-        ))
+            |compiler_test| {
+                compile_passed = true;
+                report("compile", Outcome::Pass);
+                let suite = case.suite;
+                let is_submodule = case.is_submodule;
+                compiler_test.verify_diagnostics(report, suite, is_submodule);
+                compiler_test.verify_types_and_symbols(report, suite, is_submodule);
+                compiler_test.verify_module_resolution(report, suite, is_submodule);
+                compiler_test.verify_union_ordering(report);
+                compiler_test.verify_parent_pointers(report);
+            },
+        );
+        Ok(())
     }));
-    let compiler_test = match compiled {
-        Ok(Ok(compiler_test)) => compiler_test,
+    match compiled {
+        Ok(Ok(())) => {}
         Ok(Err(UnsupportedCompilerOptions::Skip(skip_message))) => {
             report("config", Outcome::Skip(skip_message));
-            return;
         }
         Ok(Err(UnsupportedCompilerOptions::Fail(message))) => {
             report("compile", Outcome::Fail(message));
-            return;
         }
+        // A subtest catches its own panics, so this one is outside of them.
+        Err(payload) if compile_passed => std::panic::resume_unwind(payload),
         Err(payload) => {
             if let Some(skip) = payload.downcast_ref::<SkipPayload>() {
                 report("config", Outcome::Skip(skip.0.clone()));
@@ -991,16 +999,6 @@ pub fn run_single_config_test(ast: &'static Ast, case: &ConfigCase, report: Repo
                     )),
                 );
             }
-            return;
         }
-    };
-    report("compile", Outcome::Pass);
-
-    let suite = case.suite;
-    let is_submodule = case.is_submodule;
-    compiler_test.verify_diagnostics(ast, report, suite, is_submodule);
-    compiler_test.verify_types_and_symbols(ast, report, suite, is_submodule);
-    compiler_test.verify_module_resolution(report, suite, is_submodule);
-    compiler_test.verify_union_ordering(ast, report);
-    compiler_test.verify_parent_pointers(ast, report);
+    }
 }

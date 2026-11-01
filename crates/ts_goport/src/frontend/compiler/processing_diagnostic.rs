@@ -45,7 +45,7 @@ pub struct IncludeExplainingDiagnostic {
 
 impl ProcessingDiagnostic {
     // Go: processingDiagnostic.go:43 (*processingDiagnostic).toDiagnostic
-    pub fn to_diagnostic(&self, ast: &Ast, program: &NewProgram) -> Diagnostic {
+    pub fn to_diagnostic(&self, ast: &Ast, program: &Program) -> Diagnostic {
         match self.kind {
             ProcessingDiagnosticKind::UNKNOWN_REFERENCE => {
                 let r = self.as_file_include_reason();
@@ -112,7 +112,7 @@ impl ProcessingDiagnostic {
     }
 
     // Go: processingDiagnostic.go:70 (*processingDiagnostic).createDiagnosticExplainingFile
-    pub fn create_diagnostic_explaining_file(&self, ast: &Ast, program: &NewProgram) -> Diagnostic {
+    pub fn create_diagnostic_explaining_file(&self, ast: &Ast, program: &Program) -> Diagnostic {
         let diag = self.as_include_explaining_diagnostic();
         // PORT: Go nil slices are `None`, so the `!= nil` checks stay exact.
         let mut include_details: Option<Vec<Diagnostic>> = None;

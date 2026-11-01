@@ -4,7 +4,7 @@
 
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/flow.go:1876 getReferenceRoot
     // PERF: chkA. The parent, its kind and its operator are read once
     // (`node_parent_and_kind`).

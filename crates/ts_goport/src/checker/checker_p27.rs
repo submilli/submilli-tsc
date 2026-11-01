@@ -8,7 +8,7 @@ use crate::jsnum::Number;
 use crate::prelude::*;
 use smallvec::SmallVec;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:24716 isVariadicTupleElement
     pub fn is_variadic_tuple_element(&mut self, node: Node) -> bool {
         self.get_tuple_element_flags(node)
@@ -1055,7 +1055,7 @@ impl Checker {
             }
             return self.global_array_type;
         }
-        let key = get_tuple_key(element_infos, readonly);
+        let key = get_tuple_key(self.ast, element_infos, readonly);
         let mut t = self.tuple_types.get(&key).copied().unwrap_or_default();
         if t.is_nil() {
             t = self.create_tuple_target_type(element_infos, readonly);
@@ -1578,7 +1578,7 @@ fn for_each_conditional_flow_step(ast: &Ast, node: Node, mut f: impl FnMut(FlowS
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // PERF: always inlined. A `data` built before the call is still copied
     // into the slot with a 168-byte `memcpy`, so the hot constructors call
     // `new_type_with` and build their data in its closure.

@@ -258,7 +258,7 @@ pub struct InferenceTypeMapper {
     pub fixing: bool,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     /// Pushes a mapper into the arena. Go allocates with `&XxxTypeMapper{}`.
     ///
     /// PERF: this and the small `new_*_type_mapper` constructors that call it

@@ -16,7 +16,7 @@ pub struct EnteredExpression {
     save_current_node: Node,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:7751 checkExpression
     pub fn check_expression(&mut self, node: Node) -> TypeId {
         self.check_expression_ex(node, CheckMode::NORMAL)
@@ -958,7 +958,7 @@ pub fn is_spread_into_call_or_new(ast: &Ast, node: Node) -> bool {
     is_spread_element(ast, parent) && is_call_or_new_expression(ast, parent.parent(ast))
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/checker.go:8320 checkQualifiedName
     pub fn check_qualified_name(&mut self, node: Node, check_mode: CheckMode) -> TypeId {
         let left = node.left(self.ast);

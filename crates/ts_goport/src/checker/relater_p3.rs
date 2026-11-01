@@ -5,7 +5,7 @@ use crate::prelude::*;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:1860 getNameableDeclarationAtPosition
     pub fn get_nameable_declaration_at_position(
         &mut self,
@@ -1420,7 +1420,7 @@ impl Relater {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:2600 getRelater
     // PORT: perf. The pool head and `next` are moved out, not cloned. Go
     // leaves `r.next` set while `r` is in use; nothing reads it then, and
@@ -1488,7 +1488,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:2622 isRelatedToSimple
     pub fn is_related_to_simple(
         &mut self,
@@ -2180,8 +2180,7 @@ type T9 = Uppercase<string>;
     /// every template that matches the string.
     #[test]
     fn template_candidates_are_the_templates_that_pass_the_end_test() {
-        let ast = Ast::registry();
-        with_alias_types(ast, SOURCE, |c, types| {
+        with_alias_types(SOURCE, |c, types| {
             let strings: Vec<TypeId> = types
                 .iter()
                 .copied()

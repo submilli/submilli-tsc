@@ -2,7 +2,7 @@
 //! typeToTypeNode and the small node helpers that follow it.
 //!
 //! Relater pattern (printer plan contract item 8): NodeBuilderImpl methods are
-//! `impl Checker` methods that take `b: &Rc<RefCell<NodeBuilderImpl>>`. No
+//! `impl Checker` methods that take `b: &Rc<RefCell<NodeBuilderImpl<'a>>>`. No
 //! `RefCell` borrow is held across a Checker call.
 
 use crate::prelude::*;
@@ -13,36 +13,37 @@ use crate::printer::{EmitContext, EmitFlags};
 // for a caller that keeps it across a Checker call. The field readers borrow
 // `b`, then `b.ctx`, in one expression (Go `b.ctx.<field>`; nbctx1: no `Rc`
 // clone).
-fn nb_ctx(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<RefCell<NodeBuilderContext>> {
+fn nb_ctx(b: &Rc<RefCell<NodeBuilderImpl<'_>>>) -> Rc<RefCell<NodeBuilderContext>> {
     b.borrow().ctx.clone()
 }
 
-fn nb_e(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<EmitContext> {
+fn nb_e<'a>(b: &Rc<RefCell<NodeBuilderImpl<'a>>>) -> Rc<EmitContext<'a>> {
     b.borrow().e.clone()
 }
 
-fn nb_tracker(b: &Rc<RefCell<NodeBuilderImpl>>) -> Rc<dyn SymbolTracker> {
+fn nb_tracker(b: &Rc<RefCell<NodeBuilderImpl<'_>>>) -> Rc<dyn SymbolTracker> {
     b.borrow().ctx.borrow().tracker.clone()
 }
 
-fn nb_flags(b: &Rc<RefCell<NodeBuilderImpl>>) -> NodeBuilderFlags {
+fn nb_flags(b: &Rc<RefCell<NodeBuilderImpl<'_>>>) -> NodeBuilderFlags {
     b.borrow().ctx.borrow().flags
 }
 
-fn nb_add_length(b: &Rc<RefCell<NodeBuilderImpl>>, n: i32) {
+fn nb_add_length(b: &Rc<RefCell<NodeBuilderImpl<'_>>>, n: i32) {
     b.borrow().ctx.borrow_mut().approximate_length += n;
 }
 
 /// Go `transform func(b *NodeBuilderImpl, t *Type) *ast.TypeNode`.
-pub type NodeBuilderTypeTransform = fn(&mut Checker, &Rc<RefCell<NodeBuilderImpl>>, TypeId) -> Node;
+pub type NodeBuilderTypeTransform<'a> =
+    fn(&mut Checker<'a>, &Rc<RefCell<NodeBuilderImpl<'a>>>, TypeId) -> Node;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/nodebuilderimpl.go:3247 visitAndTransformType
     pub fn visit_and_transform_type(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         t: TypeId,
-        transform: NodeBuilderTypeTransform,
+        transform: NodeBuilderTypeTransform<'a>,
     ) -> Node {
         // ts#63969 (Go N' nodebuilderimpl.go:3213): past the truncation length,
         // elide before the declared type cache can clone a cached node.
@@ -80,14 +81,14 @@ impl Checker {
             Some(CompositeSymbolIdentity {
                 is_constructor_node: false,
                 symbol_id: 0,
-                node_id: get_node_id(self.ty(t).as_type_reference().node),
+                node_id: get_node_id(self.ast, self.ty(t).as_type_reference().node),
             })
         } else if t_flags.intersects(TypeFlags::CONDITIONAL) {
             let root_node = self.ty(t).as_conditional_type().root.borrow().node;
             Some(CompositeSymbolIdentity {
                 is_constructor_node: false,
                 symbol_id: 0,
-                node_id: get_node_id(root_node),
+                node_id: get_node_id(self.ast, root_node),
             })
         } else if t_symbol.is_some() {
             Some(CompositeSymbolIdentity {
@@ -161,7 +162,7 @@ impl Checker {
             let origin = CompositeSymbolIdentity {
                 is_constructor_node: false,
                 symbol_id: 0,
-                node_id: get_node_id(declaration),
+                node_id: get_node_id(self.ast, declaration),
             };
             let depth = ctx.borrow().symbol_depth.get(&origin).copied().unwrap_or(0);
             if depth >= 100 {
@@ -255,7 +256,7 @@ impl Checker {
     }
 
     // Go: checker/nodebuilderimpl.go:3371 typeToTypeNode
-    pub fn type_to_type_node(&mut self, b: &Rc<RefCell<NodeBuilderImpl>>, t: TypeId) -> Node {
+    pub fn type_to_type_node(&mut self, b: &Rc<RefCell<NodeBuilderImpl<'a>>>, t: TypeId) -> Node {
         // PORT: Go uses two defers (typeStack pop after the push in the body,
         // and depth-- in the alias branch). The body reports whether it pushed
         // and whether it took the depth++ path, and the deferred work runs
@@ -278,7 +279,7 @@ impl Checker {
     // the Go defers can run in `type_to_type_node`.
     fn type_to_type_node_body(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         mut t: TypeId,
         pushed: &mut bool,
         depth_incremented: &mut bool,
@@ -800,14 +801,18 @@ impl Checker {
 
     // Go: checker/nodebuilderimpl.go:3694 newStringLiteral
     // PORT: named `nb_new_string_literal` so it does not read like a factory call.
-    pub fn nb_new_string_literal(&mut self, b: &Rc<RefCell<NodeBuilderImpl>>, text: &str) -> Node {
+    pub fn nb_new_string_literal(
+        &mut self,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
+        text: &str,
+    ) -> Node {
         self.nb_new_string_literal_ex(b, text, false /*isSingleQuote*/)
     }
 
     // Go: checker/nodebuilderimpl.go:3698 newStringLiteralEx
     pub fn nb_new_string_literal_ex(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         text: &str,
         is_single_quote: bool,
     ) -> Node {
@@ -827,7 +832,7 @@ impl Checker {
     // PORT: a method on TypeAlias in Go; here a Checker method that takes the alias.
     pub fn type_alias_to_type_reference_node(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         alias: &TypeAlias,
     ) -> Node {
         let name = self.symbol_to_entity_name_node(b, alias.symbol());
@@ -841,7 +846,7 @@ impl Checker {
     // PORT: named `nb_new_identifier` so it does not read like a factory call.
     pub fn nb_new_identifier(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         text: &str,
         symbol: SymbolId,
     ) -> Node {
@@ -856,7 +861,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:3721 createAccessExpression
     pub fn create_access_expression(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         node: Node,
     ) -> Node {
         let e = nb_e(b);
@@ -882,7 +887,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:3732 createExpressionWithTypeArguments
     pub fn create_expression_with_type_arguments(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         expr: Node,
         type_arguments: NodeList,
     ) -> Node {
@@ -897,7 +902,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:3739 lookupInstantiatedTypeArgumentNodes
     pub fn lookup_instantiated_type_argument_nodes(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         chain: &[SymbolId],
         index: usize,
     ) -> NodeList {
@@ -942,7 +947,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:3766 lookupExpressionChainTypeArgumentNodes
     pub fn lookup_expression_chain_type_argument_nodes(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         chain: &[SymbolId],
         index: usize,
     ) -> NodeList {
@@ -977,7 +982,7 @@ impl Checker {
     // Go: checker/nodebuilderimpl.go:3786 shouldWriteTypeParametersInQualifiedName
     pub fn should_write_type_parameters_in_qualified_name(
         &mut self,
-        b: &Rc<RefCell<NodeBuilderImpl>>,
+        b: &Rc<RefCell<NodeBuilderImpl<'a>>>,
         chain: &[SymbolId],
         index: usize,
     ) -> bool {

@@ -16,7 +16,7 @@ use crate::prelude::*;
 // Expressions
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer/printer.go:2475 emitKeywordExpression
     pub(crate) fn emit_keyword_expression(&mut self, node: Node) {
         self.emit_keyword_node(node);
@@ -1214,7 +1214,7 @@ impl Printer {
 // Misc
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer/printer.go:3350 emitTemplateSpan
     pub(crate) fn emit_template_span(&mut self, node: Node) {
         let state = self.enter_node(node);
@@ -1240,7 +1240,7 @@ impl Printer {
 // Statements
 //
 
-impl Printer {
+impl<'a> Printer<'a> {
     // Go: printer/printer.go:3371 isEmptyBlock
     pub(crate) fn is_empty_block(&self, block: Node, statements: NodeList) -> bool {
         statements.nodes(self.ast).is_empty()

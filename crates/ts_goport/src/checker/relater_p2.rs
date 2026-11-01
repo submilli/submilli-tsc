@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/relater.go:909 findBestTypeForInvokable
     pub fn find_best_type_for_invokable(
         &mut self,
@@ -293,7 +293,7 @@ impl<'a> Discriminator for TypeDiscriminator<'a> {
     }
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Keep this up-to-date with the same logic within `getApparentTypeOfContextualType`, since they should behave similarly
     // Go: checker/relater.go:1055 findMatchingDiscriminantType
     pub fn find_matching_discriminant_type(
@@ -348,10 +348,10 @@ impl Checker {
 
     // Go: checker/relater.go:1080 isDiscriminantProperty
     // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn is_discriminant_property<'a>(
+    pub fn is_discriminant_property<'t>(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'a>>,
+        name: impl Into<TableKey<'t>>,
     ) -> bool {
         self.is_discriminant_property_key(t, name.into())
     }

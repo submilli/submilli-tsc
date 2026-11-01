@@ -1,6 +1,6 @@
 use crate::prelude::*;
 
-impl Checker {
+impl<'a> Checker<'a> {
     // Go: checker/jsdoc.go:10 checkUnmatchedJSDocParameters
     pub fn check_unmatched_js_doc_parameters(&mut self, node: Node) {
         // PERF: most JSDoc has no parameter tag. Skip the lazy JSDoc parse
@@ -104,7 +104,7 @@ fn may_have_js_doc_parameter_tag(ast: &Ast, node: Node) -> bool {
 }
 
 // Go: checker/jsdoc.go:87 getAllJSDocTags
-pub fn get_all_js_doc_tags(ast: &'static Ast, node: Node) -> Vec<Node> {
+pub fn get_all_js_doc_tags(ast: &Ast, node: Node) -> Vec<Node> {
     if !node.flags(ast).intersects(NodeFlags::JS_DOC) {
         let mut current = node;
         while current.is_some() {
