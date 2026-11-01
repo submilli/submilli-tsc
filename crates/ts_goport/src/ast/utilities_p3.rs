@@ -201,7 +201,7 @@ fn is_js_doc_link_like_kind(kind: SyntaxKind) -> bool {
 
 /// `is_expression_node` on the view of the node.
 // PERF: noderef1 G1. The node and its parents are read through views
-// (`NodeRef`): one registry lookup per node, not one per field read.
+// (`NodeRef`): one block lookup per node, not one per field read.
 pub fn is_expression_node_ref(ast: &Ast, node: NodeRef) -> bool {
     match node.kind(ast) {
         SyntaxKind::SuperKeyword
@@ -344,7 +344,7 @@ pub fn is_in_expression_context_of(ast: &Ast, node: Node, parent: NodeRef) -> bo
 
 // Go: ast/utilities.go:2110 IsPartOfTypeNode
 // PERF: noderef1 G2. The node and its parents are read through views
-// (`NodeRef`): one registry lookup for the node, none for a parent in its
+// (`NodeRef`): one block lookup for the node, none for a parent in its
 // store.
 pub fn is_part_of_type_node(ast: &Ast, node: Node) -> bool {
     let node = NodeRef::new(ast, node);
@@ -355,7 +355,7 @@ pub fn is_part_of_type_node(ast: &Ast, node: Node) -> bool {
 /// has read already.
 // PERF: deferbody1. `for_each_yield_expression` reads the kind of each node
 // it walks; Go `IsPartOfTypeNode` reads the same `node.Kind` field again,
-// which here was one more registry lookup and kind load per node.
+// which here was one more block lookup and kind load per node.
 pub fn is_part_of_type_node_of(ast: &Ast, node: NodeRef, kind: SyntaxKind) -> bool {
     debug_assert_eq!(kind, node.kind(ast));
     if (kind as u16) >= (SyntaxKind::FIRST_TYPE_NODE as u16)
@@ -632,11 +632,11 @@ pub fn try_get_text_of_property_name(ast: &Ast, name: Node) -> (String, bool) {
 
 // Go: ast/utilities.go:2262 TryGetTextOfPropertyName
 // PORT: Go returns the node's string with no copy. This borrows the
-// `'static` node text in the same way. `None` is Go's `"", false`.
+// node text in the same way. `None` is Go's `"", false`.
 // PERF: pathsdiag1. `for_each_property_assignment` reads the name of each
 // property it passes. An owned copy for each one was one malloc and free
 // per step of the O(N^2) `paths` diagnostics (Bun 0137).
-pub fn try_get_property_name_text(ast: &Ast, name: Node) -> Option<std::borrow::Cow<'static, str>> {
+pub fn try_get_property_name_text(ast: &Ast, name: Node) -> Option<std::borrow::Cow<'_, str>> {
     match name.kind(ast) {
         SyntaxKind::Identifier
         | SyntaxKind::PrivateIdentifier
@@ -1034,6 +1034,33 @@ fn get_module_instance_state_cached(
     result
 }
 
+/// The `NamedExports` arm of `get_module_instance_state_worker`. It is out of
+/// line because the iterator of an owned list would grow the frame of a
+/// recursion over the source (I-010).
+#[inline(never)]
+fn get_module_instance_state_of_named_exports(
+    ast: &Ast,
+    node: Node,
+    export_clause: Node,
+    ancestors: Ancestors,
+    walk: &mut ModuleInstanceWalk,
+) -> ModuleInstanceState {
+    let mut state = ModuleInstanceState::NON_INSTANTIATED;
+    let ancestors = walk.push_ancestor(ancestors, node, &mut true);
+    let ancestors = walk.push_ancestor(ancestors, export_clause, &mut true);
+    for specifier in export_clause.elements(ast) {
+        let specifier_state =
+            get_module_instance_state_for_alias_target(ast, specifier, ancestors, walk);
+        if specifier_state > state {
+            state = specifier_state;
+        }
+        if state == ModuleInstanceState::INSTANTIATED {
+            return state;
+        }
+    }
+    state
+}
+
 // Go: ast/utilities.go:2481 getModuleInstanceStateWorker
 fn get_module_instance_state_worker(
     ast: &Ast,
@@ -1062,20 +1089,13 @@ fn get_module_instance_state_worker(
                 && export_clause.is_some()
                 && export_clause.kind(ast) == SyntaxKind::NamedExports
             {
-                let mut state = ModuleInstanceState::NON_INSTANTIATED;
-                let ancestors = walk.push_ancestor(ancestors, node, &mut true);
-                let ancestors = walk.push_ancestor(ancestors, export_clause, &mut true);
-                for specifier in export_clause.elements(ast) {
-                    let specifier_state =
-                        get_module_instance_state_for_alias_target(ast, specifier, ancestors, walk);
-                    if specifier_state > state {
-                        state = specifier_state;
-                    }
-                    if state == ModuleInstanceState::INSTANTIATED {
-                        return state;
-                    }
-                }
-                return state;
+                return get_module_instance_state_of_named_exports(
+                    ast,
+                    node,
+                    export_clause,
+                    ancestors,
+                    walk,
+                );
             }
         }
         SyntaxKind::ModuleBlock => {

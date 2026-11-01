@@ -4,23 +4,6 @@ Defects found outside the current issue's scope. Each entry: ID, minimal
 repro, observed behavior, the pin's behavior, owning issue. The issue that
 fixes an entry removes it in the same change. IDs are never reused.
 
-## I-001 — Workspace tests race on the process-global node store
-
-- Repro: `cargo test --release --locked --workspace` on macOS (2026-10-28,
-  fork point `620020295`).
-- Observed: 11 tests fail with `another thread published node stores while
-  this thread built stores` (`crates/ts_goport/src/ast/store.rs:1352`) or
-  panics in `ast/fields.rs:41` and `ast/node.rs:2397` that follow from it,
-  in `format`, `ls`, `effect`, `api` and `tests/print_scope.rs`. All pass with
-  `--test-threads=1`.
-- Pin behavior: not applicable (the Go checker has no process-global node
-  store).
-- Owner: ARC-003 removes the global store. Until then `scripts/check.sh`
-  runs tests with one test thread (`RUST_TEST_THREADS=1`). DEL-001 deleted
-  the `format`, `ls` and `api` tests among them (and the twelfth, a
-  formatter test that read `checker.ts` from the Go checkout); DEL-002
-  deleted the `effect` ones.
-
 ## I-002 — Clippy does not lint the `go_baselines` test target
 
 - Repro: `cargo clippy --locked -p ts_goport --test go_baselines -- -D warnings`
@@ -150,6 +133,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   shapes of the depth table in `docs/work-items/ARC-010.md` overflow the same way,
   in their own recursions, at about 435,000 to 2,400,000 levels.
 - Pin behavior: Go grows its stack and has no such limit at this depth; not run.
+- After ARC-003 the limits moved up:
+  type literals pass 718,797 levels, where ARC-002 passed 440,320, and call chains
+  826,253 against 815,104, because the JSDoc reads left the recursive frame
+  (`check_source_element_js_doc`; `docs/work-items/ARC-003.md`). Nested namespaces
+  overflow at 1,200,000 levels, where the base overflowed at 1,002,500, in
+  `get_module_instance_state_cached`.
 - Owner: SAF-003, whose nesting limit keeps source below these depths (its
   acceptance has 20,000-deep type literals), with the checker's own bound in SAF-013.
   Both choose limits from frame sizes measured after ARC-010.

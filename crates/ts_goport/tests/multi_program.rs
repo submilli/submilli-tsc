@@ -105,17 +105,6 @@ fn programs_after_an_unrelated_program() {
     assert_new_c_error(&pair);
 }
 
-/// lsshells M3c: with `--owned-nodes` (a CLI process, where it is off by
-/// default, `ast::set_editor_process`), each parse of B keeps its nodes in its
-/// store until its publish makes them static. A and B still report like fresh
-/// runs.
-// PORT: no Go counterpart.
-#[test]
-fn owned_parses_report_like_fresh_runs() {
-    let pair = check_pair_with_args("owned-nodes", Some("edits/a.ts"), false, &["--owned-nodes"]);
-    assert_new_c_error(&pair);
-}
-
 /// With `--check-include-diagnostics` the driver checks the include processor
 /// diagnostics of each program against the frontend collection
 /// (`program::load_input_checked`).

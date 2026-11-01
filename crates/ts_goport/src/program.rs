@@ -19,8 +19,9 @@ use crate::frontend::parser::ExternalModuleIndicatorOptions;
 use crate::frontend::tspath;
 use crate::prelude::*;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ops::Deref;
-use std::sync::OnceLock;
+use std::rc::Rc;
 
 mod go_frontend;
 pub(crate) use go_frontend::{cached_lazy_js_doc, publish_program};
@@ -135,17 +136,16 @@ pub struct SourceFileInfo {
     pub type_reference_directives: Vec<FileReference>,
     pub lib_reference_directives: Vec<FileReference>,
     pub comment_directives: Vec<CommentDirective>,
-    // PERF: the diagnostic list borrows the parsed file of the Go frontend
-    // instead of copying it. The publish of the file keeps that parse for
-    // good (see `go_files_of_unpublished_stores`).
-    pub diagnostics: &'static [Diagnostic],
+    // PERF: the diagnostic list is shared with the parsed file of the Go
+    // frontend, not copied.
+    pub diagnostics: Rc<[Diagnostic]>,
     /// True when a JSDoc cache miss means "not parsed" (Go parses lazily).
     pub has_lazy_js_doc: bool,
     /// Go `ParseOptions().ExternalModuleIndicatorOptions`. With the name,
     /// path and script kind, the parse options that a lazy JSDoc parse
     /// reads (`resolve_lazy_js_doc`).
     external_module_indicator_options: ExternalModuleIndicatorOptions,
-    late: OnceLock<LateSourceFileInfo>,
+    late: OnceCell<LateSourceFileInfo>,
 }
 
 impl Deref for SourceFileInfo {
@@ -167,12 +167,8 @@ pub struct LateSourceFileInfo {
     pub ambient_module_names: Vec<String>,
     pub uses_uri_style_node_core_modules: Tristate,
     /// Go `SourceFile.jsdocCache`: parsed JSDoc nodes by host node.
-    pub jsdoc_cache: &'static FxHashMap<Node, Vec<Node>>,
+    pub jsdoc_cache: Rc<FxHashMap<Node, Vec<Node>>>,
 }
-
-/// The JSDoc cache of a file with no eager entries.
-static EMPTY_JSDOC_CACHE: FxHashMap<Node, Vec<Node>> =
-    FxHashMap::with_hasher(rustc_hash::FxBuildHasher);
 
 /// Gives the files of `ProgramFiles::by_path` their slots: a program file its
 /// position in the file order, and any other file the next slot after the
@@ -277,7 +273,7 @@ fn give_private_name_class_ids(ast: &Ast, symbols: &SymbolArena, files: &[Node])
 /// arena, and the arenas join the program's arena in file order, so the ids
 /// are those of a serial bind in file order.
 fn bind_files_last_queued_first(ast: &Ast, files: &[Node]) -> SymbolArena<'static> {
-    let mut bound: Vec<(BoundFile, SymbolArena<'static>)> = files
+    let mut bound: Vec<(BoundFile<'_>, SymbolArena<'static>)> = files
         .iter()
         .rev()
         .map(|&file| {
@@ -390,12 +386,12 @@ fn get_emit_syntax_for_usage_location_worker(
 /// Lazy JSDoc of `node` in `file`, whose info is `info` (Go
 /// `SourceFile.resolveJSDoc`). It needs no program: like Go's
 /// `SourceFile`, the file has its parser inputs.
-pub fn resolve_lazy_js_doc(
-    ast: &Ast,
+pub fn resolve_lazy_js_doc<'a>(
+    ast: &'a Ast,
     file: Node,
     info: &SourceFileInfo,
     node: Node,
-) -> &'static [Node] {
+) -> NodeSlice<'a> {
     go_frontend::resolve_lazy_js_doc(ast, file, info, node)
 }
 
@@ -463,20 +459,8 @@ pub fn load_input_checked(
     go_frontend::load_input(input, true)
 }
 
-/// Records a source file that this thread parsed outside a program load
-/// (test fixtures). When a publish reaches the file's store, the store gets
-/// the file's Go file (parser fields).
-pub fn note_parsed_source_file(ast: &Ast, file: &Rc<crate::frontend::parser::ParsedSourceFile>) {
-    go_frontend::note_parsed_source_file(ast, file);
-}
-
-/// Publishes this thread's unpublished stores with no program: the files
-/// that `note_parsed_source_file` recorded get their Go files, and other
-/// stores (config files) the name only. `cwd` is the current directory of the
-/// caller's host.
-pub fn publish_parsed_files(ast: &Ast, cwd: &str) {
-    go_frontend::publish_parsed_files(ast, cwd);
-}
+#[cfg(test)]
+pub(crate) use go_frontend::{go_files_of_built_stores, publish_built_stores};
 
 // Go: compiler/program.go:2157 ExplainFiles
 // ts#64159: Go takes the directory that the names are relative to, and tsc
@@ -1577,8 +1561,7 @@ mod tests {
             }
             result
         }
-        // The parsed files stay unpublished: the test reads them to its end
-        // (this thread holds the store build lock, `crate::test_lock`).
+        // The parsed files stay unpublished: the test reads them to its end.
         let parse = |name: &str| {
             let opts = SourceFileParseOptions {
                 file_name: name.to_string(),
@@ -1787,8 +1770,7 @@ mod tests {
             drop(pool);
             drop(program);
             // The entries that the arena gives the thread stay: aliases of
-            // static parsed nodes and node slices (`ast/synthetic.rs`
-            // "Owners").
+            // parsed nodes (`ast/synthetic.rs` "Owners").
             let released = crate::ast::synthetic_live_slot_count();
             assert!(
                 released < checked,

@@ -88,10 +88,10 @@ impl FileLike {
     }
 }
 
-/// The line map of a `FileLike`: the guard of a source file's map (it pins a
-/// freeable file version, lsshells M3b) or the map of an original text file.
+/// The line map of a `FileLike`: a source file's map or the map of an original
+/// text file.
 pub enum LineMapRef<'a> {
-    File(FileRef<[i32]>),
+    File(Rc<[i32]>),
     Original(&'a [i32]),
 }
 

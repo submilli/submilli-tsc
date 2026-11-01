@@ -28,3 +28,8 @@ workspace = true
 name = "go_baselines"
 path = "tests/go_baselines/main.rs"
 test = false
+
+[dev-dependencies]
+# `tests/program_drop.rs` counts the live heap; a counting allocator needs
+# `unsafe`, which this workspace forbids, so the test takes dhat's.
+dhat = "=0.3.3"

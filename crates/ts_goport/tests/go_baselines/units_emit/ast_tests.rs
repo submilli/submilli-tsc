@@ -2,8 +2,7 @@
 //! positionmap_test.go.
 
 use super::Subtests;
-use super::childprog::in_child;
-use super::parsetestutil::parse_type_script_published;
+use super::parsetestutil::load_type_script;
 use ts_goport::ast::{NodeVisitor, NodeVisitorHooks, compute_position_map, new_node_visitor};
 use ts_goport::diagnostics::Message;
 use ts_goport::frontend::core_ext::get_script_kind_from_file_name;
@@ -577,23 +576,19 @@ const DEEP_CLONE: &[(&str, &str, bool)] = &[
 ];
 
 // Go: ast/deepclone_test.go:25 TestDeepCloneNodeSanityCheck
-// PORT: runs in a child process, because the clone needs the parsed file
-// published (see `parse_type_script_published`).
 #[test]
 fn test_deep_clone_node_sanity_check() {
-    in_child(module_path!(), "test_deep_clone_node_sanity_check", || {
-        let ast = &Ast::new();
-        deep_clone_node_sanity_check(ast)
-    });
+    deep_clone_node_sanity_check();
 }
 
-fn deep_clone_node_sanity_check(ast: &Ast) {
+fn deep_clone_node_sanity_check() {
     let mut t = Subtests::new("TestDeepCloneNodeSanityCheck");
     for &(title, input, _jsx) in DEEP_CLONE {
         t.run(&format!("Clone {title}"), || {
-            let factory = NodeFactory::new(ast);
             // PORT: Go parses with `jsx` false for every row, as here.
-            let file = parse_type_script_published(ast, input);
+            let (program, file) = load_type_script(input);
+            let ast = program.ast();
+            let factory = NodeFactory::new(ast);
             let clone = factory.deep_clone_node(file);
 
             let mut work: Vec<NodeComparisonWorkItem> = vec![(file, clone)];

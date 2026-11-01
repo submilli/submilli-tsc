@@ -7,9 +7,8 @@
 //! (`escape_non_ascii_string` is `pub(crate)`). TestEscapeJsxAttributeString
 //! went with JSX (R-11, DEL-008).
 
-use super::childprog::in_child;
 use super::emittestutil::check_emit;
-use super::parsetestutil::{mark_synthetic_recursive, parse_type_script_published};
+use super::parsetestutil::{load_type_script, mark_synthetic_recursive};
 use super::{Subtests, assert_equal, must, nil};
 use ts_goport::prelude::*;
 use ts_goport::printer::CommentRange;
@@ -188,57 +187,39 @@ fn strip_non_null(ast: &Ast, emit_context: &Rc<EmitContext>, file: Node) -> Node
 }
 
 // Go: printer/printer_test.go:2466 TestNoTrailingCommaAfterTransform
-// PORT: this test and the two below run in a child process, because the
-// printer needs the parsed file published (see
-// `parse_type_script_published`).
 #[test]
 fn test_no_trailing_comma_after_transform() {
-    in_child(
-        module_path!(),
-        "test_no_trailing_comma_after_transform",
-        || {
-            let ast = &Ast::new();
-            let file = parse_type_script_published(ast, "[a!]");
-            let emit_context = new_emit_context(ast);
-            let file = strip_non_null(ast, &emit_context, file);
+    let (program, file) = load_type_script("[a!]");
+    let ast = program.ast();
+    let emit_context = new_emit_context(ast);
+    let file = strip_non_null(ast, &emit_context, file);
 
-            must(check_emit(ast, Some(emit_context), file, "[a];"));
-        },
-    );
+    must(check_emit(ast, Some(emit_context), file, "[a];"));
 }
 
 // Go: printer/printer_test.go:2487 TestTrailingCommaAfterTransform
 #[test]
 fn test_trailing_comma_after_transform() {
-    in_child(
-        module_path!(),
-        "test_trailing_comma_after_transform",
-        || {
-            let ast = &Ast::new();
-            let file = parse_type_script_published(ast, "[a!,]");
-            let emit_context = new_emit_context(ast);
-            let file = strip_non_null(ast, &emit_context, file);
+    let (program, file) = load_type_script("[a!,]");
+    let ast = program.ast();
+    let emit_context = new_emit_context(ast);
+    let file = strip_non_null(ast, &emit_context, file);
 
-            must(check_emit(ast, Some(emit_context), file, "[a,];"));
-        },
-    );
+    must(check_emit(ast, Some(emit_context), file, "[a,];"));
 }
 
 // PORT: Go `TestPartiallyEmittedExpression` (printer_test.go:2508) runs the
 // type eraser transform, which went with emit (DEL-003).
 
 // Go: printer/printer_test.go:2595 TestOmitTrailingSemicolon
-// PORT: runs in a child process, because the printer needs the parsed
-// files published (see `parse_type_script_published`).
 #[test]
 fn test_omit_trailing_semicolon() {
-    in_child(module_path!(), "test_omit_trailing_semicolon", || {
-        let ast = &Ast::new();
-        omit_trailing_semicolon(ast)
-    });
+    omit_trailing_semicolon();
 }
 
-fn omit_trailing_semicolon(ast: &Ast) {
+fn omit_trailing_semicolon() {
+    let (program, file) = load_type_script("interface I {}");
+    let ast = program.ast();
     let factory = NodeFactory::new_with_hooks(ast, NodeFactoryHooks::default());
     let method_signature = factory.new_method_signature_declaration(
         nil(), /*modifiers*/
@@ -248,7 +229,6 @@ fn omit_trailing_semicolon(ast: &Ast) {
         factory.new_node_list(&[]),
         factory.new_keyword_type_node(SyntaxKind::VoidKeyword),
     );
-    let file = parse_type_script_published(ast, "interface I {}");
 
     let mut default_printer = new_printer(
         ast,
@@ -275,7 +255,17 @@ fn omit_trailing_semicolon(ast: &Ast) {
     let got = omit_printer.emit(method_signature, file);
     assert_eq!(got, "m(): void", "omit Emit()");
 
-    let for_file = parse_type_script_published(ast, "for (;;) {}");
+    let (for_program, for_file) = load_type_script("for (;;) {}");
+    let mut omit_printer = new_printer(
+        for_program.ast(),
+        PrinterOptions {
+            new_line: NewLineKind::LF,
+            omit_trailing_semicolon: true,
+            ..Default::default()
+        },
+        PrintHandlers::default(),
+        None,
+    );
     let text = omit_printer.emit_source_file_exported(for_file);
     let got = text.strip_suffix('\n').unwrap_or(&text);
     assert_eq!(got, "for (;;) { }", "omit EmitSourceFile(for)");

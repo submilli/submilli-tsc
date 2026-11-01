@@ -14,7 +14,6 @@
 //! functions, so they are in `src/scanner_util/scanner_test.rs`.
 
 use super::Subtests;
-use super::childprog::in_child;
 use super::parsetestutil::{check_diagnostics, parse_type_script, parse_type_script_file};
 use super::{leak, must};
 use ts_goport::ast::{source_file_diagnostics, source_file_get_position_map};
@@ -22,7 +21,6 @@ use ts_goport::frontend::parser::{ParsedSourceFile, SourceFileParseOptions, pars
 use ts_goport::frontend::scanner::new_scanner;
 use ts_goport::frontend::tspath::Path;
 use ts_goport::prelude::*;
-use ts_goport::program::{note_parsed_source_file, publish_parsed_files};
 
 // Go `tryParseTypeArgumentsInExpression` (parser.go:5337): a JSON file has
 // the JavaScript context flag, so `f<x>(1)` is a comparison there.
@@ -395,17 +393,8 @@ fn test_text_of_js_doc_node_that_ends_inside_a_char() {
 // so the lazy parse is `program::resolve_lazy_js_doc`.
 #[test]
 fn test_lazy_js_doc_second_call_gives_the_same_nodes() {
-    in_child(
-        module_path!(),
-        "test_lazy_js_doc_second_call_gives_the_same_nodes",
-        || {
-            let ast = &Ast::new();
-            let file = Rc::new(parse_lazy_js_doc_file(ast));
-            note_parsed_source_file(ast, &file);
-            publish_parsed_files(ast, "/");
-            check_lazy_js_doc_calls(ast, file.root);
-        },
-    );
+    let (program, file) = super::parsetestutil::load_type_script(LAZY_JS_DOC_TEXT);
+    check_lazy_js_doc_calls(program.ast(), file);
 }
 
 // PORT: no Go counterpart. `test_lazy_js_doc_second_call_gives_the_same_nodes`
@@ -420,14 +409,16 @@ fn test_lazy_js_doc_before_publish_second_call_gives_the_same_nodes() {
 
 /// A TS file with one lazy JSDoc comment (on `f`) and one that the parser
 /// parses at once (on `g`, Go `withJSDoc`: it has `{@link}`).
+const LAZY_JS_DOC_TEXT: &str =
+    "/** Lazy. */\nfunction f() {}\n/** See {@link f}. */\nfunction g() {}\n";
+
 fn parse_lazy_js_doc_file(ast: &Ast) -> ParsedSourceFile {
-    let source_text = "/** Lazy. */\nfunction f() {}\n/** See {@link f}. */\nfunction g() {}\n";
     let opts = SourceFileParseOptions {
         file_name: "/index.ts".to_string(),
         path: Path("/index.ts".to_string()),
         ..Default::default()
     };
-    parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS)
+    parse_source_file(ast, &opts, LAZY_JS_DOC_TEXT, ScriptKind::TS)
 }
 
 fn check_lazy_js_doc_calls(ast: &Ast, file: Node) {

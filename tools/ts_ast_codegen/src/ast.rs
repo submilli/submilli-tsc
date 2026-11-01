@@ -590,7 +590,7 @@ impl<'a> AstGenerator<'a> {
     /// order, so `BoxedData::view` is a copy (astchunks2 probe).
     fn generate_data_enums(&self, output: &mut String) {
         output.push_str(
-            "/// The owning node data: one box per payload. Owned file versions (LSP)
+            "/// The owning node data: one box per payload. A store (`ast/store.rs`)
 /// and synthetic nodes keep their data in it. Readers match its `view`.
 #[derive(Clone, Debug)]
 #[repr(u8)]

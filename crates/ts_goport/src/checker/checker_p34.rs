@@ -1228,7 +1228,7 @@ impl<'a> Checker<'a> {
     // `getSymbolOfDeclaration` for a declaration, etc.
     // PERF: noderef1 G1. `node_ref`, `parent_ref` and `grand_parent_ref` are
     // views (`NodeRef`): the kind, parent and flags reads of this function
-    // and its predicates do one registry lookup for the node, none for a
+    // and its predicates do one block lookup for the node, none for a
     // parent in its store.
     // PERF: effinline1. Never inline: in the int98 PGO builds, PGO put a copy
     // of this body (about 17 KB hot) into the Effect rule

@@ -1440,7 +1440,7 @@ pub struct YieldExpressionData {
     pub expression: Option<NodeId>,
 }
 
-/// The owning node data: one box per payload. Owned file versions (LSP)
+/// The owning node data: one box per payload. A store (`ast/store.rs`)
 /// and synthetic nodes keep their data in it. Readers match its `view`.
 #[derive(Clone, Debug)]
 #[repr(u8)]

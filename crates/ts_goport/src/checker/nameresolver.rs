@@ -216,7 +216,7 @@ impl<'a> NameResolver<'a> {
         // the parent's kind with it; `next` holds the parent for the next
         // pass. noderef1 G1: `location_ref` is the view (`NodeRef`) of
         // `location`, so a step to a parent in the same store does no
-        // registry lookup.
+        // block lookup.
         let mut next: Option<NodeRef> = None;
         'loop_: while location.is_some() {
             let location_ref = match next.take() {

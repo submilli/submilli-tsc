@@ -566,6 +566,10 @@ fn compile_files_with_host<R>(
     );
 
     let errors = if post_errors.len() != pre_errors.len() {
+        let pre_errors: Vec<Diagnostic> = pre_errors
+            .iter()
+            .map(|d| in_program(pre_program.ast(), ast, d))
+            .collect();
         let (longer_errors, shorter_errors) = if pre_errors.len() > post_errors.len() {
             (&pre_errors, &post_errors)
         } else {
@@ -604,6 +608,37 @@ fn compile_files_with_host<R>(
         harness_options,
         options,
     ))
+}
+
+/// `d`, a diagnostic of the program of `from`, as a diagnostic of the program of
+/// `to`: each file is the file of `to` at the same path. A node id means
+/// something only with its own `Ast`, so the pre program's diagnostics that
+/// the result reports are read with the post program's files.
+fn in_program(from: &Ast, to: &Ast, d: &Diagnostic) -> Diagnostic {
+    let mut d = d.clone();
+    d.file = same_file(from, to, d.file);
+    d.message_chain = d
+        .message_chain
+        .iter()
+        .map(|c| in_program(from, to, c))
+        .collect();
+    d.related_information = d
+        .related_information
+        .iter()
+        .map(|r| in_program(from, to, r))
+        .collect();
+    d
+}
+
+/// The SourceFile node of `to` with the path of `file`, a SourceFile node of
+/// `from`. Nil stays nil.
+fn same_file(from: &Ast, to: &Ast, file: Node) -> Node {
+    if file.is_nil() {
+        return file;
+    }
+    let path = &ts_goport::ast::source_file_info(from, file).path;
+    let copy = to.file_at_path(path);
+    copy.map_or(Node::NIL, |copy| ts_goport::ast::go_file(to, copy).root)
 }
 
 /// The diagnostics that Go `compileFilesWithHost` collects from one program,
@@ -760,6 +795,62 @@ impl CompilationResult<'_> {
 
 // PORT: Go `testBuildInfoReader` (harnessutil.go:950) went with the
 // incremental program (DEL-004).
+
+// Go has no counterpart: its diagnostics hold a `*SourceFile`. A file id means
+// something only with its `Ast`, and two programs can give one file two ids.
+#[test]
+fn a_diagnostic_moves_to_the_files_of_the_other_program() {
+    let fs = |text: &str| {
+        crate::support::vfstest::MapFs::from_map(
+            vec![
+                (
+                    "/a.ts".to_string(),
+                    crate::support::vfstest::MapFile::from(text),
+                ),
+                (
+                    "/b.ts".to_string(),
+                    crate::support::vfstest::MapFile::from("0;"),
+                ),
+            ],
+            true,
+        )
+        .fs()
+    };
+    let program = |roots: [&str; 2]| {
+        let host = new_cached_fs_compiler_host("/", fs("1;"), "/lib", None);
+        let config = ProgramInput::new(
+            Rc::default(),
+            roots.map(str::to_string).to_vec(),
+            None,
+            "/".to_string(),
+        );
+        create_program(host, Rc::new(config))
+    };
+    let (first, second) = (program(["/a.ts", "/b.ts"]), program(["/b.ts", "/a.ts"]));
+    let (from, to) = (first.ast(), second.ast());
+    let file_of = |ast: &Ast, path: &str| {
+        let file = ast.file_at_path(path).expect("a file of the program");
+        ts_goport::ast::go_file(ast, file).root
+    };
+    let (a, b) = (file_of(from, "/a.ts"), file_of(from, "/b.ts"));
+    assert_eq!(a, file_of(to, "/b.ts"), "one handle, two files");
+
+    let mut related = new_ad_hoc_compiler_diagnostic("related".to_string());
+    related.set_file(b);
+    let mut d = new_ad_hoc_compiler_diagnostic("first".to_string());
+    d.set_file(a);
+    d.add_related_info(Some(related));
+    let mut chained = new_ad_hoc_compiler_diagnostic("chained".to_string());
+    chained.set_file(a);
+    d.message_chain.push(chained);
+
+    let moved = in_program(from, to, &d);
+    assert_eq!(moved.file, file_of(to, "/a.ts"));
+    assert_eq!(moved.related_information[0].file, file_of(to, "/b.ts"));
+    assert_eq!(moved.message_chain[0].file, file_of(to, "/a.ts"));
+    let no_file = new_ad_hoc_compiler_diagnostic("none".to_string());
+    assert!(in_program(from, to, &no_file).file.is_nil());
+}
 
 // Go: harnessutil.go:967 createProgram
 // PORT: Go makes an incremental program (`incremental.NewProgram` over the

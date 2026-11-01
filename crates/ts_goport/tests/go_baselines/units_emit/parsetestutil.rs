@@ -1,16 +1,19 @@
 //! Port of internal/testutil/parsetestutil/parsetestutil.go.
 
 use super::leak;
+use crate::support::vfstest::{MapFile, MapFs};
 use ts_goport::ast::{NodeVisitorHooks, new_node_visitor, set_node_loc, source_file_diagnostics};
+use ts_goport::frontend::compiler::{
+    Program, ProgramInput, ProgramOptions, new_cached_fs_compiler_host,
+};
 use ts_goport::frontend::core_ext::get_script_kind_from_file_name;
 use ts_goport::frontend::parser::{ParsedSourceFile, SourceFileParseOptions, parse_source_file};
 use ts_goport::frontend::tspath::Path;
 use ts_goport::prelude::*;
-use ts_goport::program::{note_parsed_source_file, publish_parsed_files};
 
 // Go: testutil/parsetestutil/parsetestutil.go:15 ParseTypeScript
 /// Simplifies parsing an input string into a SourceFile for testing purposes.
-// PORT: the file is not published (see `parse_type_script_published`).
+// PORT: the file is not published (see `load_type_script`).
 // Its parse diagnostics, tokens and syntax can be read.
 // PORT: no `jsx` parameter: JSX is deleted (R-11), so the file is always
 // `/main.ts` (Go `/main.tsx` for `jsx` true).
@@ -35,17 +38,35 @@ pub(crate) fn parse_type_script_file(ast: &Ast, text: &str) -> ParsedSourceFile 
 }
 
 /// Go `ParseTypeScript` for a file that a test prints, clones or
-/// transforms.
+/// transforms: the program of `text` as `/main.ts`, with no library, and its
+/// SourceFile node.
 // PORT: the printer and the node clone read the Go file data of a parsed
-// file, which exists once its node store is published (a Go file needs no
-// such step). Publishing is process-wide, and a store parsed on another
-// thread at the same time could get the same file id, so only a test in a
-// child process of its own (`childprog::in_child`) may call this.
-pub(crate) fn parse_type_script_published(ast: &Ast, text: &str) -> Node {
-    let parsed = Rc::new(parse_type_script_file(ast, text));
-    note_parsed_source_file(ast, &parsed);
-    publish_parsed_files(ast, "/");
-    parsed.root
+// file, which a program publishes (a Go file needs no such step).
+pub(crate) fn load_type_script(text: &str) -> (Program, Node) {
+    let file_name = "/main.ts";
+    let fs = MapFs::from_map(vec![(file_name.to_string(), MapFile::from(text))], true).fs();
+    let host = new_cached_fs_compiler_host("/", fs, "/lib", None);
+    let config = Rc::new(ProgramInput::new(
+        Rc::default(),
+        vec![file_name.to_string()],
+        None,
+        "/".to_string(),
+    ));
+    let program = Program::load(ProgramOptions {
+        host,
+        config,
+        typings_location: String::new(),
+        project_name: String::new(),
+        create_module_resolver: None,
+        skip_module_resolution: false,
+    })
+    .unwrap_or_else(|message| panic!("cannot load the program: {message}"));
+    let ast = program.ast();
+    let file = ast
+        .file_at_path(file_name)
+        .map(|file| ts_goport::ast::go_file(ast, file).root)
+        .expect("the program has its one file");
+    (program, file)
 }
 
 /// Go `diagnosticwriter.WriteFormatDiagnostics(&b, ..., &FormattingOptions{NewLine: "\n"})`

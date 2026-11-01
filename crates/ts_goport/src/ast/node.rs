@@ -20,7 +20,6 @@
 use crate::ast::synthetic::{list_of, modifiers_of, with_data};
 use crate::astdata::NodeData;
 use crate::prelude::*;
-use std::sync::atomic::Ordering;
 
 // ──────────────────────────────────────────────────────────────────────
 // Arena helpers
@@ -292,13 +291,12 @@ macro_rules! kind_lacks_variants {
     }};
 }
 
-/// `read_ast_node_miss` with the nil check of `with_data!`: the node data
-/// read of a node that is not a published store node with node data
-/// (`FrozenNode::data`).
+/// `read_scoped_ast_node` with the nil check of `with_data!`: the node data
+/// read of a node that is not a published store node (`FrozenNode::data`).
 #[inline]
 pub(crate) fn read_data_miss<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
     assert!(n.is_some(), "nil node dereference");
-    crate::ast::synthetic::read_ast_node_miss(ast, n, read)
+    crate::ast::synthetic::read_scoped_ast_node(ast, n, read)
 }
 
 /// Go field read by node data variant, with the context `$ast`. Each arm lists
@@ -308,10 +306,8 @@ pub(crate) fn read_data_miss<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'
 /// PERF: a published store node whose kind fits no listed variant gives `$def`
 /// from its node record (`kind_lacks_data!`), without the pointer
 /// chase to its astdata node and data.
-// PERF: noderead2. The kind test and the node data read share one registry
-// lookup (`FrozenNode`). They were two (`frozen_store_kind`, then
-// `with_data!`), and the `OnceLock` acquire load of each stops LLVM from
-// merging them. Go reads `n.Kind` and `n.data` from one struct.
+// PERF: noderead2. The kind test and the node data read share one block
+// lookup (`FrozenNode`), as Go reads `n.Kind` and `n.data` from one struct.
 macro_rules! by_data {
     ($ast:expr, $n:expr, $def:expr, $([$($v:ident),+ $(,)?] => |$file:ident, $d:ident| $e:expr),+ $(,)?) => {{
         let node: Node = $n;
@@ -321,7 +317,7 @@ macro_rules! by_data {
                 debug_assert!(!with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
                 $def
             }
-            _ => match frozen.and_then(FrozenNode::data) {
+            _ => match frozen.map(FrozenNode::data) {
                 Some(d) => match_data!(node.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+),
                 None => read_data_miss($ast, node, |d| {
                     match_data!(node.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+)
@@ -333,9 +329,9 @@ macro_rules! by_data {
 
 /// `by_data!` for arms that read child nodes: each arm binds `$ids`, the
 /// `ChildIds` of the node, in place of its file. A published store node
-/// gives its kind, node data and child ids from one registry lookup.
+/// gives its kind, node data and child ids from one block lookup.
 // PERF: noderead2. `by_data!` and then `Node::new` for the child were two
-// registry lookups (three before `by_data!` shared one).
+// block lookups (three before `by_data!` shared one).
 macro_rules! by_child_ids {
     ($ast:expr, $n:expr, $def:expr, $([$($v:ident),+ $(,)?] => |$ids:ident, $d:ident| $e:expr),+ $(,)?) => {{
         let node: Node = $n;
@@ -345,7 +341,7 @@ macro_rules! by_child_ids {
                 debug_assert!(!with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
                 $def
             }
-            _ => match frozen.and_then(|f| Some((f.data()?, f.ids()))) {
+            _ => match frozen.map(|f| (f.data(), f.ids())) {
                 Some((d, ids)) => {
                     match_ids!(ChildIds::Frozen(ids), d, $def, $([$($v),+] => |$ids, $d| $e),+)
                 }
@@ -377,7 +373,7 @@ macro_rules! match_ids {
 /// variants and the field (`req`, `opt` or `mods`, see `sel_field!`).
 /// `$of` is `list_of` or `modifiers_of`. Other variants give `$def`. The
 /// `kind_lacks_data!` shortcut is the same as in `by_data!`.
-// PERF: noderead2. One registry lookup for the kind test, the node data and
+// PERF: noderead2. One block lookup for the kind test, the node data and
 // the list table, as in `by_data!`.
 macro_rules! list_by_data {
     ($ast:expr, $n:expr, $of:ident, $def:expr, $([$($v:ident),+ $(,)?] => $how:ident $field:ident),+ $(,)?) => {{
@@ -408,10 +404,10 @@ macro_rules! frozen_list_of {
     (@read $of:ident, $ast:expr, $n:expr, $frozen:expr, |$d:ident| $body:expr, $list:ident, $as:ident) => {{
         let n__: Node = $n;
         let frozen__: Option<FrozenNode> = $frozen;
-        match frozen__.and_then(|f| Some((f.data()?, f.lists()))) {
+        match frozen__.map(|f| (f.data(), f.lists())) {
             Some((data__, lists__)) => {
-                let $d: NodeData<'static> = data__;
-                let found: Option<Option<crate::ast::synthetic::AnyList<'static>>> = $body;
+                let $d: NodeData<'_> = data__;
+                let found: Option<Option<crate::ast::synthetic::AnyList<'_>>> = $body;
                 found.map(|l| {
                     $list::from_table(
                         n__.file_index(),
@@ -426,16 +422,16 @@ macro_rules! frozen_list_of {
 }
 
 /// How the child ids in the node data of one node become handles
-/// (`Node::new(file, id)`): from the registry block that the data read
+/// (`Node::new(file, id)`): from the block that the data read
 /// already looked up (`FrozenIds`), or through `Node::new` for a node that
 /// is not a published store node with node data.
 #[derive(Clone, Copy)]
-pub(crate) enum ChildIds {
-    Frozen(FrozenIds),
+pub(crate) enum ChildIds<'a> {
+    Frozen(FrozenIds<'a>),
     File(usize),
 }
 
-impl ChildIds {
+impl ChildIds<'_> {
     /// `Node::new(file, id)`.
     #[inline(always)]
     pub(crate) fn node(self, ast: &Ast, id: crate::astdata::NodeId) -> Node {
@@ -464,24 +460,24 @@ impl ChildIds {
 }
 
 /// The node data and the child ids of published store node `n`, from one
-/// registry lookup, or `None` for any other node (read it with the
+/// block lookup, or `None` for any other node (read it with the
 /// accessors). For a hot site that reads a few fields of one node.
 #[inline]
 #[must_use]
-pub fn frozen_data_ids(ast: &Ast, n: Node) -> Option<(NodeData<'static>, FrozenIds)> {
+pub fn frozen_data_ids(ast: &Ast, n: Node) -> Option<(NodeData<'_>, FrozenIds<'_>)> {
     let f = frozen_store_node(ast, n)?;
-    Some((f.data()?, f.ids()))
+    Some((f.data(), f.ids()))
 }
 
 /// `with_data!` that also binds `$ids`, the `ChildIds` of node `$n`: a
-/// published store node gives its node data and child ids from one registry
+/// published store node gives its node data and child ids from one block
 /// lookup. The Go field accessors of `fields.rs` read through it.
 // PERF: noderead2. `with_data!` and then `Node::new` for the child were
-// two registry lookups for a Go `n.AsX().Field` read.
+// two block lookups for a Go `n.AsX().Field` read.
 macro_rules! with_child_ids {
     ($ast:expr, $n:expr, |$d:ident, $ids:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::frozen_store_node($ast, n__).and_then(|f| Some((f.data()?, f.ids()))) {
+        match $crate::ast::frozen_store_node($ast, n__).map(|f| (f.data(), f.ids())) {
             Some((data__, ids__)) => {
                 let $d: $crate::astdata::NodeData<'_> = data__;
                 let $ids = $crate::ast::ChildIds::Frozen(ids__);
@@ -499,7 +495,7 @@ pub(crate) use with_child_ids;
 
 /// True when `d` is the data of parsed node `n` (the `_in` debug checks).
 fn is_data_of(ast: &Ast, d: NodeData<'_>, n: Node) -> bool {
-    static_ast_node(ast, n).is_some_and(|data| d.same(data))
+    published_ast_node(ast, n).is_some_and(|data| d.same(data))
 }
 
 /// Defines one Go field accessor as two `Node` methods from one arm list:
@@ -507,8 +503,8 @@ fn is_data_of(ast: &Ast, d: NodeData<'_>, n: Node) -> bool {
 /// `$name_in(self, $ast, d)` reads `d`, the data of the same node, which the
 /// caller already loaded
 /// with `parsed_node_data`. `$n` names the node in the arms. The arms are
-/// those of `by_data!`. With `d` `None` (a node that a freeable parse owns,
-/// lsshells M3c, `LoadedData`) `$name_in` is `$name`.
+/// those of `by_data!`. With `d` `None` (an unpublished node, `LoadedData`)
+/// `$name_in` is `$name`.
 ///
 /// PERF: query Q7-3. Each `$name` call repeats the `FROZEN` lookup, the
 /// kind-table test and the data load. A caller that reads several fields of
@@ -1329,16 +1325,16 @@ fn text_range_of(r: &crate::astdata::text::TextRange) -> TextRange {
 // data text that is not empty is the text: synthetic and cloned nodes
 // keep it, and a store slot whose data has one has that name.
 #[inline]
-fn name_node_text(ast: &Ast, n: Node, text: &'static str) -> &'static str {
+fn name_node_text<'a>(ast: &Ast, n: Node, text: &'a str) -> &'a str {
     if !text.is_empty() {
         return text;
     }
     store_identifier_name(ast, n).map_or("", |name| name.as_str())
 }
 
-/// `name_node_text` for data text `text` that is not `'static` (a node that
-/// a freeable parse owns, lsshells M3c, or a factory node): a text that is
-/// not empty is interned.
+/// `name_node_text` for a data text that a borrow of a store or an arena holds
+/// (an unpublished store node or a factory node): a text that is not empty is
+/// interned.
 fn scoped_name_text(ast: &Ast, n: Node, text: &str) -> &'static str {
     if !text.is_empty() {
         return Name::from(text).as_str();
@@ -1358,9 +1354,9 @@ fn question_of_postfix(ast: &Ast, postfix: Node) -> Node {
 // NodeSlice: Go `[]*Node`
 // ──────────────────────────────────────────────────────────────────────
 
-/// Go `[]*Node`. It points at a astdata id list of one file, at a slice of
-/// `Node`s that lives for the process, or at a list of this thread's
-/// synthetic arena. The default value is Go `nil`.
+/// Go `[]*Node`. It points at a astdata id list of one published file, at a
+/// slice of `Node`s, at a list of an unpublished store or at a list of this
+/// thread's synthetic arena. The default value is Go `nil`.
 #[derive(Clone, Copy, Debug)]
 pub struct NodeSlice<'a>(SliceRepr<'a>);
 
@@ -1368,34 +1364,34 @@ pub struct NodeSlice<'a>(SliceRepr<'a>);
 /// an iterator's `next` has no parameter to take it from.
 #[derive(Clone, Copy, Debug)]
 enum SliceRepr<'a> {
-    /// Ts_ast ids in `file`.
+    /// Ts_ast ids in published `file`.
     Ids {
         ast: &'a Ast,
         file: u32,
-        ids: &'static [crate::astdata::NodeId],
+        ids: &'a [crate::astdata::NodeId],
     },
-    /// Nodes that live for the process.
-    Nodes(&'static [Node]),
+    /// Nodes that live as long as the borrow.
+    Nodes(&'a [Node]),
     /// The `len` nodes of a list of this thread's synthetic arena.
     Synthetic {
         ast: &'a Ast,
         list: SyntheticList,
         len: u32,
     },
-    /// A list of `len` nodes of freeable file version `file` (lsshells M3b),
-    /// read at each use (`file_list_node`): Go `SourceFile.Imports()` when
-    /// `host` is nil (`NodeSlice::from_file_imports`), else the eager JSDoc
-    /// of `host` in its JSDoc cache (`NodeSlice::from_file_js_doc`; before
-    /// the publish, the cache of its store, lsshells M3c). A published list
-    /// does not change, so its length is kept here.
+    /// The lazy JSDoc that the caches of `ast` keep for `host`
+    /// (`NodeSlice::from_lazy_js_doc`), read at each use.
+    LazyJsDoc { ast: &'a Ast, host: Node, len: u32 },
+    /// The JSDoc of `host` in the JSDoc cache of unpublished store `file`
+    /// (`NodeSlice::from_file_js_doc`), read at each use (`file_list_node`): a
+    /// borrow cannot leave a `RefCell`.
     FileList {
         ast: &'a Ast,
         file: u32,
         len: u32,
         host: Node,
     },
-    /// The `len` nodes of a list of a store that owns its nodes (a freeable
-    /// parse, lsshells M3c), read at each use (`with_store_list`).
+    /// The `len` nodes of a list of an unpublished store, read at each use
+    /// (`with_store_list`).
     Store {
         ast: &'a Ast,
         list: StoreList,
@@ -1415,7 +1411,7 @@ impl<'a> NodeSlice<'a> {
 
     /// A slice over astdata ids in `file`.
     #[must_use]
-    pub fn from_ids(ast: &'a Ast, file: usize, ids: &'static [crate::astdata::NodeId]) -> Self {
+    pub fn from_ids(ast: &'a Ast, file: usize, ids: &'a [crate::astdata::NodeId]) -> Self {
         Self(SliceRepr::Ids {
             ast,
             file: file as u32,
@@ -1423,30 +1419,17 @@ impl<'a> NodeSlice<'a> {
         })
     }
 
-    /// A slice over nodes that live for the program.
+    /// A slice over `nodes`.
     #[must_use]
-    pub fn from_nodes(nodes: &'static [Node]) -> Self {
+    pub fn from_nodes(nodes: &'a [Node]) -> Self {
         Self(SliceRepr::Nodes(nodes))
     }
 
-    /// Go `SourceFile.Imports()` of published file `file` (a file id), read
-    /// at each use, for a file whose info is not `'static` (a freeable file
-    /// version). A use after the version dies panics.
-    #[must_use]
-    pub fn from_file_imports(ast: &'a Ast, file: usize) -> Self {
-        Self::from_file_list(ast, file, Node::NIL)
-    }
-
-    /// The JSDoc cache entry of `host` in published file `file`, read at
-    /// each use (see `from_file_imports`). `host` must be in the cache.
+    /// The JSDoc cache entry of `host` in unpublished store `file`, read at
+    /// each use. `host` must be in the cache.
     #[must_use]
     pub fn from_file_js_doc(ast: &'a Ast, file: usize, host: Node) -> Self {
         debug_assert!(host.is_some());
-        Self::from_file_list(ast, file, host)
-    }
-
-    /// `SliceRepr::FileList` of `file` and `host`.
-    fn from_file_list(ast: &'a Ast, file: usize, host: Node) -> Self {
         Self(SliceRepr::FileList {
             ast,
             file: file as u32,
@@ -1455,10 +1438,24 @@ impl<'a> NodeSlice<'a> {
         })
     }
 
-    /// The nodes of list `list` of a store that owns its nodes (lsshells
-    /// M3c).
+    /// The `len` nodes of the lazy JSDoc that the caches of `ast` keep for
+    /// `host`, read at each use.
+    #[must_use]
+    pub fn from_lazy_js_doc(ast: &'a Ast, host: Node, len: usize) -> Self {
+        Self(SliceRepr::LazyJsDoc {
+            ast,
+            host,
+            len: u32::try_from(len).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// The nodes of list `list` of a store.
     #[must_use]
     pub fn from_store(ast: &'a Ast, list: StoreList) -> Self {
+        // A published list reads its ids once, with no store lookup per node.
+        if let Some(published) = published_list(ast, list) {
+            return Self::from_ids(ast, list.file(), published.ids());
+        }
         Self(SliceRepr::Store {
             ast,
             list,
@@ -1483,7 +1480,7 @@ impl<'a> NodeSlice<'a> {
             SliceRepr::Ids { ids, .. } => ids.len(),
             SliceRepr::Nodes(nodes) => nodes.len(),
             SliceRepr::Synthetic { len, .. } => len as usize,
-            SliceRepr::FileList { len, .. } => len as usize,
+            SliceRepr::LazyJsDoc { len, .. } | SliceRepr::FileList { len, .. } => len as usize,
             SliceRepr::Store { len, .. } => len as usize,
         }
     }
@@ -1507,6 +1504,7 @@ impl<'a> NodeSlice<'a> {
                 );
                 synthetic_list_node(ast, list, i)
             }
+            SliceRepr::LazyJsDoc { ast, host, .. } => cached_js_doc_nodes(ast, host)[i],
             SliceRepr::FileList {
                 ast, file, host, ..
             } => file_list_node(ast, file as usize, host, i),
@@ -1543,13 +1541,15 @@ impl<'a> NodeSlice<'a> {
                 Some(frozen) => SliceIds::Frozen(ids, frozen),
                 None => SliceIds::Slow,
             },
-            SliceRepr::Synthetic { .. } | SliceRepr::FileList { .. } => SliceIds::Slow,
+            SliceRepr::Synthetic { .. }
+            | SliceRepr::LazyJsDoc { .. }
+            | SliceRepr::FileList { .. } => SliceIds::Slow,
             // An empty slice reads no node.
             SliceRepr::Store { len: 0, .. } => SliceIds::Nodes(&[]),
             // lsshells M3f: a short list is read once into the iterator; a
             // longer one is read at each step. Neither copies to the heap.
             SliceRepr::Store { ast, list, len } if len as usize <= INLINE_NODES => {
-                SliceIds::Inline(store_list_first_nodes(ast, list))
+                SliceIds::Inline(read_store_list_first_nodes(ast, list))
             }
             SliceRepr::Store { ast, list, .. } => SliceIds::Store(ast, list),
         };
@@ -1569,27 +1569,24 @@ impl<'a> NodeSlice<'a> {
 
 /// The length of the list of `SliceRepr::FileList { file, host }`.
 fn file_list_len(ast: &Ast, file: usize, host: Node) -> usize {
-    let published = crate::ast::try_with_go_file(ast, file, |g| {
-        if host.is_nil() {
-            g.info.imports.len()
-        } else {
-            g.info.jsdoc_cache[&host].len()
-        }
-    });
-    // lsshells M3c: the JSDoc of a store that owns its nodes, before the
-    // publish.
-    published.unwrap_or_else(|| owned_store_js_doc(ast, file, host, <[Node]>::len))
+    owned_store_js_doc(ast, file, host, <[Node]>::len)
 }
 
-/// `read` on the JSDoc cache entry of `host` in unpublished store `file`,
-/// which owns its nodes (lsshells M3c). Panics as `with_go_file` for any
-/// other file.
+/// The lazy JSDoc that the caches of `ast` keep for `host`.
+#[cold]
+#[inline(never)]
+fn cached_js_doc_nodes(ast: &Ast, host: Node) -> Rc<[Node]> {
+    ast.caches.lazy_js_doc.get(host).unwrap_or_default()
+}
+
+/// `read` on the JSDoc cache entry of `host` in unpublished store `file`. Panics
+/// for any other file.
 #[cold]
 #[inline(never)]
 fn owned_store_js_doc<R>(ast: &Ast, file: usize, host: Node, read: impl FnOnce(&[Node]) -> R) -> R {
     match with_owned_store_js_doc(ast, file, host, read) {
         Some(result) => result,
-        None => panic!("file {file} is not published"),
+        None => panic!("file {file} has no JSDoc of node {host:?}"),
     }
 }
 
@@ -1600,63 +1597,15 @@ fn owned_store_js_doc<R>(ast: &Ast, file: usize, host: Node, read: impl FnOnce(&
 #[cold]
 #[inline(never)]
 fn file_list_node(ast: &Ast, file: usize, host: Node, i: usize) -> Node {
-    let published = crate::ast::try_with_go_file(ast, file, |g| {
-        if host.is_nil() {
-            g.info.imports[i]
-        } else {
-            g.info.jsdoc_cache[&host][i]
-        }
-    });
-    published.unwrap_or_else(|| owned_store_js_doc(ast, file, host, |jsdocs| jsdocs[i]))
+    owned_store_js_doc(ast, file, host, |jsdocs| jsdocs[i])
 }
 
 /// The most nodes of a store list that `NodeSliceIter` reads once
 /// (`SliceIds::Inline`).
 const INLINE_NODES: usize = 4;
 
-/// Entries of `HOT_LIST_NODES`.
-const HOT_LIST_NODE_SLOTS: usize = 256;
-
-thread_local! {
-    /// The first nodes of short lists of hot file versions
-    /// (`store_list_first_nodes`), by list handle, direct mapped (lsshells
-    /// M3f). A published list never changes, and a handle names its file
-    /// id, which is never reused; only a list of a hot version reads it.
-    // PERF: the checker loops over the same short lists of the edited file
-    // many times (parameters, type arguments).
-    static HOT_LIST_NODES: RefCell<[(Option<StoreList>, [Node; INLINE_NODES]); HOT_LIST_NODE_SLOTS]> =
-        const { RefCell::new([(None, [Node::NIL; INLINE_NODES]); HOT_LIST_NODE_SLOTS]) };
-}
-
 /// The first `INLINE_NODES` nodes of `SliceRepr::Store { list }` (nil after
 /// its end).
-#[cold]
-#[inline(never)]
-fn store_list_first_nodes(ast: &Ast, list: StoreList) -> [Node; INLINE_NODES] {
-    if !crate::ast::is_hot_file(ast, list.file()) {
-        return read_store_list_first_nodes(ast, list);
-    }
-    let slot = list.hash_slot(HOT_LIST_NODE_SLOTS);
-    let hit = HOT_LIST_NODES
-        .try_with(|lists| {
-            let (key, nodes) = lists.borrow()[slot];
-            (key == Some(list)).then_some(nodes)
-        })
-        .ok()
-        .flatten();
-    if let Some(nodes) = hit {
-        return nodes;
-    }
-    let nodes = read_store_list_first_nodes(ast, list);
-    let _ = HOT_LIST_NODES.try_with(|lists| {
-        if let Ok(mut lists) = lists.try_borrow_mut() {
-            lists[slot] = (Some(list), nodes);
-        }
-    });
-    nodes
-}
-
-/// `store_list_first_nodes`, read from the store.
 fn read_store_list_first_nodes(ast: &Ast, list: StoreList) -> [Node; INLINE_NODES] {
     let file = list.file();
     let mut nodes = [Node::NIL; INLINE_NODES];
@@ -1686,17 +1635,17 @@ const _: () = assert!(std::mem::size_of::<NodeSlice<'_>>() == 32);
 #[derive(Clone, Copy, Debug)]
 enum SliceIds<'a> {
     /// The nodes of the slice (`NodeSlice::from_nodes`).
-    Nodes(&'static [Node]),
+    Nodes(&'a [Node]),
     /// The ids of the slice, of a frozen store (`frozen_store_ids`).
-    Frozen(&'static [crate::astdata::NodeId], FrozenIds),
-    /// A list of a store that owns its nodes, read at each step
-    /// (`store_list_node`, lsshells M3f).
+    Frozen(&'a [crate::astdata::NodeId], FrozenIds<'a>),
+    /// A list of an unpublished store, read at each step (`store_list_node`,
+    /// lsshells M3f).
     Store(&'a Ast, StoreList),
-    /// The nodes of a short list of a store that owns its nodes, read once
-    /// (`store_list_first_nodes`, lsshells M3f).
+    /// The nodes of a short list of an unpublished store, read once
+    /// (`read_store_list_first_nodes`, lsshells M3f).
     Inline([Node; INLINE_NODES]),
-    /// `NodeSlice::get` per node: ids before freeze, synthetic lists and
-    /// the file lists of freeable file versions.
+    /// `NodeSlice::get` per node: synthetic lists and the JSDoc lists of an
+    /// unpublished store.
     Slow,
 }
 
@@ -1798,17 +1747,10 @@ enum ListRef {
     /// Go `nil`.
     #[default]
     Nil,
-    /// A list of static store `file` (`StaticList`). It lives for the
-    /// process.
-    Ts {
-        file: u32,
-        list: &'static StaticList,
-    },
     /// A list of this thread's synthetic arena (`SyntheticList`): a
     /// factory list or a list field of synthetic node data.
     Own { index: u32 },
-    /// A list of a store that owns its nodes (a freeable parse, lsshells
-    /// M3c), read at each use (`with_store_list`).
+    /// A list of a store, read at each use (`with_store_list`).
     Store(StoreList),
 }
 
@@ -1822,7 +1764,7 @@ impl ListRef {
     fn synthetic_list(self) -> Option<SyntheticList> {
         match self {
             Self::Own { index } => Some(SyntheticList { index }),
-            Self::Nil | Self::Ts { .. } | Self::Store(_) => None,
+            Self::Nil | Self::Store(_) => None,
         }
     }
 }
@@ -1832,8 +1774,7 @@ impl PartialEq for NodeList {
         match (self.is_nil(), other.is_nil()) {
             (true, true) => true,
             (false, false) => match (self.0, other.0) {
-                (ListRef::Ts { list: a, .. }, ListRef::Ts { list: b, .. }) => std::ptr::eq(a, b),
-                (ListRef::Store(a), ListRef::Store(b)) => same_store_list(a, b),
+                (ListRef::Store(a), ListRef::Store(b)) => a == b,
                 (ListRef::Own { index: a }, ListRef::Own { index: b }) => a == b,
                 _ => false,
             },
@@ -1848,27 +1789,17 @@ impl NodeList {
     /// Go `nil`.
     pub const NIL: Self = Self(ListRef::Nil);
 
-    /// The handle of list `list` of static store `file`.
-    #[inline]
-    #[must_use]
-    pub(crate) fn from_static(file: usize, list: &'static StaticList) -> Self {
-        Self(ListRef::Ts {
-            file: file as u32,
-            list,
-        })
-    }
-
     /// The handle of list field `list` (`None` is Go `nil`) of node data of
-    /// static store `file`, whose list table is `lists`.
+    /// store `file`, whose list table is `lists`.
     #[inline]
     #[must_use]
     pub(crate) fn from_table(
         file: usize,
-        lists: &'static [&'static StaticList],
+        lists: &[OwnedList],
         list: Option<&crate::astdata::NodeList>,
     ) -> Self {
         match list {
-            Some(list) => Self::from_static(file, lists[list.index()]),
+            Some(list) => Self::store(StoreList::in_table(file, lists, list)),
             None => Self::NIL,
         }
     }
@@ -1879,8 +1810,7 @@ impl NodeList {
         Self(ListRef::synthetic(list))
     }
 
-    /// The handle of list `list` of a store that owns its nodes (lsshells
-    /// M3c).
+    /// The handle of list `list` of a store.
     #[inline]
     #[must_use]
     pub fn store(list: StoreList) -> Self {
@@ -1894,19 +1824,8 @@ impl NodeList {
     pub fn file(self) -> usize {
         match self.0 {
             ListRef::Nil => 0,
-            ListRef::Ts { file, .. } => file as usize,
             ListRef::Store(list) => list.file(),
             ListRef::Own { .. } => SYNTHETIC_NODE_FILE,
-        }
-    }
-
-    /// The list of a static store, else `None`.
-    #[inline]
-    #[must_use]
-    pub fn static_list(self) -> Option<&'static StaticList> {
-        match self.0 {
-            ListRef::Ts { list, .. } => Some(list),
-            _ => None,
         }
     }
 
@@ -1918,17 +1837,6 @@ impl NodeList {
         matches!(self.0, ListRef::Nil)
     }
 
-    /// The store id and the list of a list of a static store, else `None`
-    /// (`store::store_list_value`).
-    #[inline]
-    #[must_use]
-    pub(crate) fn static_parts(self) -> Option<(usize, &'static StaticList)> {
-        match self.0 {
-            ListRef::Ts { file, list } => Some((file as usize, list)),
-            _ => None,
-        }
-    }
-
     /// The synthetic list of the handle, else `None`.
     #[inline]
     #[must_use]
@@ -1936,7 +1844,7 @@ impl NodeList {
         self.0.synthetic_list()
     }
 
-    /// The list of a store that owns its nodes (lsshells M3c), else `None`.
+    /// The list of a store, else `None`.
     #[inline]
     #[must_use]
     pub fn store_list(self) -> Option<StoreList> {
@@ -1949,15 +1857,13 @@ impl NodeList {
     /// The address of the list, for Go pointer compares and keys. `None` for
     /// `NodeList::NIL`. A Go `nil` marker list (`store::NIL_LIST_POS`) has an
     /// address. A synthetic list keeps its address while its thread's arena
-    /// lives (`synthetic_list_ptr`), and a list of a store that owns its
-    /// nodes while that store lives (lsshells M3c): an address can repeat
-    /// after the store is freed, so keep it only for keys of one request.
+    /// lives (`synthetic_list_ptr`), and a list of a published file while its
+    /// `Ast` does: keep it only for keys of one compilation.
     #[must_use]
     pub fn list_ptr(self, ast: &Ast) -> Option<*const ()> {
         match self.0 {
             ListRef::Nil => None,
-            ListRef::Ts { list, .. } => Some(std::ptr::from_ref(list).cast()),
-            ListRef::Store(list) => Some(with_store_list(ast, list, |l| l.ptr())),
+            ListRef::Store(list) => Some(with_store_list(ast, list, OwnedList::ptr)),
             ListRef::Own { index } => Some(synthetic_list_ptr(ast, SyntheticList { index })),
         }
     }
@@ -1971,7 +1877,6 @@ impl NodeList {
     pub fn stored_trailing_comma(self, ast: &Ast) -> bool {
         match self.0 {
             ListRef::Nil => false,
-            ListRef::Ts { list, .. } => list.has_trailing_comma(),
             ListRef::Store(list) => list.stored_trailing_comma(),
             ListRef::Own { index } => {
                 with_synthetic_list(ast, SyntheticList { index }, |l| l.has_trailing_comma)
@@ -1986,11 +1891,6 @@ impl NodeList {
     pub fn with_missing_marker(self, ast: &Ast) -> NodeList {
         match self.0 {
             ListRef::Nil => self,
-            ListRef::Ts { file, list } => Self::from_static(
-                file as usize,
-                new_static_missing_list(ast, file as usize, list.range),
-            ),
-            // lsshells M3c: the store that owns its nodes keeps the list.
             ListRef::Store(list) => {
                 let range = with_store_list(ast, list, |l| l.range());
                 Self(ListRef::Store(new_store_missing_list(
@@ -2014,7 +1914,6 @@ impl NodeList {
     pub fn is_nil(self) -> bool {
         match self.0 {
             ListRef::Nil => true,
-            ListRef::Ts { list, .. } => is_nil_list_range(&list.range),
             ListRef::Store(list) => list.is_nil_marker(),
             ListRef::Own { .. } => false,
         }
@@ -2029,7 +1928,6 @@ impl NodeList {
     #[must_use]
     pub fn nodes(self, ast: &Ast) -> NodeSlice<'_> {
         match self.0 {
-            ListRef::Ts { file, list } => NodeSlice::from_ids(ast, file as usize, list.nodes),
             ListRef::Nil => NodeSlice::NIL,
             ListRef::Store(list) => NodeSlice::from_store(ast, list),
             ListRef::Own { index } => NodeSlice::from_synthetic(ast, SyntheticList { index }),
@@ -2042,10 +1940,6 @@ impl NodeList {
         match self.0 {
             ListRef::Nil => panic!("nil NodeList dereference"),
             // Store lists hold the Go `Loc`.
-            ListRef::Ts { list, .. } => {
-                assert!(!is_nil_list_range(&list.range), "nil NodeList dereference");
-                text_range_of(&list.range)
-            }
             ListRef::Store(list) => {
                 let range = with_store_list(ast, list, |l| l.range());
                 assert!(!is_nil_list_range(&range), "nil NodeList dereference");
@@ -2097,19 +1991,12 @@ impl ModifierList {
     /// Go `nil`.
     pub const NIL: Self = Self(NodeList::NIL);
 
-    /// The handle of modifier list `list` of static store `file`.
-    #[inline]
-    #[must_use]
-    pub(crate) fn from_static(file: usize, list: &'static StaticList) -> Self {
-        Self(NodeList::from_static(file, list))
-    }
-
     /// `NodeList::from_table` for a modifier list field.
     #[inline]
     #[must_use]
     pub(crate) fn from_table(
         file: usize,
-        lists: &'static [&'static StaticList],
+        lists: &[OwnedList],
         list: Option<&crate::astdata::ModifierList>,
     ) -> Self {
         Self(NodeList::from_table(file, lists, list.map(|m| &m.list)))
@@ -2121,8 +2008,7 @@ impl ModifierList {
         Self(NodeList::synthetic(list))
     }
 
-    /// The handle of modifier list `list` of a store that owns its nodes
-    /// (lsshells M3c).
+    /// The handle of modifier list `list` of a store.
     #[inline]
     #[must_use]
     pub fn store(list: StoreList) -> Self {
@@ -2137,13 +2023,6 @@ impl ModifierList {
         self.0.file()
     }
 
-    /// The list of a static store, else `None`.
-    #[inline]
-    #[must_use]
-    pub fn static_list(self) -> Option<&'static StaticList> {
-        self.0.static_list()
-    }
-
     /// The synthetic list of the handle, else `None`.
     #[inline]
     #[must_use]
@@ -2151,7 +2030,7 @@ impl ModifierList {
         self.0.synthetic_list()
     }
 
-    /// The list of a store that owns its nodes (lsshells M3c), else `None`.
+    /// The list of a store, else `None`.
     #[inline]
     #[must_use]
     pub fn store_list(self) -> Option<StoreList> {
@@ -2205,8 +2084,7 @@ impl ModifierList {
     pub fn modifier_flags(self, ast: &Ast) -> ModifierFlags {
         match self.0.0 {
             ListRef::Nil => ModifierFlags::NONE,
-            ListRef::Ts { list, .. } => ModifierFlags(list.modifier_flags().0),
-            ListRef::Store(list) => with_store_list(ast, list, |l| l.modifier_flags()),
+            ListRef::Store(list) => with_store_list(ast, list, OwnedList::modifier_flags),
             ListRef::Own { index } => {
                 with_synthetic_list(ast, SyntheticList { index }, |l| ModifierFlags(l.flags.0))
             }
@@ -2256,52 +2134,23 @@ fn visit_modifiers(ast: &Ast, v: &mut dyn FnMut(Node) -> bool, modifiers: Modifi
 // Node core accessors
 // ──────────────────────────────────────────────────────────────────────
 
-thread_local! {
-    /// Go `CompositeBase.facts` of the parsed nodes that have no facts
-    /// column (`static_facts_word`): nodes of freeable file versions and of
-    /// unpublished stores. Per file (keyed by `facts_file_key`), the cached
-    /// `SubtreeFacts` of each node of a `CompositeBase` kind
-    /// (`is_composite_data`) by its index, with `COMPUTED` set once cached.
-    /// It forgets the files of dead file versions (`PerFileMap`, lsshells
-    /// M3a). A factory node keeps its facts in its arena slot
-    /// (`synthetic_subtree_facts`).
-    // PERF: emitast1 F1. A column per file, not a map entry per node: no
-    // hash per read and no growth rehash of a map with one entry per node.
-    static SUBTREE_FACTS: RefCell<PerFileMap<Vec<SubtreeFacts>>> = const { RefCell::new(PerFileMap::new()) };
-    /// `SUBTREE_FACTS` for a node whose index is too large for a column
-    /// (`FACTS_COLUMN_LIMIT`).
-    static SUBTREE_FACTS_SPARSE: RefCell<PerFileMap<SubtreeFacts>> = const { RefCell::new(PerFileMap::new()) };
-    /// Go `Node.Text()` results that Go builds with string concatenation. It
-    /// forgets the nodes of dead file versions (`PerFileMap`).
-    static JOINED_TEXT: RefCell<PerFileMap<&'static str>> = const { RefCell::new(PerFileMap::new()) };
-}
-
-/// The node indexes that a facts column holds (`SUBTREE_FACTS`). A larger
-/// index (a file of over 4 million nodes) goes in `SUBTREE_FACTS_SPARSE`,
-/// so a column never holds more than 16 MiB.
-const FACTS_COLUMN_LIMIT: usize = 1 << 22;
-
-/// The index of non-nil node `n` in its file (`SUBTREE_FACTS`).
+/// The facts of a cache entry `facts`, or `None` when it has no `COMPUTED`
+/// bit (no facts cached).
 #[inline]
-fn facts_index(n: Node) -> usize {
-    (n.0 & 0xffff_ffff).wrapping_sub(1) as usize
-}
-
-/// The `SUBTREE_FACTS` key of the file of `n`: the handle of index 0 of
-/// that file, so `PerFileMap` forgets it with the file version.
-#[inline]
-fn facts_file_key(n: Node) -> Node {
-    Node((n.0 & !0xffff_ffff) | 1)
+fn computed_facts(facts: SubtreeFacts) -> Option<SubtreeFacts> {
+    facts
+        .intersects(SubtreeFacts::COMPUTED)
+        .then(|| facts.without(SubtreeFacts::COMPUTED))
 }
 
 /// The cached `Node::subtree_facts` of `n`, a node of a `CompositeBase`
-/// kind, if any. A node of a static publish keeps them in the facts column
-/// of its file (`static_facts_word`, factscol1b), a factory node in its
-/// arena slot (emitast1 F1), any other node in `SUBTREE_FACTS`.
+/// kind, if any. A published node keeps them in the facts column of its file
+/// (`published_facts_word`, factscol1b), a factory node in its arena slot
+/// (emitast1 F1), any other node in the caches of the `Ast`.
 #[cfg(test)]
 fn cached_subtree_facts(ast: &Ast, n: Node) -> Option<SubtreeFacts> {
-    if let Some(word) = super::store::static_facts_word(ast, n) {
-        return computed_facts(SubtreeFacts(word.load(Ordering::Relaxed)));
+    if let Some(word) = super::store::published_facts_word(ast, n) {
+        return computed_facts(SubtreeFacts(word.get()));
     }
     cached_unpublished_subtree_facts(ast, n)
 }
@@ -2312,20 +2161,7 @@ fn cached_unpublished_subtree_facts(ast: &Ast, n: Node) -> Option<SubtreeFacts> 
     if is_synthetic_node(n) {
         return synthetic_subtree_facts(ast, n);
     }
-    let index = facts_index(n);
-    if index >= FACTS_COLUMN_LIMIT {
-        return SUBTREE_FACTS_SPARSE.with(|c| c.borrow().get(&n).copied());
-    }
-    SUBTREE_FACTS.with(|c| computed_facts(*c.borrow().get(&facts_file_key(n))?.get(index)?))
-}
-
-/// The facts of a cache entry `facts`, or `None` when it has no `COMPUTED`
-/// bit (no facts cached).
-#[inline]
-fn computed_facts(facts: SubtreeFacts) -> Option<SubtreeFacts> {
-    facts
-        .intersects(SubtreeFacts::COMPUTED)
-        .then(|| facts.without(SubtreeFacts::COMPUTED))
+    computed_facts(super::store::unpublished_subtree_facts(ast, n)?)
 }
 
 /// Caches `facts` as the `Node::subtree_facts` of `n`, a node with no facts
@@ -2335,24 +2171,8 @@ fn cache_unpublished_subtree_facts(ast: &Ast, n: Node, facts: SubtreeFacts) {
     if is_synthetic_node(n) {
         return set_synthetic_subtree_facts(ast, n, facts);
     }
-    let index = facts_index(n);
-    if index >= FACTS_COLUMN_LIMIT {
-        return SUBTREE_FACTS_SPARSE.with(|c| {
-            c.borrow_mut().write().insert(n, facts);
-        });
-    }
-    SUBTREE_FACTS.with(|c| {
-        let mut c = c.borrow_mut();
-        let column = c.write().entry(facts_file_key(n)).or_default();
-        if column.len() <= index {
-            // `resize` reserves with doubling, so a column grows in
-            // amortized steps.
-            column.resize(index + 1, SubtreeFacts::NONE);
-        }
-        column[index] = facts | SubtreeFacts::COMPUTED;
-    });
+    super::store::set_unpublished_subtree_facts(ast, n, facts | SubtreeFacts::COMPUTED);
 }
-
 impl Node {
     /// Go `node.Kind`. Published store nodes read their node record inline;
     /// other nodes take `kind_slow`.
@@ -2372,9 +2192,9 @@ impl Node {
         if is_synthetic_node(self) {
             return synthetic_kind(ast, self);
         }
-        // PERF: storefast1. A node of the file this thread parses reads its
-        // kind column, with no whole header (as `flags_slow`).
-        if let Some(kind) = active_store_kind(ast, self) {
+        // PERF: storefast1. A node of a file being parsed reads its kind
+        // column, with no whole header (as `flags_slow`).
+        if let Some(kind) = unpublished_store_kind(ast, self) {
             return kind;
         }
         // A store node holds the Go kind in its header.
@@ -2429,11 +2249,10 @@ impl Node {
 
     #[inline(never)]
     fn flags_slow(self, ast: &Ast) -> NodeFlags {
-        // PERF: a node of the file this thread parses (query Q8). No
-        // program holds that file yet, so there are no binder flags and no
-        // `FROZEN` or program check is needed.
+        // PERF: a node of a file being parsed (query Q8). No program holds
+        // that file yet, so there are no binder flags.
         // PERF: storefast1. Only the flags word of its record.
-        if let Some(flags) = active_store_flags(ast, self) {
+        if let Some(flags) = unpublished_store_flags(ast, self) {
             return flags;
         }
         if is_synthetic_node(self) {
@@ -2501,10 +2320,9 @@ impl Node {
         self.loc(ast).end()
     }
 
-    /// The published file that holds this node. The guard pins a freeable
-    /// file version while it lives (see `ast::go_file`).
+    /// The published file that holds this node.
     #[must_use]
-    pub fn go_file(self, ast: &Ast) -> FileRef<GoFile> {
+    pub fn go_file(self, ast: &Ast) -> &GoFile {
         crate::ast::go_file(ast, self.file_index())
     }
 
@@ -2663,39 +2481,16 @@ impl Node {
     /// store node reads the index in its `bind` word, and only a node that
     /// has an entry reads its `GoFile` (`FileNodeBind::extra`).
     // PERF: AST node records, step 3. The record and the `GoFile` of a
-    // static file come from one block lookup (`frozen_store_bind_and_file`).
+    // file come from one block lookup (`frozen_store_bind_and_file`).
     #[inline]
     fn bind_extra<T>(self, ast: &Ast, field: impl FnOnce(&NodeBindExtra) -> T) -> T {
         match frozen_store_bind_and_file(ast, self) {
             Some((word, go_file)) if word & BIND_EXTRA != 0 => {
-                let extra = word & !BIND_EXTRA;
-                match go_file {
-                    Some(go_file) => field(node_extra_in(go_file, extra)),
-                    None => self.bind_extra_slow(ast, extra, field),
-                }
+                field(node_extra_in(go_file, word & !BIND_EXTRA))
             }
             Some(_) => field(&NodeBindExtra::NONE),
             None => field(&NodeBindExtra::of(&self.bind_miss(ast))),
         }
-    }
-
-    /// `bind_extra` for a node of a freeable file version, which owns its
-    /// `GoFile` (the hot file version first).
-    #[cold]
-    #[inline(never)]
-    fn bind_extra_slow<T>(
-        self,
-        ast: &Ast,
-        extra: u32,
-        field: impl FnOnce(&NodeBindExtra) -> T,
-    ) -> T {
-        let file = self.file_index();
-        if crate::ast::is_hot_file(ast, file) {
-            return crate::ast::with_hot_go_file(ast, |go_file| {
-                field(node_extra_in(go_file, extra))
-            });
-        }
-        crate::ast::with_go_file(ast, file, |go_file| field(node_extra_in(go_file, extra)))
     }
 
     /// AST node records, step 2: the binder data of a node that has no
@@ -2708,12 +2503,11 @@ impl Node {
         if is_synthetic_node(self) {
             return synthetic_bind(ast, self);
         }
-        crate::ast::with_go_file(ast, self.file_index(), |go_file| {
-            debug_assert!(
-                go_file.node_bind.get().is_none(),
-                "a bound file with no published records"
-            );
-        });
+        let go_file = crate::ast::go_file(ast, self.file_index());
+        debug_assert!(
+            go_file.node_bind.get().is_none(),
+            "a bound file with no published records"
+        );
         NO_BIND
     }
 }
@@ -2729,13 +2523,14 @@ fn node_extra_in(go_file: &GoFile, extra: u32) -> &NodeBindExtra {
         .extra(extra)
 }
 
-/// A flow read that pins its file version or owns its synthetic node.
-pub enum FlowRef {
-    File(FileRef<FlowNode>),
+/// A flow read: a flow node of a file, or a synthetic flow node, which the
+/// reader holds.
+pub enum FlowRef<'a> {
+    File(&'a FlowNode),
     Synthetic(Rc<FlowNode>),
 }
 
-impl std::ops::Deref for FlowRef {
+impl std::ops::Deref for FlowRef<'_> {
     type Target = FlowNode;
 
     #[inline]
@@ -2748,114 +2543,31 @@ impl std::ops::Deref for FlowRef {
 }
 
 impl FlowNodeId {
-    /// Go `*FlowNode` dereference. The guard pins a freeable file version
-    /// while it lives; copy the fields out rather than keep it.
-    // PERF: lsshells M3b. A static file (a static publish) returns its
-    // `FileRef::Static` inline, as R134 returned the `&'static FlowNode`;
-    // a freeable file version is out of line (`get_flow_slow`). The
-    // checker reads its synthetic flow nodes itself (`Checker::flow_ref`).
+    /// Go `*FlowNode` dereference. The checker reads its synthetic flow nodes
+    /// itself (`Checker::flow_ref`).
+    #[inline]
     #[must_use]
-    pub fn get_flow(self, ast: &Ast) -> FlowRef {
-        match self.static_flow(ast) {
-            Some(data) => FlowRef::File(FileRef::Static(data)),
-            None => self.get_flow_slow(ast),
-        }
-    }
-
-    /// Go `*FlowNode` dereference for a hot walk: the `'static` borrow of a
-    /// static file (a static publish), with no guard, or the borrow of a guard
-    /// that `guard` keeps (a freeable file version). Use: `let mut guard =
-    /// None; let data = flow.get_flow_in(&mut guard);`.
-    // PERF: lsshells M3b. The checker flow walks read one flow node per
-    // step. A `FileRef` there is returned through memory, matched at each
-    // read and dropped at each step: `goport -p` ran about 0.3% more
-    // instructions in them (lsshells/m3/M3b/prof p7). This gives R134's
-    // `&'static FlowNode` for a static file.
-    #[inline]
-    pub fn get_flow_in<'g>(self, ast: &Ast, guard: &'g mut Option<FlowRef>) -> &'g FlowNode {
-        match self.static_flow(ast) {
-            Some(data) => data,
-            None => self.get_flow_in_slow(ast, guard),
-        }
-    }
-
-    /// `get_flow_in` for a flow node of a freeable file version. A guard that
-    /// pins the version of this flow node already is pointed at it, with no
-    /// new `Arc`.
-    // PERF: lsshells M3 repair. A flow walk of the edited file reads one flow
-    // node per step; a new `FileRef` per step cloned and dropped the `Arc` of
-    // the version (two atomic writes per step).
-    #[cold]
-    #[inline(never)]
-    fn get_flow_in_slow<'g>(self, ast: &Ast, guard: &'g mut Option<FlowRef>) -> &'g FlowNode {
-        let file = self.file_index();
-        match guard {
-            Some(FlowRef::File(FileRef::Pinned { version, key, get }))
-                if version.file() == file =>
-            {
-                *key = self.local_index();
-                *get = flow_node_in;
-            }
-            _ => *guard = Some(self.get_flow_slow(ast)),
-        }
-        guard.as_deref().expect("the guard is set")
-    }
-
-    /// The flow node of a static file (a static publish), or `None` for a
-    /// freeable file version.
-    #[inline]
-    fn static_flow(self, ast: &Ast) -> Option<&'static FlowNode> {
+    pub fn get_flow(self, ast: &Ast) -> &FlowNode {
         assert!(self.is_some(), "nil flow node dereference");
-        let g = crate::ast::static_go_file(ast, self.file_index())?;
-        Some(&flow_nodes_of(g)[self.local_index()])
-    }
-
-    /// `get_flow` for a flow node of a freeable file version.
-    #[cold]
-    #[inline(never)]
-    fn get_flow_slow(self, ast: &Ast) -> FlowRef {
-        match crate::ast::go_file(ast, self.file_index()) {
-            FileRef::Static(g) => {
-                FlowRef::File(FileRef::Static(&flow_nodes_of(g)[self.local_index()]))
-            }
-            FileRef::Pinned { version, .. } => FlowRef::File(FileRef::Pinned {
-                version,
-                key: self.local_index(),
-                get: flow_node_in,
-            }),
-        }
+        &flow_nodes_of(crate::ast::go_file(ast, self.file_index()))[self.local_index()]
     }
 }
 
-/// Flow node `index` of freeable file version `version` (the getter of a
-/// pinned flow node guard).
-fn flow_node_in(version: &FileVersion, index: usize) -> &FlowNode {
-    &flow_nodes_of(version.go_file())[index]
-}
-
-/// Go `file.AsSourceFile()` fields that the parser and program set. The
-/// guard pins a freeable file version while it lives (see `ast::go_file`).
+/// Go `file.AsSourceFile()` fields that the parser and program set.
 #[must_use]
-pub fn source_file_info(ast: &Ast, file: Node) -> FileRef<crate::program::SourceFileInfo> {
+pub fn source_file_info(ast: &Ast, file: Node) -> &crate::program::SourceFileInfo {
     let file = published_source_file(ast, file);
-    crate::ast::file_version::go_file_ref!(ast, file.file_index(), 0, |g, _key| g.info)
+    &crate::ast::go_file(ast, file.file_index()).info
 }
 
-/// Runs `read` on `source_file_info(file)` with no guard: a freeable file
-/// version is pinned only while `read` runs (see `ast::with_go_file`).
-// PERF: lsshells M3 repair. A `FileRef` guard of a freeable file version
-// clones and drops its `Arc` (two atomic writes). The checker reads one
-// field of the info of the edited file many times per edit
-// (`is_external_module`, `is_declaration_file`, ...), so those readers use
-// this.
+/// Runs `read` on `source_file_info(file)`.
 #[inline]
 pub fn with_source_file_info<R>(
     ast: &Ast,
     file: Node,
     read: impl FnOnce(&crate::program::SourceFileInfo) -> R,
 ) -> R {
-    let file = published_source_file(ast, file);
-    crate::ast::with_go_file(ast, file.file_index(), |g| read(&g.info))
+    read(source_file_info(ast, file))
 }
 
 /// The published SourceFile whose info `source_file_info(file)` reads:
@@ -2872,14 +2584,13 @@ fn published_source_file(ast: &Ast, file: Node) -> Node {
     file
 }
 
-/// Go `file.AsSourceFile()` fields that the binder sets. The guard pins a
-/// freeable file version while it lives (see `ast::go_file`).
+/// Go `file.AsSourceFile()` fields that the binder sets.
 #[must_use]
-pub fn file_bind_data(ast: &Ast, file: Node) -> FileRef<FileBindData> {
-    crate::ast::file_version::go_file_ref!(ast, file.file_index(), 0, |g, _key| *g
+pub fn file_bind_data(ast: &Ast, file: Node) -> &FileBindData {
+    crate::ast::go_file(ast, file.file_index())
         .file_bind
         .get()
-        .expect("source file is not bound"))
+        .expect("source file is not bound")
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2897,15 +2608,15 @@ fn case_expression(ast: &Ast, n: Node, file: usize, id: crate::astdata::NodeId) 
     }
 }
 
-/// Caches a string that Go builds on each call, so `text()` can return
-/// `&'static str`. The text is interned (`Name`), so the texts of the
-/// factory nodes of released programs are kept once, not per node.
+/// Caches a string that Go builds on each call, so `text()` can return a
+/// `&str`. The text is interned (`Name`), so the texts of the factory nodes are
+/// kept once, not per node.
 fn joined_text(ast: &Ast, n: Node, build: impl FnOnce() -> String) -> &'static str {
-    if let Some(s) = JOINED_TEXT.with(|c| c.borrow().get(&n).copied()) {
+    if let Some(s) = ast.caches.joined_text.get(n) {
         return s;
     }
     let s: &'static str = Name::from(build()).as_str();
-    JOINED_TEXT.with(|c| c.borrow_mut().write().insert(n, s));
+    ast.caches.joined_text.insert(n, s);
     s
 }
 
@@ -2937,8 +2648,8 @@ impl Node {
     // Go: ast.go:247 Text
     // PORT: other kinds give "" instead of a panic.
     #[must_use]
-    pub fn text(self, ast: &Ast) -> &'static str {
-        let Some(data) = static_ast_node(ast, self) else {
+    pub fn text(self, ast: &Ast) -> &str {
+        let Some(data) = published_ast_node(ast, self) else {
             return self.scoped_node_text(ast);
         };
         match data {
@@ -2961,29 +2672,15 @@ impl Node {
         }
     }
 
-    /// `text` of a node with no `'static` node, whose data is read in a
-    /// scope (see `synthetic_text`): a factory node, or a node that a
-    /// freeable parse owns (lsshells M3c).
-    // PERF: lsshells M3c. The text of a node of a published freeable file
-    // version is interned once per thread and node (`JOINED_TEXT`, which
-    // forgets the nodes of dead versions), not at each read: the checker
-    // reads the texts of the edited file many times.
+    /// `text` of a node that is not published, whose data is read in a scope
+    /// (see `synthetic_text`): a factory node or an unpublished store node. A
+    /// store is still parsed, so its text is interned at each read and not
+    /// kept.
     #[cold]
     #[inline(never)]
     fn scoped_node_text(self, ast: &Ast) -> &'static str {
-        // An Identifier or PrivateIdentifier of a published store has its
-        // text in the kids of its node shell (`name_node_text`), with
-        // no data read.
-        if let Some(name) = frozen_store_text_name(ast, self) {
-            return name.as_str();
-        }
-        let synthetic = is_synthetic_node(self);
-        if !synthetic && let Some(text) = JOINED_TEXT.with(|c| c.borrow().get(&self).copied()) {
-            return text;
-        }
-        let file = self.file_index();
         let interned = |text: &str| -> &'static str { Name::from(text).as_str() };
-        let text = read_scoped_ast_node(ast, self, |data| match data {
+        read_scoped_ast_node(ast, self, |data| match data {
             // A store Identifier keeps its text in its name word
             // (`name_node_text`); a synthetic one in its data.
             NodeData::Identifier(d) => scoped_name_text(ast, self, &d.text),
@@ -2991,7 +2688,7 @@ impl Node {
             NodeData::StringLiteral(d) => interned(d.text.as_str()),
             NodeData::NumericLiteral(d) => interned(d.text.as_str()),
             NodeData::BigIntLiteral(d) => interned(d.text.as_str()),
-            NodeData::MetaProperty(_) => self.name(ast).text(ast),
+            NodeData::MetaProperty(_) => interned(self.name(ast).text(ast)),
             NodeData::NoSubstitutionTemplateLiteral(d) => interned(d.text.as_str()),
             NodeData::TemplateHead(d) => interned(d.text.as_str()),
             NodeData::TemplateMiddle(d) => interned(d.text.as_str()),
@@ -3002,13 +2699,7 @@ impl Node {
             NodeData::JsDocLinkCode(d) => joined_text(ast, self, || d.text.concat()),
             NodeData::JsDocLinkPlain(d) => joined_text(ast, self, || d.text.concat()),
             _ => "",
-        });
-        // A published file does not change, so its text stays. A store that
-        // is still parsed can get new node data (`replace_node_data`).
-        if !synthetic && is_published(ast, file) {
-            JOINED_TEXT.with(|c| c.borrow_mut().write().insert(self, text));
-        }
-        text
+        })
     }
 
     /// `Name::from(self.text())`: the interned Go `node.Text()`.
@@ -3101,7 +2792,7 @@ impl Node {
     // PORT: also covers NoSubstitutionTemplateLiteral, whose Go `RawText`
     // field has no generated accessor.
     #[must_use]
-    pub fn raw_text(self, ast: &Ast) -> &'static str {
+    pub fn raw_text(self, ast: &Ast) -> &str {
         fn raw_text_of(d: NodeData<'_>) -> Option<&str> {
             match d {
                 NodeData::TemplateHead(d) => Some(&d.raw_text),
@@ -3111,7 +2802,7 @@ impl Node {
                 _ => None,
             }
         }
-        match static_ast_node(ast, self) {
+        match published_ast_node(ast, self) {
             Some(data) => raw_text_of(data).unwrap_or(""),
             None => synthetic_text(ast, self, raw_text_of),
         }
@@ -3755,11 +3446,11 @@ fn for_each_child_dyn(ast: &Ast, n: Node, v: &mut dyn FnMut(Node) -> bool) -> bo
         let kind = f.kind();
         if has_no_child_fields(kind) {
             debug_assert!(
-                f.data().is_none_or(|d| {
+                {
                     let mut fields = 0;
-                    for_each_child_field(ast, kind, n, d, |_| fields += 1);
+                    for_each_child_field(ast, kind, n, f.data(), |_| fields += 1);
                     fields == 0
-                }),
+                },
                 "{kind:?} has child fields"
             );
             return false;
@@ -3780,16 +3471,14 @@ fn for_each_child_dyn(ast: &Ast, n: Node, v: &mut dyn FnMut(Node) -> bool) -> bo
             }
             return false;
         }
-        if let Some(data) = f.data() {
-            let mut visit = FrozenChildVisit {
-                kind,
-                id_map: f.ids(),
-                lists: f.lists(),
-                file: n.file_index(),
-                v,
-            };
-            return walk_children(ast, data, &mut visit);
-        }
+        let mut visit = FrozenChildVisit {
+            kind,
+            id_map: f.ids(),
+            lists: f.lists(),
+            file: n.file_index(),
+            v,
+        };
+        return walk_children(ast, f.data(), &mut visit);
     }
     for_each_child_impl(ast, n, v, None)
 }
@@ -3836,7 +3525,7 @@ fn for_each_child_impl(
     v: &mut dyn FnMut(Node) -> bool,
     lists: Option<ListHook>,
 ) -> bool {
-    let Some(data) = static_ast_node(ast, n) else {
+    let Some(data) = published_ast_node(ast, n) else {
         return for_each_scoped_child(ast, n, v, lists);
     };
     let mut visit = NodeChildVisit {
@@ -3848,10 +3537,9 @@ fn for_each_child_impl(
     walk_children(ast, data, &mut visit)
 }
 
-/// `for_each_child_impl` for a node with no `'static` node (a factory node,
-/// or a node that a freeable parse owns, lsshells M3c), whose data is read
-/// in a scope (`ScopedChildVisit`). The node is held, so `v` can make and
-/// change nodes.
+/// `for_each_child_impl` for a node that is not published (a factory node or an
+/// unpublished store node), whose data is read in a scope
+/// (`ScopedChildVisit`). The node is held, so `v` can make and change nodes.
 #[cold]
 #[inline(never)]
 fn for_each_scoped_child(
@@ -3883,7 +3571,7 @@ fn for_each_scoped_child(
 /// slot is that node, and any other slot (nil, alias) is not.
 // PERF: R3-2. The parser sets the parents of the children of each node it
 // finishes (`set_parent_in_store_children`). The generic walk read the
-// data and every child through the node reads (`static_ast_node_slow`,
+// data and every child through the node reads (`read_scoped_ast_node`,
 // `Node::new_slow`), a store lookup each.
 pub(crate) fn for_each_store_child_id(
     ast: &Ast,
@@ -3917,9 +3605,9 @@ impl<F: FnMut(u32) -> bool> StoreChildSink for F {
 /// generic walk (`NodeChildVisit`) turns the ids into `Node` handles; the
 /// parser's walk over a store node (`StoreChildIds`) keeps the slot
 /// indexes. One match serves both, so they visit the same fields. `'d` is
-/// the lifetime of the node data: `'static` for a parsed node of a static
-/// parse, a read scope for a factory node and for a node that a freeable
-/// parse owns (`ScopedChildVisit`, `StoreChildIds`).
+/// the lifetime of the node data: the borrow of the `Ast` for a published node,
+/// a read scope for a factory node and an unpublished store node
+/// (`ScopedChildVisit`, `StoreChildIds`).
 trait ChildVisit<'d> {
     /// A required child field (Go `visit`).
     fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool;
@@ -3965,7 +3653,7 @@ impl NodeChildVisit<'_, '_> {
     }
 }
 
-impl ChildVisit<'static> for NodeChildVisit<'_, '_> {
+impl<'d> ChildVisit<'d> for NodeChildVisit<'_, '_> {
     #[inline(always)]
     fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
         visit(self.v, req(ast, self.file, id))
@@ -3977,25 +3665,27 @@ impl ChildVisit<'static> for NodeChildVisit<'_, '_> {
     }
 
     #[inline(always)]
-    fn list(&mut self, ast: &Ast, l: &'static crate::astdata::NodeList) -> bool {
+    fn list(&mut self, ast: &Ast, l: &'d crate::astdata::NodeList) -> bool {
         self.visit_list(ast, data_list(ast, self.n, *l))
     }
 
     #[inline(always)]
-    fn opt_list(&mut self, ast: &Ast, l: &'static Option<crate::astdata::NodeList>) -> bool {
+    fn opt_list(&mut self, ast: &Ast, l: &'d Option<crate::astdata::NodeList>) -> bool {
         self.visit_list(ast, l.map_or(NodeList::NIL, |l| data_list(ast, self.n, l)))
     }
 
     #[inline(always)]
-    fn mods(&mut self, ast: &Ast, m: &'static Option<crate::astdata::ModifierList>) -> bool {
+    fn mods(&mut self, ast: &Ast, m: &'d Option<crate::astdata::ModifierList>) -> bool {
         let m = m.map_or(ModifierList::NIL, |m| data_modifiers(ast, self.n, m));
         self.report(m.node_list(), true);
         visit_modifiers(ast, self.v, m)
     }
 
     #[inline(always)]
-    fn ids(&mut self, ast: &Ast, ids: &'static [crate::astdata::NodeId]) -> bool {
-        visit_nodes(self.v, NodeSlice::from_ids(ast, self.file, ids))
+    fn ids(&mut self, ast: &Ast, ids: &'d [crate::astdata::NodeId]) -> bool {
+        // The ids of the data need not outlive `ast`, so no `NodeSlice`.
+        ids.iter()
+            .any(|&id| (self.v)(Node::new(ast, self.file, id)))
     }
 
     #[inline(always)]
@@ -4010,31 +3700,31 @@ impl ChildVisit<'static> for NodeChildVisit<'_, '_> {
 /// lookup read. It has no list hook: `for_each_child_and_lists` walks with
 /// `NodeChildVisit`.
 // PERF: noderef1 W2. `NodeChildVisit` makes each child with an out-of-line
-// `req` or `opt` call, a registry lookup each (about 25 instructions per
+// `req` or `opt` call, a block lookup each (about 25 instructions per
 // field, Go 7, getsym1 report), and each list with a third lookup
 // (`NodeSlice::iter`).
 // PERF: noderef1 W3. Without the hook, the walk has no run-time hook test
 // and no `NodeList` handles on the stack (Go: one `ForEachChild`, no hook).
-struct FrozenChildVisit<'a> {
+struct FrozenChildVisit<'d, 'a> {
     /// Go `n.Kind` (`case_expression`).
     kind: SyntaxKind,
-    id_map: FrozenIds,
+    id_map: FrozenIds<'d>,
     /// The list table of the node data (`BlockFile::lists`).
-    lists: &'static [&'static StaticList],
+    lists: &'d [OwnedList],
     file: usize,
     v: &'a mut dyn FnMut(Node) -> bool,
 }
 
-impl FrozenChildVisit<'_> {
+impl<'d> FrozenChildVisit<'d, '_> {
     /// Go `visitNodeList` of a list field.
     #[inline(always)]
-    fn visit_list(&mut self, ast: &Ast, l: &'static crate::astdata::NodeList) -> bool {
-        let l = self.lists[l.index()];
-        !is_nil_list_range(&l.range) && self.ids(ast, l.nodes)
+    fn visit_list(&mut self, ast: &Ast, l: &'d crate::astdata::NodeList) -> bool {
+        let l = &self.lists[l.index()];
+        !is_nil_list_range(&l.range()) && self.ids(ast, l.ids())
     }
 }
 
-impl ChildVisit<'static> for FrozenChildVisit<'_> {
+impl<'d> ChildVisit<'d> for FrozenChildVisit<'d, '_> {
     #[inline(always)]
     fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
         let child = self.id_map.node(id);
@@ -4048,25 +3738,26 @@ impl ChildVisit<'static> for FrozenChildVisit<'_> {
     }
 
     #[inline(always)]
-    fn list(&mut self, ast: &Ast, l: &'static crate::astdata::NodeList) -> bool {
+    fn list(&mut self, ast: &Ast, l: &'d crate::astdata::NodeList) -> bool {
         self.visit_list(ast, l)
     }
 
     #[inline(always)]
-    fn opt_list(&mut self, ast: &Ast, l: &'static Option<crate::astdata::NodeList>) -> bool {
+    fn opt_list(&mut self, ast: &Ast, l: &'d Option<crate::astdata::NodeList>) -> bool {
         l.as_ref().is_some_and(|l| self.visit_list(ast, l))
     }
 
     // Go `visitModifiers`: `ModifierList::is_some` has no nil marker.
     #[inline(always)]
-    fn mods(&mut self, ast: &Ast, m: &'static Option<crate::astdata::ModifierList>) -> bool {
+    fn mods(&mut self, ast: &Ast, m: &'d Option<crate::astdata::ModifierList>) -> bool {
+        let lists = self.lists;
         m.as_ref()
-            .is_some_and(|m| self.ids(ast, self.lists[m.list.index()].nodes))
+            .is_some_and(|m| self.ids(ast, lists[m.list.index()].ids()))
     }
 
     /// Go `visitNodes`: no nil test.
     #[inline(always)]
-    fn ids(&mut self, ast: &Ast, ids: &'static [crate::astdata::NodeId]) -> bool {
+    fn ids(&mut self, ast: &Ast, ids: &'d [crate::astdata::NodeId]) -> bool {
         let (map, file) = (self.id_map, self.file);
         ids.iter().any(|&id| {
             let child = map.node(id);
@@ -4082,9 +3773,8 @@ impl ChildVisit<'static> for FrozenChildVisit<'_> {
 }
 
 /// The walk of `for_each_child_impl` over the data of a node of `file`
-/// with no `'static` node: a factory node, or a node that a freeable parse
-/// owns (lsshells M3c). The data is read in a scope, so each list is read
-/// through its handle (`DataList`). Otherwise it visits like
+/// that is not published: a factory node or an unpublished store node. The data
+/// is read in a scope, so each list is read through its handle (`DataList`). Otherwise it visits like
 /// `NodeChildVisit`.
 struct ScopedChildVisit<'a, 'b> {
     n: Node,
@@ -5019,10 +4709,8 @@ fn subtree_facts_with_data(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts 
 /// (`is_type_syntax_data`), which the caller checked.
 // PERF: factscol1a. Caching every node cost 2 thread-local map accesses per
 // node (4.9x Go's instructions in the facts walk of a 5 MB JS file).
-// PERF: factscol1b. A node of a static publish reads and writes one atomic
-// word of the facts column of its file, as Go does. Two threads can both
-// compute the facts of a node; Go's `computeSubtreeFacts` is idempotent, so
-// they write the same word. The type syntax test is made once per node,
+// PERF: factscol1b. A published node reads and writes one word of the facts
+// column of its file, as Go does. The type syntax test is made once per node,
 // not once more here: in a deep chain of nodes that Go does not cache
 // (`await await ... x`), each step was 2 tests.
 #[inline]
@@ -5042,12 +4730,12 @@ fn non_type_subtree_facts(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
 /// cached facts, or the facts computed from `d`, cached.
 #[inline(never)]
 fn composite_subtree_facts(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
-    if let Some(word) = super::store::static_facts_word(ast, n) {
-        if let Some(facts) = computed_facts(SubtreeFacts(word.load(Ordering::Relaxed))) {
+    if let Some(word) = super::store::published_facts_word(ast, n) {
+        if let Some(facts) = computed_facts(SubtreeFacts(word.get())) {
             return facts;
         }
         let facts = subtree_facts_of_data(ast, n, d).without(SubtreeFacts::COMPUTED);
-        word.store((facts | SubtreeFacts::COMPUTED).0, Ordering::Relaxed);
+        word.set((facts | SubtreeFacts::COMPUTED).0);
         return facts;
     }
     if let Some(facts) = cached_unpublished_subtree_facts(ast, n) {
@@ -5814,7 +5502,7 @@ fn access_kind(ast: &Ast, node: Node) -> AccessKind {
 /// `access_kind` of the view of a node.
 // PERF: checkid1. The parent, its kind and the parents of the recursive
 // steps are read through views (`NodeRef`): a parent in the same store
-// costs no registry lookup. Go reads struct fields. Same tests, same order.
+// costs no block lookup. Go reads struct fields. Same tests, same order.
 fn access_kind_ref(ast: &Ast, node: NodeRef) -> AccessKind {
     let parent = node.parent(ast);
     if parent.is_nil() {
@@ -5912,7 +5600,7 @@ pub fn is_declaration_node(ast: &Ast, node: Node) -> bool {
 }
 
 /// `is_declaration_node` on the view of a node (`NodeRef`): a published
-/// store node reads its data with no second registry lookup.
+/// store node reads its data with no second block lookup.
 #[inline]
 #[must_use]
 pub fn is_declaration_node_ref(ast: &Ast, node: NodeRef) -> bool {
@@ -6032,10 +5720,10 @@ impl Node {
                 .unwrap_or(NodeSlice::NIL);
         }
         let info = source_file_info(ast, file);
-        match cached_js_doc(ast, file, &info, self) {
+        match cached_js_doc(info, self) {
             Some(jsdocs) => jsdocs,
             None if info.has_lazy_js_doc => {
-                NodeSlice::from_nodes(crate::program::resolve_lazy_js_doc(ast, file, &info, self))
+                crate::program::resolve_lazy_js_doc(ast, file, info, self)
             }
             None => NodeSlice::NIL,
         }
@@ -6044,14 +5732,12 @@ impl Node {
     // Go: ast.go:1506 EagerJSDoc
     /// JSDoc nodes that are already parsed and cached. It never parses.
     // PORT: Go reads `jsdocCache`, which also holds the entries that a lazy
-    // parse (`resolveJSDoc`) added. The port keeps those in `LAZY_JSDOC`
-    // (`program::cached_lazy_js_doc`), so a miss in the parse cache of a
+    // parse (`resolveJSDoc`) added. The port keeps those in the caches of the
+    // `Ast` (`program::cached_lazy_js_doc`), so a miss in the parse cache of a
     // lazy file reads them. Without that read, `checkSourceElement` missed
     // a `{@link}` that the comment prefilter does not see (a form feed
     // after `@link`) when an earlier `@deprecated` lookup parsed the
     // comment, and the import that the link names was reported unused.
-    // Go shares the cache between its checkers; each port thread has its
-    // own (`LAZY_JSDOC`).
     #[must_use]
     pub fn eager_js_doc(self, ast: &Ast, file: Node) -> NodeSlice<'_> {
         if self.parser_flags(ast, NodeFlags::HAS_JS_DOC).is_empty() {
@@ -6073,34 +5759,25 @@ impl Node {
             return file_store_js_doc(ast, file.file_index(), self).unwrap_or(NodeSlice::NIL);
         }
         let info = source_file_info(ast, file);
-        match cached_js_doc(ast, file, &info, self) {
+        match cached_js_doc(info, self) {
             Some(jsdocs) => jsdocs,
-            None if info.has_lazy_js_doc => crate::program::cached_lazy_js_doc(self)
-                .map_or(NodeSlice::NIL, NodeSlice::from_nodes),
+            None if info.has_lazy_js_doc => {
+                crate::program::cached_lazy_js_doc(ast, self).unwrap_or(NodeSlice::NIL)
+            }
             None => NodeSlice::NIL,
         }
     }
 }
 
-/// The JSDoc cache entry of `host` in published file `file`, whose info is
-/// `info`, or `None` on a miss. The slice of a freeable file version reads
-/// the cache at each use (`NodeSlice::from_file_js_doc`).
+/// The JSDoc cache entry of `host` in the info `info` of a published file, or
+/// `None` on a miss.
 fn cached_js_doc<'a>(
-    ast: &'a Ast,
-    file: Node,
-    info: &FileRef<crate::program::SourceFileInfo>,
+    info: &'a crate::program::SourceFileInfo,
     host: Node,
 ) -> Option<NodeSlice<'a>> {
-    match info.as_static() {
-        Some(info) => info
-            .jsdoc_cache
-            .get(&host)
-            .map(|jsdocs| NodeSlice::from_nodes(jsdocs)),
-        None => info
-            .jsdoc_cache
-            .contains_key(&host)
-            .then(|| NodeSlice::from_file_js_doc(ast, file.file_index(), host)),
-    }
+    info.jsdoc_cache
+        .get(&host)
+        .map(|jsdocs| NodeSlice::from_nodes(jsdocs))
 }
 
 // Go: ast.go:1829 IsAnyExportAssignment
@@ -6163,43 +5840,11 @@ impl Node {
 // SourceFile methods. `file` is a SourceFile node.
 // ──────────────────────────────────────────────────────────────────────
 
-// PORT: the caches below are per thread and leaked, for static files
-// (static publishes, synthetic) and files that are not published yet. A
-// published freeable file version (lsshells M3b) keeps them on its
-// `FileVersion` (`name_table`, `position_map`, `declaration_map`; see
-// `file_version_of`) and its ECMA line map in its store
-// (`frozen_file_ecma_line_starts`), as Go keeps them on the `SourceFile`,
-// so they are freed with it.
-thread_local! {
-    /// Go `SourceFile.ecmaLineMap`, computed once per file.
-    static ECMA_LINE_MAPS: RefCell<FxHashMap<Node, &'static [i32]>> = RefCell::new(FxHashMap::default());
-    /// Go `SourceFile.nameTable`, computed once per file.
-    static NAME_TABLES: RefCell<FxHashMap<Node, &'static FxHashMap<String, i32>>> = RefCell::new(FxHashMap::default());
-    /// Go `SourceFile.positionMap`, computed once per file.
-    static POSITION_MAPS: RefCell<FxHashMap<Node, &'static PositionMap>> = RefCell::new(FxHashMap::default());
-    /// Go `SourceFile.declarationMap`, computed once per file.
-    static DECLARATION_MAPS: RefCell<FxHashMap<Node, &'static FxHashMap<String, Vec<Node>>>> =
-        RefCell::new(FxHashMap::default());
-    /// Go `SourceFile.identifiers`, collected once per parsed file.
-    static IDENTIFIER_SETS: RefCell<FxHashMap<Node, &'static FxHashSet<&'static str>>> =
-        RefCell::new(FxHashMap::default());
-}
-
-/// The live freeable file version of `file` (a SourceFile node), or `None`
-/// for a static, unpublished or synthetic file.
-fn file_version_of(ast: &Ast, file: Node) -> Option<crate::ast::VersionPin> {
-    if is_synthetic_node(file) {
-        return None;
-    }
-    crate::ast::try_go_file(ast, file.file_index())?
-        .version()
-        .cloned()
-}
+// PORT: Go keeps the lazily computed fields on the `SourceFile`; `FileCaches`
+// holds them here, by the SourceFile node.
 
 // Go: ast.go:2465 (*SourceFile).Text
-/// The text of a SourceFile node. Hold the result only as long as it is
-/// read: the text of a freeable file version goes when the last holder
-/// lets go (`FileText`).
+/// The text of a SourceFile node.
 #[must_use]
 pub fn source_file_text(ast: &Ast, file: Node) -> FileText {
     if is_synthetic_node(file) {
@@ -6209,34 +5854,23 @@ pub fn source_file_text(ast: &Ast, file: Node) -> FileText {
 }
 
 // Go: ast.go:2601 (*SourceFile).HasIdentifier
-// PORT: Go `identifiersOnce` is a per-thread cache (`IDENTIFIER_SETS`) for a
-// parsed file, whose id is never reused. A freeable file version keeps its
-// set, which is freed with it (lsshells M3). A factory SourceFile collects
-// its set on each call, because a released program frees its synthetic
-// nodes and a later node can get the same handle.
+// PORT: Go `identifiersOnce` is a cache of the `Ast` for a parsed file. A
+// factory SourceFile collects its set on each call: a freed synthetic node can
+// leave its handle to a later node.
 #[must_use]
 pub fn source_file_has_identifier(ast: &Ast, file: Node, name: &str) -> bool {
     if is_synthetic_node(file) {
         return collect_identifiers_for_source_file(ast, file).contains(name);
     }
-    if let Some(version) = file_version_of(ast, file) {
-        return version
-            .identifiers
-            .get_or_init(|| collect_identifiers_for_source_file(ast, file))
-            .contains(name);
-    }
-    if let Some(identifiers) = IDENTIFIER_SETS.with(|c| c.borrow().get(&file).copied()) {
-        return identifiers.contains(name);
-    }
-    let identifiers: &'static FxHashSet<&'static str> =
-        Box::leak(Box::new(collect_identifiers_for_source_file(ast, file)));
-    IDENTIFIER_SETS.with(|c| c.borrow_mut().insert(file, identifiers));
-    identifiers.contains(name)
+    cached_of_file(&ast.caches.identifier_sets, file, || {
+        collect_identifiers_for_source_file(ast, file)
+    })
+    .contains(name)
 }
 
 // Go: ast.go:2608 collectIdentifiersForSourceFile
-fn collect_identifiers_for_source_file(ast: &Ast, source_file: Node) -> FxHashSet<&'static str> {
-    fn collect(ast: &Ast, node: Node, identifiers: &mut FxHashSet<&'static str>) -> bool {
+fn collect_identifiers_for_source_file(ast: &Ast, source_file: Node) -> FxHashSet<String> {
+    fn collect(ast: &Ast, node: Node, identifiers: &mut FxHashSet<String>) -> bool {
         match node.kind(ast) {
             SyntaxKind::Identifier
             | SyntaxKind::PrivateIdentifier
@@ -6244,7 +5878,7 @@ fn collect_identifiers_for_source_file(ast: &Ast, source_file: Node) -> FxHashSe
             | SyntaxKind::NumericLiteral
             | SyntaxKind::BigIntLiteral
             | SyntaxKind::NoSubstitutionTemplateLiteral => {
-                identifiers.insert(node.text(ast));
+                identifiers.insert(node.text(ast).to_string());
             }
             _ => {}
         }
@@ -6266,80 +5900,55 @@ pub fn source_file_file_name(ast: &Ast, file: Node) -> &'static str {
 }
 
 // Go: ast.go:2636 (*SourceFile).Imports
-// PORT: a freeable file version (lsshells M3b) gives a handle slice
-// (`NodeSlice::from_file_imports`), which reads the imports at each use.
 #[must_use]
 pub fn source_file_imports(ast: &Ast, file: Node) -> NodeSlice<'_> {
-    let file = published_source_file(ast, file);
-    match source_file_info(ast, file).as_static() {
-        Some(info) => NodeSlice::from_nodes(&info.imports),
-        None => NodeSlice::from_file_imports(ast, file.file_index()),
-    }
+    NodeSlice::from_nodes(&source_file_info(ast, file).imports)
 }
 
 // Go: ast.go:2640 (*SourceFile).Diagnostics
 // PORT: a file that is not published yet (a parse outside a program, as the
 // format tests make) has no `GoFile`; it reads its store.
 #[must_use]
-pub fn source_file_diagnostics(ast: &Ast, file: Node) -> FileRef<[Diagnostic]> {
+pub fn source_file_diagnostics(ast: &Ast, file: Node) -> Rc<[Diagnostic]> {
     if !is_synthetic_node(file) && is_file_store_before_program(ast, file.file_index()) {
-        return FileRef::Static(file_store_diagnostics(ast, file.file_index()));
+        return file_store_diagnostics(ast, file.file_index());
     }
-    use crate::ast::file_version::go_file_ref;
     let file = published_source_file(ast, file);
-    go_file_ref!(ast, file.file_index(), 0, |g, _key| *g.info.diagnostics)
+    Rc::clone(&crate::ast::go_file(ast, file.file_index()).info.diagnostics)
 }
 
 // Go: ast.go:2699 (*SourceFile).BindDiagnostics
 // PORT: panics before the file is bound. Go returns nil there.
 #[must_use]
-pub fn source_file_bind_diagnostics(ast: &Ast, file: Node) -> FileRef<[Diagnostic]> {
-    crate::ast::file_version::go_file_ref!(ast, file.file_index(), 0, |g, _key| *g
-        .file_bind
-        .get()
-        .expect("source file is not bound")
-        .bind_diagnostics)
+pub fn source_file_bind_diagnostics(ast: &Ast, file: Node) -> &[Diagnostic] {
+    &file_bind_data(ast, file).bind_diagnostics
 }
 
 // Go: ast.go:2761 (*SourceFile).ECMALineMap
 #[must_use]
-pub fn source_file_ecma_line_map(ast: &Ast, file: Node) -> FileRef<[i32]> {
-    if !is_synthetic_node(file)
-        && let Some(line_map) =
-            crate::ast::store::frozen_file_ecma_line_starts(ast, file.file_index())
-    {
-        return line_map;
+pub fn source_file_ecma_line_map(ast: &Ast, file: Node) -> Rc<[i32]> {
+    crate::scanner_util::get_ecma_line_starts(ast, file)
+}
+
+/// `source_file_get_name_table`, and the like: the entry of `file` in `cache`,
+/// which `compute` makes at the first read.
+fn cached_of_file<T>(cache: &NodeCache<Rc<T>>, file: Node, compute: impl FnOnce() -> T) -> Rc<T> {
+    if let Some(value) = cache.get(file) {
+        return value;
     }
-    if let Some(line_map) = ECMA_LINE_MAPS.with(|c| c.borrow().get(&file).copied()) {
-        return FileRef::Static(line_map);
-    }
-    let line_map: &'static [i32] =
-        Vec::leak(compute_ecma_line_starts(&source_file_text(ast, file)));
-    ECMA_LINE_MAPS.with(|c| c.borrow_mut().insert(file, line_map));
-    FileRef::Static(line_map)
+    let value = Rc::new(compute());
+    cache.insert(file, Rc::clone(&value));
+    value
 }
 
 // Go: ast.go:2779 (*SourceFile).GetNameTable
 /// All names in the file mapped to their position. A name that appears
 /// more than once maps to -1.
 #[must_use]
-pub fn source_file_get_name_table(ast: &Ast, file: Node) -> FileRef<FxHashMap<String, i32>> {
-    if let Some(version) = file_version_of(ast, file) {
-        version
-            .name_table
-            .get_or_init(|| compute_name_table(ast, file));
-        return FileRef::Pinned {
-            version,
-            key: 0,
-            get: |version, _| version.name_table.get().expect("the name table is made"),
-        };
-    }
-    if let Some(table) = NAME_TABLES.with(|c| c.borrow().get(&file).copied()) {
-        return FileRef::Static(table);
-    }
-    let table: &'static FxHashMap<String, i32> = Box::leak(Box::new(compute_name_table(ast, file)));
-    NAME_TABLES.with(|c| c.borrow_mut().insert(file, table));
-    FileRef::Static(table)
+pub fn source_file_get_name_table(ast: &Ast, file: Node) -> Rc<FxHashMap<String, i32>> {
+    cached_of_file(&ast.caches.name_tables, file, || {
+        compute_name_table(ast, file)
+    })
 }
 
 /// Go `(*SourceFile).GetNameTable` without the cache.
@@ -6370,35 +5979,18 @@ fn compute_name_table(ast: &Ast, file: Node) -> FxHashMap<String, i32> {
 // Go: ast.go:2810 (*SourceFile).IsBound
 #[must_use]
 pub fn source_file_is_bound(ast: &Ast, file: Node) -> bool {
-    crate::ast::with_go_file(ast, file.file_index(), |g| g.file_bind.get().is_some())
+    crate::ast::go_file(ast, file.file_index())
+        .file_bind
+        .get()
+        .is_some()
 }
 
 // Go: ast.go:2815 (*SourceFile).GetPositionMap
-// PORT: Go `positionMapOnce` is a per-thread cache (`POSITION_MAPS`).
 #[must_use]
-pub fn source_file_get_position_map(ast: &Ast, file: Node) -> FileRef<PositionMap> {
-    if let Some(version) = file_version_of(ast, file) {
-        version
-            .position_map
-            .get_or_init(|| compute_source_file_position_map(ast, file));
-        return FileRef::Pinned {
-            version,
-            key: 0,
-            get: |version, _| {
-                version
-                    .position_map
-                    .get()
-                    .expect("the position map is made")
-            },
-        };
-    }
-    if let Some(map) = POSITION_MAPS.with(|c| c.borrow().get(&file).copied()) {
-        return FileRef::Static(map);
-    }
-    let map: &'static PositionMap =
-        Box::leak(Box::new(compute_source_file_position_map(ast, file)));
-    POSITION_MAPS.with(|c| c.borrow_mut().insert(file, map));
-    FileRef::Static(map)
+pub fn source_file_get_position_map(ast: &Ast, file: Node) -> Rc<PositionMap> {
+    cached_of_file(&ast.caches.position_maps, file, || {
+        compute_source_file_position_map(ast, file)
+    })
 }
 
 /// Go `(*SourceFile).GetPositionMap` without the cache.
@@ -6408,32 +6000,10 @@ fn compute_source_file_position_map(ast: &Ast, file: Node) -> PositionMap {
 
 // Go: ast.go:2895 (*SourceFile).GetDeclarationMap
 #[must_use]
-pub fn source_file_get_declaration_map(
-    ast: &Ast,
-    file: Node,
-) -> FileRef<FxHashMap<String, Vec<Node>>> {
-    if let Some(version) = file_version_of(ast, file) {
-        version
-            .declaration_map
-            .get_or_init(|| compute_declaration_map(ast, file));
-        return FileRef::Pinned {
-            version,
-            key: 0,
-            get: |version, _| {
-                version
-                    .declaration_map
-                    .get()
-                    .expect("the declaration map is made")
-            },
-        };
-    }
-    if let Some(map) = DECLARATION_MAPS.with(|c| c.borrow().get(&file).copied()) {
-        return FileRef::Static(map);
-    }
-    let map: &'static FxHashMap<String, Vec<Node>> =
-        Box::leak(Box::new(compute_declaration_map(ast, file)));
-    DECLARATION_MAPS.with(|c| c.borrow_mut().insert(file, map));
-    FileRef::Static(map)
+pub fn source_file_get_declaration_map(ast: &Ast, file: Node) -> Rc<FxHashMap<String, Vec<Node>>> {
+    cached_of_file(&ast.caches.declaration_maps, file, || {
+        compute_declaration_map(ast, file)
+    })
 }
 
 // Go: ast.go:2904 (*SourceFile).computeDeclarationMap
@@ -6619,8 +6189,19 @@ mod tests {
     use super::*;
     use crate::astdata::BoxedData;
 
+    // `Node::text` builds the text of a JSDoc text node once per `Ast`: a handle
+    // of another program is another key.
+    #[test]
+    fn joined_text_is_kept_per_ast() {
+        let (first, second) = (Ast::new(), Ast::new());
+        let n = Node(1);
+        assert_eq!(joined_text(&first, n, || "one".to_string()), "one");
+        assert_eq!(joined_text(&second, n, || "two".to_string()), "two");
+        assert_eq!(joined_text(&first, n, || panic!("kept")), "one");
+    }
+
     /// Go `(*Node)(nil).SubtreeFacts()` dereferences nil. The data read of
-    /// nil panics (`static_tier_ast_node`) before any facts cache read, in a
+    /// nil panics (`published_ast_node`) before any facts cache read, in a
     /// debug build as in a release build.
     #[test]
     #[should_panic(expected = "nil node dereference")]

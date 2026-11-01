@@ -51,6 +51,10 @@ pub struct FileLoader<'a> {
     // ts#64299. PORT: Go `moduleResolutionErrorOnce` plus the error is an
     // `Option` that keeps the first error.
     pub module_resolution_error: RefCell<Option<GoError>>,
+
+    /// The first parse that a host gave from another `Ast`: its `Err` of the
+    /// load. File ids restart in each `Ast`, so its nodes must not be read.
+    refused_parse: RefCell<Option<String>>,
 }
 
 // Go: fileloader.go:85 redirectsFile
@@ -174,7 +178,7 @@ pub fn process_all_program_files(
     opts: ProgramConfig,
     hosts: ProgramHosts,
     factories: ProgramFactories,
-) -> (ProcessedFiles, Option<GoError>) {
+) -> Result<(ProcessedFiles, Option<GoError>), String> {
     let ProgramHosts { host } = hosts;
     let compiler_options = opts.config.compiler_options().clone();
     // PERF (buildprog1): the root names are read from the config, as Go
@@ -211,6 +215,7 @@ pub fn process_all_program_files(
         lib_file_count: Cell::new(0),
         path_for_lib_file_cache: RefCell::new(FxHashMap::default()),
         module_resolution_error: RefCell::new(None),
+        refused_parse: RefCell::new(None),
         opts,
         host,
     };
@@ -256,17 +261,22 @@ pub fn process_all_program_files(
     loader.files_parser.borrow_mut().parse(&loader, &root_tasks);
     let files_parser = loader.files_parser.borrow();
     let processed_files = files_parser.get_processed_files(&loader);
+    if let Some(refused) = loader.refused_parse.take() {
+        return Err(refused);
+    }
     let module_resolution_error = loader.module_resolution_error.borrow().clone();
     drop(files_parser);
     drop(root_tasks);
-    (processed_files, module_resolution_error)
+    Ok((processed_files, module_resolution_error))
 }
 
 /// `process_all_program_files` of the flat options, for the tests.
 #[cfg(test)]
 fn process_all_program_files_of(ast: &Ast, opts: ProgramOptions) -> ProcessedFiles {
     let (config, hosts, factories) = opts.split();
-    process_all_program_files(ast, config, hosts, factories).0
+    process_all_program_files(ast, config, hosts, factories)
+        .expect("a parse of this load")
+        .0
 }
 
 impl<'a> FileLoader<'a> {
@@ -509,7 +519,17 @@ impl<'a> FileLoader<'a> {
         };
         // PORT: Go parses a file with a content mapper extension through its
         // mapper here (tsgo#4712); DEL-001 deleted the content mappers.
-        self.host.get_source_file(self.ast, &parse_options)
+        let file = self.host.get_source_file(self.ast, &parse_options)?;
+        if !file.is_parse_of(self.ast) {
+            self.refused_parse.borrow_mut().get_or_insert_with(|| {
+                format!(
+                    "program file {} belongs to an earlier program",
+                    file.file_name()
+                )
+            });
+            return None;
+        }
+        Some(file)
     }
 
     // Go: fileloader.go:679 (*fileLoader).isSupportedExtension

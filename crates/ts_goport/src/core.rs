@@ -123,7 +123,7 @@ impl FlowNodeId {
 }
 
 /// Go `*ast.Node` (and every alias: `*ast.Expression`, `*ast.TypeNode`,
-/// `*ast.SourceFile`, ...). High 32 bits: file id in the file registry
+/// `*ast.SourceFile`, ...). High 32 bits: file id in its `Ast`
 /// (`ast/store.rs`). For a ported-parser file this is also its store id.
 /// Low 32 bits: `crate::astdata::NodeId::index() + 1`. Zero is nil.
 /// Node methods (kind, parent, fields, binder data) live in `crate::ast`.
@@ -187,7 +187,7 @@ impl Node {
         Self(((file as u64) << 32) | (node.index() as u64 + 1))
     }
 
-    /// File id in the file registry (`crate::ast::go_file`).
+    /// File id in its `Ast` (`crate::ast::go_file`).
     #[must_use]
     pub const fn file_index(self) -> usize {
         (self.0 >> 32) as usize
@@ -3281,9 +3281,8 @@ pub struct Diagnostic {
     pub reports_unnecessary: bool,
     pub reports_deprecated: bool,
     /// Go `repopulateInfo`: lets an incremental build recompute a module
-    /// resolution diagnostic chain. `Arc` as the process-wide file store holds
-    /// diagnostics and must be `Sync` (ARC-003 makes it `Rc`, with the store).
-    pub repopulate_info: Option<std::sync::Arc<crate::ast::RepopulateDiagnosticInfo>>,
+    /// resolution diagnostic chain.
+    pub repopulate_info: Option<Rc<crate::ast::RepopulateDiagnosticInfo>>,
 }
 
 /// Go `...any` diagnostic arguments. Go formats each with `%v`; we use
@@ -4108,12 +4107,10 @@ pub fn go_panic_text(f: impl FnOnce()) -> String {
     }
 }
 
-/// One version of a loaded source file: one per file id. The file registry
-/// (`ast/store.rs`) owns it from `publish_file_stores` on, or the
-/// `FileVersion` of a freeable file version (lsshells M3b); read it with
-/// `crate::ast::go_file` (a `FileRef` guard) or `crate::ast::with_go_file`.
-/// Parser data is ready when the file is published. The binder fills the
-/// `OnceLock` fields once per file version.
+/// One loaded source file: one per file id. Its block in the `Ast`
+/// (`ast/store.rs`) owns it from `publish_file_stores` on; read it with
+/// `crate::ast::go_file`. Parser data is ready when the file is published. The
+/// binder fills the `OnceCell` fields once.
 pub struct GoFile {
     /// The `SourceFile` node. Its nodes live in a node store (`ast::store`).
     pub root: Node,
@@ -4124,9 +4121,9 @@ pub struct GoFile {
     pub info: crate::program::SourceFileInfo,
     /// The binder fields of the nodes that are not in their node records
     /// (`ast/store.rs`, `NodeRecord`): set by the install with the records.
-    pub node_bind: std::sync::OnceLock<FileNodeBind>,
-    pub file_bind: std::sync::OnceLock<FileBindData>,
-    pub flow_nodes: std::sync::OnceLock<Vec<FlowNode>>,
+    pub node_bind: std::cell::OnceCell<FileNodeBind>,
+    pub file_bind: std::cell::OnceCell<FileBindData>,
+    pub flow_nodes: std::cell::OnceCell<Vec<FlowNode>>,
 }
 
 // Go: core/version.go:8 version

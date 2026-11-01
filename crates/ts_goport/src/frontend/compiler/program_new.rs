@@ -237,8 +237,7 @@ pub struct Program {
 
 impl Drop for Program {
     /// Frees what the program's checker made in the thread's synthetic arena
-    /// and the thread's ids of its binder symbols. The node store stays until
-    /// ARC-003 moves it into `Ast`.
+    /// and the thread's ids of its binder symbols.
     fn drop(&mut self) {
         crate::ast::free_program_synthetic_owner(&self.ast);
         if let Some(symbols) = self.bound_symbols.get() {
@@ -443,7 +442,7 @@ impl Program {
         // the files. `ProcessedFiles` has no zero value, so the files are
         // processed first.
         let (processed_files, module_resolution_error) =
-            process_all_program_files(&ast, config.clone(), hosts.clone(), factories);
+            process_all_program_files(&ast, config.clone(), hosts.clone(), factories)?;
         let mut p = Program {
             ast,
             opts: config,

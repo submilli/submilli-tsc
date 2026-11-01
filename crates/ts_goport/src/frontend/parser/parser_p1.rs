@@ -147,8 +147,7 @@ pub struct Parser<'a> {
     pub factory: NodeFactory<'a>,
 
     pub opts: SourceFileParseOptions,
-    /// The text of the parsed file. The parse borrows it (textleak1): the
-    /// text of a freeable file version is not leaked.
+    /// The text of the parsed file. The parse borrows it (textleak1).
     pub source_text: &'a str,
 
     pub script_kind: ScriptKind,
@@ -259,9 +258,8 @@ pub fn is_missing_node_list(ast: &Ast, list: NodeList) -> bool {
 // Go: parser.go:135 ParseSourceFile
 // PORT: Go `NewSourceFile` makes a heap node. Here the parse makes a node
 // store for the file first and freezes it at the end. The store keeps the
-// file name as `&'static str`, so the name is leaked once per file. The
-// store and the result keep the text (`FileText`), and the parser borrows
-// it while it runs.
+// file name interned. The store and the result keep the text (`FileText`),
+// and the parser borrows it while it runs.
 #[must_use]
 pub fn parse_source_file(
     ast: &Ast,
@@ -274,117 +272,13 @@ pub fn parse_source_file(
     let mut p = new_parser(ast);
     p.initialize_state(opts, &source_text, script_kind);
     p.jsdoc_cut_text = Some(&jsdoc_cut_text);
-    // lsshells M3c: each version of an edited file is a new parse, so a
-    // freeable parse (`crate::ast::is_freeable_parse`) interns the name,
-    // which all its versions share, instead of leaking it again.
-    let freeable = crate::ast::is_freeable_parse();
-    let file_name: &'static str = if freeable {
-        crate::core::Name::from(opts.file_name.as_str()).as_str()
-    } else {
-        Box::leak(opts.file_name.clone().into_boxed_str())
-    };
-    p.store = new_file_store(file_name, source_text.clone());
+    // ARC-011 owns the interner, and the name with it.
+    let file_name = crate::core::Name::from(opts.file_name.as_str()).as_str();
+    p.store = new_file_store(ast, file_name, source_text.clone());
     p.skip_go_string_marker_scans();
-    let result = p.parse_into_store();
+    let mut result = p.parse_into_store();
+    result.set_parse_of(ast);
     result
-}
-
-/// A parse that a parse worker made into a detached store
-/// (`parse_source_file_detached`).
-pub struct DetachedParse {
-    pub file: ParsedSourceFile,
-    pub store: DetachedStore,
-    /// True when the parse read `opts.external_module_indicator_options`.
-    /// When false, any options with the same file name and path give the
-    /// same parse.
-    pub read_module_indicator_options: bool,
-    /// The text of each `file.imports` node. The nodes cannot be read after
-    /// the store leaves the worker thread.
-    pub import_specifiers: Vec<String>,
-}
-
-/// `parse_source_file` on a parse worker thread. The nodes go into the
-/// detached store of this thread with a provisional id (`job`), so the
-/// parse does not take a store id. The loading thread gives the store its
-/// real id with `adopt_detached_parse`.
-// PORT: Go parses files on many goroutines (fileloader.go work group) and
-// fixes the file order afterwards. Here store ids follow the serial parse
-// order, so a worker parse gets its id only when the loader asks for it.
-#[must_use]
-pub fn parse_source_file_detached(
-    ast: &Ast,
-    job: usize,
-    opts: &SourceFileParseOptions,
-    source_text: impl Into<FileText>,
-    script_kind: ScriptKind,
-) -> DetachedParse {
-    parse_source_file_detached_reading(ast, job, opts, source_text, script_kind, |_| ()).0
-}
-
-/// `parse_source_file_detached`, and what `read` reads of the parse while
-/// its nodes are on this thread.
-#[must_use]
-pub fn parse_source_file_detached_reading<R>(
-    ast: &Ast,
-    job: usize,
-    opts: &SourceFileParseOptions,
-    source_text: impl Into<FileText>,
-    script_kind: ScriptKind,
-    read: impl FnOnce(&ParsedSourceFile) -> R,
-) -> (DetachedParse, R) {
-    let source_text: FileText = source_text.into();
-    let jsdoc_cut_text = OnceCell::new();
-    let mut p = new_parser(ast);
-    p.initialize_state(opts, &source_text, script_kind);
-    p.jsdoc_cut_text = Some(&jsdoc_cut_text);
-    // As in `parse_source_file`.
-    let freeable = crate::ast::is_freeable_parse();
-    let file_name: &'static str = if freeable {
-        crate::core::Name::from(opts.file_name.as_str()).as_str()
-    } else {
-        Box::leak(opts.file_name.clone().into_boxed_str())
-    };
-    // Drop what a parse that panicked left on this thread.
-    let _ = take_detached_file_store(ast);
-    p.store = new_detached_file_store(job, file_name, source_text.clone());
-    reset_module_indicator_options_read();
-    p.skip_go_string_marker_scans();
-    let file = p.parse_into_store();
-    let import_specifiers = file
-        .imports
-        .iter()
-        .map(|n| n.text(ast).to_string())
-        .collect();
-    let read = read(&file);
-    let parse = DetachedParse {
-        file,
-        store: take_detached_file_store(ast).expect("the detached store of the parse"),
-        read_module_indicator_options: module_indicator_options_read(),
-        import_specifiers,
-    };
-    (parse, read)
-}
-
-/// Makes a detached parse part of the program on the loading thread, as if
-/// `parse_source_file(opts, ..)` had run here now. `opts` must have the file
-/// name and path of the parse; the parse must not have read other module
-/// indicator options than `opts` has.
-#[must_use]
-pub fn adopt_detached_parse(
-    ast: &Ast,
-    parse: DetachedParse,
-    opts: &SourceFileParseOptions,
-) -> ParsedSourceFile {
-    let DetachedParse {
-        mut file, store, ..
-    } = parse;
-    let remap = adopt_detached_store(store);
-    file.remap_store(remap);
-    file.parse_options = opts.clone();
-    if file.has_lazy_js_doc {
-        set_file_store_lazy_js_doc(ast, file.store, &file.parse_options, file.script_kind);
-    }
-    file
 }
 
 impl<'a> Parser<'a> {
@@ -826,7 +720,7 @@ impl<'a> Parser<'a> {
         result.pragmas = get_comment_pragmas(&self.factory, self.source_text);
         self.process_pragmas_into_fields(result);
         let diagnostics = self.diagnostics.borrow().diagnostics.clone();
-        result.diagnostics = attach_file_to_diagnostics(diagnostics, result.root);
+        result.diagnostics = attach_file_to_diagnostics(diagnostics, result.root).into();
         result.is_declaration_file = is_declaration_file;
         result.script_kind = self.script_kind;
         set_node_flags(
@@ -837,9 +731,9 @@ impl<'a> Parser<'a> {
         result.node_count = self.factory.node_count();
         result.text_count = self.factory.text_count();
         result.identifier_count = self.identifier_count;
-        result.jsdoc_cache = self.create_js_doc_cache();
+        result.jsdoc_cache = Rc::new(self.create_js_doc_cache());
         set_file_store_js_doc_cache(self.ast, result.store, &result.jsdoc_cache);
-        set_file_store_parse_fields(self.ast, result.store, &result.diagnostics);
+        set_file_store_parse_fields(self.ast, result.store, Rc::clone(&result.diagnostics));
         // Enable lazy JSDoc parsing on demand
         result.has_lazy_js_doc = true;
         // PORT: node reads before a program use the store (see
@@ -1138,8 +1032,7 @@ impl<'a> Parser<'a> {
 
     // Go: parser.go:724 createMissingList
     // PORT: see `is_missing_node_list`. The empty list is copied with the
-    // marker bit set and leaked like every other list
-    // (`NodeList::with_missing_marker`).
+    // marker bit set (`NodeList::with_missing_marker`).
     pub fn create_missing_list(&mut self) -> NodeList {
         self.parse_empty_node_list().with_missing_marker(self.ast)
     }

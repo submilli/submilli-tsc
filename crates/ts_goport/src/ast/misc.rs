@@ -123,7 +123,7 @@ pub fn symbol_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> String
 // only read the text (the node builder's `len(ast.SymbolName(...))`) use
 // this.
 #[must_use]
-pub fn symbol_name_str(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> &'static str {
+pub fn symbol_name_str<'a>(ast: &'a Ast, symbols: &SymbolArena, symbol: SymbolId) -> &'a str {
     let s = symbols.sym(symbol);
     if s.value_declaration.is_some()
         && is_private_identifier_class_element_declaration(ast, s.value_declaration)
@@ -306,7 +306,7 @@ impl Diagnostic {
 
     // Go: ast/diagnostic.go:74 RepopulateInfo
     #[must_use]
-    pub fn repopulate_info(&self) -> Option<std::sync::Arc<RepopulateDiagnosticInfo>> {
+    pub fn repopulate_info(&self) -> Option<Rc<RepopulateDiagnosticInfo>> {
         self.repopulate_info.clone()
     }
 
@@ -327,7 +327,7 @@ impl Diagnostic {
     }
 
     // Go: ast/diagnostic.go:80 SetRepopulateInfo
-    pub fn set_repopulate_info(&mut self, info: Option<std::sync::Arc<RepopulateDiagnosticInfo>>) {
+    pub fn set_repopulate_info(&mut self, info: Option<Rc<RepopulateDiagnosticInfo>>) {
         self.repopulate_info = info;
     }
 
@@ -698,50 +698,6 @@ pub fn new_external_diagnostic(
 /// (tsgo#4901), so a replaced SourceFile of the same path shares its list.
 /// Here the key is the file name: one program has one file name per path, so
 /// the lists are the same.
-/// PORT (diagfix1): Go's stored `*Diagnostic` keeps its `*SourceFile` alive,
-/// so `Add` and the sorts can read the file name of a stored diagnostic at
-/// any time. Here a freeable file version can die while a diagnostic of it
-/// is stored, and a read of its name then panics. So `add` keeps the name of
-/// each file that the stored diagnostic and its related information point at
-/// (`stored_file_names`), and the compares of stored diagnostics read the name
-/// there (`stored_diagnostic_path`).
-/// Related information that a caller adds to a stored diagnostic after
-/// `add` is not in `stored_file_names`, so a compare reads its name from
-/// its file. Only four callers can put it in another file:
-/// `add_duplicate_declaration_error` (the other declarations), the
-/// assertion call (the declarations of `get_type_of_dotted_name`), the
-/// circular constraint (the node that the checker is at) and
-/// `invocation_error_recovery` (the import, for `invocation_error` and the
-/// decorator call). `error_and_maybe_suggest_await` puts it in the
-/// diagnostic's own file, the regular expression errors give it no file,
-/// and `add_related_info_to_reported_diagnostic` runs only in deferred
-/// diagnostics. No path reads such a name after its file dies
-/// (followups31):
-/// - Go `Add` (ast/diagnostic.go:269) compares a new diagnostic of any
-///   caller with each stored one of the same path, location and code.
-///   `EqualDiagnostics` reads the related information only when all else
-///   is equal, the message chain too, and the two lists have the same
-///   length (`slices.EqualFunc`). The new diagnostic has only the related
-///   information that its caller added before `add`, and with an equal
-///   message and chain, that is the part that the stored diagnostic had at
-///   its own `add`: no caller gives the duplicate declaration codes, the
-///   assertion code or the circular constraint code related information
-///   before `add`, and an invocation error gets the semicolon note of its
-///   node and the await note of its apparent type, whose text is in the
-///   chain. So when the stored diagnostic has later information, the
-///   lengths are not equal, and `add` reads none of it.
-/// - `lookup` and the sorts compare stored diagnostics, and two of them
-///   can differ only in their later information (a second duplicate
-///   declaration error at a node does not equal the first one when the
-///   first one has information). They run only in a check of a file
-///   (`check_source_file`), in `get_diagnostics` and in
-///   `get_global_diagnostics`, on a checker whose program holds every file
-///   of its diagnostics.
-/// - The API's persistent checker, the only one that gets symbols of other
-///   file versions (`api::checker_symbol`), runs no `lookup` and no sort.
-///
-/// A change to any of these must also keep the names of the later
-/// related information.
 #[derive(Clone, Debug, Default)]
 pub struct DiagnosticsCollection {
     pub count: i32,
@@ -753,11 +709,6 @@ pub struct DiagnosticsCollection {
     // #4825: the stored diagnostics by location, for the `add` dedup.
     diagnostic_index: FxHashMap<DiagnosticLocationKey, usize>,
     diagnostic_collisions: FxHashMap<DiagnosticLocationKey, Vec<usize>>,
-    // diagfix1: the file name of each source file node that a stored
-    // diagnostic or its related information points at. Empty in a process
-    // that frees no file version (`any_freeable_published`). Not the
-    // `file_names` method, which gives the keys of `file_diagnostics`.
-    stored_file_names: FxHashMap<Node, &'static str>,
 }
 
 impl DiagnosticsCollection {
@@ -790,9 +741,6 @@ impl DiagnosticsCollection {
             self.non_file_diagnostics.push(id);
             self.non_file_diagnostics_sorted = false;
         }
-        if super::file_version::any_freeable_published() {
-            note_file_names(ast, &mut self.stored_file_names, &diagnostic);
-        }
         self.diagnostics.push(diagnostic);
         &mut self.diagnostics[id]
     }
@@ -806,7 +754,7 @@ impl DiagnosticsCollection {
         key: DiagnosticLocationKey,
         diagnostic: &Diagnostic,
     ) -> Option<usize> {
-        let path = |d: &Diagnostic| stored_diagnostic_path(ast, &self.stored_file_names, d);
+        let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
         let existing = *self.diagnostic_index.get(&key)?;
         if equal_diagnostics_by(&self.diagnostics[existing], diagnostic, &path) {
             return Some(existing);
@@ -826,14 +774,11 @@ impl DiagnosticsCollection {
     // stored one's.
     pub fn lookup(&mut self, ast: &Ast, diagnostic: &Diagnostic) -> Option<&mut Diagnostic> {
         let diagnostics = if diagnostic.file().is_some() {
-            self.get_diagnostics_for_file_locked(
-                ast,
-                stored_diagnostic_path(ast, &self.stored_file_names, diagnostic),
-            )
+            self.get_diagnostics_for_file_locked(ast, get_diagnostic_path(ast, diagnostic))
         } else {
             self.get_global_diagnostics_locked(ast)
         };
-        let path = |d: &Diagnostic| stored_diagnostic_path(ast, &self.stored_file_names, d);
+        let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
         // Go slices.BinarySearchFunc: the first index where cmp >= 0.
         let i = diagnostics.partition_point(|&d| {
             compare_diagnostics_by(&self.diagnostics[d], diagnostic, &path) < 0
@@ -857,12 +802,7 @@ impl DiagnosticsCollection {
     fn get_global_diagnostics_locked(&mut self, ast: &Ast) -> Vec<usize> {
         if !self.non_file_diagnostics_sorted {
             // Go: ast/diagnostic.go:355 slices.SortStableFunc(c.nonFileDiagnostics, CompareDiagnostics)
-            sort_diagnostic_ids(
-                ast,
-                &mut self.non_file_diagnostics,
-                &self.diagnostics,
-                &self.stored_file_names,
-            );
+            sort_diagnostic_ids(ast, &mut self.non_file_diagnostics, &self.diagnostics);
             self.non_file_diagnostics_sorted = true;
         }
         self.non_file_diagnostics.clone()
@@ -898,7 +838,7 @@ impl DiagnosticsCollection {
         if !self.file_diagnostics_sorted.contains(path) {
             if let Some(ids) = self.file_diagnostics.get_mut(path) {
                 // Go: ast/diagnostic.go:371 slices.SortStableFunc(c.fileDiagnostics[path], CompareDiagnostics)
-                sort_diagnostic_ids(ast, ids, &self.diagnostics, &self.stored_file_names);
+                sort_diagnostic_ids(ast, ids, &self.diagnostics);
             }
             self.file_diagnostics_sorted.insert(path);
         }
@@ -915,7 +855,7 @@ impl DiagnosticsCollection {
             diagnostics.extend(ids.iter().map(|&id| self.diagnostics[id].clone()));
         }
         // Go: ast/diagnostic.go:386 slices.SortFunc(diagnostics, CompareDiagnostics)
-        let path = |d: &Diagnostic| stored_diagnostic_path(ast, &self.stored_file_names, d);
+        let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
         crate::gostd::slices::sort_func(&mut diagnostics, |a, b| {
             compare_diagnostics_by(a, b, &path)
         });
@@ -924,56 +864,12 @@ impl DiagnosticsCollection {
 }
 
 // Go `slices.SortStableFunc(list, CompareDiagnostics)` on a list of
-// positions in `diagnostics`, with the paths of `stored_file_names`
-// (`stored_diagnostic_path`).
-fn sort_diagnostic_ids(
-    ast: &Ast,
-    ids: &mut [usize],
-    diagnostics: &[Diagnostic],
-    stored_file_names: &FxHashMap<Node, &'static str>,
-) {
-    let path = |d: &Diagnostic| stored_diagnostic_path(ast, stored_file_names, d);
+// positions in `diagnostics`.
+fn sort_diagnostic_ids(ast: &Ast, ids: &mut [usize], diagnostics: &[Diagnostic]) {
+    let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
     crate::gostd::slices::sort_stable_func(ids, |&a, &b| {
         compare_diagnostics_by(&diagnostics[a], &diagnostics[b], &path)
     });
-}
-
-/// diagfix1: adds the file names of `diagnostic` and of its related
-/// information (the files whose names `equal_diagnostics` and
-/// `compare_diagnostics` read) to `stored_file_names`. Called when
-/// `diagnostic` is stored, while its files are alive. A factory-made
-/// source file is left out: its name is read from it, as before.
-fn note_file_names(
-    ast: &Ast,
-    stored_file_names: &mut FxHashMap<Node, &'static str>,
-    diagnostic: &Diagnostic,
-) {
-    let file = diagnostic.file();
-    if file.is_some() && !super::is_synthetic_node(file) {
-        stored_file_names
-            .entry(file)
-            .or_insert_with(|| source_file_file_name(ast, file));
-    }
-    for related in diagnostic.related_information() {
-        note_file_names(ast, stored_file_names, related);
-    }
-}
-
-/// Go `getDiagnosticPath` of a stored diagnostic, or of a copy of one:
-/// the name that `add` kept for its file (`note_file_names`), so it does
-/// not read a file version that died after `add`. Else the name of the
-/// file.
-fn stored_diagnostic_path(
-    ast: &Ast,
-    stored_file_names: &FxHashMap<Node, &'static str>,
-    d: &Diagnostic,
-) -> &'static str {
-    if !stored_file_names.is_empty()
-        && let Some(&name) = stored_file_names.get(&d.file())
-    {
-        return name;
-    }
-    get_diagnostic_path(ast, d)
 }
 
 // Go: ast/diagnostic.go:312 diagnosticLocationKey (#4825)
@@ -1016,7 +912,7 @@ pub fn equal_diagnostics(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> bool {
 }
 
 /// `equal_diagnostics` with Go `getDiagnosticPath` read by `path`
-/// (`stored_diagnostic_path` in `DiagnosticsCollection`).
+/// (`DiagnosticsCollection` closes over the `Ast`).
 fn equal_diagnostics_by<P: Fn(&Diagnostic) -> &'static str>(
     d1: &Diagnostic,
     d2: &Diagnostic,
@@ -1178,7 +1074,7 @@ pub fn compare_diagnostics(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> i32 {
 }
 
 /// `compare_diagnostics` with Go `getDiagnosticPath` read by `path`
-/// (`stored_diagnostic_path` in `DiagnosticsCollection`).
+/// (`DiagnosticsCollection` closes over the `Ast`).
 fn compare_diagnostics_by<P: Fn(&Diagnostic) -> &'static str>(
     d1: &Diagnostic,
     d2: &Diagnostic,

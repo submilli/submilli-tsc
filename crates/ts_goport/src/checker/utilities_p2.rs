@@ -335,14 +335,17 @@ pub fn get_members_of_declaration(ast: &Ast, node: Node) -> Vec<Node> {
 
 // Go: checker/utilities.go:1229 isInRightSideOfImportOrExportAssignment
 // PERF: noderef1 G1. The parents are read through views (`NodeRef`): one
-// registry lookup for the node, none for a parent in its store.
+// block lookup for the node, none for a parent in its store.
 pub fn is_in_right_side_of_import_or_export_assignment(ast: &Ast, node: Node) -> bool {
     is_in_right_side_of_import_or_export_assignment_ref(ast, NodeRef::new(ast, node))
 }
 
 /// `is_in_right_side_of_import_or_export_assignment` on the view of the
 /// node.
-pub fn is_in_right_side_of_import_or_export_assignment_ref(ast: &Ast, mut node: NodeRef) -> bool {
+pub fn is_in_right_side_of_import_or_export_assignment_ref<'a>(
+    ast: &'a Ast,
+    mut node: NodeRef<'a>,
+) -> bool {
     let mut parent = node.parent(ast);
     while parent.kind(ast) == SyntaxKind::QualifiedName {
         node = parent;
@@ -373,7 +376,7 @@ pub fn get_containing_object_literal(ast: &Ast, f: Node) -> Node {
 }
 
 /// `is_import_type_qualifier_part` on the view of the node.
-pub fn is_import_type_qualifier_part_ref(ast: &Ast, mut node: NodeRef) -> Node {
+pub fn is_import_type_qualifier_part_ref<'a>(ast: &'a Ast, mut node: NodeRef<'a>) -> Node {
     let mut parent = node.parent(ast);
     while parent.kind(ast) == SyntaxKind::QualifiedName {
         node = parent;
@@ -403,9 +406,9 @@ pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference(
 
 /// `is_in_name_of_expression_with_type_arguments_or_heritage_type_reference`
 /// on the view of the node.
-pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference_ref(
-    ast: &Ast,
-    mut node: NodeRef,
+pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference_ref<'a>(
+    ast: &'a Ast,
+    mut node: NodeRef<'a>,
 ) -> bool {
     let mut parent = node.parent(ast);
     while matches!(
@@ -522,7 +525,7 @@ fn get_super_container(ast: &Ast, mut node: Node, stop_on_functions: bool) -> No
 
 // Go: checker/utilities.go:1343 forEachYieldExpression
 // PERF: deferbody1. Go reads `node.Kind` as a field in the switch, in
-// `IsFunctionLike` and in `IsPartOfTypeNode`. Here each read was a registry
+// `IsFunctionLike` and in `IsPartOfTypeNode`. Here each read was a block
 // lookup, so the walk reads the node's view and kind once and passes them on
 // (`is_part_of_type_node_of`). The walk and its order are Go's.
 pub fn for_each_yield_expression(

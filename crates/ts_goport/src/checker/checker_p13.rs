@@ -105,7 +105,7 @@ impl<'a> Checker<'a> {
         write_only: bool,
     ) -> TypeId {
         // PERF: deferbody1. Go reads `node.Flags`, `node.Expression()` and
-        // `node.Name()` as fields. Here each read was a registry lookup, so
+        // `node.Name()` as fields. Here each read was a block lookup, so
         // they are read through the node's view (`NodeRef`): one lookup.
         let view = NodeRef::new(self.ast, node);
         if !view
@@ -511,8 +511,7 @@ impl<'a> Checker<'a> {
             Some(AncestorWalk::Found(container)) => {
                 // The test of a function-like node reads its parent, which
                 // can be outside the store when some parent of the store is.
-                if frozen_node_store_facts(self.ast, node).is_some_and(|facts| facts.parents_local)
-                {
+                if keeps_control_flow_container(self.ast, node) {
                     self.control_flow_containers[slot] = (node, container);
                 }
                 container
@@ -564,7 +563,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:11700 isMethodAccessForCall
     // PERF: deferbody1. Go reads `node.Parent` and its `Kind` as fields, up
-    // to four times. Here each read was a registry lookup, so the walk reads
+    // to four times. Here each read was a block lookup, so the walk reads
     // the parent's view (`NodeRef`) and kind once per step.
     pub fn is_method_access_for_call(&mut self, node: Node) -> bool {
         let mut node = node;
@@ -1752,6 +1751,13 @@ impl<'a> Checker<'a> {
 /// costs more instructions than this table everywhere except effect.
 pub const CONTROL_FLOW_CONTAINER_SLOTS: usize = 1024;
 
+/// True when `Checker::control_flow_containers` can keep the answer for `node`:
+/// the store of `node` has its parents in it.
+#[inline]
+fn keeps_control_flow_container(ast: &Ast, node: Node) -> bool {
+    frozen_node_store_facts(ast, node).is_some_and(|facts| facts.parents_local)
+}
+
 /// The slot of `node` in `Checker::control_flow_containers`: the high bits
 /// of a Fibonacci hash of the handle (file and slot index).
 #[inline]
@@ -1981,14 +1987,13 @@ module.exports.k = k;
     // the store when some parent of the store is. Stores `a` and `c` each
     // hold `x;` in a module block; in `a` the parent of that block is a
     // node of store `b`. Both walks end at the block, but only the answer
-    // from `c` is kept. Its builds take the store build lock
-    // (`crate::test_lock`).
+    // from `c` is kept. A checker keeps the answer from a program file.
     #[test]
     fn control_flow_container_memo_keeps_only_stores_with_local_parents() {
         let ast = &Ast::new();
-        let a = new_file_store("/cfcache_local/a.ts", "x;");
-        let b = new_file_store("/cfcache_local/b.ts", "y;");
-        let c = new_file_store("/cfcache_local/c.ts", "x;");
+        let a = new_file_store(ast, "/cfcache_local/a.ts", "x;");
+        let b = new_file_store(ast, "/cfcache_local/b.ts", "y;");
+        let c = new_file_store(ast, "/cfcache_local/c.ts", "x;");
         let module_block_of_x = |file: usize| {
             let f = NodeFactory::for_file(ast, file);
             let x = f.new_identifier("x");
@@ -2005,17 +2010,20 @@ module.exports.k = k;
         for file in [a, b, c] {
             freeze_file_store(ast, file);
         }
-        crate::program::publish_parsed_files(ast, "/");
+        crate::program::publish_built_stores(ast);
         let parents_local = |file| frozen_store_facts(ast, file).map(|facts| facts.parents_local);
         assert_eq!(parents_local(a), Some(false));
         assert_eq!(parents_local(c), Some(true));
         assert_eq!(go_control_flow_container(ast, x_a), block_a);
         assert_eq!(go_control_flow_container(ast, x_c), block_c);
 
+        assert!(!keeps_control_flow_container(ast, x_a));
+        assert!(keeps_control_flow_container(ast, x_c));
+
         let dir =
             std::env::temp_dir().join(format!("ts_goport_cfcache_local_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("main.ts"), "export {};\n").unwrap();
+        std::fs::write(dir.join("main.ts"), "namespace N { x; }\n").unwrap();
         std::fs::write(
             dir.join("tsconfig.json"),
             r#"{ "compilerOptions": { "types": [], "noEmit": true }, "files": ["main.ts"] }"#,
@@ -2033,14 +2041,16 @@ module.exports.k = k;
             .into_iter()
             .find(|&file| source_file_info(ast, file).file_name.ends_with("/main.ts"))
             .expect("main.ts is not in the program");
-        let answers = crate::program::with_type_checker_for_file(&mut pool, root, move |checker| {
-            [x_a, x_c].map(|x| {
-                let got = checker.get_control_flow_container(x);
-                let kept =
-                    checker.control_flow_containers[control_flow_container_slot(x)] == (x, got);
-                (got, kept)
-            })
+        let statement = root.statements(ast).get(0);
+        let block = statement.body(ast);
+        let x = block.statements(ast).get(0).expression(ast);
+        let (got, kept) = crate::program::with_type_checker_for_file(&mut pool, root, move |c| {
+            let got = c.get_control_flow_container(x);
+            (
+                got,
+                c.control_flow_containers[control_flow_container_slot(x)] == (x, got),
+            )
         });
-        assert_eq!(answers, [(block_a, false), (block_c, true)]);
+        assert_eq!((got, kept), (block, true));
     }
 }

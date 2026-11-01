@@ -2,16 +2,14 @@
 //! one binary): checks two programs of one project in one process. Each
 //! program loads its own files, and its drop frees what its checker made.
 //!
-//! `pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--owned-nodes] [--check-include-diagnostics]`
+//! `pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--check-include-diagnostics]`
 //! loads program A, writes the new text over the changed file, loads program
 //! B and checks that they share no file. It writes to `<out-dir>`:
 //! - `a.txt`, `b.txt`: the `goport -p` stdout of A and B;
 //! - `a.status`, `b.status`: their exit codes (the number, no newline);
 //! - `first.txt` (with `--first`): the report of the other project, which is
-//!   loaded, reported and released first, so A and B get later file ids.
+//!   loaded, reported and released first.
 //!
-//! `--owned-nodes` (`ast::set_editor_process`) parses each path that a
-//! publish published before, so all of B, with owned nodes (lsshells M3c).
 //! `--check-include-diagnostics` loads each program with
 //! `program::load_input_checked`: a difference of its include processor
 //! diagnostics from the frontend's panics.
@@ -31,7 +29,7 @@ use ts_goport::prelude::*;
 
 use super::report::{load, load_checked, report};
 
-const USAGE: &str = "usage: multiprog pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--owned-nodes] [--check-include-diagnostics]";
+const USAGE: &str = "usage: multiprog pair <tsconfig> <changed-file> <new-text-file> <out-dir> [--first <other-tsconfig>] [--check-include-diagnostics]";
 
 /// How the driver loads a program (`--check-include-diagnostics`).
 type Load = fn(&str) -> Program;
@@ -57,8 +55,6 @@ fn run(args: &[String], stdout: &mut String) -> Result<(), String> {
     while let Some(arg) = iter.next() {
         if arg == "--first" {
             first = Some(iter.next().ok_or("--first needs a tsconfig")?.as_str());
-        } else if arg == "--owned-nodes" {
-            ts_goport::ast::set_editor_process();
         } else if arg == "--check-include-diagnostics" {
             load_program = load_checked;
         } else {
@@ -138,35 +134,23 @@ fn pair(
     let _ = writeln!(stdout, "pair: pass");
 }
 
-/// Step 5 of `pair`: A and B share no file id, both have the changed file and
-/// keep their text, published nodes are read-only, no program file is a
-/// freeable file version, and B has owned nodes only with `--owned-nodes`.
+/// Step 5 of `pair`: each program counts its file ids from 0, both have the
+/// changed file and keep their text, and published nodes are read-only.
 fn check_files(a: &Program, b: &Program, changed: &str, old_text: &str, new_text: &str) {
     let a_order = source_file_order(a);
     let b_order = source_file_order(b);
     let a_changed = file_id(a, changed);
     let b_changed = file_id(b, changed);
-    let a_max = a_order.iter().copied().max().unwrap_or(0);
-    assert!(
-        b_order.iter().all(|&id| id > a_max),
-        "B has a file id of A or below it (max {a_max}): {b_order:?}"
-    );
     assert_eq!(a_order.len(), b_order.len(), "a text edit keeps the files");
     for (program, order) in [(a, a_order), (b, b_order)] {
         let ast = program.ast();
+        let mut ids = order.to_vec();
+        ids.sort_unstable();
+        assert!(ids.iter().copied().eq(0..order.len()), "file ids: {ids:?}");
         for &id in order {
             assert!(is_published(ast, id), "file {id} is not published");
-            assert!(
-                file_version_probe(go_file(ast, id).root).is_none(),
-                "file {id} is a freeable file version"
-            );
         }
     }
-    assert_eq!(
-        owned_node_count() > 0,
-        free_file_versions(),
-        "B parses with owned nodes exactly with --owned-nodes"
-    );
     assert!(
         file_store_text(a.ast(), a_changed) == old_text,
         "file {a_changed} (A) does not have the old text"

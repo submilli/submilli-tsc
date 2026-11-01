@@ -26,14 +26,12 @@
 //! (`with_ast_data`, or the `with_data!` macro in hot code),
 //! and a list field through a selector (`list_of!`, `modifiers_of!`). A list
 //! of synthetic data is a `SyntheticList` handle (an index), not a pointer,
-//! and a text is interned (`synthetic_text`). Only a parsed node of a
-//! static parse gives `&'static` data (`static_ast_node`). A node that a
-//! freeable parse owns (lsshells M3c, `ast/store.rs` `OwnedAst`) is read the
-//! same way as a synthetic node: in a scope (`with_scoped_ast_node`,
-//! `read_scoped_ast_node`), with lists as handles (`ast::StoreList`, whose
-//! selector has a small id, `SelectorSite`). The drop of a `Program` frees the
-//! entries that it owns (`free_program_synthetic_owner`); the other entries go
-//! with the thread.
+//! and a text is interned (`synthetic_text`). Only a published store node
+//! gives a borrow of its data (`published_ast_node`). An unpublished store node
+//! (`ast/store.rs` `OwnedAst`) is read the same way as a synthetic node: in a
+//! scope (`with_scoped_ast_node`, `read_scoped_ast_node`), with lists as handles
+//! (`ast::StoreList`). The drop of a `Program` frees the entries that it owns
+//! (`free_program_synthetic_owner`); the other entries go with the thread.
 //!
 //! Owners: the checker of a program makes its nodes on the thread of the
 //! program (D-005). There the program owns the entries made with its `Ast` from
@@ -48,17 +46,8 @@
 //! - a data write (`replace_node_data`, and `set_node_modifiers` with its
 //!   new list) goes to the owner of the node,
 //!   so a base node never points into a program;
-//! - an alias slot goes to the file version of its parsed node when that is
-//!   a freeable version (`ast/file_version.rs`), else to the base owner. An
-//!   alias lives as long as the node it names: after the version dies, the
-//!   next new alias or file scope frees the entries of that version
-//!   (`free_dead_aliases`). A read of such an entry panics, as a read of
-//!   the parsed node does;
-//! - in a file scope (`enter_file_synthetic_owner`), a new node, factory
-//!   list or list copy goes to the file version of a parsed node in the
-//!   same way. Lazy JSDoc opens one: its cache keeps the JSDoc nodes of a
-//!   parsed node for as long as that node lives;
-//! - node slices always go to the base owner;
+//! - an alias slot goes to the base owner: its target is the handle of a parsed
+//!   node, which means the same in every program;
 //! - in a print scope (`enter_print_scope`, a to-string call of the
 //!   checker), a new node or list of a to-string factory
 //!   (`NodeFactory::set_print_owned`) goes to the print owner of the
@@ -69,7 +58,7 @@
 //! thread that printed its d.ts files took new chunk numbers from one
 //! counter per table, and the twin got the checker entries in print packs.
 //! The arena's support for them stays, inert (`SyntheticArena::shared` is
-//! always `None` and no slot is `Slot::Absent`), until ARC-003 makes the
+//! always `None` and no slot is `Slot::Absent`), until ARC-004 makes the
 //! synthetic arenas per-program.
 //!
 //! PORT: the Go GC frees request garbage at once and checker nodes with
@@ -82,9 +71,9 @@
 
 use crate::astdata::{BoxedData, NodeData};
 use crate::prelude::*;
-use std::cell::{Cell, OnceCell};
+use std::cell::OnceCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// File index of synthetic nodes. `SYNTHETIC_FLOW_FILE` is `0xffff_ffff`.
 pub const SYNTHETIC_NODE_FILE: usize = 0xffff_fffe;
@@ -102,7 +91,7 @@ enum Slot {
     /// A node the factory created.
     Node(SyntheticNode),
     /// A slot of a checker thread that no print pack copied to its d.ts
-    /// twin. No slot is absent since DEL-003 deleted the twins (ARC-003
+    /// twin. No slot is absent since DEL-003 deleted the twins (ARC-004
     /// removes the variant). A read panics.
     Absent,
     /// A node of a to-string call that ended (`exit_print_scope`). A read
@@ -137,10 +126,8 @@ struct SyntheticNode {
 }
 
 /// The cached `Node::subtree_facts` of a factory node: `COMPUTED` is set
-/// once they are cached. A copy (`Clone`) has none cached: each thread
-/// computes the facts of its nodes, as with the per-thread map of parsed
-/// nodes (`ast::SUBTREE_FACTS`), so a node that a seed or a print pack
-/// copies gets the facts of its data on the new thread.
+/// once they are cached. A copy (`Clone`) has none cached: a node that a
+/// seed or a print pack copies gets the facts of its data again.
 #[derive(Default)]
 struct SlotFacts(SubtreeFacts);
 
@@ -204,7 +191,7 @@ enum OwnList {
     Freed,
     /// A list that no print pack brought to this d.ts twin. A read panics
     /// (`ABSENT`). No list is absent since DEL-003 deleted the twins
-    /// (ARC-003 removes the variant).
+    /// (ARC-004 removes the variant).
     Absent,
 }
 
@@ -494,7 +481,7 @@ fn far_at_mut<T>(far: &mut FxHashMap<usize, T>, c: usize) -> &mut T {
 }
 
 /// The panic of a read of an entry whose owner was freed.
-const FREED: &str = "synthetic entry of a released program or file version is read";
+const FREED: &str = "synthetic entry of a released program is read";
 
 /// The panic of a read of an entry of a to-string call that ended
 /// (`Slot::Freed`, `OwnList::Freed`; see `exit_print_scope`).
@@ -512,7 +499,7 @@ const LIST_TABLE: usize = 2;
 
 /// The next chunk number of each table (`SLOT_TABLE`, `DATA_TABLE`,
 /// `LIST_TABLE`), shared by a checker thread and its d.ts twin. No arena
-/// has one since DEL-003 deleted the twins (ARC-003 removes it).
+/// has one since DEL-003 deleted the twins (ARC-004 removes it).
 pub struct SharedChunks {
     next: [AtomicU32; 3],
 }
@@ -528,9 +515,6 @@ enum OwnerKey {
     Base,
     /// A program (the id of `open_synthetic_owner`).
     Program(ProgramOwner),
-    /// The alias slots of the nodes of a freeable file version (its file
-    /// id) and the entries made in its file scopes, in chunks of their own.
-    File(u32),
     /// The nodes and lists that a to-string factory makes in a print scope
     /// (`enter_print_scope`). One per thread. Its entries are freed when
     /// their call ends.
@@ -588,17 +572,11 @@ struct SyntheticArena {
     owners: FxHashMap<ProgramOwner, OwnerChunks>,
     /// The id of the next owner.
     next_owner: u32,
-    /// The chunks of each freeable file version (`OwnerKey::File`), by
-    /// file id.
-    alias_files: FxHashMap<u32, OwnerChunks>,
-    /// The number of dead file versions when `free_dead_aliases` last ran
-    /// (`ast::dead_file_versions`).
-    dead_seen: usize,
     /// The number of slots made on this thread, freed or not.
     slots_made: usize,
     /// Set on a checker thread that had a d.ts twin, and on the twin: new
     /// chunks took their numbers from it. Always `None` since DEL-003
-    /// deleted the twins (ARC-003 removes it).
+    /// deleted the twins (ARC-004 removes it).
     shared: Option<Arc<SharedChunks>>,
     /// The chunks of `OwnerKey::Print` and the open print scopes.
     print: PrintState,
@@ -647,8 +625,6 @@ impl SyntheticArena {
             base: OwnerChunks::EMPTY,
             owners: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
             next_owner: 1,
-            alias_files: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
-            dead_seen: 0,
             slots_made: 1,
             shared: None,
             print: PrintState::EMPTY,
@@ -669,18 +645,10 @@ impl SyntheticArena {
         debug_assert_eq!(nil, NIL_SLOT);
     }
 
-    /// The owner of a new node, factory list or list copy: the owner of the
-    /// innermost open scope, else the program of `ast` when it is an owner,
-    /// else the thread. A thread with no program owner gives every entry to
-    /// the thread.
+    /// The owner of a new node, factory list or list copy: the program of
+    /// `ast` when it is an owner, else the thread.
     #[inline]
     fn current_owner(&mut self, ast: &Ast) -> OwnerKey {
-        if self.owners.is_empty() {
-            return OwnerKey::Base;
-        }
-        if let Some(owner) = SCOPE_OWNER.with(Cell::get) {
-            return owner;
-        }
         ast.synthetic_owner()
             .map_or(OwnerKey::Base, OwnerKey::Program)
     }
@@ -693,68 +661,6 @@ impl SyntheticArena {
             return OwnerKey::Print;
         }
         self.current_owner(ast)
-    }
-
-    /// The owner of a new alias slot for parsed node `n`, or of a file
-    /// scope (`enter_file_synthetic_owner`): its file version when that is
-    /// a live freeable version, else the thread. It frees the entries of the
-    /// versions that died since the last call first.
-    fn alias_owner(&mut self, n: Node) -> OwnerKey {
-        // PERF: two atomic loads in a process that frees no file version
-        // (the CLI).
-        if !super::file_version::any_freeable_published() {
-            return OwnerKey::Base;
-        }
-        if self.dead_seen != super::file_version::dead_file_versions() {
-            self.free_dead_aliases();
-        }
-        let file = n.file_index() as u32;
-        if !self.alias_files.contains_key(&file) {
-            if super::file_version::file_version_probe(n).is_none() {
-                return OwnerKey::Base;
-            }
-            self.alias_files.insert(file, OwnerChunks::default());
-        }
-        OwnerKey::File(file)
-    }
-
-    /// Frees the entries of the file versions that died since the last
-    /// call (`OwnerKey::File`), and forgets their `aliases` entries.
-    #[cold]
-    #[inline(never)]
-    fn free_dead_aliases(&mut self) {
-        let (dead, count) = super::file_version::dead_files_since(self.dead_seen);
-        self.dead_seen = count;
-        if dead.is_empty() {
-            return;
-        }
-        for &file in &dead {
-            self.free_file_owner(file as u32);
-        }
-        // PERF: emitast2. An editor edit kills one version: compare its id,
-        // with no set lookup per alias.
-        if let [file] = dead[..] {
-            self.aliases.retain(|n, _| n.file_index() != file);
-        } else {
-            let dead: FxHashSet<usize> = dead.into_iter().collect();
-            self.aliases.retain(|n, _| !dead.contains(&n.file_index()));
-        }
-    }
-
-    /// Frees the entries of the file version `file` (`OwnerKey::File`).
-    fn free_file_owner(&mut self, file: u32) {
-        if let Some(chunks) = self.alias_files.remove(&file) {
-            for c in chunks.slots {
-                self.slots.take(c as usize);
-            }
-            for c in chunks.datas {
-                self.datas.take(c as usize);
-            }
-            for c in chunks.lists {
-                self.lists.take(c as usize);
-            }
-            self.compact();
-        }
     }
 
     /// `ChunkTable::compact` of each table, after a free.
@@ -798,12 +704,11 @@ impl SyntheticArena {
             slots,
             base,
             owners,
-            alias_files,
             shared,
             print,
             ..
         } = self;
-        let chunks = owner_chunks(base, owners, alias_files, &mut print.chunks, owner);
+        let chunks = owner_chunks(base, owners, &mut print.chunks, owner);
         push_slot_into(slots, shared, chunks, owner, slot)
     }
 
@@ -826,12 +731,11 @@ impl SyntheticArena {
             datas,
             base,
             owners,
-            alias_files,
             shared,
             print,
             ..
         } = self;
-        let chunks = owner_chunks(base, owners, alias_files, &mut print.chunks, owner);
+        let chunks = owner_chunks(base, owners, &mut print.chunks, owner);
         let data = push_data_into(datas, shared, chunks, node);
         push_slot_into(slots, shared, chunks, owner, slot(data))
     }
@@ -852,12 +756,11 @@ impl SyntheticArena {
             datas,
             base,
             owners,
-            alias_files,
             shared,
             print,
             ..
         } = self;
-        let chunks = owner_chunks(base, owners, alias_files, &mut print.chunks, owner);
+        let chunks = owner_chunks(base, owners, &mut print.chunks, owner);
         push_data_into(datas, shared, chunks, node)
     }
 
@@ -874,12 +777,11 @@ impl SyntheticArena {
             lists,
             base,
             owners,
-            alias_files,
             shared,
             print,
             ..
         } = self;
-        let chunks = owner_chunks(base, owners, alias_files, &mut print.chunks, owner);
+        let chunks = owner_chunks(base, owners, &mut print.chunks, owner);
         // PERF (followups59): one table read for the open chunk, as in
         // `push_slot_into`.
         if let Some(&c) = chunks.lists.last() {
@@ -969,13 +871,11 @@ fn new_chunk_number(
     c as u32
 }
 
-/// The chunks of `owner`, which must be open (a file owner opens with
-/// `SyntheticArena::alias_owner`), from the owner fields of an arena, so the
-/// caller can still borrow its tables.
+/// The chunks of `owner`, which must be open, from the owner fields of an
+/// arena, so the caller can still borrow its tables.
 fn owner_chunks<'a>(
     base: &'a mut OwnerChunks,
     owners: &'a mut FxHashMap<ProgramOwner, OwnerChunks>,
-    alias_files: &'a mut FxHashMap<u32, OwnerChunks>,
     print: &'a mut OwnerChunks,
     owner: OwnerKey,
 ) -> &'a mut OwnerChunks {
@@ -983,9 +883,6 @@ fn owner_chunks<'a>(
         OwnerKey::Base => base,
         OwnerKey::Print => print,
         OwnerKey::Program(id) => owners.get_mut(&id).expect("synthetic owner is not open"),
-        OwnerKey::File(file) => alias_files
-            .get_mut(&file)
-            .expect("synthetic owner is not open"),
     }
 }
 
@@ -1081,9 +978,6 @@ static EMPTY_BIND: NodeBindData = NodeBindData {
 
 thread_local! {
     static ARENA: RefCell<SyntheticArena> = const { RefCell::new(SyntheticArena::new()) };
-    /// The owner of the innermost open scope on this thread
-    /// (`enter_file_synthetic_owner`).
-    static SCOPE_OWNER: Cell<Option<OwnerKey>> = const { Cell::new(None) };
 }
 
 /// Makes a new owner on this thread and gives its id: the synthetic entries
@@ -1325,11 +1219,10 @@ impl SyntheticArena {
         let SyntheticArena {
             base,
             owners,
-            alias_files,
             print,
             ..
         } = self;
-        let target = owner_chunks(base, owners, alias_files, &mut print.chunks, owner);
+        let target = owner_chunks(base, owners, &mut print.chunks, owner);
         fn put(dst: &mut Vec<u32>, src: Vec<u32>) {
             let at = dst.len().saturating_sub(1);
             dst.splice(at..at, src);
@@ -1434,44 +1327,6 @@ fn take_full_print_chunks(
             .map(|c| lists.take(c as usize))
             .collect(),
     )
-}
-
-/// New synthetic entries of this thread belong to the file version of
-/// parsed node `n` while the scope lives, when that is a live freeable
-/// version and this thread has program owners; else to the thread. After the
-/// version dies, they go with its alias slots (`free_dead_aliases`). Open it
-/// around code whose nodes a cache keeps for as long as `n` lives: lazy JSDoc.
-#[must_use = "new entries go to the file version only while the scope lives"]
-pub fn enter_file_synthetic_owner(ast: &Ast, n: Node) -> SyntheticOwnerScope {
-    let owner = ARENA.with(|a| {
-        let mut a = a.borrow_mut();
-        if a.owners.is_empty() {
-            OwnerKey::Base
-        } else {
-            a.alias_owner(n)
-        }
-    });
-    enter_owner_scope(owner)
-}
-
-fn enter_owner_scope(owner: OwnerKey) -> SyntheticOwnerScope {
-    SyntheticOwnerScope {
-        outer: SCOPE_OWNER.with(|scope| scope.replace(Some(owner))),
-        _not_send: std::marker::PhantomData,
-    }
-}
-
-/// From `enter_file_synthetic_owner`. It is `!Send`, so it drops on the thread that made it.
-pub struct SyntheticOwnerScope {
-    /// The owner of the scope that was open around this one.
-    outer: Option<OwnerKey>,
-    _not_send: std::marker::PhantomData<*const ()>,
-}
-
-impl Drop for SyntheticOwnerScope {
-    fn drop(&mut self) {
-        SCOPE_OWNER.with(|scope| scope.set(self.outer));
-    }
 }
 
 /// The number of synthetic slots made on this thread, freed or not. Work
@@ -1592,61 +1447,35 @@ fn synthetic_ast_node(ast: &Ast, n: Node) -> HeldNode {
     })
 }
 
-/// The node data of a parsed (store) node with `'static` data, or `None`
-/// for a synthetic node and for a node that a freeable parse owns (lsshells
-/// M3c): read those with `with_scoped_ast_node`. Go dereferences the
-/// pointer, so nil panics. A store keeps only the data of a node (astmem1
-/// P1): its kind and the Go `NodeBase` fields are in the slot.
-// Almost every read after the publish is a published store node, so only that
-// path is inlined into callers. The synthetic file index is never a store id,
-// so checking the store tables first gives the same result as the order that
-// `static_ast_node_slow` keeps (synthetic, store).
+/// The node data of a published store node, or `None` for a synthetic node and
+/// an unpublished store node: read those with `with_scoped_ast_node`. Go
+/// dereferences the pointer, so nil panics. A store keeps only the data of a
+/// node (astmem1 P1): its kind and the Go `NodeBase` fields are in the slot.
 // PERF: step 4b. `inline(always)`: the node column read (`BlockFile`) is one
 // load longer since step 4, and LLVM then left it out of line at about 60
 // call sites, the binder's child walks among them.
 #[inline(always)]
 #[must_use]
-pub fn static_ast_node(ast: &Ast, n: Node) -> Option<NodeData<'static>> {
+pub fn published_ast_node(ast: &Ast, n: Node) -> Option<NodeData<'_>> {
     assert!(n.is_some(), "nil node dereference");
-    match frozen_store_ast_node(ast, n) {
-        Some(node) => Some(node),
-        None => static_ast_node_slow(ast, n),
-    }
-}
-
-/// `static_ast_node` for a node that is not a published store node of a
-/// static tier: a synthetic node (`None`), a node of a freeable file
-/// version (`None`: its node shell has no node column, lsshells M3c) or an
-/// unpublished (built or detached) store node (`None` when the store owns
-/// it). Panics for any other node.
-#[cold]
-#[inline(never)]
-fn static_ast_node_slow(ast: &Ast, n: Node) -> Option<NodeData<'static>> {
-    if n.file_index() == SYNTHETIC_NODE_FILE {
-        return None;
-    }
-    match crate::ast::store::static_store_node(ast, n) {
-        StaticNode::Static(node) => Some(node),
-        StaticNode::Scoped => None,
-        StaticNode::NoStore => panic!("node {n:?} is not synthetic and has no store"),
-    }
+    frozen_store_ast_node(ast, n)
 }
 
 /// The data of a parsed node that a caller loads once for several field
 /// reads (`parsed_node_data`, the `_in` accessors of `node.rs`): `Some` for
-/// a node with `'static` data, `None` for a node that a freeable parse owns
-/// (lsshells M3c). With `None` an `_in` accessor reads the node again, as
-/// its plain accessor does (most of them read a store column).
-pub type LoadedData = Option<NodeData<'static>>;
+/// a published node, `None` for an unpublished one. With `None` an `_in`
+/// accessor reads the node again, as its plain accessor does (most of them
+/// read a store column).
+pub type LoadedData<'a> = Option<NodeData<'a>>;
 
 /// The astdata data of parsed node `n`, for code that reads parsed nodes
 /// only: the binder, which loads the data of a node once and passes it to
-/// the `_in` field reads (`data_accessor!`). `None` for a node that a
-/// freeable parse owns (see `LoadedData`). Panics on a synthetic node.
+/// the `_in` field reads (`data_accessor!`). `None` for an unpublished node
+/// (see `LoadedData`). Panics on a synthetic node.
 #[inline]
 #[must_use]
-pub fn parsed_node_data(ast: &Ast, n: Node) -> LoadedData {
-    match static_ast_node(ast, n) {
+pub fn parsed_node_data(ast: &Ast, n: Node) -> LoadedData<'_> {
+    match published_ast_node(ast, n) {
         Some(data) => Some(data),
         None => {
             assert!(
@@ -1661,14 +1490,14 @@ pub fn parsed_node_data(ast: &Ast, n: Node) -> LoadedData {
 /// Calls `f` with the node data of any node, parsed or synthetic. Go
 /// dereferences the pointer, so nil panics. `f` cannot keep a reference
 /// into the data. For a synthetic node the arena is not borrowed while `f`
-/// runs, and a node that a freeable parse owns is held apart from its
-/// store, so `f` can make and change nodes. Hot node reads use the
-/// `with_data!` macro instead.
+/// runs, and an unpublished store node is held apart from its store, so `f`
+/// can make and change nodes. Hot node reads use the `with_data!` macro
+/// instead.
 #[inline]
 pub fn with_ast_data<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
     // One call of `f`, so a small `f` is inlined (see `with_data!`).
     let scoped;
-    let data = match static_ast_node(ast, n) {
+    let data = match published_ast_node(ast, n) {
         Some(data) => data,
         None => {
             scoped = scoped_ast_node(ast, n);
@@ -1678,10 +1507,9 @@ pub fn with_ast_data<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -
     f(data)
 }
 
-/// The node data of a node with no `'static` data, held for its reader:
-/// a synthetic node (its data chunk, `HeldNode`) or a node that a freeable
-/// parse owns (`ast::HeldStoreNode`: its cell chunk, or its pinned file
-/// version).
+/// The node data of a node that is not published, held for its reader: a
+/// synthetic node (its data chunk, `HeldNode`) or an unpublished store node
+/// (`ast::HeldStoreNode`).
 enum ScopedNode {
     Synthetic(HeldNode),
     Store(crate::ast::store::HeldStoreNode),
@@ -1698,7 +1526,7 @@ impl ScopedNode {
     }
 }
 
-/// `ScopedNode` of non-nil node `n`, which has no `'static` node.
+/// `ScopedNode` of non-nil node `n`, which is not published.
 #[cold]
 #[inline(never)]
 fn scoped_ast_node(ast: &Ast, n: Node) -> ScopedNode {
@@ -1709,32 +1537,17 @@ fn scoped_ast_node(ast: &Ast, n: Node) -> ScopedNode {
     }
 }
 
-/// `with_ast_data` for a node with no `'static` data, out of line: a
-/// synthetic node or a node that a freeable parse owns (lsshells M3c). The
-/// node is held, so `f` can make and change nodes.
+/// `with_ast_data` for a node that is not published, out of line. The node is
+/// held, so `f` can make and change nodes.
 #[cold]
 #[inline(never)]
 pub fn with_scoped_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
-    // A synthetic id is never a hot file.
-    if crate::ast::store::is_hot_store_node(ast, n) {
-        return crate::ast::store::with_hot_store_node(ast, n, f);
-    }
-    with_held_ast_node(ast, n, f)
-}
-
-/// `with_scoped_ast_node` for a node that is not of the hot file version.
-// PERF: lsshells M3f. Its own function, so the hot read above saves few
-// registers.
-#[cold]
-#[inline(never)]
-fn with_held_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
     f(scoped_ast_node(ast, n).data())
 }
 
 /// `with_scoped_ast_node` for a field read (`with_data!`): `f` must not
-/// make or change nodes of the store of `n`. A node that a freeable parse
-/// owns is read in place (pinned, or with its store borrowed), with no
-/// chunk or pin clone (`ast::with_scoped_store_node`).
+/// make or change nodes of the store of `n`. An unpublished store node is read
+/// in place, with its store borrowed (`ast::with_scoped_store_node`).
 #[cold]
 #[inline(never)]
 pub fn read_scoped_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
@@ -1744,17 +1557,13 @@ pub fn read_scoped_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) 
     crate::ast::store::with_scoped_store_node(ast, n, f)
 }
 
-/// `static_tier_ast_node` with the list table of the data (the `list_of!`
-/// read).
+/// `published_ast_node` with the list table of the data (the `list_of!` read).
 #[inline]
 #[must_use]
-pub fn static_tier_ast_node_lists(
+pub fn published_ast_node_lists(
     ast: &Ast,
     n: Node,
-) -> Option<(
-    NodeData<'static>,
-    &'static [&'static crate::ast::store::StaticList],
-)> {
+) -> Option<(NodeData<'_>, &[crate::ast::store::OwnedList])> {
     assert!(n.is_some(), "nil node dereference");
     crate::ast::store::frozen_store_ast_node_lists(ast, n)
 }
@@ -1776,55 +1585,10 @@ pub fn data_list(ast: &Ast, n: Node, l: crate::astdata::NodeList) -> NodeList {
 #[must_use]
 pub fn data_modifiers(ast: &Ast, n: Node, m: crate::astdata::ModifierList) -> ModifierList {
     let list = data_list(ast, n, m.list);
-    if let Some(l) = list.static_list() {
-        return ModifierList::from_static(list.file(), l);
-    }
     if let Some(l) = list.store_list() {
         return ModifierList::store(l);
     }
     ModifierList::synthetic(list.synthetic_list().expect("a synthetic list"))
-}
-
-/// The inline part of `static_ast_node`: the node data of a published
-/// store node of a static tier, or `None` for any other node (`with_data!`
-/// then reads it with `read_ast_node_miss`). Go dereferences the pointer,
-/// so nil panics.
-#[inline]
-#[must_use]
-pub fn static_tier_ast_node(ast: &Ast, n: Node) -> Option<NodeData<'static>> {
-    assert!(n.is_some(), "nil node dereference");
-    frozen_store_ast_node(ast, n)
-}
-
-/// `read` on the node data of node `n` when it is not a node of a static
-/// tier (`static_tier_ast_node`): a synthetic node, an unpublished store
-/// node or a node of a freeable file version (lsshells M3c). `read` must not
-/// make or change nodes of the store of `n` (a field read,
-/// `read_scoped_ast_node`).
-// PERF: lsshells M3c. One out-of-line call for the whole miss: a node data
-// read of the edited file made three (`static_ast_node_slow`,
-// `read_scoped_ast_node`, `with_scoped_store_node`) and looked the file up
-// twice.
-#[cold]
-#[inline(never)]
-pub fn read_ast_node_miss<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
-    // lsshells M3f: a node of the hot file version (a synthetic id never
-    // is), with the other misses out of line, so this path saves few
-    // registers.
-    if crate::ast::store::is_hot_store_node(ast, n) {
-        return crate::ast::store::with_hot_store_node(ast, n, read);
-    }
-    read_ast_node_cold(ast, n, read)
-}
-
-/// `read_ast_node_miss` for a node that is not of the hot file version.
-#[cold]
-#[inline(never)]
-fn read_ast_node_cold<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
-    if n.file_index() == SYNTHETIC_NODE_FILE {
-        return read(synthetic_ast_node(ast, n).data.view());
-    }
-    crate::ast::store::read_store_node_miss(ast, n, read)
 }
 
 /// `$body` with `$d` bound to the astdata data (`NodeData<'_>`) of node `$n`,
@@ -1832,11 +1596,10 @@ fn read_ast_node_cold<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> 
 /// nil panics. `$body` cannot keep a reference into the data, and it cannot
 /// `return` from the caller. It is a field read: it must not make or change
 /// nodes of the store of `$n` (`read_scoped_ast_node`).
-// PERF: the macro writes `$body` twice: inline for a node of a static tier
-// (the `&'static` read, with no closure call) and in a closure that runs
-// out of line for any other node (`read_ast_node_miss`): a synthetic node,
-// an unpublished store node, or a node that a freeable parse owns (lsshells
-// M3c). That closure holds the synthetic node data apart
+// PERF: the macro writes `$body` twice: inline for a published node (a borrow
+// of the `Ast`, with no closure call) and in a closure that runs out of line
+// for any other node (`read_scoped_ast_node`): a synthetic node or an unpublished
+// store node. That closure holds the synthetic node data apart
 // from the arena, so `$body` can make synthetic nodes. A closure with two
 // call sites is not inlined, which cost about 1% of instructions in
 // multiprog. To write `$body` once instead, make this
@@ -1844,12 +1607,12 @@ fn read_ast_node_cold<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> 
 macro_rules! with_data {
     ($ast:expr, $n:expr, |$d:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::synthetic::static_tier_ast_node($ast, n__) {
+        match $crate::ast::synthetic::published_ast_node($ast, n__) {
             Some(data__) => {
                 let $d: crate::astdata::NodeData<'_> = data__;
                 $body
             }
-            None => $crate::ast::synthetic::read_ast_node_miss($ast, n__, |data__| {
+            None => $crate::ast::synthetic::read_scoped_ast_node($ast, n__, |data__| {
                 let $d: crate::astdata::NodeData<'_> = data__;
                 $body
             }),
@@ -1861,16 +1624,15 @@ pub(crate) use with_data;
 /// The `NodeList` that the selector `|$d| $body` (a `ListSel` body) finds in
 /// the data of node `$n` (nil for a Go `nil` field), or `None` when the kind
 /// of `$n` has no such field. Like `with_data!`, the selector runs inline for
-/// a node of a static tier; any other node (a synthetic node, an unpublished
-/// store node, a node that a freeable parse owns) gets it as a `ListSel`,
-/// with the id of this site (`SelectorSite`).
+/// a published node; any other node (a synthetic node, an unpublished store
+/// node) gets it as a `ListSel`.
 macro_rules! list_of {
     ($ast:expr, $n:expr, |$d:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::synthetic::static_tier_ast_node_lists($ast, n__) {
+        match $crate::ast::synthetic::published_ast_node_lists($ast, n__) {
             Some((data__, lists__)) => {
-                let $d: crate::astdata::NodeData<'static> = data__;
-                let found: Option<Option<$crate::ast::synthetic::AnyList<'static>>> = $body;
+                let $d: crate::astdata::NodeData<'_> = data__;
+                let found: Option<Option<$crate::ast::synthetic::AnyList<'_>>> = $body;
                 found.map(|l| {
                     $crate::ast::NodeList::from_table(
                         n__.file_index(),
@@ -1879,11 +1641,7 @@ macro_rules! list_of {
                     )
                 })
             }
-            None => {
-                static SITE: $crate::ast::synthetic::SelectorSite =
-                    $crate::ast::synthetic::SelectorSite::new();
-                $crate::ast::synthetic::scoped_node_list_of($ast, n__, &SITE, |$d| $body)
-            }
+            None => $crate::ast::synthetic::scoped_node_list_of($ast, n__, |$d| $body),
         }
     }};
 }
@@ -1893,10 +1651,10 @@ pub(crate) use list_of;
 macro_rules! modifiers_of {
     ($ast:expr, $n:expr, |$d:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::synthetic::static_tier_ast_node_lists($ast, n__) {
+        match $crate::ast::synthetic::published_ast_node_lists($ast, n__) {
             Some((data__, lists__)) => {
-                let $d: crate::astdata::NodeData<'static> = data__;
-                let found: Option<Option<$crate::ast::synthetic::AnyList<'static>>> = $body;
+                let $d: crate::astdata::NodeData<'_> = data__;
+                let found: Option<Option<$crate::ast::synthetic::AnyList<'_>>> = $body;
                 found.map(|m| {
                     $crate::ast::ModifierList::from_table(
                         n__.file_index(),
@@ -1905,11 +1663,7 @@ macro_rules! modifiers_of {
                     )
                 })
             }
-            None => {
-                static SITE: $crate::ast::synthetic::SelectorSite =
-                    $crate::ast::synthetic::SelectorSite::new();
-                $crate::ast::synthetic::scoped_modifiers_of($ast, n__, &SITE, |$d| $body)
-            }
+            None => $crate::ast::synthetic::scoped_modifiers_of($ast, n__, |$d| $body),
         }
     }};
 }
@@ -1952,98 +1706,29 @@ impl<'a> AnyList<'a> {
 /// kind without it). `Some(None)`: the field is Go `nil`.
 pub type ListSel = for<'a> fn(NodeData<'a>) -> Option<Option<AnyList<'a>>>;
 
-/// The number of ids that `SelectorSite::id` gave.
-static SELECTOR_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-/// A small process-wide id of one `list_of!` or `modifiers_of!` site: the
-/// key of the site's answers in the hot list cache of the edited file
-/// (`ast::store::scoped_store_list_of`). Each site gets its id at its first
-/// scoped read.
-pub struct SelectorSite(AtomicU32);
-
-impl SelectorSite {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self(AtomicU32::new(0))
-    }
-
-    /// The id of this site.
-    #[inline]
-    pub fn id(&self) -> u32 {
-        match self.0.load(Ordering::Acquire) {
-            0 => self.new_id(),
-            id => id - 1,
-        }
-    }
-
-    /// The first `id` of this site.
-    #[cold]
-    #[inline(never)]
-    fn new_id(&self) -> u32 {
-        let id = SELECTOR_COUNT.fetch_add(1, Ordering::Relaxed);
-        let id = u32::try_from(id).expect("too many list selector sites");
-        // Two threads can give one site an id at once. The first id stays;
-        // the other one is not used again.
-        match self
-            .0
-            .compare_exchange(0, id + 1, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) => id,
-            Err(first) => first - 1,
-        }
-    }
-}
-
-impl Default for SelectorSite {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// `list_of!` for a node that is not a node of a static tier
-/// (`static_tier_ast_node`): a synthetic list handle for a synthetic node, a
-/// `StoreList` handle for a node that a freeable parse owns (lsshells M3c),
-/// and a static handle for any other store node (an unpublished store).
+/// `list_of!` for a node that is not published: a synthetic list handle for a
+/// synthetic node, a `StoreList` handle for an unpublished store node.
 #[cold]
 #[inline(never)]
 #[must_use]
-pub fn scoped_node_list_of(
-    ast: &Ast,
-    n: Node,
-    site: &SelectorSite,
-    sel: ListSel,
-) -> Option<NodeList> {
+pub fn scoped_node_list_of(ast: &Ast, n: Node, sel: ListSel) -> Option<NodeList> {
     if n.file_index() == SYNTHETIC_NODE_FILE {
         return synthetic_node_list_of(ast, n, sel);
     }
-    let file = n.file_index();
-    scoped_store_list_of(ast, n, site.id(), sel).map(|found| match found {
-        None => NodeList::NIL,
-        Some(ScopedList::Static(l)) => NodeList::from_static(file, l),
-        Some(ScopedList::Store(l)) => NodeList::store(l),
-    })
+    scoped_store_list_of(ast, n, sel).map(|found| found.map_or(NodeList::NIL, NodeList::store))
 }
 
-/// `modifiers_of!` for a node that is not a node of a static tier (see
+/// `modifiers_of!` for a node that is not published (see
 /// `scoped_node_list_of`).
 #[cold]
 #[inline(never)]
 #[must_use]
-pub fn scoped_modifiers_of(
-    ast: &Ast,
-    n: Node,
-    site: &SelectorSite,
-    sel: ListSel,
-) -> Option<ModifierList> {
+pub fn scoped_modifiers_of(ast: &Ast, n: Node, sel: ListSel) -> Option<ModifierList> {
     if n.file_index() == SYNTHETIC_NODE_FILE {
         return synthetic_modifiers_of(ast, n, sel);
     }
-    let file = n.file_index();
-    scoped_store_list_of(ast, n, site.id(), sel).map(|found| match found {
-        None => ModifierList::NIL,
-        Some(ScopedList::Static(m)) => ModifierList::from_static(file, m),
-        Some(ScopedList::Store(m)) => ModifierList::store(m),
-    })
+    scoped_store_list_of(ast, n, sel)
+        .map(|found| found.map_or(ModifierList::NIL, ModifierList::store))
 }
 
 /// `list_of!` for a synthetic node: a `Field` handle.
@@ -2069,13 +1754,11 @@ pub fn synthetic_modifiers_of(ast: &Ast, n: Node, sel: ListSel) -> Option<Modifi
 }
 
 /// Go `node.Text()` (and the `RawText` of template literals) of synthetic
-/// node `n`, or of a node that a freeable parse owns (lsshells M3c): the
-/// text that `text` finds in its data, or "" for `None`. The text is
-/// interned (`Name`), so it lives for the process, but each distinct text
-/// is kept once.
-// PORT: the text is in the node data, which the thread (or the file
-// version) frees. `Node::text` returns `&'static str`, so the text is
-// interned instead.
+/// node `n`, or of an unpublished store node: the text that `text` finds in
+/// its data, or "" for `None`. The text is interned (`Name`), so it lives for
+/// the process, but each distinct text is kept once.
+// PORT: the text is in the node data, which a read cannot hand out past the
+// borrow of the arena or the store, so the text is interned instead.
 #[must_use]
 pub fn synthetic_text(
     ast: &Ast,
@@ -2575,8 +2258,8 @@ pub fn synthetic_source_file_file_name(ast: &Ast, n: Node) -> &'static str {
 /// Go `file.AsSourceFile().ReferencedFiles`, `TypeReferenceDirectives` and
 /// `LibReferenceDirectives`, `IsDeclarationFile` of any SourceFile, parsed
 /// or factory-made.
-// PORT: `SourceFileInfo` is `&'static` for parsed files only, so readers that
-// must also see a factory SourceFile use this copy.
+// PORT: `SourceFileInfo` is for parsed files only, so readers that must also
+// see a factory SourceFile use this copy.
 #[must_use]
 pub fn source_file_parser_fields(ast: &Ast, file: Node) -> SyntheticSourceFileData {
     if is_synthetic_node(file) {
@@ -2627,7 +2310,7 @@ pub fn source_file_copy_from(ast: &Ast, node: Node, other: Node) {
 
 /// The synthetic-space id that stands for `n` inside synthetic `NodeData`.
 /// Nil maps to the nil slot. A parsed node gets (or reuses) an alias slot,
-/// which belongs to its file version or to the thread (`alias_owner`).
+/// which belongs to the thread.
 // SIZE (inlineout1): out of line. PGO put a copy (about 1.6 KB) in each of
 // 153 hot factory callers (`NodeFactory::id`), where the parser's store
 // target never takes it.
@@ -2645,8 +2328,7 @@ pub fn synthetic_child_id(ast: &Ast, n: Node) -> crate::astdata::NodeId {
         if let Some(&index) = a.aliases.get(&n) {
             return crate::astdata::NodeId::new(index);
         }
-        let owner = a.alias_owner(n);
-        let index = a.push_slot(owner, Slot::Alias(n));
+        let index = a.push_slot(OwnerKey::Base, Slot::Alias(n));
         a.aliases.insert(n, index);
         crate::astdata::NodeId::new(index)
     })
@@ -3104,9 +2786,8 @@ mod tests {
 
     // `set_node_modifiers` on a synthetic node puts the new list in the
     // owner of the node, with its new data, not in the current owner. A
-    // base node or a program node changed in a file scope, and a base node
-    // changed by a program, keep their modifiers after that file version or
-    // program is freed.
+    // base node changed by a program keeps its modifiers after that program
+    // is freed.
     #[test]
     fn set_node_modifiers_puts_the_list_in_the_node_owner() {
         std::thread::spawn(|| {
@@ -3124,36 +2805,11 @@ mod tests {
                     Node::NIL,
                 )
             };
-            let (in_program, in_file) = (member(&f, "a"), member(&f, "b"));
+            let in_program = member(&f, "a");
 
             open_program_synthetic_owner(program);
-            let program_node = {
-                let f = NodeFactory::new(program);
-                set_node_modifiers(program, in_program, mods);
-                let program_node = member(&f, "c");
-                // A file scope of a freeable file version (`alias_owner`).
-                let file = u32::MAX;
-                ARENA.with(|a| {
-                    let mut a = a.borrow_mut();
-                    a.alias_files.insert(file, OwnerChunks::default());
-                });
-                {
-                    let _file = enter_owner_scope(OwnerKey::File(file));
-                    set_node_modifiers(program, in_file, mods);
-                    set_node_modifiers(program, program_node, mods);
-                }
-                // The file version dies (`free_dead_aliases`).
-                ARENA.with(|a| a.borrow_mut().free_file_owner(file));
-                program_node
-            };
+            set_node_modifiers(program, in_program, mods);
             let read = |n: Node| read_panic(|| n.modifiers(ast).nodes(ast).to_vec());
-            assert_eq!(read(in_file), None);
-            assert_eq!(in_file.modifiers(ast).nodes(ast).to_vec(), vec![export]);
-            assert_eq!(read(program_node), None);
-            assert_eq!(
-                program_node.modifiers(ast).nodes(ast).to_vec(),
-                vec![export]
-            );
 
             free_program_synthetic_owner(program);
             assert_eq!(read(in_program), None);

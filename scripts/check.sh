@@ -31,7 +31,6 @@ Environment:
   TS_GO_REPO        tsc/ directory of the pinned TypeScript checkout
                     (default ~/git/refs/typescript/tsc; scripts/fetch-references.sh)
   CONFORMANCE_JOBS  child processes for the corpus (default: online cores)
-  RUST_TEST_THREADS test threads (default 1 until ARC-003; docs/issues.md I-001)
 USAGE
 }
 
@@ -39,8 +38,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
 PIN=3e9236361fa97a9e6c685f4833ac457ae2d8c50a
 export TS_GO_REPO=${TS_GO_REPO:-$HOME/git/refs/typescript/tsc}
-# I-001: tests share the process-global node store until ARC-003 removes it.
-export RUST_TEST_THREADS=${RUST_TEST_THREADS:-1}
 
 conformance=false
 only=''

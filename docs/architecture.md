@@ -35,8 +35,10 @@ reference to it.** There is no process state, no thread-local and no leak
 ```text
 Program                         one compilation; dropped at the end of it
 ├── Ast                         everything a node read needs
-│   ├── files                   per-file node columns, node data and caches, by file id
-│   ├── file_by_path            the lookup that a factory SourceFile reads
+│   ├── blocks                  per-file node columns, node data and tables, by file id
+│   ├── build                   the files being parsed
+│   ├── files                   the file order and the lookup that a factory SourceFile reads
+│   ├── caches                  what a read computes once, by node
 │   ├── synthetic               nodes that the factories make
 │   └── names                   the interner
 ├── symbols                     the binder's SymbolArena, with the symbol id counters; a checker's copy borrows its chunks
@@ -140,14 +142,16 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
 
 | State | Shape | Why |
 |---|---|---|
-| Published files | `OnceCell<Box<[FileBlock]>>`, set once at the publish of the program, by file id | A program publishes all its files at once, so no growable table is needed under `&`; a read is the pointer, the length and a bounds check, the shape the trial measured. The 4 MiB `FILE_BLOCKS` table goes. ARC-003 measures it |
-| Files being parsed | A table of `RefCell<FileStore>` in the build state, and a file index in a `Cell` for `ACTIVE` | `ACTIVE`, `DETACHED`, `SPARE_CELL` and `SPARE_BUILD_CELLS` hold `&'static RefCell<FileStore>`, a reference into their own owner |
-| Node columns | `Box<[T]>`; `Cell` for what the bind writes | The columns are `&'static` and atomic today |
-| Node data | `OwnedAst` | It has no leak and holds the whole floor (D-050) |
+| Published files | `OnceCell<Box<[FileBlock]>>`, set once at the publish of the program, by file id | A program publishes all its files at once, so no growable table is needed under `&`; a read is the pointer, the length and a bounds check, and a reference into a block lives as long as `&Ast`. `FILE_BLOCKS` and `HIGH_BLOCKS` are gone |
+| Files being parsed | `BuildStores`: an append-only table of `RefCell<FileStore>` in chunks of `OnceCell`, by file id | A store keeps its place while the table grows, so `&Ast` gives `&RefCell<FileStore>`. The `ACTIVE` compare is `file - first < len`: after the publish `len` is 0, so a published or synthetic id stops at one compare, and no id of an active store is kept. A file parsed after the publish takes the next id and stays a store |
+| Node columns | `Box<[T]>`; `Cell` for what the bind writes (`flags`, `up`, `bind` of `NodeRecord`) | The parse writes through `&mut`, the bind through `&Ast` |
+| Node data | `OwnedAst` while a file is parsed: cells in `Rc` chunks, so a reader that makes nodes can hold one. `Box<[Option<BoxedData>]>` by slot after the publish (`OwnedAst::into_slots`). `None` is the nil slot, an alias slot, or a name slot, whose data is the one shared `shared_name_node` | One index for a published read, as Go's `node.data`. No per-file `cell_of` and no second table stay |
+| Lists | `OwnedList` in a table of the file; `StoreList` (file, index and what the hot reads need) is the handle, and a field of node data is the index | `StaticList` and `ListRef::Ts` went with the leaked tier, so a list has one representation |
 | Interner | Text by id in append-only chunks of `OnceCell<Box<str>>`, as `TEXTS` is today; hash to id in a `RefCell` map | `Shard.ids` and `CACHE` hold `&'static str`. Chunks give `text(&self) -> &str` with no guard |
-| `LAZY_JSDOC`, `JOINED_TEXT` | A per-slot `OnceCell` column of the file | Per-node entries added at check time that hand out a borrow, which a `RefCell` map cannot do |
-| `SUBTREE_FACTS` and other `Copy` caches | A `Cell` column of the file | No borrow leaves the read |
-| Line maps, name tables, position and declaration maps | A `OnceCell` per file | Computed once per file |
+| `LAZY_JSDOC` | `FileCaches::lazy_js_doc`, a `NodeCache` by node, the base's key, read through `SliceRepr::LazyJsDoc` | Few nodes have an entry, so a column of slots cost more than the map; `NodeSlice` is `Copy` and holds no `Rc`, so it reads the entry at each use |
+| Subtree facts | A `Cell<u32>` column of the file once published; a `Vec` by file id in `FileCaches` before that | No borrow leaves the read. The unpublished column is not in the store, because a data read holds the store's borrow while it computes facts |
+| ECMA line map | `OnceCell<Rc<[i32]>>` of the file; `FileCaches` for a file with no block | Computed once per file |
+| Name tables, position and declaration maps, identifier sets, joined text, node ids | `FileCaches`: a `NodeCache` per table, one small type over a `RefCell` map whose methods hold no borrow, with `Rc` values where a read keeps one | One read serves a published file, an unpublished one and a factory SourceFile; a borrow cannot leave a `RefCell` map |
 
 ### What the model rules out, and what it does not
 
@@ -159,15 +163,15 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
   program, so a second compilation in a process computes what a first one does.
 
 **A new failure mode.** Handles have no lifetime and file ids start at 0 in each
-`Ast`, so a `Node` read with another `Ast` gives wrong data and no error; until
-ARC-003 file ids are unique in the process, so such a read still works, and test
+`Ast`, so a `Node` read with another `Ast` gives wrong data and no error, and test
 roots that parse with no program hold an `Ast` of their own. A flow id of another
 checker is the same (`Checker::synthetic_flow`). The rule is that no id leaves the
 scope of its `Program`: a `Diagnostic` holds a `Node`, so it is rendered or
-projected before the drop, and the contract's types hold none. The corpus harness
-is the one place that breaks it today: when the two programs of a configuration
-disagree on a count, `compile_files_with_host` renders diagnostics of the first
-through the second's `Ast`. ARC-003 makes it render them with their own program.
+projected before the drop, and the contract's types hold none. So a parse keeps the
+identity of its `Ast` (`ParsedSourceFile::is_parse_of`), and a load refuses a parse
+of another one, which a file id can no longer show. The corpus harness compares the
+two programs of a configuration, so `compile_files_with_host` moves the first
+one's diagnostics to the second's files by path (`in_program`).
 
 ## Rejected models
 
@@ -181,31 +185,26 @@ through the second's `Ast`. ARC-003 makes it render them with their own program.
 
 D-001 to D-049 kept the Go port's state where it was. This is what remains,
 after DEL-011, the ARC-001 prototype, ARC-009, which deleted the sharing between
-program versions, and ARC-002, which made `Program` the owner of a compilation
-(D-054). Every thread-local and mutable static is
+program versions, ARC-002, which made `Program` the owner of a compilation
+(D-054), and ARC-003, which moved the node store into `Ast` (D-056). Every
+thread-local and mutable static is
 in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
-| AST context | `Ast` is owned by `Program` and holds the file lookup and the program's synthetic owner; its node reads still go through a handle on `FILE_BLOCKS` and `HIGH_BLOCKS`. A holder keeps `&'a Ast`. A test that parses with no program makes its own with `Ast::new` | `Program` | ARC-003 |
-| Node records | `FILE_BLOCKS`, `HIGH_BLOCKS` statics; per-file columns leaked as `&'static`; `BUILD`, `ACTIVE` and `DETACHED` thread-locals while parsing | `Ast::files` | ARC-003 |
-| Node data | `AST_ARENA` (leaked bump chunks) for a static parse, `OwnedAst` (owned boxes) for a freeable parse | `OwnedAst` only, inside `Ast::files` | ARC-003 |
-| File liveness | `FileVersion`, pins, hot slots, pooled blocks, node shells, `PerFileMap`, `FileRef` guards | Deleted: a `Program` owns all its files and nothing outlives it | ARC-003 |
-| Synthetic nodes | `ARENA` thread-local, owners, print scopes | `Ast::synthetic`; a print scope becomes a guard that holds `&Ast` (SAF-014 finishes it) | ARC-004 |
-| Interner | `core::intern` statics, thread-local caches, `lib_names` preload, `LazyLock<Name>` constants | `Ast::names`; well-known names are constants of a fixed seed list | ARC-011 |
-| Per-file caches | `ECMA_LINE_MAPS`, `NAME_TABLES`, `POSITION_MAPS`, `DECLARATION_MAPS`, `IDENTIFIER_SETS`, `SUBTREE_FACTS`, `JOINED_TEXT`, `LAZY_JSDOC` | `Ast::files`, as "Storage inside `Ast`" says | ARC-004 |
-| Node ids | `NODE_IDS`; the counter is `Ast`'s | `Ast` | ARC-004 |
+| Synthetic nodes | `ARENA` thread-local, owners, print scopes; an alias slot of a parsed node stays with the thread, and its target means the same in every program | `Ast::synthetic`; a print scope becomes a guard that holds `&Ast` (SAF-014 finishes it) | ARC-004 |
+| Interner | `core::intern` statics, thread-local caches, `lib_names` preload, `LazyLock<Name>` constants; a file name and a joined text are interned, so they are `&'static str` until this moves | `Ast::names`; well-known names are constants of a fixed seed list | ARC-011 |
 | Symbol ids | `SYMBOL_IDS` (by the binder arena of a program, D-052), `OWN_SYMBOL_IDS`, `NEXT_KEY`; the counters are per program (`SymbolIdCounters`, D-054), shared by a binder arena and its checker copies | `SymbolArena` | ARC-004 |
 | Module specifier cache | `REGEX_PATTERN_CACHE` | `Checker` | ARC-004 |
 | File system | `OS_OVERRIDE`, `OS_VFS`, `OVERRIDE_FS`, `WRAPPED_OS_FS` | The host passed to `Program::load` | ARC-005 |
 | Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES`, `gostd::local` | Deleted with R-17 and R-18 | SAF-002, ARC-008 |
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog, regular expression aliases | Stay: constants, no program data | ARC-005 lists them |
 
-`GoFile` and the binder's per-file data move with the node records. Node ids
-keep their shape: file id in the high half, slot + 1 in the low half.
+`GoFile` and the binder's per-file data are in the file's block. Node ids keep
+their shape: file id in the high half, slot + 1 in the low half.
 
-Reads in `ast/store.rs` keep their structure: one lookup (`file_block`, then
-`ast.file_block`) and the same columns.
+Reads in `ast/store.rs` keep their structure: one lookup (`file_block`) and the same
+columns.
 
 ## Migration
 
@@ -222,8 +221,8 @@ then does state move, one owner at a time.
 |---|---|---|---|---|
 | 1 | ARC-010 | Thread `&Ast`, at first a `&'static` handle on the registry, as in the trial | Measured on the change: 1,831 library signatures (102 of them `&'static Ast`), 12 holder fields; 156 files. The figures of the trial were 1,680, 14 and 14,300 | Mechanical, `perf` |
 | 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | Measured on the change: 162 files, 4,061 lines added and 5,143 removed (`docs/work-items/ARC-002.md`); the 13 holders and 221 impl headers; 15 cells | Ownership |
-| 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go | `ast/store.rs`, `ast/file_version.rs`; 37 cells | Ownership, `perf` |
-| 4 | ARC-004 | Synthetic nodes, per-file caches, ids | `ast/synthetic.rs`; 31 cells | Ownership, `perf` |
+| 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go, and the caches keyed by node come along, because file ids restart in each `Ast` | Measured on the change: `docs/work-items/ARC-003.md` | Ownership, `perf` |
+| 4 | ARC-004 | Synthetic nodes and the rest of the ids | `ast/synthetic.rs`; the inventory's remaining ARC-004 cells | Ownership, `perf` |
 | 5 | ARC-011 | The interner and lib names | About 500 `Name` sites; 18 cells | Ownership, `perf` |
 | 6 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 35 cells, 29 of them immutable tables to list | Ownership, `perf` |
 
@@ -233,10 +232,15 @@ on its own cells.
 
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
-cost of each step is in D-050 and, for ARC-010, in its work item. For ARC-003 the owned
-tier measured +15.5% corpus CPU and +3.3% project instructions with the pins it
-deletes still in place; that is a measurement, not a bound, because the cause of
-the gap is not traced, and ARC-003 traces it.
+cost of each step is in D-050 and in the work items of ARC-010 and ARC-003.
+
+The gap of D-050 between the corpus (+15.5% CPU) and the projects (+3.3%
+instructions) is traced (`docs/work-items/ARC-003.md`). The owned tier costs per
+node: a box and a free. A node read costs nothing more: a program of the lib files
+with no drop runs the same instructions as the base. So the cost is the share of
+parsing and dropping in a run. A parse alone is +25%, 14 points of it the
+allocations and 11 the drop. A corpus configuration parses its libraries for two
+programs and checks little, and a project spends most of its run in the checker.
 
 ## Method for mechanical migrations
 
@@ -328,11 +332,10 @@ every mapper and inference context of a run, so `TypeMapper` and
 - `fields.rs` has one accessor per Go field, for every kind that has the field; a
   wrong kind panics like Go's `AsX()` (SAF-004 removes it). A Go method of the
   same name wins, in `node.rs`, and answers nil on a kind without it.
-- Node data is read in a scope: `by_data!`, `with_data!`, `with_ast_data`, and
-  `list_of!` for a list. Nothing returns a reference into synthetic or owned node
-  data.
+- Node data is read with `by_data!`, `with_data!`, `with_ast_data`, and `list_of!`
+  for a list. A published node gives a borrow of the `Ast`; a synthetic node and a
+  node of a file being parsed are read in a scope, and nothing returns a reference
+  into them.
 - Each store slot has a 24-byte `NodeRecord`, a `SyntaxKind` in the kind column and
-  a 16-byte `NodeKids`. The registry has one lookup, `file_block` in
-  `ast/store.rs`; keep the fast path free of calls. The freeing rules of a file
-  version are in `ast/file_version.rs` until ARC-003 deletes it: a stale header
-  read there gives wrong data and no panic in a release build.
+  a 16-byte `NodeKids`. Published files have one lookup, `file_block` in
+  `ast/store.rs`; keep the fast path free of calls.

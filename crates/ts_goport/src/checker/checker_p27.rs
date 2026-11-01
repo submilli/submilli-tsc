@@ -1547,7 +1547,7 @@ pub fn is_unary_tuple_type_node(ast: &Ast, node: Node) -> bool {
 /// steps adds nothing for any type, and a conditional step never takes the
 /// mapped branch (its parent is not a MappedType).
 // PERF: noderef1 G2. The walk reads each node through a view (`NodeRef`):
-// no registry lookup for a parent in the same store, where the Go reads
+// no block lookup for a parent in the same store, where the Go reads
 // made about six per step.
 fn for_each_conditional_flow_step(ast: &Ast, node: Node, mut f: impl FnMut(FlowStep)) {
     let mut covariant = true;

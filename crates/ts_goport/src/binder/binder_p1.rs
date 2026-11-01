@@ -69,21 +69,15 @@ pub struct Binder<'a> {
     pub file_index: usize,
     /// Rust-only: the binder data of the nodes of `file`, in their node
     /// records (Go writes it into the nodes), indexed by `NodeId::index()`.
-    /// It holds the parser flags of `file`, whose guard pins a freeable
-    /// file version while the binder runs.
-    pub node_bind: NodeBindRecords,
+    /// It holds the parser flags of `file`.
+    pub node_bind: NodeBindRecords<'a>,
     /// Rust-only: binder fields of `ast.SourceFile` (`BindDiagnostics`,
     /// `EndFlowNode`, `PatternAmbientModules`, `GlobalExports`, ...).
     pub file_bind: FileBindData,
-    /// Rust-only: the child link column of `file` when it is a freeable
-    /// file version (`ast::version_child_links`), for `bind_each_child`.
-    /// The guard pins the version while the binder runs. `None` for a
-    /// static file, whose block has the column.
-    pub version_links: Option<crate::ast::VersionChildLinks>,
     /// Rust-only: how the child ids of `file` resolve when it is a
     /// published store (`ast::frozen_store_ids`), read once for the node
     /// views (`binary_view`). `None` for any other file.
-    pub frozen_ids: Option<FrozenIds>,
+    pub frozen_ids: Option<FrozenIds<'a>>,
     /// Rust-only: the work stack of `bind_binary_expression_flow` (issue
     /// #99). Go binds each operand that is a BinaryExpression by recursion;
     /// here it gets a frame. Empty between binds.
@@ -161,25 +155,24 @@ impl FlowNode {
 // 48-byte entry per node with data (`NodeBindBuilder`), and the install
 // walked every slot to write the records: 7.1% of VS Code st bind cycles
 // (perfscan5).
-pub struct NodeBindRecords {
+pub struct NodeBindRecords<'a> {
     file: usize,
-    records: crate::ast::BindRecords,
+    records: crate::ast::BindRecords<'a>,
     /// The parser flags of the file (`GoFile::parser_flags`), which
-    /// `remove_node_flags` and the reset keep. The guard pins a freeable
-    /// file version until the install or the reset.
-    parser_flags: FileRef<[NodeFlags]>,
+    /// `remove_node_flags` and the reset keep.
+    parser_flags: &'a [NodeFlags],
     extras: Vec<NodeBindExtra>,
     symbol_slots: Vec<u32>,
     /// True from the start of the bind to the install.
     pending: bool,
 }
 
-impl Default for NodeBindRecords {
+impl Default for NodeBindRecords<'_> {
     fn default() -> Self {
         NodeBindRecords {
             file: 0,
             records: crate::ast::BindRecords::default(),
-            parser_flags: FileRef::Static(&[]),
+            parser_flags: &[],
             extras: Vec::new(),
             symbol_slots: Vec::new(),
             pending: false,
@@ -187,19 +180,19 @@ impl Default for NodeBindRecords {
     }
 }
 
-impl Drop for NodeBindRecords {
+impl Drop for NodeBindRecords<'_> {
     fn drop(&mut self) {
         if self.pending {
-            self.records.reset(&self.parser_flags);
+            self.records.reset(self.parser_flags);
         }
     }
 }
 
-impl NodeBindRecords {
+impl<'a> NodeBindRecords<'a> {
     /// The records of published file `file`, whose parser flags are
     /// `parser_flags`, for a bind. Panics when the file has binder output:
     /// the bind would write over it.
-    fn start(ast: &Ast, file: usize, parser_flags: FileRef<[NodeFlags]>) -> Self {
+    fn start(ast: &'a Ast, file: usize, parser_flags: &'a [NodeFlags]) -> Self {
         assert!(
             crate::ast::go_file(ast, file).node_bind.get().is_none(),
             "file already bound"
@@ -351,12 +344,12 @@ impl NodeBindRecords {
 /// which the install writes into the node records
 /// (`ast::bind_store_records`). Only the lib bind snapshot made the compact
 /// form until DEL-005 deleted it (`DEL-005-callerless.md`, ARC-007).
-pub enum BoundNodes {
-    Written(NodeBindRecords),
+pub enum BoundNodes<'a> {
+    Written(NodeBindRecords<'a>),
     Parts(NodeBindParts),
 }
 
-impl BoundNodes {
+impl BoundNodes<'_> {
     /// The compact form (`NodeBindParts`).
     #[must_use]
     pub fn compact(&self) -> std::borrow::Cow<'_, NodeBindParts> {
@@ -368,9 +361,9 @@ impl BoundNodes {
 }
 
 /// The binder output of one file before it is stored in its `GoFile`.
-pub struct BoundFile {
+pub struct BoundFile<'a> {
     pub file: Node,
-    pub node_bind: BoundNodes,
+    pub node_bind: BoundNodes<'a>,
     pub flow_nodes: Vec<FlowNode>,
     pub file_bind: FileBindData,
 }
@@ -386,14 +379,13 @@ pub struct BoundFile {
 /// Binds `file` into `symbols` and returns the output without storing it.
 /// Each file binds into its own arena with this, then the symbols move into
 /// the program arena (`BoundFile::remap`).
-pub fn bind_source_file_detached(
-    ast: &Ast,
+pub fn bind_source_file_detached<'a>(
+    ast: &'a Ast,
     file: Node,
     symbols: &mut SymbolArena<'static>,
-) -> BoundFile {
+) -> BoundFile<'a> {
     let file_index = file.file_index();
-    let parser_flags =
-        crate::ast::file_version::go_file_ref!(ast, file_index, 0, |g, _key| g.parser_flags[..]);
+    let parser_flags = &crate::ast::go_file(ast, file_index).parser_flags[..];
     let node_count = parser_flags.len();
     // PERF: U1 (e). A store file has counts from its slot kinds, made when
     // it was frozen, so the flow nodes grow with no copy. Capacity only:
@@ -414,7 +406,6 @@ pub fn bind_source_file_detached(
         symbols: std::mem::take(symbols),
         node_bind,
         flow_nodes,
-        version_links: crate::ast::version_child_links(ast, file_index),
         frozen_ids: frozen_store_ids(ast, file_index),
         ..Binder::new(ast)
     };
@@ -443,8 +434,8 @@ pub fn bind_source_file_detached(
     }
 }
 
-impl BoundFile {
-    /// Stores the output in the file's `GoFile` `OnceLock`s (Go
+impl BoundFile<'_> {
+    /// Stores the output in the file's `GoFile` `OnceCell`s (Go
     /// `file.BindOnce`). A live bind wrote the node records already
     /// (`NodeBindRecords`), so this moves its extras into the
     /// `FileNodeBind` of the file. A compact bind writes the symbol, the
@@ -536,7 +527,6 @@ impl<'a> Binder<'a> {
             file_index: Default::default(),
             node_bind: Default::default(),
             file_bind: Default::default(),
-            version_links: Default::default(),
             frozen_ids: Default::default(),
             binary_frames: Default::default(),
         }

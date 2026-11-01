@@ -968,7 +968,7 @@ impl<'a> Checker<'a> {
         );
         let mut result =
             new_diagnostic_for_node(self.ast, error_node, details.message, details.args);
-        result.set_repopulate_info(Some(std::sync::Arc::new(RepopulateDiagnosticInfo {
+        result.set_repopulate_info(Some(Rc::new(RepopulateDiagnosticInfo {
             kind: RepopulateDiagnosticKind::MODULE_NOT_FOUND,
             module_reference: module_reference.to_string(),
             mode,

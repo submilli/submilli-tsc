@@ -109,7 +109,7 @@ pub struct Printer<'a> {
     // `current_source_file_original` and `current_line_map`.
     // `set_source_file` clears them.
     pub(crate) current_original_cache: Cell<(Node, Node)>,
-    pub(crate) current_line_map_cache: Cell<(Node, &'static [i32])>,
+    pub(crate) current_line_map_cache: RefCell<Option<(Node, Rc<[i32]>)>>,
     pub(crate) current_text_cache: Cell<(Node, &'static str)>,
     pub(crate) skip_trivia_memo: SkipTriviaMemo,
 }
@@ -218,7 +218,7 @@ pub fn new_printer<'a>(
         name_generator_source_file: Rc::new(Cell::new(Node::NIL)),
         id_to_symbol: None,
         current_original_cache: Cell::default(),
-        current_line_map_cache: Cell::default(),
+        current_line_map_cache: RefCell::default(),
         current_text_cache: Cell::default(),
         skip_trivia_memo: SkipTriviaMemo::default(),
     };
@@ -318,7 +318,7 @@ impl<'a> Printer<'a> {
         node: Node,
         source_file: Node,
         flags: GetLiteralTextFlags,
-    ) -> Cow<'static, str> {
+    ) -> Cow<'a, str> {
         let ast = self.ast;
         let (state, generator) = self.node_text_parts();
         get_literal_text_of_node_worker(ast, generator, state, node, source_file, flags)
@@ -337,7 +337,7 @@ impl<'a> Printer<'a> {
         &mut self,
         node: Node,
         include_trivia: bool,
-    ) -> Cow<'static, str> {
+    ) -> Cow<'a, str> {
         let ast = self.ast;
         let (state, generator) = self.node_text_parts();
         get_text_of_node_worker(ast, generator, state, node, include_trivia)
@@ -374,9 +374,8 @@ impl<'a> Printer<'a> {
 
     /// Go `p.currentSourceFile.Text()`.
     // PERF: a static text is cached for one file in `current_text_cache`,
-    // so the comment reads of each node do no store lookup. The text of a
-    // freeable file version (textleak1) is read each time: the cache keeps
-    // no `FileText`.
+    // so the comment reads of each node do no store lookup. A shared text is
+    // read each time: the cache keeps no `FileText`.
     pub(crate) fn current_source_file_text(&self) -> FileText {
         let file = self.current_source_file;
         let (cached_file, cached_text) = self.current_text_cache.get();
@@ -394,15 +393,15 @@ impl<'a> Printer<'a> {
     // PERF: a transformed SourceFile is a synthetic node with the text of its
     // most original parsed file. It reads the frozen line map of that file,
     // as `set_source_map_source` does. `source_file_ecma_line_map` of the
-    // synthetic node would compute and leak a new map for each file. The
-    // result is cached for one file in `current_line_map_cache`.
-    // lsshells M3b: the map of a freeable file version is a pinned guard,
-    // which the cache does not keep.
-    pub(crate) fn current_line_map(&self) -> FileRef<[i32]> {
+    // synthetic node would compute a new map for each file. The result is
+    // cached for one file in `current_line_map_cache`.
+    pub(crate) fn current_line_map(&self) -> Rc<[i32]> {
         let file = self.current_source_file;
-        let (cached_file, cached_line_map) = self.current_line_map_cache.get();
-        if cached_file == file && file.is_some() {
-            return FileRef::Static(cached_line_map);
+        if let Some((cached_file, cached_line_map)) = &*self.current_line_map_cache.borrow()
+            && *cached_file == file
+            && file.is_some()
+        {
+            return Rc::clone(cached_line_map);
         }
         let mut line_source = file;
         if is_synthetic_node(file) {
@@ -426,9 +425,7 @@ impl<'a> Printer<'a> {
             }
         }
         let line_map = source_file_ecma_line_map(self.ast, line_source);
-        if let Some(static_map) = line_map.as_static() {
-            self.current_line_map_cache.set((file, static_map));
-        }
+        *self.current_line_map_cache.borrow_mut() = Some((file, Rc::clone(&line_map)));
         line_map
     }
 }
@@ -462,20 +459,20 @@ fn text_source_of(emit_context: &EmitContext, node: Node) -> Node {
 // callback runs it without the Printer. See `new_printer`.
 // PERF: returns a Cow, borrowed where the text is a source slice or
 // `node.text()`.
-fn get_literal_text_of_node_worker(
-    ast: &Ast,
+fn get_literal_text_of_node_worker<'a>(
+    ast: &'a Ast,
     generator: &mut NameGenerator,
     state: NodeTextState<'_>,
     node: Node,
     source_file: Node,
     flags: GetLiteralTextFlags,
-) -> Cow<'static, str> {
+) -> Cow<'a, str> {
     let emit_context = state.emit_context;
     let mut flags = flags;
     if is_string_literal(ast, node) {
         let text_source_node = text_source_of(emit_context, node);
         if text_source_node.is_some() {
-            let text: Cow<'static, str>;
+            let text: Cow<'a, str>;
             match text_source_node.kind(ast) {
                 SyntaxKind::NumericLiteral => {
                     text = Cow::Borrowed(text_source_node.text(ast));
@@ -535,13 +532,13 @@ fn get_literal_text_of_node_worker(
 // Identifier arm for a factory name. It uses the same two tests
 // (`has_auto_generate_info` and `can_use_source_file`). A change to this
 // function must change it too.
-fn get_text_of_node_worker(
-    ast: &Ast,
+fn get_text_of_node_worker<'a>(
+    ast: &'a Ast,
     generator: &mut NameGenerator,
     state: NodeTextState<'_>,
     node: Node,
     include_trivia: bool,
-) -> Cow<'static, str> {
+) -> Cow<'a, str> {
     let emit_context = state.emit_context;
     // PERF: printfast1. Go reads `node.Kind` for `IsMemberName`,
     // `IsStringLiteral` and the switch. A factory node reads its kind in
@@ -616,13 +613,13 @@ fn can_use_source_file(ast: &Ast, current_source_file: Node, node: Node) -> bool
 // PORT: the JSDoc test is a cheap superset of the private scanner
 // `isJSDocTypeExpressionOrChild` (tsgo#4839). The String form makes the exact
 // check and strips the ` * ` line prefixes of a JSDoc type.
-fn source_text_of_node_cow(
-    ast: &Ast,
+fn source_text_of_node_cow<'a>(
+    ast: &'a Ast,
     source_file: Node,
     node: Node,
     include_trivia: bool,
     skip_trivia_memo: &SkipTriviaMemo,
-) -> Cow<'static, str> {
+) -> Cow<'a, str> {
     if node_is_missing(ast, node)
         || is_js_doc_type_expression(ast, node)
         || node.flags(ast).intersects(NodeFlags::JS_DOC)
@@ -641,7 +638,7 @@ fn source_text_of_node_cow(
         skip_trivia_memo.skip_trivia(ast, source_file, node.pos(ast))
     };
     let range = pos as usize..node.end(ast) as usize;
-    // A freeable file version's text is not `'static` (`FileText`).
+    // A shared text is not `'static` (`FileText`).
     match text.as_static() {
         Some(text) => Cow::Borrowed(&text[range]),
         None => Cow::Owned(text[range].to_string()),
@@ -651,13 +648,13 @@ fn source_text_of_node_cow(
 /// Go `getLiteralText` (printer/utilities.go) that borrows where the result
 /// is a source slice or `node.text()`. Other cases call `get_literal_text`.
 // PERF: no new String for the common literal cases.
-fn get_literal_text_cow(
-    ast: &Ast,
+fn get_literal_text_cow<'a>(
+    ast: &'a Ast,
     node: Node,
     source_file: Node,
     flags: GetLiteralTextFlags,
     skip_trivia_memo: &SkipTriviaMemo,
-) -> Cow<'static, str> {
+) -> Cow<'a, str> {
     let text = if source_file.is_some() && can_use_original_text(ast, node, flags) {
         source_text_of_node_cow(
             ast,

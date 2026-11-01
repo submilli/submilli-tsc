@@ -1025,7 +1025,7 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:13866 isConstContext
     // PERF: deferbody1. Go reads `node.Kind`, `node.Parent` and
     // `parent.Kind` as fields, more than once across the tests and helpers.
-    // Here each read was a registry lookup, so the node's view, its kind, its
+    // Here each read was a block lookup, so the node's view, its kind, its
     // parent and the parent's kind are read once and passed on. The tests
     // and their order are Go's.
     pub fn is_const_context(&mut self, node: Node) -> bool {

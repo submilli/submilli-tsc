@@ -2,7 +2,7 @@
 //! (`getInstanceType` through `getReferenceCandidate`).
 //!
 //! PORT: Go `*FlowState` is `&mut FlowState` (see `FlowState`), so flow
-//! functions take `f: &mut FlowState`.
+//! functions take `f: &mut FlowState<'a>`.
 
 use crate::prelude::*;
 use std::borrow::Cow;
@@ -35,7 +35,7 @@ impl<'a> Checker<'a> {
     // PORT: Go `*ast.BinaryExpression` is the binary expression `Node`.
     pub fn narrow_type_by_private_identifier_in_in_expression(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         expr: Node,
         assume_true: bool,
@@ -62,7 +62,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:1001 narrowTypeByInKeyword
     pub fn narrow_type_by_in_keyword(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         name_type: TypeId,
         assume_true: bool,
@@ -119,7 +119,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:1032 narrowTypeByOptionalChainContainment
     pub fn narrow_type_by_optional_chain_containment(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         operator: SyntaxKind,
         value: Node,
@@ -165,7 +165,7 @@ impl<'a> Checker<'a> {
     // PERF: takes the flow node that the caller has read (`flow.get_flow()`).
     pub fn get_type_at_switch_clause(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow_node: &FlowNode,
     ) -> FlowType {
         let data = flow_node.as_flow_switch_clause_data();
@@ -363,7 +363,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:1187 narrowTypeBySwitchOnTrue
     pub fn narrow_type_by_switch_on_true(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         mut t: TypeId,
         data: &FlowSwitchClauseData,
     ) -> TypeId {
@@ -485,7 +485,7 @@ impl<'a> Checker<'a> {
     // `flow` parameter is not read, so it is left out.
     pub fn get_type_at_flow_branch_label(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         antecedents: &[FlowNodeId],
     ) -> FlowType {
         let antecedent_start = self.antecedent_types.len();
@@ -493,7 +493,7 @@ impl<'a> Checker<'a> {
         let mut seen_incomplete = false;
         let mut bypass_flow = FlowNodeId::NIL;
         for &antecedent in antecedents {
-            // PERF: lsshells M3b. No guard for a static file (`get_flow_in`).
+            // The guard holds a flow node of this checker.
             // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
             let mut antecedent_node_guard = None;
             let antecedent_node = self.flow_data(f, antecedent, &mut antecedent_node_guard);
@@ -582,7 +582,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:1314 getUnionOrEvolvingArrayType
     pub fn get_union_or_evolving_array_type(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         types: &[TypeId],
         subtype_reduction: UnionReduction,
     ) -> TypeId {
@@ -614,7 +614,7 @@ impl<'a> Checker<'a> {
     // PERF: `flow_data` is `flow.get_flow()`, which the caller has read.
     pub fn get_type_at_flow_loop_label(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow: FlowNodeId,
         flow_data: &FlowNode,
     ) -> FlowType {
@@ -750,7 +750,7 @@ impl<'a> Checker<'a> {
     // PERF: takes the flow node that the caller has read (`flow.get_flow()`).
     pub fn get_type_at_flow_array_mutation(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow_node: &FlowNode,
     ) -> FlowType {
         let declared_type = f.declared_type;
@@ -801,7 +801,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:1436 getDiscriminantPropertyAccess
     pub fn get_discriminant_property_access(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         expr: Node,
         computed_type: TypeId,
     ) -> Node {
@@ -834,7 +834,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:1457 getCandidateDiscriminantPropertyAccess
     pub fn get_candidate_discriminant_property_access(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         expr: Node,
     ) -> Node {
         let reference = f.reference;
@@ -1224,7 +1224,7 @@ impl<'a> Checker<'a> {
     /// Go `c.isMatchingReference(f.reference, target)` with the reference
     /// kind that the walk has read (`FlowState::reference_kind`).
     #[inline]
-    pub fn is_matching_flow_reference(&mut self, f: &FlowState, target: Node) -> bool {
+    pub fn is_matching_flow_reference(&mut self, f: &FlowState<'a>, target: Node) -> bool {
         self.is_matching_reference_kinds(
             f.reference,
             f.reference_kind,
@@ -1551,7 +1551,7 @@ impl<'a> Checker<'a> {
     // leftmost identifier followed by zero or more property names separated by dots.
     // The result is nonDottedNameCacheKey if the reference isn't a dotted name.
     // Go: checker/flow.go:1657 getFlowReferenceKey
-    pub fn get_flow_reference_key(&mut self, f: &mut FlowState) -> CacheHashKey {
+    pub fn get_flow_reference_key(&mut self, f: &mut FlowState<'a>) -> CacheHashKey {
         let (reference, declared_type, initial_type, flow_container) = (
             f.reference,
             f.declared_type,
@@ -1714,10 +1714,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/flow.go:1743 tryGetElementAccessExpressionName
     // PORT: Go `*ast.ElementAccessExpression` is the element access `Node`.
-    pub fn try_get_element_access_expression_name(
-        &mut self,
-        node: Node,
-    ) -> (Cow<'static, str>, bool) {
+    pub fn try_get_element_access_expression_name(&mut self, node: Node) -> (Cow<'a, str>, bool) {
         let argument_expression = node.argument_expression(self.ast);
         if is_string_or_numeric_literal_like(self.ast, argument_expression) {
             return (Cow::Borrowed(argument_expression.text(self.ast)), true);
@@ -1729,10 +1726,7 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:1753 tryGetNameFromEntityNameExpression
-    pub fn try_get_name_from_entity_name_expression(
-        &mut self,
-        node: Node,
-    ) -> (Cow<'static, str>, bool) {
+    pub fn try_get_name_from_entity_name_expression(&mut self, node: Node) -> (Cow<'a, str>, bool) {
         let symbol = self.resolve_entity_name(
             node,
             SymbolFlags::VALUE,
@@ -1805,7 +1799,7 @@ pub fn try_get_name_from_type(c: &Checker, t: TypeId) -> (String, bool) {
 
 impl<'a> Checker<'a> {
     // Go: checker/flow.go:1792 getDestructuringPropertyName
-    pub fn get_destructuring_property_name(&mut self, node: Node) -> (Cow<'static, str>, bool) {
+    pub fn get_destructuring_property_name(&mut self, node: Node) -> (Cow<'a, str>, bool) {
         let parent = node.parent(self.ast);
         if is_binding_element(self.ast, node) && is_object_binding_pattern(self.ast, parent) {
             return self
@@ -1831,7 +1825,7 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:1806 getLiteralPropertyNameText
-    pub fn get_literal_property_name_text(&mut self, name: Node) -> (Cow<'static, str>, bool) {
+    pub fn get_literal_property_name_text(&mut self, name: Node) -> (Cow<'a, str>, bool) {
         let t = self.get_literal_type_from_property_name(name);
         if self
             .ty(t)

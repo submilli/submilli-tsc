@@ -288,8 +288,11 @@ impl<'a> Checker<'a> {
         false
     }
 
-    // Go: checker/checker.go:2321 checkSourceElementWorker
-    pub fn check_source_element_worker(&mut self, node: Node) {
+    /// The JSDoc part of Go `checkSourceElementWorker`.
+    // Out of line: its iterators would sit in the frame of the worker, which
+    // recurses over the source (I-010).
+    #[inline(never)]
+    fn check_source_element_js_doc(&mut self, node: Node) {
         for jsdoc in node.eager_js_doc(self.ast, Node::NIL) {
             self.check_js_doc_comments(jsdoc);
             let tags = jsdoc.tags(self.ast);
@@ -299,6 +302,11 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    // Go: checker/checker.go:2321 checkSourceElementWorker
+    pub fn check_source_element_worker(&mut self, node: Node) {
+        self.check_source_element_js_doc(node);
 
         // PERF: chkport1 item 9. Go reads `node.Kind` as a plain field; here
         // it is an AST store read, so it is read once for the unreachable

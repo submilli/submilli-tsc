@@ -47,11 +47,11 @@ impl<'a> Checker<'a> {
     /// Go `*FlowNode` dereference of a flow node of this checker's program
     /// or of this checker. The guard holds the read; copy the fields out
     /// rather than keep it.
-    pub(crate) fn flow_ref(&self, flow: FlowNodeId) -> FlowRef {
+    pub(crate) fn flow_ref(&self, flow: FlowNodeId) -> FlowRef<'a> {
         if flow.file_index() == SYNTHETIC_FLOW_FILE {
             return FlowRef::Synthetic(self.synthetic_flow(flow));
         }
-        flow.get_flow(self.ast)
+        FlowRef::File(flow.get_flow(self.ast))
     }
 
     // Go: checker/emitresolver.go:383 isConstEnumOrConstEnumOnlyModule
@@ -135,7 +135,9 @@ mod tests {
         let (first, held) = with_program_checker("export {};\n", |c| {
             assert!(c.synthetic_flows.is_empty());
             let first = new_flow(c, FlowFlags::START, FlowNodeId::NIL);
-            let held = c.flow_ref(first);
+            let FlowRef::Synthetic(held) = c.flow_ref(first) else {
+                panic!("a flow node of the checker");
+            };
             (Rc::downgrade(&c.synthetic_flows[first.local_index()]), held)
         });
         assert_eq!(held.flags, FlowFlags::START);

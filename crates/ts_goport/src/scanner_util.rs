@@ -1433,68 +1433,36 @@ pub fn compute_line_of_position(line_starts: &[i32], pos: i32) -> i32 {
     low - 1
 }
 
-thread_local! {
-    /// Go `SourceFile.ECMALineMap()` cache for files without a frozen store,
-    /// keyed by `Node::file_index`.
-    static ECMA_LINE_MAPS: RefCell<FxHashMap<usize, &'static [i32]>> = RefCell::new(FxHashMap::default());
-    /// The same cache for synthetic (transformed) source files, keyed by node.
-    static SYNTHETIC_ECMA_LINE_MAPS: RefCell<FxHashMap<Node, &'static [i32]>> = RefCell::new(FxHashMap::default());
-}
-
 // Go: scanner/scanner.go:2672 GetECMALineStarts
-// PORT: Go reads the lazily computed `sourceFile.ECMALineMap()`. A frozen
-// store file has one shared map for all threads. Other files use a
-// per-thread cache keyed by the file index. A synthetic (transformed) source
-// file uses a per-thread cache keyed by its node. The map of a freeable file
-// version is in its store, so the guard pins the version (lsshells M3b).
-pub fn get_ecma_line_starts(ast: &Ast, source_file: Node) -> FileRef<[i32]> {
-    // All synthetic nodes share one file index, so a transformed (synthetic)
-    // source file must not use the file index cache.
-    if is_synthetic_node(source_file) {
-        if let Some(line_map) =
-            SYNTHETIC_ECMA_LINE_MAPS.with(|maps| maps.borrow().get(&source_file).copied())
-        {
-            return FileRef::Static(line_map);
-        }
-        let line_map: &'static [i32] = Vec::leak(compute_ecma_line_starts(&source_file_text(
-            ast,
-            source_file,
-        )));
-        SYNTHETIC_ECMA_LINE_MAPS.with(|maps| maps.borrow_mut().insert(source_file, line_map));
-        return FileRef::Static(line_map);
+// PORT: Go reads the lazily computed `sourceFile.ECMALineMap()`. A published
+// file keeps one map in its block. Any other file (an unpublished one, a
+// factory SourceFile) keeps it in the caches of the `Ast`, by its node.
+pub fn get_ecma_line_starts(ast: &Ast, source_file: Node) -> Rc<[i32]> {
+    if !is_synthetic_node(source_file)
+        && let Some(line_map) =
+            crate::ast::store::frozen_file_ecma_line_starts(ast, source_file.file_index())
+    {
+        return Rc::clone(line_map);
     }
-    let file_index = source_file.file_index();
-    if let Some(line_map) = crate::ast::store::frozen_file_ecma_line_starts(ast, file_index) {
+    if let Some(line_map) = ast.caches.ecma_line_maps.get(source_file) {
         return line_map;
     }
-    if let Some(line_map) = ECMA_LINE_MAPS.with(|maps| maps.borrow().get(&file_index).copied()) {
-        return FileRef::Static(line_map);
-    }
-    let line_map: &'static [i32] = Vec::leak(compute_ecma_line_starts(&source_file_text(
-        ast,
-        source_file,
-    )));
-    ECMA_LINE_MAPS.with(|maps| maps.borrow_mut().insert(file_index, line_map));
-    FileRef::Static(line_map)
+    let line_map: Rc<[i32]> = compute_ecma_line_starts(&source_file_text(ast, source_file)).into();
+    ast.caches
+        .ecma_line_maps
+        .insert(source_file, Rc::clone(&line_map));
+    line_map
 }
 
-/// Runs `read` on `get_ecma_line_starts(source_file)` with no guard: a
-/// freeable file version is pinned only while `read` runs.
-// PERF: lsshells M3 repair. A `FileRef` guard of a freeable file version
-// clones and drops its `Arc`; the position reads of the edited file are
-// frequent.
+/// Runs `read` on `get_ecma_line_starts(source_file)`, with no `Rc` clone for a
+/// published file.
 fn with_ecma_line_starts<R>(ast: &Ast, source_file: Node, read: impl FnOnce(&[i32]) -> R) -> R {
-    let mut read = Some(read);
     if !is_synthetic_node(source_file)
-        && let Some(result) = crate::ast::store::with_frozen_file_ecma_line_starts(
-            ast,
-            source_file.file_index(),
-            |map| (read.take().expect("the line map is read once"))(map),
-        )
+        && let Some(line_map) =
+            crate::ast::store::frozen_file_ecma_line_starts(ast, source_file.file_index())
     {
-        return result;
+        return read(line_map);
     }
-    let read = read.take().expect("the line map is read once");
     read(&get_ecma_line_starts(ast, source_file))
 }
 
@@ -1518,8 +1486,6 @@ pub fn get_ecma_line_and_utf16_character_of_position(
     source_file: Node,
     pos: i32,
 ) -> (i32, i32) {
-    // The panics of a bad `pos` come after the read, outside the line map
-    // pin (`with_ecma_line_starts`).
     let (line, line_start) = with_ecma_line_starts(ast, source_file, |line_map| {
         let line = compute_line_of_position(line_map, pos);
         (line, usize::try_from(line).map_or(0, |line| line_map[line]))

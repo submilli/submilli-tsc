@@ -1605,7 +1605,7 @@ impl<'a> Checker<'a> {
         symbols: &[SymbolId],
         meaning: SymbolFlags,
         alias_in_progress: &mut bool,
-    ) -> Vec<(SymbolId, &'static str)> {
+    ) -> Vec<(SymbolId, &'a str)> {
         symbols
             .iter()
             .map(|&candidate| {
@@ -1621,16 +1621,12 @@ impl<'a> Checker<'a> {
 
     // PORT: the second half of Go getSpellingSuggestionForName:
     // `core.GetSpellingSuggestion` with `c.compareSymbols`.
-    fn pick_spelling_suggestion(
-        &self,
-        name: &str,
-        named: Vec<(SymbolId, &'static str)>,
-    ) -> SymbolId {
+    fn pick_spelling_suggestion(&self, name: &str, named: Vec<(SymbolId, &'a str)>) -> SymbolId {
         let (best, _) = get_spelling_suggestion(
             name,
             named,
-            |entry: &(SymbolId, &'static str)| entry.1,
-            |a: &(SymbolId, &'static str), b: &(SymbolId, &'static str)| {
+            |entry: &(SymbolId, &'a str)| entry.1,
+            |a: &(SymbolId, &'a str), b: &(SymbolId, &'a str)| {
                 self.compare_symbols_worker(a.0, b.0)
             },
         );
@@ -1644,11 +1640,11 @@ impl<'a> Checker<'a> {
         candidate: SymbolId,
         meaning: SymbolFlags,
         alias_in_progress: &mut bool,
-    ) -> &'static str {
+    ) -> &'a str {
         // PERF: the text of `symbol_name` without its `String` copy. Both
         // sources (a private identifier's text and the interned symbol name)
         // live until the process ends.
-        let candidate_name: &'static str = {
+        let candidate_name: &'a str = {
             let s = self.sym(candidate);
             if s.value_declaration.is_some()
                 && is_private_identifier_class_element_declaration(self.ast, s.value_declaration)

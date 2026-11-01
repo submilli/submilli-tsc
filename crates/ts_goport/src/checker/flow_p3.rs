@@ -1067,7 +1067,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:2522 isReachableFlowNodeWorker
     pub fn is_reachable_flow_node_worker(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow: FlowNodeId,
         no_cache_check: bool,
     ) -> bool {
@@ -1077,7 +1077,7 @@ impl<'a> Checker<'a> {
             if flow == self.last_flow_node {
                 return self.last_flow_node_reachable;
             }
-            // PERF: lsshells M3b. No guard for a static file (`get_flow_in`).
+            // The guard holds a flow node of this checker.
             // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
             let mut flow_data_guard = None;
             let flow_data = self.flow_data(f, flow, &mut flow_data_guard);
@@ -1193,14 +1193,14 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:2611 isPostSuperFlowNodeWorker
     pub fn is_post_super_flow_node_worker(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow: FlowNodeId,
         no_cache_check: bool,
     ) -> bool {
         let mut flow = flow;
         let mut no_cache_check = no_cache_check;
         loop {
-            // PERF: lsshells M3b. No guard for a static file (`get_flow_in`).
+            // The guard holds a flow node of this checker.
             // flowcost1: the walk's cached flow nodes (`Checker::flow_data`).
             let mut flow_data_guard = None;
             let flow_data = self.flow_data(f, flow, &mut flow_data_guard);

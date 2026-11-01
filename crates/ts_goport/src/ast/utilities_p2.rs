@@ -22,7 +22,7 @@ pub fn find_ancestor(ast: &Ast, mut node: Node, mut callback: impl FnMut(Node) -
 
 /// `find_ancestor` whose callback gets the view of each node (`NodeRef`):
 /// a parent in the same store, and the kind and parent reads of the
-/// callback, cost no registry lookup. Same nodes, same order.
+/// callback, cost no block lookup. Same nodes, same order.
 // PERF: checkid1. For the hot walks of the identifier and property access
 // checks, which go to the root or near it.
 #[inline]
@@ -68,7 +68,7 @@ pub fn find_many_ancestors(
 /// `find_ancestor(node, |n| callback(n, n.kind()))`: the callback also gets
 /// the node's Go `Kind`.
 // PERF: U4 (CH7). The steps inside a published store read its records,
-// found once (`frozen_find_ancestor`), not through the registry lookup of
+// found once (`frozen_find_ancestor`), not through the block lookup of
 // every `kind()` and `parent()` read. Same nodes, same order.
 pub fn find_ancestor_with_kind(
     ast: &Ast,
@@ -94,7 +94,7 @@ pub fn find_ancestor_with_kind(
 
 // Go: ast/utilities.go:990 FindAncestorKind
 /// Walks up the parents of a node to find the ancestor that matches the kind.
-// PERF: noderef1 G2. Through views (`NodeRef`): no registry lookup for a
+// PERF: noderef1 G2. Through views (`NodeRef`): no block lookup for a
 // parent in the same store.
 pub fn find_ancestor_kind(ast: &Ast, node: Node, kind: SyntaxKind) -> Node {
     let mut node = NodeRef::new(ast, node);
@@ -410,7 +410,7 @@ pub fn get_root_declaration(ast: &Ast, mut node: Node) -> Node {
 // `node != nil` tests, so it returns early. The same holds for
 // `get_combined_node_flags` and `get_combined_parser_flags`.
 // PERF: checkid1. The nodes, kinds, parents and modifier flags are read
-// through views (`NodeRef`): a parent in the same store costs no registry
+// through views (`NodeRef`): a parent in the same store costs no block
 // lookup. The same holds for `get_combined_parser_flags`.
 pub fn get_combined_modifier_flags(ast: &Ast, node: Node) -> ModifierFlags {
     let mut node = NodeRef::new(ast, node);
@@ -626,7 +626,7 @@ pub fn is_declaration(ast: &Ast, node: Node) -> bool {
 /// `is_declaration` on the view of the node.
 // PERF: noderef1 G1. The predicates of the declaration-name family read
 // the kind, the parent and the data of a node through one view
-// (`NodeRef`), with one registry lookup per node.
+// (`NodeRef`), with one block lookup per node.
 #[inline]
 pub fn is_declaration_ref(ast: &Ast, node: NodeRef) -> bool {
     if node.kind(ast) == SyntaxKind::TypeParameter {
@@ -1161,7 +1161,10 @@ pub fn is_name_of_heritage_clause_type_reference(ast: &Ast, node: Node) -> bool 
 }
 
 /// `is_name_of_heritage_clause_type_reference` on the view of the node.
-pub fn is_name_of_heritage_clause_type_reference_ref(ast: &Ast, mut node: NodeRef) -> bool {
+pub fn is_name_of_heritage_clause_type_reference_ref<'a>(
+    ast: &'a Ast,
+    mut node: NodeRef<'a>,
+) -> bool {
     let mut parent = node.parent(ast);
     while parent.kind(ast) == SyntaxKind::QualifiedName {
         node = parent;

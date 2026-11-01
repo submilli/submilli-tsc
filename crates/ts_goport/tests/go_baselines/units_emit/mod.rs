@@ -15,10 +15,9 @@
 //! `t.Parallel()` is dropped). Each Go `Test` function is one `#[test]`.
 //! Go benchmarks and fuzz targets are not ported.
 //!
-//! Tests that build a program (compiler, checker, name
-//! generation with a bound file, import elision) run in a child process of
-//! their own (`support::child::run_test_in_child`): a program and the OS
-//! override are process-wide in the port.
+//! Tests that install a map file system (compiler, checker, name generation with
+//! a bound file, import elision) run in a child process of their own
+//! (`support::child::run_test_in_child`): the OS override is process-wide.
 
 mod ast_tests;
 mod checker_tests;

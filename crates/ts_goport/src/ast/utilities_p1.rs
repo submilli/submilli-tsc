@@ -12,10 +12,6 @@ use crate::prelude::*;
 // `nextNodeBlockId` has no port: node link stores give no node ids (their
 // ids reach no output).
 thread_local! {
-    // Forgets the ids of dead file versions (`PerFileMap`, lsshells M3a).
-    // Their nodes are not read again, and an id is never given twice: a
-    // node of a dead version that has no id here panics (`get_node_id`).
-    static NODE_IDS: RefCell<PerFileMap<u64>> = const { RefCell::new(PerFileMap::new()) };
     // By the binder arena of a program and the index of a binder symbol
     // (`BinderSymbolIds`): a binder arena and its checker copies give an
     // index the same binder symbol (`SymbolArena::id_slot`).
@@ -354,19 +350,12 @@ pub(crate) fn keep_own_symbol_ids(key: u32) {
 // Go: ast/utilities.go:24 GetNodeId
 // PORT: Go `ast.NodeId` is a `uint64`; returned here as `u64`.
 pub fn get_node_id(ast: &Ast, node: Node) -> u64 {
-    NODE_IDS.with(|ids| {
-        let mut ids = ids.borrow_mut();
-        if let Some(id) = ids.get(&node) {
-            return *id;
-        }
-        ids.write();
-        if ids.is_dead(node) {
-            crate::ast::file_version::released(node.file_index());
-        }
-        let id = ast.next_node_id();
-        ids.write().insert(node, id);
-        id
-    })
+    if let Some(id) = ast.caches.node_ids.get(node) {
+        return id;
+    }
+    let id = ast.next_node_id();
+    ast.caches.node_ids.insert(node, id);
+    id
 }
 
 // Go: ast/utilities.go:36 GetSymbolId
@@ -574,13 +563,12 @@ pub struct BinaryView {
 impl BinaryView {
     /// The view of BinaryExpression `node`. `ids` is `frozen_store_ids` of
     /// the file of `node` (a caller that reads many nodes of one file reads
-    /// it once). A node with no published data (synthetic, unpublished or
-    /// of a freeable file version), or no `ids`, reads each field with its
-    /// accessor. Panics as the accessors do when `node` is no
+    /// it once). A node with no published data (synthetic or unpublished),
+    /// or no `ids`, reads each field with its accessor. Panics as the accessors do when `node` is no
     /// BinaryExpression.
     #[inline]
     #[must_use]
-    pub fn with_ids(ast: &Ast, node: Node, ids: Option<FrozenIds>) -> Self {
+    pub fn with_ids(ast: &Ast, node: Node, ids: Option<FrozenIds<'_>>) -> Self {
         let view = match (frozen_store_ast_node(ast, node), ids) {
             (Some(crate::astdata::NodeData::BinaryExpression(d)), Some(ids)) => {
                 let operator_token = ids.node(d.operator_token);
@@ -1466,7 +1454,7 @@ pub fn is_statement_ref(ast: &Ast, node: NodeRef) -> bool {
 // not part of a `try` statement, `catch` clause, or the Block-like body of a function
 // Go: ast/utilities.go:751 isBlockStatement
 // PERF: noderef1 G2. The node and its parent are read through one view
-// (`NodeRef`): one registry lookup, where the Go reads made eight.
+// (`NodeRef`): one block lookup, where the Go reads made eight.
 fn is_block_statement_ref(ast: &Ast, node: NodeRef) -> bool {
     if node.kind(ast) != SyntaxKind::Block {
         return false;
@@ -1698,7 +1686,7 @@ pub fn get_source_file_of_node(ast: &Ast, node: Node) -> Node {
 }
 
 /// The Go `GetSourceFileOfNode` parent walk.
-// PERF: noderef1 G2. Through views (`NodeRef`): no registry lookup for a
+// PERF: noderef1 G2. Through views (`NodeRef`): no block lookup for a
 // parent in the same store.
 fn walk_to_source_file(ast: &Ast, node: Node) -> Node {
     let mut node = NodeRef::new(ast, node);
@@ -1923,13 +1911,12 @@ mod binary_view_tests {
     /// binderview1: a `BinaryView` holds what the field accessors read:
     /// before the publish (the accessor path), after it in an alias-free
     /// store (`FrozenIds::Direct`) and in a store with an alias slot (a
-    /// synthetic right operand, `FrozenIds::Records`), and with no ids. Its
-    /// build takes the store build lock (`crate::test_lock`).
+    /// synthetic right operand, `FrozenIds::Records`), and with no ids.
     #[test]
     fn binary_view_reads_what_the_accessors_read() {
         let ast = &Ast::new();
-        let plain = new_file_store("/binaryview/a.ts", "x = y;");
-        let aliased = new_file_store("/binaryview/b.ts", "x + s;");
+        let plain = new_file_store(ast, "/binaryview/a.ts", "x = y;");
+        let aliased = new_file_store(ast, "/binaryview/b.ts", "x + s;");
         let make = |file: usize, operator: SyntaxKind, right: Node| {
             let f = NodeFactory::for_file(ast, file);
             let left = f.new_identifier("x");
@@ -1962,7 +1949,7 @@ mod binary_view_tests {
         check("built");
         freeze_file_store(ast, plain);
         freeze_file_store(ast, aliased);
-        crate::program::publish_parsed_files(ast, "/");
+        crate::program::publish_built_stores(ast);
         assert!(frozen_store_ast_node(ast, a).is_some(), "a is published");
         assert!(matches!(
             frozen_store_ids(ast, plain),

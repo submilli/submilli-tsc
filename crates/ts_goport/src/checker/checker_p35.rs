@@ -29,7 +29,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:32428 getSymbolOfNameOrPropertyAccessExpression
     // PERF: noderef1 G1. `name_ref` is the view (`NodeRef`) of `name`: the
-    // kind and parent reads of the predicates below do one registry lookup
+    // kind and parent reads of the predicates below do one block lookup
     // per node, not one per read.
     pub fn get_symbol_of_name_or_property_access_expression(&mut self, mut name: Node) -> SymbolId {
         let mut name_ref = NodeRef::new(self.ast, name);

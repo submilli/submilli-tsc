@@ -159,7 +159,7 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:12471 isInParameterInitializerBeforeContainingFunction
     // PERF: parentname1. Each step reads the parent and its kind once
     // through a view (`NodeRef`), as Go loads `node.Parent` and its `Kind`.
-    // The walk had 4 to 5 `parent()` reads per step, each a registry
+    // The walk had 4 to 5 `parent()` reads per step, each a block
     // lookup (checkline1). The tests and their order are Go's.
     pub fn is_in_parameter_initializer_before_containing_function(&self, node: Node) -> bool {
         let mut node = NodeRef::new(self.ast, node);

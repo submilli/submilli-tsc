@@ -2255,7 +2255,7 @@ mod tests {
             "identifiers {} nodes {} texts {}\n",
             file.identifier_count, file.node_count, file.text_count
         );
-        for d in &file.diagnostics {
+        for d in file.diagnostics.iter() {
             out += &format!("diag {} {} {} {:?}\n", d.pos, d.end, d.code, d.message_args);
         }
         dump(ast, &file, file.root, 0, &mut out);

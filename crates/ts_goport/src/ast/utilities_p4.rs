@@ -439,10 +439,10 @@ pub fn get_property_name_for_property_name_node(ast: &Ast, name: Node) -> String
 }
 
 // Go: ast/utilities.go:3285 GetPropertyNameForPropertyNameNode
-// Same logic, but it does not allocate. Node texts are `&'static str`, so
+// Same logic, but it does not allocate. Node texts are borrows of the `Ast`, so
 // only the minus-signed numeric name (`[-1]`) needs a new String. Hot
 // callers (getLiteralTypeFromPropertyName) use this to skip a String per call.
-pub fn property_name_text(ast: &Ast, name: Node) -> Cow<'static, str> {
+pub fn property_name_text(ast: &Ast, name: Node) -> Cow<'_, str> {
     match name.kind(ast) {
         SyntaxKind::Identifier
         | SyntaxKind::PrivateIdentifier

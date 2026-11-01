@@ -29,7 +29,7 @@
 // Node data is read with `with_data!` (Go reads node fields without a
 // context; here each read takes `ast`, which reaches the parsed arena). A
 // child field reads with `with_child_ids!`, which also gives the child ids
-// of the node from the same registry lookup.
+// of the node from the same block lookup.
 use crate::ast::node::with_child_ids;
 use crate::ast::synthetic::{list_of, with_data};
 use crate::astdata::NodeData;

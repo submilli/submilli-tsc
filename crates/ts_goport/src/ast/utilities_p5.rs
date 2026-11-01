@@ -142,7 +142,7 @@ pub fn index_of_node(ast: &Ast, nodes: NodeSlice, node: Node) -> i32 {
     // compares >= target. This lower-bound search keeps that exact position
     // without copying the list.
     // PERF: deferbody1. Go `CompareNodePositions` reads the target's `Loc` as
-    // a field at each step; here that read was a registry lookup, so it is
+    // a field at each step; here that read was a block lookup, so it is
     // read once. The comparison is `compare_node_positions`. Go compares
     // nothing in an empty list, so a nil `node` gives -1 there, not a panic.
     if nodes.is_empty() {

@@ -18,17 +18,8 @@ use crate::frontend::tspath;
 use crate::frontend::tspath::Path as GoPath;
 use crate::frontend::vfs::osvfs_fs;
 use rustc_hash::FxHashSet;
+use std::cell::OnceCell;
 use std::rc::Rc;
-
-thread_local! {
-    /// Go `SourceFile.jsdocCache` entries added by lazy JSDoc parses on this
-    /// thread. PORT: the parsed file is shared and read only, so the lazy
-    /// entries live here. The slices are leaked to give `NodeSlice` a static
-    /// borrow. The parsed nodes are synthetic nodes of this thread. The entries of a
-    /// dead file version go, and so do its JSDoc nodes (a file scope,
-    /// `resolve_lazy_js_doc`).
-    static LAZY_JSDOC: RefCell<PerFileMap<&'static [Node]>> = const { RefCell::new(PerFileMap::new()) };
-}
 
 /// `load_input` (program.rs): `check_include_diagnostics` checks the include
 /// processor diagnostics of the new program.
@@ -89,48 +80,22 @@ fn assert_include_diagnostics(program: &Program, diagnostics: &FxHashMap<usize, 
     assert_same_include_diagnostics(diagnostics, &each_file);
 }
 
-thread_local! {
-    /// Source files that were parsed on this thread outside a program load
-    /// (test fixtures) and are not published yet, by store id. A publish
-    /// gives such a file its parser fields.
-    static PARSED_UNPUBLISHED: RefCell<FxHashMap<usize, Rc<ParsedSourceFile>>> =
-        RefCell::new(FxHashMap::default());
-}
-
-/// `note_parsed_source_file` (program.rs).
-pub(super) fn note_parsed_source_file(ast: &Ast, file: &Rc<ParsedSourceFile>) {
-    if !crate::ast::is_published(ast, file.store) {
-        PARSED_UNPUBLISHED.with(|parsed| parsed.borrow_mut().insert(file.store, file.clone()));
-    }
-}
-
-/// `publish_parsed_files` (program.rs).
-pub(super) fn publish_parsed_files(ast: &Ast, cwd: &str) {
-    let parsed = FxHashMap::default();
-    let files = go_files_of_unpublished_stores(
-        ast,
-        &parsed,
-        cwd,
-        osvfs_fs().use_case_sensitive_file_names(),
-    );
-    publish_file_stores(ast, files);
-}
-
 // Go: ast/ast.go:2672 (*SourceFile).resolveJSDoc (slow path; the caller
 // has checked the parser cache) and parser/jsdoc.go:19 parseJSDocForNode
 /// The lazy JSDoc of `node` in published file `file`, whose info is
-/// `info`. The result is cached in `LAZY_JSDOC`.
+/// `info`. The caches of the `Ast` keep the result (`FileCaches::lazy_js_doc`),
+/// and the JSDoc nodes belong to the current owner.
 // PORT: as in Go, the parser inputs come from the file itself: Go
 // `ParseOptions()` (the name, path and module indicator options of
 // `info`), `ScriptKind` and `Text()` (the store text). So every file that
 // a node handle can read parses its JSDoc, with or without a program.
-pub(super) fn resolve_lazy_js_doc(
-    ast: &Ast,
+pub(super) fn resolve_lazy_js_doc<'a>(
+    ast: &'a Ast,
     file: Node,
     info: &SourceFileInfo,
     node: Node,
-) -> &'static [Node] {
-    if let Some(jsdocs) = cached_lazy_js_doc(node) {
+) -> NodeSlice<'a> {
+    if let Some(jsdocs) = cached_lazy_js_doc(ast, node) {
         return jsdocs;
     }
     let parse_options = SourceFileParseOptions {
@@ -139,57 +104,43 @@ pub(super) fn resolve_lazy_js_doc(
         external_module_indicator_options: info.external_module_indicator_options,
     };
     let text = crate::ast::file_store_text(ast, file.file_index());
-    // The cache outlives programs and keeps the nodes as long as
-    // `node` lives: they belong to its file version, or to the thread.
-    let _file = crate::ast::enter_file_synthetic_owner(ast, node);
-    let jsdocs: &'static [Node] = Box::leak(
-        crate::frontend::parser::parse_js_doc_for_node(
-            ast,
-            &parse_options,
-            &text,
-            info.script_kind,
-            node,
-        )
-        .into_boxed_slice(),
-    );
-    LAZY_JSDOC.with(|cache| cache.borrow_mut().write().insert(node, jsdocs));
-    jsdocs
+    let jsdocs: Rc<[Node]> = crate::frontend::parser::parse_js_doc_for_node(
+        ast,
+        &parse_options,
+        &text,
+        info.script_kind,
+        node,
+    )
+    .into();
+    let slice = NodeSlice::from_lazy_js_doc(ast, node, jsdocs.len());
+    ast.caches.lazy_js_doc.insert(node, jsdocs);
+    slice
 }
 
-/// The entry that `resolve_lazy_js_doc` cached for `node` on this thread,
-/// or `None`. It never parses (Go `EagerJSDoc` reads `jsdocCache`, which
-/// holds such entries; `Node::eager_js_doc`).
-pub(crate) fn cached_lazy_js_doc(node: Node) -> Option<&'static [Node]> {
-    LAZY_JSDOC.with(|cache| cache.borrow().get(&node).copied())
+/// The entry that `resolve_lazy_js_doc` cached for `node`, or `None`. It never
+/// parses (Go `EagerJSDoc` reads `jsdocCache`, which holds such entries;
+/// `Node::eager_js_doc`).
+pub(crate) fn cached_lazy_js_doc(ast: &Ast, node: Node) -> Option<NodeSlice<'_>> {
+    let jsdocs = ast.caches.lazy_js_doc.get(node)?;
+    Some(NodeSlice::from_lazy_js_doc(ast, node, jsdocs.len()))
 }
 
-/// The Go files of this thread's unpublished stores, in store id order
+/// The Go files of the unpublished stores of `ast`, in store id order
 /// (`publish_file_stores`). `parsed` holds the program files by store id.
-/// A store that is not a program file is a file parsed outside a program
-/// load (`PARSED_UNPUBLISHED`), or a parse that the load dropped.
-/// Each parse that gets its Go file here is kept for good.
+/// A store that is not a program file is a parse that the load dropped.
 fn go_files_of_unpublished_stores(
     ast: &Ast,
     parsed: &FxHashMap<usize, &Rc<ParsedSourceFile>>,
     cwd: &str,
     use_case_sensitive_file_names: bool,
 ) -> Vec<GoFile> {
-    let outside = PARSED_UNPUBLISHED.with(|outside| std::mem::take(&mut *outside.borrow_mut()));
-    // `files[i]` is the GoFile of store `unpublished_file_ids().start + i`.
-    let stores = unpublished_file_ids();
+    // `files[i]` is the GoFile of store `i`.
+    let stores = unpublished_file_ids(ast);
     let mut files = Vec::with_capacity(stores.len());
     for store in stores {
-        // PERF: the `SourceFileInfo` of a file borrows lists of the parse. A
-        // published file is never freed, so its parse is kept for good,
-        // whether a program or a test fixture made it. The program is freed
-        // when it drops; this keeps only the parses.
-        let file = parsed.get(&store).copied().or_else(|| outside.get(&store));
+        let file = parsed.get(&store).copied();
         let info = match file {
-            Some(file) => {
-                crate::ast::note_published_path(&file.path().0);
-                let kept: &'static Rc<ParsedSourceFile> = Box::leak(Box::new(Rc::clone(file)));
-                program_file_info(store, kept)
-            }
+            Some(file) => program_file_info(store, file),
             None => other_store_info(ast, store, cwd, use_case_sensitive_file_names),
         };
         // PORT: a store that is not a parsed source file is never bound or
@@ -199,12 +150,24 @@ fn go_files_of_unpublished_stores(
             root,
             parser_flags: file_store_parser_flags(ast, store),
             info,
-            node_bind: OnceLock::new(),
-            file_bind: OnceLock::new(),
-            flow_nodes: OnceLock::new(),
+            node_bind: OnceCell::new(),
+            file_bind: OnceCell::new(),
+            flow_nodes: OnceCell::new(),
         });
     }
     files
+}
+
+/// The Go files of the stores that a test built by hand, with no program.
+#[cfg(test)]
+pub(crate) fn go_files_of_built_stores(ast: &Ast) -> Vec<GoFile> {
+    go_files_of_unpublished_stores(ast, &FxHashMap::default(), "/", true)
+}
+
+/// Publishes the stores that a test built by hand, with no program.
+#[cfg(test)]
+pub(crate) fn publish_built_stores(ast: &Ast) {
+    publish_file_stores(ast, go_files_of_built_stores(ast)).expect("the one publish of a test");
 }
 
 /// The process current directory, normalized. The error is Go's
@@ -234,35 +197,25 @@ fn program_options_of(input: ProgramInput, cwd: &str) -> ProgramOptions {
 }
 
 /// Builds the Go files of the stores that `program` parsed, publishes them and
-/// sets the tables of the program. Each program loads its own files: `Err`
-/// when a file of `program` is already published, so a host gave a parse of an
-/// earlier program.
+/// sets the tables of the program.
 pub(crate) fn publish_program(program: &mut Program) -> Result<(), String> {
     let use_case_sensitive_file_names = osvfs_fs().use_case_sensitive_file_names();
     let cwd = program.host().get_current_directory();
     let ast = &program.ast;
     let files = program.processed_files.files.as_slice();
-    let unpublished = unpublished_file_ids();
-    if let Some(file) = files.iter().find(|file| !unpublished.contains(&file.store)) {
-        return Err(format!(
-            "program file {} belongs to an earlier program",
-            file.file_name()
-        ));
-    }
 
-    // PERF: the publish keeps the parse of each new file, so each
-    // `SourceFileInfo` can borrow its fields instead of copying them
-    // (`go_files_of_unpublished_stores`).
     let parsed: FxHashMap<usize, &Rc<ParsedSourceFile>> =
         files.iter().map(|file| (file.store, file)).collect();
+    let mut published = Ok(());
     let publish = || {
         let go_files =
             go_files_of_unpublished_stores(ast, &parsed, &cwd, use_case_sensitive_file_names);
         // The stores become read-only here.
-        publish_file_stores(ast, go_files);
-        // A program file must be published as a source file. A parse that an
-        // earlier publish did not know (see `note_parsed_source_file`) became a
-        // store with no root there, and its bind would fail far from the cause.
+        published = publish_file_stores(ast, go_files);
+        if published.is_err() {
+            return;
+        }
+        // A program file must be published as a source file.
         files.iter().for_each(|file| {
             assert!(
                 crate::ast::go_file(ast, file.store).root.is_some(),
@@ -274,6 +227,7 @@ pub(crate) fn publish_program(program: &mut Program) -> Result<(), String> {
     // The per-file part of the tables is built with the publish of the Go
     // files (`TableParts::build`). Port only: Go has no tables.
     let parts = TableParts::build(program, publish);
+    published?;
     let TableParts { files, file_meta } = parts;
     if ast.set_program_files(files).is_err() {
         return Err("a program publishes its files once".to_string());
@@ -396,11 +350,10 @@ fn trace_from_sys() -> TraceFn {
 
 /// `SourceFileInfo` of a program file, from the Go parser fields. The Go
 /// program fields are in `Program::file_meta`.
-// PERF: the diagnostics and the JSDoc cache are the lists of the parse, which
-// the publish keeps. The other lists stay copies:
-// `source_file_parser_fields` (ast/synthetic.rs) copies them out as owned
-// lists, and the program still reads the parsed file.
-fn program_file_info(store: usize, file: &'static ParsedSourceFile) -> SourceFileInfo {
+// PERF: the diagnostics and the JSDoc cache are shared with the parse. The other
+// lists stay copies: `source_file_parser_fields` (ast/synthetic.rs) copies them
+// out as owned lists, and the program still reads the parsed file.
+fn program_file_info(store: usize, file: &ParsedSourceFile) -> SourceFileInfo {
     let late = LateSourceFileInfo {
         file_index: store,
         external_module_indicator: file.external_module_indicator,
@@ -408,7 +361,7 @@ fn program_file_info(store: usize, file: &'static ParsedSourceFile) -> SourceFil
         module_augmentations: file.module_augmentations.clone(),
         ambient_module_names: file.ambient_module_names.clone(),
         uses_uri_style_node_core_modules: file.uses_uri_style_node_core_modules,
-        jsdoc_cache: &file.jsdoc_cache,
+        jsdoc_cache: Rc::clone(&file.jsdoc_cache),
     };
     SourceFileInfo {
         file_name: file.file_name().to_string(),
@@ -421,11 +374,11 @@ fn program_file_info(store: usize, file: &'static ParsedSourceFile) -> SourceFil
         type_reference_directives: file.type_reference_directives.clone(),
         lib_reference_directives: file.lib_reference_directives.clone(),
         comment_directives: file.comment_directives.clone(),
-        diagnostics: &file.diagnostics,
+        diagnostics: Rc::clone(&file.diagnostics),
         has_lazy_js_doc: file.has_lazy_js_doc,
         external_module_indicator_options: file.parse_options.external_module_indicator_options,
-        // PERF (buildprog1): set when made, without a `OnceLock::set`.
-        late: OnceLock::from(late),
+        // PERF (buildprog1): set when made, without a `OnceCell::set`.
+        late: OnceCell::from(late),
     }
 }
 
@@ -449,10 +402,10 @@ fn other_store_info(
         type_reference_directives: Vec::new(),
         lib_reference_directives: Vec::new(),
         comment_directives: Vec::new(),
-        diagnostics: &[],
+        diagnostics: Rc::default(),
         has_lazy_js_doc: false,
         external_module_indicator_options: Default::default(),
-        late: OnceLock::new(),
+        late: OnceCell::new(),
     };
     let late = LateSourceFileInfo {
         file_index: store,
@@ -461,7 +414,7 @@ fn other_store_info(
         module_augmentations: Vec::new(),
         ambient_module_names: Vec::new(),
         uses_uri_style_node_core_modules: Tristate::Unknown,
-        jsdoc_cache: &EMPTY_JSDOC_CACHE,
+        jsdoc_cache: Rc::default(),
     };
     assert!(info.late.set(late).is_ok());
     info
@@ -709,11 +662,65 @@ pub(super) mod tests {
                 return Some(Rc::clone(file));
             }
             let file = self.inner.get_source_file(ast, opts)?;
-            self.kept
-                .borrow_mut()
-                .insert(opts.file_name.clone(), Rc::clone(&file));
+            if !opts.file_name.ends_with("/other.ts") {
+                self.kept
+                    .borrow_mut()
+                    .insert(opts.file_name.clone(), Rc::clone(&file));
+            }
             Some(file)
         }
+    }
+
+    // File ids start at 0 in each `Ast`, so a kept parse can have the id of a
+    // new one: `other.ts` is parsed again and takes the first id, which
+    // `index.ts` kept from the first load. The load refuses it before it reads a
+    // node of it: its import names no node of this `Ast`.
+    #[test]
+    fn a_parse_of_an_earlier_program_is_refused_among_new_parses() {
+        let dir = write_project(
+            "goport-kept-parse",
+            &[
+                (
+                    "tsconfig.json",
+                    r#"{"compilerOptions":{"types":[],"noLib":true},"files":["other.ts","index.ts"]}"#,
+                ),
+                ("other.ts", "export const o: number = 1;\n"),
+                (
+                    "index.ts",
+                    "import { o } from \"./other\";\nexport const x: number = o;\n",
+                ),
+            ],
+        );
+        let config = format!("{dir}/tsconfig.json");
+        std::thread::spawn(move || {
+            let cwd = current_directory().unwrap();
+            let options = || {
+                program_options_of(
+                    crate::frontend::compiler::test_config::input_of(&config),
+                    &cwd,
+                )
+            };
+            let keeping: Rc<dyn crate::frontend::compiler::CompilerHost> =
+                Rc::new(ParseKeepingHost {
+                    inner: options().host,
+                    kept: RefCell::default(),
+                });
+            let with_host = || ProgramOptions {
+                host: Rc::clone(&keeping),
+                ..options()
+            };
+            let _first = Program::load(with_host()).expect("the first program");
+            let Err(refused) = Program::load(with_host()) else {
+                panic!("the second program is not refused");
+            };
+            assert!(
+                refused.ends_with("/index.ts belongs to an earlier program"),
+                "{refused}"
+            );
+        })
+        .join()
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A program loads its own files: a load that a host gives a parse of an

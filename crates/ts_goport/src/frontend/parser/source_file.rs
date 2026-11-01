@@ -29,9 +29,11 @@ pub struct ParsedSourceFile {
     /// (project/parsecache.go, compilerhost.go), else `None`. Read it with
     /// `source_hash`.
     pub hash: std::cell::Cell<Option<u128>>,
+    /// The identity of the `Ast` that parsed this file (`is_parse_of`).
+    ast_identity: Rc<()>,
 
     // Fields set by parser
-    pub diagnostics: Vec<Diagnostic>,
+    pub diagnostics: Rc<[Diagnostic]>,
     pub script_kind: ScriptKind,
     pub is_declaration_file: bool,
     pub uses_uri_style_node_core_modules: Tristate,
@@ -41,7 +43,7 @@ pub struct ParsedSourceFile {
     pub module_augmentations: Vec<Node>,
     pub ambient_module_names: Vec<String>,
     pub comment_directives: Vec<CommentDirective>,
-    pub jsdoc_cache: FxHashMap<Node, Vec<Node>>,
+    pub jsdoc_cache: Rc<FxHashMap<Node, Vec<Node>>>,
     pub has_lazy_js_doc: bool,
     pub pragmas: Vec<Pragma>,
     pub referenced_files: Vec<FileReference>,
@@ -74,7 +76,8 @@ impl ParsedSourceFile {
             text,
             end_of_file_token,
             hash: std::cell::Cell::new(None),
-            diagnostics: Vec::new(),
+            ast_identity: Rc::default(),
+            diagnostics: Rc::default(),
             script_kind: ScriptKind::default(),
             is_declaration_file: false,
             uses_uri_style_node_core_modules: Tristate::Unknown,
@@ -83,7 +86,7 @@ impl ParsedSourceFile {
             module_augmentations: Vec::new(),
             ambient_module_names: Vec::new(),
             comment_directives: Vec::new(),
-            jsdoc_cache: FxHashMap::default(),
+            jsdoc_cache: Rc::default(),
             has_lazy_js_doc: false,
             pragmas: Vec::new(),
             referenced_files: Vec::new(),
@@ -94,28 +97,6 @@ impl ParsedSourceFile {
             text_count: 0,
             external_module_indicator: Node::NIL,
         }
-    }
-
-    /// Moves the node handles of a detached parse to the real store id
-    /// (`adopt_detached_parse`).
-    pub fn remap_store(&mut self, remap: StoreRemap) {
-        let node = |n: &mut Node| *n = remap.node(*n);
-        self.store = remap.store();
-        node(&mut self.root);
-        node(&mut self.end_of_file_token);
-        node(&mut self.external_module_indicator);
-        self.imports.iter_mut().for_each(node);
-        self.module_augmentations.iter_mut().for_each(node);
-        for d in &mut self.diagnostics {
-            remap_diagnostic(d, remap);
-        }
-        self.jsdoc_cache = std::mem::take(&mut self.jsdoc_cache)
-            .into_iter()
-            .map(|(key, mut jsdocs)| {
-                jsdocs.iter_mut().for_each(node);
-                (remap.node(key), jsdocs)
-            })
-            .collect();
     }
 
     // Go: ast/ast.go:2539 ParseOptions
@@ -152,20 +133,21 @@ impl ParsedSourceFile {
         &self.parse_options.path
     }
 
+    /// Makes this the parse of `ast`.
+    pub(crate) fn set_parse_of(&mut self, ast: &Ast) {
+        self.ast_identity = Rc::clone(ast.identity());
+    }
+
+    /// True when `ast` parsed this file. A node of this file means nothing
+    /// with any other `Ast`.
+    #[must_use]
+    pub fn is_parse_of(&self, ast: &Ast) -> bool {
+        Rc::ptr_eq(&self.ast_identity, ast.identity())
+    }
+
     /// Go `node.Statements`.
     #[must_use]
     pub fn statements(&self, ast: &Ast) -> NodeList {
         self.root.statement_list(ast)
-    }
-}
-
-fn remap_diagnostic(d: &mut Diagnostic, remap: StoreRemap) {
-    d.file = remap.node(d.file);
-    for d in d
-        .message_chain
-        .iter_mut()
-        .chain(d.related_information.iter_mut())
-    {
-        remap_diagnostic(d, remap);
     }
 }

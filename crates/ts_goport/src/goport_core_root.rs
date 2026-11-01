@@ -25,8 +25,6 @@ pub use goport_util::diag;
 pub use goport_util::diagnostics;
 pub mod evaluator;
 pub mod flags;
-/// The leaked bump arena of a thread (the AST arena).
-pub mod leak_arena;
 /// `go_enum!` and `go_flags!` (`#[macro_export]` in goport_util).
 mod flags_macros {
     pub(crate) use goport_util::{go_enum, go_flags};
@@ -40,10 +38,6 @@ pub mod printer;
 pub mod program;
 pub mod pseudochecker;
 pub mod scanner_util;
-/// Test builds only: one test thread at a time builds node stores.
-#[cfg(test)]
-mod test_lock;
-
 // Macros that goport_util exports. `crate::go_assert` and `crate::unported`
 // keep working.
 pub use goport_util::{go_assert, unported};

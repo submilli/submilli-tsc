@@ -13,8 +13,8 @@ pub trait CompilerHost {
     fn default_library_path(&self) -> String;
     fn get_current_directory(&self) -> String;
     fn trace(&self, msg: &'static Message, args: Vec<String>);
-    /// A new parse of the file: each program loads its own files, so a parse
-    /// that an earlier program published is refused (`publish_program`).
+    /// A new parse of the file into `ast`: each program loads its own files,
+    /// so a parse of another program is refused (`FileLoader::parse_source_file`).
     fn get_source_file(
         &self,
         ast: &Ast,
@@ -127,16 +127,12 @@ impl CompilerHost for CompilerHostImpl {
     }
 
     // Go: host.go:83 (*compilerHost).GetSourceFile
-    // PORT: a file text is leaked for the program lifetime, except the text
-    // of a freeable file version (`FileText::new`), which goes with the
-    // version.
     fn get_source_file(
         &self,
         ast: &Ast,
         opts: &SourceFileParseOptions,
     ) -> Option<Rc<ParsedSourceFile>> {
         let script_kind = ensure_script_kind_from_file_name(&opts.file_name);
-        let freeable = crate::ast::freeable_path(&opts.path.0);
         // A bundled lib on the plain OS file system is its embedded text
         // (what `WrappedFs::read_file` copies).
         let bundled = if self.plain_os_fs {
@@ -151,14 +147,9 @@ impl CompilerHost for CompilerHostImpl {
                 if !ok {
                     return None;
                 }
-                FileText::new(text, freeable)
+                FileText::new(text)
             }
         };
-        // Not in Go: while `ast::free_file_versions` is on
-        // (`ast::set_editor_process`), a new parse of a path that this thread
-        // published keeps its nodes in its store (lsshells M3c). The publish
-        // makes the store static (its nodes are then leaked).
-        let _owned_nodes = freeable.then(crate::ast::enter_freeable_parse);
         Some(Rc::new(parse_source_file(ast, opts, text, script_kind)))
     }
 }

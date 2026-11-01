@@ -43,9 +43,8 @@ pub struct SharedFlow {
 /// the temporary antecedent list of a reduce label flow node.
 // PERF: the parts come from the flow node's `antecedents`
 // (`[target, antecedents...]`, see `FlowNode::as_flow_reduce_label_data`).
-// The list is a copy: a flow node of a freeable file version (lsshells M3b)
-// is not `'static`, so the flow state cannot borrow it. Reduce labels come
-// only from `finally` blocks; `get_branch_label_antecedents` still borrows
+// The list is a copy: a synthetic flow node is held by a guard, so the flow
+// state cannot borrow it. Reduce labels come only from `finally` blocks; `get_branch_label_antecedents` still borrows
 // the list of an ordinary branch label (perf14).
 #[derive(Clone, Debug)]
 pub struct ReduceLabel {
@@ -78,7 +77,7 @@ impl ReduceLabel {
 // PERF: flowcost1. The `Rc<RefCell<FlowState>>` before it paid a borrow
 // flag test at each field read of each flow step and the free list moves.
 #[derive(Clone, Debug)]
-pub struct FlowState {
+pub struct FlowState<'a> {
     pub reference: Node,
     /// PERF: flowcost1. Not in Go. `reference.kind()`, read once per walk
     /// (`flow_walk`) for the kind tests of the reference in each step
@@ -91,30 +90,26 @@ pub struct FlowState {
     pub depth: i32,
     pub shared_flow_start: i32,
     pub reduce_labels: Vec<ReduceLabel>,
-    /// PERF: flowcost1. Not in Go. The flow nodes of the static file of the
-    /// last step (`flow_data`, `static_file_flow_nodes`) and that file's
-    /// index + 1 (0: none yet). A
+    /// PERF: flowcost1. Not in Go. The flow nodes of the file of the last
+    /// step (`flow_data`, `file_flow_nodes`) and that file's index + 1 (0:
+    /// none yet). A
     /// walk stays in one file, so most steps read their flow node with one
     /// compare and one index, as Go reads `*flow`.
-    pub flow_nodes: &'static [FlowNode],
+    pub flow_nodes: &'a [FlowNode],
     pub flow_nodes_file: usize,
 }
 
-/// All flow nodes of the file of `flow` when that file is in a static
-/// publish, indexed by `local_index`; `None` for a freeable file version,
-/// as the static path of `FlowNodeId::get_flow_in`.
+/// All flow nodes of the file of `flow`, indexed by `local_index`.
 #[inline]
-fn static_file_flow_nodes(ast: &Ast, flow: FlowNodeId) -> Option<&'static [FlowNode]> {
+fn file_flow_nodes(ast: &Ast, flow: FlowNodeId) -> &[FlowNode] {
     assert!(flow.is_some(), "nil flow node dereference");
-    let g = crate::ast::static_go_file(ast, flow.file_index())?;
-    Some(
-        g.flow_nodes
-            .get()
-            .expect("flow nodes are not built for this file"),
-    )
+    crate::ast::go_file(ast, flow.file_index())
+        .flow_nodes
+        .get()
+        .expect("flow nodes are not built for this file")
 }
 
-impl Default for FlowState {
+impl Default for FlowState<'_> {
     /// Go `FlowState{}`.
     fn default() -> Self {
         Self {
@@ -134,16 +129,19 @@ impl Default for FlowState {
 }
 
 impl<'a> Checker<'a> {
-    /// Go `*flow` for a step of walk `f`. A flow node of a static file is
-    /// read from the cached slice of its file; any other flow node (this
-    /// checker's own, a freeable file version) through `guard`.
+    /// Go `*flow` for a step of walk `f`. A flow node of a file is read from
+    /// the cached slice of its file; a flow node of this checker through
+    /// `guard`.
     #[inline]
     pub fn flow_data<'g>(
         &self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow: FlowNodeId,
-        guard: &'g mut Option<FlowRef>,
-    ) -> &'g FlowNode {
+        guard: &'g mut Option<FlowRef<'a>>,
+    ) -> &'g FlowNode
+    where
+        'a: 'g,
+    {
         let nodes = f.flow_nodes;
         // `checked_add`: the synthetic flow file is 0xffff_ffff, and on a
         // 32-bit target `+ 1` wraps to 0, the "no file" marker.
@@ -156,21 +154,20 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     fn flow_data_slow<'g>(
         &self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow: FlowNodeId,
-        guard: &'g mut Option<FlowRef>,
-    ) -> &'g FlowNode {
+        guard: &'g mut Option<FlowRef<'a>>,
+    ) -> &'g FlowNode
+    where
+        'a: 'g,
+    {
         if flow.file_index() == SYNTHETIC_FLOW_FILE {
             return guard.insert(FlowRef::Synthetic(self.synthetic_flow(flow)));
         }
-        match static_file_flow_nodes(self.ast, flow) {
-            Some(nodes) => {
-                f.flow_nodes = nodes;
-                f.flow_nodes_file = flow.file_index().wrapping_add(1);
-                &nodes[flow.local_index()]
-            }
-            None => flow.get_flow_in(self.ast, guard),
-        }
+        let nodes = file_flow_nodes(self.ast, flow);
+        f.flow_nodes = nodes;
+        f.flow_nodes_file = flow.file_index().wrapping_add(1);
+        &nodes[flow.local_index()]
     }
 }
 
@@ -279,7 +276,7 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:117 getTypeAtFlowNode
-    pub fn get_type_at_flow_node(&mut self, f: &mut FlowState, flow: FlowNodeId) -> FlowType {
+    pub fn get_type_at_flow_node(&mut self, f: &mut FlowState<'a>, flow: FlowNodeId) -> FlowType {
         let mut flow = flow;
         if f.depth == 2000 {
             // We have made 2000 recursive invocations. To avoid overflowing the call stack we report an error
@@ -294,11 +291,8 @@ impl<'a> Checker<'a> {
         }
         f.depth += 1;
         let mut shared_flow = FlowNodeId::NIL;
-        // PERF: lsshells M3b. No guard for a static file (`get_flow_in`).
-        // lsshells M3 repair: one guard for the whole walk, so the steps in
-        // one freeable file version share one pin (`get_flow_in`).
-        // flowcost1: a static file's flow nodes come from the walk's cache
-        // (`Checker::flow_data`).
+        // The guard holds a flow node of this checker. flowcost1: a file's
+        // flow nodes come from the walk's cache (`Checker::flow_data`).
         let mut flow_data_guard = None;
         loop {
             let flow_data = self.flow_data(f, flow, &mut flow_data_guard);
@@ -426,11 +420,10 @@ pub fn get_branch_label_antecedents<'a>(
 impl<'a> Checker<'a> {
     // Go: checker/flow.go:220 getTypeAtFlowAssignment
     // PERF: `flow_data` is `flow.get_flow()`, which the caller has read
-    // (perf14), so a freeable file version is not pinned again (lsshells M3
-    // repair).
+    // (perf14).
     pub fn get_type_at_flow_assignment(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow: FlowNodeId,
         flow_data: &FlowNode,
     ) -> FlowType {
@@ -551,7 +544,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/flow.go:276 getInitialOrAssignedType
     // PORT: takes `flow.Node` (`node`), the only part of the flow node it reads.
-    pub fn get_initial_or_assigned_type(&mut self, f: &mut FlowState, node: Node) -> TypeId {
+    pub fn get_initial_or_assigned_type(&mut self, f: &mut FlowState<'a>, node: Node) -> TypeId {
         let reference = f.reference;
         if is_variable_declaration(self.ast, node) || is_binding_element(self.ast, node) {
             let initial_type = self.get_initial_type(node);
@@ -577,7 +570,11 @@ impl<'a> Checker<'a> {
 
     // Go: checker/flow.go:288 getTypeAtFlowCall
     // PERF: takes the flow node that the caller has read (`flow.get_flow()`).
-    pub fn get_type_at_flow_call(&mut self, f: &mut FlowState, flow_data: &FlowNode) -> FlowType {
+    pub fn get_type_at_flow_call(
+        &mut self,
+        f: &mut FlowState<'a>,
+        flow_data: &FlowNode,
+    ) -> FlowType {
         let signature = self.get_effects_signature(flow_data.node);
         if signature.is_some() {
             let predicate = self.get_type_predicate_of_signature(signature);
@@ -631,7 +628,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:316 narrowTypeByTypePredicate
     pub fn narrow_type_by_type_predicate(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         predicate: TypePredicateId,
         call_expression: Node,
@@ -681,7 +678,12 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:338 narrowTypeByAssertion
-    pub fn narrow_type_by_assertion(&mut self, f: &mut FlowState, t: TypeId, expr: Node) -> TypeId {
+    pub fn narrow_type_by_assertion(
+        &mut self,
+        f: &mut FlowState<'a>,
+        t: TypeId,
+        expr: Node,
+    ) -> TypeId {
         let node = skip_parentheses(self.ast, expr);
         if node.kind(self.ast) == SyntaxKind::FalseKeyword {
             return self.unreachable_never_type;
@@ -704,7 +706,7 @@ impl<'a> Checker<'a> {
     // PERF: takes the flow node that the caller has read (`flow.get_flow()`).
     pub fn get_type_at_flow_condition(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         flow_data: &FlowNode,
     ) -> FlowType {
         let flow_type = self.get_type_at_flow_node(f, flow_data.antecedent);
@@ -732,7 +734,7 @@ impl<'a> Checker<'a> {
     // will be a subtype or the same type as the argument.
     pub fn narrow_type(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         expr: Node,
         assume_true: bool,
@@ -831,7 +833,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:415 narrowTypeByOptionality
     pub fn narrow_type_by_optionality(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         expr: Node,
         assume_present: bool,
@@ -866,7 +868,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:428 narrowTypeByTruthiness
     pub fn narrow_type_by_truthiness(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         expr: Node,
         assume_true: bool,
@@ -908,7 +910,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:444 narrowTypeByCallExpression
     pub fn narrow_type_by_call_expression(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         call_expression: Node,
         assume_true: bool,
@@ -970,7 +972,7 @@ impl<'a> Checker<'a> {
     // PORT: Go takes `*ast.BinaryExpression`; this takes the node.
     pub fn narrow_type_by_binary_expression(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         expr: Node,
         assume_true: bool,
@@ -1255,7 +1257,7 @@ impl<'a> Checker<'a> {
     // PORT: Go takes `*ast.TypeOfExpression`; this takes the node.
     pub fn narrow_type_by_typeof(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         type_of_expr: Node,
         operator: SyntaxKind,
@@ -1481,7 +1483,7 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:750 isMatchingConstructorReference
-    pub fn is_matching_constructor_reference(&mut self, f: &mut FlowState, expr: Node) -> bool {
+    pub fn is_matching_constructor_reference(&mut self, f: &mut FlowState<'a>, expr: Node) -> bool {
         let mut name = Node::NIL;
         if is_property_access_expression(self.ast, expr) {
             name = expr.name(self.ast);
@@ -1572,7 +1574,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:806 narrowTypeByBooleanComparison
     pub fn narrow_type_by_boolean_comparison(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         expr: Node,
         bool_value: Node,
@@ -1589,7 +1591,7 @@ impl<'a> Checker<'a> {
     // PORT: Go takes `*ast.BinaryExpression`; this takes the node.
     pub fn narrow_type_by_instanceof(
         &mut self,
-        f: &mut FlowState,
+        f: &mut FlowState<'a>,
         t: TypeId,
         expr: Node,
         assume_true: bool,

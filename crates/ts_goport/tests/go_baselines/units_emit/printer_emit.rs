@@ -2,10 +2,8 @@
 //! reparse each input.
 
 use super::Subtests;
-use super::childprog::in_child;
 use super::emittestutil::check_emit;
-use super::parsetestutil::{check_diagnostics, parse_type_script_published};
-use ts_goport::ast::Ast;
+use super::parsetestutil::{check_diagnostics, load_type_script};
 
 /// (title, input, output) rows of Go TestEmit. Rows that Go has commented
 /// out are left out, and so are the JSX rows (`jsx` true): JSX is deleted
@@ -535,20 +533,16 @@ const DATA: &[(&str, &str, &str)] = &[
 ];
 
 // Go: printer/printer_test.go:15 TestEmit
-// PORT: runs in a child process, because the printer needs the parsed file
-// published (see `parse_type_script_published`).
 #[test]
 fn test_emit() {
-    in_child(module_path!(), "test_emit", || {
-        let ast = &Ast::new();
-        let mut t = Subtests::new("TestEmit");
-        for &(title, input, output) in DATA {
-            t.run(title, || {
-                let file = parse_type_script_published(ast, input);
-                check_diagnostics(ast, file)?;
-                check_emit(ast, None, file, output)
-            });
-        }
-        t.finish();
-    });
+    let mut t = Subtests::new("TestEmit");
+    for &(title, input, output) in DATA {
+        t.run(title, || {
+            let (program, file) = load_type_script(input);
+            let ast = program.ast();
+            check_diagnostics(ast, file)?;
+            check_emit(ast, None, file, output)
+        });
+    }
+    t.finish();
 }

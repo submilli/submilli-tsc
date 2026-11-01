@@ -670,7 +670,7 @@ impl<'a> Checker<'a> {
      * @returns the contextual type of an expression.
      */
     // PERF: deferbody1. Go reads `node.Flags`, `node.Parent` and
-    // `parent.Kind` as fields. Here each read was a registry lookup, so they
+    // `parent.Kind` as fields. Here each read was a block lookup, so they
     // are read through the node's view (`NodeRef`): one lookup.
     pub fn get_contextual_type(&mut self, node: Node, context_flags: ContextFlags) -> TypeId {
         let view = NodeRef::new(self.ast, node);

@@ -13,13 +13,13 @@ use crate::frontend::prelude::*;
 // ── parser/utilities.go ────────────────────────────────────────────────
 
 /// Go `node.Kind` and `node.Flags` of a node of this parse, with one store
-/// read. The parser's own nodes are in the active store of this thread
-/// (`active_store_header`), where `Node::kind` and `Node::flags` read the
+/// read. The parser's own nodes are in an unpublished store
+/// (`unpublished_store_header`), where `Node::kind` and `Node::flags` read the
 /// same header twice. Any other node takes those two reads.
 // PERF: parsefast2. Go reads two fields; each read is a store access here.
 #[inline]
 pub(crate) fn parsed_kind_and_flags(ast: &Ast, node: Node) -> (SyntaxKind, NodeFlags) {
-    match crate::ast::active_store_header(ast, node) {
+    match crate::ast::unpublished_store_header(ast, node) {
         Some(header) => {
             debug_assert_eq!(
                 (header.kind, header.flags),
@@ -156,20 +156,6 @@ pub fn set_external_module_indicator(
     file.external_module_indicator = get_external_module_indicator(ast, file, opts);
 }
 
-thread_local! {
-    /// Set when `get_external_module_indicator` reads its options. A
-    /// detached parse reports it (`parse_source_file_detached`).
-    static MODULE_INDICATOR_OPTIONS_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(crate) fn reset_module_indicator_options_read() {
-    MODULE_INDICATOR_OPTIONS_READ.with(|read| read.set(false));
-}
-
-pub(crate) fn module_indicator_options_read() -> bool {
-    MODULE_INDICATOR_OPTIONS_READ.with(std::cell::Cell::get)
-}
-
 // Go: ast/parseoptions.go:60 getExternalModuleIndicator
 fn get_external_module_indicator(
     ast: &Ast,
@@ -189,7 +175,6 @@ fn get_external_module_indicator(
         return Node::NIL;
     }
 
-    MODULE_INDICATOR_OPTIONS_READ.with(|read| read.set(true));
     if opts.force {
         return file.root;
     }

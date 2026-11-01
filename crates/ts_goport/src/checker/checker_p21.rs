@@ -96,10 +96,8 @@ impl<'a> Checker<'a> {
     // caller (and `get_declaration_node_flags_from_symbol`) tests parser
     // bits only: block scope, `CONSTANT`, `AMBIENT` and the deprecated tag.
     // A caller that needs a binder bit uses `get_combined_node_flags`.
-    // PERF: lsshells M3 repair. The walk reads no binder data, which is a
-    // pinned read for the edited file in a language server; `narrow_type`
-    // and the discriminant checks made it one of the most frequent reads of
-    // that file.
+    // PERF: lsshells M3 repair. The walk reads no binder data; `narrow_type`
+    // and the discriminant checks made it one of the most frequent reads.
     pub fn get_combined_node_flags_cached(&mut self, node: Node) -> NodeFlags {
         // we hold onto the last node and result to speed up repeated lookups against the same node.
         if self.last_get_combined_node_flags_node == node {
@@ -125,7 +123,7 @@ impl<'a> Checker<'a> {
     pub fn get_effective_property_name_for_property_name_node(
         &mut self,
         node: Node,
-    ) -> (Cow<'static, str>, bool) {
+    ) -> (Cow<'a, str>, bool) {
         let name = property_name_text(self.ast, node);
         if name != INTERNAL_SYMBOL_NAME_MISSING {
             return (name, true);
