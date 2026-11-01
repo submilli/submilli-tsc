@@ -92,7 +92,7 @@ impl<'a> NodeFactory<'a> {
     /// beside this factory (deep clone, node copy). It goes where this
     /// factory's own lists go: the print owner for a to-string factory in a
     /// print scope. Other factories (and a parser factory) give it to the
-    /// current owner, like `ast::synthetic::new_synthetic_node_list`.
+    /// `Ast`, like `ast::synthetic::new_synthetic_node_list`.
     #[must_use]
     pub fn new_synthetic_node_list(&self, nodes: &[Node], loc: TextRange) -> NodeList {
         crate::ast::synthetic::new_synthetic_node_list_in(

@@ -70,64 +70,51 @@ fn new_pseudo_type(kind: PseudoTypeKind, data: PseudoTypeData) -> Rc<PseudoType>
     Rc::new(PseudoType { kind, data })
 }
 
-// PORT: Go package vars. `Rc` is not `Sync`, so each is a thread-local
-// singleton returned by a function with the snake name of the Go var. The
-// same `Rc` comes back on each call, as the Go pointer does.
-thread_local! {
-    static PSEUDO_TYPE_UNDEFINED: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::UNDEFINED, PseudoTypeData::Base);
-    static PSEUDO_TYPE_NULL: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::NULL, PseudoTypeData::Base);
-    static PSEUDO_TYPE_ANY: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::ANY, PseudoTypeData::Base);
-    static PSEUDO_TYPE_STRING: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::STRING, PseudoTypeData::Base);
-    static PSEUDO_TYPE_NUMBER: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::NUMBER, PseudoTypeData::Base);
-    static PSEUDO_TYPE_BIG_INT: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::BIG_INT, PseudoTypeData::Base);
-    static PSEUDO_TYPE_BOOLEAN: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::BOOLEAN, PseudoTypeData::Base);
-    static PSEUDO_TYPE_FALSE: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::FALSE, PseudoTypeData::Base);
-    static PSEUDO_TYPE_TRUE: Rc<PseudoType> = new_pseudo_type(PseudoTypeKind::TRUE, PseudoTypeData::Base);
-}
-
+// PORT: Go package vars. A kind with no data is a plain value, and no reader
+// compares these pointers, so each call makes one.
 // Go: pseudochecker/type.go:71 PseudoTypeUndefined
 pub fn pseudo_type_undefined() -> Rc<PseudoType> {
-    PSEUDO_TYPE_UNDEFINED.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::UNDEFINED, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:72 PseudoTypeNull
 pub fn pseudo_type_null() -> Rc<PseudoType> {
-    PSEUDO_TYPE_NULL.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::NULL, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:73 PseudoTypeAny
 pub fn pseudo_type_any() -> Rc<PseudoType> {
-    PSEUDO_TYPE_ANY.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::ANY, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:74 PseudoTypeString
 pub fn pseudo_type_string() -> Rc<PseudoType> {
-    PSEUDO_TYPE_STRING.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::STRING, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:75 PseudoTypeNumber
 pub fn pseudo_type_number() -> Rc<PseudoType> {
-    PSEUDO_TYPE_NUMBER.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::NUMBER, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:76 PseudoTypeBigInt
 pub fn pseudo_type_big_int() -> Rc<PseudoType> {
-    PSEUDO_TYPE_BIG_INT.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::BIG_INT, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:77 PseudoTypeBoolean
 pub fn pseudo_type_boolean() -> Rc<PseudoType> {
-    PSEUDO_TYPE_BOOLEAN.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::BOOLEAN, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:78 PseudoTypeFalse
 pub fn pseudo_type_false() -> Rc<PseudoType> {
-    PSEUDO_TYPE_FALSE.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::FALSE, PseudoTypeData::Base)
 }
 
 // Go: pseudochecker/type.go:79 PseudoTypeTrue
 pub fn pseudo_type_true() -> Rc<PseudoType> {
-    PSEUDO_TYPE_TRUE.with(Rc::clone)
+    new_pseudo_type(PseudoTypeKind::TRUE, PseudoTypeData::Base)
 }
 
 /// PseudoTypeDirect directly encodes the type referred to by a given TypeNode

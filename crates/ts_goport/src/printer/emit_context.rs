@@ -11,7 +11,6 @@ use super::factory::NodeFactory;
 use super::helpers::EmitHelper;
 use super::types::{EmitFlags, GeneratedIdentifierFlags};
 use super::utilities::{find_span_end, find_span_end_with_emit_context};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Go `*EmitHelper`. Go compares helpers by pointer.
 // PORT: Go helpers are package-level `var`s, so a helper is a
@@ -768,14 +767,10 @@ pub struct AutoGenerateOptions {
     pub suffix: String,
 }
 
-/// Go `nextAutoGenerateId atomic.Uint32`. Use `next_auto_generate_id()` for
-/// Go `AutoGenerateId(nextAutoGenerateId.Add(1))`.
-pub static NEXT_AUTO_GENERATE_ID: AtomicU32 = AtomicU32::new(0);
-
 /// Go `AutoGenerateId(nextAutoGenerateId.Add(1))`.
 #[must_use]
-pub fn next_auto_generate_id() -> AutoGenerateId {
-    AutoGenerateId(NEXT_AUTO_GENERATE_ID.fetch_add(1, Ordering::Relaxed) + 1)
+pub fn next_auto_generate_id(ast: &Ast) -> AutoGenerateId {
+    AutoGenerateId(crate::ast::next_auto_generate_id(ast))
 }
 
 /// Go `AutoGenerateId`.
@@ -1584,7 +1579,7 @@ const NO_WINDOW: usize = usize::MAX / 2;
 
 /// The records of an `EmitContext` table whose keys are synthetic (factory)
 /// nodes, in pages by handle number. A synthetic handle is the slot number
-/// of its node in the arena of its thread, and the nodes that a context
+/// of its node in the arena of its `Ast`, and the nodes that a context
 /// sees are mostly the ones its transforms make, which have near numbers.
 /// The window has `NODE_WINDOW_PAGES` pages from the page of the first key
 /// written. A key outside it is not here: the owner table keeps it in its

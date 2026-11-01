@@ -94,7 +94,7 @@ pub struct SymbolTable;
 pub struct OpaqueValue;
 
 /// A list field of node data: entry `index()` of the list table of the owner
-/// of the data (a file store, or the synthetic arena of a thread). The entry
+/// of the data (a file store, or a synthetic arena). The entry
 /// holds the Go `Loc`, the node ids, the missing-list bit and, for a modifier
 /// list, Go `ModifiersToFlags`. Go stores a `*NodeList`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

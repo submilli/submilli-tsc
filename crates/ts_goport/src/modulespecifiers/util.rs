@@ -2,7 +2,7 @@
 
 use crate::prelude::*;
 
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::rc::Rc;
 
 use crate::gostd::regexp;
 
@@ -49,18 +49,24 @@ struct RegexPatternCacheKey {
 }
 
 // Go: modulespecifiers/util.go:27 regexPatternCache
-// PORT: Go guards the map with a sync.RWMutex; the port keeps the lock in a
-// process static (ARC-004 makes it checker-owned state). A panic
-// under the lock (an unported regexp feature) must not block later calls,
-// so a poisoned lock is used as is.
-static REGEX_PATTERN_CACHE: LazyLock<
-    RwLock<FxHashMap<RegexPatternCacheKey, Option<Arc<regexp::Regexp>>>>,
-> = LazyLock::new(Default::default);
+/// The compiled patterns of `is_excluded_by_regex`. A checker owns one
+/// (`CheckerShape::regex_pattern_cache`).
+// PORT: Go guards a process-wide map with a sync.RWMutex; one checker runs on
+// one thread, so this is a `RefCell`, and a panic while it is borrowed (an
+// unported regexp feature) ends the borrow.
+#[derive(Default)]
+pub struct RegexPatternCache {
+    patterns: RefCell<FxHashMap<RegexPatternCacheKey, Option<Rc<regexp::Regexp>>>>,
+}
 
 // Go: modulespecifiers/util.go:47 IsExcludedByRegex
-pub fn is_excluded_by_regex(module_specifier: &str, excludes: &[String]) -> bool {
+pub fn is_excluded_by_regex(
+    cache: &RegexPatternCache,
+    module_specifier: &str,
+    excludes: &[String],
+) -> bool {
     for pattern in excludes {
-        let Some(re) = string_to_regex(pattern) else {
+        let Some(re) = string_to_regex(cache, pattern) else {
             continue;
         };
         if re.match_string(module_specifier) {
@@ -71,7 +77,7 @@ pub fn is_excluded_by_regex(module_specifier: &str, excludes: &[String]) -> bool
 }
 
 // Go: modulespecifiers/util.go:60 stringToRegex
-fn string_to_regex(pattern: &str) -> Option<Arc<regexp::Regexp>> {
+fn string_to_regex(cache: &RegexPatternCache, pattern: &str) -> Option<Rc<regexp::Regexp>> {
     let mut pattern = pattern;
     let mut case_insensitive = false;
 
@@ -106,18 +112,7 @@ fn string_to_regex(pattern: &str) -> Option<Arc<regexp::Regexp>> {
         case_insensitive,
     };
 
-    {
-        let cache = REGEX_PATTERN_CACHE
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(re) = cache.get(&key) {
-            return re.clone();
-        }
-    }
-
-    let mut cache = REGEX_PATTERN_CACHE
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut cache = cache.patterns.borrow_mut();
 
     if let Some(re) = cache.get(&key) {
         return re.clone();
@@ -139,7 +134,7 @@ fn string_to_regex(pattern: &str) -> Option<Arc<regexp::Regexp>> {
             None
         }
         Ok(compiled) => {
-            let compiled = Arc::new(compiled);
+            let compiled = Rc::new(compiled);
             cache.insert(key, Some(compiled.clone()));
             Some(compiled)
         }
@@ -559,5 +554,124 @@ mod tests {
         ] {
             assert_eq!(get_node_module_path_parts(path), None, "{path}");
         }
+    }
+}
+
+#[cfg(test)]
+mod regex_cache_tests {
+    use super::*;
+    use crate::checker::utilities_p1::union_sort_tests::with_alias_types;
+    use crate::modulespecifiers as ms;
+
+    fn cached(cache: &RegexPatternCache) -> usize {
+        cache.patterns.borrow().len()
+    }
+
+    // A pattern compiles once, by its text and its case flag; a pattern that
+    // does not compile is kept as `None`, and excludes nothing.
+    #[test]
+    fn a_pattern_is_kept_by_its_text_and_case() {
+        let cache = RegexPatternCache::default();
+        let excludes = |pattern: &str| vec![pattern.to_string()];
+        assert!(is_excluded_by_regex(&cache, "a/lib", &excludes("lib$")));
+        assert!(!is_excluded_by_regex(&cache, "a/src", &excludes("lib$")));
+        assert_eq!(cached(&cache), 1);
+        let first = string_to_regex(&cache, "lib$").expect("compiles");
+        let second = string_to_regex(&cache, "lib$").expect("compiles");
+        assert!(Rc::ptr_eq(&first, &second), "one compile");
+
+        assert!(is_excluded_by_regex(&cache, "A/LIB", &excludes("/lib$/i")));
+        assert!(!is_excluded_by_regex(&cache, "A/LIB", &excludes("/lib$/")));
+        assert_eq!(cached(&cache), 2);
+
+        assert!(!is_excluded_by_regex(&cache, "(", &excludes("(")));
+        assert_eq!(cached(&cache), 3);
+        assert!(string_to_regex(&cache, "(").is_none());
+    }
+
+    // Go clears the map when it has more than 1,000 patterns, before the new
+    // one goes in.
+    #[test]
+    fn the_cache_starts_again_past_its_limit() {
+        let cache = RegexPatternCache::default();
+        for i in 0..=1000 {
+            string_to_regex(&cache, &format!("p{i}"));
+        }
+        assert_eq!(cached(&cache), 1001);
+        string_to_regex(&cache, "p0");
+        assert_eq!(cached(&cache), 1001, "a kept pattern clears nothing");
+        string_to_regex(&cache, "new");
+        assert_eq!(cached(&cache), 1);
+    }
+
+    // Generation goes through the cache of the checker: the name of an ambient
+    // module, and the local specifier of a file of the program. An excluded
+    // specifier gives no result.
+    #[test]
+    fn module_specifiers_read_the_patterns_of_the_checker() {
+        const SOURCE: &str = "declare module \"ambient\" { export const a: number; }\n";
+        with_alias_types(SOURCE, |c, _| {
+            let ast = c.ast;
+            let program = c.program;
+            let file = crate::program::source_files(program)
+                .into_iter()
+                .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+                .expect("a.ts is in the program");
+            let module = file.statements(ast).get(0);
+            let symbol = c.get_symbol_at_location_exported(module.name(ast));
+            assert!(symbol.is_some());
+            assert_eq!(cached(&c.regex_pattern_cache), 0);
+            let host = ms::host::ProgramHost::new(program);
+            let options = c.compiler_options;
+            let preferences = ms::UserPreferences {
+                auto_import_specifier_exclude_regexes: vec!["^ambient$".to_string()],
+                ..Default::default()
+            };
+            let result = ms::get_module_specifiers(
+                ast,
+                symbol,
+                c,
+                options,
+                &file,
+                &host,
+                &preferences,
+                ms::ModuleSpecifierOptions::default(),
+                true, /*forAutoImports*/
+            );
+            assert!(result.specifiers.is_empty(), "the name is excluded");
+            assert_eq!(cached(&c.regex_pattern_cache), 1);
+
+            let name = source_file_info(ast, file).file_name.clone();
+            let preferences = ms::UserPreferences {
+                auto_import_specifier_exclude_regexes: vec!["a$".to_string()],
+                ..Default::default()
+            };
+            let (specifiers, _) = ms::get_module_specifiers_for_file_with_info(
+                ast,
+                &file,
+                &name,
+                options,
+                &host,
+                &preferences,
+                ms::ModuleSpecifierOptions::default(),
+                true, /*forAutoImports*/
+                &c.regex_pattern_cache,
+            );
+            assert!(specifiers.is_empty(), "the local specifier is excluded");
+            assert_eq!(cached(&c.regex_pattern_cache), 2);
+        });
+    }
+
+    // Each checker has its own patterns.
+    #[test]
+    fn a_checker_keeps_its_own_patterns() {
+        let excludes = vec!["x".to_string()];
+        with_alias_types("type T = string;\n", |c, _| {
+            is_excluded_by_regex(&c.regex_pattern_cache, "x", &excludes);
+            assert_eq!(cached(&c.regex_pattern_cache), 1);
+        });
+        with_alias_types("type T = string;\n", |c, _| {
+            assert_eq!(cached(&c.regex_pattern_cache), 0);
+        });
     }
 }

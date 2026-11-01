@@ -177,7 +177,7 @@ pub struct Parser<'a> {
 
     /// The owner of a JSDoc text whose cut splits a char, given by the
     /// caller of the parse (see `parse_js_doc_comment`).
-    pub jsdoc_cut_text: Option<&'a OnceCell<String>>,
+    pub jsdoc_cut_text: &'a OnceCell<String>,
     /// When the cut of the JSDoc text in parse splits a char: the position
     /// after the first kept byte in the cut text, else `i32::MAX`. A node,
     /// list or diagnostic that ends there or later may need a map to the
@@ -193,7 +193,7 @@ pub struct Parser<'a> {
 // PORT: Go keeps parsers in a `sync.Pool` (`getParser`/`putParser`). A new
 // parser is made for each parse here.
 #[must_use]
-pub fn new_parser<'a>(ast: &'a Ast) -> Parser<'a> {
+pub fn new_parser<'a>(ast: &'a Ast, jsdoc_cut_text: &'a OnceCell<String>) -> Parser<'a> {
     let mut res = Parser {
         ast,
         scanner: new_scanner(),
@@ -218,7 +218,7 @@ pub fn new_parser<'a>(ast: &'a Ast) -> Parser<'a> {
         jsdoc_tag_comments_parts_space: Vec::new(),
         current_parent: Node::NIL,
         store: 0,
-        jsdoc_cut_text: None,
+        jsdoc_cut_text,
         jsdoc_tail_first: i32::MAX,
         jsdoc_discards: FxHashMap::default(),
     };
@@ -269,9 +269,8 @@ pub fn parse_source_file(
 ) -> ParsedSourceFile {
     let source_text: FileText = source_text.into();
     let jsdoc_cut_text = OnceCell::new();
-    let mut p = new_parser(ast);
+    let mut p = new_parser(ast, &jsdoc_cut_text);
     p.initialize_state(opts, &source_text, script_kind);
-    p.jsdoc_cut_text = Some(&jsdoc_cut_text);
     // ARC-011 owns the interner, and the name with it.
     let file_name = crate::core::Name::from(opts.file_name.as_str()).as_str();
     p.store = new_file_store(ast, file_name, source_text.clone());
@@ -2088,7 +2087,7 @@ mod debug_site_tests {
     fn missing_parsing_context_is_a_go_debug_failure() {
         let ast = &Ast::new();
         let text = go_panic_text(|| {
-            new_parser(ast).is_in_some_parsing_context();
+            new_parser(ast, &std::cell::OnceCell::new()).is_in_some_parsing_context();
         });
         assert_eq!(
             text,

@@ -47,13 +47,13 @@ impl DriverRun {
 
 /// Runs driver `name` with `args` in `cwd`.
 pub fn run_driver(cwd: &Path, name: &str, args: &[String]) -> DriverRun {
+    // A counter, not the clock: tests run on parallel threads, and two of them
+    // can read one time (macOS gives microseconds).
+    static NEXT_FILE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let stdout_file = std::env::temp_dir().join(format!(
         "multi-program-driver-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after 1970")
-            .as_nanos()
+        NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
     command

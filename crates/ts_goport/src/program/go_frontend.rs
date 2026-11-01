@@ -84,7 +84,7 @@ fn assert_include_diagnostics(program: &Program, diagnostics: &FxHashMap<usize, 
 // has checked the parser cache) and parser/jsdoc.go:19 parseJSDocForNode
 /// The lazy JSDoc of `node` in published file `file`, whose info is
 /// `info`. The caches of the `Ast` keep the result (`FileCaches::lazy_js_doc`),
-/// and the JSDoc nodes belong to the current owner.
+/// and the JSDoc nodes belong to the `Ast`.
 // PORT: as in Go, the parser inputs come from the file itself: Go
 // `ParseOptions()` (the name, path and module indicator options of
 // `info`), `ScriptKind` and `Text()` (the store text). So every file that

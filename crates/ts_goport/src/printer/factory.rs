@@ -90,7 +90,7 @@ impl<'a> NodeFactory<'a> {
         node: Node,
         options: AutoGenerateOptions,
     ) -> Node {
-        let id = next_auto_generate_id();
+        let id = next_auto_generate_id(self.ast);
 
         let mut text = text.to_string();
         if text.is_empty() {
@@ -215,7 +215,7 @@ impl<'a> NodeFactory<'a> {
         node: Node,
         options: AutoGenerateOptions,
     ) -> Node {
-        let id = next_auto_generate_id();
+        let id = next_auto_generate_id(self.ast);
 
         let mut text = text.to_string();
         if text.is_empty() {

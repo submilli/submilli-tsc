@@ -542,7 +542,7 @@ fn get_text_of_node_worker<'a>(
     let emit_context = state.emit_context;
     // PERF: printfast1. Go reads `node.Kind` for `IsMemberName`,
     // `IsStringLiteral` and the switch. A factory node reads its kind in
-    // the thread's arena, so the port reads it once.
+    // the synthetic arena, so the port reads it once.
     let kind = node.kind(ast);
     if matches!(kind, SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier)
         && emit_context.has_auto_generate_info(node)
@@ -1623,7 +1623,7 @@ impl<'a> Printer<'a> {
         let state = self.enter_token_node(node, flags);
         // PERF: printfast1. Go `writeTokenText(node.Kind, WriteKindKeyword,
         // node.Pos())` and drops the result, the only use of the position.
-        // A factory node reads its position in the thread's arena, so the
+        // A factory node reads its position in the synthetic arena, so the
         // port writes the token text with no position read.
         self.write_as(token_to_string(node.kind(self.ast)), WriteKind::KEYWORD);
         self.exit_token_node(node, state);

@@ -554,7 +554,7 @@ impl<'a> Checker<'a> {
         // keeps the node. Inside a to-string call the to-string factory puts
         // it in the print owner, so the call keeps its nodes.
         let node_builder = self.get_node_builder();
-        crate::ast::synthetic::pin_print_scope();
+        crate::ast::synthetic::pin_print_scope(self.ast);
         self.node_builder_signature_to_signature_declaration(
             &node_builder,
             signature,
@@ -699,7 +699,7 @@ struct PrintScope<'a> {
 
 impl<'a> PrintScope<'a> {
     fn open(ast: &'a Ast, nb: &Rc<RefCell<NodeBuilder<'a>>>) -> Self {
-        crate::ast::synthetic::enter_print_scope();
+        crate::ast::synthetic::enter_print_scope(ast);
         Self {
             ast,
             nb: Some(nb.clone()),
@@ -804,19 +804,16 @@ mod print_scope_tests {
                 let factory = NodeFactory::new(checker.ast);
                 factory.set_print_owned();
                 let kept = factory.new_identifier("kept");
-                pin_print_scope();
+                pin_print_scope(checker.ast);
                 kept
             });
             let ast = program.ast();
             assert!(!is_print_node(ast, kept));
             assert_eq!(kept.text(ast), "kept");
+            let chunk = crate::ast::synthetic::data_chunk_of(ast, kept);
             drop(pool);
             drop(program);
-            let thread_ast = Ast::new();
-            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                kept.text(&thread_ast).to_string()
-            }));
-            assert!(read.is_err(), "the drop frees the node");
+            assert!(chunk.upgrade().is_none(), "the drop frees the node");
         })
         .join()
         .unwrap();

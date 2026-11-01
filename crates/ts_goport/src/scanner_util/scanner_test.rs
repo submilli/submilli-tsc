@@ -11,17 +11,11 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Runs `f` on a new thread and frees the factory nodes it made.
-// PORT: Go builds bare `ast.Node` values. The port builds factory nodes,
-// which belong to the thread that made them (see `free_synthetic_nodes`).
-fn with_factory(f: impl FnOnce(&Ast, &NodeFactory<'_>) + Send + 'static) {
-    std::thread::spawn(move || {
-        let ast = &Ast::new();
-        f(ast, &NodeFactory::new(ast));
-        free_synthetic_nodes();
-    })
-    .join()
-    .expect("test thread panicked");
+/// Runs `f` with a factory of a new `Ast`.
+// PORT: Go builds bare `ast.Node` values. The port builds factory nodes.
+fn with_factory(f: impl FnOnce(&Ast, &NodeFactory<'_>)) {
+    let ast = &Ast::new();
+    f(ast, &NodeFactory::new(ast));
 }
 
 /// Go `&ast.Node{Kind: kind, Flags: flags, Parent: parent}` for a node that

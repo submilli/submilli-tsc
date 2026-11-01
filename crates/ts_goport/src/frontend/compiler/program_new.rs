@@ -235,17 +235,6 @@ pub struct Program {
     pub(crate) resolved_module_files: RefCell<FxHashMap<String, Node>>,
 }
 
-impl Drop for Program {
-    /// Frees what the program's checker made in the thread's synthetic arena
-    /// and the thread's ids of its binder symbols.
-    fn drop(&mut self) {
-        crate::ast::free_program_synthetic_owner(&self.ast);
-        if let Some(symbols) = self.bound_symbols.get() {
-            crate::ast::forget_binder_symbol_ids(symbols.binder_key());
-        }
-    }
-}
-
 impl std::ops::Deref for Program {
     type Target = ProcessedFiles;
     fn deref(&self) -> &ProcessedFiles {

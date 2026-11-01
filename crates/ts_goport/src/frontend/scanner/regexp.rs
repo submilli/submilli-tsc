@@ -220,6 +220,15 @@ pub fn compare_decimal_strings(a: &str, b: &str) -> i32 {
     }
 }
 
+/// Adds the names of one alternative to those of its disjunction.
+// PERF: out of line, so the map code adds nothing to the frame of
+// `scan_disjunction`, a recursion over the source: inlined there it took
+// nested groups down 13.1% (ARC-004).
+#[inline(never)]
+fn add_alternative_names(names: &mut FxHashSet<String>, alternative: FxHashMap<String, bool>) {
+    names.extend(alternative.into_keys());
+}
+
 impl<'a, 't> RegExpParser<'a, 't> {
     // Go: scanner/regexp.go:156 scanDisjunction
     // Disjunction ::= Alternative ('|' Alternative)*
@@ -239,7 +248,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 .named_capturing_groups
                 .pop()
                 .expect("scan_disjunction pushed a scope");
-            disjunction_names.extend(alternative_names.into_keys());
+            add_alternative_names(&mut disjunction_names, alternative_names);
             if self.char() != '|' as i32 {
                 break;
             }

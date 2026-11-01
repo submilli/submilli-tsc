@@ -1312,10 +1312,8 @@ pub struct Ast {
     files: OnceCell<ProgramFiles>,
     /// What node reads compute once and keep (`FileCaches`).
     pub(crate) caches: FileCaches,
-    /// The synthetic owner of the program (`ast::synthetic`): its checker's
-    /// nodes go there, and the program's drop frees them. ARC-004 moves the
-    /// synthetic arena itself here.
-    synthetic_owner: Cell<Option<crate::ast::synthetic::ProgramOwner>>,
+    /// The nodes that the factories make (`ast::synthetic`).
+    pub(super) synthetic: RefCell<crate::ast::synthetic::SyntheticArena>,
     /// The last node id given (Go `nextNodeId`). A node id goes into the name
     /// of a pattern module with attributes (`pattern@<id>`), so ids count from
     /// the start in each program.
@@ -1431,7 +1429,7 @@ impl Ast {
             build: BuildStores::new(),
             files: OnceCell::new(),
             caches: FileCaches::default(),
-            synthetic_owner: Cell::new(None),
+            synthetic: RefCell::new(crate::ast::synthetic::SyntheticArena::new()),
             node_id: Cell::new(0),
         }
     }
@@ -1473,17 +1471,6 @@ impl Ast {
         let id = self.node_id.get().wrapping_add(1);
         self.node_id.set(id);
         id
-    }
-
-    /// The synthetic owner of the program, once it has one.
-    #[inline]
-    pub(crate) fn synthetic_owner(&self) -> Option<crate::ast::synthetic::ProgramOwner> {
-        self.synthetic_owner.get()
-    }
-
-    /// Sets the synthetic owner of the program.
-    pub(crate) fn set_synthetic_owner(&self, owner: Option<crate::ast::synthetic::ProgramOwner>) {
-        self.synthetic_owner.set(owner);
     }
 }
 
@@ -6670,9 +6657,9 @@ mod tests {
         );
         let doc_b = f_b.js_doc(ast_b, root_b).to_vec();
         assert_eq!(doc_b.len(), 1);
-        let made = synthetic_slot_count();
+        let made = synthetic_slot_count(ast_a);
         assert_eq!(f_a.js_doc(ast_a, root_a).to_vec(), doc_a, "the same nodes");
-        assert_eq!(synthetic_slot_count(), made, "one parse");
+        assert_eq!(synthetic_slot_count(ast_a), made, "one parse");
         assert_eq!(f_a.eager_js_doc(ast_a, root_a).to_vec(), doc_a);
         assert_eq!(doc_a[0].end(ast_a), 13);
         assert_eq!(doc_b[0].end(ast_b), 30);
@@ -6680,31 +6667,24 @@ mod tests {
         assert_eq!(doc_a[0].end(ast_a), 13, "a drop leaves the other program");
     }
 
-    // From its first checker on a program owns its synthetic nodes, so the JSDoc
-    // nodes of a lazy parse go with the program, as the file that caches them
-    // does.
+    // A program owns its synthetic nodes, so the JSDoc nodes of a lazy parse go
+    // with the program, as the file that caches them does.
     #[test]
     fn lazy_js_doc_nodes_go_with_their_program() {
-        std::thread::spawn(|| {
-            let program = program_of("/** First. */\nfunction f() {}\n");
-            let ast = program.ast();
-            let root = root_of(&program);
-            let f = root.statements(ast).get(0);
-            let mut pool = crate::program::CheckerPool::new(&program);
-            crate::program::with_checker(&mut pool, |_| ());
-            let before = synthetic_live_slot_count();
-            assert_eq!(f.js_doc(ast, root).len(), 1);
-            let parsed = synthetic_live_slot_count();
-            assert!(parsed > before + 1, "the parse made nodes");
-            drop(pool);
-            drop(program);
-            assert!(
-                synthetic_live_slot_count() < parsed,
-                "the drop frees the JSDoc nodes"
-            );
-        })
-        .join()
-        .unwrap();
+        let program = program_of("/** First. */\nfunction f() {}\n");
+        let ast = program.ast();
+        let root = root_of(&program);
+        let f = root.statements(ast).get(0);
+        let before = synthetic_live_slot_count(ast);
+        let doc = f.js_doc(ast, root).to_vec();
+        assert_eq!(doc.len(), 1);
+        assert!(
+            synthetic_live_slot_count(ast) > before + 1,
+            "the parse made nodes"
+        );
+        let chunk = crate::ast::synthetic::data_chunk_of(ast, doc[0]);
+        drop(program);
+        assert!(chunk.upgrade().is_none(), "the drop frees the JSDoc nodes");
     }
 
     // A held read inside a scoped read of the same store cannot seal the open

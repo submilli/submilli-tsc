@@ -1603,7 +1603,7 @@ impl<'a> Checker<'a> {
             // PERF: U1 (a). The name interned at parse (`Node::text_name`)
             // goes to the resolver with its text (`resolver_name_text`), so
             // neither the node data nor an intern is needed.
-            let text = resolver_name_text(node.text_name(self.ast));
+            let text = self.resolver_name_text(node.text_name(self.ast));
             // PERF: the resolver builds the Go
             // `getCannotFindNameDiagnosticForName(node)` message only when
             // the name is not found (see `NameNotFound`).

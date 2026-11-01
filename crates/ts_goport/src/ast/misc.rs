@@ -1383,7 +1383,7 @@ pub fn get_type_node_precedence(ast: &Ast, n: Node) -> TypePrecedence {
 }
 
 /// `get_type_node_precedence` of `n`, whose kind `kind` the caller has read.
-// PERF: printfast1. A factory node reads its kind in the thread's arena;
+// PERF: printfast1. A factory node reads its kind in the synthetic arena;
 // `Printer::emit_type_node` reads it once for this and its switch.
 #[must_use]
 pub fn type_node_precedence_of_kind(ast: &Ast, n: Node, kind: SyntaxKind) -> TypePrecedence {

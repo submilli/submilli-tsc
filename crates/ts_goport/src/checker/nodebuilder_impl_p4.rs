@@ -223,7 +223,7 @@ impl<'a> Checker<'a> {
             if enclosing_declaration.is_some()
                 && !crate::ast::synthetic::is_print_node(self.ast, enclosing_declaration)
             {
-                crate::ast::synthetic::pin_print_scope();
+                crate::ast::synthetic::pin_print_scope(self.ast);
             }
             // PORT: Go creates the map when nil; the Rust map always exists.
             b.borrow_mut()

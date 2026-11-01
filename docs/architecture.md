@@ -39,9 +39,9 @@ Program                         one compilation; dropped at the end of it
 │   ├── build                   the files being parsed
 │   ├── files                   the file order and the lookup that a factory SourceFile reads
 │   ├── caches                  what a read computes once, by node
-│   ├── synthetic               nodes that the factories make
+│   ├── synthetic               nodes that the factories make, with print scopes
 │   └── names                   the interner
-├── symbols                     the binder's SymbolArena, with the symbol id counters; a checker's copy borrows its chunks
+├── symbols                     the binder's SymbolArena, with the symbol ids; a checker's copy borrows its chunks and shares those ids
 ├── options                     CompilerOptions
 └── tables                      file metadata, resolved modules, include diagnostics
 
@@ -49,7 +49,7 @@ CheckerPool<'a>                 borrows the Program; Go's pool of one checker, m
 └── Checker<'a>
     ├── program: &'a Program
     ├── ast: &'a Ast
-    └── its own state           types, symbols, links, relations, synthetic flow nodes
+    └── its own state           types, own symbols with their ids, links, relations, synthetic flow nodes, the name hint, the module specifier patterns
 ```
 
 `Program` (`frontend::compiler::Program`) is the merge of `core::GoProgram`,
@@ -151,6 +151,7 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
 | `LAZY_JSDOC` | `FileCaches::lazy_js_doc`, a `NodeCache` by node, the base's key, read through `SliceRepr::LazyJsDoc` | Few nodes have an entry, so a column of slots cost more than the map; `NodeSlice` is `Copy` and holds no `Rc`, so it reads the entry at each use |
 | Subtree facts | A `Cell<u32>` column of the file once published; a `Vec` by file id in `FileCaches` before that | No borrow leaves the read. The unpublished column is not in the store, because a data read holds the store's borrow while it computes facts |
 | ECMA line map | `OnceCell<Rc<[i32]>>` of the file; `FileCaches` for a file with no block | Computed once per file |
+| Synthetic nodes | `Ast::synthetic`: a `RefCell<SyntheticArena>` of slots, node data and lists in chunks, with the print owner and `next_auto_generate_id` | The cell that was `ARENA`, one per `Ast`. Two owners stay: the `Ast`, and the print owner, whose chunks a to-string call frees (`PrintScope`, a guard that holds `&Ast`) |
 | Name tables, position and declaration maps, identifier sets, joined text, node ids | `FileCaches`: a `NodeCache` per table, one small type over a `RefCell` map whose methods hold no borrow, with `Rc` values where a read keeps one | One read serves a published file, an unpublished one and a factory SourceFile; a borrow cannot leave a `RefCell` map |
 
 ### What the model rules out, and what it does not
@@ -164,7 +165,8 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
 
 **A new failure mode.** Handles have no lifetime and file ids start at 0 in each
 `Ast`, so a `Node` read with another `Ast` gives wrong data and no error, and test
-roots that parse with no program hold an `Ast` of their own. A flow id of another
+roots that parse with no program hold an `Ast` of their own. A synthetic handle is
+the same since ARC-004: slot numbers restart in each arena. A flow id of another
 checker is the same (`Checker::synthetic_flow`). The rule is that no id leaves the
 scope of its `Program`: a `Diagnostic` holds a `Node`, so it is rendered or
 projected before the drop, and the contract's types hold none. So a parse keeps the
@@ -186,16 +188,14 @@ one's diagnostics to the second's files by path (`in_program`).
 D-001 to D-049 kept the Go port's state where it was. This is what remains,
 after DEL-011, the ARC-001 prototype, ARC-009, which deleted the sharing between
 program versions, ARC-002, which made `Program` the owner of a compilation
-(D-054), and ARC-003, which moved the node store into `Ast` (D-056). Every
+(D-054), ARC-003, which moved the node store into `Ast` (D-056), and ARC-004,
+which moved the synthetic arena and the symbol ids to their owners (D-057). Every
 thread-local and mutable static is
 in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
-| Synthetic nodes | `ARENA` thread-local, owners, print scopes; an alias slot of a parsed node stays with the thread, and its target means the same in every program | `Ast::synthetic`; a print scope becomes a guard that holds `&Ast` (SAF-014 finishes it) | ARC-004 |
 | Interner | `core::intern` statics, thread-local caches, `lib_names` preload, `LazyLock<Name>` constants; a file name and a joined text are interned, so they are `&'static str` until this moves | `Ast::names`; well-known names are constants of a fixed seed list | ARC-011 |
-| Symbol ids | `SYMBOL_IDS` (by the binder arena of a program, D-052), `OWN_SYMBOL_IDS`, `NEXT_KEY`; the counters are per program (`SymbolIdCounters`, D-054), shared by a binder arena and its checker copies | `SymbolArena` | ARC-004 |
-| Module specifier cache | `REGEX_PATTERN_CACHE` | `Checker` | ARC-004 |
 | File system | `OS_OVERRIDE`, `OS_VFS`, `OVERRIDE_FS`, `WRAPPED_OS_FS` | The host passed to `Program::load` | ARC-005 |
 | Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES`, `gostd::local` | Deleted with R-17 and R-18 | SAF-002, ARC-008 |
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog, regular expression aliases | Stay: constants, no program data | ARC-005 lists them |
@@ -222,7 +222,7 @@ then does state move, one owner at a time.
 | 1 | ARC-010 | Thread `&Ast`, at first a `&'static` handle on the registry, as in the trial | Measured on the change: 1,831 library signatures (102 of them `&'static Ast`), 12 holder fields; 156 files. The figures of the trial were 1,680, 14 and 14,300 | Mechanical, `perf` |
 | 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | Measured on the change: 162 files, 4,061 lines added and 5,143 removed (`docs/work-items/ARC-002.md`); the 13 holders and 221 impl headers; 15 cells | Ownership |
 | 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go, and the caches keyed by node come along, because file ids restart in each `Ast` | Measured on the change: `docs/work-items/ARC-003.md` | Ownership, `perf` |
-| 4 | ARC-004 | Synthetic nodes and the rest of the ids | `ast/synthetic.rs`; the inventory's remaining ARC-004 cells | Ownership, `perf` |
+| 4 | ARC-004 | Synthetic nodes and the rest of the ids | Measured on the change: `docs/work-items/ARC-004.md` | Ownership, `perf` |
 | 5 | ARC-011 | The interner and lib names | About 500 `Name` sites; 18 cells | Ownership, `perf` |
 | 6 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 35 cells, 29 of them immutable tables to list | Ownership, `perf` |
 
@@ -328,7 +328,7 @@ every mapper and inference context of a run, so `TypeMapper` and
   macros (`by_data!`, `with_data!`, `list_of!`, ...) take it as their first
   argument.
 - `Node` methods read a store node's record (kind, flags, parent, loc) without a
-  borrow, and a synthetic node's slot in the synthetic arena.
+  borrow, and a synthetic node's slot in `Ast::synthetic`.
 - `fields.rs` has one accessor per Go field, for every kind that has the field; a
   wrong kind panics like Go's `AsX()` (SAF-004 removes it). A Go method of the
   same name wins, in `node.rs`, and answers nil on a kind without it.

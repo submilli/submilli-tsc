@@ -937,6 +937,11 @@ pub struct Checker<'a> {
     pub symbol_table_alias_cache: FxHashMap<SymbolTableID, Vec<SymbolId>>,
     pub class_expression_name_tables: FxHashMap<Node, SymbolTable>,
     pub resolve_name: ResolveNameFn<'a>,
+    /// U1 (a): the text and name of the last `resolver_name_text` call, for
+    /// the next `NameResolver::resolve`.
+    pub(crate) name_hint: std::cell::Cell<Option<(&'static str, Name)>>,
+    /// The compiled patterns of module specifier generation.
+    pub(crate) regex_pattern_cache: crate::modulespecifiers::RegexPatternCache,
     pub resolve_name_for_symbol_suggestion: ResolveNameFn<'a>,
     /// PORT: port-only memo of the spelling suggestion from the globals
     /// table, by name id and meaning (`get_suggestion_for_symbol_name_lookup`),
@@ -1459,6 +1464,8 @@ impl<'a> Checker<'a> {
             symbol_table_alias_cache: FxHashMap::default(),
             class_expression_name_tables: FxHashMap::default(),
             resolve_name: nil_resolve_name_fn(),
+            name_hint: std::cell::Cell::new(None),
+            regex_pattern_cache: Default::default(),
             resolve_name_for_symbol_suggestion: nil_resolve_name_fn(),
             global_spelling_suggestions: FxHashMap::default(),
             globals_complete: false,

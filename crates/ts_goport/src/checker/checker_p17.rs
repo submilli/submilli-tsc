@@ -1367,13 +1367,13 @@ impl<'a> Checker<'a> {
                 }
                 // PERF: U1 (a). The name interned at parse
                 // (`Node::text_name`) goes to each resolve call with its
-                // text (`resolver_name_text`), so neither the node data nor
+                // text (`Checker::resolver_name_text`), so neither the node data nor
                 // an intern is needed.
                 let name_key = name.text_name(self.ast);
                 if meaning == SymbolFlags::NAMESPACE {
                     let resolved = self.resolve_name(
                         resolve_location,
-                        resolver_name_text(name_key.clone()),
+                        self.resolver_name_text(name_key.clone()),
                         meaning,
                         None,
                         true,  /*isUse*/
@@ -1383,7 +1383,7 @@ impl<'a> Checker<'a> {
                     if symbol.is_nil() {
                         let resolved_alias = self.resolve_name(
                             resolve_location,
-                            resolver_name_text(name_key.clone()),
+                            self.resolver_name_text(name_key.clone()),
                             SymbolFlags::ALIAS,
                             None,
                             true,  /*isUse*/
@@ -1399,10 +1399,11 @@ impl<'a> Checker<'a> {
                     }
                     if symbol.is_nil() && message.is_some() {
                         let resolve_name = self.resolve_name.clone();
+                        let text = self.resolver_name_text(name_key);
                         resolve_name(
                             self,
                             resolve_location,
-                            resolver_name_text(name_key),
+                            text,
                             meaning,
                             message,
                             true,  /*isUse*/
@@ -1411,10 +1412,11 @@ impl<'a> Checker<'a> {
                     }
                 } else {
                     let resolve_name = self.resolve_name.clone();
+                    let text = self.resolver_name_text(name_key);
                     let resolved = resolve_name(
                         self,
                         resolve_location,
-                        resolver_name_text(name_key),
+                        text,
                         meaning,
                         message,
                         true,  /*isUse*/

@@ -1342,6 +1342,24 @@ impl<'a> Parser<'a> {
         self.finish_node(node, pos)
     }
 
+    /// The `export` modifier that the inner part of `namespace A.B` gets.
+    // PERF: out of line, so this rare arm adds nothing to the frame of
+    // `parse_module_or_namespace_declaration`, a recursion over the source:
+    // inlined here it took nested namespaces down 3.1% (ARC-004).
+    #[inline(never)]
+    fn new_implicit_export_modifiers(&mut self) -> ModifierList {
+        let implicit_export = self.factory.new_modifier(SyntaxKind::ExportKeyword);
+        let node_pos = self.node_pos();
+        set_node_loc(
+            self.ast,
+            implicit_export,
+            TextRange::new(node_pos, node_pos),
+        );
+        set_node_flags(self.ast, implicit_export, NodeFlags::REPARSED);
+        // PORT: Go `p.nodeSliceArena.NewSlice1(implicitExport)` is a one-element slice.
+        self.new_modifier_list(implicit_export.loc(self.ast), &[implicit_export])
+    }
+
     // Go: parser/parser.go:2258 parseModuleOrNamespaceDeclaration
     pub fn parse_module_or_namespace_declaration(
         &mut self,
@@ -1359,17 +1377,7 @@ impl<'a> Parser<'a> {
         };
         let body;
         if self.parse_optional(SyntaxKind::DotToken) {
-            let implicit_export = self.factory.new_modifier(SyntaxKind::ExportKeyword);
-            let node_pos = self.node_pos();
-            set_node_loc(
-                self.ast,
-                implicit_export,
-                TextRange::new(node_pos, node_pos),
-            );
-            set_node_flags(self.ast, implicit_export, NodeFlags::REPARSED);
-            // PORT: Go `p.nodeSliceArena.NewSlice1(implicitExport)` is a one-element slice.
-            let implicit_modifiers =
-                self.new_modifier_list(implicit_export.loc(self.ast), &[implicit_export]);
+            let implicit_modifiers = self.new_implicit_export_modifiers();
             let inner_pos = self.node_pos();
             body = self.parse_module_or_namespace_declaration(
                 inner_pos,

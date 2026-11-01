@@ -1505,12 +1505,9 @@ pub struct MatchingReferenceMemo {
 /// The values are tree reads, so they are stable: the checker does not
 /// change the data of its own reference nodes, and a synthetic handle never
 /// names another node while the checker lives (`ast::synthetic`: a freed
-/// chunk leaves a hole that is never used again). That last rule holds
-/// because of two rules that no code checks: a checker never moves to
-/// another thread (the arena is thread-local), and no call replaces the
-/// thread's arena (`free_synthetic_nodes`) while a checker lives
-/// on the thread. All 4 creators pass a `this` expression, so `expression`
-/// is never nil (with a nil expression Go's walk returns false, and
+/// chunk leaves a hole that is never used again, and the checker borrows the
+/// `Ast` that holds the arena). All 4 creators pass a `this` expression, so
+/// `expression` is never nil (with a nil expression Go's walk returns false, and
 /// `fill_synthetic_access_memo` would panic on the kind read).
 #[derive(Clone, Debug)]
 pub struct SyntheticAccessMemo {

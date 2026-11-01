@@ -745,15 +745,12 @@ impl<'a> CheckerPool<'a> {
     /// The checker of the program, made first when it has none: the program
     /// binds (Go `NewChecker` binds the program), the include processor
     /// diagnostics are built (Go builds them at their first read, which comes
-    /// after that bind), and the checker is made. The program owns the
-    /// synthetic nodes that its checker makes from then on, so its drop frees
-    /// them.
+    /// after that bind), and the checker is made.
     pub fn checker(&mut self) -> &mut Checker<'a> {
         let program = self.program;
         self.checker.get_or_insert_with(|| {
             bind_all(program);
             go_frontend::fill_include_diagnostics(program);
-            crate::ast::open_program_synthetic_owner(program.ast());
             Box::new(Checker::new(program, 0))
         })
     }
@@ -1687,8 +1684,8 @@ mod tests {
     }
 
     // DEL-006: a checker owns its synthetic flow nodes, and its program owns
-    // the synthetic nodes that it makes (`CheckerPool::checker`); the drops
-    // free them, and the entries of the thread stay. A type predicate inferred from
+    // the synthetic nodes that it makes, so the drops free them, with the ids
+    // of the symbols (`SymbolArena`). A type predicate inferred from
     // `typeof` and used to narrow makes flow nodes
     // (`check_if_expression_refines_parameter`), and the spread calls make
     // synthetic nodes.
@@ -1734,10 +1731,7 @@ mod tests {
                 crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
             )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
-            // Made with no program: an entry of the thread.
-            let thread_ast = Ast::new();
-            let kept = crate::ast::NodeFactory::new(&thread_ast).new_identifier("kept");
-            let slots = crate::ast::synthetic_live_slot_count();
+            let slots = crate::ast::synthetic_live_slot_count(program.ast());
             let mut pool = CheckerPool::new(&program);
             let messages: usize = source_files(&program)
                 .into_iter()
@@ -1746,7 +1740,6 @@ mod tests {
             let flow = with_checker(&mut pool, |checker| {
                 Rc::downgrade(&checker.synthetic_flows[0])
             });
-            let binder_key = bound_symbols(&program).binder_key();
             let arena = bound_symbols(&program).id_counters_of_arena();
             let ast = program.ast();
             let list = source_files(&program)
@@ -1761,33 +1754,18 @@ mod tests {
                 .expect("a.ts declares `Over`");
             assert!(list.upgrade().is_some(), "`Over` has a list");
             assert!(messages > 0, "the check reports the object literals");
-            assert!(
-                crate::ast::has_binder_symbol_ids(binder_key),
-                "the check gave binder symbols ids"
-            );
-            let checked = crate::ast::synthetic_live_slot_count();
+            let checked = crate::ast::synthetic_live_slot_count(ast);
             assert!(checked > slots, "the check made synthetic nodes");
+            let node = with_checker(&mut pool, |checker| {
+                checker.factory.new_identifier("made by the checker")
+            });
+            let chunk = crate::ast::synthetic::data_chunk_of(ast, node);
             drop(pool);
             drop(program);
-            // The entries that the arena gives the thread stay: aliases of
-            // parsed nodes (`ast/synthetic.rs` "Owners").
-            let released = crate::ast::synthetic_live_slot_count();
-            assert!(
-                released < checked,
-                "the release frees the checker's nodes: {slots}, {checked}, {released}"
-            );
+            assert!(chunk.upgrade().is_none(), "the drop frees the nodes");
             assert!(flow.upgrade().is_none(), "the release frees the flow nodes");
             assert!(arena.upgrade().is_none(), "the drop frees the binder arena");
             assert!(list.upgrade().is_none(), "the drop frees the lists");
-            assert!(
-                !crate::ast::has_binder_symbol_ids(binder_key),
-                "the release frees the ids of the binder symbols"
-            );
-            assert_eq!(
-                kept.text(&thread_ast),
-                "kept",
-                "the thread keeps its own entries"
-            );
         })
         .join()
         .unwrap();
@@ -1834,8 +1812,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Each program of a thread owns the nodes that its checker makes, whichever
-    // opened first: a drop frees its own and leaves the other's.
+    // Each program of a thread owns the nodes that its checker makes: a drop
+    // frees its own and leaves the other's.
     #[test]
     fn a_drop_leaves_the_nodes_of_another_program() {
         let dir = std::env::temp_dir().join(format!("goport-two-owners-{}", std::process::id()));
@@ -1854,20 +1832,10 @@ mod tests {
                 ))
                 .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()))
             };
-            let freed = |node: Node| {
-                let ast = Ast::new();
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    node.text(&ast).to_string()
-                }))
-                .is_err()
-            };
             for first_goes in [true, false] {
                 let (first, second) = (load(), load());
                 let (mut first_pool, mut second_pool) =
                     (CheckerPool::new(&first), CheckerPool::new(&second));
-                // Both owners are open before either node.
-                with_checker(&mut first_pool, |_| ());
-                with_checker(&mut second_pool, |_| ());
                 let node_of = |pool: &mut CheckerPool, text: &str| {
                     with_checker(pool, |checker| {
                         crate::ast::NodeFactory::new(checker.ast).new_identifier(text)
@@ -1875,16 +1843,23 @@ mod tests {
                 };
                 let first_node = node_of(&mut first_pool, "first");
                 let second_node = node_of(&mut second_pool, "second");
+                assert_eq!(first_node, second_node, "one handle in each arena");
+                assert_eq!(first_node.text(first.ast()), "first");
+                assert_eq!(second_node.text(second.ast()), "second");
+                let chunks = [
+                    crate::ast::synthetic::data_chunk_of(first.ast(), first_node),
+                    crate::ast::synthetic::data_chunk_of(second.ast(), second_node),
+                ];
                 if first_goes {
                     drop(first_pool);
                     drop(first);
                     assert_eq!(second_node.text(second.ast()), "second");
-                    assert!(freed(first_node), "the drop frees its program's node");
+                    assert!(chunks[0].upgrade().is_none(), "the drop frees its nodes");
                 } else {
                     drop(second_pool);
                     drop(second);
                     assert_eq!(first_node.text(first.ast()), "first");
-                    assert!(freed(second_node), "the drop frees its program's node");
+                    assert!(chunks[1].upgrade().is_none(), "the drop frees its nodes");
                 }
             }
         })

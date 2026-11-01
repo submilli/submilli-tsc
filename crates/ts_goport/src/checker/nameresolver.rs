@@ -79,6 +79,8 @@ pub trait NameResolverHost<'a> {
     fn symbol_arena_mut(&mut self) -> &mut SymbolArena<'a>;
     /// The checker for a resolver callback.
     fn hook_checker(&mut self) -> &mut Checker<'a>;
+    /// Takes the note of `Checker::resolver_name_text`.
+    fn take_name_hint(&self) -> Option<(&'static str, Name)>;
 }
 
 impl<'a> NameResolverHost<'a> for Checker<'a> {
@@ -95,6 +97,11 @@ impl<'a> NameResolverHost<'a> for Checker<'a> {
     #[inline(always)]
     fn hook_checker(&mut self) -> &mut Checker<'a> {
         self
+    }
+
+    #[inline(always)]
+    fn take_name_hint(&self) -> Option<(&'static str, Name)> {
+        self.name_hint.take()
     }
 }
 
@@ -125,25 +132,21 @@ static CONST_NAME: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name:
 static ARGUMENTS_NAME: std::sync::LazyLock<Name> =
     std::sync::LazyLock::new(|| Name::from("arguments"));
 
-thread_local! {
-    /// U1 (a): the text and name of the last `resolver_name_text` call on
-    /// this thread, for the next `NameResolver::resolve`.
-    static NAME_HINT: Cell<Option<(&'static str, Name)>> = const { Cell::new(None) };
-}
-
-/// `name.as_str()`, and a note for the next `NameResolver::resolve` on this
-/// thread that this text is `name`, so it does not intern the text again.
-/// Pass the result as the `name` of a resolve call (the checker's
-/// `resolve_name` field or method, whose closures take `&str`).
-// PERF: U1 (a). The checker reaches the resolver only through closures that
-// take the name as `&str` (checker_p01). `resolve` uses the note only when
-// its `name` is this same text (same address and length), and then the note
-// is the name of that text, so a stale note can never give a wrong name.
-#[must_use]
-pub fn resolver_name_text(name: Name) -> &'static str {
-    let text = name.as_str();
-    NAME_HINT.set(Some((text, name)));
-    text
+impl Checker<'_> {
+    /// `name.as_str()`, and a note for the next `NameResolver::resolve` that
+    /// this text is `name`, so it does not intern the text again. Pass the
+    /// result as the `name` of a resolve call (the checker's `resolve_name`
+    /// field or method, whose closures take `&str`).
+    // PERF: U1 (a). The checker reaches the resolver only through closures that
+    // take the name as `&str` (checker_p01). `resolve` uses the note only when
+    // its `name` is this same text (same address and length), and then the note
+    // is the name of that text, so a stale note can never give a wrong name.
+    #[must_use]
+    pub fn resolver_name_text(&self, name: Name) -> &'static str {
+        let text = name.as_str();
+        self.name_hint.set(Some((text, name)));
+        text
+    }
 }
 
 impl<'a> NameResolver<'a> {
@@ -151,7 +154,7 @@ impl<'a> NameResolver<'a> {
     // PORT: Go `nameNotFoundMessage *diagnostics.Message` may be nil, so it is
     // `Option<NameNotFound>`.
     // PERF: `name` is interned once here (see `resolve_name`), or taken from
-    // the note of `resolver_name_text`.
+    // the note of `Checker::resolver_name_text`.
     pub fn resolve<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
@@ -162,7 +165,7 @@ impl<'a> NameResolver<'a> {
         is_use: bool,
         exclude_globals: bool,
     ) -> SymbolId {
-        let name_key = match NAME_HINT.take() {
+        let name_key = match c.take_name_hint() {
             Some((text, key)) if std::ptr::eq(text, name) => key,
             _ => Name::from(name),
         };
@@ -1049,5 +1052,37 @@ pub fn is_self_reference_location(
         | SyntaxKind::TypeAliasDeclaration
         | SyntaxKind::ModuleDeclaration => true, // For `namespace N { N; }`
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod name_hint_tests {
+    use crate::checker::utilities_p1::union_sort_tests::with_alias_types;
+    use crate::prelude::*;
+
+    // The note of `resolver_name_text` lasts for one resolve, of its text or
+    // of any other: a resolve of another text finds its own name.
+    #[test]
+    fn a_resolve_takes_the_note_of_the_checker() {
+        let alias_flags = SymbolFlags::TYPE_ALIAS;
+        with_alias_types("type T = string;\n", |c, _| {
+            let root = crate::program::source_files(c.program)
+                .into_iter()
+                .find(|&file| source_file_info(c.ast, file).file_name.ends_with("/a.ts"))
+                .expect("a.ts is in the program");
+            let text = c.resolver_name_text(Name::from("T"));
+            assert_eq!(text, "T");
+            let note = c.name_hint.take();
+            assert_eq!(note.as_ref().map(|note| note.0), Some("T"));
+            c.name_hint.set(note);
+            let found = c.resolve_name(root, text, alias_flags, None, false, false);
+            assert!(found.is_some());
+            assert!(c.name_hint.take().is_none(), "the resolve took the note");
+
+            let _ = c.resolver_name_text(Name::from("other"));
+            let again = c.resolve_name(root, "T", alias_flags, None, false, false);
+            assert_eq!(again, found, "a note of another text gives no name");
+            assert!(c.name_hint.take().is_none(), "the resolve took the note");
+        });
     }
 }

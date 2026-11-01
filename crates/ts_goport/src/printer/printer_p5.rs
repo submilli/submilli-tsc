@@ -364,7 +364,7 @@ impl<'a> Printer<'a> {
         let mut previous_sibling = Node::NIL;
         // PERF: printfast1. `previous_sibling.End()`, read with its `Pos`
         // before its emit. Go reads its `Loc` again; a factory node reads
-        // it in the thread's arena. The printer moves no list node: a debug
+        // it in the synthetic arena. The printer moves no list node: a debug
         // build asserts that the emit kept the end.
         let mut previous_end = 0;
         let mut should_decrease_indent_after_emit = false;

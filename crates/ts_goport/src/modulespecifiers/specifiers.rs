@@ -54,6 +54,7 @@ pub fn get_module_specifiers_with_info(
     if !ambient.name.is_empty() {
         if for_auto_imports
             && is_excluded_by_regex(
+                checker.regex_pattern_cache(),
                 &ambient.name,
                 &user_preferences.auto_import_specifier_exclude_regexes,
             )
@@ -91,6 +92,7 @@ pub fn get_module_specifiers_with_info(
         user_preferences,
         options,
         for_auto_imports,
+        checker.regex_pattern_cache(),
     );
     ModuleSpecifiersResult {
         specifiers,
@@ -109,6 +111,7 @@ pub fn get_module_specifiers_for_file_with_info(
     user_preferences: &UserPreferences,
     options: ModuleSpecifierOptions,
     for_auto_imports: bool,
+    regex_cache: &RegexPatternCache,
 ) -> (Vec<String>, ResultKind) {
     // PORT: see `GetSourceOfProjectReferenceIfOutputIncluded` above.
     let module_paths = get_all_module_paths_worker(
@@ -131,6 +134,7 @@ pub fn get_module_specifiers_for_file_with_info(
         user_preferences,
         options,
         for_auto_imports,
+        regex_cache,
     )
 }
 
@@ -459,6 +463,7 @@ fn compute_module_specifiers(
     user_preferences: &UserPreferences,
     options: ModuleSpecifierOptions,
     for_auto_import: bool,
+    regex_cache: &RegexPatternCache,
 ) -> (Vec<String>, ResultKind) {
     let info = get_info(&importing_source_file.file_name(ast), host);
     let preferences = get_module_specifier_preferences(
@@ -555,7 +560,8 @@ fn compute_module_specifiers(
             );
         }
         if !specifier.is_empty()
-            && !(for_auto_import && is_excluded_by_regex(&specifier, &preferences.exclude_regexes))
+            && !(for_auto_import
+                && is_excluded_by_regex(regex_cache, &specifier, &preferences.exclude_regexes))
         {
             node_modules_specifiers.push(specifier.clone());
         }
@@ -573,9 +579,11 @@ fn compute_module_specifiers(
             import_mode,
             &preferences,
             /*pathsOnly*/ !specifier.is_empty(),
+            regex_cache,
         );
         if local.is_empty()
-            || for_auto_import && is_excluded_by_regex(&local, &preferences.exclude_regexes)
+            || for_auto_import
+                && is_excluded_by_regex(regex_cache, &local, &preferences.exclude_regexes)
         {
             continue;
         }
@@ -624,6 +632,7 @@ fn get_local_module_specifier(
     import_mode: ResolutionMode,
     preferences: &ModuleSpecifierPreferences<'_>,
     paths_only: bool,
+    regex_cache: &RegexPatternCache,
 ) -> String {
     let paths = compiler_options.paths.as_ref();
     let root_dirs = compiler_options.root_dirs.as_deref().unwrap_or_default();
@@ -729,9 +738,13 @@ fn get_local_module_specifier(
         return relative_path;
     }
 
-    let relative_is_excluded = is_excluded_by_regex(&relative_path, &preferences.exclude_regexes);
-    let non_relative_is_excluded =
-        is_excluded_by_regex(&maybe_non_relative, &preferences.exclude_regexes);
+    let relative_is_excluded =
+        is_excluded_by_regex(regex_cache, &relative_path, &preferences.exclude_regexes);
+    let non_relative_is_excluded = is_excluded_by_regex(
+        regex_cache,
+        &maybe_non_relative,
+        &preferences.exclude_regexes,
+    );
     if !relative_is_excluded && non_relative_is_excluded {
         return relative_path;
     }
@@ -2024,6 +2037,8 @@ fn get_module_specifier_with_preferences(
         resolution_mode,
         &preferences,
         false,
+        // No checker on this path, so the patterns live for this call.
+        &RegexPatternCache::default(),
     )
 }
 

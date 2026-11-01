@@ -1356,7 +1356,7 @@ fn question_of_postfix(ast: &Ast, postfix: Node) -> Node {
 
 /// Go `[]*Node`. It points at a astdata id list of one published file, at a
 /// slice of `Node`s, at a list of an unpublished store or at a list of this
-/// thread's synthetic arena. The default value is Go `nil`.
+/// synthetic arena of an `Ast`. The default value is Go `nil`.
 #[derive(Clone, Copy, Debug)]
 pub struct NodeSlice<'a>(SliceRepr<'a>);
 
@@ -1372,7 +1372,7 @@ enum SliceRepr<'a> {
     },
     /// Nodes that live as long as the borrow.
     Nodes(&'a [Node]),
-    /// The `len` nodes of a list of this thread's synthetic arena.
+    /// The `len` nodes of a list of the synthetic arena of its `Ast`.
     Synthetic {
         ast: &'a Ast,
         list: SyntheticList,
@@ -1463,7 +1463,7 @@ impl<'a> NodeSlice<'a> {
         })
     }
 
-    /// The nodes of a list of this thread's synthetic arena.
+    /// The nodes of a list of the synthetic arena of its `Ast`.
     #[must_use]
     pub fn from_synthetic(ast: &'a Ast, list: SyntheticList) -> Self {
         Self(SliceRepr::Synthetic {
@@ -1747,7 +1747,7 @@ enum ListRef {
     /// Go `nil`.
     #[default]
     Nil,
-    /// A list of this thread's synthetic arena (`SyntheticList`): a
+    /// A list of the synthetic arena of its `Ast` (`SyntheticList`): a
     /// factory list or a list field of synthetic node data.
     Own { index: u32 },
     /// A list of a store, read at each use (`with_store_list`).
@@ -1804,7 +1804,7 @@ impl NodeList {
         }
     }
 
-    /// The handle of a list of this thread's synthetic arena.
+    /// The handle of a list of the synthetic arena of its `Ast`.
     #[must_use]
     pub fn synthetic(list: SyntheticList) -> Self {
         Self(ListRef::synthetic(list))
@@ -1856,7 +1856,7 @@ impl NodeList {
 
     /// The address of the list, for Go pointer compares and keys. `None` for
     /// `NodeList::NIL`. A Go `nil` marker list (`store::NIL_LIST_POS`) has an
-    /// address. A synthetic list keeps its address while its thread's arena
+    /// address. A synthetic list keeps its address while its arena
     /// lives (`synthetic_list_ptr`), and a list of a published file while its
     /// `Ast` does: keep it only for keys of one compilation.
     #[must_use]
@@ -1899,7 +1899,7 @@ impl NodeList {
                     range,
                 )))
             }
-            // A factory parse (lazy JSDoc): the thread's arena owns the list.
+            // A factory parse (lazy JSDoc): the synthetic arena owns the list.
             ListRef::Own { index } => {
                 Self::synthetic(synthetic_missing_list(ast, SyntheticList { index }))
             }
@@ -2002,7 +2002,7 @@ impl ModifierList {
         Self(NodeList::from_table(file, lists, list.map(|m| &m.list)))
     }
 
-    /// The handle of a modifier list of this thread's synthetic arena.
+    /// The handle of a modifier list of the synthetic arena of its `Ast`.
     #[must_use]
     pub fn synthetic(list: SyntheticList) -> Self {
         Self(NodeList::synthetic(list))
@@ -2494,7 +2494,7 @@ impl Node {
     }
 
     /// AST node records, step 2: the binder data of a node that has no
-    /// published record: a factory node (its thread's data), or a store node
+    /// published record: a factory node (its data in the arena), or a store node
     /// of a file that is not bound yet (nil values). Panics as `go_file`
     /// for a store node of a file that is not published.
     #[cold]
@@ -6167,23 +6167,16 @@ pub fn get_declaration_name(ast: &Ast, declaration: Node) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::ast::free_synthetic_nodes;
-
     // A factory SourceFile reads the parsed file at its path; with no such
     // file the lookup gives nil (I-011).
     #[test]
     fn a_factory_source_file_with_no_file_reads_as_nil() {
-        std::thread::spawn(|| {
-            let ast = &Ast::new();
-            let f = NodeFactory::new(ast);
-            let statements = f.new_node_list(&[]);
-            let end = f.new_token(SyntaxKind::EndOfFile);
-            let file = f.new_source_file("/file.ts", "/file.ts", "", statements, end);
-            assert_eq!(published_source_file(ast, file), Node::NIL);
-            free_synthetic_nodes();
-        })
-        .join()
-        .unwrap();
+        let ast = &Ast::new();
+        let f = NodeFactory::new(ast);
+        let statements = f.new_node_list(&[]);
+        let end = f.new_token(SyntaxKind::EndOfFile);
+        let file = f.new_source_file("/file.ts", "/file.ts", "", statements, end);
+        assert_eq!(published_source_file(ast, file), Node::NIL);
     }
 
     use super::*;

@@ -7,18 +7,11 @@ use crate::prelude::*;
 // PORT: Go keeps `nextNodeId`/`nextSymbolId`/`nextSymbolBlockId` as
 // process-wide atomics and stores the lazily assigned id on the node or
 // symbol. Our AST and symbol arena entries have no id slot, so the lazily
-// assigned ids live in thread-local maps keyed by handle. Ids are still
+// assigned ids live in tables of the owner: the node ids in `Ast`, the symbol
+// ids in `SymbolArena` (`BinderSymbolIds`, `OwnSymbolIds`). Ids are still
 // assigned on first request in request order, like Go. Go's
 // `nextNodeBlockId` has no port: node link stores give no node ids (their
 // ids reach no output).
-thread_local! {
-    // By the binder arena of a program and the index of a binder symbol
-    // (`BinderSymbolIds`): a binder arena and its checker copies give an
-    // index the same binder symbol (`SymbolArena::id_slot`).
-    static SYMBOL_IDS: RefCell<BinderSymbolIds> = const { RefCell::new(BinderSymbolIds::new()) };
-    // The ids of the symbols that checker arenas add, by arena.
-    static OWN_SYMBOL_IDS: RefCell<OwnSymbolIds> = const { RefCell::new(OwnSymbolIds::new()) };
-}
 
 /// A symbol id as an id table keeps it: 0 for no id yet (Go ids start at
 /// 1), `BIG_ID` for an id that has no cell (in the table's `big` map),
@@ -90,11 +83,13 @@ fn cell_id<K: Eq + std::hash::Hash>(
     }
 }
 
-/// The ids of the binder symbols of one arena, by index, in chunks of the
+/// The ids of the binder symbols of one program, by index, in chunks of the
 /// symbol chunk size of `SymbolArena` (`BINDER_ID_CHUNK`), as `IdCell`s. A
-/// chunk is made at the first id in it.
+/// chunk is made at the first id in it. A binder arena and its checker copies
+/// share one (`SymbolArena::binder_symbol_ids`), as an index names one binder
+/// symbol in each of them.
 #[derive(Debug, Default)]
-struct BinderIdChunks {
+pub(crate) struct BinderSymbolIds {
     /// None: no id in this chunk yet.
     chunks: Vec<Option<Box<[IdCell; BINDER_ID_CHUNK]>>>,
     /// The ids that have no cell (`BIG_ID`), by index.
@@ -105,14 +100,7 @@ struct BinderIdChunks {
 const BINDER_ID_SHIFT: usize = 8;
 const BINDER_ID_CHUNK: usize = 1 << BINDER_ID_SHIFT;
 
-impl BinderIdChunks {
-    const fn new() -> Self {
-        Self {
-            chunks: Vec::new(),
-            big: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
-        }
-    }
-
+impl BinderSymbolIds {
     /// The id of index `index`, assigned now when it has none.
     // PERF: the hot path of `get_symbol_id` is one more load and test than
     // a dense `Vec`; a new chunk is out of line.
@@ -156,137 +144,32 @@ impl BinderIdChunks {
     }
 }
 
-/// The ids of the binder symbols on one thread, by binder arena key. Each
-/// program binds into an arena of its own, whose indexes start at 0, so an
-/// index names a symbol of one arena only. One arena is in use at a time; a
-/// thread that runs several programs switches between them, as with
-/// `OwnSymbolIds`.
-struct BinderSymbolIds {
-    /// The arena whose ids are in `ids`.
-    key: Option<u32>,
-    ids: BinderIdChunks,
-    /// The ids of the other arenas.
-    others: FxHashMap<u32, BinderIdChunks>,
-}
-
-impl BinderSymbolIds {
-    const fn new() -> Self {
-        Self {
-            key: None,
-            ids: BinderIdChunks::new(),
-            others: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
-        }
-    }
-
-    /// The id of binder index `index` of arena `key`, assigned now when it
-    /// has none.
-    #[inline(always)]
-    fn id(&mut self, key: u32, index: usize, give: impl FnOnce() -> u64) -> u64 {
-        if self.key != Some(key) {
-            self.switch_to(key);
-        }
-        self.ids.id(index, give)
-    }
-
-    /// The id of binder index `index` of arena `key` when it has one. None
-    /// also when `key` is not the arena in `ids` (`id` switches).
-    #[inline(always)]
-    fn known(&self, key: u32, index: usize) -> Option<u64> {
-        if self.key != Some(key) {
-            return None;
-        }
-        self.ids.known(index)
-    }
-
-    /// Makes arena `key` the one in `ids`.
-    #[cold]
-    #[inline(never)]
-    fn switch_to(&mut self, key: u32) {
-        let ids = self.others.remove(&key).unwrap_or_default();
-        let previous = std::mem::replace(&mut self.ids, ids);
-        if let Some(key) = self.key {
-            self.others.insert(key, previous);
-        }
-        self.key = Some(key);
-    }
-}
-
-/// Frees this thread's ids of the binder symbols of the arena with key `key`.
-/// The drop of its program calls it.
-pub(crate) fn forget_binder_symbol_ids(key: u32) {
-    // The thread may be ending, after its thread-locals.
-    let _ = SYMBOL_IDS.try_with(|ids| {
-        let mut ids = ids.borrow_mut();
-        if ids.key == Some(key) {
-            ids.key = None;
-            ids.ids = BinderIdChunks::new();
-        } else {
-            ids.others.remove(&key);
-        }
-    });
-}
-
-/// True while this thread has a table for the binder arena with key `key`.
-#[cfg(test)]
-pub(crate) fn has_binder_symbol_ids(key: u32) -> bool {
-    SYMBOL_IDS.with(|ids| {
-        let ids = ids.borrow();
-        ids.key == Some(key) || ids.others.contains_key(&key)
-    })
-}
-
-/// The ids of the symbols that checker arenas add on one thread, by arena
-/// key. Such a symbol has an index that other checkers use for other
-/// symbols, so its id cannot live in `SYMBOL_IDS`. A checker
-/// worker has one arena; a thread that runs checkers of several programs
-/// (the language server's) switches between them.
-struct OwnSymbolIds {
-    /// The arena whose ids are in `ids`, or 0.
-    key: u32,
+/// The ids of the symbols that one checker arena made. Such a symbol has an
+/// index that other arenas use for other symbols, so its id cannot live in
+/// `BinderSymbolIds`.
+#[derive(Debug, Default)]
+pub(crate) struct OwnSymbolIds {
     /// By place among the arena's own symbols (`SymbolIds::own_place`), as
     /// `IdCell`s.
     ids: Vec<IdCell>,
-    /// The ids of the other arenas.
-    others: FxHashMap<u32, Vec<IdCell>>,
-    /// The ids that have no cell (`BIG_ID`), by arena and place.
-    big: FxHashMap<(u32, usize), u64>,
-    /// The arenas whose ids stay after the arena drops
-    /// (`keep_own_symbol_ids`).
-    kept: Vec<u32>,
+    /// The ids that have no cell (`BIG_ID`), by place.
+    big: FxHashMap<usize, u64>,
 }
 
 impl OwnSymbolIds {
-    const fn new() -> Self {
-        Self {
-            key: 0,
-            ids: Vec::new(),
-            others: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
-            big: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
-            kept: Vec::new(),
-        }
-    }
-
-    /// The id of the own symbol at `place` of arena `key`, assigned now when
-    /// it has none.
+    /// The id of the own symbol at `place`, assigned now when it has none.
     #[inline(always)]
-    fn id(&mut self, key: u32, place: usize, give: impl FnOnce() -> u64) -> u64 {
-        if self.key != key {
-            self.switch_to(key);
-        }
+    fn id(&mut self, place: usize, give: impl FnOnce() -> u64) -> u64 {
         match self.ids.get_mut(place) {
-            Some(cell) => cell_id(cell, &mut self.big, (key, place), give),
-            None => self.id_past_end(key, place, give),
+            Some(cell) => cell_id(cell, &mut self.big, place, give),
+            None => self.id_past_end(place, give),
         }
     }
 
-    /// The id of the own symbol at `place` of arena `key` when it has one.
-    /// None also when `key` is not the arena in `ids` (`id` switches).
+    /// The id of the own symbol at `place` when it has one.
     #[inline(always)]
-    fn known(&self, key: u32, place: usize) -> Option<u64> {
-        if self.key != key {
-            return None;
-        }
-        known_cell_id(*self.ids.get(place)?, &self.big, (key, place))
+    fn known(&self, place: usize) -> Option<u64> {
+        known_cell_id(*self.ids.get(place)?, &self.big, place)
     }
 
     /// `id` for a place past the end of `ids`: grows it to twice its length
@@ -294,57 +177,11 @@ impl OwnSymbolIds {
     /// rarely.
     #[cold]
     #[inline(never)]
-    fn id_past_end(&mut self, key: u32, place: usize, give: impl FnOnce() -> u64) -> u64 {
+    fn id_past_end(&mut self, place: usize, give: impl FnOnce() -> u64) -> u64 {
         let len = (place + 1).max(self.ids.len() * 2).max(BINDER_ID_CHUNK);
         self.ids.resize(len, 0);
-        cell_id(&mut self.ids[place], &mut self.big, (key, place), give)
+        cell_id(&mut self.ids[place], &mut self.big, place, give)
     }
-
-    /// Makes arena `key` the one in `ids`.
-    #[cold]
-    #[inline(never)]
-    fn switch_to(&mut self, key: u32) {
-        let ids = self.others.remove(&key).unwrap_or_default();
-        let previous = std::mem::replace(&mut self.ids, ids);
-        if self.key != 0 {
-            self.others.insert(self.key, previous);
-        }
-        self.key = key;
-    }
-}
-
-/// Frees this thread's ids of the own symbols of arena `key`. A checker
-/// arena calls it when it drops. The ids of a kept arena stay.
-pub(crate) fn forget_own_symbol_ids(key: u32) {
-    // The thread may be ending, after its thread-locals.
-    let _ = OWN_SYMBOL_IDS.try_with(|own| {
-        let mut own = own.borrow_mut();
-        if own.kept.contains(&key) {
-            return;
-        }
-        if own.key == key {
-            own.key = 0;
-            own.ids = Vec::new();
-        } else {
-            own.others.remove(&key);
-        }
-        if !own.big.is_empty() {
-            own.big.retain(|&(arena, _), _| arena != key);
-        }
-    });
-}
-
-/// Keeps this thread's ids of the own symbols of arena `key` after the
-/// arena drops. A shadow of one of those symbols in another arena
-/// (`SymbolArena::push_shadow`) keeps its id there, as Go keeps the id on
-/// the symbol for as long as any checker holds it.
-pub(crate) fn keep_own_symbol_ids(key: u32) {
-    OWN_SYMBOL_IDS.with(|own| {
-        let mut own = own.borrow_mut();
-        if !own.kept.contains(&key) {
-            own.kept.push(key);
-        }
-    });
 }
 
 // Go: ast/utilities.go:24 GetNodeId
@@ -362,10 +199,9 @@ pub fn get_node_id(ast: &Ast, node: Node) -> u64 {
 // PORT: Go `ast.SymbolId` is a `uint64`; returned here as `u64`. A symbol
 // handle is an index into `symbols`, which gives the slot where the id is
 // kept (see `SymbolArena::id_slot`).
-// PERF: an id that this thread has is read with no call and no test more
-// than R229's; a new id is given out of line (`give_symbol_id`), so its
-// log call holds no register of this path (a log call between the read and
-// the store of the id cell cost hono 0.007% instructions, a flag 0.004%).
+// PERF: a new id is given out of line (`give_symbol_id`), so its log call
+// holds no register of this path (a log call between the read and the store
+// of the id cell cost hono 0.007% instructions, a flag 0.004%).
 pub fn get_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
     match known_symbol_id(symbols, symbol) {
         Some(id) => id,
@@ -373,16 +209,17 @@ pub fn get_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
     }
 }
 
-/// The id of `symbol` when this thread has one.
+/// The id of `symbol` when it has one.
 // PERF: `borrow_mut`, as the give path: a shared `borrow` takes 3 more
 // instructions.
 #[inline(always)]
 fn known_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> Option<u64> {
-    let slot = symbols.id_slot(symbol);
-    let place = slot.place as usize;
-    match slot.owner {
-        IdOwner::Binder(key) => SYMBOL_IDS.with(|ids| ids.borrow_mut().known(key, place)),
-        IdOwner::Checker(key) => OWN_SYMBOL_IDS.with(|own| own.borrow_mut().known(key, place)),
+    match symbols.id_slot(symbol) {
+        IdSlot::Binder(index) => symbols
+            .binder_symbol_ids()
+            .borrow_mut()
+            .known(index as usize),
+        IdSlot::Own(place) => symbols.own_symbol_ids().borrow_mut().known(place as usize),
     }
 }
 
@@ -397,11 +234,15 @@ fn give_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
 /// The id of `symbol`, assigned now by `give` when it has none.
 #[inline(always)]
 fn symbol_id_or(symbols: &SymbolArena, symbol: SymbolId, give: impl FnOnce() -> u64) -> u64 {
-    let slot = symbols.id_slot(symbol);
-    let place = slot.place as usize;
-    match slot.owner {
-        IdOwner::Binder(key) => SYMBOL_IDS.with(|ids| ids.borrow_mut().id(key, place, give)),
-        IdOwner::Checker(key) => OWN_SYMBOL_IDS.with(|own| own.borrow_mut().id(key, place, give)),
+    match symbols.id_slot(symbol) {
+        IdSlot::Binder(index) => symbols
+            .binder_symbol_ids()
+            .borrow_mut()
+            .id(index as usize, give),
+        IdSlot::Own(place) => symbols
+            .own_symbol_ids()
+            .borrow_mut()
+            .id(place as usize, give),
     }
 }
 
@@ -1710,11 +1551,8 @@ mod symbol_id_tests {
     fn checker_symbols_have_ids_of_their_own() {
         let mut binder = SymbolArena::new();
         let shared = binder.new_symbol(SymbolFlags::NONE, "shared");
-        let mut earlier = SymbolArena::new_with_key_of(&binder);
-        assert_eq!(earlier.new_symbol(SymbolFlags::NONE, "shared"), shared);
-        let mut first = earlier.for_checker();
-        // A symbol that the copy `first` does not have.
         let later = binder.new_symbol(SymbolFlags::NONE, "later");
+        let mut first = binder.for_checker();
         let mut second = binder.for_checker();
         let own_first = first.new_symbol(SymbolFlags::NONE, "own");
         let own_second = second.new_symbol(SymbolFlags::NONE, "own");
@@ -1735,56 +1573,8 @@ mod symbol_id_tests {
             get_symbol_id(&first, shared),
             get_symbol_id(&second, shared)
         );
-        // An id stays when the thread switches between arenas.
         assert_eq!(get_symbol_id(&first, own_first), id_own_first);
         assert_eq!(get_symbol_id(&second, own_second), id_own_second);
-        assert_eq!(first.symbol_at_slot(second.id_slot(later)), None);
-
-        // A dropped checker arena frees its ids on this thread.
-        let IdOwner::Checker(key) = first.id_slot(own_first).owner else {
-            panic!("a checker symbol has an id of its own");
-        };
-        drop(first);
-        OWN_SYMBOL_IDS.with(|own| {
-            let own = own.borrow();
-            assert!(own.key != key && !own.others.contains_key(&key));
-        });
-    }
-
-    /// A shadow (`SymbolArena::push_shadow`) is the same Go symbol as its
-    /// origin: one id, given on first use through either, and kept after
-    /// the arena of the origin drops.
-    #[test]
-    fn shadows_have_the_id_of_their_origin() {
-        let mut binder = SymbolArena::new();
-        let earlier = SymbolArena::new_with_key_of(&binder);
-        let mut first = earlier.for_checker();
-        // A symbol that the copy `first` does not have.
-        let later = binder.new_symbol(SymbolFlags::NONE, "later");
-        let mut second = binder.for_checker();
-        let own = first.new_symbol(SymbolFlags::TRANSIENT, "own");
-
-        let origin = first.id_slot(own);
-        let shadow = second.push_shadow(first.sym(own).clone(), origin);
-        assert_eq!(second.symbol_at_slot(origin), Some(shadow));
-        assert_eq!(first.symbol_at_slot(second.id_slot(shadow)), Some(own));
-        let id = get_symbol_id(&second, shadow);
-        assert_eq!(get_symbol_id(&first, own), id);
-
-        let bound = second.id_slot(later);
-        assert!(
-            matches!(bound.owner, IdOwner::Binder(_)),
-            "a binder symbol has the shared slot"
-        );
-        assert_eq!(first.symbol_at_slot(bound), None);
-        let shadow_later = first.push_shadow(second.sym(later).clone(), bound);
-        assert_eq!(
-            get_symbol_id(&first, shadow_later),
-            get_symbol_id(&binder, later)
-        );
-
-        drop(first);
-        assert_eq!(get_symbol_id(&second, shadow), id);
     }
 
     /// linkids1: a block id lives in the 4-byte cell of a binder symbol
@@ -1847,21 +1637,27 @@ mod symbol_id_tests {
     }
 
     /// Two binder arenas have the same indexes for other symbols, so each
-    /// has ids of its own, from a counter of its own. An id stays when the
-    /// thread switches between them, and a dropped program's ids go.
+    /// has ids of its own, from a counter of its own.
     #[test]
     fn binder_arenas_of_two_programs_have_ids_of_their_own() {
         let mut first = SymbolArena::new();
         let mut second = SymbolArena::new();
         let in_first = first.new_symbol(SymbolFlags::NONE, "a");
         let in_second = second.new_symbol(SymbolFlags::NONE, "b");
-        assert_eq!(in_first, in_second, "the test needs one index");
-        assert_ne!(first.id_slot(in_first), second.id_slot(in_second));
-        let id_first = get_symbol_id(&first, in_first);
         let later = first.new_symbol(SymbolFlags::NONE, "later");
+        let later_second = second.new_symbol(SymbolFlags::NONE, "later");
+        assert_eq!(in_first, in_second, "the test needs one index");
+        let id_first = get_symbol_id(&first, in_first);
         assert_eq!(get_symbol_id(&first, later), id_first + 1);
+        // The other order in the second: a table of both would answer with
+        // the ids of the first.
+        assert_eq!(
+            get_symbol_id(&second, later_second),
+            id_first,
+            "each program counts from the start"
+        );
         let id_second = get_symbol_id(&second, in_second);
-        assert_eq!(id_first, id_second, "each program counts from the start");
+        assert_eq!(id_second, id_first + 1);
         let [block_first, block_second] =
             [&first, &second].map(|arena| SymbolIdGenerator::default().next_id(arena));
         assert_eq!(
@@ -1872,9 +1668,7 @@ mod symbol_id_tests {
         assert_eq!(get_symbol_id(&first, in_first), id_first);
         assert_eq!(get_symbol_id(&second, in_second), id_second);
         assert_eq!(get_symbol_id(&first.for_checker(), in_first), id_first);
-
-        forget_binder_symbol_ids(first.binder_key());
-        assert!(get_symbol_id(&first, in_first) > id_first + 1, "a new id");
+        drop(first);
         assert_eq!(get_symbol_id(&second, in_second), id_second);
     }
 }
@@ -1887,20 +1681,15 @@ mod node_id_tests {
     /// counts from the start, whatever else ran on the thread.
     #[test]
     fn each_ast_counts_its_node_ids() {
-        std::thread::spawn(|| {
-            let (first, second) = (Ast::new(), Ast::new());
-            let id_of = |ast: &Ast| {
-                let node = NodeFactory::new(ast).new_identifier("n");
-                let id = get_node_id(ast, node);
-                assert_eq!(get_node_id(ast, node), id, "an id stays");
-                id
-            };
-            assert_eq!([id_of(&first), id_of(&first)], [1, 2]);
-            assert_eq!(id_of(&second), 1);
-            free_synthetic_nodes();
-        })
-        .join()
-        .unwrap();
+        let (first, second) = (Ast::new(), Ast::new());
+        let id_of = |ast: &Ast| {
+            let node = NodeFactory::new(ast).new_identifier("n");
+            let id = get_node_id(ast, node);
+            assert_eq!(get_node_id(ast, node), id, "an id stays");
+            id
+        };
+        assert_eq!([id_of(&first), id_of(&first)], [1, 2]);
+        assert_eq!(id_of(&second), 1);
     }
 }
 

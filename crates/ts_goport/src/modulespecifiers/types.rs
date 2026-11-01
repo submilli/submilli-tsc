@@ -44,6 +44,7 @@ pub trait CheckerShape {
     fn get_symbol_at_location(&mut self, node: Node) -> SymbolId;
     fn get_aliased_symbol(&mut self, symbol: SymbolId) -> SymbolId;
     fn symbols(&self) -> &SymbolArena<'_>;
+    fn regex_pattern_cache(&self) -> &super::util::RegexPatternCache;
 }
 
 impl<'a> CheckerShape for Checker<'a> {
@@ -57,6 +58,10 @@ impl<'a> CheckerShape for Checker<'a> {
 
     fn symbols(&self) -> &SymbolArena<'_> {
         &self.symbols
+    }
+
+    fn regex_pattern_cache(&self) -> &super::util::RegexPatternCache {
+        &self.regex_pattern_cache
     }
 }
 

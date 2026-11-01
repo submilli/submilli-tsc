@@ -5,7 +5,7 @@
 
 use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// `IndexMap` with the Fx hasher. Keys are small ids or short names, so Fx
@@ -14,7 +14,7 @@ pub type FxIndexMap<K, V> = IndexMap<K, V, FxBuildHasher>;
 /// `IndexSet` with the Fx hasher.
 pub type FxIndexSet<K> = indexmap::IndexSet<K, FxBuildHasher>;
 
-use crate::ast::Ast;
+use crate::ast::{Ast, BinderSymbolIds, OwnSymbolIds};
 use crate::flags::{CheckFlags, FlowFlags, NodeFlags, SymbolFlags};
 
 macro_rules! handle {
@@ -1852,8 +1852,7 @@ mod chunk_tests {
         assert_eq!(checker.sym(own).name.as_str(), "own");
         assert_eq!(checker.get(own_table, "early"), early);
         assert_eq!(checker.id_slot(early), binder.id_slot(early));
-        assert_eq!(checker.symbol_at_slot(checker.id_slot(own)), Some(own));
-        assert_eq!(checker.symbol_at_slot(binder.id_slot(early)), Some(early));
+        assert_eq!(checker.id_slot(own), IdSlot::Own(0));
     }
 }
 
@@ -1960,47 +1959,6 @@ fn table_hash(name: &str) -> u32 {
 #[inline]
 fn fold_hash(hash: u64) -> u32 {
     (hash ^ (hash >> 32)) as u32
-}
-
-thread_local! {
-    /// (address, length, table hash) of the text of the innermost
-    /// `with_text_hash` call on this thread. Zeros when there is none: a
-    /// `str` address is never 0.
-    static TEXT_HASH: std::cell::Cell<(usize, usize, u32)> =
-        const { std::cell::Cell::new((0, 0, 0)) };
-}
-
-/// Runs `f`. While it runs, `SymbolArena::get` reuses one hash of `text`
-/// for lookups of this same `text` (same address and length). It is for
-/// code that looks one text up in many tables through APIs that take
-/// `&str`, such as `NameResolver::resolve` (one table per scope, through a
-/// lookup callback).
-///
-/// This is exact: `text` stays borrowed until `f` returns, so any `str` with
-/// the same address and length that is alive during `f` has the same bytes.
-/// Calls nest; each one restores the outer text when it returns or unwinds.
-pub fn with_text_hash<R>(text: &str, f: impl FnOnce() -> R) -> R {
-    struct Restore((usize, usize, u32));
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            TEXT_HASH.set(self.0);
-        }
-    }
-    let entry = (text.as_ptr().addr(), text.len(), table_hash(text));
-    let _restore = Restore(TEXT_HASH.replace(entry));
-    f()
-}
-
-/// The table hash of `text`, from the innermost `with_text_hash` when it
-/// covers this exact text.
-#[inline]
-fn lookup_hash(text: &str) -> u32 {
-    let (address, len, hash) = TEXT_HASH.get();
-    if address == text.as_ptr().addr() && len == text.len() {
-        hash
-    } else {
-        table_hash(text)
-    }
 }
 
 /// A symbol table key for code that is called with either a `&Name` or a
@@ -2229,10 +2187,9 @@ pub const fn is_own_index(index: u32) -> bool {
 
 /// Where `crate::ast::get_symbol_id` keeps the ids of the symbols of one
 /// arena. A binder arena and its checker copies give a binder symbol one id,
-/// like Go, where a bound file keeps its symbols; `binder_key` says which
-/// binder arena. A checker arena (`SymbolArena::for_checker`) makes its own
-/// symbols (`is_own_index`), which other checkers do not have, so those
-/// symbols have ids of their own, kept by `key`.
+/// like Go, where a bound file keeps its symbols (`program`). A checker arena
+/// (`SymbolArena::for_checker`) makes its own symbols (`is_own_index`), which
+/// other checkers do not have, so those symbols have ids of their own (`own`).
 #[derive(Debug)]
 struct SymbolIds {
     /// `COW_CHUNK_LEN`, the index bit of an own symbol, in a checker arena;
@@ -2244,44 +2201,27 @@ struct SymbolIds {
     /// The binder symbol length that a checker arena copies; `u32::MAX` in
     /// a binder arena.
     binder_symbols: u32,
-    /// Keys the ids of the binder symbols. The binder arena of a program has
-    /// a key of its own, and its checker copies keep it. A file arena
-    /// (`new_file`) has 0, as no id is read from one.
-    binder_key: u32,
-    /// Keys the ids of the own symbols. 0 in a binder arena.
-    key: u32,
-    /// The shadows in this arena (`SymbolArena::push_shadow`), if any.
-    shadows: Option<Box<Shadows>>,
-    /// The id counters of the program: a binder arena and its checker copies
-    /// share them, so the ids of a program do not depend on what else ran.
-    counters: Rc<SymbolIdCounters>,
+    /// The ids of the symbols that this checker arena made. Empty in a binder
+    /// arena.
+    own: RefCell<OwnSymbolIds>,
+    /// What a binder arena and its checker copies share, so the ids of a
+    /// program do not depend on what else ran. A file arena (`new_file`) has
+    /// its own, as no id is read from one.
+    program: Rc<ProgramSymbolIds>,
 }
 
-/// Go `nextSymbolId` and `nextSymbolBlockId`, of one program. Symbol ids reach
-/// output (`docs/architecture.md` "Checker data").
+/// The ids of the binder symbols of one program, with Go `nextSymbolId` and
+/// `nextSymbolBlockId`. Symbol ids reach output (`docs/architecture.md`
+/// "Checker data").
 #[derive(Debug, Default)]
-pub(crate) struct SymbolIdCounters {
+pub(crate) struct ProgramSymbolIds {
     /// The last symbol id given.
     symbol_id: Cell<u64>,
     /// The start of the next block of symbol ids that a link store takes
     /// (`crate::ast::SymbolIdGenerator`).
     symbol_block_id: Cell<u64>,
-}
-
-/// The next key of `SymbolIds::binder_key` or `SymbolIds::key`.
-fn next_id_key() -> u32 {
-    static NEXT_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-    NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The shadows of one checker arena: copies of symbols of other arenas.
-/// A shadow keeps its id in the slot of its origin.
-#[derive(Debug, Default)]
-struct Shadows {
-    /// The id slot of each shadow's origin, by shadow index.
-    origins: FxHashMap<u32, IdSlot>,
-    /// The shadow of each origin.
-    by_origin: FxHashMap<IdSlot, SymbolId>,
+    /// The ids of the binder symbols, by index.
+    binder: RefCell<BinderSymbolIds>,
 }
 
 impl SymbolIds {
@@ -2291,30 +2231,20 @@ impl SymbolIds {
             own_bit: 0,
             own_base: 0,
             binder_symbols: u32::MAX,
-            binder_key: 0,
-            key: 0,
-            shadows: None,
-            counters: Rc::default(),
+            own: RefCell::default(),
+            program: Rc::default(),
         }
     }
 
     /// The own symbols (from chunk pair `own_base` on) of a checker copy of
-    /// the binder arena with key `binder_key` have ids of their own, under a
-    /// new key.
-    fn own(
-        own_base: u32,
-        binder_symbols: usize,
-        binder_key: u32,
-        counters: Rc<SymbolIdCounters>,
-    ) -> SymbolIds {
+    /// a binder arena have ids of their own.
+    fn own(own_base: u32, binder_symbols: usize, program: Rc<ProgramSymbolIds>) -> SymbolIds {
         SymbolIds {
             own_bit: COW_CHUNK_LEN as u32,
             own_base,
             binder_symbols: u32::try_from(binder_symbols).expect("symbol overflow"),
-            binder_key,
-            key: next_id_key(),
-            shadows: None,
-            counters,
+            own: RefCell::default(),
+            program,
         }
     }
 
@@ -2326,45 +2256,18 @@ impl SymbolIds {
         (((index >> (COW_CHUNK_SHIFT + 1)) - self.own_base) << COW_CHUNK_SHIFT)
             | (index & COW_CHUNK_MASK as u32)
     }
-
-    /// The own symbol index of place `place` (`own_place`).
-    fn own_index(&self, place: u32) -> u32 {
-        (((place >> COW_CHUNK_SHIFT) + self.own_base) << (COW_CHUNK_SHIFT + 1))
-            | self.own_bit
-            | (place & COW_CHUNK_MASK as u32)
-    }
-}
-
-impl Drop for SymbolIds {
-    /// Frees this thread's ids of the arena's own symbols.
-    fn drop(&mut self) {
-        if self.key != 0 {
-            crate::ast::forget_own_symbol_ids(self.key);
-        }
-    }
 }
 
 /// Where `crate::ast::get_symbol_id` keeps the id of one symbol
-/// (`SymbolArena::id_slot`). Go keeps the id on the `*ast.Symbol`, so a
-/// slot stands for one Go symbol: two symbols with one slot, in any
-/// arenas, are the same Go symbol.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct IdSlot {
-    pub owner: IdOwner,
-    /// The binder index, or the place of the symbol among the own symbols of
-    /// the checker arena.
-    pub place: u32,
-}
-
-/// Which id table of a thread holds the id of a symbol (`IdSlot`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum IdOwner {
-    /// A binder symbol, whose id a binder arena and its copies share: the
-    /// key of the arena (`SymbolIds::binder_key`).
+/// (`SymbolArena::id_slot`). Go keeps the id on the `*ast.Symbol`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdSlot {
+    /// A binder symbol, whose id a binder arena and its copies share: its
+    /// binder index.
     Binder(u32),
-    /// A symbol that a checker arena made: the key of that arena
-    /// (`SymbolIds::key`).
-    Checker(u32),
+    /// A symbol that a checker arena made: its place among the own symbols of
+    /// the arena.
+    Own(u32),
 }
 
 impl Default for SymbolArena<'_> {
@@ -2374,24 +2277,10 @@ impl Default for SymbolArena<'_> {
 }
 
 impl<'a> SymbolArena<'a> {
-    /// The binder arena of a program: interleaved (see `SymbolArena`), with
-    /// a binder key of its own.
+    /// The binder arena of a program: interleaved (see `SymbolArena`).
     #[must_use]
     pub fn new() -> Self {
-        let mut arena =
-            Self::with_arrays(CowChunks::new_interleaved(), CowChunks::new_interleaved());
-        arena.ids.binder_key = next_id_key();
-        arena
-    }
-
-    /// A binder arena with the binder key of `other`: what `other` was before
-    /// its later symbols, for a test of a checker copy that does not have them.
-    #[cfg(test)]
-    pub(crate) fn new_with_key_of(other: &SymbolArena<'_>) -> Self {
-        let mut arena = Self::new();
-        arena.ids.binder_key = other.ids.binder_key;
-        arena.ids.counters = Rc::clone(&other.ids.counters);
-        arena
+        Self::with_arrays(CowChunks::new_interleaved(), CowChunks::new_interleaved())
     }
 
     /// A file arena: one file binds into it on its own, and it joins a
@@ -2422,12 +2311,11 @@ impl<'a> SymbolArena<'a> {
     /// A copy of this binder arena for a checker (Go `NewChecker` reads the
     /// bound program). The symbols and tables that the checker adds go to
     /// the odd chunks (`is_own_index`) and have ids of their own
-    /// (`crate::ast::get_symbol_id`), so checkers of any program can share
-    /// a thread.
+    /// (`crate::ast::get_symbol_id`).
     #[must_use]
     pub fn for_checker(&self) -> SymbolArena<'_> {
         debug_assert!(
-            self.ids.key == 0 && self.is_interleaved(),
+            self.ids.own_bit == 0 && self.is_interleaved(),
             "a checker arena is made from a binder arena"
         );
         let symbols = self.symbols.for_checker();
@@ -2435,37 +2323,32 @@ impl<'a> SymbolArena<'a> {
         SymbolArena {
             symbols,
             tables: self.tables.for_checker(),
-            ids: SymbolIds::own(
-                own_base,
-                self.symbols.len(),
-                self.ids.binder_key,
-                Rc::clone(&self.ids.counters),
-            ),
+            ids: SymbolIds::own(own_base, self.symbols.len(), Rc::clone(&self.ids.program)),
         }
     }
 
     /// Go `nextSymbolId.Add(1)`, for this arena's program.
     pub(crate) fn next_symbol_id(&self) -> u64 {
-        let counters = &self.ids.counters;
-        let id = counters.symbol_id.get().wrapping_add(1);
-        counters.symbol_id.set(id);
+        let program = &self.ids.program;
+        let id = program.symbol_id.get().wrapping_add(1);
+        program.symbol_id.set(id);
         id
     }
 
     /// Takes a block of `size` symbol ids of this arena's program and gives
     /// its start (Go `nextSymbolBlockId.Add(size) - size`).
     pub(crate) fn next_symbol_block(&self, size: u64) -> u64 {
-        let counters = &self.ids.counters;
-        let start = counters.symbol_block_id.get();
-        counters.symbol_block_id.set(start.wrapping_add(size));
+        let program = &self.ids.program;
+        let start = program.symbol_block_id.get();
+        program.symbol_block_id.set(start.wrapping_add(size));
         start
     }
 
     /// A handle that lives as long as this arena and its copies, for tests of
     /// their drop.
     #[cfg(test)]
-    pub(crate) fn id_counters_of_arena(&self) -> std::rc::Weak<SymbolIdCounters> {
-        Rc::downgrade(&self.ids.counters)
+    pub(crate) fn id_counters_of_arena(&self) -> std::rc::Weak<ProgramSymbolIds> {
+        Rc::downgrade(&self.ids.program)
     }
 
     /// A handle on the declaration list of `symbol`, which lives as long as
@@ -2482,86 +2365,32 @@ impl<'a> SymbolArena<'a> {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn id_counters(&self) -> (u64, u64) {
-        let counters = &self.ids.counters;
-        (counters.symbol_id.get(), counters.symbol_block_id.get())
+        let program = &self.ids.program;
+        (program.symbol_id.get(), program.symbol_block_id.get())
     }
 
-    /// Keys this thread's ids of the binder symbols of this arena and its
-    /// copies (`crate::ast::forget_binder_symbol_ids`).
-    #[must_use]
-    pub(crate) fn binder_key(&self) -> u32 {
-        self.ids.binder_key
+    /// The ids of the binder symbols of this arena and its copies
+    /// (`crate::ast::get_symbol_id`).
+    #[inline(always)]
+    pub(crate) fn binder_symbol_ids(&self) -> &RefCell<BinderSymbolIds> {
+        &self.ids.program.binder
     }
 
-    /// Where `crate::ast::get_symbol_id` keeps the id of `symbol`: the
-    /// shared slot of its index for a binder symbol, else a slot of this
-    /// arena's own ids. A shadow (`push_shadow`) uses the slot of its
-    /// origin.
+    /// The ids of the symbols that this checker arena made
+    /// (`crate::ast::get_symbol_id`).
+    #[inline(always)]
+    pub(crate) fn own_symbol_ids(&self) -> &RefCell<OwnSymbolIds> {
+        &self.ids.own
+    }
+
+    /// Where `crate::ast::get_symbol_id` keeps the id of `symbol`.
     #[inline]
     #[must_use]
     pub fn id_slot(&self, symbol: SymbolId) -> IdSlot {
         if symbol.0 & self.ids.own_bit == 0 {
-            return IdSlot {
-                owner: IdOwner::Binder(self.ids.binder_key),
-                place: symbol.0,
-            };
+            return IdSlot::Binder(symbol.0);
         }
-        if self.ids.shadows.is_some() {
-            if let Some(origin) = self.shadow_origin(symbol) {
-                return origin;
-            }
-        }
-        IdSlot {
-            owner: IdOwner::Checker(self.ids.key),
-            place: self.ids.own_place(symbol.0),
-        }
-    }
-
-    /// The origin of `symbol` when it is a shadow.
-    #[cold]
-    #[inline(never)]
-    fn shadow_origin(&self, symbol: SymbolId) -> Option<IdSlot> {
-        let shadows = self.ids.shadows.as_ref()?;
-        shadows.origins.get(&symbol.0).copied()
-    }
-
-    /// The symbol of this arena whose id slot is `slot` (`id_slot`): the
-    /// symbol itself, or its shadow. None when this arena has neither.
-    #[must_use]
-    pub fn symbol_at_slot(&self, slot: IdSlot) -> Option<SymbolId> {
-        match slot.owner {
-            IdOwner::Binder(key)
-                if key == self.ids.binder_key && slot.place < self.ids.binder_symbols =>
-            {
-                return Some(SymbolId(slot.place));
-            }
-            IdOwner::Checker(key) if key == self.ids.key => {
-                return Some(SymbolId(self.ids.own_index(slot.place)));
-            }
-            _ => {}
-        }
-        let shadows = self.ids.shadows.as_ref()?;
-        shadows.by_origin.get(&slot).copied()
-    }
-
-    /// Pushes `symbol` as a shadow and returns it. A shadow is a copy of the
-    /// symbol of another arena whose id slot is `origin`. It stands for the
-    /// same Go symbol, so it keeps its id in `origin` (`id_slot`), and
-    /// `symbol_at_slot(origin)` finds it. Only a checker arena has shadows.
-    pub fn push_shadow(&mut self, symbol: Symbol, origin: IdSlot) -> SymbolId {
-        debug_assert!(self.ids.key != 0, "a shadow goes into a checker arena");
-        debug_assert!(
-            self.symbol_at_slot(origin).is_none(),
-            "one symbol per id slot"
-        );
-        let shadow = self.push_symbol(symbol);
-        let shadows = self.ids.shadows.get_or_insert_with(Box::default);
-        shadows.origins.insert(shadow.0, origin);
-        shadows.by_origin.insert(origin, shadow);
-        if let IdOwner::Checker(key) = origin.owner {
-            crate::ast::keep_own_symbol_ids(key);
-        }
-        shadow
+        IdSlot::Own(self.ids.own_place(symbol.0))
     }
 
     /// The index after the last binder symbol, with the nil symbol at
@@ -2569,7 +2398,7 @@ impl<'a> SymbolArena<'a> {
     /// arena that of the copy.
     #[must_use]
     pub fn symbol_count(&self) -> usize {
-        if self.ids.key == 0 {
+        if self.ids.own_bit == 0 {
             self.symbols.next_index()
         } else {
             self.ids.binder_symbols as usize
@@ -2579,7 +2408,7 @@ impl<'a> SymbolArena<'a> {
     /// The symbols that this checker arena made (`is_own_index`), in
     /// order. None in a binder arena.
     pub fn own_symbols(&self) -> impl Iterator<Item = SymbolId> + '_ {
-        let own = self.ids.key != 0;
+        let own = self.ids.own_bit != 0;
         self.symbols
             .odd_indexes()
             .filter(move |_| own)
@@ -2730,7 +2559,7 @@ impl<'a> SymbolArena<'a> {
     #[must_use]
     pub fn next_file_offsets(&self) -> ArenaOffsets {
         debug_assert!(
-            self.ids.key == 0 && self.is_interleaved(),
+            self.ids.own_bit == 0 && self.is_interleaved(),
             "a file arena joins a binder arena"
         );
         ArenaOffsets {
@@ -2841,7 +2670,7 @@ impl<'a> SymbolArena<'a> {
             return SymbolId::NIL;
         }
         table
-            .find(lookup_hash(name), name)
+            .find(table_hash(name), name)
             .map_or(SymbolId::NIL, |position| table.entries[position].symbol)
     }
 

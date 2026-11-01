@@ -41,9 +41,8 @@ pub fn parse_js_doc_for_node(
     node: Node,
 ) -> Vec<Node> {
     let jsdoc_cut_text = std::cell::OnceCell::new();
-    let mut p = new_parser(ast);
+    let mut p = new_parser(ast, &jsdoc_cut_text);
     p.initialize_state(opts, source_text, script_kind);
-    p.jsdoc_cut_text = Some(&jsdoc_cut_text);
     p.factory = NodeFactory::new(ast);
     let ranges = get_js_doc_comment_ranges(ast, &p.factory, Vec::new(), node, p.source_text);
     if ranges.is_empty() {
@@ -405,13 +404,9 @@ impl<'a> Parser<'a> {
                 text.push_str(&crate::scanner_util::go_string_from_bytes(kept));
                 text
             };
-            match self.jsdoc_cut_text {
-                // Only an unterminated comment, which ends the file, has a
-                // tail, so a parse cuts one text at most.
-                Some(owner) => owner.get_or_init(text).as_str(),
-                // PORT: a parse that gives no owner leaks the text.
-                None => Box::leak(text().into_boxed_str()),
-            }
+            // Only an unterminated comment, which ends the file, has a tail,
+            // so a parse cuts one text at most.
+            self.jsdoc_cut_text.get_or_init(text).as_str()
         };
         self.scanner.set_text(self.source_text);
         // A cut of the text with no kept tail is a prefix of the text; a
