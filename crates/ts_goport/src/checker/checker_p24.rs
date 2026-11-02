@@ -44,9 +44,9 @@ pub(crate) struct NamedMembersOrder {
 // exactly those names have the `Name::is_internal` bit (set from the text
 // at intern time), so a normal name reads no text.
 #[inline]
-fn is_reserved_member_name_of(name: &Name) -> bool {
-    let reserved = name.is_internal() && is_reserved_member_name(name.as_str());
-    debug_assert_eq!(reserved, is_reserved_member_name(name.as_str()));
+fn is_reserved_member_name_of(ast: &Ast, name: &Name) -> bool {
+    let reserved = name.is_internal() && is_reserved_member_name(ast.names.text(name));
+    debug_assert_eq!(reserved, is_reserved_member_name(ast.names.text(name)));
     reserved
 }
 
@@ -107,18 +107,7 @@ impl<'a> Checker<'a> {
      * return the symbol for that property. Otherwise return undefined.
      */
     // Go: checker/checker.go:21844 getPropertyOfObjectType
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_property_of_object_type<'t>(
-        &mut self,
-        t: TypeId,
-        name: impl Into<TableKey<'t>>,
-    ) -> SymbolId {
-        self.get_property_of_object_type_key(t, name.into())
-    }
-
-    /// `get_property_of_object_type` by `TableKey`. A `Name` key compares
-    /// ids and hashes no text.
-    pub fn get_property_of_object_type_key(&mut self, t: TypeId, name: TableKey<'_>) -> SymbolId {
+    pub fn get_property_of_object_type(&mut self, t: TypeId, name: &Name) -> SymbolId {
         if self.ty(t).flags.intersects(TypeFlags::OBJECT) {
             let members = self.resolve_structured_type_members(t).members;
             let symbol = self.symbols.get(members, name);
@@ -130,32 +119,14 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:21855 getPropertyOfUnionOrIntersectionType
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_property_of_union_or_intersection_type<'t>(
+    pub fn get_property_of_union_or_intersection_type(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'t>>,
+        name: &Name,
         skip_object_function_property_augment: bool,
     ) -> SymbolId {
-        self.get_property_of_union_or_intersection_type_key(
-            t,
-            name.into(),
-            skip_object_function_property_augment,
-        )
-    }
-
-    /// `get_property_of_union_or_intersection_type` by `TableKey`.
-    pub fn get_property_of_union_or_intersection_type_key(
-        &mut self,
-        t: TypeId,
-        name: TableKey<'_>,
-        skip_object_function_property_augment: bool,
-    ) -> SymbolId {
-        let prop = self.get_union_or_intersection_property_key(
-            t,
-            name,
-            skip_object_function_property_augment,
-        );
+        let prop =
+            self.get_union_or_intersection_property(t, name, skip_object_function_property_augment);
         // We need to filter out partial properties in union types
         if prop.is_some()
             && self
@@ -174,27 +145,10 @@ impl<'a> Checker<'a> {
     // these partial properties when identifying discriminant properties, but otherwise they are filtered out
     // and do not appear to be present in the union type.
     // Go: checker/checker.go:21869 getUnionOrIntersectionProperty
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_union_or_intersection_property<'t>(
+    pub fn get_union_or_intersection_property(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'t>>,
-        skip_object_function_property_augment: bool,
-    ) -> SymbolId {
-        self.get_union_or_intersection_property_key(
-            t,
-            name.into(),
-            skip_object_function_property_augment,
-        )
-    }
-
-    /// `get_union_or_intersection_property` by `TableKey`. The cache and the
-    /// constituent lookups use the key; the stores use one `Name` (the key's
-    /// own, or the text interned once).
-    pub fn get_union_or_intersection_property_key(
-        &mut self,
-        t: TypeId,
-        name: TableKey<'_>,
+        name: &Name,
         skip_object_function_property_augment: bool,
     ) -> SymbolId {
         let cache = self.property_cache_table(t, skip_object_function_property_augment);
@@ -208,7 +162,7 @@ impl<'a> Checker<'a> {
             skip_object_function_property_augment,
         );
         if prop.is_some() {
-            let name = table_key_name(name);
+            let name = *name;
             self.symbols.set(cache, &name, prop);
             // Propagate an entry from the non-augmented cache to the augmented cache unless the property is partial.
             if skip_object_function_property_augment
@@ -248,12 +202,10 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:21893 createUnionOrIntersectionProperty
-    // PORT: `name` is a `TableKey`, so a `Name` key looks up each constituent
-    // by id and names the new symbol without an intern.
     pub fn create_union_or_intersection_property(
         &mut self,
         containing_type: TypeId,
-        name: TableKey<'_>,
+        name: &Name,
         skip_object_function_property_augment: bool,
     ) -> SymbolId {
         let mut prop_flags = SymbolFlags::NONE;
@@ -285,10 +237,7 @@ impl<'a> Checker<'a> {
         // where Go first makes it; later constituents use it.
         // PERF: intern1 fix 1. A `Name` that is not internal is not late
         // bound, with no text read.
-        let late_bound_name = match name {
-            TableKey::Name(name) if !name.is_internal() => false,
-            _ => is_late_bound_name(name.text()),
-        };
+        let late_bound_name = name.is_internal() && is_late_bound_name(self.ast.names.text(name));
         let mut name_literal_type = TypeId::NIL;
         for &current in types.iter() {
             let t = self.get_apparent_type(current);
@@ -404,7 +353,8 @@ impl<'a> Checker<'a> {
                     let mut index_info = IndexInfoId::NIL;
                     if !late_bound_name {
                         if name_literal_type.is_nil() {
-                            name_literal_type = self.get_string_literal_type(name.text());
+                            name_literal_type =
+                                self.get_string_literal_type(self.ast.names.text(name));
                         }
                         index_info = self.get_applicable_index_info(t, name_literal_type);
                     }
@@ -581,7 +531,7 @@ impl<'a> Checker<'a> {
         prop_types.extend(index_types.iter().copied());
         let result = self.new_symbol_ex(
             prop_flags | optional_flag,
-            table_key_name(name),
+            *name,
             check_flags | synthetic_flag,
         );
         let declarations = if declarations.len() < 2 {
@@ -693,7 +643,7 @@ impl<'a> Checker<'a> {
                 s.value_declaration,
             )
         };
-        let symbol = self.new_symbol_ex(flags, &name, check_flags & CheckFlags::READONLY);
+        let symbol = self.new_symbol_ex(flags, name, check_flags & CheckFlags::READONLY);
         {
             let s = self.sym_mut(symbol);
             s.declarations = declarations;
@@ -1021,10 +971,8 @@ impl<'a> Checker<'a> {
         for (&id, &count) in counts.iter() {
             if count > 1 {
                 let prop_name = Name::from_id(id);
-                let prop = self.get_property_of_union_or_intersection_type_key(
-                    t,
-                    TableKey::Name(&prop_name),
-                    true, /*skipObjectFunctionPropertyAugment*/
+                let prop = self.get_property_of_union_or_intersection_type(
+                    t, &prop_name, true, /*skipObjectFunctionPropertyAugment*/
                 );
                 if prop.is_some() && self.is_never_reduced_property(prop) {
                     return true;
@@ -1646,8 +1594,8 @@ impl<'a> Checker<'a> {
         container_ranges.clear();
         candidates.extend(
             self.symbols
-                .iter_names(members)
-                .filter(|(id, _)| !is_reserved_member_name_of(id))
+                .iter(members)
+                .filter(|(id, _)| !is_reserved_member_name_of(self.ast, id))
                 .map(|(_, symbol)| symbol),
         );
         let is_class_or_interface_container = container.is_some()
@@ -1724,7 +1672,7 @@ impl<'a> Checker<'a> {
                 let positions = Rc::clone(&order.positions);
                 let values: SmallVec<[SymbolId; 32]> = self
                     .symbols
-                    .iter_names(members)
+                    .iter(members)
                     .map(|(_, symbol)| symbol)
                     .collect();
                 let mut scratch = std::mem::take(&mut self.named_members_scratch);
@@ -1763,7 +1711,7 @@ impl<'a> Checker<'a> {
     ) -> Option<NamedMembersOrder> {
         let len = self.symbols.len(members);
         let mut positions_of: FxHashMap<SymbolId, u32> = FxHashMap::default();
-        for (position, (_, symbol)) in self.symbols.iter_names(members).enumerate() {
+        for (position, (_, symbol)) in self.symbols.iter(members).enumerate() {
             if self.sym(symbol).flags.intersects(SymbolFlags::ALIAS)
                 || positions_of
                     .insert(symbol, u32::try_from(position).ok()?)
@@ -1852,7 +1800,7 @@ impl<'a> Checker<'a> {
     // PORT: takes the table key as a `Name`, so a normal name reads no text
     // (`is_reserved_member_name_of`).
     pub fn is_named_member(&mut self, symbol: SymbolId, id: &Name) -> bool {
-        !is_reserved_member_name_of(id) && self.symbol_is_value(symbol)
+        !is_reserved_member_name_of(self.ast, id) && self.symbol_is_value(symbol)
     }
 
     // Go: checker/checker.go:22588 symbolIsValue
@@ -2046,7 +1994,7 @@ impl<'a> Checker<'a> {
                 }
                 if symbol.is_some() && {
                     let name = &self.sym(symbol).name;
-                    !name.is_empty() && !name.starts_with(INTERNAL_SYMBOL_NAME_PREFIX)
+                    !name.is_empty() && !name.is_internal()
                 } {
                     let name = self.symbol_to_string_exported(symbol);
                     if !circular_type_names.contains(&name) {
@@ -2408,15 +2356,6 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The `Name` of a table key: a `Name` key is copied, a text key is
-/// interned.
-fn table_key_name(key: TableKey<'_>) -> Name {
-    match key {
-        TableKey::Text(text) => Name::from(text),
-        TableKey::Name(name) => name.clone(),
-    }
-}
-
 /// Go `core.AppendIfUnique` for the declarations list of
 /// `create_union_or_intersection_property`, which can grow long. While the
 /// list is short, an add scans it. From `SCAN` nodes on, an open-addressing
@@ -2571,7 +2510,8 @@ type KM = C & D;
                         .property_cache_without_function_property_augment;
                     (
                         reduces,
-                        ["kind", "m"].map(|name| c.symbols.get(cache, name).is_some()),
+                        ["kind", "m"]
+                            .map(|name| c.symbols.get(cache, &c.ast.names.intern(name)).is_some()),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -2663,7 +2603,7 @@ type KM = C & D;
     fn intersection_reduction_reentrancy() {
         let got = with_alias_types("type T = {};", |c, _| {
             c.free_property_counts.clear();
-            let property = c.new_symbol(SymbolFlags::PROPERTY, "value");
+            let property = c.new_symbol(SymbolFlags::PROPERTY, c.ast.names.intern("value"));
             let members = c.create_symbol_table(&[property]);
             let object = c.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[]);
             let inner = c.new_intersection_type(ObjectFlags::NONE, &[object, object]);
@@ -2672,8 +2612,11 @@ type KM = C & D;
                 c.get_reduced_type(outer) == outer,
                 c.get_reduced_type(inner) == inner,
             );
-            let found =
-                c.get_property_of_union_or_intersection_type(outer, "value", true) == property;
+            let found = c.get_property_of_union_or_intersection_type(
+                outer,
+                &c.ast.names.intern("value"),
+                true,
+            ) == property;
             let capacities = |c: &Checker| -> Vec<usize> {
                 c.free_property_counts
                     .iter()
@@ -2681,13 +2624,17 @@ type KM = C & D;
                     .collect()
             };
             let workspace = capacities(c);
-            let conflicting =
-                c.new_symbol_ex(SymbolFlags::PROPERTY, "value", CheckFlags::CONTAINS_PRIVATE);
+            let conflicting = c.new_symbol_ex(
+                SymbolFlags::PROPERTY,
+                c.ast.names.intern("value"),
+                CheckFlags::CONTAINS_PRIVATE,
+            );
             let cache = c
                 .ty(outer)
                 .as_union_or_intersection_type()
                 .property_cache_without_function_property_augment;
-            c.symbols.set(cache, "value", conflicting);
+            c.symbols
+                .set(cache, &c.ast.names.intern("value"), conflicting);
             let reduces = c.some_property_reduces_to_never(outer);
             let value = c.sym(property).name.id();
             let all_empty = c
@@ -2740,7 +2687,7 @@ type I = A & M;
                 })
                 .collect();
             let u = types[0];
-            let a = c.get_union_or_intersection_property(u, "a", false);
+            let a = c.get_union_or_intersection_property(u, &c.ast.names.intern("a"), false);
             let partial = c.sym(a).check_flags & CheckFlags::PARTIAL;
             let a_type = c.get_type_of_symbol(a);
             (same, partial, c.type_to_string(a_type))

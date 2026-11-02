@@ -1443,7 +1443,13 @@ impl<'a> Checker<'a> {
             if is_omitted_expression(self.ast, element)
                 || self.is_tuple_like_type(target)
                     && self
-                        .get_property_of_type(target, &crate::jsnum::Number(i as f64).to_string())
+                        .get_property_of_type(
+                            target,
+                            &self
+                                .ast
+                                .names
+                                .intern(&crate::jsnum::Number(i as f64).to_string()),
+                        )
                         .is_nil()
             {
                 continue;
@@ -1540,7 +1546,8 @@ impl<'a> Checker<'a> {
         } else {
             let prop_name =
                 self.get_property_name_from_index(name_type, Node::NIL /*accessNode*/);
-            let mut target_prop = self.get_property_of_type(target, &prop_name);
+            let prop_key = self.ast.names.intern(&prop_name);
+            let mut target_prop = self.get_property_of_type(target, &prop_key);
             if target_prop.is_nil() {
                 target_prop = self.unknown_symbol;
             }
@@ -1548,7 +1555,7 @@ impl<'a> Checker<'a> {
                 .sym(target_prop)
                 .flags
                 .intersects(SymbolFlags::OPTIONAL);
-            let mut source_prop = self.get_property_of_type(source, &prop_name);
+            let mut source_prop = self.get_property_of_type(source, &prop_key);
             if source_prop.is_nil() {
                 source_prop = self.unknown_symbol;
             }
@@ -1587,7 +1594,7 @@ impl<'a> Checker<'a> {
         let mut target_prop = SymbolId::NIL;
         if self.is_type_usable_as_property_name(name_type) {
             property_name = self.get_property_name_from_type(name_type);
-            target_prop = self.get_property_of_type(target, &property_name);
+            target_prop = self.get_property_of_type(target, &self.ast.names.intern(&property_name));
         }
         let mut issued_elaboration = false;
         if target_prop.is_nil() {
@@ -1776,7 +1783,7 @@ impl<'a> Checker<'a> {
             }
             if !get_function_flags(self.ast, node).intersects(FunctionFlags::ASYNC)
                 && self
-                    .get_type_of_property_of_type(source_return, "then")
+                    .get_type_of_property_of_type(source_return, &Name::THEN)
                     .is_nil()
             {
                 let promise_type = self.create_promise_type(source_return);
@@ -1883,12 +1890,12 @@ impl<'a> Checker<'a> {
             // is incorrect and inconsistent with element access expressions, where it is an error, so eventually
             // we should remove this exception.
             if self
-                .get_property_of_object_type_key(target_type, TableKey::Name(name))
+                .get_property_of_object_type(target_type, name)
                 .is_some()
                 || self
-                    .get_applicable_index_info_for_name(target_type, name)
+                    .get_applicable_index_info_for_name(target_type, self.ast.names.text(name))
                     .is_some()
-                || is_late_bound_name(name) && {
+                || is_late_bound_name(self.ast.names.text(name)) && {
                     let string_type = self.string_type;
                     self.get_index_info_of_type(target_type, string_type)
                         .is_some()

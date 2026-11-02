@@ -119,7 +119,7 @@ struct SlotFacts(SubtreeFacts);
 #[derive(Clone, Debug, Default)]
 pub struct SyntheticSourceFileData {
     // Fields set by NewSourceFile
-    pub file_name: &'static str,
+    pub file_name: Name,
     pub path: String,
     pub text: FileText,
 
@@ -1513,18 +1513,18 @@ pub fn synthetic_modifiers_of(ast: &Ast, n: Node, sel: ListSel) -> Option<Modifi
 
 /// Go `node.Text()` (and the `RawText` of template literals) of synthetic
 /// node `n`, or of an unpublished store node: the text that `text` finds in
-/// its data, or "" for `None`. The text is interned (`Name`), so it lives for
-/// the process, but each distinct text is kept once.
+/// its data, or "" for `None`. The text is interned (`Ast::names`), so it lives
+/// as long as the `Ast`, and each distinct text is kept once.
 // PORT: the text is in the node data, which a read cannot hand out past the
 // borrow of the arena or the store, so the text is interned instead.
 #[must_use]
-pub fn synthetic_text(
-    ast: &Ast,
+pub fn synthetic_text<'a>(
+    ast: &'a Ast,
     n: Node,
     text: impl FnOnce(NodeData<'_>) -> Option<&str>,
-) -> &'static str {
+) -> &'a str {
     read_scoped_ast_node(ast, n, |data| match text(data) {
-        Some(s) => Name::from(s).as_str(),
+        Some(s) => ast.names.stored_text(s),
         None => "",
     })
 }
@@ -1993,7 +1993,7 @@ pub fn synthetic_source_file_text(ast: &Ast, n: Node) -> FileText {
 
 /// Go `file.FileName()` of a factory SourceFile.
 #[must_use]
-pub fn synthetic_source_file_file_name(ast: &Ast, n: Node) -> &'static str {
+pub fn synthetic_source_file_file_name(ast: &Ast, n: Node) -> Name {
     with_synthetic_source_file(ast, n, |d| d.file_name)
 }
 
@@ -2009,7 +2009,7 @@ pub fn source_file_parser_fields(ast: &Ast, file: Node) -> SyntheticSourceFileDa
     }
     let info = source_file_info(ast, file);
     SyntheticSourceFileData {
-        file_name: source_file_file_name(ast, file),
+        file_name: source_file_name(ast, file),
         path: info.path.clone(),
         text: source_file_text(ast, file),
         script_kind: info.script_kind,

@@ -160,11 +160,11 @@ impl<'a> Checker<'a> {
             // identifier character; a missing identifier has the text ""),
             // so the identifier name is always Go's `(name, true)`.
             let name = node.text_name(self.ast);
-            debug_assert_ne!(name.as_str(), INTERNAL_SYMBOL_NAME_MISSING);
+            debug_assert_ne!(self.ast.names.text(&name), INTERNAL_SYMBOL_NAME_MISSING);
             return Some(name);
         }
         let (text, ok) = self.get_effective_property_name_for_property_name_node(node);
-        ok.then(|| Name::from(text.as_ref()))
+        ok.then(|| self.ast.names.intern(text.as_ref()))
     }
 
     // Go: checker/checker.go:19158 tryGetNameFromType
@@ -448,10 +448,9 @@ impl<'a> Checker<'a> {
                 for prop in current_props {
                     let prop_name = self.sym(prop).name.clone();
                     if checked.insert(prop_name.clone()) {
-                        // PORT: a `Name` key, so the lookups compare ids.
-                        let combined_prop = self.get_property_of_union_or_intersection_type_key(
+                        let combined_prop = self.get_property_of_union_or_intersection_type(
                             t,
-                            TableKey::Name(&prop_name),
+                            &prop_name,
                             t_flags.intersects(TypeFlags::INTERSECTION), /*skipObjectFunctionPropertyAugment*/
                         );
                         if combined_prop.is_some() {
@@ -474,22 +473,7 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:19323 getPropertyOfType
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`), as in
-    // `get_property_of_type_ex`.
-    pub fn get_property_of_type<'t>(
-        &mut self,
-        t: TypeId,
-        name: impl Into<TableKey<'t>>,
-    ) -> SymbolId {
-        self.get_property_of_type_ex(
-            t, name, false, /*skipObjectFunctionPropertyAugment*/
-            false, /*includeTypeOnlyMembers*/
-        )
-    }
-
-    // PORT: `get_property_of_type` for a caller that holds the `Name`. The
-    // member lookup compares name ids and hashes nothing.
-    pub fn get_property_of_type_name(&mut self, t: TypeId, name: &Name) -> SymbolId {
+    pub fn get_property_of_type(&mut self, t: TypeId, name: &Name) -> SymbolId {
         self.get_property_of_type_ex(
             t, name, false, /*skipObjectFunctionPropertyAugment*/
             false, /*includeTypeOnlyMembers*/
@@ -503,48 +487,13 @@ impl<'a> Checker<'a> {
     ///
     /// t: a type to look up property from
     /// name: a name of property to look up in a given type
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`). With a `Name`, the
-    // members lookup compares ids instead of hashing and comparing text.
-    // PERF (sentdisc1): the key goes to the body by its variant, as a
-    // `&Name` or a `&str` in registers. Rust passes a `TableKey` (16 bytes)
-    // by pointer: the caller wrote it with two 8-byte stores just before
-    // the call, and the body read it back at once with one 16-byte load,
-    // which the CPU cannot forward from two stores (Sentry st: 31 M such
-    // stalls, most in discriminate_type_by_discriminable_items; with the
-    // get_reduced_apparent_type intersection fast path, -0.5% cycles).
-    #[inline(always)]
-    pub fn get_property_of_type_ex<'t>(
+    pub fn get_property_of_type_ex(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'t>>,
+        name: &Name,
         skip_object_function_property_augment: bool,
         include_type_only_members: bool,
     ) -> SymbolId {
-        match name.into() {
-            TableKey::Name(name) => self.get_property_of_type_ex_body(
-                t,
-                name,
-                skip_object_function_property_augment,
-                include_type_only_members,
-            ),
-            TableKey::Text(text) => self.get_property_of_type_ex_body(
-                t,
-                text,
-                skip_object_function_property_augment,
-                include_type_only_members,
-            ),
-        }
-    }
-
-    /// The body of `get_property_of_type_ex`, for a `&Name` or a `&str`.
-    fn get_property_of_type_ex_body<'t>(
-        &mut self,
-        t: TypeId,
-        name: impl Into<TableKey<'t>>,
-        skip_object_function_property_augment: bool,
-        include_type_only_members: bool,
-    ) -> SymbolId {
-        let name: TableKey<'t> = name.into();
         let t = self.get_reduced_apparent_type(t);
         let flags = self.ty(t).flags;
         if flags.intersects(TypeFlags::OBJECT) {
@@ -563,7 +512,7 @@ impl<'a> Checker<'a> {
                         .module_symbol_links
                         .get(t_symbol)
                         .type_only_export_star_map
-                        .get(name.text())
+                        .get(self.ast.names.text(name))
                         .is_some_and(|n| n.is_some())
                 {
                     // If this is the type of a module, `resolved.members.get(name)` might have effectively skipped over
@@ -584,11 +533,9 @@ impl<'a> Checker<'a> {
             // When those types are resolved, each lookup is one map read,
             // so a name that the filters of their member names reject
             // gives nil and changes no state. The filters return that nil
-            // with no lookups. A text key takes the lookups.
-            if let TableKey::Name(key) = name {
-                if self.augment_lookups_miss(t, key) {
-                    return SymbolId::NIL;
-                }
+            // with no lookups.
+            if self.augment_lookups_miss(t, name) {
+                return SymbolId::NIL;
             }
             let resolved = self.ty(t).as_structured_type();
             let call_count = resolved.call_signatures().len();
@@ -602,25 +549,23 @@ impl<'a> Checker<'a> {
             } else {
                 TypeId::NIL
             };
-            // PORT: the fallbacks below get the key, not its text, so a
-            // `Name` key stays an id compare down the whole lookup.
             if function_type.is_some() {
-                symbol = self.get_property_of_object_type_key(function_type, name);
+                symbol = self.get_property_of_object_type(function_type, name);
                 if symbol.is_some() {
                     return symbol;
                 }
             }
             let global_object_type = self.global_object_type;
-            return self.get_property_of_object_type_key(global_object_type, name);
+            return self.get_property_of_object_type(global_object_type, name);
         } else if flags.intersects(TypeFlags::INTERSECTION) {
-            let prop = self.get_property_of_union_or_intersection_type_key(
+            let prop = self.get_property_of_union_or_intersection_type(
                 t, name, true, /*skipObjectFunctionPropertyAugment*/
             );
             if prop.is_some() {
                 return prop;
             }
             if !skip_object_function_property_augment {
-                return self.get_property_of_union_or_intersection_type_key(
+                return self.get_property_of_union_or_intersection_type(
                     t,
                     name,
                     skip_object_function_property_augment,
@@ -628,7 +573,7 @@ impl<'a> Checker<'a> {
             }
             return SymbolId::NIL;
         } else if flags.intersects(TypeFlags::UNION) {
-            return self.get_property_of_union_or_intersection_type_key(
+            return self.get_property_of_union_or_intersection_type(
                 t,
                 name,
                 skip_object_function_property_augment,
@@ -745,7 +690,7 @@ impl<'a> Checker<'a> {
         let mut bits = [0u64; 4];
         let ty = self.ty(g);
         if ty.flags.intersects(TypeFlags::OBJECT) {
-            for (name, _) in self.symbols.iter_names(ty.as_structured_type().members) {
+            for (name, _) in self.symbols.iter(ty.as_structured_type().members) {
                 let (a, b) = augment_filter_bits(&name);
                 bits[a >> 6] |= 1 << (a & 63);
                 bits[b >> 6] |= 1 << (b & 63);
@@ -787,12 +732,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:19387 getTypeOfPropertyOfType
     // Return the type of the given property in the given type, or nil if no such property exists
-    // PERF: intern1 fix 7. A `Name` key looks the property up by id.
-    pub fn get_type_of_property_of_type<'t>(
-        &mut self,
-        t: TypeId,
-        name: impl Into<TableKey<'t>>,
-    ) -> TypeId {
+    pub fn get_type_of_property_of_type(&mut self, t: TypeId, name: &Name) -> TypeId {
         let prop = self.get_property_of_type_ex(
             t, name, false, /*skipObjectFunctionPropertyAugment*/
             false, /*includeTypeOnlyMembers*/
@@ -2185,13 +2125,13 @@ type T9 = string;
             TypeId::NIL
         };
         if function_type.is_some() {
-            let symbol = c.get_property_of_object_type_key(function_type, TableKey::Name(name));
+            let symbol = c.get_property_of_object_type(function_type, name);
             if symbol.is_some() {
                 return symbol;
             }
         }
         let object = c.global_object_type;
-        c.get_property_of_object_type_key(object, TableKey::Name(name))
+        c.get_property_of_object_type(object, name)
     }
 
     /// The names to look up: the members of the 4 filter types, every
@@ -2224,10 +2164,10 @@ type T9 = string;
             }
         }
         for &text in extra {
-            add(Name::from(text));
+            add(c.ast.names.intern(text));
         }
         for i in 0..256 {
-            add(Name::from(format!("noSuchMember{i}")));
+            add(c.ast.names.intern(&format!("noSuchMember{i}")));
         }
         names
     }
@@ -2242,9 +2182,9 @@ type T9 = string;
     /// misses once on each kind of type, so the 4 filters are built.
     fn build_filter(c: &mut Checker, types: &[TypeId]) {
         let (plain, callable, newable) = (types[0], types[1], types[2]);
-        let miss = Name::from("noSuchMember0");
+        let miss = c.ast.names.intern("noSuchMember0");
         for t in [callable, newable, c.any_function_type, plain] {
-            c.get_property_of_type(t, "toString");
+            c.get_property_of_type(t, &c.ast.names.intern("toString"));
             assert!(c.get_property_of_type_ex(t, &miss, false, false).is_nil());
         }
         assert!(all_filters_built(c), "the filters are not built");
@@ -2264,7 +2204,7 @@ type T9 = string;
             for name in &names {
                 let want = go_property_of_type(c, t, name);
                 let got = c.get_property_of_type_ex(t, name, false, false);
-                assert_eq!(got, want, "{:?} on type {t:?}", name.as_str());
+                assert_eq!(got, want, "{:?} on type {t:?}", c.ast.names.text(&name));
             }
         }
         assert!(all_filters_built(c), "a filter was dropped");
@@ -2276,7 +2216,7 @@ type T9 = string;
 
     /// True when `name` on `t` is found and declared in `a.ts` or `b.ts`.
     fn found_in_test_file(ast: &Ast, c: &mut Checker, t: TypeId, name: &str) -> bool {
-        let name = Name::from(name);
+        let name = ast.names.intern(name);
         let symbol = c.get_property_of_type_ex(t, &name, false, false);
         symbol.is_some()
             && c.sym(symbol).declarations.iter().any(|d| {
@@ -2476,13 +2416,13 @@ declare class K {{ static s: number }}
             // intern order).
             let any_function = c.any_function_type;
             let added = (0..)
-                .map(|i| Name::from(format!("addedLater{i}")))
+                .map(|i| c.ast.names.intern(&format!("addedLater{i}")))
                 .find(|name| c.augment_lookups_miss(any_function, name))
                 .unwrap();
             let table = c
                 .symbols
                 .clone_table(c.ty(function).as_interface_type().declared_members);
-            let symbol = c.new_symbol(SymbolFlags::PROPERTY, &added);
+            let symbol = c.new_symbol(SymbolFlags::PROPERTY, added);
             c.symbols.set(table, &added, symbol);
             c.ty_mut(function).as_interface_type_mut().declared_members = table;
             let flags = c
@@ -2511,7 +2451,7 @@ declare class K {{ static s: number }}
                     .ty(callable)
                     .object_flags
                     .intersects(ObjectFlags::MEMBERS_RESOLVED);
-            assert_lookups_match_go(c, &types, &[added.as_str()]);
+            assert_lookups_match_go(c, &types, &[c.ast.names.text(&added)]);
             (added_found, reset_dropped)
         });
         assert!(added_found);
@@ -2539,9 +2479,9 @@ type T2 = new () => {};
                     .intersects(ObjectFlags::MEMBERS_RESOLVED)
             };
             assert!(!resolved(c), "NewableFunction is resolved too early");
-            let miss = Name::from("noSuchMember0");
+            let miss = c.ast.names.intern("noSuchMember0");
             for t in [callable, plain] {
-                c.get_property_of_type(t, "toString");
+                c.get_property_of_type(t, &c.ast.names.intern("toString"));
                 assert!(c.get_property_of_type_ex(t, &miss, false, false).is_nil());
             }
             let of = c.augment_filters.of;
@@ -2554,7 +2494,7 @@ type T2 = new () => {};
                 c.augment_filters.bits[slot] = [!0; 4];
             }
             for i in 0..64 {
-                let miss = Name::from(format!("noSuchMember{i}"));
+                let miss = c.ast.names.intern(&format!("noSuchMember{i}"));
                 for t in [plain, callable] {
                     assert!(c.get_property_of_type_ex(t, &miss, false, false).is_nil());
                 }
@@ -2604,16 +2544,13 @@ type T2 = new () => {};
                 c.global_callable_function_type = globals[AUGMENT_CALLABLE];
                 c.global_newable_function_type = globals[AUGMENT_NEWABLE];
                 let function = c.ty(globals[AUGMENT_FUNCTION]).as_structured_type().members;
-                let names: Vec<Name> = c
-                    .symbols
-                    .iter_names(function)
-                    .map(|(name, _)| name)
-                    .collect();
+                let names: Vec<Name> = c.symbols.iter(function).map(|(name, _)| name).collect();
                 let any_function = c.any_function_type;
+                let ast = c.ast;
                 let skipped: Vec<String> = names
                     .iter()
                     .filter(|name| c.augment_lookups_miss(any_function, name))
-                    .map(|name| name.as_str().to_string())
+                    .map(|name| ast.names.text(name).to_string())
                     .collect();
                 assert_lookups_match_go(c, &types, &[]);
                 (early_union, skipped)
@@ -2958,7 +2895,9 @@ type T0 = Derived<number>;
                     .intersects(ObjectFlags::MEMBERS_RESOLVED)
             };
             let before = resolved(c);
-            let own = c.get_property_of_type(t, "own").is_some();
+            let own = c
+                .get_property_of_type(t, &c.ast.names.intern("own"))
+                .is_some();
             (before, own, resolved(c))
         });
         assert_eq!(got, (false, true, true));

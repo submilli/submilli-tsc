@@ -288,7 +288,7 @@ impl<'a> Checker<'a> {
             };
             let inferred_prop = self.new_symbol_ex(
                 SymbolFlags::PROPERTY | (prop_flags & optional_mask),
-                &prop_name,
+                prop_name,
                 check_flags,
             );
             self.sym_mut(inferred_prop).declarations = prop_declarations;
@@ -344,7 +344,7 @@ impl<'a> Checker<'a> {
                 links.mapped_type = r_mapped_type;
                 links.constraint_type = r_constraint_type;
             }
-            self.symbols.set(members, prop_name, inferred_prop);
+            self.symbols.set(members, &prop_name, inferred_prop);
         }
         self.set_structured_type_members(t, members, &[], &[], &index_infos);
     }
@@ -519,7 +519,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let name = self.get_string_literal_value(t);
-            let literal_prop = self.new_symbol(SymbolFlags::PROPERTY, &name);
+            let name = self.ast.names.intern(&name);
+            let literal_prop = self.new_symbol(SymbolFlags::PROPERTY, name);
             let any_type = self.any_type;
             self.value_symbol_links
                 .get_by_id(&self.symbols, literal_prop)
@@ -534,7 +535,7 @@ impl<'a> Checker<'a> {
                 lp.declarations = declarations;
                 lp.value_declaration = value_declaration;
             }
-            self.symbols.set(members, name, literal_prop);
+            self.symbols.set(members, &name, literal_prop);
         }
         let mut index_infos: Vec<IndexInfoId> = Vec::new();
         if self.ty(t).flags.intersects(TypeFlags::STRING) {

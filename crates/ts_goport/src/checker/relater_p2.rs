@@ -187,7 +187,7 @@ impl<'a> Checker<'a> {
                 || !target_prop_flags.intersects(SymbolFlags::OPTIONAL)
                     && !target_prop_check_flags.intersects(CheckFlags::PARTIAL)
             {
-                let source_prop = self.get_property_of_type_name(source, &target_prop_name);
+                let source_prop = self.get_property_of_type(source, &target_prop_name);
                 if source_prop.is_nil() {
                     match props_out.as_deref_mut() {
                         None => return target_prop,
@@ -230,7 +230,7 @@ impl<'a> Checker<'a> {
         let mut reduced: Vec<SymbolId> = Vec::new();
         let mut excluded = false;
         for (i, &prop) in properties.iter().enumerate() {
-            if !excluded_properties.contains(self.sym(prop).name.as_str()) {
+            if !excluded_properties.contains(self.ast.names.text(&self.sym(prop).name)) {
                 if excluded {
                     reduced.push(prop);
                 }
@@ -339,7 +339,7 @@ impl<'a> Checker<'a> {
         let mut result: Vec<SymbolId> = Vec::new();
         for &source_property in source_properties {
             let name = self.sym(source_property).name.clone();
-            if self.is_discriminant_property_key(target, TableKey::Name(&name)) {
+            if self.is_discriminant_property(target, &name) {
                 result.push(source_property);
             }
         }
@@ -347,21 +347,9 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/relater.go:1080 isDiscriminantProperty
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn is_discriminant_property<'t>(
-        &mut self,
-        t: TypeId,
-        name: impl Into<TableKey<'t>>,
-    ) -> bool {
-        self.is_discriminant_property_key(t, name.into())
-    }
-
-    /// `is_discriminant_property` by `TableKey`.
-    // PERF: a caller that holds the `Name` passes it, so the union property
-    // lookups in each constituent compare name ids, not texts.
-    pub fn is_discriminant_property_key(&mut self, t: TypeId, name: TableKey<'_>) -> bool {
+    pub fn is_discriminant_property(&mut self, t: TypeId, name: &Name) -> bool {
         if t.is_some() && self.ty(t).flags.intersects(TypeFlags::UNION) {
-            let prop = self.get_union_or_intersection_property_key(
+            let prop = self.get_union_or_intersection_property(
                 t, name, false, /*skipObjectFunctionPropertyAugment*/
             );
             if prop.is_some()
@@ -407,7 +395,8 @@ impl<'a> Checker<'a> {
         if key_property_name.is_empty() {
             return TypeId::NIL;
         }
-        let prop_type = self.get_type_of_property_of_type(t, &key_property_name);
+        let prop_type =
+            self.get_type_of_property_of_type(t, &self.ast.names.intern(&key_property_name));
         if prop_type.is_nil() {
             return TypeId::NIL;
         }
@@ -499,7 +488,7 @@ impl<'a> Checker<'a> {
                 for p in self.get_properties_of_type(t) {
                     let p_type = self.get_type_of_symbol(p);
                     if self.is_unit_type(p_type) {
-                        return self.sym(p).name.to_string();
+                        return self.ast.names.text(&self.sym(p).name).to_string();
                     }
                 }
             }
@@ -523,7 +512,8 @@ impl<'a> Checker<'a> {
             if self.ty(t).flags.intersects(
                 TypeFlags::OBJECT | TypeFlags::INTERSECTION | TypeFlags::INSTANTIABLE_NON_PRIMITIVE,
             ) {
-                let discriminant = self.get_type_of_property_of_type(t, key_property_name);
+                let discriminant =
+                    self.get_type_of_property_of_type(t, &self.ast.names.intern(key_property_name));
                 if discriminant.is_nil() || !self.is_literal_type(discriminant) {
                     return None;
                 }

@@ -94,7 +94,11 @@ impl<'a> Binder<'a> {
             self.check_strict_mode_function_name(node);
             binding_name = node.name(self.ast).text(self.ast).to_string();
         }
-        self.bind_anonymous_declaration(node, SymbolFlags::FUNCTION, &binding_name);
+        self.bind_anonymous_declaration(
+            node,
+            SymbolFlags::FUNCTION,
+            self.ast.names.intern(&binding_name),
+        );
     }
 
     // Go: binder/binder.go:948 bindClassLikeDeclaration
@@ -113,7 +117,11 @@ impl<'a> Binder<'a> {
                 if name.is_some() {
                     name_text = name.text(self.ast).to_string();
                 }
-                self.bind_anonymous_declaration(node, SymbolFlags::CLASS, &name_text);
+                self.bind_anonymous_declaration(
+                    node,
+                    SymbolFlags::CLASS,
+                    self.ast.names.intern(&name_text),
+                );
             }
             _ => {}
         }
@@ -127,18 +135,20 @@ impl<'a> Binder<'a> {
         // Note: we check for this here because this class may be merging into a module.  The
         // module might have an exported variable called 'prototype'.  We can't allow that as
         // that would clash with the built-in 'prototype' for the class.
-        let prototype_symbol =
-            self.new_symbol(SymbolFlags::PROPERTY | SymbolFlags::PROTOTYPE, "prototype");
+        let prototype_symbol = self.new_symbol(
+            SymbolFlags::PROPERTY | SymbolFlags::PROTOTYPE,
+            Name::PROTOTYPE,
+        );
         let prototype_name = self.symbols.sym(prototype_symbol).name.clone();
         let exports = binder_get_exports(self, symbol);
-        let symbol_export = self.symbols.get_name(exports, &prototype_name);
+        let symbol_export = self.symbols.get(exports, &prototype_name);
         if symbol_export.is_some() {
             let decl = self.symbols.sym(symbol_export).declarations[0];
             let display = symbol_name(self.ast, &self.symbols, prototype_symbol);
             self.error_on_node(decl, diag::Duplicate_identifier_0, args![display]);
         }
         let exports = binder_get_exports(self, symbol);
-        self.symbols.set(exports, prototype_name, prototype_symbol);
+        self.symbols.set(exports, &prototype_name, prototype_symbol);
         self.symbols.sym_mut(prototype_symbol).parent = symbol;
     }
 
@@ -165,7 +175,7 @@ impl<'a> Binder<'a> {
             self.set_flow_node(node, current_flow);
         }
         if has_dynamic_name_in(self.ast, node, d) {
-            self.bind_anonymous_declaration(node, symbol_flags, INTERNAL_SYMBOL_NAME_COMPUTED);
+            self.bind_anonymous_declaration(node, symbol_flags, Name::INTERNAL_COMPUTED);
         } else {
             self.declare_symbol_and_add_to_symbol_table(node, symbol_flags, symbol_excludes);
         }
@@ -180,15 +190,14 @@ impl<'a> Binder<'a> {
         // symbol as its sole member. To the rest of the system, this symbol will be indistinguishable
         // from an actual type literal symbol you would have gotten had you used the long form.
         let declaration_name = self.get_declaration_name(node);
-        let symbol = self.new_symbol(SymbolFlags::SIGNATURE, &declaration_name);
+        let symbol = self.new_symbol(SymbolFlags::SIGNATURE, declaration_name);
         self.add_declaration_to_symbol(symbol, node, SymbolFlags::SIGNATURE);
-        let type_literal_symbol =
-            self.new_symbol(SymbolFlags::TYPE_LITERAL, INTERNAL_SYMBOL_NAME_TYPE);
+        let type_literal_symbol = self.new_symbol(SymbolFlags::TYPE_LITERAL, Name::INTERNAL_TYPE);
         self.add_declaration_to_symbol(type_literal_symbol, node, SymbolFlags::TYPE_LITERAL);
         let members = self.symbols.new_table();
         self.symbols.sym_mut(type_literal_symbol).members = members;
         let member_name = self.symbols.sym(symbol).name.clone();
-        self.symbols.set(members, member_name, symbol);
+        self.symbols.set(members, &member_name, symbol);
     }
 
     // Go: binder/binder.go:1008 addLateBoundAssignmentDeclarationToSymbol
@@ -200,15 +209,13 @@ impl<'a> Binder<'a> {
         let exports = binder_get_exports(self, symbol);
         let mut assignment_symbol = self
             .symbols
-            .get(exports, INTERNAL_SYMBOL_NAME_ASSIGNMENT_DECLARATION);
+            .get(exports, &Name::INTERNAL_ASSIGNMENT_DECLARATION);
         if assignment_symbol.is_nil() {
-            assignment_symbol = self.new_symbol(
-                SymbolFlags::NONE,
-                INTERNAL_SYMBOL_NAME_ASSIGNMENT_DECLARATION,
-            );
+            assignment_symbol =
+                self.new_symbol(SymbolFlags::NONE, Name::INTERNAL_ASSIGNMENT_DECLARATION);
             self.symbols.set(
                 exports,
-                INTERNAL_SYMBOL_NAME_ASSIGNMENT_DECLARATION,
+                &Name::INTERNAL_ASSIGNMENT_DECLARATION,
                 assignment_symbol,
             );
         }
@@ -246,20 +253,18 @@ impl<'a> Binder<'a> {
     // symbol as a namespace module.
     pub fn bind_common_js_type_exports(&mut self, module_symbol: SymbolId) {
         let module_exports = self.symbols.sym(module_symbol).exports;
-        let export_equals = self
-            .symbols
-            .get(module_exports, INTERNAL_SYMBOL_NAME_EXPORT_EQUALS);
+        let export_equals = self.symbols.get(module_exports, &Name::EXPORT_EQUALS);
         if export_equals.is_some() {
             for symbol in self.symbols.values(module_exports) {
                 let (name, flags) = {
                     let s = self.symbols.sym(symbol);
                     (s.name.clone(), s.flags)
                 };
-                if name != INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
+                if name != Name::EXPORT_EQUALS
                     && flags.intersects(SymbolFlags::TYPE | SymbolFlags::NAMESPACE)
                 {
                     let exports = binder_get_exports(self, export_equals);
-                    self.symbols.set(exports, name, symbol);
+                    self.symbols.set(exports, &name, symbol);
                     self.symbols.sym_mut(export_equals).flags |= SymbolFlags::NAMESPACE_MODULE;
                 }
             }
@@ -282,14 +287,14 @@ impl<'a> Binder<'a> {
                 self.bind_anonymous_declaration(
                     node,
                     SymbolFlags::PROPERTY | SymbolFlags::ASSIGNMENT,
-                    INTERNAL_SYMBOL_NAME_COMPUTED,
+                    Name::INTERNAL_COMPUTED,
                 );
                 self.add_late_bound_assignment_declaration_to_symbol(node, symbol);
             } else {
                 // We declare expandos only when there are no non-expando declarations for that name.
                 let exports = binder_get_exports(self, symbol);
                 let declaration_name = self.get_declaration_name(node);
-                let existing = self.symbols.get_name(exports, &declaration_name);
+                let existing = self.symbols.get(exports, &declaration_name);
                 if existing.is_nil()
                     || self
                         .symbols
@@ -411,7 +416,7 @@ impl<'a> Binder<'a> {
             self.bind_anonymous_declaration(
                 node,
                 SymbolFlags::FUNCTION_SCOPED_VARIABLE,
-                &format!("__{index}"),
+                self.ast.names.intern(&format!("__{index}")),
             );
         } else {
             self.declare_symbol_and_add_to_symbol_table(
@@ -495,7 +500,7 @@ impl<'a> Binder<'a> {
         &mut self,
         node: Node,
         symbol_flags: SymbolFlags,
-        name: &str,
+        name: Name,
     ) {
         let symbol = self.new_symbol(symbol_flags, name);
         if symbol_flags.intersects(SymbolFlags::ENUM_MEMBER | SymbolFlags::CLASS_MEMBER) {
@@ -557,7 +562,7 @@ impl<'a> Binder<'a> {
                 self.bind_anonymous_declaration(
                     node,
                     SymbolFlags::TYPE_PARAMETER,
-                    &declaration_name,
+                    declaration_name,
                 );
             }
         } else {
@@ -580,7 +585,9 @@ impl<'a> Binder<'a> {
             let name = get_element_or_property_access_name(self.ast, node);
             if name.is_some() {
                 let exports = self.symbols.sym(symbol).exports;
-                return self.symbols.get(exports, name.text(self.ast));
+                return self
+                    .symbols
+                    .get_text(&self.ast.names, exports, name.text(self.ast));
             }
         }
         SymbolId::NIL
@@ -592,7 +599,7 @@ impl<'a> Binder<'a> {
         // node has a NodeBindData here, and nodes without that Go data keep nil locals/symbol.
         let locals = self.node_locals(container);
         if locals.is_some() {
-            let local = self.symbols.get(locals, name);
+            let local = self.symbols.get_text(&self.ast.names, locals, name);
             if local.is_some() {
                 let export_symbol = self.symbols.sym(local).export_symbol;
                 return if export_symbol.is_some() {
@@ -605,7 +612,7 @@ impl<'a> Binder<'a> {
         let declaration_symbol = self.node_symbol(container);
         if declaration_symbol.is_some() {
             let exports = self.symbols.sym(declaration_symbol).exports;
-            return self.symbols.get(exports, name);
+            return self.symbols.get_text(&self.ast.names, exports, name);
         }
         SymbolId::NIL
     }
@@ -844,11 +851,6 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// `eval` and `arguments`, interned once for `is_eval_or_arguments_identifier`.
-static EVAL_NAME: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name::from("eval"));
-static ARGUMENTS_NAME: std::sync::LazyLock<Name> =
-    std::sync::LazyLock::new(|| Name::from("arguments"));
-
 // Go: binder/binder.go:1449 isEvalOrArgumentsIdentifier
 // PERF: U1 (a). Compares name ids (`Node::text_is`), with no text load.
 // PERF: binderview1. A published identifier reads its name once for both
@@ -856,8 +858,8 @@ static ARGUMENTS_NAME: std::sync::LazyLock<Name> =
 pub fn is_eval_or_arguments_identifier(ast: &Ast, node: Node) -> bool {
     if is_identifier(ast, node) {
         return match frozen_store_text_name(ast, node) {
-            Some(name) => name == *EVAL_NAME || name == *ARGUMENTS_NAME,
-            None => node.text_is(ast, &EVAL_NAME) || node.text_is(ast, &ARGUMENTS_NAME),
+            Some(name) => name == Name::EVAL || name == Name::ARGUMENTS,
+            None => node.text_is(ast, &Name::EVAL) || node.text_is(ast, &Name::ARGUMENTS),
         };
     }
     false

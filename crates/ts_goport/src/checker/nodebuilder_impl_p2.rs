@@ -292,9 +292,7 @@ impl<'a> Checker<'a> {
                     if !parent_chain.is_empty() {
                         let exports = self.sym(parent).exports;
                         if exports.is_some() {
-                            let exported = self
-                                .symbols
-                                .get(exports, INTERNAL_SYMBOL_NAME_EXPORT_EQUALS);
+                            let exported = self.symbols.get(exports, &Name::EXPORT_EQUALS);
                             if exported.is_some()
                                 && self
                                     .get_symbol_if_same_reference(exported, symbol)
@@ -444,7 +442,9 @@ impl<'a> Checker<'a> {
                     import_attributes_type,
                 };
             }
-            if let Some(specifier) = try_get_ambient_module_name_from_symbol_name(&symbol_name) {
+            if let Some(specifier) =
+                try_get_ambient_module_name_from_symbol_name(self.ast.names.text(&symbol_name))
+            {
                 return ModuleSpecifierResult {
                     specifier: specifier.to_string(),
                     import_attributes_type: TypeId::NIL,
@@ -453,7 +453,9 @@ impl<'a> Checker<'a> {
         }
         let enclosing_file = nb_enclosing_file(b);
         if enclosing_file.is_nil() {
-            if let Some(specifier) = try_get_ambient_module_name_from_symbol_name(&symbol_name) {
+            if let Some(specifier) =
+                try_get_ambient_module_name_from_symbol_name(self.ast.names.text(&symbol_name))
+            {
                 return ModuleSpecifierResult {
                     specifier: specifier.to_string(),
                     import_attributes_type: TypeId::NIL,
@@ -619,7 +621,10 @@ impl<'a> Checker<'a> {
         // PORT: Go `strings.Compare` on the names; the port form compares the
         // same way for these names.
         crate::gostd::slices::stable_sort_by(&mut properties, |&x, &y| {
-            self.sym(x).name.as_str().cmp(self.sym(y).name.as_str())
+            self.ast
+                .names
+                .text(&self.sym(x).name)
+                .cmp(self.ast.names.text(&self.sym(y).name))
         });
         let e = nb_e(b);
         let f = &e.factory;
@@ -639,7 +644,7 @@ impl<'a> Checker<'a> {
             ); // `"resolution-mode": "value"`
         }
         for property in properties {
-            let name = self.sym(property).name.as_str().to_string();
+            let name = self.ast.names.text(&self.sym(property).name).to_string();
             let property_type = self.get_type_of_symbol(property);
             if !self
                 .ty(property_type)
@@ -929,7 +934,7 @@ impl<'a> Checker<'a> {
             if nb_flags(b).intersects(NodeBuilderFlags::GENERATE_NAMES_FOR_SHADOWED_TYPE_PARAMS)
                 && self.is_homomorphic_mapped_type_with_non_homomorphic_instantiation(t)
             {
-                let new_symbol = self.new_symbol(SymbolFlags::TYPE_PARAMETER, "T");
+                let new_symbol = self.new_symbol(SymbolFlags::TYPE_PARAMETER, Name::T);
                 let new_constraint_param = self.new_type_parameter(new_symbol);
                 let name = self.type_parameter_to_name(b, new_constraint_param);
                 let target = self.ty(t).target();
@@ -953,7 +958,7 @@ impl<'a> Checker<'a> {
                 .new_type_operator_node(SyntaxKind::KeyOfKeyword, index_target);
         } else if needs_modifier_preserving_wrapper {
             // So, step 1: new type variable
-            let new_symbol = self.new_symbol(SymbolFlags::TYPE_PARAMETER, "T");
+            let new_symbol = self.new_symbol(SymbolFlags::TYPE_PARAMETER, Name::T);
             let new_param = self.new_type_parameter(new_symbol);
             let name = self.type_parameter_to_name(b, new_param);
             new_type_variable = e.factory.new_type_reference_node(name, NodeList::NIL);
@@ -1271,7 +1276,7 @@ impl<'a> Checker<'a> {
             parameter_type_node,
             Node::NIL, // initializer
         );
-        let name_len = go_len(&self.sym(parameter_symbol).name) as i32;
+        let name_len = go_len(self.ast.names.text(&self.sym(parameter_symbol).name)) as i32;
         nb_add_approximate_length(b, name_len + 3);
         parameter_node
     }
@@ -1285,7 +1290,7 @@ impl<'a> Checker<'a> {
     ) -> Node {
         if parameter_declaration.is_nil() || parameter_declaration.name(self.ast).is_nil() {
             let name = self.sym(parameter_symbol).name.clone();
-            return self.nb_new_identifier(b, &name, parameter_symbol);
+            return self.nb_new_identifier(b, self.ast.names.text(&name), parameter_symbol);
         }
 
         let name = parameter_declaration.name(self.ast);
@@ -1785,8 +1790,11 @@ impl<'a> Checker<'a> {
             } else {
                 CheckFlags::NONE
             };
-            let symbol =
-                self.new_symbol_ex(SymbolFlags::FUNCTION_SCOPED_VARIABLE, &name, check_flags);
+            let symbol = self.new_symbol_ex(
+                SymbolFlags::FUNCTION_SCOPED_VARIABLE,
+                self.ast.names.intern(&name),
+                check_flags,
+            );
             let resolved_type = if flags.intersects(ElementFlags::REST) {
                 self.create_array_type(t)
             } else {

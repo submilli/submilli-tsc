@@ -6,7 +6,7 @@
 //!
 //! Runes follow scanner_p1.rs: Go `rune` is `i32`, and `rune_to_char` maps
 //! one to a `char` for the `stringutil` predicates. The token value is set
-//! through `set_token_value` (interned `&'static str`, see scanner_p1.rs).
+//! through `set_token_value` (a text of `Scanner::names`, see scanner_p1.rs).
 
 use crate::frontend::prelude::*;
 use std::borrow::Cow;
@@ -15,8 +15,7 @@ use crate::scanner_util::push_js_string_rune;
 
 use super::scanner_p1::{
     EscapeSequenceScanningFlags, IdentifierVariant, RUNE_SELF, Scanner, TEXT_TO_KEYWORD,
-    intern_token_value, rune_to_char, rune_to_string, utf8_decode_last_rune_in_string,
-    utf8_decode_rune_in_string,
+    rune_to_char, rune_to_string, utf8_decode_last_rune_in_string, utf8_decode_rune_in_string,
 };
 
 /// Go `strconv.ParseInt(s, base, bitSize)` with the error ignored, as the
@@ -660,7 +659,7 @@ impl<'a> Scanner<'a> {
             }
             self.scanner_state.pos += 1;
         }
-        intern_token_value(&go_value(&sb))
+        self.names.stored_text(&go_value(&sb))
     }
 
     /// The string value `text[from..to]`: the source slice in the value form,
@@ -673,7 +672,7 @@ impl<'a> Scanner<'a> {
         }
         match go_value(&self.text[from..to]) {
             Cow::Borrowed(_) => self.text_token_value(from, to),
-            Cow::Owned(value) => intern_token_value(&value),
+            Cow::Owned(value) => self.names.stored_text(&value),
         }
     }
 
@@ -1352,7 +1351,7 @@ impl<'a> Scanner<'a> {
         min_count: i32,
         scan_as_many_as_possible: bool,
         can_have_separators: bool,
-    ) -> &'static str {
+    ) -> &'a str {
         let mut digit_count = 0;
         let start = self.scanner_state.pos;
         let mut allow_separator = false;
@@ -1415,7 +1414,7 @@ impl<'a> Scanner<'a> {
                 digits = digits.replace('_', "");
             }
             digits = digits.to_ascii_lowercase(); // standardize hex literals to lowercase
-            let digits = intern_token_value(&digits);
+            let digits = self.names.stored_text(&digits);
             self.hex_digit_cache.insert(original.into(), digits);
             digits
         }
@@ -1498,7 +1497,7 @@ impl<'a> Scanner<'a> {
         } else {
             // Go: `if tokenValue == s.tokenValue { tokenValue = s.tokenValue }`
             // only shares the string memory; the value is the same.
-            let value = intern_token_value(&js_number_string(token_value));
+            let value = self.names.stored_text(&js_number_string(token_value));
             self.number_cache.insert(token_value, value);
             self.scanner_state.token_value = value;
         }
@@ -1560,6 +1559,7 @@ mod tests {
         names.push("\u{e9}t\u{e9}".to_string());
         names.push("9lives".to_string());
         let stops = ["", " ", "(", "\\u0061", "\u{e9}", "\u{2028}", "-x", "#"];
+        let interner = crate::core::Names::new();
         let mut taken = 0;
         for name in &names {
             for stop in stops {
@@ -1570,7 +1570,7 @@ mod tests {
                         if end < pad as i32 {
                             continue;
                         }
-                        let mut fast = new_scanner();
+                        let mut fast = new_scanner(&interner);
                         fast.set_text(&text);
                         fast.end = end;
                         fast.scanner_state.pos = pad as i32;
@@ -1579,7 +1579,7 @@ mod tests {
                             continue;
                         };
                         taken += 1;
-                        let mut slow = new_scanner();
+                        let mut slow = new_scanner(&interner);
                         slow.set_text(&text);
                         slow.end = end;
                         slow.scanner_state.pos = pad as i32;

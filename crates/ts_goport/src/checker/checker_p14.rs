@@ -869,7 +869,8 @@ impl<'a> Checker<'a> {
             let expr_type = self.get_literal_type_from_property_name(name);
             if self.is_type_usable_as_property_name(expr_type) {
                 let text = self.get_property_name_from_type(expr_type);
-                let prop = self.get_property_of_type(object_literal_type, &text);
+                let prop =
+                    self.get_property_of_type(object_literal_type, &self.ast.names.intern(&text));
                 if prop.is_some() {
                     self.mark_property_as_referenced(prop, property, right_is_this);
                     self.check_property_accessibility(
@@ -1241,7 +1242,7 @@ impl<'a> Checker<'a> {
                     && self.maybe_type_of_kind(right_type, TypeFlags::UNDEFINED)
                 {
                     let expr_type = self.get_type_of_expression(left.expression(self.ast));
-                    let target = self.get_type_of_property_of_type(expr_type, left.name(self.ast).text(self.ast));
+                    let target = self.get_type_of_property_of_type(expr_type, &self.ast.names.intern(left.name(self.ast).text(self.ast)));
                     if self.is_exact_optional_property_mismatch(right_type, target) {
                         head_message = Some(diag::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target);
                     }

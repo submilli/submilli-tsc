@@ -262,7 +262,11 @@ impl<'a> Checker<'a> {
                 let left_symbol = self.ty(left_type).symbol;
                 if left_symbol == self.global_this_symbol {
                     let global_exports = self.sym(self.global_this_symbol).exports;
-                    let global_symbol = self.symbols.get(global_exports, right.text(self.ast));
+                    let global_symbol = self.symbols.get_text(
+                        &self.ast.names,
+                        global_exports,
+                        right.text(self.ast),
+                    );
                     if global_symbol.is_some()
                         && self
                             .sym(global_symbol)
@@ -618,12 +622,12 @@ impl<'a> Checker<'a> {
             let symbol = containing_class.symbol(self.ast);
             let name = self.private_identifier_symbol_name(symbol, prop_name);
             let members = self.sym(symbol).members;
-            let prop = self.symbols.get(members, &name);
+            let prop = self.symbols.get_text(&self.ast.names, members, &name);
             if prop.is_some() {
                 return prop;
             }
             let exports = self.sym(symbol).exports;
-            let prop = self.symbols.get(exports, &name);
+            let prop = self.symbols.get_text(&self.ast.names, exports, &name);
             if prop.is_some() {
                 return prop;
             }
@@ -739,10 +743,9 @@ impl<'a> Checker<'a> {
             && !containing_flags.intersects(TypeFlags::PRIMITIVE)
         {
             let types = self.ty(containing_type).types_list();
+            let prop_key = self.ast.names.intern(prop_node.text(self.ast));
             for subtype in types {
-                if self
-                    .get_property_of_type(subtype, prop_node.text(self.ast))
-                    .is_nil()
+                if self.get_property_of_type(subtype, &prop_key).is_nil()
                     && self
                         .get_applicable_index_info_for_name(subtype, prop_node.text(self.ast))
                         .is_nil()
@@ -774,7 +777,10 @@ impl<'a> Checker<'a> {
             let promised_type = self.get_promised_type_of_promise(containing_type);
             if promised_type.is_some()
                 && self
-                    .get_property_of_type(promised_type, prop_node.text(self.ast))
+                    .get_property_of_type(
+                        promised_type,
+                        &self.ast.names.intern(prop_node.text(self.ast)),
+                    )
                     .is_some()
             {
                 let prop_name = declaration_name_to_string(self.ast, prop_node);
@@ -867,7 +873,9 @@ impl<'a> Checker<'a> {
         let container = self.ty(apparent_type).symbol;
         if container.is_some() {
             let feature_map = get_feature_map();
-            if let Some(type_features) = feature_map.get(self.sym(container).name.as_str()) {
+            if let Some(type_features) =
+                feature_map.get(self.ast.names.text(&self.sym(container).name))
+            {
                 for entry in type_features.iter() {
                     if entry.props.iter().any(|p| *p == missing_property) {
                         return entry.lib.to_string();
@@ -975,7 +983,7 @@ impl<'a> Checker<'a> {
         if symbol.is_nil() {
             return false;
         }
-        let name = self.sym(symbol).name.as_str();
+        let name = self.ast.names.text(&self.sym(symbol).name);
         name == "EventTarget"
             || name == "Node"
             || name == "Element"

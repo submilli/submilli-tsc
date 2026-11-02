@@ -293,7 +293,7 @@ impl<'a> NodeFactory<'a> {
     // absolute: Go `opts.FileName` is a `RootedFilePath` now.
     pub fn new_source_file(
         &self,
-        file_name: &'static str,
+        file_name: &str,
         path: &str,
         text: impl Into<FileText>,
         statements: NodeList,
@@ -311,7 +311,7 @@ impl<'a> NodeFactory<'a> {
                 self.ast,
                 node,
                 SyntheticSourceFileData {
-                    file_name,
+                    file_name: self.ast.names.intern(file_name),
                     path: path.to_string(),
                     text: text.into(),
                     ..Default::default()
@@ -333,7 +333,11 @@ impl<'a> NodeFactory<'a> {
     ) -> Node {
         let (file_name, path, text) = if is_synthetic_node(node) {
             with_synthetic_source_file(self.ast, node, |d| {
-                (d.file_name, d.path.clone(), d.text.clone())
+                (
+                    self.ast.names.text(&d.file_name),
+                    d.path.clone(),
+                    d.text.clone(),
+                )
             })
         } else {
             (

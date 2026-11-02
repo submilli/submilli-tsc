@@ -192,22 +192,10 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:2243 getSymbol
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_symbol<'t>(
+    pub fn get_symbol(
         &mut self,
         symbols: SymbolTable,
-        name: impl Into<TableKey<'t>>,
-        meaning: SymbolFlags,
-    ) -> SymbolId {
-        self.get_symbol_key(symbols, name.into(), meaning)
-    }
-
-    /// `get_symbol` by a `TableKey`. `NameResolver` passes an interned
-    /// `TableKey::Name`, which finds the entry by id with no text compare.
-    pub fn get_symbol_key(
-        &mut self,
-        symbols: SymbolTable,
-        name: TableKey<'_>,
+        name: &Name,
         meaning: SymbolFlags,
     ) -> SymbolId {
         if meaning.intersects(SymbolFlags::ALL) {
@@ -727,7 +715,7 @@ impl<'a> Checker<'a> {
                     let mut t = TypeId::NIL;
                     if self.sym(symbol).flags.intersects(SymbolFlags::VALUE) {
                         let symbol_type = self.get_type_of_symbol(symbol);
-                        let proto = self.get_property_of_type(symbol_type, "prototype");
+                        let proto = self.get_property_of_type(symbol_type, &Name::PROTOTYPE);
                         if proto.is_some() {
                             t = self.get_type_of_symbol(proto);
                         }
@@ -735,7 +723,10 @@ impl<'a> Checker<'a> {
                     if t.is_nil() {
                         t = self.get_declared_type_of_symbol(symbol);
                     }
-                    return self.get_property_of_type(t, name.right(self.ast).text(self.ast));
+                    return self.get_property_of_type(
+                        t,
+                        &self.ast.names.intern(name.right(self.ast).text(self.ast)),
+                    );
                 }
             }
         }

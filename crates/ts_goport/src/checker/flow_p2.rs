@@ -12,7 +12,7 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:966 getInstanceType
     pub fn get_instance_type(&mut self, constructor_type: TypeId) -> TypeId {
         let prototype_property_type =
-            self.get_type_of_property_of_type(constructor_type, "prototype");
+            self.get_type_of_property_of_type(constructor_type, &Name::PROTOTYPE);
         if prototype_property_type.is_some() && !self.is_type_any(prototype_property_type) {
             return prototype_property_type;
         }
@@ -111,7 +111,7 @@ impl<'a> Checker<'a> {
                 || self.sym(prop).check_flags.intersects(CheckFlags::PARTIAL)
                 || assume_true;
         }
-        self.get_applicable_index_info_for_name(t, prop_name)
+        self.get_applicable_index_info_for_name(t, self.ast.names.text(prop_name))
             .is_some()
             || !assume_true
     }
@@ -455,7 +455,9 @@ impl<'a> Checker<'a> {
     ) -> TypeId {
         if data.clause_start < data.clause_end && self.ty(t).flags.intersects(TypeFlags::UNION) {
             let (accessed_name, _) = self.get_accessed_property_name(access);
-            if !accessed_name.is_empty() && self.get_key_property_name(t) == accessed_name {
+            if !accessed_name.is_empty()
+                && self.get_key_property_name(t) == self.ast.names.text(&accessed_name)
+            {
                 let clause_types: Vec<TypeId> = self.get_switch_clause_types(data.switch_statement)
                     [data.clause_start as usize..data.clause_end as usize]
                     .to_vec();
@@ -1637,7 +1639,7 @@ impl<'a> Checker<'a> {
                         return false;
                     }
                     b.write_byte(b'.');
-                    b.write_string(&prop_name);
+                    b.write_string(self.ast.names.text(&prop_name));
                     return true;
                 }
                 if is_element_access_expression(self.ast, node)
@@ -1681,20 +1683,20 @@ impl<'a> Checker<'a> {
 
     // Go: checker/flow.go:1727 getAccessedPropertyName
     // PERF: namekeys1. Returns the interned `Name` of Go's string, so the
-    // callers look properties up by id (`TableKey::Name`) and compare names
-    // by id. A property access reads the name that its store node keeps
-    // (`text_name`); other names are interned here.
+    // callers look properties up by id and compare names by id. A property
+    // access reads the name that its store node keeps (`text_name`); other
+    // names are interned here.
     pub fn get_accessed_property_name(&mut self, access: Node) -> (Name, bool) {
         if is_property_access_expression(self.ast, access) {
             return (access.name(self.ast).text_name(self.ast), true);
         }
         if is_element_access_expression(self.ast, access) {
             let (name, ok) = self.try_get_element_access_expression_name(access);
-            return (Name::from(name.as_ref()), ok);
+            return (self.ast.names.intern(name.as_ref()), ok);
         }
         if is_binding_element(self.ast, access) {
             let (name, ok) = self.get_destructuring_property_name(access);
-            return (Name::from(name.as_ref()), ok);
+            return (self.ast.names.intern(name.as_ref()), ok);
         }
         if is_parameter_declaration(self.ast, access) {
             let index = access
@@ -1704,7 +1706,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .position(|&p| p == access)
                 .map_or(-1, |i| i as i32);
-            return (Name::from(index.to_string()), true);
+            return (self.ast.names.intern(&index.to_string()), true);
         }
         (Name::default(), false)
     }

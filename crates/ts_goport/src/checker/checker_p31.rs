@@ -397,7 +397,7 @@ impl<'a> Checker<'a> {
                 property = self.create_symbol_with_type(property, updated);
             }
             let name = self.sym(property).name.clone();
-            self.symbols.set(members, name, property);
+            self.symbols.set(members, &name, property);
         }
         members
     }
@@ -597,7 +597,10 @@ impl<'a> Checker<'a> {
                     );
                 }
             } else {
-                prop = self.get_property_of_type(apparent_type, right.text(self.ast));
+                prop = self.get_property_of_type(
+                    apparent_type,
+                    &self.ast.names.intern(right.text(self.ast)),
+                );
             }
         }
         if !(prop.is_some()
@@ -916,7 +919,7 @@ impl<'a> Checker<'a> {
         if self.all_types_assignable_to_kind(base, TypeFlags::PRIMITIVE | TypeFlags::NEVER) {
             return TypeId::NIL;
         }
-        let then_function = self.get_type_of_property_of_type(t, "then");
+        let then_function = self.get_type_of_property_of_type(t, &Name::THEN);
         // TODO: GH#18217
         if self.is_type_any(then_function) {
             return TypeId::NIL;

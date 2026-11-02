@@ -1257,14 +1257,14 @@ pub fn get_shebang(text: &str) -> String {
 // Go: scanner/scanner.go:2515 ScanTokenAtPosition
 pub fn scan_token_at_position(ast: &Ast, source_file: Node, pos: i32) -> SyntaxKind {
     let sf_text = source_file_text(ast, source_file);
-    let s = get_scanner_for_source_file(&sf_text, pos);
+    let s = get_scanner_for_source_file(&ast.names, &sf_text, pos);
     s.token()
 }
 
 // Go: scanner/scanner.go:2520 GetRangeOfTokenAtPosition
 pub fn get_range_of_token_at_position(ast: &Ast, source_file: Node, pos: i32) -> TextRange {
     let sf_text = source_file_text(ast, source_file);
-    let s = get_scanner_for_source_file(&sf_text, pos);
+    let s = get_scanner_for_source_file(&ast.names, &sf_text, pos);
     TextRange::new(s.token_start(), s.token_end())
 }
 
@@ -1388,7 +1388,7 @@ pub fn get_error_range_for_node(ast: &Ast, source_file: Node, node: Node) -> Tex
         }
         SyntaxKind::Constructor => {
             let sf_text = source_file_text(ast, source_file);
-            let mut scanner = get_scanner_for_source_file(&sf_text, node.pos(ast));
+            let mut scanner = get_scanner_for_source_file(&ast.names, &sf_text, node.pos(ast));
             let start = scanner.token_start();
             while scanner.token() != SyntaxKind::ConstructorKeyword
                 && scanner.token() != SyntaxKind::StringLiteral

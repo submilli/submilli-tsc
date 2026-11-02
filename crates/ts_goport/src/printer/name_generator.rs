@@ -690,7 +690,7 @@ fn is_unique_local_name(
         let locals = node.locals(ast);
         if locals.is_some() {
             // We conservatively include alias symbols to cover cases where they're emitted as locals
-            let local = symbols.get(locals, name);
+            let local = symbols.get_text(&ast.names, locals, name);
             if local.is_some()
                 && symbols
                     .sym(local)

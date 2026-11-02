@@ -128,14 +128,14 @@ impl<'a> Checker<'a> {
             .flags
             .intersects(TypeFlags::UNION_OR_INTERSECTION)
         {
-            self.get_property_of_union_or_intersection_type_key(t, TableKey::Name(name), false)
+            self.get_property_of_union_or_intersection_type(t, name, false)
         } else {
-            self.get_property_of_object_type_key(t, TableKey::Name(name))
+            self.get_property_of_object_type(t, name)
         };
         if prop.is_some() {
             return self.get_type_of_symbol(prop);
         }
-        let index_info = self.get_applicable_index_info_for_name(t, name);
+        let index_info = self.get_applicable_index_info_for_name(t, self.ast.names.text(name));
         if index_info.is_some() {
             return self.index_info(index_info).value_type;
         }

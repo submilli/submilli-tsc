@@ -806,14 +806,17 @@ impl<'a> Checker<'a> {
                         let t = self.get_type_of_symbol(merged_resolved_symbol);
                         symbol_from_variable = self.get_property_of_type_ex(
                             t,
-                            current.text(self.ast),
+                            &self.ast.names.intern(current.text(self.ast)),
                             false, /*skipObjectFunctionPropertyAugment*/
                             true,  /*includeTypeOnlyMembers*/
                         );
                     } else {
                         let exports = self.get_exports_of_symbol(merged_resolved_symbol);
-                        symbol_from_module =
-                            self.get_symbol(exports, current.text(self.ast), meaning);
+                        symbol_from_module = self.get_symbol(
+                            exports,
+                            &self.ast.names.intern(current.text(self.ast)),
+                            meaning,
+                        );
                     }
                     let next = if symbol_from_module.is_some() {
                         symbol_from_module
@@ -922,10 +925,10 @@ impl<'a> Checker<'a> {
     pub fn get_global_import_meta_expression_type(&mut self) -> TypeId {
         if self.deferred_global_import_meta_expression_type.is_nil() {
             // Create a synthetic type `ImportMetaExpression { meta: MetaProperty }`
-            let symbol = self.new_symbol(SymbolFlags::NONE, "ImportMetaExpression");
+            let symbol = self.new_symbol(SymbolFlags::NONE, Name::IMPORT_META_EXPRESSION);
             let import_meta_type = (self.get_global_import_meta_type.clone())(self);
             let meta_property_symbol =
-                self.new_symbol_ex(SymbolFlags::PROPERTY, "meta", CheckFlags::READONLY);
+                self.new_symbol_ex(SymbolFlags::PROPERTY, Name::META, CheckFlags::READONLY);
             self.sym_mut(meta_property_symbol).parent = symbol;
             self.value_symbol_links
                 .get_by_id(&self.symbols, meta_property_symbol)
@@ -1107,20 +1110,24 @@ impl<'a> Checker<'a> {
                     } else {
                         CheckFlags::NONE
                     };
-                    let property = self.new_symbol_ex(symbol_flags, &i.to_string(), check_flags);
+                    let property = self.new_symbol_ex(
+                        symbol_flags,
+                        self.ast.names.intern(&i.to_string()),
+                        check_flags,
+                    );
                     self.value_symbol_links
                         .get_by_id(&self.symbols, property)
                         .resolved_type = type_parameter;
                     // c.valueSymbolLinks.get(property).tupleLabelDeclaration = elementInfos[i].labeledDeclaration
                     let name = self.sym(property).name.clone();
-                    self.symbols.set(members, name, property);
+                    self.symbols.set(members, &name, property);
                 }
             }
         }
         let fixed_length = self.symbols.len(members) as i32;
         let length_symbol = self.new_symbol_ex(
             SymbolFlags::PROPERTY,
-            "length",
+            Name::LENGTH,
             if readonly {
                 CheckFlags::READONLY
             } else {
@@ -1143,7 +1150,7 @@ impl<'a> Checker<'a> {
                 .resolved_type = union;
         }
         let length_name = self.sym(length_symbol).name.clone();
-        self.symbols.set(members, length_name, length_symbol);
+        self.symbols.set(members, &length_name, length_symbol);
         let t = self.new_object_type(ObjectFlags::TUPLE | ObjectFlags::REFERENCE, SymbolId::NIL);
         let this_type = self.new_type_parameter(SymbolId::NIL);
         {

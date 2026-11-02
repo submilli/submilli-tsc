@@ -92,7 +92,7 @@ impl NodeHeader {
 #[derive(Default)]
 struct FileStore {
     /// The interned name of the file.
-    file_name: &'static str,
+    file_name: Name,
     /// The file text, which the store shares with its parse and program inputs.
     text: FileText,
     /// AST node records, step 1: the `NodeRecord` of every slot, pushed when
@@ -1268,7 +1268,7 @@ struct BlockFile {
     // hash lookup per read.
     subtree_facts: OnceCell<Box<[Cell<u32>]>>,
     /// Go `file.FileName()`, interned.
-    file_name: &'static str,
+    file_name: Name,
     /// Go `file.Text()`.
     text: FileText,
     /// Go `SourceFile.ECMALineMap()`, computed on first use.
@@ -1314,6 +1314,8 @@ pub struct Ast {
     pub(crate) caches: FileCaches,
     /// The nodes that the factories make (`ast::synthetic`).
     pub(super) synthetic: RefCell<crate::ast::synthetic::SyntheticArena>,
+    /// The interner: the text of every `Name` of this `Ast`.
+    pub names: crate::core::Names,
     /// The last node id given (Go `nextNodeId`). A node id goes into the name
     /// of a pattern module with attributes (`pattern@<id>`), so ids count from
     /// the start in each program.
@@ -1343,7 +1345,7 @@ pub(crate) struct FileCaches {
     /// Go `SourceFile.identifiers` of a parsed file.
     pub(crate) identifier_sets: NodeCache<Rc<FxHashSet<String>>>,
     /// Go `Node.Text()` results that Go builds with string concatenation.
-    pub(crate) joined_text: NodeCache<&'static str>,
+    pub(crate) joined_text: NodeCache<Name>,
     /// Go `node.id`, given at the first request.
     pub(crate) node_ids: NodeCache<u64>,
 }
@@ -1430,6 +1432,7 @@ impl Ast {
             files: OnceCell::new(),
             caches: FileCaches::default(),
             synthetic: RefCell::new(crate::ast::synthetic::SyntheticArena::new()),
+            names: crate::core::Names::new(),
             node_id: Cell::new(0),
         }
     }
@@ -1577,8 +1580,13 @@ fn with_slot_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut FileStore, usize) ->
 
 /// Makes the store of the next parsed file and returns its file id. Ids
 /// follow parse order. The store owns its astdata nodes (`OwnedAst`).
-pub fn new_file_store(ast: &Ast, file_name: &'static str, text: impl Into<FileText>) -> usize {
-    let mut store = FileStore::new(file_name, text.into());
+pub fn new_file_store(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> usize {
+    let is_declaration_file = crate::frontend::tspath::is_declaration_file_name(file_name);
+    let mut store = FileStore::new(
+        ast.names.intern(file_name),
+        is_declaration_file,
+        text.into(),
+    );
     store.idents = ast.build.idents.take();
     match ast.build.push(store) {
         Some(file) => file,
@@ -1601,8 +1609,8 @@ const STORE_TEXT_BYTES_PER_SLOT: usize = 12;
 const SOURCE_TEXT_BYTES_PER_SLOT: usize = 6;
 
 impl FileStore {
-    fn new(file_name: &'static str, text: FileText) -> Self {
-        let bytes_per_slot = if crate::frontend::tspath::is_declaration_file_name(file_name) {
+    fn new(file_name: Name, is_declaration_file: bool, text: FileText) -> Self {
+        let bytes_per_slot = if is_declaration_file {
             STORE_TEXT_BYTES_PER_SLOT
         } else {
             SOURCE_TEXT_BYTES_PER_SLOT
@@ -1645,6 +1653,7 @@ impl FileStore {
     #[inline]
     fn slot_text_name(
         &mut self,
+        names: &crate::core::Names,
         kind: SyntaxKind,
         data: NodeData<'_>,
         text: Option<&str>,
@@ -1653,7 +1662,7 @@ impl FileStore {
             return (Name::default(), false);
         }
         let idents = self.idents.get_or_insert_with(Box::default);
-        identifier_name(idents, text.unwrap_or_else(|| identifier_text(data)))
+        identifier_name(names, idents, text.unwrap_or_else(|| identifier_text(data)))
     }
 
     /// The record, kind, kids and link vectors have one entry per slot.
@@ -1754,14 +1763,14 @@ impl FileStore {
     }
 }
 
-/// The process-wide intern of identifier text `text` (`Name::from`) and Go
+/// The name of identifier text `text` in `names` and Go
 /// `scanner.GetIdentifierToken(text) != KindIdentifier`, through the
-/// cache `names` of the `Ast` (`FileStore::idents`).
+/// cache `idents` of the `Ast` (`FileStore::idents`).
 // Port only: Go stopped interning parser texts (`internIdentifier`) in
 // tsgo#4731.
 // PERF: storefast1: the cache lives for the `Ast`, not for one file, so
-// the process-wide intern (a shard `Mutex`) and the keyword lookup run once
-// per distinct text of the program, not of each file. identparse1: a hit
+// the intern and the keyword lookup run once per distinct text of the
+// program, not of each file. identparse1: a hit
 // reads the text bytes (`IdentKey`) and one set of a table that keeps the
 // recent texts (`IdentNames`), with no text hash and no full clear (VS Code
 // parse: 0.42 M to 0.33 M interns for 6.6 M identifiers). Only a miss
@@ -1773,19 +1782,23 @@ impl FileStore {
 // saves no registers. A longer text and a miss go to `identifier_name_slow`
 // (VS Code load: 70 instructions per call, 93% first-way hits, 5% misses).
 #[inline(never)]
-fn identifier_name(names: &mut IdentNames, text: &str) -> (Name, bool) {
-    // `Name::from("")` is `Name::default()`, and "" is no keyword. Only a
+fn identifier_name(
+    names: &crate::core::Names,
+    idents: &mut IdentNames,
+    text: &str,
+) -> (Name, bool) {
+    // The name of "" is `Name::default()`, and "" is no keyword. Only a
     // missing identifier has no text.
     if text.is_empty() {
         return (Name::default(), false);
     }
     let key = IdentKey::new(text.as_bytes());
     if key.len <= IdentKey::WHOLE
-        && let Some(found) = names.find_whole(key)
+        && let Some(found) = idents.find_whole(key)
     {
         return found;
     }
-    identifier_name_slow(names, text)
+    identifier_name_slow(names, idents, text)
 }
 
 /// `identifier_name` of a text that `IdentNames::find_whole` did not find:
@@ -1797,24 +1810,30 @@ fn identifier_name(names: &mut IdentNames, text: &str) -> (Name, bool) {
 // the misses.
 #[cold]
 #[inline(never)]
-fn identifier_name_slow(names: &mut IdentNames, text: &str) -> (Name, bool) {
+fn identifier_name_slow(
+    names: &crate::core::Names,
+    idents: &mut IdentNames,
+    text: &str,
+) -> (Name, bool) {
     let key = IdentKey::new(text.as_bytes());
     if key.len > IdentKey::WHOLE
-        && let Some(found) = names.find_long(key, text)
+        && let Some(found) = idents.find_long(names, key, text)
     {
         return found;
     }
-    let found = intern_identifier(text);
-    names.insert(key, found.0.id(), found.1);
+    let found = intern_identifier(names, text);
+    idents.insert(key, found.0.id(), found.1);
     found
 }
 
 /// `identifier_name` of a text that is not in the cache.
 #[cold]
 #[inline(never)]
-fn intern_identifier(text: &str) -> (Name, bool) {
-    let (name, _) = Name::intern_hashed(text, Name::text_hash(text));
-    (name, get_identifier_token(text) != SyntaxKind::Identifier)
+fn intern_identifier(names: &crate::core::Names, text: &str) -> (Name, bool) {
+    (
+        names.intern(text),
+        get_identifier_token(text) != SyntaxKind::Identifier,
+    )
 }
 
 /// An identifier text as `IdentNames` compares it: its length and up to 24
@@ -1899,8 +1918,8 @@ impl IdentEntry {
     /// text is compared too, so this is right for a text of any length
     /// (`holds_key` is enough for at most `IdentKey::WHOLE` bytes).
     #[inline]
-    fn holds(&self, key: IdentKey, text: &str) -> bool {
-        self.holds_key(key) && Name::from_id(self.id).as_str() == text
+    fn holds(&self, names: &crate::core::Names, key: IdentKey, text: &str) -> bool {
+        self.holds_key(key) && names.text(&Name::from_id(self.id)) == text
     }
 
     /// True when this entry has the key `key`: it holds the text of `key`
@@ -1966,13 +1985,18 @@ impl IdentNames {
     /// For a text over `IdentKey::WHOLE` bytes: a shorter one uses
     /// `find_whole`, which compares no text.
     #[inline]
-    fn find_long(&mut self, key: IdentKey, text: &str) -> Option<(Name, bool)> {
+    fn find_long(
+        &mut self,
+        names: &crate::core::Names,
+        key: IdentKey,
+        text: &str,
+    ) -> Option<(Name, bool)> {
         let set = self.sets.get_mut((key.set_hash() >> self.shift) as usize)?;
         let [first, second] = &mut set.0;
-        if first.holds(key, text) {
+        if first.holds(names, key, text) {
             return Some(first.value());
         }
-        if second.holds(key, text) {
+        if second.holds(names, key, text) {
             std::mem::swap(first, second);
             return Some(first.value());
         }
@@ -2656,7 +2680,13 @@ pub fn is_store_node(ast: &Ast, n: Node) -> bool {
 
 /// Go `file.FileName()` of a store file.
 #[must_use]
-pub fn file_store_file_name(ast: &Ast, file: usize) -> &'static str {
+pub fn file_store_file_name(ast: &Ast, file: usize) -> &str {
+    ast.names.text(&file_store_name(ast, file))
+}
+
+/// `file_store_file_name` as the `Name`.
+#[must_use]
+pub fn file_store_name(ast: &Ast, file: usize) -> Name {
     match file_block(ast, file) {
         Some(block) => block.file.file_name,
         None => with_store(ast, file, |s| s.file_name),
@@ -2770,15 +2800,15 @@ pub fn is_file_store_before_program(ast: &Ast, file: usize) -> bool {
 /// (`mark_source_file_roots`) and makes the facts that the publish keeps
 /// (`FileStore::facts`).
 pub fn freeze_file_store(ast: &Ast, file: usize) {
-    with_store_mut(ast, file, |s| s.freeze(&ast.build));
+    with_store_mut(ast, file, |s| s.freeze(&ast.build, &ast.names));
 }
 
 impl FileStore {
     /// `freeze_file_store` for this store.
-    fn freeze(&mut self, build: &BuildStores) {
+    fn freeze(&mut self, build: &BuildStores, names: &crate::core::Names) {
         self.end_parse(build);
         self.parser_flags = Some(self.records.iter().map(NodeRecord::flags).collect());
-        self.make_facts();
+        self.make_facts(names);
     }
 
     /// Makes `facts` and the U1 (e) `bind_estimate` from `build_facts`.
@@ -2788,7 +2818,7 @@ impl FileStore {
     // over the records or kinds either, unless a parent in another store or
     // a deprecated tag was written (`BuildFacts`). Debug builds check the
     // result against the pass (`debug_scan_facts`).
-    fn make_facts(&mut self) {
+    fn make_facts(&mut self, names: &crate::core::Names) {
         // `build_facts` is taken, so a second pass would write the facts of
         // an empty store (R202 review).
         assert!(!self.facts_made, "make_facts ran twice on one store");
@@ -2815,7 +2845,7 @@ impl FileStore {
         self.facts_made = true;
         self.bind_estimate = built.counts.estimate();
         #[cfg(debug_assertions)]
-        self.debug_check_kids();
+        self.debug_check_kids(names);
         // R2-5: a link written after the slot was made must have gone
         // through `replace_store_node_data` or the parser's parent writes.
         // The chains are checked against Go `ForEachChild` when the binder
@@ -2862,7 +2892,7 @@ impl FileStore {
     /// - U1 (b): the modifier bits equal the flags of the node's own list.
     /// - The kind fits the node data, and the `NO_NODE` bit agrees with the
     ///   node column.
-    fn debug_check_kids(&self) {
+    fn debug_check_kids(&self, names: &crate::core::Names) {
         for (i, ((record, kids), &kind)) in self
             .records
             .iter()
@@ -2900,12 +2930,12 @@ impl FileStore {
                 let name = kids.text_name(kind);
                 let text = identifier_text(node);
                 assert!(
-                    text.is_empty() || name.as_str() == text,
+                    text.is_empty() || names.text(&name) == text,
                     "U1 (a) name of slot {i} differs from the node data"
                 );
                 assert_eq!(
                     keyword,
-                    get_identifier_token(name.as_str()) != SyntaxKind::Identifier,
+                    get_identifier_token(names.text(&name)) != SyntaxKind::Identifier,
                     "U1 (a) keyword bit of slot {i} differs from the name"
                 );
             } else {
@@ -2933,7 +2963,13 @@ impl FileStore {
     /// The block of this store, which has id `file` (`publish_file_stores`):
     /// drops what only the parse and the loader used, and makes the facts when
     /// `freeze_file_store` did not.
-    fn publish(mut self, build: &BuildStores, file: usize, go_file: GoFile) -> FileBlock {
+    fn publish(
+        mut self,
+        build: &BuildStores,
+        names: &crate::core::Names,
+        file: usize,
+        go_file: GoFile,
+    ) -> FileBlock {
         if !self.frozen {
             // PORT: a store whose parse did not finish (a parse panic).
             self.end_parse(build);
@@ -2946,7 +2982,7 @@ impl FileStore {
             self.root = handle(file, self.root_slot);
         }
         if !self.facts_made {
-            self.make_facts();
+            self.make_facts(names);
         }
         debug_assert_eq!(
             record_resolve(file, NIL_SLOT as usize, &self.records),
@@ -3030,7 +3066,7 @@ pub fn publish_file_stores(ast: &Ast, go_files: Vec<GoFile>) -> Result<(), Strin
         .into_iter()
         .zip(go_files)
         .enumerate()
-        .map(|(file, (store, go_file))| store.publish(&ast.build, file, go_file))
+        .map(|(file, (store, go_file))| store.publish(&ast.build, &ast.names, file, go_file))
         .collect();
     // No parse needs the identifier name cache after this one.
     drop(ast.build.idents.take());
@@ -4967,7 +5003,7 @@ pub fn replace_store_node_data(ast: &Ast, n: Node, data: BoxedData) {
         let modifier_bits =
             super::node::store_node_modifier_bits(kind, view, |m| s.modifier_list_bits(m));
         if !keeps_name {
-            let (name, text_is_keyword) = s.slot_text_name(kind, view, None);
+            let (name, text_is_keyword) = s.slot_text_name(&ast.names, kind, view, None);
             s.records[index].set_bit(NodeRecord::TEXT_IS_KEYWORD, text_is_keyword);
             s.kids[index].set_word(NodeKids::word_of(kind, &name, modifier_bits));
         }
@@ -5052,7 +5088,7 @@ pub fn alloc_store_shared_name_node(ast: &Ast, file: usize, kind: SyntaxKind, te
     with_store_mut(ast, file, |s| {
         assert!(!s.frozen, "cannot create a node in a finished file");
         let index = s.records.len() as u32;
-        let (name, text_is_keyword) = s.slot_text_name(kind, node, Some(text));
+        let (name, text_is_keyword) = s.slot_text_name(&ast.names, kind, node, Some(text));
         s.push_node_header(kind, text_is_keyword);
         s.owned.cell_of.push(NO_CELL);
         s.push_build_columns(kind, name, 0, SlotChildren::NO_FIELDS);
@@ -5096,7 +5132,7 @@ fn alloc_store_boxed_slot(
         let modifier_bits = modifiers.map_or(0, |m| s.modifier_list_bits(m));
         assert!(!s.frozen, "cannot create a node in a finished file");
         let index = s.records.len() as u32;
-        let (name, text_is_keyword) = s.slot_text_name(kind, node.view(), text);
+        let (name, text_is_keyword) = s.slot_text_name(&ast.names, kind, node.view(), text);
         s.push_node_header(kind, text_is_keyword);
         let cell = s.owned.push(node);
         s.owned.cell_of.push(cell);
@@ -5604,9 +5640,9 @@ mod tests {
 
         with_store(ast, file, |s| {
             let names = |n: Node| s.slot_text_name_of(slot_index(n));
-            assert_eq!(names(keyword), Name::from("await"));
-            assert_eq!(names(plain), Name::from("b"));
-            assert_eq!(names(private), Name::from("#c"));
+            assert_eq!(names(keyword), ast.names.intern("await"));
+            assert_eq!(names(plain), ast.names.intern("b"));
+            assert_eq!(names(private), ast.names.intern("#c"));
             assert_eq!(names(statement), Name::default());
             let is_keyword =
                 |n: Node| s.records[slot_index(n)].has_bit(NodeRecord::TEXT_IS_KEYWORD);
@@ -5637,7 +5673,7 @@ mod tests {
         let list = f.new_variable_declaration_list(NodeList::NIL, NodeFlags::NONE);
         let statement = f.new_variable_statement(modifiers, list);
         with_store(ast, file, |s| {
-            assert_eq!(s.slot_text_name_of(slot_index(id)), Name::from("a"));
+            assert_eq!(s.slot_text_name_of(slot_index(id)), ast.names.intern("a"));
             assert_ne!(
                 s.kids[slot_index(statement)].modifier_bits(SyntaxKind::VariableStatement),
                 0
@@ -5657,7 +5693,10 @@ mod tests {
         freeze_file_store(ast, file);
 
         with_store(ast, file, |s| {
-            assert_eq!(s.slot_text_name_of(slot_index(id)), Name::from("await"));
+            assert_eq!(
+                s.slot_text_name_of(slot_index(id)),
+                ast.names.intern("await")
+            );
             assert!(s.records[slot_index(id)].has_bit(NodeRecord::TEXT_IS_KEYWORD));
             assert_eq!(
                 s.kids[slot_index(statement)].modifier_bits(SyntaxKind::VariableStatement),
@@ -5751,7 +5790,7 @@ mod tests {
                 entry(aliased),
                 untyped(SlotChildren::new(Some(id(b)), Some((expression, alias))))
             );
-            st.debug_check_kids();
+            st.debug_check_kids(&ast.names);
         });
     }
 
@@ -5807,7 +5846,7 @@ mod tests {
             assert_eq!(typed(x), ((SlotChildren::TYPED_TYPE, 0), true));
             // Unknown never claims a nil type argument list.
             assert!(!SlotChildren::UNKNOWN.has_no_type_arguments());
-            st.debug_check_kids();
+            st.debug_check_kids(&ast.names);
         });
     }
 
@@ -6485,11 +6524,12 @@ mod tests {
     /// and dropped entries.
     #[test]
     fn identifier_name_cache_gives_the_interned_name() {
-        let mut names = IdentNames::default();
+        let names = crate::core::Names::new();
+        let mut idents = IdentNames::default();
         let mut check = |text: &str| {
-            let (name, keyword) = identifier_name(&mut names, text);
-            assert_eq!(name, Name::from(text), "{text:?}");
-            assert_eq!(name.as_str(), text);
+            let (name, keyword) = identifier_name(&names, &mut idents, text);
+            assert_eq!(name, names.intern(text), "{text:?}");
+            assert_eq!(names.text(&name), text);
             assert_eq!(
                 keyword,
                 get_identifier_token(text) != SyntaxKind::Identifier,

@@ -14,11 +14,11 @@ pub fn is_valid_number_string(s: &str, round_trip_only: bool) -> bool {
 }
 
 // Go: checker/utilities.go:1057 isValidBigIntString
-pub fn is_valid_big_int_string(s: &str, round_trip_only: bool) -> bool {
+pub fn is_valid_big_int_string(ast: &Ast, s: &str, round_trip_only: bool) -> bool {
     if s.is_empty() {
         return false;
     }
-    let mut scanner = crate::frontend::scanner::new_scanner();
+    let mut scanner = crate::frontend::scanner::new_scanner(&ast.names);
     scanner.set_skip_trivia(false);
     let success = Rc::new(Cell::new(true));
     let success_in_callback = success.clone();
@@ -79,7 +79,7 @@ impl<'a> Checker<'a> {
     // with no text read.
     pub fn is_known_symbol(&self, symbol: SymbolId) -> bool {
         let name = &self.sym(symbol).name;
-        name.is_internal() && is_late_bound_name(name)
+        name.is_internal() && is_late_bound_name(self.ast.names.text(name))
     }
 
     // Go: checker/utilities.go:1101 IsPrivateIdentifierSymbol
@@ -87,8 +87,9 @@ impl<'a> Checker<'a> {
         if symbol.is_nil() {
             return false;
         }
-        self.sym(symbol)
-            .name
+        self.ast
+            .names
+            .text(&self.sym(symbol).name)
             .starts_with(&format!("{INTERNAL_SYMBOL_NAME_PREFIX}#"))
     }
 }
@@ -426,7 +427,7 @@ pub fn is_in_name_of_expression_with_type_arguments_or_heritage_type_reference_r
 impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1276 getIndexSymbolFromSymbolTable
     pub fn get_index_symbol_from_symbol_table(&self, symbol_table: SymbolTable) -> SymbolId {
-        self.symbols.get(symbol_table, INTERNAL_SYMBOL_NAME_INDEX)
+        self.symbols.get(symbol_table, &Name::INTERNAL_INDEX)
     }
 }
 
@@ -1288,7 +1289,7 @@ impl<'a> Checker<'a> {
     pub fn symbols_to_array(&self, symbols: SymbolTable) -> Vec<SymbolId> {
         let mut result = Vec::new();
         for (id, symbol) in self.symbols.entries(symbols) {
-            if !is_reserved_member_name(&id) {
+            if !is_reserved_member_name(self.ast.names.text(&id)) {
                 result.push(symbol);
             }
         }
@@ -1306,7 +1307,7 @@ impl<'a> Checker<'a> {
     // Go: checker/utilities.go:1787 IsExternalModuleSymbol
     // True if the symbol is for an external module, as opposed to a namespace.
     pub fn is_external_module_symbol(&self, module_symbol: SymbolId) -> bool {
-        self.sym(module_symbol).is_external_module()
+        self.sym(module_symbol).is_external_module(self.ast)
     }
 
     // PORT: Go `isCanceled` and `checkNotCanceled` (utilities.go:1791,

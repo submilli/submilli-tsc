@@ -241,7 +241,8 @@ fn check_file(checker: &mut Checker<'_>, file: Node, text: &mut String) {
             // Without `UseAliasDefinedOutsideCurrentScope`, a type that the
             // file cannot name gets a module specifier.
             let printed = checker.type_to_string_ex(t, declaration, TypeFormatFlags::NONE, None);
-            let _ = writeln!(text, "{}: {printed}", checker.symbols.sym(symbol).name);
+            let name = ast.names.text(&checker.symbols.sym(symbol).name);
+            let _ = writeln!(text, "{name}: {printed}");
         }
     }
 }

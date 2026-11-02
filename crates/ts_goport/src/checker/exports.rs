@@ -213,7 +213,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/exports.go:155 GetPropertyOfType
     pub fn get_property_of_type_exported(&mut self, t: TypeId, name: &str) -> SymbolId {
-        self.get_property_of_type(t, name)
+        self.get_property_of_type(t, &self.ast.names.intern(name))
     }
 
     // Go: checker/exports.go:159 TypeHasCallOrConstructSignatures
@@ -247,7 +247,7 @@ impl<'a> Checker<'a> {
         t: TypeId,
         name: &str,
     ) -> TypeId {
-        self.get_type_of_property_of_contextual_type(t, name)
+        self.get_type_of_property_of_contextual_type(t, &self.ast.names.intern(name))
     }
 
     // Go: checker/exports.go:179 GetDeclarationModifierFlagsFromSymbol
@@ -398,7 +398,7 @@ impl<'a> Checker<'a> {
     // Go: checker/exports.go:276 GetTypeOfPropertyOfType
     // Return the type of the given property in the given type, or nil if no such property exists
     pub fn get_type_of_property_of_type_exported(&mut self, t: TypeId, name: &str) -> TypeId {
-        self.get_type_of_property_of_type(t, name)
+        self.get_type_of_property_of_type(t, &self.ast.names.intern(name))
     }
 
     // Go: checker/exports.go:280 GetContextualTypeForArgumentAtIndex

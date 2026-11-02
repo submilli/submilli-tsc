@@ -483,7 +483,7 @@ impl<'a> Checker<'a> {
         let declared_members = self.ty(t).as_interface_type().declared_members;
         for (id, p) in self.symbols.entries(declared_members) {
             if self.is_named_member(p, &id) {
-                let name = self.sym(p).name.to_string();
+                let name = self.ast.names.text(&self.sym(p).name).to_string();
                 seen.insert(
                     name,
                     InheritanceInfo {
@@ -499,7 +499,7 @@ impl<'a> Checker<'a> {
             let base_with_this = self.get_type_with_this_argument(base, this_type, false);
             let properties = self.get_properties_of_type(base_with_this);
             for prop in properties {
-                let prop_name = self.sym(prop).name.to_string();
+                let prop_name = self.ast.names.text(&self.sym(prop).name).to_string();
                 match seen.get(&prop_name).copied() {
                     None => {
                         seen.insert(
@@ -1164,13 +1164,15 @@ impl<'a> Checker<'a> {
         if self.type_node_links.get(node).resolved_type.is_nil() {
             let symbol = self.new_symbol(
                 SymbolFlags::OBJECT_LITERAL,
-                INTERNAL_SYMBOL_NAME_IMPORT_ATTRIBUTES,
+                Name::INTERNAL_IMPORT_ATTRIBUTES,
             );
             let members = self.symbols.new_table();
             for attribute in import_attributes_list_p06(self.ast, node) {
                 let member = self.new_symbol(
                     SymbolFlags::PROPERTY,
-                    attribute.name(self.ast).text(self.ast),
+                    self.ast
+                        .names
+                        .intern(attribute.name(self.ast).text(self.ast)),
                 );
                 // Go reads the links (and gives the id) before the right side.
                 self.value_symbol_links.get_by_id(&self.symbols, member);
@@ -1180,7 +1182,7 @@ impl<'a> Checker<'a> {
                     .get_by_id(&self.symbols, member)
                     .resolved_type = resolved_type;
                 let member_name = self.sym(member).name.clone();
-                self.symbols.set(members, member_name, member);
+                self.symbols.set(members, &member_name, member);
             }
             let t = self.new_anonymous_type(symbol, members, &[], &[], &[]);
             self.ty_mut(t).object_flags |=
@@ -1210,7 +1212,7 @@ impl<'a> Checker<'a> {
         if is_import_call(self.ast, parent) && parent.arguments(self.ast).len() > 1 {
             let options = parent.arguments(self.ast).get(1);
             let options_type = self.check_expression_cached(options);
-            return self.get_type_of_property_of_type(options_type, "with");
+            return self.get_type_of_property_of_type(options_type, &Name::WITH);
         }
         TypeId::NIL
     }
@@ -1674,9 +1676,7 @@ impl<'a> Checker<'a> {
         let module_symbol = self.get_symbol_of_declaration(node);
         if !self.module_symbol_links.get(module_symbol).exports_checked {
             let module_exports = self.sym(module_symbol).exports;
-            let export_equals_symbol = self
-                .symbols
-                .get(module_exports, INTERNAL_SYMBOL_NAME_EXPORT_EQUALS);
+            let export_equals_symbol = self.symbols.get(module_exports, &Name::EXPORT_EQUALS);
             // An export assignment is in error if (a) the module exports value members or (b) if the module exports type or
             // namespace members and the exported entity also exports type or namespace members.
             if export_equals_symbol.is_some()
@@ -1699,7 +1699,7 @@ impl<'a> Checker<'a> {
             let exports = self.get_exports_of_module(module_symbol);
             // PORT: Go map iteration order is random; this uses table insertion order.
             for (id, symbol) in self.symbols.entries(exports) {
-                if id == INTERNAL_SYMBOL_NAME_EXPORT_STAR {
+                if id == Name::INTERNAL_EXPORT_STAR {
                     continue;
                 }
                 // ECMA262: 15.2.1.1 It is a Syntax Error if the ExportedNames of ModuleItemList contains any duplicate entries.
@@ -1733,7 +1733,7 @@ impl<'a> Checker<'a> {
                             self.error(
                                 declaration,
                                 diag::Cannot_redeclare_exported_variable_0,
-                                args![id],
+                                args![self.ast.names.text(&id)],
                             );
                         }
                     }

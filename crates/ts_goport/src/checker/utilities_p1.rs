@@ -360,10 +360,7 @@ impl<'a> Checker<'a> {
     // Go: checker/utilities.go:257 hasExportAssignmentSymbol
     pub fn has_export_assignment_symbol(&self, module_symbol: SymbolId) -> bool {
         self.symbols
-            .get(
-                self.sym(module_symbol).exports,
-                INTERNAL_SYMBOL_NAME_EXPORT_EQUALS,
-            )
+            .get(self.sym(module_symbol).exports, &Name::EXPORT_EQUALS)
             .is_some()
     }
 }
@@ -506,7 +503,7 @@ impl<'a> Checker<'a> {
         let result = self.symbols.new_table_with_capacity(symbols.len());
         for &symbol in symbols {
             let name = self.sym(symbol).name.clone();
-            self.symbols.set(result, name, symbol);
+            self.symbols.set(result, &name, symbol);
         }
         result
     }
@@ -617,7 +614,8 @@ impl<'a> Checker<'a> {
         } else {
             // The first 63 bits of the name's Go bytes, after every
             // declared symbol (see `SymbolSortKey::order`).
-            let order = NO_DECLARATION_ORDER | (go_bytes_prefix(&sym.name) >> 25) as u64;
+            let order = NO_DECLARATION_ORDER
+                | (go_bytes_prefix(self.ast.names.text(&sym.name)) >> 25) as u64;
             (Node::NIL, 0, 0, order)
         };
         SymbolSortKey {
@@ -667,7 +665,7 @@ impl<'a> Checker<'a> {
         }
         // Equal ids are equal texts, which compare as 0.
         if k1.name != k2.name {
-            let r = compare_strings(&k1.name, &k2.name);
+            let r = compare_strings(self.ast.names.text(&k1.name), self.ast.names.text(&k2.name));
             if r != 0 {
                 return r;
             }
@@ -700,7 +698,10 @@ impl<'a> Checker<'a> {
         } else if !sym2.declarations.is_empty() {
             return 1;
         }
-        let r = compare_strings(&sym1.name, &sym2.name);
+        let r = compare_strings(
+            self.ast.names.text(&sym1.name),
+            self.ast.names.text(&sym2.name),
+        );
         if r != 0 {
             return r;
         }
@@ -1296,7 +1297,7 @@ impl<'a> Checker<'a> {
         let flags = u128::from(get_sort_order_flags(ty) as u32) << 96;
         let s = type_name_symbol(ty);
         if s.is_some() {
-            return flags | go_bytes_prefix(&self.sym(s).name) << 7;
+            return flags | go_bytes_prefix(self.ast.names.text(&self.sym(s).name)) << 7;
         }
         let f = ty.flags;
         // The branches of `compare_types`, in its order.
@@ -1620,7 +1621,7 @@ impl<'a> Checker<'a> {
         let (name1, name2) = (&self.sym(s1).name, &self.sym(s2).name);
         // Equal name ids are equal texts, which compare as 0.
         if name1 != name2 {
-            let c = compare_strings(name1, name2);
+            let c = compare_strings(self.ast.names.text(name1), self.ast.names.text(name2));
             if c != 0 {
                 return c;
             }
@@ -2310,7 +2311,7 @@ type U = I & M & O;
             // bits of them).
             let key = |name: &str| {
                 keys.iter()
-                    .find(|k| !k.has_declaration && &*k.name == name)
+                    .find(|k| !k.has_declaration && c.ast.names.text(&k.name) == name)
                     .unwrap_or_else(|| panic!("no member {name:?} without a declaration"))
                     .order
             };
@@ -2643,12 +2644,7 @@ type U1 = (A | SvelteProgram) & (B | Box<string>) & ({ p: 1 } | SvelteShorthandA
                 types.dedup();
                 let a = aliases[0];
                 let bare: Vec<SymbolId> = (0..24)
-                    .map(|_| {
-                        c.new_symbol(
-                            SymbolFlags::TYPE_LITERAL,
-                            crate::ast::INTERNAL_SYMBOL_NAME_TYPE,
-                        )
-                    })
+                    .map(|_| c.new_symbol(SymbolFlags::TYPE_LITERAL, Name::INTERNAL_TYPE))
                     .collect();
                 for &symbol in &bare {
                     let t = c.new_anonymous_type(symbol, SymbolTable::NIL, &[], &[], &[]);

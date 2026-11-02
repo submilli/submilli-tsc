@@ -10,6 +10,7 @@
 //! runes with `utf8_decode_rune_in_string`, which follows Go
 //! `utf8.DecodeRuneInString` also at a non-boundary position.
 
+use crate::core::Names;
 use crate::flags_macros::{go_enum, go_flags};
 use crate::frontend::prelude::*;
 
@@ -161,30 +162,6 @@ pub fn rune_to_char(r: i32) -> char {
 /// Go `string(r)` for a rune: invalid runes become "�".
 pub(crate) fn rune_to_string(r: i32) -> String {
     rune_to_char(r).to_string()
-}
-
-/// Interns a token value as `&'static str`.
-// PORT: Go `ScannerState` holds `tokenValue string`, and Go strings are
-// shared immutable values, so `Mark`/`Rewind` copy it for free. The contract
-// makes `ScannerState` `Copy`, so each distinct value is leaked once and
-// shared. The set of distinct token values is bounded by the source texts.
-pub(crate) fn intern_token_value(value: &str) -> &'static str {
-    thread_local! {
-        static TOKEN_VALUES: RefCell<FxHashSet<&'static str>> =
-            const { RefCell::new(FxHashSet::with_hasher(rustc_hash::FxBuildHasher)) };
-    }
-    if value.is_empty() {
-        return "";
-    }
-    TOKEN_VALUES.with(|values| {
-        let mut values = values.borrow_mut();
-        if let Some(existing) = values.get(value) {
-            return *existing;
-        }
-        let leaked: &'static str = Box::leak(value.to_string().into_boxed_str());
-        values.insert(leaked);
-        leaked
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -506,8 +483,8 @@ pub(crate) fn text_to_token(text: &str) -> Option<SyntaxKind> {
 // a nil slice, which shares no array with a state saved before it; `set_text`
 // keeps the `Vec`, so a caller that rewinds to such a state saves the `Vec`
 // too (`parse_js_doc_comment`, issue #49). `tokenValue` is a
-// slice of the scanned text or an interned `&'static str` (see
-// `intern_token_value`), so the state is `Copy`.
+// slice of the scanned text or a text of the scanner's `Names`, so the state
+// is `Copy`.
 #[derive(Clone, Copy, Debug)]
 pub struct ScannerState<'a> {
     /// Current position in text (and ending position of current token)
@@ -548,6 +525,9 @@ impl Default for ScannerState<'_> {
 // slice (see `ScannerState`). The scanner borrows its text (`'a`): a parse
 // borrows the file text for the parse (textleak1).
 pub struct Scanner<'a> {
+    /// Where a token value that is no slice of the text lives (Go strings
+    /// are shared immutable values, so `Mark`/`Rewind` copy them for free).
+    pub(crate) names: &'a Names,
     pub(crate) text: &'a str,
     pub(crate) end: i32,
     pub(crate) on_error: Option<ErrorCallback>,
@@ -556,12 +536,12 @@ pub struct Scanner<'a> {
 
     // PORT: maps a token value to its interned `jsnum` string, so a hit
     // needs no second intern lookup.
-    pub(crate) number_cache: FxHashMap<&'a str, &'static str>,
-    // PORT: values (and `hex_number_cache` keys) are interned `&'static str`,
-    // like Go strings, so a cache hit needs no allocation or clone. The
+    pub(crate) number_cache: FxHashMap<&'a str, &'a str>,
+    // PORT: values (and `hex_number_cache` keys) are texts of `names`, like
+    // Go strings, so a cache hit needs no allocation or clone. The
     // `hex_digit_cache` key is looked up by `&str` and owned only on a miss.
-    pub(crate) hex_number_cache: FxHashMap<&'static str, &'a str>,
-    pub(crate) hex_digit_cache: FxHashMap<Box<str>, &'static str>,
+    pub(crate) hex_number_cache: FxHashMap<&'a str, &'a str>,
+    pub(crate) hex_digit_cache: FxHashMap<Box<str>, &'a str>,
 
     pub(crate) comment_directives: Vec<CommentDirective>,
 
@@ -573,11 +553,12 @@ pub struct Scanner<'a> {
 }
 
 // Go: scanner/scanner.go:225 defaultScanner
-pub(crate) fn default_scanner<'a>() -> Scanner<'a> {
+pub(crate) fn default_scanner(names: &Names) -> Scanner<'_> {
     // Using a function rather than a global is intentional; this function is
     // inlined as pure code (zeroing + moves), whereas a global requires write
     // barriers since the memory is mutable.
     Scanner {
+        names,
         text: "",
         end: 0,
         on_error: None,
@@ -592,8 +573,8 @@ pub(crate) fn default_scanner<'a>() -> Scanner<'a> {
 }
 
 // Go: scanner/scanner.go:232 NewScanner
-pub fn new_scanner<'a>() -> Scanner<'a> {
-    default_scanner()
+pub fn new_scanner(names: &Names) -> Scanner<'_> {
+    default_scanner(names)
 }
 
 impl<'a> Scanner<'a> {
@@ -602,7 +583,7 @@ impl<'a> Scanner<'a> {
         let number_cache = cleared(std::mem::take(&mut self.number_cache));
         let hex_number_cache = cleared(std::mem::take(&mut self.hex_number_cache));
         let hex_digit_cache = cleared(std::mem::take(&mut self.hex_digit_cache));
-        *self = default_scanner();
+        *self = default_scanner(self.names);
         self.number_cache = number_cache;
         self.hex_number_cache = hex_number_cache;
         self.hex_digit_cache = hex_digit_cache;
@@ -666,9 +647,9 @@ impl<'a> Scanner<'a> {
     }
 
     /// Go `s.tokenValue = value`.
-    // PORT: interns the value; see `intern_token_value`.
+    // PORT: interns the value in `names`.
     pub(crate) fn set_token_value(&mut self, value: &str) {
-        self.scanner_state.token_value = intern_token_value(value);
+        self.scanner_state.token_value = self.names.stored_text(value);
     }
 
     // Go: scanner/scanner.go:284 TokenRange
@@ -1279,7 +1260,7 @@ impl<'a> Scanner<'a> {
                                             // Go `s.tokenValue = rawText` shares the text.
                                             self.text_token_value(start, end)
                                         } else {
-                                            intern_token_value(&format!("0x{digits}"))
+                                            self.names.stored_text(&format!("0x{digits}"))
                                         };
                                     self.scanner_state.token_value = value;
                                     self.hex_number_cache.insert(digits, value);

@@ -232,12 +232,12 @@ impl<'a> Checker<'a> {
                     let name = self.get_property_name_from_type(name_type);
                     self.new_symbol_ex(
                         SymbolFlags::PROPERTY | member_flags,
-                        &name,
+                        self.ast.names.intern(&name),
                         check_flags | CheckFlags::LATE,
                     )
                 } else {
                     let name = self.sym(member).name.clone();
-                    self.new_symbol_ex(SymbolFlags::PROPERTY | member_flags, &name, check_flags)
+                    self.new_symbol_ex(SymbolFlags::PROPERTY | member_flags, name, check_flags)
                 };
                 // Go `links := c.valueSymbolLinks.Get(prop)` gives the id here.
                 let links = self.value_symbol_links.get_by_id(&self.symbols, prop);
@@ -295,7 +295,7 @@ impl<'a> Checker<'a> {
                 member = prop;
                 if all_properties_table.is_some() {
                     let prop_name = self.sym(prop).name.clone();
-                    self.symbols.set(all_properties_table, prop_name, prop);
+                    self.symbols.set(all_properties_table, &prop_name, prop);
                 }
                 if contextual_type.is_some()
                     && check_mode.intersects(CheckMode::INFERENTIAL)
@@ -398,7 +398,7 @@ impl<'a> Checker<'a> {
                 }
             } else {
                 let member_name = self.sym(member).name.clone();
-                self.symbols.set(st.properties_table, member_name, member);
+                self.symbols.set(st.properties_table, &member_name, member);
             }
             st.properties_array.push(member);
         }
@@ -659,7 +659,7 @@ impl<'a> Checker<'a> {
             } else if self.is_spreadable_property(right_prop) {
                 let name = self.sym(right_prop).name.clone();
                 let spread_symbol = self.get_spread_symbol(right_prop, readonly);
-                self.symbols.set(members, name, spread_symbol);
+                self.symbols.set(members, &name, spread_symbol);
             }
         }
 
@@ -670,15 +670,15 @@ impl<'a> Checker<'a> {
             {
                 continue;
             }
-            if self.symbols.get_name(members, &left_name).is_some() {
-                let right_prop = self.symbols.get_name(members, &left_name);
+            if self.symbols.get(members, &left_name).is_some() {
+                let right_prop = self.symbols.get(members, &left_name);
                 let right_type = self.get_type_of_symbol(right_prop);
                 if self.sym(right_prop).flags.intersects(SymbolFlags::OPTIONAL) {
                     let mut declarations: Vec<Node> = self.sym(left_prop).declarations.to_vec();
                     declarations.extend(self.sym(right_prop).declarations.iter().copied());
                     let flags =
                         SymbolFlags::PROPERTY | (self.sym(left_prop).flags & SymbolFlags::OPTIONAL);
-                    let result = self.new_symbol(flags, &left_name);
+                    let result = self.new_symbol(flags, left_name);
                     // Go `links := c.valueSymbolLinks.Get(result)` gives the id here.
                     self.value_symbol_links.get_by_id(&self.symbols, result);
                     // Optimization: avoid calculating the union type if spreading into the exact same type.
@@ -715,11 +715,11 @@ impl<'a> Checker<'a> {
                     self.value_symbol_links
                         .get_by_id(&self.symbols, result)
                         .name_type = name_type;
-                    self.symbols.set(members, left_name, result);
+                    self.symbols.set(members, &left_name, result);
                 }
             } else {
                 let spread_symbol = self.get_spread_symbol(left_prop, readonly);
-                self.symbols.set(members, left_name, spread_symbol);
+                self.symbols.set(members, &left_name, spread_symbol);
             }
         }
         let mut spread_index_infos: Vec<IndexInfoId> = Vec::with_capacity(index_infos.len());
@@ -896,7 +896,7 @@ impl<'a> Checker<'a> {
                     } else {
                         CheckFlags::NONE
                     };
-                let result = self.new_symbol_ex(flags, &prop_name, check_flags);
+                let result = self.new_symbol_ex(flags, prop_name, check_flags);
                 // Go `links := c.valueSymbolLinks.Get(result)` gives the id here.
                 self.value_symbol_links.get_by_id(&self.symbols, result);
                 if is_setonly_accessor {
@@ -924,7 +924,7 @@ impl<'a> Checker<'a> {
                     .get_by_id(&self.symbols, result)
                     .name_type = name_type;
                 self.mapped_symbol_links.get(result).synthetic_origin = prop;
-                self.symbols.set(members, prop_name, result);
+                self.symbols.set(members, &prop_name, result);
             }
         }
         let first_symbol = self.ty(first_type).symbol;
@@ -968,7 +968,7 @@ impl<'a> Checker<'a> {
             } else {
                 CheckFlags::NONE
             };
-        let result = self.new_symbol_ex(flags, &prop_name, check_flags);
+        let result = self.new_symbol_ex(flags, prop_name, check_flags);
         // Go `links := c.valueSymbolLinks.Get(result)` gives the id here.
         self.value_symbol_links.get_by_id(&self.symbols, result);
         if is_setonly_accessor {
@@ -1476,9 +1476,10 @@ impl<'a> Checker<'a> {
         }
         let property_descriptor_type =
             self.check_expression_cached(node.arguments(self.ast).get(2));
-        let value_type = self.get_type_of_property_of_type(property_descriptor_type, "value");
+        let value_type = self.get_type_of_property_of_type(property_descriptor_type, &Name::VALUE);
         if value_type.is_some() {
-            let writable_prop = self.get_property_of_type(property_descriptor_type, "writable");
+            let writable_prop =
+                self.get_property_of_type(property_descriptor_type, &Name::WRITABLE);
             if writable_prop.is_some() {
                 let value_declaration = self.sym(writable_prop).value_declaration;
                 let writable_type = if value_declaration.is_some()
@@ -1496,7 +1497,7 @@ impl<'a> Checker<'a> {
             }
             return true;
         }
-        self.get_type_of_property_of_type(property_descriptor_type, "set")
+        self.get_type_of_property_of_type(property_descriptor_type, &Name::SET)
             .is_nil()
     }
 

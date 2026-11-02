@@ -1313,7 +1313,7 @@ impl<'a> Checker<'a> {
                     let mut b = String::new();
                     b.push_str(INTERNAL_SYMBOL_NAME_PREFIX);
                     b.push('@');
-                    b.push_str(&self.sym(symbol).name);
+                    b.push_str(self.ast.names.text(&self.sym(symbol).name));
                     b.push('@');
                     b.push_str(&get_symbol_id(&self.symbols, symbol).to_string());
                     unique_type = self.new_unique_es_symbol_type(symbol, &b);
@@ -1552,7 +1552,11 @@ impl<'a> Checker<'a> {
                 .copied()
                 .unwrap_or_default();
             if result.is_nil() {
-                result = self.new_symbol_ex(SymbolFlags::TYPE_ALIAS, text, CheckFlags::UNRESOLVED);
+                result = self.new_symbol_ex(
+                    SymbolFlags::TYPE_ALIAS,
+                    self.ast.names.intern(text),
+                    CheckFlags::UNRESOLVED,
+                );
                 self.unresolved_symbols.insert(path, result);
                 self.sym_mut(result).parent = parent_symbol;
                 let unresolved_type = self.unresolved_type;
@@ -1567,9 +1571,13 @@ impl<'a> Checker<'a> {
     pub fn get_symbol_path(&self, symbol: SymbolId) -> String {
         let parent = self.sym(symbol).parent;
         if parent.is_some() {
-            return format!("{}.{}", self.get_symbol_path(parent), self.sym(symbol).name);
+            return format!(
+                "{}.{}",
+                self.get_symbol_path(parent),
+                self.ast.names.text(&self.sym(symbol).name)
+            );
         }
-        self.sym(symbol).name.to_string()
+        self.ast.names.text(&self.sym(symbol).name).to_string()
     }
 
     // Go: checker/checker.go:23708 getTypeReferenceType

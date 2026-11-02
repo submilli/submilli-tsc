@@ -257,7 +257,12 @@ impl<'a> Checker<'a> {
         for (i, &source_property) in source_properties_filtered.iter().enumerate() {
             let source_property_type = self.get_non_missing_type_of_symbol(source_property);
             source_discriminant_types[i] = self.ty(source_property_type).distributed();
-            excluded_properties.insert(self.sym(source_property).name.to_string());
+            excluded_properties.insert(
+                self.ast
+                    .names
+                    .text(&self.sym(source_property).name)
+                    .to_string(),
+            );
         }
         // Build the cartesian product
         let mut discriminant_combinations: Vec<Vec<TypeId>> =
@@ -284,7 +289,7 @@ impl<'a> Checker<'a> {
                 for i in 0..source_properties_filtered.len() {
                     let source_property = source_properties_filtered[i];
                     let name = self.sym(source_property).name.clone();
-                    let target_property = self.get_property_of_type_name(t, &name);
+                    let target_property = self.get_property_of_type(t, &name);
                     if target_property.is_nil() {
                         continue 'outer;
                     }
@@ -630,10 +635,7 @@ impl<'a> Checker<'a> {
             let source_props = self.get_properties_of_type(source);
             for source_prop in self.exclude_properties(source_props, excluded_properties) {
                 let name = self.sym(source_prop).name.clone();
-                if self
-                    .get_property_of_object_type_key(target, TableKey::Name(&name))
-                    .is_nil()
-                {
+                if self.get_property_of_object_type(target, &name).is_nil() {
                     if report_errors {
                         let prop_str = self.symbol_to_string(source_prop);
                         let target_str = self.type_to_string_exported(target);
@@ -655,10 +657,12 @@ impl<'a> Checker<'a> {
             let name = self.sym(target_prop).name.clone();
             let target_prop_flags = self.sym(target_prop).flags;
             if !target_prop_flags.intersects(SymbolFlags::PROTOTYPE)
-                && (!numeric_names_only || is_numeric_literal_name(&name) || name == "length")
+                && (!numeric_names_only
+                    || is_numeric_literal_name(self.ast.names.text(&name))
+                    || name == Name::LENGTH)
                 && (!optionals_only || target_prop_flags.intersects(SymbolFlags::OPTIONAL))
             {
-                let source_prop = self.get_property_of_type_name(source, &name);
+                let source_prop = self.get_property_of_type(source, &name);
                 if source_prop.is_some() && source_prop != target_prop {
                     let skip_optional = relation == RelationKind::Comparable;
                     let related = self.property_related_to(
@@ -895,7 +899,7 @@ impl<'a> Checker<'a> {
             let symbol_table_key =
                 self.private_identifier_symbol_name(source_symbol, &private_identifier_description);
             if self
-                .get_property_of_type(source, &symbol_table_key)
+                .get_property_of_type(source, &self.ast.names.intern(&symbol_table_key))
                 .is_some()
             {
                 let source_str = self.symbol_to_string_exported(source_symbol);
@@ -1056,7 +1060,7 @@ impl<'a> Checker<'a> {
         let mut result = Ternary::TRUE;
         for &source_prop in &source_properties {
             let name = self.sym(source_prop).name.clone();
-            let target_prop = self.get_property_of_object_type_key(target, TableKey::Name(&name));
+            let target_prop = self.get_property_of_object_type(target, &name);
             if target_prop.is_nil() {
                 return Ternary::FALSE;
             }

@@ -199,830 +199,9 @@ impl Node {
     }
 }
 
-/// A symbol name and symbol table key (Go `string`). Every distinct text is
-/// stored once for the whole process (see `intern`), and a `Name` is the
-/// 4-byte id of that text. Clones copy the id. Equal names have equal ids,
-/// so `==` compares ids. It orders, hashes and prints like the `str` it
-/// holds. The low bit of the id is set when the text starts with
-/// `INTERNAL_SYMBOL_NAME_PREFIX` (`Name::is_internal`).
-#[derive(PartialEq, Eq)]
-pub struct Name(u32);
-
-impl Name {
-    /// The text. Interned text lives until the process ends.
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        intern::text(self.0)
-    }
-
-    /// True when the text starts with `INTERNAL_SYMBOL_NAME_PREFIX`.
-    /// The id holds this bit, so this reads no text.
-    #[inline]
-    #[must_use]
-    pub fn is_internal(&self) -> bool {
-        self.0 & intern::INTERNAL_BIT != 0
-    }
-
-    /// True when the text is `INTERNAL_SYMBOL_NAME_DEFAULT` ("default").
-    /// That name is interned first, at a fixed id, so this reads no text.
-    #[inline]
-    #[must_use]
-    pub fn is_default_symbol_name(&self) -> bool {
-        self.0 == intern::DEFAULT_ID
-    }
-
-    /// `table_hash` of the text. The interner keeps it, so this reads one
-    /// number and does not touch the text.
-    #[inline]
-    fn table_hash(&self) -> u32 {
-        intern::table_hash(self.0)
-    }
-
-    /// The `hash_str` hash of `text`, for `Name::intern_hashed`.
-    #[inline]
-    #[must_use]
-    pub(crate) fn text_hash(text: &str) -> u64 {
-        intern::hash_str(text)
-    }
-
-    /// `Name::from(text)` with `hash`, the `Name::text_hash` of `text`, and
-    /// the interned text, which lives until the process ends.
-    #[inline]
-    #[must_use]
-    pub(crate) fn intern_hashed(text: &str, hash: u64) -> (Name, &'static str) {
-        intern::intern_hashed(text, hash)
-    }
-
-    /// The 4-byte id, for a packed node column (`ast::store::NodeKids`).
-    /// It is valid only in this process.
-    #[inline]
-    #[must_use]
-    pub(crate) fn id(&self) -> u32 {
-        self.0
-    }
-
-    /// The name whose `Name::id` in this process is `id`.
-    #[inline]
-    #[must_use]
-    pub(crate) fn from_id(id: u32) -> Name {
-        Name(id)
-    }
-}
-
-// PORT: not `Copy`, so existing `.clone()` calls stay clean for clippy.
-impl Clone for Name {
-    #[inline]
-    fn clone(&self) -> Self {
-        Name(self.0)
-    }
-}
-
-impl Default for Name {
-    fn default() -> Self {
-        Name(0)
-    }
-}
-
-impl std::hash::Hash for Name {
-    // Hashes like the text, so `Borrow<str>` lookups stay correct.
-    // PERF: intern1 fix 5. On a 64-bit target the hash comes from the
-    // `hash_str` hash that the interner keeps, with no text read. It is the
-    // `str` hash only for `FxHasher` (rustc-hash `=2.1.2`, no `nightly`
-    // feature): `<str as Hash>` is `write(bytes)`, which is
-    // `write_u64(hash_bytes(bytes))`, then `write_u8(0xff)`, and `hash_str`
-    // is `hash_bytes(bytes).wrapping_mul(K).rotate_left(26)`. Every map and
-    // set of `Name` keys is an `Fx` one. A map of `Name` keys with another
-    // hasher and `&str` lookups would not find its keys
-    // (`name_hash_is_the_fx_str_hash` tests the identity).
-    #[inline]
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        #[cfg(target_pointer_width = "64")]
-        {
-            /// The inverse of `FxHasher`'s `K` (0xf1357aea2e62a9c5) mod 2^64.
-            const K_INV: u64 = 0x7814_94a5_5daa_ed0d;
-            let hash_bytes = intern::full_hash(self.0)
-                .rotate_right(26)
-                .wrapping_mul(K_INV);
-            state.write_u64(hash_bytes);
-            state.write_u8(0xff);
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        self.as_str().hash(state);
-    }
-}
-
-impl PartialOrd for Name {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Name {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        if self.0 == other.0 {
-            return std::cmp::Ordering::Equal;
-        }
-        self.as_str().cmp(other.as_str())
-    }
-}
-
-impl std::ops::Deref for Name {
-    type Target = str;
-    #[inline]
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl std::borrow::Borrow<str> for Name {
-    fn borrow(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl AsRef<str> for Name {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl std::fmt::Debug for Name {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(self.as_str(), f)
-    }
-}
-
-impl std::fmt::Display for Name {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self.as_str(), f)
-    }
-}
-
-impl From<&str> for Name {
-    fn from(s: &str) -> Self {
-        intern::intern(s)
-    }
-}
-
-impl From<String> for Name {
-    fn from(s: String) -> Self {
-        intern::intern(&s)
-    }
-}
-
-impl From<&String> for Name {
-    fn from(s: &String) -> Self {
-        intern::intern(s)
-    }
-}
-
-impl From<&Name> for Name {
-    fn from(s: &Name) -> Self {
-        s.clone()
-    }
-}
-
-impl From<Name> for String {
-    fn from(s: Name) -> Self {
-        s.as_str().to_owned()
-    }
-}
-
-impl Name {
-    /// True when the text is `other`. The `str` compares below use it.
-    // PERF: the internal bit is set from this same prefix test at intern
-    // time, so a name and a text that differ in it are not equal, and the
-    // text is not read. For a constant `other` the prefix test folds at
-    // compile time (`name != INTERNAL_SYMBOL_NAME_COMPUTED` reads no text
-    // for a normal name).
-    #[inline]
-    fn eq_text(&self, other: &str) -> bool {
-        self.is_internal() == other.starts_with(crate::ast::INTERNAL_SYMBOL_NAME_PREFIX)
-            && self.as_str() == other
-    }
-}
-
-impl PartialEq<str> for Name {
-    #[inline]
-    fn eq(&self, other: &str) -> bool {
-        self.eq_text(other)
-    }
-}
-
-impl PartialEq<&str> for Name {
-    #[inline]
-    fn eq(&self, other: &&str) -> bool {
-        self.eq_text(other)
-    }
-}
-
-impl PartialEq<String> for Name {
-    #[inline]
-    fn eq(&self, other: &String) -> bool {
-        self.eq_text(other)
-    }
-}
-
-impl PartialEq<Name> for str {
-    #[inline]
-    fn eq(&self, other: &Name) -> bool {
-        other.eq_text(self)
-    }
-}
-
-impl PartialEq<Name> for &str {
-    #[inline]
-    fn eq(&self, other: &Name) -> bool {
-        other.eq_text(self)
-    }
-}
-
-impl PartialEq<Name> for String {
-    #[inline]
-    fn eq(&self, other: &Name) -> bool {
-        other.eq_text(self)
-    }
-}
-
-/// The names of the bundled lib files, made by
-/// `crates/ts_goport/scripts/gen-lib-names.py` (`intern::lib_name`).
-mod lib_names;
-
-/// The process-wide string interner behind `Name`. Text is copied once into
-/// leaked blocks and never freed. A name id is `seq << 1 | internal`, where
-/// `seq` is a sequence number that starts at 1 and is close to dense (see
-/// `next_id`) and `internal` is `Name::is_internal`. The text tables are
-/// indexed by `seq` (`id >> 1`). Id 0 is "". Sequence number 1 is
-/// "default" (`DEFAULT_ID`), interned when the shards are made. The names of
-/// the bundled lib files (`lib_names`) have the sequence numbers from
-/// `LIB_FIRST_SEQ` on, in table order, and are never in the shards.
-/// `text` reads without a lock; `intern` takes one shard lock on a miss in
-/// the per-thread cache and the lib name table.
-mod intern {
-    use super::{Name, lib_names};
-    use rustc_hash::{FxBuildHasher, FxHashMap};
-    use std::cell::{Cell, OnceCell};
-    use std::collections::HashMap;
-    use std::hash::{BuildHasherDefault, Hasher};
-    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-    use std::sync::{Mutex, OnceLock, PoisonError};
-
-    /// Chunk `k` holds `FIRST_CHUNK << k` ids, so a few chunks cover all ids.
-    const FIRST_CHUNK_SHIFT: u32 = 10;
-    const CHUNKS: usize = 23;
-    const SHARDS: usize = 32;
-    const BLOCK: usize = 16 * 1024;
-    /// `CACHE` sets. Each set holds `CACHE_WAYS` slots, so the cache holds
-    /// 2048 names.
-    const CACHE_SETS: usize = 1024;
-    const CACHE_WAYS: usize = 2;
-    /// Initial capacity of each shard map (at least 32K names in all), so
-    /// interning a project rarely grows and rehashes a map under its lock.
-    const SHARD_CAPACITY: usize = 1024;
-
-    type Slots = Box<[OnceLock<&'static str>]>;
-    static TEXTS: [OnceLock<Slots>; CHUNKS] = [const { OnceLock::new() }; CHUNKS];
-    /// The `hash_str` hash of each id's text, in the same chunks as
-    /// `TEXTS`. A table lookup by `Name` reads it (folded, `table_hash`)
-    /// and so does `Name::hash`, instead of reading and hashing the text
-    /// again.
-    // PERF: intern1 fix 5. The full 64-bit hash, not the folded table hash,
-    // so `Name::hash` gives the `str` hash from it (`full_hash`).
-    static HASHES: [OnceLock<Box<[AtomicU64]>>; CHUNKS] = [const { OnceLock::new() }; CHUNKS];
-    /// The next sequence number block. Only `next_id` reads it. Sequence
-    /// number 1 is `DEFAULT_ID`, and the lib names come next.
-    static NEXT: AtomicU32 = AtomicU32::new(LIB_FIRST_SEQ + lib_names::COUNT as u32);
-    /// The sequence number of lib name 0 (`lib_names`).
-    const LIB_FIRST_SEQ: u32 = 2;
-    /// Sequence numbers that a thread takes from `NEXT` at once.
-    const ID_BLOCK: u32 = 64;
-    /// Every sequence number is below this, so `seq << 1 | 1` fits in a
-    /// `u32`.
-    const SEQ_LIMIT: u32 = 1 << 31;
-    /// The id bit that `Name::is_internal` reads.
-    pub(super) const INTERNAL_BIT: u32 = 1;
-    /// The id of `INTERNAL_SYMBOL_NAME_DEFAULT` ("default"): sequence
-    /// number 1, not internal. `shards` interns it first.
-    // PERF: effect P7-2. `is_static_private_identifier_property` tests for
-    // this name with an id compare instead of a text load.
-    pub(super) const DEFAULT_ID: u32 = 1 << 1;
-
-    /// Hasher for `u64` keys that already are a `hash_str` hash, so a
-    /// lookup does not hash the text again. The halves swap because the
-    /// shard index uses the top bits, and the map also reads the top bits.
-    #[derive(Default)]
-    struct HashIsKey(u64);
-
-    impl Hasher for HashIsKey {
-        fn finish(&self) -> u64 {
-            self.0
-        }
-
-        fn write(&mut self, _: &[u8]) {
-            unreachable!("HashIsKey takes only u64 keys");
-        }
-
-        fn write_u64(&mut self, hash: u64) {
-            self.0 = hash.rotate_left(32);
-        }
-    }
-
-    struct Shard {
-        /// `(text, id)` by the `hash_str` hash of the text.
-        ids: HashMap<u64, (&'static str, u32), BuildHasherDefault<HashIsKey>>,
-        /// Texts whose hash another text in `ids` already has.
-        collisions: FxHashMap<&'static str, u32>,
-        /// Unused tail of the current text block.
-        free: &'static mut [u8],
-    }
-
-    /// A shard lock on its own 128 bytes, so threads that lock neighboring
-    /// shards do not share a cache line (x86 fetches lines in pairs).
-    #[repr(align(128))]
-    struct PaddedShard(Mutex<Shard>);
-
-    static SHARD_LOCKS: OnceLock<[PaddedShard; SHARDS]> = OnceLock::new();
-
-    /// One `CACHE` slot: (hash, id, text). Id 0 marks an empty slot.
-    type CacheSlot = Cell<(u64, u32, &'static str)>;
-
-    /// One `CACHE` set: slot 0 is the most recently used. Two 32-byte
-    /// slots on one 64-byte line, so a lookup reads one cache line.
-    #[repr(align(64))]
-    struct CacheSet([CacheSlot; CACHE_WAYS]);
-
-    /// The `CACHE` of one thread (64 KiB).
-    type Cache = [CacheSet; CACHE_SETS];
-
-    /// An empty `Cache` on the heap.
-    #[cold]
-    fn new_cache() -> Box<Cache> {
-        const EMPTY: CacheSet = CacheSet([const { Cell::new((0, 0, "")) }; CACHE_WAYS]);
-        let sets: Box<[CacheSet]> = (0..CACHE_SETS).map(|_| EMPTY).collect();
-        match sets.try_into() {
-            Ok(cache) => cache,
-            Err(_) => unreachable!("the iterator makes CACHE_SETS sets"),
-        }
-    }
-
-    thread_local! {
-        /// 2-way set-associative cache of recent `intern` results, made at
-        /// the first `intern` of the thread. A hit needs no borrow flag or
-        /// `text` lookup.
-        // PERF: two ways in place of one direct-mapped slot, so two hot
-        // names with the same set do not evict each other. The cache only
-        // holds ids the shards gave out, so it never changes an id.
-        // PERF (perfplan4 R1): on the heap, not in the static TLS block.
-        // glibc copies that block into each new thread on the thread that
-        // starts it, and the cache was 64 KiB of its 99 KiB (`tsc -b` starts
-        // 20 to 350 threads, many of which never intern).
-        static CACHE: OnceCell<Box<Cache>> = const { OnceCell::new() };
-
-        /// The ids this thread took from `NEXT` and did not use yet:
-        /// (next, end).
-        static IDS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
-    }
-
-    /// A new sequence number. The name id is `seq << 1 | internal`.
-    // PERF: a thread takes `ID_BLOCK` numbers from `NEXT` at once, so
-    // threads that intern new names do not contend on one atomic, and the
-    // names of one file get close numbers (their `HASHES` and `TEXTS` slots
-    // share cache lines). An id only has to be unique: ids already came in
-    // thread race order, and no output orders by id (`Name` orders by
-    // text). A thread that ends leaves its unused numbers as empty slots.
-    fn next_id() -> u32 {
-        IDS.with(|ids| {
-            let (mut next, mut end) = ids.get();
-            if next == end {
-                next = NEXT.fetch_add(ID_BLOCK, Ordering::Relaxed);
-                // `end` is below `SEQ_LIMIT`, so no id is `u32::MAX`.
-                end = next
-                    .checked_add(ID_BLOCK)
-                    .filter(|&end| end < SEQ_LIMIT)
-                    .expect("name id overflow");
-            }
-            ids.set((next + 1, end));
-            next
-        })
-    }
-
-    /// Fx hash of `s`. Symbol tables use it too.
-    #[inline]
-    pub(super) fn hash_str(s: &str) -> u64 {
-        #[cfg(target_pointer_width = "64")]
-        {
-            let mut hasher = rustc_hash::FxHasher::default();
-            hasher.write(s.as_bytes());
-            hasher.finish()
-        }
-        #[cfg(not(target_pointer_width = "64"))]
-        fx_hash_64(s.as_bytes())
-    }
-
-    /// `rustc_hash::FxHasher` (2.1.2) of `bytes` as it is on a 64-bit
-    /// target. On a 32-bit target (wasm32) FxHasher gives a 32-bit hash,
-    /// whose top 32 bits are 0. A shard map (`HashIsKey`) on a 32-bit
-    /// target reads only the top 32 bits, so it needs this full hash.
-    #[cfg(any(test, not(target_pointer_width = "64")))]
-    fn fx_hash_64(bytes: &[u8]) -> u64 {
-        const K: u64 = 0xf135_7aea_2e62_a9c5;
-        const SEED1: u64 = 0x243f_6a88_85a3_08d3;
-        const SEED2: u64 = 0x1319_8a2e_0370_7344;
-        const PREVENT_TRIVIAL_ZERO_COLLAPSE: u64 = 0xa409_3822_299f_31d0;
-        let multiply_mix = |x: u64, y: u64| {
-            let full = u128::from(x).wrapping_mul(u128::from(y));
-            (full as u64) ^ ((full >> 64) as u64)
-        };
-        let word = |b: &[u8]| u64::from_le_bytes(b.try_into().expect("8 bytes"));
-        let len = bytes.len();
-        let mut s0 = SEED1;
-        let mut s1 = SEED2;
-        if len <= 16 {
-            if len >= 8 {
-                s0 ^= word(&bytes[0..8]);
-                s1 ^= word(&bytes[len - 8..]);
-            } else if len >= 4 {
-                s0 ^= u64::from(u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes")));
-                s1 ^= u64::from(u32::from_le_bytes(
-                    bytes[len - 4..].try_into().expect("4 bytes"),
-                ));
-            } else if len > 0 {
-                s0 ^= u64::from(bytes[0]);
-                s1 ^= (u64::from(bytes[len - 1]) << 8) | u64::from(bytes[len / 2]);
-            }
-        } else {
-            let mut bulk = &bytes[..len - 1];
-            while let Some((chunk, rest)) = bulk.split_first_chunk::<16>() {
-                let t = multiply_mix(
-                    s0 ^ word(&chunk[..8]),
-                    PREVENT_TRIVIAL_ZERO_COLLAPSE ^ word(&chunk[8..]),
-                );
-                s0 = s1;
-                s1 = t;
-                bulk = rest;
-            }
-            let suffix = &bytes[len - 16..];
-            s0 ^= word(&suffix[0..8]);
-            s1 ^= word(&suffix[8..16]);
-        }
-        // `FxHasher::write` adds the byte hash, and `finish` rotates.
-        let hash = multiply_mix(s0, s1) ^ (len as u64);
-        hash.wrapping_mul(K).rotate_left(26)
-    }
-
-    /// Chunk and slot of `id`, by its sequence number `id >> 1`.
-    #[inline]
-    fn slot(id: u32) -> (usize, usize) {
-        let seq = id >> 1;
-        let v = (seq >> FIRST_CHUNK_SHIFT) + 1;
-        let k = 31 - v.leading_zeros();
-        let start = ((1u32 << k) - 1) << FIRST_CHUNK_SHIFT;
-        (k as usize, (seq - start) as usize)
-    }
-
-    /// Shard of a text with `hash_str` hash `hash`.
-    #[inline]
-    fn shard_index(hash: u64) -> usize {
-        (hash >> 59) as usize % SHARDS
-    }
-
-    /// Records the text and table hash of new id `id`.
-    fn set_slot(id: u32, hash: u64, stored: &'static str) {
-        set_hash(id, hash);
-        let (chunk, index) = slot(id);
-        let chunk_len = 1usize << (FIRST_CHUNK_SHIFT as usize + chunk);
-        let slots = TEXTS[chunk].get_or_init(|| (0..chunk_len).map(|_| OnceLock::new()).collect());
-        let _ = slots[index].set(stored);
-    }
-
-    /// Records the `hash_str` hash `hash` of id `id`. Writes only a slot
-    /// that does not hold it yet, so threads that find the same lib name do
-    /// not write one cache line in turn.
-    #[inline]
-    fn set_hash(id: u32, hash: u64) {
-        let (chunk, index) = slot(id);
-        let chunk_len = 1usize << (FIRST_CHUNK_SHIFT as usize + chunk);
-        let hashes =
-            HASHES[chunk].get_or_init(|| (0..chunk_len).map(|_| AtomicU64::new(0)).collect());
-        if hashes[index].load(Ordering::Relaxed) != hash {
-            hashes[index].store(hash, Ordering::Relaxed);
-        }
-    }
-
-    /// The text of lib name `i` (`lib_names`).
-    #[inline]
-    fn lib_text(i: usize) -> &'static str {
-        &lib_names::TEXT[lib_names::OFFSETS[i] as usize..lib_names::OFFSETS[i + 1] as usize]
-    }
-
-    /// The index of `s` in the lib name table, or `None`. `hash` is
-    /// `hash_str(s)`. The result depends only on `s`, so a text in the table
-    /// always gets the same id and never reaches the shards.
-    // PERF: most probes miss (a name that no lib file has), so a name of
-    // another length is skipped with the offsets alone, and byte slices
-    // skip the `str` char boundary checks, which read the text.
-    #[inline]
-    fn find_lib_name(s: &str, hash: u64) -> Option<usize> {
-        let bucket = (hash as usize) & ((1usize << lib_names::BUCKET_BITS) - 1);
-        let start = lib_names::BUCKETS[bucket] as usize;
-        let end = lib_names::BUCKETS[bucket + 1] as usize;
-        let text = lib_names::TEXT.as_bytes();
-        (start..end).find(|&i| {
-            let from = lib_names::OFFSETS[i] as usize;
-            let to = lib_names::OFFSETS[i + 1] as usize;
-            to - from == s.len() && &text[from..to] == s.as_bytes()
-        })
-    }
-
-    /// The id and text of `s` when it is a lib name. The id needs no lock
-    /// and no text copy. Its table hash is recorded before the id is
-    /// returned, as `intern_shared` does.
-    #[inline]
-    fn lib_name(s: &str, hash: u64) -> Option<(u32, &'static str)> {
-        let i = find_lib_name(s, hash)?;
-        // Lib names are ASCII, so none starts with the internal prefix and
-        // the internal bit stays 0.
-        let id = (LIB_FIRST_SEQ + i as u32) << 1;
-        set_hash(id, hash);
-        Some((id, lib_text(i)))
-    }
-
-    /// The shard locks, made on first use with "default" at `DEFAULT_ID`.
-    /// "default" is not a lib name (the generator leaves it out), so the
-    /// `DEFAULT_ID` name comes only from `intern_shared`, which calls this
-    /// first, and the text of `DEFAULT_ID` is always set.
-    fn shards() -> &'static [PaddedShard; SHARDS] {
-        SHARD_LOCKS.get_or_init(|| {
-            let mut shards: [PaddedShard; SHARDS] = std::array::from_fn(|_| {
-                PaddedShard(Mutex::new(Shard {
-                    ids: HashMap::with_capacity_and_hasher(SHARD_CAPACITY, Default::default()),
-                    collisions: FxHashMap::with_hasher(FxBuildHasher),
-                    free: Default::default(),
-                }))
-            });
-            let text: &'static str = crate::ast::INTERNAL_SYMBOL_NAME_DEFAULT;
-            debug_assert!(!text.starts_with(crate::ast::INTERNAL_SYMBOL_NAME_PREFIX));
-            let hash = hash_str(text);
-            set_slot(DEFAULT_ID, hash, text);
-            shards[shard_index(hash)]
-                .0
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ids
-                .insert(hash, (text, DEFAULT_ID));
-            shards
-        })
-    }
-
-    /// The text of name id `id`.
-    #[inline]
-    pub(super) fn text(id: u32) -> &'static str {
-        if id == 0 {
-            return "";
-        }
-        // A lib name reads the static table; its `TEXTS` slot stays empty.
-        let lib = (id >> 1).wrapping_sub(LIB_FIRST_SEQ) as usize;
-        if lib < lib_names::COUNT {
-            return lib_text(lib);
-        }
-        let (chunk, index) = slot(id);
-        TEXTS[chunk]
-            .get()
-            .and_then(|slots| slots[index].get())
-            .copied()
-            .expect("unknown name id")
-    }
-
-    /// The table hash of the text of name id `id`.
-    #[inline]
-    pub(super) fn table_hash(id: u32) -> u32 {
-        super::fold_hash(full_hash(id))
-    }
-
-    /// `hash_str` of the text of name id `id`.
-    #[inline]
-    pub(super) fn full_hash(id: u32) -> u64 {
-        if id == 0 {
-            return hash_str("");
-        }
-        let (chunk, index) = slot(id);
-        // Relaxed is enough: a thread gets `id` from `intern_shared` under
-        // the shard lock, from `lib_name` after its own store, or through a
-        // later handoff, and each orders a store of this hash before this
-        // load.
-        HASHES[chunk].get().expect("unknown name id")[index].load(Ordering::Relaxed)
-    }
-
-    /// The name for `s`, created on first use.
-    pub(super) fn intern(s: &str) -> Name {
-        if s.is_empty() {
-            return Name(0);
-        }
-        intern_hashed(s, hash_str(s)).0
-    }
-
-    /// `intern` of `s` with its `hash_str` hash `hash`, which the caller
-    /// already has. Also returns the stored text, which lives as long as
-    /// the process.
-    // PERF: parsefast1 item 1. The parse hashes an identifier once for its
-    // per-file name map and passes that hash here (`Name::intern_hashed`).
-    pub(super) fn intern_hashed(s: &str, hash: u64) -> (Name, &'static str) {
-        debug_assert_eq!(hash, hash_str(s), "intern_hashed of {s:?}");
-        if s.is_empty() {
-            return (Name(0), "");
-        }
-        let set = (hash as usize) & (CACHE_SETS - 1);
-        // After the thread-local destructors ran (`try_with` fails), a
-        // name goes to the shared map without the cache.
-        let cached = CACHE.try_with(|cache| {
-            let [first, second] = &cache.get_or_init(new_cache)[set].0;
-            let (h, id, stored) = first.get();
-            if id != 0 && h == hash && stored == s {
-                return Some((id, stored));
-            }
-            let entry = second.get();
-            let (h, id, stored) = entry;
-            if id != 0 && h == hash && stored == s {
-                // Least recently used goes second.
-                second.set(first.get());
-                first.set(entry);
-                return Some((id, stored));
-            }
-            None
-        });
-        if let Ok(Some((id, stored))) = cached {
-            return (Name(id), stored);
-        }
-        // PERF: bind B2. A lib name (lib.dom alone brings about 7k names
-        // that no file interned before) gets its id from the static table,
-        // with no shard lock, map insert, text copy or `OnceLock` set. The
-        // table is probed before the shards on every miss, so a text never
-        // gets both a table id and a shard id. Ids are never ordered or
-        // printed (see `next_id`), so the reserved range changes no output.
-        let (id, stored) = match lib_name(s, hash) {
-            Some(found) => found,
-            None => intern_shared(s, hash),
-        };
-        let _ = CACHE.try_with(|cache| {
-            if let Some(cache) = cache.get() {
-                let [first, second] = &cache[set].0;
-                second.set(first.get());
-                first.set((hash, id, stored));
-            }
-        });
-        (Name(id), stored)
-    }
-
-    /// The id and stored text of `s`, from the shared map.
-    fn intern_shared(s: &str, hash: u64) -> (u32, &'static str) {
-        let mut shard = shards()[shard_index(hash)]
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let hash_taken = match shard.ids.get(&hash) {
-            Some(&(stored, id)) if stored == s => return (id, stored),
-            Some(_) => {
-                if let Some((&stored, &id)) = shard.collisions.get_key_value(s) {
-                    return (id, stored);
-                }
-                true
-            }
-            None => false,
-        };
-        if shard.free.len() < s.len() {
-            shard.free = Box::leak(vec![0u8; BLOCK.max(s.len())].into_boxed_slice());
-        }
-        let (head, tail) = std::mem::take(&mut shard.free).split_at_mut(s.len());
-        head.copy_from_slice(s.as_bytes());
-        shard.free = tail;
-        let head: &'static [u8] = head;
-        let stored = std::str::from_utf8(head).expect("interned text is UTF-8");
-        let internal = stored.starts_with(crate::ast::INTERNAL_SYMBOL_NAME_PREFIX);
-        // `INTERNAL_BIT` is the low bit.
-        let id = (next_id() << 1) | u32::from(internal);
-        set_slot(id, hash, stored);
-        if hash_taken {
-            shard.collisions.insert(stored, id);
-        } else {
-            shard.ids.insert(hash, (stored, id));
-        }
-        (id, stored)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// `fx_hash_64` gives the 64-bit FxHasher values of rustc-hash
-        /// 2.1.2's own `tests::bytes`, and the 64-bit `hash_str` for texts
-        /// of each length class of its byte hash.
-        #[test]
-        fn fx_hash_64_matches_fx_hasher() {
-            for (bytes, want) in [
-                (&b""[..], 17_606_491_139_363_777_937),
-                (b"\x00", 5_448_590_020_104_574_886),
-                (b"\x00\x00\x00\x00\x00\x00", 16_766_921_560_080_789_783),
-                (b"\x01", 5_922_447_956_811_044_110),
-                (b"\x02", 5_229_781_508_510_959_783),
-                (b"uwu", 7_168_164_714_682_931_527),
-                (
-                    b"These are some bytes for testing rustc_hash.",
-                    2_349_210_501_944_688_211,
-                ),
-            ] {
-                assert_eq!(fx_hash_64(bytes), want, "{bytes:?}");
-            }
-            #[cfg(target_pointer_width = "64")]
-            for len in 0..40u32 {
-                let text: String = (0..len)
-                    .map(|i| char::from(b'a' + (i * 7 % 26) as u8))
-                    .collect();
-                assert_eq!(fx_hash_64(text.as_bytes()), hash_str(&text), "{text:?}");
-            }
-        }
-
-        /// intern1 fix 5: a `Name` hashes like its text under `FxHasher`
-        /// (`Hash for Name`), alone and inside a tuple key, for "", the
-        /// fixed "default" id, lib names, internal names, short and long
-        /// shard names. A failure after a rustc-hash update means the
-        /// `Hash for Name` identity no longer holds: hash the text there.
-        #[test]
-        fn name_hash_is_the_fx_str_hash() {
-            use std::hash::BuildHasher;
-            let long = "a_name_of_forty_bytes_or_more_for_the_bulk_loop_xyz";
-            let internal = format!("{}@noderef1", crate::ast::INTERNAL_SYMBOL_NAME_PREFIX);
-            for text in [
-                "",
-                crate::ast::INTERNAL_SYMBOL_NAME_DEFAULT,
-                "constructor",
-                "addEventListener",
-                "Array",
-                "x",
-                "noderef1_shard_name",
-                long,
-                &internal,
-                "\u{e9}t\u{e9}",
-            ] {
-                let name = Name::from(text);
-                assert_eq!(
-                    FxBuildHasher.hash_one(&name),
-                    FxBuildHasher.hash_one(text),
-                    "{text:?}"
-                );
-                assert_eq!(
-                    FxBuildHasher.hash_one((&name, 7u32)),
-                    FxBuildHasher.hash_one((text, 7u32)),
-                    "{text:?}"
-                );
-                let mut set = rustc_hash::FxHashSet::default();
-                set.insert(name.clone());
-                assert!(set.contains(text), "{text:?}");
-            }
-        }
-
-        /// Every lib name is found at its own index. A failure after a
-        /// rustc-hash update means the `hash_str` copy in
-        /// `scripts/gen-lib-names.py` is out of date: fix it and run it.
-        #[test]
-        fn lib_names_find_themselves() {
-            let mut seen = rustc_hash::FxHashSet::default();
-            for i in 0..lib_names::COUNT {
-                let text = lib_text(i);
-                assert!(!text.is_empty() && text.is_ascii(), "{text:?}");
-                assert_ne!(text, crate::ast::INTERNAL_SYMBOL_NAME_DEFAULT);
-                assert!(seen.insert(text), "lib name {text:?} twice");
-                assert_eq!(find_lib_name(text, hash_str(text)), Some(i), "{text:?}");
-            }
-            assert_eq!(
-                lib_names::OFFSETS[lib_names::COUNT] as usize,
-                lib_names::TEXT.len()
-            );
-            assert_eq!(
-                lib_names::BUCKETS[1usize << lib_names::BUCKET_BITS] as usize,
-                lib_names::COUNT
-            );
-        }
-
-        /// A lib name gets a table id, a text and a table hash like any other
-        /// name, and one id per text.
-        #[test]
-        fn lib_name_ids() {
-            let lib = Name::from("addEventListener");
-            assert!(((lib.0 >> 1) - LIB_FIRST_SEQ) < lib_names::COUNT as u32);
-            assert!(!lib.is_internal());
-            assert_eq!(lib.as_str(), "addEventListener");
-            assert_eq!(
-                lib.table_hash(),
-                super::super::table_hash("addEventListener")
-            );
-            assert_eq!(Name::from(String::from("addEventListener")).0, lib.0);
-            let other = Name::from("notALibName_u5");
-            assert!((other.0 >> 1) >= LIB_FIRST_SEQ + lib_names::COUNT as u32);
-            assert_eq!(other.as_str(), "notALibName_u5");
-            assert!(Name::from("default").is_default_symbol_name());
-        }
-    }
-}
+/// `Name` and the interner (`Ast::names`).
+mod names;
+pub use names::{Name, Names};
 
 /// `Symbol::declarations` (Go `[]*ast.Node`). An empty list allocates
 /// nothing and a single declaration is stored inline. Longer lists share one
@@ -1651,25 +830,26 @@ mod chunk_tests {
     // to its symbols.
     #[test]
     fn a_file_arena_joins_a_binder_arena() {
+        let names = crate::core::Names::new();
         let mut arena = SymbolArena::new();
-        let before = arena.new_symbol(SymbolFlags::NONE, "before");
+        let before = arena.new_symbol(SymbolFlags::NONE, names.intern("before"));
         for _ in 0..299 {
-            arena.new_symbol(SymbolFlags::NONE, "other");
+            arena.new_symbol(SymbolFlags::NONE, names.intern("other"));
         }
         let offsets = arena.next_file_offsets();
 
         let mut file = SymbolArena::new_file();
-        let symbol = file.new_symbol(SymbolFlags::NONE, "f");
+        let symbol = file.new_symbol(SymbolFlags::NONE, names.intern("f"));
         let members = file.new_table();
-        file.set(members, "f", symbol);
+        file.set(members, &names.intern("f"), symbol);
         file.sym_mut(symbol).members = members;
         let moved = arena.append_file_arena(file);
         assert_eq!(moved, offsets);
         let id = moved.symbol(symbol);
         assert_eq!(id.index(), 2 * COW_CHUNK_LEN + 45);
-        assert_eq!(arena.sym(id).name.as_str(), "f");
-        assert_eq!(arena.get(arena.sym(id).members, "f"), id);
-        assert_eq!(arena.sym(before).name.as_str(), "before");
+        assert_eq!(names.text(&arena.sym(id).name), "f");
+        assert_eq!(arena.get(arena.sym(id).members, &names.intern("f")), id);
+        assert_eq!(names.text(&arena.sym(before).name), "before");
     }
 
     /// Pushes `count` values, each its own index, and returns the indexes.
@@ -1784,8 +964,9 @@ mod chunk_tests {
     // a checker copy shares it and copies it on its first write.
     #[test]
     fn declaration_lists_are_freed_with_their_arena() {
+        let names = crate::core::Names::new();
         let mut binder = SymbolArena::new();
-        let symbol = binder.new_symbol(SymbolFlags::NONE, "s");
+        let symbol = binder.new_symbol(SymbolFlags::NONE, names.intern("s"));
         for _ in 0..2 {
             binder.sym_mut(symbol).declarations.push(Node::NIL);
         }
@@ -1810,11 +991,12 @@ mod chunk_tests {
     // the path every bound program takes.
     #[test]
     fn declaration_lists_of_a_file_arena_are_freed_with_the_array_it_joins() {
+        let names = crate::core::Names::new();
         let mut file = SymbolArena::new_file();
         // The first symbol joins through the head that fills the binder's
         // first chunk; the second, a chunk on, in a chunk that moves whole.
         let symbols: Vec<SymbolId> = (0..3 * COW_CHUNK_LEN)
-            .map(|_| file.new_symbol(SymbolFlags::NONE, "s"))
+            .map(|_| file.new_symbol(SymbolFlags::NONE, names.intern("s")))
             .collect();
         let symbols = [symbols[0], symbols[COW_CHUNK_LEN]];
         let lists = symbols.map(|symbol| {
@@ -1840,17 +1022,18 @@ mod chunk_tests {
     // chunks and reads the binder symbols by their binder ids.
     #[test]
     fn a_checker_arena_makes_its_own_symbols_in_the_odd_chunks() {
+        let names = crate::core::Names::new();
         let mut binder = SymbolArena::new();
-        let early = binder.new_symbol(SymbolFlags::NONE, "early");
+        let early = binder.new_symbol(SymbolFlags::NONE, names.intern("early"));
         let mut checker = binder.for_checker();
-        let own = checker.new_symbol(SymbolFlags::TRANSIENT, "own");
+        let own = checker.new_symbol(SymbolFlags::TRANSIENT, names.intern("own"));
         let own_table = checker.new_table();
-        checker.set(own_table, "early", early);
+        checker.set(own_table, &names.intern("early"), early);
         assert!(is_own_index(own.0) && is_own_index(own_table.0));
         assert_eq!(checker.symbol_count(), 2);
         assert_eq!(checker.own_symbols().collect::<Vec<_>>(), [own]);
-        assert_eq!(checker.sym(own).name.as_str(), "own");
-        assert_eq!(checker.get(own_table, "early"), early);
+        assert_eq!(names.text(&checker.sym(own).name), "own");
+        assert_eq!(checker.get(own_table, &names.intern("early")), early);
         assert_eq!(checker.id_slot(early), binder.id_slot(early));
         assert_eq!(checker.id_slot(own), IdSlot::Own(0));
     }
@@ -1898,13 +1081,11 @@ pub fn zeroed_vec<T: Copy + Default + PartialEq + From<u8>>(len: usize) -> Vec<T
 }
 
 /// One symbol table entry: a name id and its symbol. The table hash of the
-/// name is in the interner (`TableEntry::hash`), not here.
-// PERF (memper1 B): 8 bytes, not 12 with the hash. A lookup by `Name` (most
-// lookups) compares ids. A lookup by text and a reindex read the interner's
-// hash of each entry they compare or index. One-byte index slots for tables
-// of up to 255 entries (half the index) were measured and dropped: the slot
-// width test kept the lookup and insert loops out of line (+1.6%
-// instructions on zod, single-threaded).
+/// name comes from the id (`TableEntry::hash`).
+// PERF (memper1 B): 8 bytes, not 12 with the hash. A lookup compares ids.
+// One-byte index slots for tables of up to 255 entries (half the index) were
+// measured and dropped: the slot width test kept the lookup and insert loops
+// out of line (+1.6% instructions on zod, single-threaded).
 #[derive(Clone, Copy, Debug)]
 struct TableEntry {
     name: u32,
@@ -1917,7 +1098,7 @@ impl TableEntry {
     /// The table hash of the name.
     #[inline]
     fn hash(&self) -> u32 {
-        intern::table_hash(self.name)
+        Name::from_id(self.name).table_hash()
     }
 }
 
@@ -1947,63 +1128,6 @@ fn filter_bit(hash: u32) -> u64 {
 }
 
 const INDEX_MOD: usize = u16::MAX as usize;
-
-/// The table hash of `name`. `Name::table_hash` gives the same value
-/// without hashing.
-#[inline]
-fn table_hash(name: &str) -> u32 {
-    fold_hash(intern::hash_str(name))
-}
-
-/// Folds an `intern::hash_str` hash to the 32-bit table hash.
-#[inline]
-fn fold_hash(hash: u64) -> u32 {
-    (hash ^ (hash >> 32)) as u32
-}
-
-/// A symbol table key for code that is called with either a `&Name` or a
-/// `&str`. A `Name` finds its entry by id with the hash the interner keeps,
-/// so it needs no hashing and no text compare.
-#[derive(Clone, Copy, Debug)]
-pub enum TableKey<'a> {
-    Text(&'a str),
-    Name(&'a Name),
-}
-
-impl<'a> TableKey<'a> {
-    /// The key text.
-    #[must_use]
-    pub fn text(self) -> &'a str {
-        match self {
-            TableKey::Text(text) => text,
-            TableKey::Name(name) => name.as_str(),
-        }
-    }
-}
-
-impl<'a> From<&'a str> for TableKey<'a> {
-    fn from(text: &'a str) -> Self {
-        TableKey::Text(text)
-    }
-}
-
-impl<'a> From<&'a Name> for TableKey<'a> {
-    fn from(name: &'a Name) -> Self {
-        TableKey::Name(name)
-    }
-}
-
-impl<'a> From<&'a String> for TableKey<'a> {
-    fn from(text: &'a String) -> Self {
-        TableKey::Text(text)
-    }
-}
-
-impl<'a> From<&'a std::borrow::Cow<'_, str>> for TableKey<'a> {
-    fn from(text: &'a std::borrow::Cow<'_, str>) -> Self {
-        TableKey::Text(text)
-    }
-}
 
 impl Table {
     fn with_capacity(capacity: usize) -> Self {
@@ -2045,12 +1169,6 @@ impl Table {
             }
             self.index = index;
         }
-    }
-
-    /// The position of `name`, whose `table_hash` is `hash`.
-    #[inline]
-    fn find(&self, hash: u32, name: &str) -> Option<usize> {
-        self.find_by(hash, |e| e.hash() == hash && intern::text(e.name) == name)
     }
 
     /// The position of name id `id`, whose `table_hash` is `hash`. Equal
@@ -2121,9 +1239,9 @@ impl Table {
     /// Go `table[name] = symbol`. A new name goes last, like `IndexMap`.
     fn insert(&mut self, name: &Name, symbol: SymbolId) {
         let hash = name.table_hash();
-        match self.find_id(hash, name.0) {
+        match self.find_id(hash, name.id()) {
             Some(position) => self.entries[position].symbol = symbol,
-            None => self.push(hash, name.0, symbol),
+            None => self.push(hash, name.id(), symbol),
         }
     }
 
@@ -2146,8 +1264,8 @@ impl Table {
     }
 
     /// Go `delete(table, name)`. Later entries keep their order.
-    fn remove(&mut self, name: &str) {
-        if let Some(position) = self.find(table_hash(name), name) {
+    fn remove(&mut self, name: &Name) {
+        if let Some(position) = self.find_id(name.table_hash(), name.id()) {
             self.entries.remove(position);
             self.reindex();
         }
@@ -2431,7 +1549,7 @@ impl<'a> SymbolArena<'a> {
         table
             .entries
             .extend(entries.map(|(name, symbol)| TableEntry {
-                name: name.0,
+                name: name.id(),
                 symbol,
             }));
         table.reindex();
@@ -2455,10 +1573,10 @@ impl<'a> SymbolArena<'a> {
 
     /// Go `&ast.Symbol{Flags: flags, Name: name}`.
     #[inline]
-    pub fn new_symbol(&mut self, flags: SymbolFlags, name: impl Into<Name>) -> SymbolId {
+    pub fn new_symbol(&mut self, flags: SymbolFlags, name: Name) -> SymbolId {
         self.push_symbol(Symbol {
             flags,
-            name: name.into(),
+            name,
             ..Symbol::default()
         })
     }
@@ -2521,14 +1639,14 @@ impl<'a> SymbolArena<'a> {
         let mut found = (SymbolId::NIL, None);
         if table.is_some() {
             let current = self.tables.get(table.index());
-            if let Some(position) = current.find_id(hash, name.0) {
+            if let Some(position) = current.find_id(hash, name.id()) {
                 found = (current.entries[position].symbol, Some(position));
             }
         }
         let slot = TableSlot {
             table,
             hash,
-            name: name.0,
+            name: name.id(),
             position: found.1,
         };
         (found.0, slot)
@@ -2647,21 +1765,9 @@ impl<'a> SymbolArena<'a> {
         self.symbols.get_mut(symbol.index())
     }
 
-    /// Go `table[name]`. A nil table reads as empty. `name` is a `&str`
-    /// or a `&Name` (`TableKey`): a `Name` finds its entry by id
-    /// (`get_name`), so a caller that holds one passes it.
-    #[inline]
+    /// Go `table[name]`. A nil table reads as empty.
     #[must_use]
-    pub fn get<'t>(&self, table: SymbolTable, name: impl Into<TableKey<'t>>) -> SymbolId {
-        match name.into() {
-            TableKey::Text(text) => self.get_text(table, text),
-            TableKey::Name(name) => self.get_name(table, name),
-        }
-    }
-
-    /// Go `table[name]` by text: hashes `name` and compares texts.
-    #[must_use]
-    fn get_text(&self, table: SymbolTable, name: &str) -> SymbolId {
+    pub fn get(&self, table: SymbolTable, name: &Name) -> SymbolId {
         if table.is_nil() {
             return SymbolId::NIL;
         }
@@ -2670,31 +1776,24 @@ impl<'a> SymbolArena<'a> {
             return SymbolId::NIL;
         }
         table
-            .find(table_hash(name), name)
+            .find_id(name.table_hash(), name.id())
             .map_or(SymbolId::NIL, |position| table.entries[position].symbol)
     }
 
-    /// Go `table[name]` for a caller that has a `Name`. It compares ids
-    /// instead of texts, with the hash the interner keeps.
+    /// Go `table[name]` for a text that the caller computes. A table holds only
+    /// interned names, so a text that nothing interned is in no table, and the
+    /// lookup keeps no text (`Names::find`).
     #[must_use]
-    pub fn get_name(&self, table: SymbolTable, name: &Name) -> SymbolId {
-        if table.is_nil() {
-            return SymbolId::NIL;
-        }
-        let table = self.tables.get(table.index());
-        if table.entries.is_empty() {
-            return SymbolId::NIL;
-        }
-        table
-            .find_id(name.table_hash(), name.0)
-            .map_or(SymbolId::NIL, |position| table.entries[position].symbol)
+    pub fn get_text(&self, names: &Names, table: SymbolTable, name: &str) -> SymbolId {
+        names
+            .find(name)
+            .map_or(SymbolId::NIL, |name| self.get(table, &name))
     }
 
     /// Go `table[name] = symbol`. Panics on a nil table, like Go.
-    pub fn set(&mut self, table: SymbolTable, name: impl Into<Name>, symbol: SymbolId) {
+    pub fn set(&mut self, table: SymbolTable, name: &Name, symbol: SymbolId) {
         assert!(table.is_some(), "assignment to entry in nil map");
-        let name = name.into();
-        self.tables.get_mut(table.index()).insert(&name, symbol);
+        self.tables.get_mut(table.index()).insert(name, symbol);
     }
 
     /// Go `if table[name] == nil { table[name] = symbol }` with one lookup.
@@ -2719,7 +1818,7 @@ impl<'a> SymbolArena<'a> {
         let found = {
             let current = self.tables.get(table.index());
             current
-                .find_id(hash, name.0)
+                .find_id(hash, name.id())
                 .map(|position| (position, current.entries[position].symbol))
         };
         if let Some((_, old)) = found {
@@ -2731,13 +1830,13 @@ impl<'a> SymbolArena<'a> {
         let current = self.tables.get_mut(table.index());
         match found {
             Some((position, _)) => current.entries[position].symbol = symbol,
-            None => current.push(hash, name.0, symbol),
+            None => current.push(hash, name.id(), symbol),
         }
         true
     }
 
     /// Go `delete(table, name)`.
-    pub fn delete(&mut self, table: SymbolTable, name: &str) {
+    pub fn delete(&mut self, table: SymbolTable, name: &Name) {
         if table.is_some() {
             self.tables.get_mut(table.index()).remove(name);
         }
@@ -2767,25 +1866,16 @@ impl<'a> SymbolArena<'a> {
     pub fn entries(&self, table: SymbolTable) -> Vec<(Name, SymbolId)> {
         self.table_entries(table)
             .iter()
-            .map(|e| (Name(e.name), e.symbol))
+            .map(|e| (Name::from_id(e.name), e.symbol))
             .collect()
     }
 
     /// Borrowed `(name, symbol)` pairs in insertion order. Use it instead of
     /// `entries` when the table does not change during the loop.
-    pub fn iter(&self, table: SymbolTable) -> impl Iterator<Item = (&str, SymbolId)> {
+    pub fn iter(&self, table: SymbolTable) -> impl Iterator<Item = (Name, SymbolId)> {
         self.table_entries(table)
             .iter()
-            .map(|e| (intern::text(e.name), e.symbol))
-    }
-
-    /// Borrowed `(name, symbol)` pairs in insertion order, like `iter`, but
-    /// it yields the `Name` and reads no text. Use it when the loop tests
-    /// the name by id or bit (`Name::is_internal`) or stores it.
-    pub fn iter_names(&self, table: SymbolTable) -> impl Iterator<Item = (Name, SymbolId)> {
-        self.table_entries(table)
-            .iter()
-            .map(|e| (Name(e.name), e.symbol))
+            .map(|e| (Name::from_id(e.name), e.symbol))
     }
 
     /// Snapshot of the values in insertion order.
@@ -3700,17 +2790,18 @@ mod table_filter_tests {
 
     #[test]
     fn table_filter_keeps_every_entry_findable() {
+        let names = crate::core::Names::new();
         let mut arena = SymbolArena::new();
-        let name = |n: usize| Name::from(format!("corefix1_name_{n}").as_str());
+        let name = |n: usize| names.intern(format!("corefix1_name_{n}").as_str());
         for size in [0, 1, 7, 8, 9, 40, 255, 256, 300] {
             let set = arena.new_table();
             let built =
                 arena.push_table_from_entries((0..size).map(|n| (name(n), SymbolId(n as u32 + 1))));
             for n in 0..size {
-                arena.set(set, name(n), SymbolId(n as u32 + 1));
+                arena.set(set, &name(n), SymbolId(n as u32 + 1));
             }
             for n in (0..size).step_by(3) {
-                arena.delete(set, name(n).as_str());
+                arena.delete(set, &names.intern(names.text(&name(n))));
             }
             for n in 0..size + 50 {
                 let expected = if n < size {
@@ -3718,33 +2809,30 @@ mod table_filter_tests {
                 } else {
                     SymbolId::NIL
                 };
+                assert_eq!(arena.get(built, &name(n)), expected, "built {size} {n}");
                 assert_eq!(
-                    arena.get_name(built, &name(n)),
-                    expected,
-                    "built {size} {n}"
-                );
-                assert_eq!(
-                    arena.get(built, name(n).as_str()),
+                    arena.get(built, &names.intern(names.text(&name(n)))),
                     expected,
                     "built {size} {n}"
                 );
                 let expected = if n % 3 == 0 { SymbolId::NIL } else { expected };
-                assert_eq!(arena.get_name(set, &name(n)), expected, "set {size} {n}");
-                assert_eq!(arena.get(set, name(n).as_str()), expected, "set {size} {n}");
+                assert_eq!(arena.get(set, &name(n)), expected, "set {size} {n}");
+                assert_eq!(
+                    arena.get(set, &names.intern(names.text(&name(n)))),
+                    expected,
+                    "set {size} {n}"
+                );
             }
             let copy = arena.clone_table(set);
             for n in 0..size {
-                assert_eq!(
-                    arena.get_name(copy, &name(n)),
-                    arena.get_name(set, &name(n))
-                );
+                assert_eq!(arena.get(copy, &name(n)), arena.get(set, &name(n)));
             }
         }
         // A table made with room for 200 entries grows past its index, and
         // `reserve` grows it again.
         let grown = arena.new_table_with_capacity(200);
         for n in 0..300 {
-            arena.set(grown, name(n), SymbolId(n as u32 + 1));
+            arena.set(grown, &name(n), SymbolId(n as u32 + 1));
             if n == 280 {
                 arena.reserve(grown, 1000);
             }
@@ -3755,8 +2843,12 @@ mod table_filter_tests {
             } else {
                 SymbolId::NIL
             };
-            assert_eq!(arena.get_name(grown, &name(n)), expected, "grown {n}");
-            assert_eq!(arena.get(grown, name(n).as_str()), expected, "grown {n}");
+            assert_eq!(arena.get(grown, &name(n)), expected, "grown {n}");
+            assert_eq!(
+                arena.get(grown, &names.intern(names.text(&name(n)))),
+                expected,
+                "grown {n}"
+            );
         }
     }
 }

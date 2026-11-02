@@ -168,7 +168,11 @@ impl<'a> Checker<'a> {
                 0
             };
         if pos < param_count {
-            return self.sym(parameters[pos as usize]).name.to_string();
+            return self
+                .ast
+                .names
+                .text(&self.sym(parameters[pos as usize]).name)
+                .to_string();
         }
         let rest_parameter = parameters[param_count as usize];
         let rest_type = self.get_type_of_symbol(rest_parameter);
@@ -177,7 +181,10 @@ impl<'a> Checker<'a> {
             let element_info = self.target_tuple_type(rest_type).element_infos[index as usize];
             return self.get_tuple_element_label(element_info, rest_parameter, index);
         }
-        self.sym(rest_parameter).name.to_string()
+        self.ast
+            .names
+            .text(&self.sym(rest_parameter).name)
+            .to_string()
     }
 
     // Go: checker/relater.go:1976 getTupleElementLabel
@@ -206,7 +213,7 @@ impl<'a> Checker<'a> {
             }
         }
         let root_name = if rest_symbol.is_some() {
-            self.sym(rest_symbol).name.to_string()
+            self.ast.names.text(&self.sym(rest_symbol).name).to_string()
         } else {
             "arg".to_string()
         };
@@ -436,11 +443,12 @@ impl<'a> Checker<'a> {
             TypePredicateKind::IDENTIFIER
         };
         let name = parameter_name.text(self.ast);
+        let name_key = self.ast.names.find(name);
         let index = self
             .sig(signature)
             .parameters
             .iter()
-            .position(|&p| self.sym(p).name == name)
+            .position(|&p| Some(self.sym(p).name) == name_key)
             .map_or(-1, |i| i as i32);
         self.new_type_predicate(kind, name, index, t)
     }
@@ -1177,7 +1185,7 @@ impl<'a> Checker<'a> {
             return target_flags.intersects(TypeFlags::NUMBER)
                 && is_valid_number_string(&value, false /*roundTripOnly*/)
                 || target_flags.intersects(TypeFlags::BIG_INT)
-                    && is_valid_big_int_string(&value, false /*roundTripOnly*/)
+                    && is_valid_big_int_string(self.ast, &value, false /*roundTripOnly*/)
                 || target_flags.intersects(TypeFlags::BOOLEAN_LITERAL | TypeFlags::NULLABLE)
                     && value == self.ty(target).as_intrinsic_type().intrinsic_name
                 || target_flags.intersects(TypeFlags::STRING_MAPPING)

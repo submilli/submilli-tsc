@@ -55,7 +55,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let name = self.get_property_name_from_binding_element(e);
-            if name != INTERNAL_SYMBOL_NAME_MISSING && self.get_property_of_type(t, &name).is_nil()
+            if name != INTERNAL_SYMBOL_NAME_MISSING
+                && self
+                    .get_property_of_type(t, &self.ast.names.intern(&name))
+                    .is_nil()
             {
                 missing_elements.push(e);
             }
@@ -67,11 +70,14 @@ impl<'a> Checker<'a> {
         let props = self.get_properties_of_object_type(t).to_vec();
         for prop in props {
             let prop_name = self.sym(prop).name.clone();
-            self.symbols.set(members, prop_name, prop);
+            self.symbols.set(members, &prop_name, prop);
         }
         for e in missing_elements {
             let name = self.get_property_name_from_binding_element(e);
-            let symbol = self.new_symbol(SymbolFlags::PROPERTY | SymbolFlags::OPTIONAL, &name);
+            let symbol = self.new_symbol(
+                SymbolFlags::PROPERTY | SymbolFlags::OPTIONAL,
+                self.ast.names.intern(&name),
+            );
             // Go reads the links (and gives the id) before the right side.
             self.value_symbol_links.get_by_id(&self.symbols, symbol);
             let resolved_type = self.get_type_from_binding_element(
@@ -82,7 +88,7 @@ impl<'a> Checker<'a> {
                 .get_by_id(&self.symbols, symbol)
                 .resolved_type = resolved_type;
             let symbol_name = self.sym(symbol).name.clone();
-            self.symbols.set(members, symbol_name, symbol);
+            self.symbols.set(members, &symbol_name, symbol);
         }
         let t_symbol = self.ty(t).symbol;
         let index_infos = self.get_index_infos_of_type(t).to_vec();

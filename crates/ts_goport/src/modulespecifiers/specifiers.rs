@@ -191,7 +191,7 @@ fn try_get_module_name_from_ambient_module(
         let symbols = checker.symbols();
         let sym = symbols.get(
             symbols.sym(possible_container.symbol(ast)).exports,
-            INTERNAL_SYMBOL_NAME_EXPORT_EQUALS,
+            &Name::EXPORT_EQUALS,
         );
         if sym.is_nil() {
             continue;

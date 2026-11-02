@@ -721,15 +721,10 @@ pub fn is_void_zero(ast: &Ast, node: Node) -> bool {
         && node.expression(ast).text(ast) == "0"
 }
 
-/// `exports` and `module`, interned once for `is_exports_identifier` and
-/// `is_module_identifier`.
-static EXPORTS_NAME: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name::from("exports"));
-static MODULE_NAME: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name::from("module"));
-
 // Go: ast/utilities.go:1408 IsExportsIdentifier
 // PERF: compares name ids (`Node::text_is`), with no text load.
 pub fn is_exports_identifier(ast: &Ast, node: Node) -> bool {
-    is_identifier(ast, node) && node.text_is(ast, &EXPORTS_NAME)
+    is_identifier(ast, node) && node.text_is(ast, &Name::EXPORTS)
 }
 
 // Go: ast/utilities.go:1412 IsModuleIdentifier
@@ -737,17 +732,14 @@ pub fn is_exports_identifier(ast: &Ast, node: Node) -> bool {
 // `is_module_exports_access_expression` calls this first, also for TS
 // files (`check_testing_known_truthy_types`).
 pub fn is_module_identifier(ast: &Ast, node: Node) -> bool {
-    is_identifier(ast, node) && node.text_is(ast, &MODULE_NAME)
+    is_identifier(ast, node) && node.text_is(ast, &Name::MODULE)
 }
-
-/// `this`, interned once for `is_this_identifier`.
-static THIS_NAME: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name::from("this"));
 
 // Go: ast/utilities.go:1416 IsThisIdentifier
 // PERF: U1 (a). Compares name ids (`Node::text_is`), with no text load.
 // `is_this_in_type_query` calls this first.
 pub fn is_this_identifier(ast: &Ast, node: Node) -> bool {
-    is_identifier(ast, node) && node.text_is(ast, &THIS_NAME)
+    is_identifier(ast, node) && node.text_is(ast, &Name::THIS)
 }
 
 // Go: ast/utilities.go:1420 IsThisParameter

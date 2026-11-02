@@ -513,10 +513,8 @@ impl<'a> Checker<'a> {
             if call_signatures != resolved_call_signatures
                 || construct_signatures != resolved_construct_signatures
             {
-                let symbol = self.new_symbol(
-                    SymbolFlags::NONE,
-                    INTERNAL_SYMBOL_NAME_INSTANTIATION_EXPRESSION,
-                );
+                let symbol =
+                    self.new_symbol(SymbolFlags::NONE, Name::INTERNAL_INSTANTIATION_EXPRESSION);
                 let t_symbol = self.ty(t).symbol;
                 debug_assert!(
                     t_symbol.is_some(),

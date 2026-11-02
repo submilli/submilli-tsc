@@ -62,10 +62,10 @@ pub enum FileLike {
 impl FileLike {
     /// Go `FileLike.FileName`.
     #[must_use]
-    pub fn file_name(&self, ast: &Ast) -> &str {
+    pub fn file_name<'a>(&self, ast: &'a Ast) -> &'a str {
         match self {
             FileLike::Source(file) => source_file_file_name(ast, *file),
-            FileLike::Original(file) => file.file_name,
+            FileLike::Original(file) => ast.names.text(&file.file_name),
         }
     }
 
@@ -163,7 +163,7 @@ impl<'a> AstDiagnostic<'a> {
             return Some(FileLike::Original(new_original_text_file(
                 ast,
                 file,
-                source_file_file_name(ast, file),
+                source_file_name(ast, file),
             )));
         }
         Some(FileLike::Source(file))
@@ -213,14 +213,14 @@ pub fn wrap_ast_diagnostic(d: &Diagnostic) -> AstDiagnostic<'_> {
 /// file as a `FileLike`. With the content mappers gone (DEL-001) it is the
 /// file's text; a diagnostic with an external source renders against it.
 pub struct OriginalTextFile {
-    file_name: &'static str,
+    file_name: Name,
     text: FileText,
     line_map: Vec<i32>,
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:131 newOriginalTextFile (tsgo#4712, ts#63936)
 // PORT: Go's `OriginalText()` is the file's text without a content mapper.
-fn new_original_text_file(ast: &Ast, file: Node, file_name: &'static str) -> Rc<OriginalTextFile> {
+fn new_original_text_file(ast: &Ast, file: Node, file_name: Name) -> Rc<OriginalTextFile> {
     let text = source_file_text(ast, file);
     Rc::new(OriginalTextFile {
         file_name,

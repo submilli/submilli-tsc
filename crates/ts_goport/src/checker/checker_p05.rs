@@ -658,7 +658,7 @@ impl<'a> Checker<'a> {
                                 self.grammar_error_on_node(
                                     value_declaration,
                                     diag::Cannot_redeclare_identifier_0_in_catch_clause,
-                                    args![caught_name],
+                                    args![self.ast.names.text(&caught_name)],
                                 );
                             }
                         }
@@ -980,7 +980,9 @@ impl<'a> Checker<'a> {
                 // If the type parameter node does not have the same name as the resolved type
                 // parameter at this position, we report an error.
                 let target_symbol = self.ty(target).symbol;
-                if source.name(self.ast).text(self.ast) != self.sym(target_symbol).name {
+                if source.name(self.ast).text(self.ast)
+                    != self.ast.names.text(&self.sym(target_symbol).name)
+                {
                     return false;
                 }
                 // If the type parameter node does not have an identical constraintNode as the resolved
@@ -1041,9 +1043,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let declared_prop = self.get_symbol_of_declaration(member);
-            if declared_prop.is_some()
-                && self.sym(declared_prop).name != INTERNAL_SYMBOL_NAME_COMPUTED
-            {
+            if declared_prop.is_some() && self.sym(declared_prop).name != Name::INTERNAL_COMPUTED {
                 let declared_name = self.sym(declared_prop).name.clone();
                 let prop = self.get_property_of_type(type_with_this, &declared_name);
                 let base_prop = self.get_property_of_type(base_with_this, &declared_name);

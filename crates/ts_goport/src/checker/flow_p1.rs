@@ -952,7 +952,7 @@ impl<'a> Checker<'a> {
                 let (accessed_name, ok) = self.get_accessed_property_name(reference);
                 if ok
                     && is_string_literal_like(self.ast, argument)
-                    && accessed_name == argument.text(self.ast)
+                    && self.ast.names.text(&accessed_name) == argument.text(self.ast)
                 {
                     return self.get_type_with_facts(
                         t,
@@ -1107,7 +1107,10 @@ impl<'a> Checker<'a> {
                     let left_type = self.get_type_of_expression(expr.left(self.ast));
                     if self.is_type_usable_as_property_name(left_type) {
                         let (accessed_name, ok) = self.get_accessed_property_name(reference);
-                        if ok && accessed_name == self.get_property_name_from_type(left_type) {
+                        if ok
+                            && self.ast.names.text(&accessed_name)
+                                == self.get_property_name_from_type(left_type)
+                        {
                             return self.get_type_with_facts(
                                 t,
                                 if assume_true {
@@ -1419,7 +1422,7 @@ impl<'a> Checker<'a> {
             let key_property_name = self.get_key_property_name(t);
             if !key_property_name.is_empty() {
                 let (accessed_name, ok) = self.get_accessed_property_name(access);
-                if ok && key_property_name == accessed_name {
+                if ok && key_property_name == self.ast.names.text(&accessed_name) {
                     let value_type = self.get_type_of_expression(value);
                     let candidate = self.get_constituent_type_for_key_type(t, value_type);
                     if candidate.is_some() {
@@ -1428,8 +1431,10 @@ impl<'a> Checker<'a> {
                         {
                             return candidate;
                         }
-                        let prop_type =
-                            self.get_type_of_property_of_type(candidate, &key_property_name);
+                        let prop_type = self.get_type_of_property_of_type(
+                            candidate,
+                            &self.ast.names.intern(&key_property_name),
+                        );
                         if prop_type.is_some() && self.is_unit_type(prop_type) {
                             return self.remove_type(t, candidate);
                         }
@@ -1522,7 +1527,7 @@ impl<'a> Checker<'a> {
             return t;
         }
         // Get the prototype property of the type identifier so we can find out its type.
-        let prototype_property = self.get_property_of_type(identifier_type, "prototype");
+        let prototype_property = self.get_property_of_type(identifier_type, &Name::PROTOTYPE);
         if prototype_property.is_nil() {
             return t;
         }
@@ -1715,7 +1720,8 @@ impl<'a> Checker<'a> {
             // If a discriminant property is available, use that to reduce the type.
             let mut matching = outer_t;
             if !key_property_name.is_empty() {
-                let discriminant = c.get_type_of_property_of_type(n, &key_property_name);
+                let discriminant =
+                    c.get_type_of_property_of_type(n, &c.ast.names.intern(&key_property_name));
                 if discriminant.is_some() {
                     let constituent = c.get_constituent_type_for_key_type(outer_t, discriminant);
                     if constituent.is_some() {

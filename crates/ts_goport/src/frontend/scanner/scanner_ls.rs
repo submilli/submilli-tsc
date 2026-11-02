@@ -12,8 +12,12 @@ use crate::frontend::scanner::{Scanner, new_scanner};
 // Go: scanner/scanner.go:2505 GetScannerForSourceFile
 // PORT: the scanner borrows the text of the source file, so the caller holds
 // it (`let text = source_file_text(source_file);`) while it scans.
-pub fn get_scanner_for_source_file(text: &str, pos: i32) -> Scanner<'_> {
-    let mut s = new_scanner();
+pub fn get_scanner_for_source_file<'a>(
+    names: &'a crate::core::Names,
+    text: &'a str,
+    pos: i32,
+) -> Scanner<'a> {
+    let mut s = new_scanner(names);
     s.text = text;
     s.scanner_state.pos = pos;
     s.end = s.text.len() as i32;

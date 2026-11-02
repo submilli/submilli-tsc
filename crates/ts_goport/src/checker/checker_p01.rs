@@ -939,7 +939,7 @@ pub struct Checker<'a> {
     pub resolve_name: ResolveNameFn<'a>,
     /// U1 (a): the text and name of the last `resolver_name_text` call, for
     /// the next `NameResolver::resolve`.
-    pub(crate) name_hint: std::cell::Cell<Option<(&'static str, Name)>>,
+    pub(crate) name_hint: std::cell::Cell<Option<Name>>,
     /// The compiled patterns of module specifier generation.
     pub(crate) regex_pattern_cache: crate::modulespecifiers::RegexPatternCache,
     pub resolve_name_for_symbol_suggestion: ResolveNameFn<'a>,
@@ -1739,16 +1739,17 @@ impl<'a> Checker<'a> {
             ),
             OuterExpressionKinds::OEK_PARENTHESES,
         );
-        c.undefined_symbol = c.new_symbol(SymbolFlags::PROPERTY, "undefined");
-        c.arguments_symbol = c.new_symbol(SymbolFlags::PROPERTY, "arguments");
-        c.unknown_symbol = c.new_symbol(SymbolFlags::PROPERTY, "unknown");
+        c.undefined_symbol = c.new_symbol(SymbolFlags::PROPERTY, Name::UNDEFINED);
+        c.arguments_symbol = c.new_symbol(SymbolFlags::PROPERTY, Name::ARGUMENTS);
+        c.unknown_symbol = c.new_symbol(SymbolFlags::PROPERTY, Name::UNKNOWN);
         c.global_this_symbol =
-            c.new_symbol_ex(SymbolFlags::MODULE, "globalThis", CheckFlags::READONLY);
+            c.new_symbol_ex(SymbolFlags::MODULE, Name::GLOBAL_THIS, CheckFlags::READONLY);
         let globals = c.globals;
         let global_this_symbol = c.global_this_symbol;
         c.sym_mut(global_this_symbol).exports = globals;
         let global_this_name = c.sym(global_this_symbol).name.clone();
-        c.symbols.set(globals, global_this_name, global_this_symbol);
+        c.symbols
+            .set(globals, &global_this_name, global_this_symbol);
         // PORT: Go stores the bound method `resolver.Resolve`. The resolver is
         // moved into the closure, which forwards the checker.
         let resolver = c.create_name_resolver();
@@ -1900,8 +1901,7 @@ impl<'a> Checker<'a> {
             &[],
             &[],
         );
-        let type_literal_symbol =
-            c.new_symbol(SymbolFlags::TYPE_LITERAL, INTERNAL_SYMBOL_NAME_TYPE);
+        let type_literal_symbol = c.new_symbol(SymbolFlags::TYPE_LITERAL, Name::INTERNAL_TYPE);
         c.empty_type_literal_type =
             c.new_anonymous_type(type_literal_symbol, SymbolTable::NIL, &[], &[], &[]);
         c.unknown_empty_object_type = c.new_anonymous_type(

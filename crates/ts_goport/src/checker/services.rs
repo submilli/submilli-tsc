@@ -52,8 +52,8 @@ impl<'a> Checker<'a> {
                 // We will copy all symbol regardless of its reserved name because
                 // symbolsToArray will check whether the key is a reserved name and
                 // it will not copy symbol with reserved name to the array
-                if c.symbols.get_name(symbols, &id).is_nil() {
-                    c.symbols.set(symbols, id, symbol);
+                if c.symbols.get(symbols, &id).is_nil() {
+                    c.symbols.set(symbols, &id, symbol);
                 }
             }
         };
@@ -85,7 +85,7 @@ impl<'a> Checker<'a> {
                                 SyntaxKind::NamespaceExport,
                             )
                             .is_nil()
-                            && c.sym(symbol).name != INTERNAL_SYMBOL_NAME_DEFAULT
+                            && c.sym(symbol).name != Name::DEFAULT
                         {
                             copy_symbol(c, symbol, meaning);
                         }
@@ -181,7 +181,7 @@ impl<'a> Checker<'a> {
 
         populate_symbols(self);
 
-        self.symbols.delete(symbols, INTERNAL_SYMBOL_NAME_THIS); // Not a symbol, a keyword
+        self.symbols.delete(symbols, &Name::THIS); // Not a symbol, a keyword
         self.symbols_to_array(symbols)
     }
 
@@ -200,8 +200,8 @@ impl<'a> Checker<'a> {
     ) {
         let exports = self.get_exports_of_module(module_symbol);
         for (key, exported_symbol) in self.symbols.entries(exports) {
-            if !is_reserved_member_name(&key) {
-                cb(self, exported_symbol, &key);
+            if !is_reserved_member_name(self.ast.names.text(&key)) {
+                cb(self, exported_symbol, self.ast.names.text(&key));
             }
         }
 
@@ -228,7 +228,7 @@ impl<'a> Checker<'a> {
         let members = self.resolve_structured_type_members(reduced_type).members;
         for (name, symbol) in self.symbols.entries(members) {
             if self.is_named_member(symbol, &name) {
-                cb(self, symbol, &name);
+                cb(self, symbol, self.ast.names.text(&name));
             }
         }
     }
@@ -293,7 +293,7 @@ impl<'a> Checker<'a> {
             return true;
         }
 
-        let prop = self.get_property_of_type(t, property_name);
+        let prop = self.get_property_of_type(t, &self.ast.names.intern(property_name));
         prop.is_some()
             && self.is_property_accessible(node, is_super, false /*isWrite*/, t, prop)
     }
@@ -338,15 +338,13 @@ impl<'a> Checker<'a> {
             let augmented_props = self.get_augmented_properties_of_type(member_type);
             for p in augmented_props {
                 let name = self.sym(p).name.clone();
-                if self.symbols.get_name(props, &name).is_nil() {
+                if self.symbols.get(props, &name).is_nil() {
                     let prop = self.create_union_or_intersection_property(
-                        union_type,
-                        TableKey::Name(&name),
-                        false, /*skipObjectFunctionPropertyAugment*/
+                        union_type, &name, false, /*skipObjectFunctionPropertyAugment*/
                     );
                     // May be undefined if the property is private
                     if prop.is_some() {
-                        self.symbols.set(props, name, prop);
+                        self.symbols.set(props, &name, prop);
                     }
                 }
             }
@@ -433,8 +431,8 @@ impl<'a> Checker<'a> {
             let function_properties = self.get_properties_of_type(function_type);
             for &p in function_properties.iter() {
                 let name = self.sym(p).name.clone();
-                if self.symbols.get_name(props_by_name, &name).is_nil() {
-                    self.symbols.set(props_by_name, name, p);
+                if self.symbols.get(props_by_name, &name).is_nil() {
+                    self.symbols.set(props_by_name, &name, p);
                 }
             }
         }
@@ -461,7 +459,7 @@ impl<'a> Checker<'a> {
 
         let t = self.get_type_of_symbol(export_equals);
         if self.should_treat_properties_of_external_module_as_exports(t) {
-            return self.get_property_of_type(t, member_name);
+            return self.get_property_of_type(t, &self.ast.names.intern(member_name));
         }
         SymbolId::NIL
     }
@@ -473,7 +471,8 @@ impl<'a> Checker<'a> {
         module_symbol: SymbolId,
     ) -> SymbolId {
         let symbol_table = self.get_exports_of_module(module_symbol);
-        self.symbols.get(symbol_table, member_name)
+        self.symbols
+            .get_text(&self.ast.names, symbol_table, member_name)
     }
 
     // Go: checker/services.go:318 shouldTreatPropertiesOfExternalModuleAsExports
@@ -641,7 +640,7 @@ impl<'a> Checker<'a> {
             // core.MapNonNil
             let mut result = Vec::new();
             for t in types {
-                let prop = self.get_property_of_type(t, name.as_str());
+                let prop = self.get_property_of_type(t, &name);
                 if prop.is_some() {
                     result.push(prop);
                 }
@@ -785,13 +784,14 @@ impl<'a> Checker<'a> {
         let constructor_declaration = parameter.parent(self.ast);
         let class_declaration = parameter.parent(self.ast).parent(self.ast);
 
+        let parameter_key = self.ast.names.intern(parameter_name);
         let parameter_symbol = self.get_symbol(
             constructor_declaration.locals(self.ast),
-            parameter_name,
+            &parameter_key,
             SymbolFlags::VALUE,
         );
         let members = self.get_members_of_symbol(class_declaration.symbol(self.ast));
-        let property_symbol = self.get_symbol(members, parameter_name, SymbolFlags::VALUE);
+        let property_symbol = self.get_symbol(members, &parameter_key, SymbolFlags::VALUE);
 
         if parameter_symbol.is_some() && property_symbol.is_some() {
             return (parameter_symbol, property_symbol);
@@ -1010,7 +1010,8 @@ impl<'a> Checker<'a> {
             }
             let mut expected = TypeId::NIL;
             if !name.is_empty() {
-                expected = self.get_type_of_property_of_type(contextual_type, &name);
+                expected = self
+                    .get_type_of_property_of_type(contextual_type, &self.ast.names.intern(&name));
             }
             // PORT: the last `&&` operand of Go's return is the nested `if`.
             if expected.is_some() && self.is_literal_type(expected) {
@@ -1227,9 +1228,9 @@ impl<'a> Checker<'a> {
         let symbol = self.ty(t).symbol;
         if object_flags.intersects(ObjectFlags::REFERENCE)
             && symbol.is_some()
-            && is_known_generic_type_name(self.sym(symbol).name.as_str())
+            && is_known_generic_type_name(self.ast.names.text(&self.sym(symbol).name))
         {
-            let name = self.sym(symbol).name.as_str();
+            let name = self.ast.names.text(&self.sym(symbol).name);
             let global_symbol = self.get_global_symbol(name, SymbolFlags::TYPE, None);
             let target = self.ty(t).target();
             if global_symbol.is_some() && global_symbol == self.ty(target).symbol {
@@ -1242,8 +1243,8 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(alias) = self.ty(t).alias.clone() {
-            if is_known_generic_type_name(self.sym(alias.symbol).name.as_str()) {
-                let name = self.sym(alias.symbol).name.as_str();
+            if is_known_generic_type_name(self.ast.names.text(&self.sym(alias.symbol).name)) {
+                let name = self.ast.names.text(&self.sym(alias.symbol).name);
                 let global_symbol = self.get_global_symbol(name, SymbolFlags::TYPE, None);
                 if global_symbol.is_some() && global_symbol == alias.symbol {
                     // core.FirstOrNil
@@ -1266,8 +1267,9 @@ impl<'a> Checker<'a> {
         if name.is_empty() {
             return Vec::new();
         }
+        let name_key = self.ast.names.intern(&name);
         if !self.ty(contextual_type).flags.intersects(TypeFlags::UNION) {
-            let symbol = self.get_property_of_type(contextual_type, &name);
+            let symbol = self.get_property_of_type(contextual_type, &name_key);
             if symbol.is_some() {
                 return vec![symbol];
             }
@@ -1287,7 +1289,7 @@ impl<'a> Checker<'a> {
         // core.MapNonNil
         let mut discriminated_property_symbols = Vec::new();
         for &t in &filtered_types {
-            let symbol = self.get_property_of_type(t, &name);
+            let symbol = self.get_property_of_type(t, &name_key);
             if symbol.is_some() {
                 discriminated_property_symbols.push(symbol);
             }
@@ -1296,7 +1298,7 @@ impl<'a> Checker<'a> {
             && (discriminated_property_symbols.is_empty()
                 || discriminated_property_symbols.len() == self.ty(contextual_type).types().len())
         {
-            let symbol = self.get_property_of_type(contextual_type, &name);
+            let symbol = self.get_property_of_type(contextual_type, &name_key);
             if symbol.is_some() {
                 return vec![symbol];
             }
@@ -1307,7 +1309,7 @@ impl<'a> Checker<'a> {
             let types = self.ty(contextual_type).types().to_vec();
             let mut result = Vec::new();
             for t in types {
-                let symbol = self.get_property_of_type(t, &name);
+                let symbol = self.get_property_of_type(t, &name_key);
                 if symbol.is_some() {
                     result.push(symbol);
                 }
@@ -1345,7 +1347,10 @@ impl<'a> Checker<'a> {
             let type_of_object_literal =
                 self.get_type_of_assignment_pattern(location.parent(self.ast).parent(self.ast));
             if type_of_object_literal.is_some() {
-                return self.get_property_of_type(type_of_object_literal, location.text(self.ast));
+                return self.get_property_of_type(
+                    type_of_object_literal,
+                    &self.ast.names.intern(location.text(self.ast)),
+                );
             }
         }
         SymbolId::NIL

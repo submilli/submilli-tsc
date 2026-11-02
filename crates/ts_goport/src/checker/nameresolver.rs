@@ -16,20 +16,16 @@ use crate::diagnostics::Message;
 use crate::prelude::*;
 use std::cell::Cell;
 
-// PORT: Go `ast.InternalSymbolNameDefault` ("default"). Kept private here so
-// this file does not depend on the constant's Rust name in the ast files.
-const INTERNAL_SYMBOL_NAME_DEFAULT: &str = "default";
-
 /// Go `func(location, message, args ...any) *ast.Diagnostic`.
 pub type NameResolverErrorFn =
     Rc<dyn Fn(&mut Checker, Node, &'static Message, Vec<String>) -> Diagnostic>;
 /// Go `func(node *ast.Node) *ast.Symbol`.
 pub type NameResolverGetSymbolOfDeclarationFn = Rc<dyn Fn(&mut Checker, Node) -> SymbolId>;
 /// Go `func(symbols ast.SymbolTable, name string, meaning ast.SymbolFlags) *ast.Symbol`.
-/// PORT: the name is a `TableKey`. `resolve` passes `TableKey::Name`, so a
-/// lookup compares name ids and does not hash or compare the text.
+/// PORT: the name is a `Name`, so a lookup compares name ids and does not hash
+/// or compare the text.
 pub type NameResolverLookupFn =
-    Rc<dyn Fn(&mut Checker, SymbolTable, TableKey<'_>, SymbolFlags) -> SymbolId>;
+    Rc<dyn Fn(&mut Checker, SymbolTable, &Name, SymbolFlags) -> SymbolId>;
 /// Go `func(symbol *ast.Symbol, meaning ast.SymbolFlags)`.
 pub type NameResolverSymbolReferencedFn = Rc<dyn Fn(&mut Checker, SymbolId, SymbolFlags)>;
 /// Go `func(node *ast.Node, value core.Tristate)`.
@@ -80,7 +76,7 @@ pub trait NameResolverHost<'a> {
     /// The checker for a resolver callback.
     fn hook_checker(&mut self) -> &mut Checker<'a>;
     /// Takes the note of `Checker::resolver_name_text`.
-    fn take_name_hint(&self) -> Option<(&'static str, Name)>;
+    fn take_name_hint(&self) -> Option<Name>;
 }
 
 impl<'a> NameResolverHost<'a> for Checker<'a> {
@@ -100,7 +96,7 @@ impl<'a> NameResolverHost<'a> for Checker<'a> {
     }
 
     #[inline(always)]
-    fn take_name_hint(&self) -> Option<(&'static str, Name)> {
+    fn take_name_hint(&self) -> Option<Name> {
         self.name_hint.take()
     }
 }
@@ -127,13 +123,8 @@ pub struct NameResolver<'a> {
     pub on_successfully_resolved_symbol: Option<NameResolverOnSuccessfullyResolvedSymbolFn>,
 }
 
-/// The names that `NameResolver::resolve_name` compares by id.
-static CONST_NAME: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name::from("const"));
-static ARGUMENTS_NAME: std::sync::LazyLock<Name> =
-    std::sync::LazyLock::new(|| Name::from("arguments"));
-
-impl Checker<'_> {
-    /// `name.as_str()`, and a note for the next `NameResolver::resolve` that
+impl<'a> Checker<'a> {
+    /// The text of `name`, and a note for the next `NameResolver::resolve` that
     /// this text is `name`, so it does not intern the text again. Pass the
     /// result as the `name` of a resolve call (the checker's `resolve_name`
     /// field or method, whose closures take `&str`).
@@ -142,10 +133,9 @@ impl Checker<'_> {
     // its `name` is this same text (same address and length), and then the note
     // is the name of that text, so a stale note can never give a wrong name.
     #[must_use]
-    pub fn resolver_name_text(&self, name: Name) -> &'static str {
-        let text = name.as_str();
-        self.name_hint.set(Some((text, name)));
-        text
+    pub fn resolver_name_text(&self, name: Name) -> &'a str {
+        self.name_hint.set(Some(name));
+        self.ast.names.text(&name)
     }
 }
 
@@ -166,10 +156,10 @@ impl<'a> NameResolver<'a> {
         exclude_globals: bool,
     ) -> SymbolId {
         let name_key = match c.take_name_hint() {
-            Some((text, key)) if std::ptr::eq(text, name) => key,
-            _ => Name::from(name),
+            Some(key) if std::ptr::eq(self.ast.names.text(&key), name) => key,
+            _ => self.ast.names.intern(name),
         };
-        debug_assert_eq!(name_key, Name::from(name));
+        debug_assert_eq!(name_key, self.ast.names.intern(name));
         self.resolve_name(
             c,
             location,
@@ -183,9 +173,8 @@ impl<'a> NameResolver<'a> {
 
     /// `resolve` with the name already interned. It holds the body of Go
     /// `Resolve`.
-    // PERF: each scope lookup below uses `name_key`, so a table lookup reads
-    // the hash the interner keeps and compares name ids, with no hashing
-    // and no text compare per scope.
+    // PERF: each scope lookup below uses `name_key`, so a table lookup
+    // compares name ids, with no hashing and no text compare per scope.
     pub fn resolve_name<'c, H: NameResolverHost<'c>>(
         &self,
         c: &mut H,
@@ -208,7 +197,7 @@ impl<'a> NameResolver<'a> {
         let original_location = location; // needed for did-you-mean error reporting, which gathers candidates starting from the original location
         // PERF: intern1 fix 4. The name is compared by id here and below;
         // its text is read only for a diagnostic.
-        let name_is_const = name_key == *CONST_NAME;
+        let name_is_const = name_key == Name::CONST;
         // PERF: `kind` is `location.kind()`, read once per scope. Each
         // `kind()` call reads the file's kind table, and the Go tests below
         // (`IsModuleOrEnumDeclaration`, `IsGlobalSourceFile`,
@@ -358,9 +347,7 @@ impl<'a> NameResolver<'a> {
                         {
                             // It's an external module. First see if the module has an export default and if the local
                             // name of that export default matches.
-                            result = c
-                                .symbol_arena()
-                                .get(module_exports, INTERNAL_SYMBOL_NAME_DEFAULT);
+                            result = c.symbol_arena().get(module_exports, &Name::DEFAULT);
                             if result.is_some() {
                                 let local_symbol = get_local_symbol_for_export_default(
                                     self.ast,
@@ -386,8 +373,7 @@ impl<'a> NameResolver<'a> {
                             //     2. We check === SymbolFlags.Alias in order to check that the symbol is *purely*
                             //        an alias. If we used &, we'd be throwing out symbols that have non alias aspects,
                             //        which is not the desired behavior.
-                            let module_export =
-                                c.symbol_arena().get_name(module_exports, &name_key);
+                            let module_export = c.symbol_arena().get(module_exports, &name_key);
                             if module_export.is_some()
                                 && c.symbol_arena().sym(module_export).flags == SymbolFlags::ALIAS
                                 && (get_declaration_of_kind(
@@ -450,15 +436,19 @@ impl<'a> NameResolver<'a> {
                                     } else {
                                         "isolatedModules"
                                     };
-                                let qualified = c.symbol_arena().sym(enum_symbol).name.to_string()
+                                let qualified = self
+                                    .ast
+                                    .names
+                                    .text(&c.symbol_arena().sym(enum_symbol).name)
+                                    .to_string()
                                     + "."
-                                    + name_key.as_str();
+                                    + self.ast.names.text(&name_key);
                                 self.error(
                                     c,
                                     original_location,
                                     diag::Cannot_access_0_from_another_file_without_qualification_when_1_is_enabled_Use_2_instead,
                                     args![
-                                        name_key.as_str(),
+                                        self.ast.names.text(&name_key),
                                         isolated_modules_like_flag_name,
                                         qualified
                                     ],
@@ -586,14 +576,14 @@ impl<'a> NameResolver<'a> {
                     | SyntaxKind::GetAccessor
                     | SyntaxKind::SetAccessor
                     | SyntaxKind::FunctionDeclaration => {
-                        if meaning.intersects(SymbolFlags::VARIABLE) && name_key == *ARGUMENTS_NAME
+                        if meaning.intersects(SymbolFlags::VARIABLE) && name_key == Name::ARGUMENTS
                         {
                             result = self.arguments_symbol(c);
                             break 'loop_;
                         }
                     }
                     SyntaxKind::FunctionExpression => {
-                        if meaning.intersects(SymbolFlags::VARIABLE) && name_key == *ARGUMENTS_NAME
+                        if meaning.intersects(SymbolFlags::VARIABLE) && name_key == Name::ARGUMENTS
                         {
                             result = self.arguments_symbol(c);
                             break 'loop_;
@@ -708,7 +698,7 @@ impl<'a> NameResolver<'a> {
                     if on_property_with_invalid_initializer(
                         c.hook_checker(),
                         original_location,
-                        name_key.as_str(),
+                        self.ast.names.text(&name_key),
                         property_with_invalid_initializer,
                         result,
                     ) {
@@ -722,7 +712,7 @@ impl<'a> NameResolver<'a> {
                     on_failed_to_resolve_symbol(
                         c.hook_checker(),
                         original_location,
-                        name_key.as_str(),
+                        self.ast.names.text(&name_key),
                         meaning,
                         name_not_found_message,
                     );
@@ -882,11 +872,11 @@ impl<'a> NameResolver<'a> {
         meaning: SymbolFlags,
     ) -> SymbolId {
         if let Some(lookup) = &self.lookup {
-            return lookup(c.hook_checker(), symbols, TableKey::Name(name), meaning);
+            return lookup(c.hook_checker(), symbols, name, meaning);
         }
         // Default implementation does not support following aliases or merged symbols
         if meaning != SymbolFlags::NONE {
-            let symbol = c.symbol_arena().get_name(symbols, name);
+            let symbol = c.symbol_arena().get(symbols, name);
             if symbol.is_some() {
                 if c.symbol_arena().sym(symbol).flags.intersects(meaning) {
                     return symbol;
@@ -902,9 +892,10 @@ impl<'a> NameResolver<'a> {
             // Default implementation synthesizes a transient symbol for `arguments`
             // PORT: Go allocates a free-standing `&ast.Symbol`; here it lives in the
             // host's arena (the checker's, or the binder copy of `BinderSymbols`).
-            let symbol = c
-                .symbol_arena_mut()
-                .new_symbol(SymbolFlags::PROPERTY | SymbolFlags::TRANSIENT, "arguments");
+            let symbol = c.symbol_arena_mut().new_symbol(
+                SymbolFlags::PROPERTY | SymbolFlags::TRANSIENT,
+                Name::ARGUMENTS,
+            );
             self.arguments_symbol.set(symbol);
         }
         self.arguments_symbol.get()
@@ -1070,16 +1061,16 @@ mod name_hint_tests {
                 .into_iter()
                 .find(|&file| source_file_info(c.ast, file).file_name.ends_with("/a.ts"))
                 .expect("a.ts is in the program");
-            let text = c.resolver_name_text(Name::from("T"));
+            let text = c.resolver_name_text(c.ast.names.intern("T"));
             assert_eq!(text, "T");
             let note = c.name_hint.take();
-            assert_eq!(note.as_ref().map(|note| note.0), Some("T"));
+            assert_eq!(note, Some(c.ast.names.intern("T")));
             c.name_hint.set(note);
             let found = c.resolve_name(root, text, alias_flags, None, false, false);
             assert!(found.is_some());
             assert!(c.name_hint.take().is_none(), "the resolve took the note");
 
-            let _ = c.resolver_name_text(Name::from("other"));
+            let _ = c.resolver_name_text(c.ast.names.intern("other"));
             let again = c.resolve_name(root, "T", alias_flags, None, false, false);
             assert_eq!(again, found, "a note of another text gives no name");
             assert!(c.name_hint.take().is_none(), "the resolve took the note");

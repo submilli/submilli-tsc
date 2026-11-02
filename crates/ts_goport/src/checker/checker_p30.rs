@@ -34,7 +34,7 @@ impl<'a> Checker<'a> {
         let mut has_prop_name = false;
         if !(access_node.is_some() && is_private_identifier(self.ast, access_node)) {
             prop_name = self.get_property_name_from_index_as_name(index_type, access_node);
-            has_prop_name = prop_name != INTERNAL_SYMBOL_NAME_MISSING;
+            has_prop_name = prop_name != Name::INTERNAL_MISSING;
         }
         if has_prop_name {
             if access_flags.intersects(AccessFlags::CONTEXTUAL) {
@@ -44,7 +44,7 @@ impl<'a> Checker<'a> {
                 }
                 return t;
             }
-            let prop = self.get_property_of_type_name(object_type, &prop_name);
+            let prop = self.get_property_of_type(object_type, &prop_name);
             if prop.is_some() {
                 if access_flags.intersects(AccessFlags::REPORT_DEPRECATED)
                     && access_node.is_some()
@@ -60,7 +60,11 @@ impl<'a> Checker<'a> {
                         access_node
                     };
                     let declarations = self.sym(prop).declarations.clone();
-                    self.add_deprecated_suggestion(deprecated_node, &declarations, &prop_name);
+                    self.add_deprecated_suggestion(
+                        deprecated_node,
+                        &declarations,
+                        self.ast.names.text(&prop_name),
+                    );
                 }
                 if access_expression.is_some() {
                     let object_symbol = self.ty(object_type).symbol;
@@ -109,9 +113,9 @@ impl<'a> Checker<'a> {
             }
             if self.every_type(object_type, &mut |c: &mut Checker, t: TypeId| {
                 c.is_tuple_type(t)
-            }) && is_numeric_literal_name(&prop_name)
+            }) && is_numeric_literal_name(self.ast.names.text(&prop_name))
             {
-                let index = Number::from_string(&prop_name);
+                let index = Number::from_string(self.ast.names.text(&prop_name));
                 if access_node.is_some()
                     && self.every_type(object_type, &mut |c: &mut Checker, t: TypeId| {
                         !c.target_tuple_type(t)
@@ -135,14 +139,14 @@ impl<'a> Checker<'a> {
                         self.error(
                             index_node,
                             diag::Tuple_type_0_of_length_1_has_no_element_at_index_2,
-                            args![type_string, arity, prop_name],
+                            args![type_string, arity, self.ast.names.text(&prop_name)],
                         );
                     } else {
                         let type_string = self.type_to_string_exported(object_type);
                         self.error(
                             index_node,
                             diag::Property_0_does_not_exist_on_type_1,
-                            args![prop_name, type_string],
+                            args![self.ast.names.text(&prop_name), type_string],
                         );
                     }
                 }
@@ -294,7 +298,7 @@ impl<'a> Checker<'a> {
                 let is_block_scoped_global_this_property =
                     self.ty(object_type).symbol == global_this_symbol && has_prop_name && {
                         let exports = self.sym(global_this_symbol).exports;
-                        let export = self.symbols.get_name(exports, &prop_name);
+                        let export = self.symbols.get(exports, &prop_name);
                         export.is_some()
                             && self.sym(export).flags.intersects(SymbolFlags::BLOCK_SCOPED)
                     };
@@ -303,12 +307,15 @@ impl<'a> Checker<'a> {
                     self.error(
                         access_expression,
                         diag::Property_0_does_not_exist_on_type_1,
-                        args![prop_name, type_string],
+                        args![self.ast.names.text(&prop_name), type_string],
                     );
                 } else if self.no_implicit_any
                     && !access_flags.intersects(AccessFlags::SUPPRESS_NO_IMPLICIT_ANY_ERROR)
                 {
-                    if has_prop_name && self.type_has_static_property(&prop_name, object_type) {
+                    if has_prop_name
+                        && self
+                            .type_has_static_property(self.ast.names.text(&prop_name), object_type)
+                    {
                         let type_name = self.type_to_string_exported(object_type);
                         let suggestion = format!(
                             "{}[{}]",
@@ -321,7 +328,7 @@ impl<'a> Checker<'a> {
                         self.error(
                             access_expression,
                             diag::Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead,
-                            args![prop_name /* as string */, type_name, suggestion],
+                            args![self.ast.names.text(&prop_name) /* as string */, type_name, suggestion],
                         );
                     } else if {
                         let number_type = self.number_type;
@@ -336,15 +343,21 @@ impl<'a> Checker<'a> {
                     } else {
                         let mut suggestion = String::new();
                         if has_prop_name {
-                            suggestion = self
-                                .get_suggestion_for_nonexistent_property(&prop_name, object_type);
+                            suggestion = self.get_suggestion_for_nonexistent_property(
+                                self.ast.names.text(&prop_name),
+                                object_type,
+                            );
                         }
                         if !suggestion.is_empty() {
                             let type_string = self.type_to_string_exported(object_type);
                             self.error(
                                 access_expression.argument_expression(self.ast),
                                 diag::Property_0_does_not_exist_on_type_1_Did_you_mean_2,
-                                args![prop_name /* as string */, type_string, suggestion],
+                                args![
+                                    self.ast.names.text(&prop_name), /* as string */
+                                    type_string,
+                                    suggestion
+                                ],
                             );
                         } else {
                             suggestion = self.get_suggestion_for_nonexistent_index_signature(
@@ -479,7 +492,7 @@ impl<'a> Checker<'a> {
         let containing_symbol = self.ty(containing_type).symbol;
         if containing_symbol.is_some() {
             let symbol_type = self.get_type_of_symbol(containing_symbol);
-            let prop = self.get_property_of_type(symbol_type, prop_name);
+            let prop = self.get_property_of_type(symbol_type, &self.ast.names.intern(prop_name));
             return prop.is_some()
                 && self.sym(prop).value_declaration.is_some()
                 && is_static(self.ast, self.sym(prop).value_declaration);
@@ -496,7 +509,7 @@ impl<'a> Checker<'a> {
         let properties = self.get_properties_of_type(containing_type);
         let symbol = self.get_spelling_suggestion_for_name(name, &properties, SymbolFlags::VALUE);
         if symbol.is_some() {
-            return self.sym(symbol).name.to_string();
+            return self.ast.names.text(&self.sym(symbol).name).to_string();
         }
         String::new()
     }
@@ -510,7 +523,7 @@ impl<'a> Checker<'a> {
     ) -> String {
         // check if object type has setter or getter
         let has_prop = |c: &mut Checker, name: &str| -> bool {
-            let prop = c.get_property_of_object_type(object_type, name);
+            let prop = c.get_property_of_object_type(object_type, &c.ast.names.intern(name));
             if prop.is_some() {
                 let prop_type = c.get_type_of_symbol(prop);
                 let s = c.get_single_call_signature(prop_type);
@@ -754,12 +767,15 @@ impl<'a> Checker<'a> {
             return self.get_property_name_from_type_as_name(index_type);
         }
         if access_node.is_some() && is_property_name(self.ast, access_node) {
-            return Name::from(get_property_name_for_property_name_node(
-                self.ast,
-                access_node,
-            ));
+            return self
+                .ast
+                .names
+                .intern(&get_property_name_for_property_name_node(
+                    self.ast,
+                    access_node,
+                ));
         }
-        Name::from(INTERNAL_SYMBOL_NAME_MISSING)
+        Name::INTERNAL_MISSING
     }
 
     // Go: checker/checker.go:27970 isStringIndexSignatureOnlyTypeWorker
@@ -1407,7 +1423,7 @@ impl<'a> Checker<'a> {
             }
             let symbol = self.new_symbol_ex(
                 SymbolFlags::FUNCTION_SCOPED_VARIABLE,
-                &associated_names[i],
+                self.ast.names.intern(&associated_names[i]),
                 check_flags,
             );
             let resolved_type = if flags.intersects(ElementFlags::REST) {

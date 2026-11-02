@@ -1076,7 +1076,7 @@ impl<'a> Checker<'a> {
         symbol: SymbolId,
     ) -> Node {
         let name = self.sym(symbol).name.clone();
-        let identifier = self.nb_new_identifier(b, &name, symbol);
+        let identifier = self.nb_new_identifier(b, self.ast.names.text(&name), symbol);
         let parent = self.sym(symbol).parent;
         if parent.is_some() {
             let left = self.symbol_to_entity_name_node(b, parent);
@@ -1136,7 +1136,7 @@ impl<'a> Checker<'a> {
                 tracker.report_likely_unsafe_import_required_error(
                     self,
                     &specifier_result.specifier,
-                    &symbol_name,
+                    self.ast.names.text(&symbol_name),
                 );
             }
 
@@ -1235,8 +1235,9 @@ impl<'a> Checker<'a> {
                 let exports = self.get_exports_of_symbol(parent);
                 if exports.is_some() {
                     // avoid exhaustive iteration in the common case
-                    let name = self.sym(symbol).name.to_string();
-                    let res = self.symbols.get(exports, &name);
+                    let name_key = self.sym(symbol).name;
+                    let name = self.ast.names.text(&name_key).to_string();
+                    let res = self.symbols.get(exports, &name_key);
                     if name != INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
                         && !is_late_bound_name(&name)
                         && res.is_some()
@@ -1250,10 +1251,10 @@ impl<'a> Checker<'a> {
                         let mut results: FxHashMap<SymbolId, String> = FxHashMap::default();
                         for (name, ex) in self.symbols.entries(exports) {
                             if self.get_symbol_if_same_reference(ex, symbol).is_some()
-                                && !is_late_bound_name(&name)
-                                && name != INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
+                                && !is_late_bound_name(self.ast.names.text(&name))
+                                && name != Name::EXPORT_EQUALS
                             {
-                                results.insert(ex, name.to_string());
+                                results.insert(ex, self.ast.names.text(&name).to_string());
                                 // break // must collect all results and sort them - exports are randomly iterated
                             }
                         }
@@ -1551,7 +1552,7 @@ impl<'a> Checker<'a> {
             (c.flags, c.enclosing_declaration)
         };
         let declarations = self.sym(symbol).declarations.clone();
-        if self.sym(symbol).name == INTERNAL_SYMBOL_NAME_DEFAULT
+        if self.sym(symbol).name == Name::DEFAULT
             && !flags.intersects(NodeBuilderFlags::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE)
             // If it's not the first part of an entity name, it must print as `default`
             && (!flags.intersects(NodeBuilderFlags::IN_INITIAL_ENTITY_NAME)
@@ -1636,7 +1637,7 @@ impl<'a> Checker<'a> {
         if !name.is_empty() {
             return name;
         }
-        escape_internal_symbol_name(self.sym(symbol).name.as_str())
+        escape_internal_symbol_name(self.ast.names.text(&self.sym(symbol).name))
     }
 
     // Go: checker/nodebuilderimpl.go:1030 getTypeParametersOfClassOrInterface

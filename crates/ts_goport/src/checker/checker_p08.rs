@@ -53,7 +53,7 @@ impl<'a> Checker<'a> {
         if yield_iterator_result != self.never_type {
             yield_type = self.get_type_of_property_of_type(
                 yield_iterator_result,
-                "value", /* as __String */
+                &Name::VALUE, /* as __String */
             );
         }
         let return_iterator_result = self.filter_type(t, &mut |c: &mut Checker, t: TypeId| {
@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
         if return_iterator_result != self.never_type {
             return_type = self.get_type_of_property_of_type(
                 return_iterator_result,
-                "value", /* as __String */
+                &Name::VALUE, /* as __String */
             );
         }
         if yield_type.is_nil() && return_type.is_nil() {
@@ -105,7 +105,7 @@ impl<'a> Checker<'a> {
         // > [done] is the result status of an iterator `next` method call. If the end of the iterator was reached `done` is `true`.
         // > If the end was not reached `done` is `false` and a value is available.
         // > If a `done` property (either own or inherited) does not exist, it is consider to have the value `false`.
-        let done = self.get_type_of_property_of_type(t, "done");
+        let done = self.get_type_of_property_of_type(t, &Name::DONE);
         let done_type = if done.is_some() {
             done
         } else {
@@ -170,7 +170,9 @@ impl<'a> Checker<'a> {
             return (diag::Type_0_can_only_be_iterated_through_when_using_the_downlevelIteration_flag_or_with_a_target_of_es2015_or_higher, false);
         }
         let input_symbol = self.ty(input_type).symbol;
-        if input_symbol.is_some() && is_es2015_or_later_iterable(&self.sym(input_symbol).name) {
+        if input_symbol.is_some()
+            && is_es2015_or_later_iterable(self.ast.names.text(&self.sym(input_symbol).name))
+        {
             return (diag::Type_0_can_only_be_iterated_through_when_using_the_downlevelIteration_flag_or_with_a_target_of_es2015_or_higher, true);
         }
         if allows_strings {
@@ -404,7 +406,7 @@ impl<'a> Checker<'a> {
             {
                 let declarations = self.sym(target_symbol).declarations.clone();
                 let name = self.sym(target_symbol).name.clone();
-                self.add_deprecated_suggestion(node, &declarations, &name);
+                self.add_deprecated_suggestion(node, &declarations, self.ast.names.text(&name));
             }
         }
     }

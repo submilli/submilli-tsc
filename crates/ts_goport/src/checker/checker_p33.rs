@@ -110,7 +110,10 @@ impl<'a> Checker<'a> {
                     let expr_type = self.check_expression(name.expression(self.ast));
                     if self.is_type_usable_as_property_name(expr_type) {
                         let prop_name = self.get_property_name_from_type(expr_type);
-                        let prop_type = self.get_type_of_property_of_contextual_type(t, &prop_name);
+                        let prop_type = self.get_type_of_property_of_contextual_type(
+                            t,
+                            &self.ast.names.intern(&prop_name),
+                        );
                         if prop_type.is_some() {
                             return prop_type;
                         }
@@ -224,8 +227,10 @@ impl<'a> Checker<'a> {
                 // If element index is known and a contextual property with that name exists, return it. Otherwise return the
                 // iterated or element type of the contextual type.
                 if first_spread_index < 0 || index < first_spread_index {
-                    let prop_type =
-                        c.get_type_of_property_of_contextual_type(t, &index.to_string());
+                    let prop_type = c.get_type_of_property_of_contextual_type(
+                        t,
+                        &c.ast.names.intern(&index.to_string()),
+                    );
                     if prop_type.is_some() {
                         return prop_type;
                     }
@@ -278,7 +283,7 @@ impl<'a> Checker<'a> {
         let import_attributes_type = get_global_import_attributes_type(self);
         self.get_type_of_property_of_contextual_type(
             import_attributes_type,
-            node.name(self.ast).text(self.ast),
+            &self.ast.names.intern(node.name(self.ast).text(self.ast)),
         )
     }
 
@@ -421,25 +426,21 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:31195 getTypeOfPropertyOfContextualType
-    pub fn get_type_of_property_of_contextual_type<'t>(
-        &mut self,
-        t: TypeId,
-        name: impl Into<TableKey<'t>>,
-    ) -> TypeId {
+    pub fn get_type_of_property_of_contextual_type(&mut self, t: TypeId, name: &Name) -> TypeId {
         self.get_type_of_property_of_contextual_type_ex(t, name, TypeId::NIL)
     }
 
     // Go: checker/checker.go:31199 getTypeOfPropertyOfContextualTypeEx
-    // PERF: intern1 fix 7. A `Name` key looks the properties up by id
+    // PERF: intern1 fix 7. The properties are looked up by id
     // (`get_type_of_concrete_property_of_contextual_type`); the text is read
     // only for a mapped type or an index info.
-    pub fn get_type_of_property_of_contextual_type_ex<'t>(
+    pub fn get_type_of_property_of_contextual_type_ex(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'t>>,
+        name: &Name,
         name_type: TypeId,
     ) -> TypeId {
-        let key: TableKey<'t> = name.into();
+        let key = *name;
         self.map_type_ex(
             t,
             &mut |c: &mut Checker, t: TypeId| -> TypeId {
@@ -459,7 +460,7 @@ impl<'a> Checker<'a> {
                             let substituted_type = c
                                 .get_indexed_mapped_type_substituted_type_of_contextual_type(
                                     constituent_type,
-                                    key.text(),
+                                    c.ast.names.text(&key),
                                     name_type,
                                 );
                             types = c.append_contextual_property_type_constituent(
@@ -470,7 +471,7 @@ impl<'a> Checker<'a> {
                         }
                         let property_type = c.get_type_of_concrete_property_of_contextual_type(
                             constituent_type,
-                            key,
+                            &key,
                         );
                         if property_type.is_nil() {
                             if !ignore_index_infos {
@@ -485,7 +486,7 @@ impl<'a> Checker<'a> {
                     for candidate in index_info_candidates {
                         let index_info_type = c.get_type_from_index_infos_of_contextual_type(
                             candidate,
-                            key.text(),
+                            c.ast.names.text(&key),
                             name_type,
                         );
                         types =
@@ -507,15 +508,15 @@ impl<'a> Checker<'a> {
                 {
                     return c.get_indexed_mapped_type_substituted_type_of_contextual_type(
                         t,
-                        key.text(),
+                        c.ast.names.text(&key),
                         name_type,
                     );
                 }
-                let result = c.get_type_of_concrete_property_of_contextual_type(t, key);
+                let result = c.get_type_of_concrete_property_of_contextual_type(t, &key);
                 if result.is_some() {
                     return result;
                 }
-                c.get_type_from_index_infos_of_contextual_type(t, key.text(), name_type)
+                c.get_type_from_index_infos_of_contextual_type(t, c.ast.names.text(&key), name_type)
             },
             true, /*noReductions*/
         )
@@ -590,7 +591,7 @@ impl<'a> Checker<'a> {
     pub fn get_type_of_concrete_property_of_contextual_type(
         &mut self,
         t: TypeId,
-        name: TableKey<'_>,
+        name: &Name,
     ) -> TypeId {
         let prop = self.get_property_of_type_ex(
             t, name, false, /*skipObjectFunctionPropertyAugment*/
@@ -800,10 +801,10 @@ impl<'a> Checker<'a> {
                 } else if is_property_assignment(self.ast, p) {
                     let name = self.sym(symbol).name.clone();
                     self.is_possibly_discriminant_value(p.initializer(self.ast))
-                        && self.is_discriminant_property_key(contextual_type, TableKey::Name(&name))
+                        && self.is_discriminant_property(contextual_type, &name)
                 } else if is_shorthand_property_assignment(self.ast, p) {
                     let name = self.sym(symbol).name.clone();
-                    self.is_discriminant_property_key(contextual_type, TableKey::Name(&name))
+                    self.is_discriminant_property(contextual_type, &name)
                 } else {
                     false
                 };
@@ -816,8 +817,8 @@ impl<'a> Checker<'a> {
             for s in self.get_properties_of_type(contextual_type) {
                 let name = self.sym(s).name.clone();
                 if self.sym(s).flags.intersects(SymbolFlags::OPTIONAL)
-                    && self.symbols.get_name(node_members, &name).is_nil()
-                    && self.is_discriminant_property_key(contextual_type, TableKey::Name(&name))
+                    && self.symbols.get(node_members, &name).is_nil()
+                    && self.is_discriminant_property(contextual_type, &name)
                 {
                     discriminant_members.push(s);
                 }
@@ -846,7 +847,7 @@ impl<'a> Checker<'a> {
             for p in node.properties(self.ast).iter() {
                 if p.symbol(self.ast).is_some()
                     && is_property_assignment(self.ast, p)
-                    && self.sym(p.symbol(self.ast)).name == key_property_name
+                    && self.ast.names.text(&self.sym(p.symbol(self.ast)).name) == key_property_name
                     && self.is_possibly_discriminant_value(p.initializer(self.ast))
                 {
                     prop_node = p;

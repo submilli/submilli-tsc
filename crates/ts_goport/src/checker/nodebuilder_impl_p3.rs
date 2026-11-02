@@ -575,18 +575,21 @@ impl<'a> Checker<'a> {
         let mut name = self.sym(symbol).name.clone();
         // Go `const privateNamePrefix = ast.InternalSymbolNamePrefix + "#"`.
         // PERF: printfast1. Two prefix tests, not a new String per call.
-        if let Some(rest) = name
+        if let Some(rest) = self
+            .ast
+            .names
+            .text(&name)
             .strip_prefix(INTERNAL_SYMBOL_NAME_PREFIX)
             .and_then(|rest| rest.strip_prefix('#'))
         {
             // symbol IDs are unstable - replace #nnn# with #private#
             let rest = rest.trim_start_matches(is_digit);
-            name = format!("__#private{rest}").into();
+            name = self.ast.names.intern(&format!("__#private{rest}"));
         }
 
         self.create_property_name_node_for_identifier_or_literal(
             b,
-            &name,
+            self.ast.names.text(&name),
             single_quote,
             string_named,
             is_method,
@@ -716,7 +719,7 @@ impl<'a> Checker<'a> {
         };
         let save_enclosing_declaration = nb_ctx(b, |c| c.enclosing_declaration);
         nb_ctx_mut(b, |c| c.enclosing_declaration = Node::NIL);
-        if is_late_bound_name(&self.sym(property_symbol).name) {
+        if is_late_bound_name(self.ast.names.text(&self.sym(property_symbol).name)) {
             if !self.sym(property_symbol).declarations.is_empty() {
                 let decl = self.sym(property_symbol).declarations[0];
                 if self.has_late_bindable_name(decl) {
@@ -883,7 +886,7 @@ impl<'a> Checker<'a> {
                     type_elements.push(fake_getter_declaration);
 
                     let setter_param =
-                        self.new_symbol(SymbolFlags::FUNCTION_SCOPED_VARIABLE, "arg");
+                        self.new_symbol(SymbolFlags::FUNCTION_SCOPED_VARIABLE, Name::ARG);
                     self.value_symbol_links
                         .get_by_id(&self.symbols, setter_param)
                         .resolved_type = write_type;
@@ -1325,7 +1328,10 @@ impl<'a> Checker<'a> {
         let mut is_static_method_symbol = false;
         // `typeof C.name` can only be written when the member name is a valid identifier
         if self.sym(symbol).flags.intersects(SymbolFlags::METHOD)
-            && is_identifier_text(&self.sym(symbol).name, LanguageVariant::STANDARD)
+            && is_identifier_text(
+                self.ast.names.text(&self.sym(symbol).name),
+                LanguageVariant::STANDARD,
+            )
         {
             for &declaration in &declarations {
                 if is_static(self.ast, declaration)
@@ -1672,7 +1678,7 @@ impl<'a> Checker<'a> {
                 .intersects(TypeFlags::TYPE_PARAMETER)
         {
             let new_param_symbol =
-                self.new_symbol(SymbolFlags::TYPE_PARAMETER, "T" /* as __String */);
+                self.new_symbol(SymbolFlags::TYPE_PARAMETER, Name::T /* as __String */);
             let new_param = self.new_type_parameter(new_param_symbol);
             let name = self.type_parameter_to_name(b, new_param);
             let new_type_variable = f.new_type_reference_node(name, NodeList::NIL);

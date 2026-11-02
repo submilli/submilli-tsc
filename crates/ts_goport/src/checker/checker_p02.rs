@@ -396,7 +396,8 @@ impl<'a> Checker<'a> {
         for &file in &files {
             if !is_external_module(self.ast, file) {
                 // It is an error for a non-external-module (i.e. script) to declare its own `globalThis`.
-                let file_global_this_symbol = self.symbols.get(file.locals(self.ast), "globalThis");
+                let file_global_this_symbol =
+                    self.symbols.get(file.locals(self.ast), &Name::GLOBAL_THIS);
                 if file_global_this_symbol.is_some() {
                     let declarations = self.sym(file_global_this_symbol).declarations.clone();
                     for d in declarations {
@@ -412,7 +413,9 @@ impl<'a> Checker<'a> {
                     // We defer merging of global ambient module declarations since they may require other global symbols
                     // and types to be resolved. See https://github.com/microsoft/typescript-go/issues/2953.
                     if self.sym(symbol).flags.intersects(SymbolFlags::MODULE)
-                        && is_ambient_module_symbol_name(&self.sym(symbol).name)
+                        && is_ambient_module_symbol_name(
+                            self.ast.names.text(&self.sym(symbol).name),
+                        )
                     {
                         ambient_module_symbols.push(symbol);
                     } else {
@@ -443,8 +446,8 @@ impl<'a> Checker<'a> {
                     .symbols
                     .entries(file_bind_data(self.ast, file).global_exports)
                 {
-                    if self.symbols.get_name(self.globals, &name).is_nil() {
-                        self.symbols.set(self.globals, name, symbol);
+                    if self.symbols.get(self.globals, &name).is_nil() {
+                        self.symbols.set(self.globals, &name, symbol);
                     }
                 }
             }
@@ -557,16 +560,14 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:1423 mergeGlobalSymbol
     pub fn merge_global_symbol(&mut self, symbol: SymbolId) {
         let name = self.sym(symbol).name.clone();
-        // PERF: `get_name` finds the name by id with the interner's hash;
-        // `get` hashes and compares the text. Same entry.
-        let global_symbol = self.symbols.get_name(self.globals, &name);
+        let global_symbol = self.symbols.get(self.globals, &name);
         let merged;
         if global_symbol.is_some() {
             merged = self.merge_symbol(global_symbol, symbol, false /*unidirectional*/);
         } else {
             merged = self.get_merged_symbol(symbol);
         }
-        self.symbols.set(self.globals, name, merged);
+        self.symbols.set(self.globals, &name, merged);
     }
 
     // Go: checker/checker.go:1435 mergePatternAmbientModules
@@ -614,7 +615,7 @@ impl<'a> Checker<'a> {
             let name = self.sym(module.symbol).name.clone();
             if self.symbols.get(self.globals, &name).is_some() {
                 let merged = self.get_merged_symbol(module.symbol);
-                self.symbols.set(self.globals, name, merged);
+                self.symbols.set(self.globals, &name, merged);
             }
         }
         self.pattern_ambient_modules = grouped;
@@ -702,19 +703,26 @@ impl<'a> Checker<'a> {
                         &mut self.symbols,
                         &mut self.pattern_ambient_module_augmentations,
                     );
-                    self.symbols.set(table, module_name.text(self.ast), merged);
+                    self.symbols.set(
+                        table,
+                        &self.ast.names.intern(module_name.text(self.ast)),
+                        merged,
+                    );
                     let targets = get_symbol_table(
                         &mut self.symbols,
                         &mut self.pattern_ambient_module_augmentation_targets,
                     );
-                    self.symbols
-                        .set(targets, module_name.text(self.ast), main_module);
+                    self.symbols.set(
+                        targets,
+                        &self.ast.names.intern(module_name.text(self.ast)),
+                        main_module,
+                    );
                 } else {
                     let main_exports = self.sym(main_module).exports;
                     let augmentation_exports = self.sym(module_augmentation_symbol).exports;
                     if self
                         .symbols
-                        .get(main_exports, INTERNAL_SYMBOL_NAME_EXPORT_STAR)
+                        .get(main_exports, &Name::INTERNAL_EXPORT_STAR)
                         .is_some()
                         && self.symbols.len(augmentation_exports) != 0
                     {
@@ -760,13 +768,13 @@ impl<'a> Checker<'a> {
                         self.ast,
                         declaration,
                         diag::Declaration_name_conflicts_with_built_in_global_identifier_0,
-                        args![name],
+                        args![self.ast.names.text(&name)],
                     ));
                 }
             }
         } else {
             let undefined_symbol = self.undefined_symbol;
-            self.symbols.set(self.globals, name, undefined_symbol);
+            self.symbols.set(self.globals, &name, undefined_symbol);
         }
     }
 
@@ -787,11 +795,9 @@ impl<'a> Checker<'a> {
              -> Diagnostic { c.error(location, message, args) },
         );
         let lookup: NameResolverLookupFn = Rc::new(
-            |c: &mut Checker,
-             symbols: SymbolTable,
-             key: TableKey<'_>,
-             meaning: SymbolFlags|
-             -> SymbolId { c.get_symbol_key(symbols, key, meaning) },
+            |c: &mut Checker, symbols: SymbolTable, key: &Name, meaning: SymbolFlags| -> SymbolId {
+                c.get_symbol(symbols, key, meaning)
+            },
         );
         let symbol_referenced: NameResolverSymbolReferencedFn =
             Rc::new(|c: &mut Checker, symbol: SymbolId, meaning: SymbolFlags| {
@@ -879,11 +885,7 @@ impl<'a> Checker<'a> {
              -> Diagnostic { c.error(location, message, args) },
         );
         let lookup: NameResolverLookupFn = Rc::new(
-            |c: &mut Checker,
-             symbols: SymbolTable,
-             key: TableKey<'_>,
-             meaning: SymbolFlags|
-             -> SymbolId {
+            |c: &mut Checker, symbols: SymbolTable, key: &Name, meaning: SymbolFlags| -> SymbolId {
                 c.get_suggestion_for_symbol_name_lookup(symbols, key, meaning)
             },
         );
@@ -1004,7 +1006,10 @@ impl<'a> Checker<'a> {
                 }
                 // Check to see if a static member exists.
                 let constructor_type = self.get_type_of_symbol(class_symbol);
-                if self.get_property_of_type(constructor_type, name).is_some() {
+                if self
+                    .get_property_of_type(constructor_type, &self.ast.names.intern(name))
+                    .is_some()
+                {
                     let class_name = self.symbol_to_string(class_symbol);
                     self.error(
                         error_location,
@@ -1019,7 +1024,10 @@ impl<'a> Checker<'a> {
                     let declared_type = self.get_declared_type_of_symbol(class_symbol);
                     let instance_type = self.ty(declared_type).as_interface_type().this_type;
                     // TODO: GH#18217
-                    if self.get_property_of_type(instance_type, name).is_some() {
+                    if self
+                        .get_property_of_type(instance_type, &self.ast.names.intern(name))
+                        .is_some()
+                    {
                         self.error(
                             error_location,
                             diag::Cannot_find_name_0_Did_you_mean_the_instance_member_this_0,
@@ -1161,7 +1169,8 @@ impl<'a> Checker<'a> {
                     );
                     let prop_name = parent.right(self.ast).text(self.ast);
                     let declared_type = self.get_declared_type_of_symbol(symbol);
-                    let prop_type = self.get_property_of_type(declared_type, prop_name);
+                    let prop_type =
+                        self.get_property_of_type(declared_type, &self.ast.names.intern(prop_name));
                     if prop_type.is_some() {
                         self.error(
                             parent,
@@ -1461,18 +1470,22 @@ impl<'a> Checker<'a> {
         ];
         let mut result = Vec::new();
         for (primitive, builtin) in PRIMITIVE_TYPE_ALIAS_SUGGESTIONS {
-            if self.symbols.get(symbols, builtin).is_some() {
-                result.push(
-                    self.symbols
-                        .new_symbol(SymbolFlags::TYPE_ALIAS | SymbolFlags::TRANSIENT, primitive),
-                );
+            if self
+                .symbols
+                .get_text(&self.ast.names, symbols, builtin)
+                .is_some()
+            {
+                result.push(self.symbols.new_symbol(
+                    SymbolFlags::TYPE_ALIAS | SymbolFlags::TRANSIENT,
+                    self.ast.names.intern(primitive),
+                ));
             }
         }
         result
     }
 
     // Go: checker/checker.go:1842 getSuggestionForSymbolNameLookup
-    // PORT: the name is a `TableKey` because this is a `NameResolver` lookup
+    // PORT: the name is a `Name` because this is a `NameResolver` lookup
     // callback (see `NameResolverLookupFn`).
     // PERF: the globals table gives the same suggestion for the same name and
     // meaning while its names and the flags and declarations of its symbols
@@ -1511,19 +1524,15 @@ impl<'a> Checker<'a> {
     pub fn get_suggestion_for_symbol_name_lookup(
         &mut self,
         symbols: SymbolTable,
-        name: TableKey<'_>,
+        name: &Name,
         meaning: SymbolFlags,
     ) -> SymbolId {
-        let symbol = self.get_symbol_key(symbols, name, meaning);
+        let symbol = self.get_symbol(symbols, name, meaning);
         if symbol.is_some() {
             return symbol;
         }
-        let memo_key = match name {
-            TableKey::Name(name) if symbols == self.globals && self.globals_complete => {
-                Some((name.id(), meaning))
-            }
-            _ => None,
-        };
+        let memo_key =
+            (symbols == self.globals && self.globals_complete).then(|| (name.id(), meaning));
         let merge_version = self.merge_version;
         let memo = memo_key.and_then(|key| match self.global_spelling_suggestions.get(&key) {
             Some(&(version, memo)) if version == merge_version => Some(memo),
@@ -1548,7 +1557,7 @@ impl<'a> Checker<'a> {
         }
         let mut alias_in_progress = false;
         let named = self.get_spelling_candidate_names(&candidates, meaning, &mut alias_in_progress);
-        let best = self.pick_spelling_suggestion(name.text(), named);
+        let best = self.pick_spelling_suggestion(self.ast.names.text(name), named);
         if let Some(key) = memo_key
             && !alias_in_progress
         {
@@ -1584,7 +1593,7 @@ impl<'a> Checker<'a> {
     // computed first (same order), because the name callback and the
     // `compareSymbols` callback both need `&mut self`. The selection result
     // is the same.
-    // PERF: the names are `&'static str` borrows of interned or node text,
+    // PERF: the names are borrows of interned or node text,
     // so no candidate makes a `String`.
     pub fn get_spelling_suggestion_for_name(
         &mut self,
@@ -1643,7 +1652,7 @@ impl<'a> Checker<'a> {
     ) -> &'a str {
         // PERF: the text of `symbol_name` without its `String` copy. Both
         // sources (a private identifier's text and the interned symbol name)
-        // live until the process ends.
+        // live as long as the `Ast`.
         let candidate_name: &'a str = {
             let s = self.sym(candidate);
             if s.value_declaration.is_some()
@@ -1651,7 +1660,7 @@ impl<'a> Checker<'a> {
             {
                 s.value_declaration.name(self.ast).text(self.ast)
             } else {
-                s.name.as_str()
+                self.ast.names.text(&s.name)
             }
         };
         // PORT: Go compares the first byte with '\xFE', which is
@@ -1731,7 +1740,7 @@ impl<'a> Checker<'a> {
                     self.compiler_options.allow_umd_global_access != Tristate::True,
                     error_location,
                     diag::X_0_refers_to_a_UMD_global_but_the_current_file_is_a_module_Consider_adding_an_import_instead,
-                    args![name],
+                    args![self.ast.names.text(&name)],
                 );
             }
         }
@@ -1800,12 +1809,16 @@ impl<'a> Checker<'a> {
                 };
                 // PORT: Go passes the diagnostic returned by `c.error` and mutates it
                 // in place. Here it is built, given the related info, then added.
-                let diagnostic =
-                    new_diagnostic_for_node(self.ast, error_location, message, args![name]);
+                let diagnostic = new_diagnostic_for_node(
+                    self.ast,
+                    error_location,
+                    message,
+                    args![self.ast.names.text(&name)],
+                );
                 let diagnostic = self.add_type_only_declaration_related_info(
                     diagnostic,
                     type_only_declaration,
-                    &name,
+                    self.ast.names.text(&name),
                 );
                 self.add_diagnostic(diagnostic);
             }
@@ -1848,7 +1861,7 @@ impl<'a> Checker<'a> {
                     self.error(
                         import_decl,
                         diag::Import_0_conflicts_with_global_value_used_in_this_file_so_must_be_declared_with_a_type_only_import_when_isolatedModules_is_enabled,
-                        args![name],
+                        args![self.ast.names.text(&name)],
                     );
                 }
             }

@@ -754,7 +754,7 @@ impl<'a> Binder<'a> {
 
 impl<'a> Binder<'a> {
     // Go: binder/binder.go:132 newSymbol
-    pub fn new_symbol(&mut self, flags: SymbolFlags, name: impl Into<Name>) -> SymbolId {
+    pub fn new_symbol(&mut self, flags: SymbolFlags, name: Name) -> SymbolId {
         self.symbol_count += 1;
         self.symbols.new_symbol(flags, name)
     }
@@ -793,13 +793,13 @@ impl<'a> Binder<'a> {
                     && module_export_name_is_default(self.ast, node.name_in(self.ast, data));
         // The exported symbol for an export default function/class node is always named "default"
         let name: Name = if is_default_export && parent.is_some() {
-            Name::from(INTERNAL_SYMBOL_NAME_DEFAULT)
+            Name::DEFAULT
         } else {
             self.get_declaration_name_of_kind(node, kind, data)
         };
         let mut symbol: SymbolId;
-        if name == INTERNAL_SYMBOL_NAME_MISSING {
-            symbol = self.new_symbol(SymbolFlags::NONE, INTERNAL_SYMBOL_NAME_MISSING);
+        if name == Name::INTERNAL_MISSING {
+            symbol = self.new_symbol(SymbolFlags::NONE, Name::INTERNAL_MISSING);
         } else {
             // Check and see if the symbol table already has a symbol with this name.  If not,
             // create a new symbol with this name and add it to the table.  Note that we don't
@@ -998,9 +998,9 @@ impl<'a> Binder<'a> {
     ) -> Name {
         if kind == SyntaxKind::ExportAssignment {
             return if node.is_export_equals(self.ast) {
-                Name::from(INTERNAL_SYMBOL_NAME_EXPORT_EQUALS)
+                Name::EXPORT_EQUALS
             } else {
-                Name::from(INTERNAL_SYMBOL_NAME_DEFAULT)
+                Name::DEFAULT
             };
         }
         let name = get_name_of_declaration_in(self.ast, node, d);
@@ -1016,32 +1016,35 @@ impl<'a> Binder<'a> {
             {
                 let module_name = name.text(self.ast);
                 if is_global_scope_augmentation(self.ast, node) {
-                    return Name::from(INTERNAL_SYMBOL_NAME_GLOBAL);
+                    return Name::INTERNAL_GLOBAL;
                 }
                 let pattern = try_parse_pattern(module_name);
                 if pattern.is_valid() && pattern.star_index >= 0 {
                     let attributes = node.attributes(self.ast);
                     if attributes.is_some() {
-                        return Name::from(format!(
+                        return self.ast.names.intern(&format!(
                             "{INTERNAL_SYMBOL_NAME_PREFIX}\"{module_name}\"pattern@{}",
                             get_node_id(self.ast, attributes)
                         ));
                     }
                 }
-                return Name::from(format!("\"{module_name}\""));
+                return self.ast.names.intern(&format!("\"{module_name}\""));
             }
             if name_kind == SyntaxKind::PrivateIdentifier {
                 // containingClass exists because private names only allowed inside classes
                 let containing_class = get_containing_class(self.ast, node);
                 if containing_class.is_nil() {
                     // we can get here in cases where there is already a parse error.
-                    return Name::from(INTERNAL_SYMBOL_NAME_MISSING);
+                    return Name::INTERNAL_MISSING;
                 }
-                let private_name = Name::from(get_symbol_name_for_private_identifier(
-                    self.ast,
-                    containing_class,
-                    name.text(self.ast),
-                ));
+                let private_name = self
+                    .ast
+                    .names
+                    .intern(&get_symbol_name_for_private_identifier(
+                        self.ast,
+                        containing_class,
+                        name.text(self.ast),
+                    ));
                 // PORT: Go gives the class symbol its id here
                 // (`ast.GetSymbolId`); `program::bind_all` gives it after
                 // the bind, in Go's bind order.
@@ -1068,16 +1071,16 @@ impl<'a> Binder<'a> {
                 if name_kind == SyntaxKind::Identifier {
                     return name.text_name(self.ast);
                 }
-                return Name::from(name.text(self.ast));
+                return self.ast.names.intern(name.text(self.ast));
             }
             if name_kind == SyntaxKind::ComputedPropertyName {
                 let name_expression = name.expression(self.ast);
                 // treat computed property names where expression is string/numeric literal as just string/numeric literal
                 if is_string_or_numeric_literal_like(self.ast, name_expression) {
-                    return Name::from(name_expression.text(self.ast));
+                    return self.ast.names.intern(name_expression.text(self.ast));
                 }
                 if is_signed_numeric_literal(self.ast, name_expression) {
-                    return Name::from(format!(
+                    return self.ast.names.intern(&format!(
                         "{}{}",
                         token_to_string(name_expression.operator(self.ast)),
                         name_expression.operand(self.ast).text(self.ast)
@@ -1085,24 +1088,24 @@ impl<'a> Binder<'a> {
                 }
                 panic!("Only computed properties with literal names have declaration names");
             }
-            return Name::from(INTERNAL_SYMBOL_NAME_MISSING);
+            return Name::INTERNAL_MISSING;
         }
         match kind {
-            SyntaxKind::Constructor => return Name::from(INTERNAL_SYMBOL_NAME_CONSTRUCTOR),
+            SyntaxKind::Constructor => return Name::INTERNAL_CONSTRUCTOR,
             SyntaxKind::FunctionType | SyntaxKind::CallSignature => {
-                return Name::from(INTERNAL_SYMBOL_NAME_CALL);
+                return Name::INTERNAL_CALL;
             }
             SyntaxKind::ConstructorType | SyntaxKind::ConstructSignature => {
-                return Name::from(INTERNAL_SYMBOL_NAME_NEW);
+                return Name::INTERNAL_NEW;
             }
-            SyntaxKind::IndexSignature => return Name::from(INTERNAL_SYMBOL_NAME_INDEX),
-            SyntaxKind::ExportDeclaration => return Name::from(INTERNAL_SYMBOL_NAME_EXPORT_STAR),
+            SyntaxKind::IndexSignature => return Name::INTERNAL_INDEX,
+            SyntaxKind::ExportDeclaration => return Name::INTERNAL_EXPORT_STAR,
             SyntaxKind::SourceFile | SyntaxKind::BinaryExpression => {
-                return Name::from(INTERNAL_SYMBOL_NAME_EXPORT_EQUALS);
+                return Name::EXPORT_EQUALS;
             }
             _ => {}
         }
-        Name::from(INTERNAL_SYMBOL_NAME_MISSING)
+        Name::INTERNAL_MISSING
     }
 
     // Go: binder/binder.go:362 getDisplayName
@@ -1112,8 +1115,8 @@ impl<'a> Binder<'a> {
             return declaration_name_to_string(self.ast, name_node);
         }
         let name = self.get_declaration_name(node);
-        if name != INTERNAL_SYMBOL_NAME_MISSING {
-            return name.into();
+        if name != Name::INTERNAL_MISSING {
+            return self.ast.names.text(&name).to_string();
         }
         "(Missing)".to_string()
     }
@@ -1132,9 +1135,7 @@ impl<'a> Binder<'a> {
 // containing class node; the checker passes the class symbol
 // (`get_symbol_name_for_private_identifier_of_symbol`).
 // PORT: edleak1. The number was the arena index of the class symbol, so
-// each bind of an edited file (a new class symbol) interned new names, and
-// the process-wide interner never frees them (query-core: about 4 KiB per
-// edit, from 24 private members). Go frees them with the file.
+// each bind of an edited file (a new class symbol) interned new names.
 #[must_use]
 pub fn get_symbol_name_for_private_identifier(
     ast: &Ast,
@@ -1212,7 +1213,8 @@ pub fn get_symbol_name_for_private_identifier_of_symbol(
 /// the name holds, has such a name; a name that source text spells stays.
 #[must_use]
 pub fn go_symbol_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> String {
-    go_private_name(ast, symbols, symbol).unwrap_or_else(|| symbols.sym(symbol).name.to_string())
+    go_private_name(ast, symbols, symbol)
+        .unwrap_or_else(|| ast.names.text(&symbols.sym(symbol).name).to_string())
 }
 
 /// `go_symbol_name` for a private identifier name only: None when the name
@@ -1223,9 +1225,9 @@ pub fn go_private_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> Op
     if !s.name.is_internal() {
         return None;
     }
-    let rest = s
-        .name
-        .as_str()
+    let rest = ast
+        .names
+        .text(&s.name)
         .strip_prefix(INTERNAL_SYMBOL_NAME_PREFIX)?
         .strip_prefix('#')?;
     let at = rest.find('@')?;
@@ -1306,7 +1308,7 @@ impl<'a> Binder<'a> {
         {
             if !is_locals_container(self.ast, container)
                 || (has_syntactic_modifier(self.ast, node, ModifierFlags::DEFAULT)
-                    && self.get_declaration_name(node) == INTERNAL_SYMBOL_NAME_MISSING)
+                    && self.get_declaration_name(node) == Name::INTERNAL_MISSING)
             {
                 let container_symbol = self.node_symbol(container);
                 let exports = self.get_container_exports(container, container_symbol);
@@ -1865,14 +1867,14 @@ impl<'a> Binder<'a> {
                 self.bind_anonymous_declaration(
                     node,
                     SymbolFlags::TYPE_LITERAL,
-                    INTERNAL_SYMBOL_NAME_TYPE,
+                    Name::INTERNAL_TYPE,
                 );
             }
             SyntaxKind::ObjectLiteralExpression => {
                 self.bind_anonymous_declaration(
                     node,
                     SymbolFlags::OBJECT_LITERAL,
-                    INTERNAL_SYMBOL_NAME_OBJECT,
+                    Name::INTERNAL_OBJECT,
                 );
             }
             SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction => {
@@ -2020,7 +2022,11 @@ impl<'a> Binder<'a> {
             "\"{}\"",
             remove_file_extension(source_file_file_name(self.ast, self.file))
         );
-        self.bind_anonymous_declaration(self.file, SymbolFlags::VALUE_MODULE, &name);
+        self.bind_anonymous_declaration(
+            self.file,
+            SymbolFlags::VALUE_MODULE,
+            self.ast.names.intern(&name),
+        );
     }
 
     // Go: binder/binder.go:776 bindModuleDeclaration
@@ -2170,7 +2176,7 @@ impl<'a> Binder<'a> {
         if container_symbol.is_nil() {
             // Export * in some sort of block construct
             let name = self.get_declaration_name(node);
-            self.bind_anonymous_declaration(node, SymbolFlags::EXPORT_STAR, &name);
+            self.bind_anonymous_declaration(node, SymbolFlags::EXPORT_STAR, name);
         } else if export_clause.is_nil() {
             // All export * declarations are collected in an __export symbol
             let exports = self.get_container_exports(self.container, container_symbol);
@@ -2200,7 +2206,7 @@ impl<'a> Binder<'a> {
         if container_symbol.is_nil() && is_export_assignment(self.ast, node) {
             // Incorrect export assignment in some sort of block construct
             let name = self.get_declaration_name(node);
-            self.bind_anonymous_declaration(node, SymbolFlags::VALUE, &name);
+            self.bind_anonymous_declaration(node, SymbolFlags::VALUE, name);
         } else {
             // If there is an `export default x;` alias declaration, can't `export default` anything else.
             // (In contrast, you can still have `export default function f() {}` and `export default interface I {}`.)

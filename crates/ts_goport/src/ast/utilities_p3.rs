@@ -1213,16 +1213,13 @@ pub fn is_const_assertion(ast: &Ast, node: Node) -> bool {
     false
 }
 
-/// `const`, interned once for `is_const_type_reference`.
-static CONST_NAME: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name::from("const"));
-
 // Go: ast/utilities.go:2602 IsConstTypeReference
 // PERF: U1 (a). Compares name ids (`Node::text_is`), with no text load.
 pub fn is_const_type_reference(ast: &Ast, node: Node) -> bool {
     is_type_reference_node(ast, node)
         && node.type_arguments(ast).len() == 0
         && is_identifier(ast, node.type_name(ast))
-        && node.type_name(ast).text_is(ast, &CONST_NAME)
+        && node.type_name(ast).text_is(ast, &Name::CONST)
 }
 
 // Go: ast/utilities.go:2606 IsGlobalSourceFile

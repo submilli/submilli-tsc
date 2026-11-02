@@ -1549,13 +1549,14 @@ mod symbol_id_tests {
     /// own, also at one index in both arenas.
     #[test]
     fn checker_symbols_have_ids_of_their_own() {
+        let names = crate::core::Names::new();
         let mut binder = SymbolArena::new();
-        let shared = binder.new_symbol(SymbolFlags::NONE, "shared");
-        let later = binder.new_symbol(SymbolFlags::NONE, "later");
+        let shared = binder.new_symbol(SymbolFlags::NONE, names.intern("shared"));
+        let later = binder.new_symbol(SymbolFlags::NONE, names.intern("later"));
         let mut first = binder.for_checker();
         let mut second = binder.for_checker();
-        let own_first = first.new_symbol(SymbolFlags::NONE, "own");
-        let own_second = second.new_symbol(SymbolFlags::NONE, "own");
+        let own_first = first.new_symbol(SymbolFlags::NONE, names.intern("own"));
+        let own_second = second.new_symbol(SymbolFlags::NONE, names.intern("own"));
         assert_eq!(
             own_first, own_second,
             "the test needs one index for two symbols"
@@ -1584,10 +1585,12 @@ mod symbol_id_tests {
     #[test]
     fn block_ids_come_with_the_block_counter() {
         std::thread::spawn(|| {
+            let names = crate::core::Names::new();
             let mut binder = SymbolArena::new();
-            let [a, b] = ["a", "b"].map(|name| binder.new_symbol(SymbolFlags::NONE, name));
+            let [a, b] =
+                ["a", "b"].map(|name| binder.new_symbol(SymbolFlags::NONE, names.intern(name)));
             let mut checker = binder.for_checker();
-            let own = checker.new_symbol(SymbolFlags::NONE, "own");
+            let own = checker.new_symbol(SymbolFlags::NONE, names.intern("own"));
             let ids = SymbolIdGenerator::default();
             assert_eq!(ids.get_symbol_id(&checker, a), BLOCK_ID_OFFSET);
             assert_eq!(ids.get_symbol_id(&checker, own), BLOCK_ID_OFFSET + 1);
@@ -1615,11 +1618,12 @@ mod symbol_id_tests {
     fn block_ids_are_whole_blocks_in_order() {
         const O: u64 = BLOCK_ID_OFFSET;
         let given = std::thread::spawn(|| {
+            let names = crate::core::Names::new();
             let mut binder = SymbolArena::new();
             let symbols: Vec<_> = (0..300)
-                .map(|n| binder.new_symbol(SymbolFlags::NONE, &format!("s{n}")))
+                .map(|n| binder.new_symbol(SymbolFlags::NONE, names.intern(&format!("s{n}"))))
                 .collect();
-            let global = binder.new_symbol(SymbolFlags::NONE, "global");
+            let global = binder.new_symbol(SymbolFlags::NONE, names.intern("global"));
             let ids = SymbolIdGenerator::default();
             let mut given = Vec::new();
             for (n, &symbol) in symbols.iter().enumerate() {
@@ -1640,12 +1644,13 @@ mod symbol_id_tests {
     /// has ids of its own, from a counter of its own.
     #[test]
     fn binder_arenas_of_two_programs_have_ids_of_their_own() {
+        let names = crate::core::Names::new();
         let mut first = SymbolArena::new();
         let mut second = SymbolArena::new();
-        let in_first = first.new_symbol(SymbolFlags::NONE, "a");
-        let in_second = second.new_symbol(SymbolFlags::NONE, "b");
-        let later = first.new_symbol(SymbolFlags::NONE, "later");
-        let later_second = second.new_symbol(SymbolFlags::NONE, "later");
+        let in_first = first.new_symbol(SymbolFlags::NONE, names.intern("a"));
+        let in_second = second.new_symbol(SymbolFlags::NONE, names.intern("b"));
+        let later = first.new_symbol(SymbolFlags::NONE, names.intern("later"));
+        let later_second = second.new_symbol(SymbolFlags::NONE, names.intern("later"));
         assert_eq!(in_first, in_second, "the test needs one index");
         let id_first = get_symbol_id(&first, in_first);
         assert_eq!(get_symbol_id(&first, later), id_first + 1);

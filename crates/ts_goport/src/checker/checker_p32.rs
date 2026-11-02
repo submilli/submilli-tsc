@@ -487,7 +487,7 @@ impl<'a> Checker<'a> {
     // PORT: Go package function; it reads the symbol name, so it is a `Checker` method.
     pub fn apply_string_mapping(&self, symbol: SymbolId, str: &str) -> String {
         let kind = INTRINSIC_TYPE_KINDS
-            .get(self.sym(symbol).name.as_str())
+            .get(self.ast.names.text(&self.sym(symbol).name))
             .copied()
             .unwrap_or(IntrinsicTypeKind::UNKNOWN);
         match kind {
@@ -515,7 +515,7 @@ impl<'a> Checker<'a> {
         types: &[TypeId],
     ) -> (Vec<String>, Vec<TypeId>) {
         let kind = INTRINSIC_TYPE_KINDS
-            .get(self.sym(symbol).name.as_str())
+            .get(self.ast.names.text(&self.sym(symbol).name))
             .copied()
             .unwrap_or(IntrinsicTypeKind::UNKNOWN);
         match kind {
@@ -626,19 +626,16 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:29957 getTypeOfPropertyOrIndexSignatureOfType
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`). With a `Name`, the
-    // property lookup compares name ids.
-    pub fn get_type_of_property_or_index_signature_of_type<'t>(
+    pub fn get_type_of_property_or_index_signature_of_type(
         &mut self,
         t: TypeId,
-        name: impl Into<TableKey<'t>>,
+        name: &Name,
     ) -> TypeId {
-        let name: TableKey<'t> = name.into();
         let prop_type = self.get_type_of_property_of_type(t, name);
         if prop_type.is_some() {
             return prop_type;
         }
-        let index_info = self.get_applicable_index_info_for_name(t, name.text());
+        let index_info = self.get_applicable_index_info_for_name(t, self.ast.names.text(name));
         if index_info.is_some() {
             let value_type = self.index_info(index_info).value_type;
             return self.add_optionality_ex(
@@ -1121,7 +1118,8 @@ impl<'a> Checker<'a> {
         let name_type = self.get_literal_type_from_property_name(name);
         if self.is_type_usable_as_property_name(name_type) {
             let prop_name = self.get_property_name_from_type(name_type);
-            return self.get_type_of_property_of_type(parent_type, &prop_name);
+            return self
+                .get_type_of_property_of_type(parent_type, &self.ast.names.intern(&prop_name));
         }
         TypeId::NIL
     }
@@ -1561,7 +1559,7 @@ impl<'a> Checker<'a> {
                                     let t = self.get_type_from_type_node(type_node);
                                     return self.get_type_of_property_of_contextual_type(
                                         t,
-                                        left.name(self.ast).text(self.ast),
+                                        &self.ast.names.intern(left.name(self.ast).text(self.ast)),
                                     );
                                 }
                                 let name_type = self
@@ -1570,7 +1568,9 @@ impl<'a> Checker<'a> {
                                     let t = self.get_type_from_type_node(type_node);
                                     let prop_name = self.get_property_name_from_type(name_type);
                                     return self.get_type_of_property_of_contextual_type_ex(
-                                        t, &prop_name, name_type,
+                                        t,
+                                        &self.ast.names.intern(&prop_name),
+                                        name_type,
                                     );
                                 }
                                 return self.get_type_of_expression(left);
@@ -1596,17 +1596,26 @@ impl<'a> Checker<'a> {
                                     this_symbol,
                                     name.text(self.ast),
                                 );
-                                symbol = self.get_property_of_type(this_type, &private_name);
+                                symbol = self.get_property_of_type(
+                                    this_type,
+                                    &self.ast.names.intern(&private_name),
+                                );
                             }
                         } else {
-                            symbol = self.get_property_of_type(this_type, name.text(self.ast));
+                            symbol = self.get_property_of_type(
+                                this_type,
+                                &self.ast.names.intern(name.text(self.ast)),
+                            );
                         }
                     } else {
                         let prop_type =
                             self.check_expression_cached(left.argument_expression(self.ast));
                         if self.is_type_usable_as_property_name(prop_type) {
                             let prop_name = self.get_property_name_from_type(prop_type);
-                            symbol = self.get_property_of_type(this_type, &prop_name);
+                            symbol = self.get_property_of_type(
+                                this_type,
+                                &self.ast.names.intern(&prop_name),
+                            );
                         }
                     }
                     if symbol.is_some() {

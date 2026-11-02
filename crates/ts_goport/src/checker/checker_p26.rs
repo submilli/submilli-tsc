@@ -531,11 +531,11 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:24106 isTupleLikeType
     pub fn is_tuple_like_type(&mut self, t: TypeId) -> bool {
-        if self.is_tuple_type(t) || self.get_property_of_type(t, "0").is_some() {
+        if self.is_tuple_type(t) || self.get_property_of_type(t, &Name::ZERO).is_some() {
             return true;
         }
         if self.is_array_like_type(t) {
-            let length_type = self.get_type_of_property_of_type(t, "length");
+            let length_type = self.get_type_of_property_of_type(t, &Name::LENGTH);
             if length_type.is_some() {
                 return self.every_type(length_type, &mut |c: &mut Checker, t: TypeId| {
                     c.ty(t).flags.intersects(TypeFlags::NUMBER_LITERAL)
@@ -554,7 +554,8 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:24126 getTupleElementType
     pub fn get_tuple_element_type(&mut self, t: TypeId, index: i32) -> TypeId {
-        let prop_type = self.get_type_of_property_of_type(t, &index.to_string());
+        let prop_type =
+            self.get_type_of_property_of_type(t, &self.ast.names.intern(&index.to_string()));
         if prop_type.is_some() {
             return prop_type;
         }
@@ -687,7 +688,7 @@ impl<'a> Checker<'a> {
         let t = self.get_declared_type_of_symbol(symbol);
         if t == self.intrinsic_marker_type {
             let name = self.sym(symbol).name.clone();
-            if let Some(&type_kind) = INTRINSIC_TYPE_KINDS.get(name.as_str()) {
+            if let Some(&type_kind) = INTRINSIC_TYPE_KINDS.get(self.ast.names.text(&name)) {
                 if type_arguments.len() == 1 {
                     match type_kind {
                         IntrinsicTypeKind::NO_INFER => {
@@ -1092,7 +1093,7 @@ impl<'a> Checker<'a> {
                     links.instantiations = Some(instantiations);
                 }
                 if t == self.intrinsic_marker_type
-                    && self.sym(symbol).name == "BuiltinIteratorReturn"
+                    && self.sym(symbol).name == Name::BUILTIN_ITERATOR_RETURN
                 {
                     t = self.get_builtin_iterator_return_type();
                 }
@@ -1450,7 +1451,7 @@ impl<'a> Checker<'a> {
                     {
                         let name = expr.argument_expression(self.ast).text(self.ast);
                         let exports = self.sym(root_symbol).exports;
-                        let member = self.symbols.get(exports, name);
+                        let member = self.symbols.get_text(&self.ast.names, exports, name);
                         if member.is_some() {
                             if location.is_some() {
                                 return self.evaluate_enum_member(expr, member, location);

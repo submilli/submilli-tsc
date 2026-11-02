@@ -79,7 +79,11 @@ impl<'a> Checker<'a> {
                 if some {
                     let name = self.sym(symbol).name.clone();
                     let suggestion_node = self.get_deprecated_suggestion_node(node);
-                    self.add_deprecated_suggestion(suggestion_node, &declarations, &name);
+                    self.add_deprecated_suggestion(
+                        suggestion_node,
+                        &declarations,
+                        self.ast.names.text(&name),
+                    );
                 }
             }
         }
@@ -321,7 +325,7 @@ impl<'a> Checker<'a> {
                 } else {
                     instance_names.get_or_insert_with(FxHashMap::default)
                 };
-                let symbol_name = c.sym(symbol).name.to_string();
+                let symbol_name = c.ast.names.text(&c.sym(symbol).name).to_string();
                 let state = names.get(&symbol_name).copied().unwrap_or(0);
                 if state == 0 {
                     // On first occurrence just record the kind
@@ -365,9 +369,9 @@ impl<'a> Checker<'a> {
                 if !node_in_ambient_context
                     && is_static_member
                     && symbol.is_some()
-                    && self.sym(symbol).name == "prototype"
+                    && self.sym(symbol).name == Name::PROTOTYPE
                 {
-                    let symbol_name = self.sym(symbol).name.to_string();
+                    let symbol_name = self.ast.names.text(&self.sym(symbol).name).to_string();
                     let node_symbol = self.get_symbol_of_declaration(node);
                     let node_symbol_string = self.symbol_to_string(node_symbol);
                     self.error(
@@ -411,7 +415,7 @@ impl<'a> Checker<'a> {
                     && member.name(self.ast).is_some()
                     && is_private_identifier(self.ast, member.name(self.ast))
                 {
-                    let symbol_name = self.sym(symbol).name.to_string();
+                    let symbol_name = self.ast.names.text(&self.sym(symbol).name).to_string();
                     let mut flags = private_names
                         .as_ref()
                         .and_then(|m| m.get(&symbol_name).copied())
@@ -452,7 +456,7 @@ impl<'a> Checker<'a> {
                         && !is_binding_pattern(self.ast, param.name(self.ast))
                     {
                         let symbol = self.get_symbol_of_declaration(param);
-                        if self.sym(symbol).name == name {
+                        if self.ast.names.text(&self.sym(symbol).name) == name {
                             let symbol_string = self.symbol_to_string(symbol);
                             self.error(param.name(self.ast), message, args![symbol_string]);
                         }
@@ -461,7 +465,7 @@ impl<'a> Checker<'a> {
             } else {
                 let symbol = self.get_symbol_of_declaration(member);
                 if symbol.is_some()
-                    && self.sym(symbol).name == name
+                    && self.ast.names.text(&self.sym(symbol).name) == name
                     && (!check_static || is_static_ == is_static(self.ast, member))
                 {
                     let symbol_string = self.symbol_to_string(symbol);
@@ -1121,7 +1125,7 @@ impl<'a> Checker<'a> {
                             declaration,
                         ),
                         diagnostic,
-                        args![symbol_name],
+                        args![self.ast.names.text(&symbol_name)],
                     );
                     d.set_related_info(related_diagnostics.clone());
                     self.add_diagnostic(d);

@@ -379,7 +379,8 @@ impl<'a> Checker<'a> {
         let has_instance_property_name =
             self.get_property_name_for_known_symbol_name("hasInstance");
         if self.all_types_assignable_to_kind(t, TypeFlags::NON_PRIMITIVE) {
-            let has_instance_property = self.get_property_of_type(t, &has_instance_property_name);
+            let has_instance_property =
+                self.get_property_of_type(t, &self.ast.names.intern(&has_instance_property_name));
             if has_instance_property.is_some() {
                 let has_instance_property_type = self.get_type_of_symbol(has_instance_property);
                 if has_instance_property_type.is_some()
@@ -400,7 +401,10 @@ impl<'a> Checker<'a> {
         let ctor_type = get_ctor(self);
         if ctor_type.is_some() {
             let ctor_symbol_type = self.get_type_of_symbol(ctor_type);
-            let unique_type = self.get_type_of_property_of_type(ctor_symbol_type, symbol_name);
+            let unique_type = self.get_type_of_property_of_type(
+                ctor_symbol_type,
+                &self.ast.names.intern(symbol_name),
+            );
             if unique_type.is_some() && self.is_type_usable_as_property_name(unique_type) {
                 return self.get_property_name_from_type(unique_type);
             }
@@ -452,7 +456,8 @@ impl<'a> Checker<'a> {
                             if t_symbol.is_some() {
                                 let prop_name = self
                                     .private_identifier_symbol_name(t_symbol, name.text(self.ast));
-                                prop = self.get_property_of_type(t, &prop_name);
+                                prop = self
+                                    .get_property_of_type(t, &self.ast.names.intern(&prop_name));
                             }
                         } else {
                             // PERF: namekeys1. By the name's id, as
@@ -821,7 +826,7 @@ impl<'a> Checker<'a> {
             return self.error_type;
         }
         let text = self.get_property_name_from_type(name_type);
-        let prop_type = self.get_type_of_property_of_type(t, &text);
+        let prop_type = self.get_type_of_property_of_type(t, &self.ast.names.intern(&text));
         if prop_type.is_some() {
             return prop_type;
         }
@@ -964,12 +969,18 @@ impl<'a> Checker<'a> {
     // Go: checker/flow.go:2466 getFlowTypeInConstructor
     pub fn get_flow_type_in_constructor(&mut self, symbol: SymbolId, constructor: Node) -> TypeId {
         let name = self.sym(symbol).name.clone();
-        let access_name = if name.starts_with(&format!("{}#", INTERNAL_SYMBOL_NAME_PREFIX)) {
+        let access_name = if self
+            .ast
+            .names
+            .text(&name)
+            .starts_with(&format!("{}#", INTERNAL_SYMBOL_NAME_PREFIX))
+        {
             // Go: symbol.Name[strings.Index(symbol.Name, "@")+1:]
-            let start = name.find('@').map_or(0, |i| i + 1);
-            self.factory.new_private_identifier(&name[start..])
+            let text = self.ast.names.text(&name);
+            let start = text.find('@').map_or(0, |i| i + 1);
+            self.factory.new_private_identifier(&text[start..])
         } else {
-            self.factory.new_identifier(name)
+            self.factory.new_identifier(self.ast.names.text(&name))
         };
         let this_keyword = self.factory.new_keyword_expression(SyntaxKind::ThisKeyword);
         let reference = self.factory.new_property_access_expression(
@@ -1010,12 +1021,18 @@ impl<'a> Checker<'a> {
         static_blocks: &[Node],
     ) -> TypeId {
         let name = self.sym(symbol).name.clone();
-        let access_name = if name.starts_with(&format!("{}#", INTERNAL_SYMBOL_NAME_PREFIX)) {
+        let access_name = if self
+            .ast
+            .names
+            .text(&name)
+            .starts_with(&format!("{}#", INTERNAL_SYMBOL_NAME_PREFIX))
+        {
             // Go: symbol.Name[strings.Index(symbol.Name, "@")+1:]
-            let start = name.find('@').map_or(0, |i| i + 1);
-            self.factory.new_private_identifier(&name[start..])
+            let text = self.ast.names.text(&name);
+            let start = text.find('@').map_or(0, |i| i + 1);
+            self.factory.new_private_identifier(&text[start..])
         } else {
-            self.factory.new_identifier(name)
+            self.factory.new_identifier(self.ast.names.text(&name))
         };
         for &static_block in static_blocks {
             let this_keyword = self.factory.new_keyword_expression(SyntaxKind::ThisKeyword);

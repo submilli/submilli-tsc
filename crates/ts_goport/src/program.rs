@@ -1178,17 +1178,17 @@ pub fn sort_and_deduplicate_diagnostics(
 /// once per file, as an index into the distinct paths, and the rank of each
 /// distinct path in Go byte order (`compare_go_bytes`; paths with the same
 /// Go bytes have the same rank). For `sort_and_deduplicate_diagnostics`.
-struct DiagnosticPaths {
+struct DiagnosticPaths<'a> {
     /// Per diagnostic: its path, as an index into `names` and `ranks`.
     path: Vec<u32>,
-    names: Vec<&'static str>,
+    names: Vec<&'a str>,
     ranks: Vec<u32>,
 }
 
-impl DiagnosticPaths {
-    fn new(ast: &Ast, diagnostics: &[Diagnostic]) -> Self {
+impl<'a> DiagnosticPaths<'a> {
+    fn new(ast: &'a Ast, diagnostics: &[Diagnostic]) -> Self {
         let mut by_file: FxHashMap<Node, u32> = FxHashMap::default();
-        let mut by_name: FxHashMap<&'static str, u32> = FxHashMap::default();
+        let mut by_name: FxHashMap<&'a str, u32> = FxHashMap::default();
         let mut names = Vec::new();
         let mut last: Option<(Node, u32)> = None;
         let path = diagnostics
@@ -1251,7 +1251,7 @@ fn compact_and_merge_related_infos(
     ast: &Ast,
     diagnostics: Vec<Diagnostic>,
     order: &[u32],
-    paths: &DiagnosticPaths,
+    paths: &DiagnosticPaths<'_>,
 ) -> Vec<Diagnostic> {
     let mut slots: Vec<Option<Diagnostic>> = diagnostics.into_iter().map(Some).collect();
     let mut result = Vec::with_capacity(order.len());
@@ -1664,7 +1664,7 @@ mod tests {
                 .flat_map(|file| {
                     symbols
                         .iter(file.locals(ast))
-                        .map(|(name, _)| name.to_string())
+                        .map(|(name, _)| ast.names.text(&name).to_string())
                         .collect::<Vec<_>>()
                 })
                 .collect();
@@ -1747,7 +1747,9 @@ mod tests {
                 .filter_map(|file| {
                     let symbols = bound_symbols(&program);
                     let locals = file.locals(ast);
-                    locals.is_some().then(|| symbols.get(locals, "Over"))
+                    locals
+                        .is_some()
+                        .then(|| symbols.get(locals, &ast.names.intern("Over")))
                 })
                 .find(|symbol| symbol.is_some())
                 .map(|symbol| bound_symbols(&program).declaration_list_of_arena(symbol))
@@ -1801,6 +1803,7 @@ mod tests {
                 let statements = factory.new_node_list(&[]);
                 let end = factory.new_token(SyntaxKind::EndOfFile);
                 let copy = factory.new_source_file("/factory.ts", &info.path, "", statements, end);
+                assert_eq!(crate::ast::source_file_file_name(ast, copy), "/factory.ts");
                 assert_eq!(
                     crate::ast::source_file_info(ast, copy).file_name,
                     info.file_name
@@ -1909,13 +1912,19 @@ mod tests {
             let mut names: Vec<String> = source_files(&program)
                 .into_iter()
                 .flat_map(|file| symbols.iter(file.locals(ast)))
-                .map(|(name, _)| name.to_string())
+                .map(|(name, _)| ast.names.text(&name).to_string())
                 .collect();
             names.extend(with_checker(&mut pool, |checker| {
                 checker
                     .symbols
                     .own_symbols()
-                    .map(|symbol| checker.symbols.sym(symbol).name.to_string())
+                    .map(|symbol| {
+                        checker
+                            .ast
+                            .names
+                            .text(&checker.symbols.sym(symbol).name)
+                            .to_string()
+                    })
                     .collect::<Vec<_>>()
             }));
             names.retain(|name| name.contains('@'));

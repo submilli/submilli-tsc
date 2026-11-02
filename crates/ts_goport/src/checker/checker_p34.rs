@@ -554,10 +554,7 @@ impl<'a> Checker<'a> {
             return true;
         }
         let global_function_type = self.global_function_type;
-        // PERF: unionfn1. Looked up by its interned name: no text hash or
-        // text compare per call.
-        static BIND: std::sync::LazyLock<Name> = std::sync::LazyLock::new(|| Name::from("bind"));
-        self.symbols.get_name(members, &BIND).is_some()
+        self.symbols.get(members, &Name::BIND).is_some()
             && self.is_type_subtype_of(t, global_function_type)
     }
 
@@ -993,7 +990,7 @@ impl<'a> Checker<'a> {
             // primitive types cannot be considered "thenable" since they are not objects.
             return false;
         }
-        let then_function = self.get_type_of_property_of_type(t, "then");
+        let then_function = self.get_type_of_property_of_type(t, &Name::THEN);
         if then_function.is_nil() {
             return false;
         }
@@ -1281,8 +1278,10 @@ impl<'a> Checker<'a> {
                 && node == parent.property_name(self.ast)
             {
                 let type_of_pattern = self.get_type_of_node(grand_parent);
-                let property_declaration =
-                    self.get_property_of_type(type_of_pattern, node.text(self.ast));
+                let property_declaration = self.get_property_of_type(
+                    type_of_pattern,
+                    &self.ast.names.intern(node.text(self.ast)),
+                );
                 if property_declaration.is_some() {
                     return property_declaration;
                 }
@@ -1302,7 +1301,7 @@ impl<'a> Checker<'a> {
                 if keyword_token == SyntaxKind::ImportKeyword && node.text(self.ast) == "meta" {
                     let t = self.get_global_import_meta_expression_type();
                     let members = self.ty(t).as_object_type().structured.members;
-                    return self.symbols.get(members, "meta");
+                    return self.symbols.get(members, &Name::META);
                 }
                 // no other meta properties are valid syntax, thus no others should have symbols
                 return SymbolId::NIL;
@@ -1423,7 +1422,10 @@ impl<'a> Checker<'a> {
                 }
 
                 if object_type.is_some() {
-                    return self.get_property_of_type(object_type, node.text(self.ast));
+                    return self.get_property_of_type(
+                        object_type,
+                        &self.ast.names.intern(node.text(self.ast)),
+                    );
                 }
                 SymbolId::NIL
             }

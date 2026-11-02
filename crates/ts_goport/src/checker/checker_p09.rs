@@ -333,13 +333,17 @@ impl<'a> Checker<'a> {
                 .inference_context(context)
                 .inferred_type_parameters()
                 .to_vec();
-            if self.has_type_parameter_by_name(&inferred_type_parameters, &name)
-                || self.has_type_parameter_by_name(&result, &name)
+            if self.has_type_parameter_with_name(&inferred_type_parameters, &name)
+                || self.has_type_parameter_with_name(&result, &name)
             {
                 let mut combined = inferred_type_parameters.clone();
                 combined.extend(result.iter().copied());
-                let new_name = self.get_unique_type_parameter_name(&combined, &name);
-                let symbol = self.new_symbol(SymbolFlags::TYPE_PARAMETER, &new_name);
+                let new_name =
+                    self.get_unique_type_parameter_name(&combined, self.ast.names.text(&name));
+                let symbol = self.new_symbol(
+                    SymbolFlags::TYPE_PARAMETER,
+                    self.ast.names.intern(&new_name),
+                );
                 let new_type_parameter = self.new_type_parameter(symbol);
                 self.ty_mut(new_type_parameter)
                     .as_type_parameter_mut()
@@ -362,9 +366,17 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:7909 hasTypeParameterByName
     pub fn has_type_parameter_by_name(&self, type_parameters: &[TypeId], name: &str) -> bool {
+        self.ast
+            .names
+            .find(name)
+            .is_some_and(|name| self.has_type_parameter_with_name(type_parameters, &name))
+    }
+
+    /// `has_type_parameter_by_name` for a caller that holds the `Name`.
+    fn has_type_parameter_with_name(&self, type_parameters: &[TypeId], name: &Name) -> bool {
         type_parameters
             .iter()
-            .any(|&tp| self.sym(self.ty(tp).symbol).name == name)
+            .any(|&tp| self.sym(self.ty(tp).symbol).name == *name)
     }
 
     // Go: checker/checker.go:7915 getUniqueTypeParameterName
@@ -1193,8 +1205,9 @@ impl<'a> Checker<'a> {
     ) -> SymbolId {
         let apparent_type = self.get_apparent_type(object_type);
         let distributed = self.ty(apparent_type).distributed();
+        let property_name = self.ast.names.intern(property_name);
         for t in distributed {
-            let prop = self.get_property_of_type(t, property_name);
+            let prop = self.get_property_of_type(t, &property_name);
             if prop.is_some() {
                 return prop;
             }
@@ -1257,7 +1270,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            import_attributes_type = self.get_type_of_property_of_type(options_type, "with");
+            import_attributes_type = self.get_type_of_property_of_type(options_type, &Name::WITH);
         }
         // ts#63915 (checker.go:8498)
         if is_source_phase_import_call(self.ast, node) {

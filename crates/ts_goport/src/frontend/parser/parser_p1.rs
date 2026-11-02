@@ -196,7 +196,7 @@ pub struct Parser<'a> {
 pub fn new_parser<'a>(ast: &'a Ast, jsdoc_cut_text: &'a OnceCell<String>) -> Parser<'a> {
     let mut res = Parser {
         ast,
-        scanner: new_scanner(),
+        scanner: new_scanner(&ast.names),
         factory: NodeFactory::new(ast),
         opts: SourceFileParseOptions::default(),
         source_text: "",
@@ -271,9 +271,7 @@ pub fn parse_source_file(
     let jsdoc_cut_text = OnceCell::new();
     let mut p = new_parser(ast, &jsdoc_cut_text);
     p.initialize_state(opts, &source_text, script_kind);
-    // ARC-011 owns the interner, and the name with it.
-    let file_name = crate::core::Name::from(opts.file_name.as_str()).as_str();
-    p.store = new_file_store(ast, file_name, source_text.clone());
+    p.store = new_file_store(ast, opts.file_name.as_str(), source_text.clone());
     p.skip_go_string_marker_scans();
     let mut result = p.parse_into_store();
     result.set_parse_of(ast);

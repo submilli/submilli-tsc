@@ -429,12 +429,13 @@ fn include_diagnostics_of(p: &Program) -> FxHashMap<usize, Vec<Diagnostic>> {
     let ast = p.ast();
     let files = p.source_files();
     let mut collection = p.include_processor.get_diagnostics(ast, p).borrow_mut();
-    let names: Vec<&'static str> = collection.file_names().collect();
+    let names: Vec<Name> = collection.file_names().collect();
     names
         .into_iter()
         .filter_map(|name| {
-            let file = files.get(ast.file_slot(&p.to_path(name).0)?)?;
-            (file.file_name() == name).then(|| {
+            let text = ast.names.text(&name);
+            let file = files.get(ast.file_slot(&p.to_path(text).0)?)?;
+            (file.file_name() == text).then(|| {
                 (
                     file.store,
                     collection.get_diagnostics_for_file_name(ast, name),

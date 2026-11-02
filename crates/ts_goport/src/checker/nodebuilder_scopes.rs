@@ -179,7 +179,13 @@ impl<'a> Checker<'a> {
                     if !original_parameters.is_empty() && original_param != param {
                         // Can't reference the expanded parameter name, just the original, unless we've expanded the param list for some reason
                         if original_param.is_some() {
-                            adds.push((self.sym(original_param).name.to_string(), original_param));
+                            adds.push((
+                                self.ast
+                                    .names
+                                    .text(&self.sym(original_param).name)
+                                    .to_string(),
+                                original_param,
+                            ));
                         }
                     } else {
                         let declarations = self.sym(param).declarations.clone();
@@ -195,7 +201,10 @@ impl<'a> Checker<'a> {
                             }
                         }
                         if !some {
-                            adds.push((self.sym(param).name.to_string(), param));
+                            adds.push((
+                                self.ast.names.text(&self.sym(param).name).to_string(),
+                                param,
+                            ));
                         }
                     }
                 }
@@ -259,7 +268,10 @@ impl<'a> Checker<'a> {
         let symbol = self.get_symbol_of_declaration(e);
         if symbol.is_some() {
             // omitted expressions are now parsed as nameless binding patterns and also have no symbol
-            adds.push((self.sym(symbol).name.to_string(), symbol));
+            adds.push((
+                self.ast.names.text(&self.sym(symbol).name).to_string(),
+                symbol,
+            ));
         }
     }
 
@@ -298,7 +310,7 @@ impl<'a> Checker<'a> {
         for (name, symbol) in adds {
             // Add cleanup information only if we don't own the fake scope
             if existing_fake_scope.is_some() {
-                let old_symbol = self.symbols.get(locals, &name);
+                let old_symbol = self.symbols.get_text(&self.ast.names, locals, &name);
                 if old_symbol.is_nil() {
                     new_locals.push(name.clone());
                 } else {
@@ -308,7 +320,8 @@ impl<'a> Checker<'a> {
                     });
                 }
             }
-            self.symbols.set(locals, name, symbol);
+            self.symbols
+                .set(locals, &self.ast.names.intern(&name), symbol);
         }
 
         if existing_fake_scope.is_nil() {
@@ -331,10 +344,11 @@ impl<'a> Checker<'a> {
             // We did not create the current scope, so we have to clean it up
             let undo = move |c: &mut Checker| {
                 for s in &new_locals {
-                    c.symbols.delete(locals, s);
+                    c.symbols.delete(locals, &c.ast.names.intern(s));
                 }
                 for s in old_locals {
-                    c.symbols.set(locals, s.name, s.old_symbol);
+                    c.symbols
+                        .set(locals, &c.ast.names.intern(&s.name), s.old_symbol);
                 }
             };
             Some(Box::new(undo))

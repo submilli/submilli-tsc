@@ -27,7 +27,7 @@ impl<'a> Checker<'a> {
     ) -> bool {
         let exports = self.sym(module_symbol).exports;
         for symbol in self.symbols.values(exports) {
-            if self.sym(symbol).name != INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
+            if self.sym(symbol).name != Name::EXPORT_EQUALS
                 && self.get_symbol_flags(symbol).intersects(kind)
             {
                 return true;
@@ -148,7 +148,8 @@ impl<'a> Checker<'a> {
                 let expr_type = self.get_literal_type_from_property_name(prop_name_name);
                 if self.is_type_usable_as_property_name(expr_type) {
                     let name_text = self.get_property_name_from_type(expr_type);
-                    let property = self.get_property_of_type(parent_type, &name_text);
+                    let property =
+                        self.get_property_of_type(parent_type, &self.ast.names.intern(&name_text));
                     if property.is_some() {
                         self.mark_property_as_referenced(
                             property,
@@ -1194,7 +1195,7 @@ impl<'a> Checker<'a> {
         diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> IterationTypes {
         let property_name = self.get_property_name_for_known_symbol_name(&r.iterator_symbol_name);
-        let method = self.get_property_of_type(t, &property_name);
+        let method = self.get_property_of_type(t, &self.ast.names.intern(&property_name));
         if method.is_some() && !self.sym(method).flags.intersects(SymbolFlags::OPTIONAL) {
             let method_type = self.get_type_of_symbol(method);
             if self.is_type_any(method_type) {
@@ -1372,7 +1373,7 @@ impl<'a> Checker<'a> {
         error_node: Node,
         mut diagnostic_output: Option<&mut Vec<Diagnostic>>,
     ) -> IterationTypes {
-        let method = self.get_property_of_type(t, method_name);
+        let method = self.get_property_of_type(t, &self.ast.names.intern(method_name));
         // Ignore 'return' or 'throw' if they are missing.
         if method.is_nil() && method_name != "next" {
             return IterationTypes::default();
@@ -1430,17 +1431,19 @@ impl<'a> Checker<'a> {
             let method_type_symbol = self.ty(method_type).symbol;
             let global_generator_symbol = self.ty(global_generator_type).symbol;
             let is_generator_method = global_generator_symbol.is_some()
-                && self
-                    .symbols
-                    .get(self.sym(global_generator_symbol).members, method_name)
-                    == method_type_symbol;
+                && self.symbols.get_text(
+                    &self.ast.names,
+                    self.sym(global_generator_symbol).members,
+                    method_name,
+                ) == method_type_symbol;
             let global_iterator_symbol = self.ty(global_iterator_type).symbol;
             let is_iterator_method = !is_generator_method
                 && global_iterator_symbol.is_some()
-                && self
-                    .symbols
-                    .get(self.sym(global_iterator_symbol).members, method_name)
-                    == method_type_symbol;
+                && self.symbols.get_text(
+                    &self.ast.names,
+                    self.sym(global_iterator_symbol).members,
+                    method_name,
+                ) == method_type_symbol;
             if is_generator_method || is_iterator_method {
                 let global_type = if is_generator_method {
                     global_generator_type

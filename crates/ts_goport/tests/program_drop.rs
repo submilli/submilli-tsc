@@ -1,5 +1,6 @@
-//! A dropped `Program` frees its nodes (ARC-003): loading and dropping a program
-//! again leaves the live heap of the process where it was. This is a test binary
+//! A dropped `Program` frees its nodes (ARC-003) and its names (ARC-011): loading
+//! and dropping a program again leaves the live heap of the process where it
+//! was, even when each program brings new names. This is a test binary
 //! of its own, because it counts every allocation of the process. The soak test
 //! of a whole compilation is ARC-005's.
 
@@ -31,7 +32,7 @@ fn a_dropped_program_frees_its_nodes() {
         ts_goport::program::load_input(input).expect("the program")
     };
     let live = || dhat::HeapStats::get().curr_bytes;
-    // The first loads fill what the process keeps: the interner.
+    // The first loads fill what the process keeps: its immutable tables.
     drop(load());
     drop(load());
     let settled = live();
@@ -48,5 +49,37 @@ fn a_dropped_program_frees_its_nodes() {
     drop(load());
     drop(load());
     assert_eq!(live(), settled, "a load leaves nothing");
+
+    // Every program has texts of its own: identifiers, a file name, and token
+    // values that are no slice of the source (`Scanner::names`).
+    let load_new_names = |seed: usize| {
+        let text = format!(
+            "export const only{seed} = \"\\x41{seed}\";\n\
+             export const hex{seed} = 0X{seed}FFn;\n\
+             export const number{seed} = {seed}1e3;\n\
+             export const template{seed} = `\\x41{seed}`;\n"
+        );
+        let path = dir.join(format!("file{seed}.ts"));
+        std::fs::write(&path, text).expect("the file");
+        let input = ProgramInput::new(
+            Rc::default(),
+            vec![path.to_string_lossy().into_owned()],
+            None,
+            dir.to_string_lossy().into_owned(),
+        );
+        ts_goport::program::load_input(input).expect("the program")
+    };
+    drop(load_new_names(0));
+    let settled = live();
+    for seed in 1..4 {
+        let program = load_new_names(seed);
+        assert!(live() > settled, "a program holds its names");
+        drop(program);
+        assert_eq!(
+            live(),
+            settled,
+            "the drop frees the names of program {seed}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

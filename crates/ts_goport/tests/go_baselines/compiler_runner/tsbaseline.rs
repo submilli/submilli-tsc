@@ -174,7 +174,7 @@ pub fn diagnostic_file_name(ast: &Ast, diagnostic: &Diagnostic) -> Option<String
 
 /// Go `diag.File().FileName()` for a wrapped `*diagnosticwriter.ASTDiagnostic`
 /// with a file (the error baseline, ts#63936).
-fn wrapped_diagnostic_file_name(ast: &Ast, diagnostic: &Diagnostic) -> Option<&'static str> {
+fn wrapped_diagnostic_file_name<'a>(ast: &'a Ast, diagnostic: &Diagnostic) -> Option<&'a str> {
     diagnostic
         .file
         .is_some()
@@ -187,7 +187,7 @@ fn wrapped_diagnostic_file_name(ast: &Ast, diagnostic: &Diagnostic) -> Option<&'
 // content mappers.
 // PORT: the port writes diagnostics without the wrapper, so this is the part
 // of `File()` that `FileName()` reads.
-fn ast_diagnostic_file_name(ast: &Ast, file: Node) -> &'static str {
+fn ast_diagnostic_file_name(ast: &Ast, file: Node) -> &str {
     source_file_file_name(ast, file)
 }
 

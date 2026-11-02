@@ -1325,21 +1325,21 @@ fn text_range_of(r: &crate::astdata::text::TextRange) -> TextRange {
 // data text that is not empty is the text: synthetic and cloned nodes
 // keep it, and a store slot whose data has one has that name.
 #[inline]
-fn name_node_text<'a>(ast: &Ast, n: Node, text: &'a str) -> &'a str {
+fn name_node_text<'a>(ast: &'a Ast, n: Node, text: &'a str) -> &'a str {
     if !text.is_empty() {
         return text;
     }
-    store_identifier_name(ast, n).map_or("", |name| name.as_str())
+    store_identifier_name(ast, n).map_or("", |name| ast.names.text(&name))
 }
 
 /// `name_node_text` for a data text that a borrow of a store or an arena holds
 /// (an unpublished store node or a factory node): a text that is not empty is
 /// interned.
-fn scoped_name_text(ast: &Ast, n: Node, text: &str) -> &'static str {
+fn scoped_name_text<'a>(ast: &'a Ast, n: Node, text: &str) -> &'a str {
     if !text.is_empty() {
-        return Name::from(text).as_str();
+        return ast.names.stored_text(text);
     }
-    store_identifier_name(ast, n).map_or("", |name| name.as_str())
+    store_identifier_name(ast, n).map_or("", |name| ast.names.text(&name))
 }
 
 /// The last step of Go `QuestionToken`: the postfix token when it is `?`.
@@ -2609,15 +2609,15 @@ fn case_expression(ast: &Ast, n: Node, file: usize, id: crate::astdata::NodeId) 
 }
 
 /// Caches a string that Go builds on each call, so `text()` can return a
-/// `&str`. The text is interned (`Name`), so the texts of the factory nodes are
-/// kept once, not per node.
-fn joined_text(ast: &Ast, n: Node, build: impl FnOnce() -> String) -> &'static str {
-    if let Some(s) = ast.caches.joined_text.get(n) {
-        return s;
+/// `&str`. The text is interned (`Ast::names`), so the texts of the factory
+/// nodes are kept once, not per node.
+fn joined_text<'a>(ast: &'a Ast, n: Node, build: impl FnOnce() -> String) -> &'a str {
+    if let Some(name) = ast.caches.joined_text.get(n) {
+        return ast.names.text(&name);
     }
-    let s: &'static str = Name::from(build()).as_str();
-    ast.caches.joined_text.insert(n, s);
-    s
+    let name = ast.names.intern(&build());
+    ast.caches.joined_text.insert(n, name);
+    ast.names.text(&name)
 }
 
 impl Node {
@@ -2678,8 +2678,8 @@ impl Node {
     /// kept.
     #[cold]
     #[inline(never)]
-    fn scoped_node_text(self, ast: &Ast) -> &'static str {
-        let interned = |text: &str| -> &'static str { Name::from(text).as_str() };
+    fn scoped_node_text(self, ast: &Ast) -> &str {
+        let interned = |text: &str| ast.names.stored_text(text);
         read_scoped_ast_node(ast, self, |data| match data {
             // A store Identifier keeps its text in its name word
             // (`name_node_text`); a synthetic one in its data.
@@ -2702,7 +2702,7 @@ impl Node {
         })
     }
 
-    /// `Name::from(self.text())`: the interned Go `node.Text()`.
+    /// The interned Go `node.Text()`.
     // PERF: U1 (a). A frozen Identifier or PrivateIdentifier store node reads
     // the name interned when its slot was made (`frozen_store_text_name`),
     // without its node data and without an intern.
@@ -2710,10 +2710,10 @@ impl Node {
     #[must_use]
     pub fn text_name(self, ast: &Ast) -> Name {
         if let Some(name) = frozen_store_text_name(ast, self) {
-            debug_assert_eq!(name, Name::from(self.text(ast)));
+            debug_assert_eq!(name, ast.names.intern(self.text(ast)));
             return name;
         }
-        Name::from(self.text(ast))
+        ast.names.intern(self.text(ast))
     }
 
     /// Go `node.Text() == name`.
@@ -2725,10 +2725,10 @@ impl Node {
     pub fn text_is(self, ast: &Ast, name: &Name) -> bool {
         match frozen_store_text_name(ast, self) {
             Some(own) => {
-                debug_assert_eq!(own == *name, self.text(ast) == name.as_str());
+                debug_assert_eq!(own == *name, self.text(ast) == ast.names.text(name));
                 own == *name
             }
-            None => self.text(ast) == name.as_str(),
+            None => self.text(ast) == ast.names.text(name),
         }
     }
 
@@ -5892,11 +5892,17 @@ fn collect_identifiers_for_source_file(ast: &Ast, source_file: Node) -> FxHashSe
 
 // Go: ast.go:2628 (*SourceFile).FileName
 #[must_use]
-pub fn source_file_file_name(ast: &Ast, file: Node) -> &'static str {
+pub fn source_file_file_name(ast: &Ast, file: Node) -> &str {
+    ast.names.text(&source_file_name(ast, file))
+}
+
+/// `source_file_file_name` as the `Name`.
+#[must_use]
+pub fn source_file_name(ast: &Ast, file: Node) -> Name {
     if is_synthetic_node(file) {
         return synthetic_source_file_file_name(ast, file);
     }
-    file_store_file_name(ast, file.file_index())
+    file_store_name(ast, file.file_index())
 }
 
 // Go: ast.go:2636 (*SourceFile).Imports

@@ -169,3 +169,13 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-003 (nesting limit), with SAF-002's work budget and SAF-013 if the time is
   in the checker.
 
+## I-013 — A spelling suggestion is quadratic in the length of a name
+
+- Repro: `const long_<n x's> = 1;` then the same name plus `y` on the next line, checked
+  with `submilli-tsc check` (found by the ARC-011 review, 2026-11-02). A file with a 600 KB
+  name and a 1.2 MB string key takes minutes.
+- Observed, on the base and on ARC-011 alike: at n = 2,000, 4,000 and 8,000 the run costs
+  1.21, 1.44 and 2.34 G instructions over 1.14 G with no misspelling: four times more per
+  doubling. Long names with no misspelling and long strings stay flat to 80,000.
+- Pin behavior: not measured; the product must end such input within its budget.
+- Owner: SAF-002's work budget.

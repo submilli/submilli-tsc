@@ -76,13 +76,13 @@ impl<'a> Checker<'a> {
         // compare ids; the text is read only for a diagnostic.
         let right_name = right.text_name(self.ast);
         let exports = self.get_exports_of_symbol(namespace);
-        let s = self.get_symbol_key(exports, TableKey::Name(&right_name), meaning);
+        let s = self.get_symbol(exports, &right_name, meaning);
         let mut symbol = self.get_merged_symbol(s);
         if symbol.is_nil() && self.sym(namespace).flags.intersects(SymbolFlags::ALIAS) {
             // `namespace` can be resolved further if there was a symbol merge with a re-export
             let resolved = self.resolve_alias(namespace);
             let exports = self.get_exports_of_symbol(resolved);
-            let s = self.get_symbol_key(exports, TableKey::Name(&right_name), meaning);
+            let s = self.get_symbol(exports, &right_name, meaning);
             symbol = self.get_merged_symbol(s);
         }
         if symbol.is_nil() {
@@ -123,11 +123,7 @@ impl<'a> Checker<'a> {
                 if meaning.intersects(SymbolFlags::NAMESPACE) {
                     if is_qualified_name(self.ast, name.parent(self.ast)) {
                         let exports = self.get_exports_of_symbol(namespace);
-                        let s = self.get_symbol_key(
-                            exports,
-                            TableKey::Name(&right_name),
-                            SymbolFlags::TYPE,
-                        );
+                        let s = self.get_symbol(exports, &right_name, SymbolFlags::TYPE);
                         let exported_type_symbol = self.get_merged_symbol(s);
                         if exported_type_symbol.is_some() {
                             let qualified_right = name.parent(self.ast).right(self.ast);
@@ -168,8 +164,13 @@ impl<'a> Checker<'a> {
         let mut n = id;
         while is_qualified_name(self.ast, n.parent(self.ast)) {
             let t = self.get_type_of_symbol(symbol);
-            symbol =
-                self.get_property_of_type(t, n.parent(self.ast).right(self.ast).text(self.ast));
+            symbol = self.get_property_of_type(
+                t,
+                &self
+                    .ast
+                    .names
+                    .intern(n.parent(self.ast).right(self.ast).text(self.ast)),
+            );
             if symbol.is_nil() {
                 return SymbolId::NIL;
             }
@@ -267,7 +268,7 @@ impl<'a> Checker<'a> {
                 let exports = self.sym(symbol).exports;
                 let assignment_symbol = self
                     .symbols
-                    .get(exports, INTERNAL_SYMBOL_NAME_ASSIGNMENT_DECLARATION);
+                    .get(exports, &Name::INTERNAL_ASSIGNMENT_DECLARATION);
                 if assignment_symbol.is_some() {
                     let members = self.sym(assignment_symbol).declarations.clone();
                     for &member in members.iter() {
@@ -340,17 +341,17 @@ impl<'a> Checker<'a> {
             };
             if self.is_type_usable_as_property_name(t) {
                 let member_name = self.get_property_name_from_type(t);
+                let member_key = self.ast.names.intern(&member_name);
                 let symbol_flags = self.sym(decl.symbol(self.ast)).flags;
                 // Get or add a late-bound symbol for the member. This allows us to merge late-bound accessor declarations.
-                let mut late_symbol = self.symbols.get(late_symbols, &member_name);
+                let mut late_symbol = self.symbols.get(late_symbols, &member_key);
                 if late_symbol.is_nil() {
                     late_symbol =
-                        self.new_symbol_ex(SymbolFlags::NONE, &member_name, CheckFlags::LATE);
-                    self.symbols
-                        .set(late_symbols, member_name.clone(), late_symbol);
+                        self.new_symbol_ex(SymbolFlags::NONE, member_key, CheckFlags::LATE);
+                    self.symbols.set(late_symbols, &member_key, late_symbol);
                 }
                 // Report an error if there's a symbol declaration with the same name and conflicting flags.
-                let early_symbol = self.symbols.get(early_symbols, &member_name);
+                let early_symbol = self.symbols.get(early_symbols, &member_key);
                 if self
                     .sym(late_symbol)
                     .flags
@@ -365,7 +366,7 @@ impl<'a> Checker<'a> {
                     } else {
                         self.sym(late_symbol).declarations.to_vec()
                     };
-                    let mut name = member_name.clone();
+                    let mut name = member_name;
                     if self.ty(t).flags.intersects(TypeFlags::UNIQUE_ES_SYMBOL) {
                         name = declaration_name_to_string(self.ast, decl_name);
                     }
@@ -388,7 +389,7 @@ impl<'a> Checker<'a> {
                         self.sym_mut(late_symbol).flags |= SymbolFlags::ACCESSOR;
                     }
                     late_symbol =
-                        self.new_symbol_ex(SymbolFlags::NONE, &member_name, CheckFlags::LATE);
+                        self.new_symbol_ex(SymbolFlags::NONE, member_key, CheckFlags::LATE);
                 }
                 self.value_symbol_links
                     .get_by_id(&self.symbols, late_symbol)
@@ -412,21 +413,18 @@ impl<'a> Checker<'a> {
         decl: Node,
     ) {
         // First, late bind the index symbol itself, if needed
-        let mut index_symbol = self.symbols.get(late_symbols, INTERNAL_SYMBOL_NAME_INDEX);
+        let mut index_symbol = self.symbols.get(late_symbols, &Name::INTERNAL_INDEX);
         if index_symbol.is_nil() {
-            let early = self.symbols.get(early_symbols, INTERNAL_SYMBOL_NAME_INDEX);
+            let early = self.symbols.get(early_symbols, &Name::INTERNAL_INDEX);
             if early.is_nil() {
-                index_symbol = self.new_symbol_ex(
-                    SymbolFlags::NONE,
-                    INTERNAL_SYMBOL_NAME_INDEX,
-                    CheckFlags::LATE,
-                );
+                index_symbol =
+                    self.new_symbol_ex(SymbolFlags::NONE, Name::INTERNAL_INDEX, CheckFlags::LATE);
             } else {
                 index_symbol = self.clone_symbol(early);
                 self.sym_mut(index_symbol).check_flags |= CheckFlags::LATE;
             }
             self.symbols
-                .set(late_symbols, INTERNAL_SYMBOL_NAME_INDEX, index_symbol);
+                .set(late_symbols, &Name::INTERNAL_INDEX, index_symbol);
         }
         // Then just add the computed name as a late bound declaration
         // (note: unlike `addDeclarationToLateBoundSymbol` we do not set up a `.lateSymbol` on `decl`'s links,
@@ -514,7 +512,7 @@ impl<'a> Checker<'a> {
         if module_symbol.is_some() {
             let export_equals = self
                 .symbols
-                .get(self.sym(module_symbol).exports, &*EXPORT_EQUALS_NAME);
+                .get(self.sym(module_symbol).exports, &Name::EXPORT_EQUALS);
             if self
                 .resolve_symbol_ex(export_equals, false /*dontResolveAlias*/)
                 .is_some()
@@ -535,9 +533,7 @@ impl<'a> Checker<'a> {
             let original_exports = self.symbols.values(self.sym(original_module).exports);
             for symbol in original_exports {
                 let symbol_name = self.sym(symbol).name.clone();
-                if symbol_name == INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
-                    || symbol_name == INTERNAL_SYMBOL_NAME_EXPORT_STAR
-                {
+                if symbol_name == Name::EXPORT_EQUALS || symbol_name == Name::INTERNAL_EXPORT_STAR {
                     continue;
                 }
                 let flags = self.get_symbol_flags(symbol);
@@ -545,12 +541,14 @@ impl<'a> Checker<'a> {
                     && !flags.intersects(SymbolFlags::VALUE)
                     && self.symbols.get(exports, &symbol_name).is_nil()
                 {
-                    self.symbols.set(exports, symbol_name, symbol);
+                    self.symbols.set(exports, &symbol_name, symbol);
                 }
             }
         }
         for name in &state.non_type_only_names {
-            state.type_only_export_star_map.remove(name.as_str());
+            state
+                .type_only_export_star_map
+                .remove(self.ast.names.text(name));
         }
         (exports, state.type_only_export_star_map)
     }
@@ -588,7 +586,7 @@ impl<'a> Checker<'a> {
         // All export * declarations are collected in an __export symbol by the binder
         let export_stars = self
             .symbols
-            .get(symbol_exports, INTERNAL_SYMBOL_NAME_EXPORT_STAR);
+            .get(symbol_exports, &Name::INTERNAL_EXPORT_STAR);
         if export_stars.is_some() {
             let nested_symbols = self.symbols.new_table();
             let mut lookup_table = ExportCollisionTable::default();
@@ -635,8 +633,8 @@ impl<'a> Checker<'a> {
                 // PERF: the empty test is first; it skips most entries without
                 // a text compare. The three tests have no side effects.
                 if s.exports_with_duplicate.is_empty()
-                    || id == INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
-                    || self.symbols.get_name(symbols, id).is_some()
+                    || *id == Name::EXPORT_EQUALS
+                    || self.symbols.get(symbols, id).is_some()
                 {
                     continue;
                 }
@@ -647,7 +645,7 @@ impl<'a> Checker<'a> {
                     let diagnostic = create_diagnostic_for_node(self.ast,
                         node,
                         diag::Module_0_has_already_exported_a_member_named_1_Consider_explicitly_re_exporting_to_resolve_the_ambiguity,
-                        args![specifier_text, id],
+                        args![specifier_text, self.ast.names.text(id)],
                     );
                     self.add_diagnostic(diagnostic);
                 }
@@ -658,7 +656,7 @@ impl<'a> Checker<'a> {
             for (name, _) in self.symbols.entries(symbols) {
                 state
                     .type_only_export_star_map
-                    .insert(name.to_string(), export_star);
+                    .insert(self.ast.names.text(&name).to_string(), export_star);
             }
         }
         symbols
@@ -674,14 +672,12 @@ impl<'a> Checker<'a> {
         mut lookup_table: Option<&mut ExportCollisionTable>,
         export_node: Node,
     ) {
-        // PERF: names are interned, so equal texts have equal ids. `default`
-        // is interned once here and each name test is an id compare. The
-        // target lookup uses the stored hash and an id compare (`get_slot`),
+        // PERF: names are interned, so equal texts have equal ids, and each
+        // name test is an id compare. The target lookup is by id (`get_slot`),
         // and the store reuses that slot. The loop changes `target` and
         // resolves symbols, so it walks an `entries` snapshot.
-        let default_name = Name::from(INTERNAL_SYMBOL_NAME_DEFAULT);
         for (id, source_symbol) in self.symbols.entries(source) {
-            if id == default_name {
+            if id == Name::DEFAULT {
                 continue;
             }
             let (target_symbol, slot) = self.symbols.get_slot(target, &id);
@@ -827,7 +823,11 @@ impl<'a> Checker<'a> {
                     if self.is_deprecated_symbol(target) {
                         let declarations = self.sym(target).declarations.clone();
                         let name = self.sym(target).name.clone();
-                        self.add_deprecated_suggestion(location, &declarations, &name);
+                        self.add_deprecated_suggestion(
+                            location,
+                            &declarations,
+                            self.ast.names.text(&name),
+                        );
                         break;
                     } else {
                         if symbol == target_symbol {
@@ -1431,7 +1431,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // Use contextual parameter type if one is available
-            let t = if self.sym(declaration.symbol(self.ast)).name == INTERNAL_SYMBOL_NAME_THIS {
+            let t = if self.sym(declaration.symbol(self.ast)).name == Name::THIS {
                 self.get_contextual_this_parameter_type(fn_)
             } else {
                 self.get_contextually_typed_parameter_type(declaration)

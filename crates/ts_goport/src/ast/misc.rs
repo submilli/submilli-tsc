@@ -52,8 +52,9 @@ pub fn get_source_file_of_symbol(ast: &Ast, symbols: &SymbolArena, symbol: Symbo
 impl Symbol {
     // Go: ast/symbol.go:146 IsExternalModule
     #[must_use]
-    pub fn is_external_module(&self) -> bool {
-        self.flags.intersects(SymbolFlags::MODULE) && is_ambient_module_symbol_name(&self.name)
+    pub fn is_external_module(&self, ast: &Ast) -> bool {
+        self.flags.intersects(SymbolFlags::MODULE)
+            && is_ambient_module_symbol_name(ast.names.text(&self.name))
     }
 
     // Go: ast/symbol.go:150 IsStatic
@@ -104,11 +105,6 @@ pub const INTERNAL_SYMBOL_NAME_INSTANTIATION_EXPRESSION: &str =
     "\u{FDD0}\u{10F7FE}instantiationExpression"; // Instantiation expressions
 pub const INTERNAL_SYMBOL_NAME_IMPORT_ATTRIBUTES: &str = "\u{FDD0}\u{10F7FE}importAttributes";
 pub const INTERNAL_SYMBOL_NAME_EXPORT_EQUALS: &str = "export="; // Export assignment symbol
-/// `INTERNAL_SYMBOL_NAME_EXPORT_EQUALS` as a `Name`, interned once, so a
-/// table lookup of it compares ids and hashes no text.
-// PERF (jsxname1): the module resolution lookups of `export=`.
-pub static EXPORT_EQUALS_NAME: std::sync::LazyLock<Name> =
-    std::sync::LazyLock::new(|| Name::from(INTERNAL_SYMBOL_NAME_EXPORT_EQUALS));
 pub const INTERNAL_SYMBOL_NAME_DEFAULT: &str = "default"; // Default export symbol (technically not wholly internal, but included here for usability)
 pub const INTERNAL_SYMBOL_NAME_THIS: &str = "this";
 
@@ -130,7 +126,7 @@ pub fn symbol_name_str<'a>(ast: &'a Ast, symbols: &SymbolArena, symbol: SymbolId
     {
         return s.value_declaration.name(ast).text(ast);
     }
-    s.name.as_str()
+    ast.names.text(&s.name)
 }
 
 // Go: ast/symbol.go:203 EscapeAllInternalSymbolNames
@@ -702,8 +698,8 @@ pub fn new_external_diagnostic(
 pub struct DiagnosticsCollection {
     pub count: i32,
     diagnostics: Vec<Diagnostic>,
-    file_diagnostics: IndexMap<&'static str, Vec<usize>>,
-    file_diagnostics_sorted: FxHashSet<&'static str>,
+    file_diagnostics: IndexMap<Name, Vec<usize>>,
+    file_diagnostics_sorted: FxHashSet<Name>,
     non_file_diagnostics: Vec<usize>,
     non_file_diagnostics_sorted: bool,
     // #4825: the stored diagnostics by location, for the `add` dedup.
@@ -733,10 +729,10 @@ impl DiagnosticsCollection {
         self.count += 1;
 
         if diagnostic.file().is_some() {
-            // The key path is the file name (`get_diagnostic_path`).
+            // The key path is the file name (`get_diagnostic_path_name`).
             let path = key.path;
             self.file_diagnostics.entry(path).or_default().push(id);
-            self.file_diagnostics_sorted.remove(path);
+            self.file_diagnostics_sorted.remove(&path);
         } else {
             self.non_file_diagnostics.push(id);
             self.non_file_diagnostics_sorted = false;
@@ -774,7 +770,7 @@ impl DiagnosticsCollection {
     // stored one's.
     pub fn lookup(&mut self, ast: &Ast, diagnostic: &Diagnostic) -> Option<&mut Diagnostic> {
         let diagnostics = if diagnostic.file().is_some() {
-            self.get_diagnostics_for_file_locked(ast, get_diagnostic_path(ast, diagnostic))
+            self.get_diagnostics_for_file_locked(ast, get_diagnostic_path_name(ast, diagnostic))
         } else {
             self.get_global_diagnostics_locked(ast)
         };
@@ -811,38 +807,37 @@ impl DiagnosticsCollection {
     // Go: ast/diagnostic.go:361 GetDiagnosticsForFile
     // #4825: takes the source file, not its name.
     pub fn get_diagnostics_for_file(&mut self, ast: &Ast, file: Node) -> Vec<Diagnostic> {
-        self.get_diagnostics_for_file_name(ast, source_file_file_name(ast, file))
+        self.get_diagnostics_for_file_name(ast, source_file_name(ast, file))
     }
 
     /// `get_diagnostics_for_file` for the file named `name` (see
     /// `file_names`).
-    pub fn get_diagnostics_for_file_name(
-        &mut self,
-        ast: &Ast,
-        name: &'static str,
-    ) -> Vec<Diagnostic> {
+    pub fn get_diagnostics_for_file_name(&mut self, ast: &Ast, name: Name) -> Vec<Diagnostic> {
         let ids = self.get_diagnostics_for_file_locked(ast, name);
         ids.iter().map(|&id| self.diagnostics[id].clone()).collect()
     }
 
     /// The names of the files that have diagnostics (Go `fileDiagnostics`
     /// keys), in the order of their first diagnostic.
-    pub fn file_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+    pub fn file_names(&self) -> impl Iterator<Item = Name> + '_ {
         self.file_diagnostics.keys().copied()
     }
 
     // Go: ast/diagnostic.go:368 getDiagnosticsForFileLocked
     // PORT: returns positions in `diagnostics` (Go returns the pointers).
     // Takes the file name, the key of the lists.
-    fn get_diagnostics_for_file_locked(&mut self, ast: &Ast, path: &'static str) -> Vec<usize> {
-        if !self.file_diagnostics_sorted.contains(path) {
-            if let Some(ids) = self.file_diagnostics.get_mut(path) {
+    fn get_diagnostics_for_file_locked(&mut self, ast: &Ast, path: Name) -> Vec<usize> {
+        if !self.file_diagnostics_sorted.contains(&path) {
+            if let Some(ids) = self.file_diagnostics.get_mut(&path) {
                 // Go: ast/diagnostic.go:371 slices.SortStableFunc(c.fileDiagnostics[path], CompareDiagnostics)
                 sort_diagnostic_ids(ast, ids, &self.diagnostics);
             }
             self.file_diagnostics_sorted.insert(path);
         }
-        self.file_diagnostics.get(path).cloned().unwrap_or_default()
+        self.file_diagnostics
+            .get(&path)
+            .cloned()
+            .unwrap_or_default()
     }
 
     // Go: ast/diagnostic.go:377 GetDiagnostics
@@ -877,18 +872,18 @@ fn sort_diagnostic_ids(ast: &Ast, ids: &mut [usize], diagnostics: &[Diagnostic])
 // `pos` and `end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct DiagnosticLocationKey {
-    path: &'static str,
+    path: Name,
     pos: i32,
     end: i32,
     code: i32,
 }
 
 // Go: ast/diagnostic.go:318 getDiagnosticLocationKey (#4825)
-// PORT: `get_diagnostic_path` is the Go path part: the file name, or "" when
-// there is no file.
+// PORT: `get_diagnostic_path_name` is the Go path part: the file name, or ""
+// when there is no file.
 fn get_diagnostic_location_key(ast: &Ast, diagnostic: &Diagnostic) -> DiagnosticLocationKey {
     DiagnosticLocationKey {
-        path: get_diagnostic_path(ast, diagnostic),
+        path: get_diagnostic_path_name(ast, diagnostic),
         pos: diagnostic.pos(),
         end: diagnostic.end(),
         code: diagnostic.code(),
@@ -896,13 +891,20 @@ fn get_diagnostic_location_key(ast: &Ast, diagnostic: &Diagnostic) -> Diagnostic
 }
 
 // Go: ast/diagnostic.go:390 getDiagnosticPath
-// PORT: returns `&'static str` (file names live for the program).
 #[must_use]
-pub fn get_diagnostic_path(ast: &Ast, d: &Diagnostic) -> &'static str {
+pub fn get_diagnostic_path<'a>(ast: &'a Ast, d: &Diagnostic) -> &'a str {
+    ast.names.text(&get_diagnostic_path_name(ast, d))
+}
+
+/// `get_diagnostic_path` as the `Name`, which `DiagnosticsCollection` keeps
+/// its lists by: a `Program` holds a collection, so it cannot hold a text that
+/// borrows the `Ast` of that `Program`.
+#[must_use]
+pub fn get_diagnostic_path_name(ast: &Ast, d: &Diagnostic) -> Name {
     if d.file().is_some() {
-        return source_file_file_name(ast, d.file());
+        return source_file_name(ast, d.file());
     }
-    ""
+    Name::default()
 }
 
 // Go: ast/diagnostic.go:397 EqualDiagnostics
@@ -913,7 +915,7 @@ pub fn equal_diagnostics(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> bool {
 
 /// `equal_diagnostics` with Go `getDiagnosticPath` read by `path`
 /// (`DiagnosticsCollection` closes over the `Ast`).
-fn equal_diagnostics_by<P: Fn(&Diagnostic) -> &'static str>(
+fn equal_diagnostics_by<'p, P: Fn(&Diagnostic) -> &'p str>(
     d1: &Diagnostic,
     d2: &Diagnostic,
     path: &P,
@@ -938,7 +940,7 @@ pub fn equal_diagnostics_no_related_info(ast: &Ast, d1: &Diagnostic, d2: &Diagno
 
 /// `equal_diagnostics_no_related_info` with Go `getDiagnosticPath` read by
 /// `path`.
-fn equal_diagnostics_no_related_info_by<P: Fn(&Diagnostic) -> &'static str>(
+fn equal_diagnostics_no_related_info_by<'p, P: Fn(&Diagnostic) -> &'p str>(
     d1: &Diagnostic,
     d2: &Diagnostic,
     path: &P,
@@ -1049,7 +1051,7 @@ fn compare_message_chain_content(c1: &[Diagnostic], c2: &[Diagnostic]) -> i32 {
 
 // Go: ast/diagnostic.go:468 compareRelatedInfo
 // PORT: Go `getDiagnosticPath` is read by `path` (`compare_diagnostics_by`).
-fn compare_related_info<P: Fn(&Diagnostic) -> &'static str>(
+fn compare_related_info<'p, P: Fn(&Diagnostic) -> &'p str>(
     r1: &[Diagnostic],
     r2: &[Diagnostic],
     path: &P,
@@ -1075,7 +1077,7 @@ pub fn compare_diagnostics(ast: &Ast, d1: &Diagnostic, d2: &Diagnostic) -> i32 {
 
 /// `compare_diagnostics` with Go `getDiagnosticPath` read by `path`
 /// (`DiagnosticsCollection` closes over the `Ast`).
-fn compare_diagnostics_by<P: Fn(&Diagnostic) -> &'static str>(
+fn compare_diagnostics_by<'p, P: Fn(&Diagnostic) -> &'p str>(
     d1: &Diagnostic,
     d2: &Diagnostic,
     path: &P,
@@ -1101,7 +1103,7 @@ pub fn compare_diagnostics_after_path(ast: &Ast, d1: &Diagnostic, d2: &Diagnosti
 }
 
 /// `compare_diagnostics_by` after the path compare.
-fn compare_diagnostics_after_path_by<P: Fn(&Diagnostic) -> &'static str>(
+fn compare_diagnostics_after_path_by<'p, P: Fn(&Diagnostic) -> &'p str>(
     d1: &Diagnostic,
     d2: &Diagnostic,
     path: &P,

@@ -90,10 +90,10 @@ impl<'a> Checker<'a> {
                         Node::NIL,
                     ),
                 );
-                members.push(
-                    bb.f()
-                        .new_enum_member(bb.f().new_identifier(last_name), last_initializer),
-                );
+                members.push(bb.f().new_enum_member(
+                    bb.f().new_identifier(self.ast.names.text(&last_name)),
+                    last_initializer,
+                ));
                 break;
             }
             let member_decl = self
@@ -115,14 +115,15 @@ impl<'a> Checker<'a> {
             let bb = b.borrow();
             {
                 let mut c = bb.ctx.borrow_mut();
-                c.approximate_length += 4 + go_len(&p_name) as i32;
+                c.approximate_length += 4 + go_len(self.ast.names.text(&p_name)) as i32;
                 if initializer.is_some() {
                     c.approximate_length += 5; // " = " + value estimate
                 }
             }
-            let member = bb
-                .f()
-                .new_enum_member(bb.f().new_identifier(p_name), initializer);
+            let member = bb.f().new_enum_member(
+                bb.f().new_identifier(self.ast.names.text(&p_name)),
+                initializer,
+            );
             members.push(member);
         }
 
@@ -249,7 +250,7 @@ impl<'a> Checker<'a> {
             .into_iter()
             .filter(|&p| {
                 !self.sym(p).flags.intersects(SymbolFlags::PROTOTYPE)
-                    && self.sym(p).name != "prototype"
+                    && self.sym(p).name != Name::PROTOTYPE
                     && !self.is_namespace_member(p)
             })
             .collect();
@@ -647,7 +648,10 @@ impl<'a> Checker<'a> {
             if !self.is_namespace_member(sym) {
                 continue;
             }
-            if !is_identifier_text(&self.sym(sym).name, LanguageVariant::STANDARD) {
+            if !is_identifier_text(
+                self.ast.names.text(&self.sym(sym).name),
+                LanguageVariant::STANDARD,
+            ) {
                 continue;
             }
             members.push(sym);
@@ -713,7 +717,7 @@ impl<'a> Checker<'a> {
                         let local_type = self.get_widened_type(target_type);
                         let target_name = self.sym(target).name.clone();
                         hv_ctx(b).borrow_mut().approximate_length +=
-                            go_len(&target_name) as i32 + 5;
+                            go_len(self.ast.names.text(&target_name)) as i32 + 5;
                         let type_node = self.serialize_type_for_declaration(
                             b,
                             Node::NIL,
@@ -723,7 +727,7 @@ impl<'a> Checker<'a> {
                         );
                         let bb = b.borrow();
                         let declaration = bb.f().new_variable_declaration(
-                            bb.f().new_identifier(target_name),
+                            bb.f().new_identifier(self.ast.names.text(&target_name)),
                             Node::NIL,
                             type_node,
                             Node::NIL,
@@ -742,15 +746,16 @@ impl<'a> Checker<'a> {
                     }
                     let target_name = self.sym(target).name.clone();
                     let bb = b.borrow();
-                    bb.ctx.borrow_mut().approximate_length += 16 + go_len(&m_name) as i32;
+                    bb.ctx.borrow_mut().approximate_length +=
+                        16 + go_len(self.ast.names.text(&m_name)) as i32;
                     let mut property_name = Node::NIL;
                     if m_name != target_name {
-                        property_name = bb.f().new_identifier(target_name);
+                        property_name = bb.f().new_identifier(self.ast.names.text(&target_name));
                     }
                     let specifier = bb.f().new_export_specifier(
                         false,
                         property_name,
-                        bb.f().new_identifier(m_name),
+                        bb.f().new_identifier(self.ast.names.text(&m_name)),
                     );
                     let stmt = bb.f().new_export_declaration(
                         ModifierList::NIL,
@@ -779,7 +784,7 @@ impl<'a> Checker<'a> {
                 let sigs = self.get_signatures_of_type(t, SignatureKind::CALL);
                 for sig in sigs {
                     hv_ctx(b).borrow_mut().approximate_length += 1;
-                    let name = b.borrow().f().new_identifier(m_name.clone());
+                    let name = b.borrow().f().new_identifier(self.ast.names.text(&m_name));
                     let decl = self.signature_to_signature_declaration_helper(
                         b,
                         sig,
@@ -808,7 +813,7 @@ impl<'a> Checker<'a> {
                     let node = bb.f().new_module_declaration(
                         ModifierList::NIL,
                         SyntaxKind::NamespaceKeyword,
-                        bb.f().new_identifier(m_name),
+                        bb.f().new_identifier(self.ast.names.text(&m_name)),
                         Node::NIL, /*attributes*/
                         bb.f().new_module_block(bb.f().new_node_list(&[])),
                     );
@@ -821,7 +826,7 @@ impl<'a> Checker<'a> {
             }
 
             // Handle remaining member kinds (type alias, enum, class, interface, namespace, variable)
-            let node = self.serialize_namespace_member(b, resolved, &m_name);
+            let node = self.serialize_namespace_member(b, resolved, self.ast.names.text(&m_name));
             if node.is_some() {
                 body_stmts.push(HoverStatement {
                     node,
@@ -950,7 +955,7 @@ impl<'a> Checker<'a> {
         // Build a lookup from property name to symbol for parent-identity comparison.
         let mut props_by_name: FxHashMap<String, SymbolId> = FxHashMap::default();
         for &p in &properties {
-            props_by_name.insert(self.sym(p).name.to_string(), p);
+            props_by_name.insert(self.ast.names.text(&self.sym(p).name).to_string(), p);
         }
         // Collect names of properties inherited unchanged from base types.
         let mut inherited: FxHashSet<String> = FxHashSet::default();
@@ -960,9 +965,9 @@ impl<'a> Checker<'a> {
             let base_with_this = self.get_type_with_this_argument(base, this_type, false);
             for prop in self.get_properties_of_type(base_with_this) {
                 let prop_name = &self.sym(prop).name;
-                if let Some(&existing) = props_by_name.get(prop_name.as_str()) {
+                if let Some(&existing) = props_by_name.get(self.ast.names.text(prop_name)) {
                     if self.sym(prop).parent == self.sym(existing).parent {
-                        inherited.insert(prop_name.to_string());
+                        inherited.insert(self.ast.names.text(prop_name).to_string());
                     }
                 }
             }
@@ -972,7 +977,7 @@ impl<'a> Checker<'a> {
         }
         properties
             .into_iter()
-            .filter(|&p| !inherited.contains(self.sym(p).name.as_str()))
+            .filter(|&p| !inherited.contains(self.ast.names.text(&self.sym(p).name)))
             .collect()
     }
 
@@ -983,7 +988,7 @@ impl<'a> Checker<'a> {
         s.flags
             .intersects(SymbolFlags::TYPE | SymbolFlags::NAMESPACE | SymbolFlags::ALIAS)
             || !(s.flags.intersects(SymbolFlags::PROTOTYPE)
-                || s.name == "prototype"
+                || s.name == Name::PROTOTYPE
                 || (s.value_declaration.is_some()
                     && has_static_modifier(self.ast, s.value_declaration)
                     && is_class_like(self.ast, s.value_declaration.parent(self.ast))))

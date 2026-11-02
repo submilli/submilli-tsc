@@ -41,11 +41,13 @@ impl<'a> Checker<'a> {
         let mut local_symbol = SymbolId::NIL;
         let locals = self.sym(module_symbol).value_declaration.locals(self.ast);
         if locals.is_some() {
-            local_symbol = self.symbols.get(locals, name.text(self.ast));
+            local_symbol = self
+                .symbols
+                .get_text(&self.ast.names, locals, name.text(self.ast));
         }
         let exports = self.sym(module_symbol).exports;
         if local_symbol.is_some() {
-            let exported_equals_symbol = self.symbols.get(exports, &*EXPORT_EQUALS_NAME);
+            let exported_equals_symbol = self.symbols.get(exports, &Name::EXPORT_EQUALS);
             if exported_equals_symbol.is_some() {
                 if self
                     .get_symbol_if_same_reference(exported_equals_symbol, local_symbol)
@@ -808,10 +810,13 @@ impl<'a> Checker<'a> {
             }
 
             if !candidates.is_empty() {
-                let augmentation = self
-                    .symbols
-                    .get(self.pattern_ambient_module_augmentations, module_reference);
-                let augmentation_target = self.symbols.get(
+                let augmentation = self.symbols.get_text(
+                    &self.ast.names,
+                    self.pattern_ambient_module_augmentations,
+                    module_reference,
+                );
+                let augmentation_target = self.symbols.get_text(
+                    &self.ast.names,
                     self.pattern_ambient_module_augmentation_targets,
                     module_reference,
                 );
@@ -992,7 +997,11 @@ impl<'a> Checker<'a> {
         quoted.push('"');
         quoted.push_str(module_name);
         quoted.push('"');
-        let symbol = self.get_symbol(self.globals, &quoted, SymbolFlags::VALUE_MODULE);
+        let symbol = self.get_symbol(
+            self.globals,
+            &self.ast.names.intern(&quoted),
+            SymbolFlags::VALUE_MODULE,
+        );
         // merged symbol is module declaration symbol combined with all augmentations
         if with_augmentations {
             return self.get_merged_symbol(symbol);
@@ -1007,7 +1016,7 @@ impl<'a> Checker<'a> {
             self.ambient_modules_once = true;
             let mut seen: FxHashSet<SymbolId> = FxHashSet::default();
             for (sym, global) in self.symbols.iter(self.globals) {
-                if is_ambient_module_symbol_name(sym) {
+                if is_ambient_module_symbol_name(self.ast.names.text(&sym)) {
                     self.ambient_modules.push(global);
                     seen.insert(global);
                 }
@@ -1031,7 +1040,7 @@ impl<'a> Checker<'a> {
         if module_symbol.is_some() {
             let export_equals_symbol = self
                 .symbols
-                .get(self.sym(module_symbol).exports, &*EXPORT_EQUALS_NAME);
+                .get(self.sym(module_symbol).exports, &Name::EXPORT_EQUALS);
             let export_equals = self.resolve_symbol_ex(export_equals_symbol, dont_resolve_alias);
             if export_equals.is_some() {
                 return self.get_merged_symbol(export_equals);
@@ -1099,7 +1108,7 @@ impl<'a> Checker<'a> {
                     || self
                         .get_property_of_type_ex(
                             typ,
-                            INTERNAL_SYMBOL_NAME_DEFAULT,
+                            &Name::DEFAULT,
                             true,  /*skipObjectFunctionPropertyAugment*/
                             false, /*includeTypeOnlyMembers*/
                         )
@@ -1182,7 +1191,7 @@ impl<'a> Checker<'a> {
             let synthetic_type;
             if has_synthetic_default {
                 let anonymous_symbol =
-                    self.new_symbol(SymbolFlags::TYPE_LITERAL, INTERNAL_SYMBOL_NAME_TYPE);
+                    self.new_symbol(SymbolFlags::TYPE_LITERAL, Name::INTERNAL_TYPE);
                 let declarations = self.sym(original_symbol).declarations.clone();
                 self.sym_mut(anonymous_symbol).declarations = declarations;
                 let default_containing_object = self.create_default_property_wrapper_for_module(
@@ -1221,7 +1230,7 @@ impl<'a> Checker<'a> {
         anonymous_symbol: SymbolId,
     ) -> TypeId {
         let member_table = self.symbols.new_table();
-        let new_symbol = self.new_symbol(SymbolFlags::ALIAS, INTERNAL_SYMBOL_NAME_DEFAULT);
+        let new_symbol = self.new_symbol(SymbolFlags::ALIAS, Name::DEFAULT);
         self.sym_mut(new_symbol).parent = original_symbol;
         let name_type = self.get_string_literal_type("default");
         self.value_symbol_links
@@ -1229,12 +1238,10 @@ impl<'a> Checker<'a> {
             .name_type = name_type;
         let alias_target = self.resolve_symbol(symbol);
         self.alias_symbol_links.get(new_symbol).alias_target = alias_target;
-        self.symbols
-            .set(member_table, INTERNAL_SYMBOL_NAME_DEFAULT, new_symbol);
+        self.symbols.set(member_table, &Name::DEFAULT, new_symbol);
         let mut anonymous_symbol = anonymous_symbol;
         if anonymous_symbol.is_nil() && original_symbol.is_some() {
-            anonymous_symbol =
-                self.new_symbol(SymbolFlags::OBJECT_LITERAL, INTERNAL_SYMBOL_NAME_OBJECT);
+            anonymous_symbol = self.new_symbol(SymbolFlags::OBJECT_LITERAL, Name::INTERNAL_OBJECT);
             let declarations = self.sym(original_symbol).declarations.clone();
             self.sym_mut(anonymous_symbol).declarations = declarations;
         }
@@ -1252,7 +1259,7 @@ impl<'a> Checker<'a> {
             let s = self.sym(symbol);
             (s.flags, s.name.clone())
         };
-        let result = self.new_symbol(flags, &name);
+        let result = self.new_symbol(flags, name);
         let declarations = self.sym(symbol).declarations.clone();
         let value_declaration = self.sym(symbol).value_declaration;
         let (symbol_members, symbol_exports) = (self.sym(symbol).members, self.sym(symbol).exports);
@@ -1390,9 +1397,7 @@ impl<'a> Checker<'a> {
                             false, /*excludeGlobals*/
                         );
                         let alias = self.get_merged_symbol(resolved_alias);
-                        if alias.is_some()
-                            && self.sym(alias).name == INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
-                        {
+                        if alias.is_some() && self.sym(alias).name == Name::EXPORT_EQUALS {
                             // resolve typedefs exported from commonjs, stored on the module symbol
                             symbol = self.sym(alias).parent;
                         }

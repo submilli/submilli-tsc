@@ -246,7 +246,7 @@ impl<'a> Checker<'a> {
         for prop in spreadable_properties {
             let spread = self.get_spread_symbol(prop, false /*readonly*/);
             let name = self.sym(prop).name.clone();
-            self.symbols.set(members, name, spread);
+            self.symbols.set(members, &name, spread);
         }
         let index_infos = self.get_index_infos_of_type(source);
         let result = self.new_anonymous_type(symbol, members, &[], &[], &index_infos);
@@ -400,7 +400,7 @@ impl<'a> Checker<'a> {
                 } else {
                     SymbolFlags::NONE
                 };
-            let symbol = self.new_symbol(flags, &text);
+            let symbol = self.new_symbol(flags, self.ast.names.intern(&text));
             // Go reads the links (and gives the id) before the right side.
             self.value_symbol_links.get_by_id(&self.symbols, symbol);
             let resolved_type =
@@ -409,7 +409,7 @@ impl<'a> Checker<'a> {
                 .get_by_id(&self.symbols, symbol)
                 .resolved_type = resolved_type;
             let symbol_name = self.sym(symbol).name.clone();
-            self.symbols.set(members, symbol_name, symbol);
+            self.symbols.set(members, &symbol_name, symbol);
         }
         let index_infos: Vec<IndexInfoId> = if string_index_info.is_some() {
             vec![string_index_info]
@@ -946,14 +946,14 @@ impl<'a> Checker<'a> {
         for prop in self.get_properties_of_object_type(t) {
             let widened = self.get_widened_property(prop, context.clone());
             let name = self.sym(prop).name.clone();
-            self.symbols.set(members, name, widened);
+            self.symbols.set(members, &name, widened);
         }
         if let Some(ctx) = &context {
             for prop in self.get_properties_of_context(ctx) {
                 let name = self.sym(prop).name.clone();
-                if self.symbols.get_name(members, &name).is_nil() {
+                if self.symbols.get(members, &name).is_nil() {
                     let undefined_property = self.get_undefined_property(prop);
-                    self.symbols.set(members, name, undefined_property);
+                    self.symbols.set(members, &name, undefined_property);
                 }
             }
         }
@@ -1007,7 +1007,10 @@ impl<'a> Checker<'a> {
         let mut prop_context: Option<Rc<RefCell<WideningContext>>> = None;
         if let Some(ctx) = &context {
             let name = self.sym(prop).name.clone();
-            prop_context = Some(WideningContext::get_child_context(ctx, &name));
+            prop_context = Some(WideningContext::get_child_context(
+                ctx,
+                self.ast.names.text(&name),
+            ));
         }
         let widened = self.get_widened_type_with_context(original, prop_context);
         if widened == original {
@@ -1060,7 +1063,7 @@ impl<'a> Checker<'a> {
                         .intersects(ObjectFlags::CONTAINS_SPREAD)
                 {
                     for prop in self.get_properties_of_type(t) {
-                        let name = self.sym(prop).name.to_string();
+                        let name = self.ast.names.text(&self.sym(prop).name).to_string();
                         names.insert(name, prop);
                     }
                 }
@@ -1092,7 +1095,8 @@ impl<'a> Checker<'a> {
             };
             for t in self.get_siblings_of_context(&parent) {
                 if self.is_object_literal_type(t) {
-                    let prop = self.get_property_of_object_type(t, &property_name);
+                    let prop =
+                        self.get_property_of_object_type(t, &self.ast.names.intern(&property_name));
                     if prop.is_some() {
                         let prop_type = self.get_type_of_symbol(prop);
                         siblings.extend(self.ty(prop_type).distributed());

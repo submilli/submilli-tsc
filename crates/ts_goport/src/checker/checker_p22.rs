@@ -190,12 +190,12 @@ impl<'a> Checker<'a> {
                 d.declared_members_resolved = true;
                 d.declared_members = members;
             }
-            let call_symbol = self.symbols.get(members, INTERNAL_SYMBOL_NAME_CALL);
+            let call_symbol = self.symbols.get(members, &Name::INTERNAL_CALL);
             let call_signatures = self.get_signatures_of_symbol(call_symbol);
             self.ty_mut(t)
                 .as_interface_type_mut()
                 .declared_call_signatures = call_signatures.into();
-            let new_symbol = self.symbols.get(members, INTERNAL_SYMBOL_NAME_NEW);
+            let new_symbol = self.symbols.get(members, &Name::INTERNAL_NEW);
             let construct_signatures = self.get_signatures_of_symbol(new_symbol);
             self.ty_mut(t)
                 .as_interface_type_mut()
@@ -402,7 +402,7 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:20188 isSymbolWithNumericName
     pub fn is_symbol_with_numeric_name(&mut self, symbol: SymbolId) -> bool {
-        if is_numeric_literal_name(&self.sym(symbol).name) {
+        if is_numeric_literal_name(self.ast.names.text(&self.sym(symbol).name)) {
             return true;
         }
         if let Some(&decl) = self.sym(symbol).declarations.first() {
@@ -481,7 +481,7 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:20238 getIndexSymbol
     pub fn get_index_symbol(&mut self, symbol: SymbolId) -> SymbolId {
         let members = self.get_members_of_symbol(symbol);
-        self.symbols.get(members, INTERNAL_SYMBOL_NAME_INDEX)
+        self.symbols.get(members, &Name::INTERNAL_INDEX)
     }
 
     // Go: checker/checker.go:20242 getSignaturesOfSymbol
@@ -559,7 +559,7 @@ impl<'a> Checker<'a> {
                 let resolved_symbol = resolve_name(
                     self,
                     param,
-                    &name,
+                    self.ast.names.text(&name),
                     SymbolFlags::VALUE,
                     None,  /*nameNotFoundMessage*/
                     false, /*isUse*/
@@ -567,7 +567,7 @@ impl<'a> Checker<'a> {
                 );
                 param_symbol = resolved_symbol;
             }
-            if i == 0 && self.sym(param_symbol).name == INTERNAL_SYMBOL_NAME_THIS {
+            if i == 0 && self.sym(param_symbol).name == Name::THIS {
                 has_this_parameter = true;
                 this_parameter = param_node_symbol;
             } else {

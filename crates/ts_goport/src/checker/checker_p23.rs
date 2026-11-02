@@ -419,9 +419,9 @@ impl<'a> Checker<'a> {
         if self.sym(symbol).flags.intersects(SymbolFlags::TYPE_LITERAL) {
             self.set_structured_type_members(t, SymbolTable::NIL, &[], &[], &[]);
             let members = self.get_members_of_symbol(symbol);
-            let call_symbol = self.symbols.get(members, INTERNAL_SYMBOL_NAME_CALL);
+            let call_symbol = self.symbols.get(members, &Name::INTERNAL_CALL);
             let call_signatures = self.get_signatures_of_symbol(call_symbol);
-            let new_symbol = self.symbols.get(members, INTERNAL_SYMBOL_NAME_NEW);
+            let new_symbol = self.symbols.get(members, &Name::INTERNAL_NEW);
             let construct_signatures = self.get_signatures_of_symbol(new_symbol);
             let index_infos = self.get_index_infos_of_symbol(symbol);
             self.set_structured_type_members(
@@ -450,7 +450,7 @@ impl<'a> Checker<'a> {
                             .iter()
                             .all(|&d| is_ambient_module(self.ast, d)))
                 {
-                    self.symbols.set(vars_only, p_name, p);
+                    self.symbols.set(vars_only, &p_name, p);
                 }
             }
             members = vars_only;
@@ -474,7 +474,7 @@ impl<'a> Checker<'a> {
                 base_constructor_index_info = self.any_base_type_index_info;
             }
         }
-        let index_symbol = self.symbols.get(members, INTERNAL_SYMBOL_NAME_INDEX);
+        let index_symbol = self.symbols.get(members, &Name::INTERNAL_INDEX);
         if index_symbol.is_some() {
             let sibling_symbols = self.symbols.values(members);
             index_infos = self.get_index_infos_of_index_symbol(index_symbol, &sibling_symbols);
@@ -523,7 +523,7 @@ impl<'a> Checker<'a> {
             let symbol_members = self.sym(symbol).members;
             let constructor_symbol = self
                 .symbols
-                .get(symbol_members, INTERNAL_SYMBOL_NAME_CONSTRUCTOR);
+                .get(symbol_members, &Name::INTERNAL_CONSTRUCTOR);
             let mut construct_signatures = self.get_signatures_of_symbol(constructor_symbol);
             if construct_signatures.is_empty() {
                 construct_signatures = self.get_default_construct_signatures(class_type);
@@ -550,7 +550,7 @@ impl<'a> Checker<'a> {
         for &symbol in symbols {
             let name = self.sym(symbol).name.clone();
             let instantiated = self.instantiate_symbol(symbol, m);
-            self.symbols.set(result, name, instantiated);
+            self.symbols.set(result, &name, instantiated);
         }
         result
     }
@@ -566,11 +566,11 @@ impl<'a> Checker<'a> {
         // PERF: the snapshot of the table (the loop calls `&mut self`
         // methods) goes on the stack when it is small, in place of the
         // `entries()` Vec. Same entries in the same order.
-        let entries: SmallVec<[(Name, SymbolId); 16]> = self.symbols.iter_names(symbols).collect();
+        let entries: SmallVec<[(Name, SymbolId); 16]> = self.symbols.iter(symbols).collect();
         for (id, symbol) in entries {
             if self.is_named_member(symbol, &id) {
                 let instantiated = self.instantiate_symbol(symbol, m);
-                self.symbols.set(result, id, instantiated);
+                self.symbols.set(result, &id, instantiated);
             }
         }
         result
@@ -864,16 +864,21 @@ impl<'a> Checker<'a> {
                     Some(LiteralValue::String(s))
                         if ty.flags.intersects(TypeFlags::STRING_LITERAL) =>
                     {
-                        Name::from(s.as_str())
+                        self.ast.names.intern(s.as_str())
                     }
-                    _ => Name::from(self.get_property_name_from_type(t)),
+                    _ => self.ast.names.intern(&self.get_property_name_from_type(t)),
                 })
                 .clone();
         }
         if ty.flags.intersects(TypeFlags::UNIQUE_ES_SYMBOL) {
-            return Name::from(ty.as_unique_es_symbol_type().name.as_str());
+            return self
+                .ast
+                .names
+                .intern(ty.as_unique_es_symbol_type().name.as_str());
         }
-        Name::from(self.get_property_name_from_type(t).as_str())
+        self.ast
+            .names
+            .intern(self.get_property_name_from_type(t).as_str())
     }
 
     // Go: checker/checker.go:21335 resolveMappedTypeMembers
@@ -911,9 +916,7 @@ impl<'a> Checker<'a> {
                         // String enum members from separate enums with identical values
                         // are distinct types with the same property name. Make the resulting
                         // property symbol's name type be the union of those enum member types.
-                        // PERF: intern1 fix 3. Lookups by `Name`: an id
-                        // compare with the hash the interner keeps.
-                        let existing_prop = c.symbols.get_name(members, &prop_name);
+                        let existing_prop = c.symbols.get(members, &prop_name);
                         if existing_prop.is_some() {
                             let existing_name_type = c
                                 .value_symbol_links
@@ -932,8 +935,7 @@ impl<'a> Checker<'a> {
                             let mut modifiers_prop = SymbolId::NIL;
                             if c.is_type_usable_as_property_name(key_type) {
                                 let key_name = c.get_property_name_from_type_as_name(key_type);
-                                modifiers_prop =
-                                    c.get_property_of_type_name(modifiers_type, &key_name);
+                                modifiers_prop = c.get_property_of_type(modifiers_type, &key_name);
                             }
                             let is_optional = template_modifiers
                                 .intersects(MappedTypeModifiers::INCLUDE_OPTIONAL)
@@ -1006,7 +1008,7 @@ impl<'a> Checker<'a> {
                                 let declarations = c.sym(modifiers_prop).declarations.clone();
                                 c.sym_mut(prop).declarations = declarations;
                             }
-                            c.symbols.set(members, prop_name, prop);
+                            c.symbols.set(members, &prop_name, prop);
                         }
                     } else if c.is_valid_index_key_type(prop_name_type)
                         || c.ty(prop_name_type)
@@ -1261,8 +1263,8 @@ impl<'a> Checker<'a> {
                 return Vec::new();
             }
             if i == 0 {
-                member_name = self.sym(u_symbol).name.to_string();
-            } else if member_name != self.sym(u_symbol).name {
+                member_name = self.ast.names.text(&self.sym(u_symbol).name).to_string();
+            } else if member_name != self.ast.names.text(&self.sym(u_symbol).name) {
                 return Vec::new();
             }
         }
@@ -1283,7 +1285,8 @@ impl<'a> Checker<'a> {
             c.is_readonly_array_symbol(u_parent)
         });
         let array_type = self.create_array_type_ex(array_arg, readonly);
-        let prop_type = self.get_type_of_property_of_type(array_type, &member_name);
+        let prop_type =
+            self.get_type_of_property_of_type(array_type, &self.ast.names.intern(&member_name));
         self.get_signatures_of_type(prop_type, SignatureKind::CALL)
             .to_vec()
     }
@@ -1598,7 +1601,7 @@ impl<'a> Checker<'a> {
                     } else {
                         SymbolFlags::NONE
                     },
-                param_name.as_str(),
+                self.ast.names.intern(param_name.as_str()),
                 if is_rest_param {
                     CheckFlags::REST_PARAMETER
                 } else if is_optional {
@@ -1620,7 +1623,7 @@ impl<'a> Checker<'a> {
         if needs_extra_rest_element {
             let rest_param_symbol = self.new_symbol_ex(
                 SymbolFlags::FUNCTION_SCOPED_VARIABLE,
-                "args",
+                Name::ARGS,
                 CheckFlags::REST_PARAMETER,
             );
             // Go `links := c.valueSymbolLinks.Get(restParamSymbol)` gives the id here.

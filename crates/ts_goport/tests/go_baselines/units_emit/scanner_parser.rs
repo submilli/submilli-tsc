@@ -44,7 +44,8 @@ fn json_file_parses_no_type_arguments_in_an_expression() {
 // `encode_js_string_rune` also writes.
 #[test]
 fn test_scan_string_preserves_lone_surrogates() {
-    let mut s = new_scanner();
+    let ast = &Ast::new();
+    let mut s = new_scanner(&ast.names);
     s.set_text(r#""🦀퟿\ud800\ud801🦀""#);
     assert_eq!(s.scan(), SyntaxKind::StringLiteral);
     let expected = "🦀".to_string()
@@ -58,7 +59,8 @@ fn test_scan_string_preserves_lone_surrogates() {
 // Go: scanner/scanner_test.go:95 TestScanSourceKeyword
 #[test]
 fn test_scan_source_keyword() {
-    let mut s = new_scanner();
+    let ast = &Ast::new();
+    let mut s = new_scanner(&ast.names);
     s.set_text("source sourceValue");
 
     assert_eq!(s.scan(), SyntaxKind::SourceKeyword);

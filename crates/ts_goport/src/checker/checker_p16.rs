@@ -181,7 +181,7 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:14338 newSymbol
-    pub fn new_symbol(&mut self, flags: SymbolFlags, name: impl Into<Name>) -> SymbolId {
+    pub fn new_symbol(&mut self, flags: SymbolFlags, name: Name) -> SymbolId {
         self.symbol_count += 1;
         self.symbols
             .new_symbol(flags | SymbolFlags::TRANSIENT, name)
@@ -191,7 +191,7 @@ impl<'a> Checker<'a> {
     pub fn new_symbol_ex(
         &mut self,
         flags: SymbolFlags,
-        name: impl Into<Name>,
+        name: Name,
         check_flags: CheckFlags,
     ) -> SymbolId {
         let result = self.new_symbol(flags, name);
@@ -228,8 +228,7 @@ impl<'a> Checker<'a> {
         merged_parent: SymbolId,
     ) {
         for (id, source_symbol) in self.symbols.entries(source) {
-            // PERF: by name id (`get_name`), not by text.
-            let target_symbol = self.symbols.get_name(target, &id);
+            let target_symbol = self.symbols.get(target, &id);
             let merged = if target_symbol.is_some() {
                 self.merge_symbol(target_symbol, source_symbol, unidirectional)
             } else {
@@ -255,7 +254,7 @@ impl<'a> Checker<'a> {
                     self.sym_mut(merged).parent = merged_parent;
                 }
             }
-            self.symbols.set(target, id, merged);
+            self.symbols.set(target, &id, merged);
         }
     }
 
@@ -582,7 +581,7 @@ impl<'a> Checker<'a> {
     pub fn clone_symbol(&mut self, symbol: SymbolId) -> SymbolId {
         let flags = self.sym(symbol).flags;
         let name = self.sym(symbol).name.clone();
-        let result = self.new_symbol(flags, &name);
+        let result = self.new_symbol(flags, name);
         // Force reallocation if anything is ever appended to declarations
         // PORT: a `Vec` clone never shares storage, which is what the Go
         // capacity-limited slice ensures.
@@ -684,13 +683,13 @@ impl<'a> Checker<'a> {
 
     // Go: checker/checker.go:14682 getLateBoundSymbol
     // PERF: chkport1 item 7. Most calls take the early exit. It reads the
-    // symbol once and compares the name by id (`COMPUTED_NAME`), and it is
-    // inlined: the rest is out of line (`get_late_bound_symbol_slow`), so
-    // the exit saves and restores no registers.
+    // symbol once and compares the name by id (`Name::INTERNAL_COMPUTED`), and
+    // it is inlined: the rest is out of line (`get_late_bound_symbol_slow`),
+    // so the exit saves and restores no registers.
     #[inline]
     pub fn get_late_bound_symbol(&mut self, symbol: SymbolId) -> SymbolId {
         let s = self.sym(symbol);
-        if !s.flags.intersects(SymbolFlags::CLASS_MEMBER) || s.name != *COMPUTED_NAME {
+        if !s.flags.intersects(SymbolFlags::CLASS_MEMBER) || s.name != Name::INTERNAL_COMPUTED {
             return symbol;
         }
         self.get_late_bound_symbol_slow(symbol)
@@ -894,7 +893,7 @@ impl<'a> Checker<'a> {
             if immediate_target.is_nil() {
                 let symbol = self.new_symbol(
                     SymbolFlags::FUNCTION_SCOPED_VARIABLE,
-                    node.name(self.ast).text(self.ast),
+                    self.ast.names.intern(node.name(self.ast).text(self.ast)),
                 );
                 let declarations = self.sym(alias).declarations.clone();
                 self.sym_mut(symbol).declarations = declarations;
@@ -1020,7 +1019,7 @@ impl<'a> Checker<'a> {
             );
             let mut export_star = SymbolId::NIL;
             if exports.is_some() {
-                export_star = self.symbols.get(exports, INTERNAL_SYMBOL_NAME_EXPORT_STAR);
+                export_star = self.symbols.get(exports, &Name::INTERNAL_EXPORT_STAR);
             }
             if export_star.is_some() {
                 let declarations = self.sym(export_star).declarations.clone();
@@ -1041,9 +1040,7 @@ impl<'a> Checker<'a> {
                         );
                         resolved_external_module_name.is_some() && {
                             let resolved_exports = self.sym(resolved_external_module_name).exports;
-                            self.symbols
-                                .get(resolved_exports, INTERNAL_SYMBOL_NAME_DEFAULT)
-                                .is_some()
+                            self.symbols.get(resolved_exports, &Name::DEFAULT).is_some()
                         }
                     };
                     if found {
@@ -1073,15 +1070,17 @@ impl<'a> Checker<'a> {
         dont_resolve_alias: bool,
     ) -> SymbolId {
         let exports = self.sym(module_symbol).exports;
-        let export_value = self.symbols.get(exports, &*EXPORT_EQUALS_NAME);
+        let export_value = self.symbols.get(exports, &Name::EXPORT_EQUALS);
         let export_symbol = if export_value.is_some() {
             let t = self.get_type_of_symbol(export_value);
             self.get_property_of_type_ex(
-                t, name, true,  /*skipObjectFunctionPropertyAugment*/
+                t,
+                &self.ast.names.intern(name),
+                true,  /*skipObjectFunctionPropertyAugment*/
                 false, /*includeTypeOnlyMembers*/
             )
         } else {
-            self.symbols.get(exports, name)
+            self.symbols.get_text(&self.ast.names, exports, name)
         };
         let resolved = self.resolve_symbol_ex(export_symbol, dont_resolve_alias);
         self.mark_symbol_of_alias_declaration_if_type_only(source_node, Node::NIL);
@@ -1210,7 +1209,7 @@ impl<'a> Checker<'a> {
                 // is guarded by `moduleSymbol != nil`.
                 let has_export_equals = module_symbol.is_some() && {
                     let exports = self.sym(module_symbol).exports;
-                    self.symbols.get(exports, &*EXPORT_EQUALS_NAME).is_some()
+                    self.symbols.get(exports, &Name::EXPORT_EQUALS).is_some()
                 };
                 let mut symbol_from_variable;
                 // First check if module was specified with "export=". If so, get the member from the resolved type
@@ -1229,7 +1228,7 @@ impl<'a> Checker<'a> {
                 let mut export_container = target_symbol;
                 let has_export_equals = module_symbol.is_some() && {
                     let exports = self.sym(module_symbol).exports;
-                    self.symbols.get(exports, &*EXPORT_EQUALS_NAME).is_some()
+                    self.symbols.get(exports, &Name::EXPORT_EQUALS).is_some()
                 };
                 if has_export_equals {
                     // For `export =` modules, supplemental type/namespace exports live on the original module symbol.
@@ -1283,12 +1282,7 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:15037 getPropertyOfVariable
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`).
-    pub fn get_property_of_variable<'t>(
-        &mut self,
-        symbol: SymbolId,
-        name: impl Into<TableKey<'t>>,
-    ) -> SymbolId {
+    pub fn get_property_of_variable(&mut self, symbol: SymbolId, name: &Name) -> SymbolId {
         if self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE) {
             let type_annotation = self.sym(symbol).value_declaration.type_(self.ast);
             if type_annotation.is_some() {
@@ -1339,7 +1333,7 @@ impl<'a> Checker<'a> {
         }
         let flags = self.sym(value_symbol).flags | self.sym(type_symbol).flags;
         let name = self.sym(value_symbol).name.clone();
-        let result = self.new_symbol(flags, &name);
+        let result = self.new_symbol(flags, name);
         go_assert!(
             !self.sym(value_symbol).declarations.is_empty()
                 || !self.sym(type_symbol).declarations.is_empty()
@@ -1366,18 +1360,15 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/checker.go:15088 getExportOfModule
-    // PORT: `name` is a `&str` or a `&Name` (`TableKey`). With a `Name`,
-    // the exports lookup compares name ids.
-    pub fn get_export_of_module<'t>(
+    pub fn get_export_of_module(
         &mut self,
         symbol: SymbolId,
-        name: impl Into<TableKey<'t>>,
+        name: &Name,
         specifier: Node,
         dont_resolve_alias: bool,
     ) -> SymbolId {
         if self.sym(symbol).flags.intersects(SymbolFlags::MODULE) {
-            let name: TableKey<'t> = name.into();
-            let name_text = name.text();
+            let name_text = self.ast.names.text(name);
             let exports = self.get_exports_of_symbol(symbol);
             let export_symbol = self.symbols.get(exports, name);
             let resolved = self.resolve_symbol_ex(export_symbol, dont_resolve_alias);
@@ -1531,11 +1522,7 @@ impl<'a> Checker<'a> {
             self.add_diagnostic(diagnostic);
         } else {
             let exports = self.sym(module_symbol).exports;
-            if self
-                .symbols
-                .get(exports, INTERNAL_SYMBOL_NAME_DEFAULT)
-                .is_some()
-            {
+            if self.symbols.get(exports, &Name::DEFAULT).is_some() {
                 self.error(
                     name,
                     diag::Module_0_has_no_exported_member_1_Did_you_mean_to_use_import_1_from_0_instead,
@@ -1552,8 +1539,3 @@ impl<'a> Checker<'a> {
         }
     }
 }
-
-/// `INTERNAL_SYMBOL_NAME_COMPUTED` as a `Name`, so `get_late_bound_symbol`
-/// compares ids and does not read the name text.
-static COMPUTED_NAME: std::sync::LazyLock<Name> =
-    std::sync::LazyLock::new(|| Name::from(INTERNAL_SYMBOL_NAME_COMPUTED));

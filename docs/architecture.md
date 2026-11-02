@@ -133,10 +133,12 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
   hold it, so `NodeSlice::NIL` and `from_nodes` need none. A stored list stays a
   `NodeList` id.
 - **Traits that cannot take a parameter** (`Display`, `Hash`, `Ord`, `Iterator`)
-  do not read the owner. `Name` loses `Deref<Target = str>`, `Display` and its
-  text `Ord`: code asks `ast.names.text(name)`. Own traits (`ChildVisit`,
-  `EndLike`, `Discriminator`, `ModuleSpecifierGenerationHost`) take the
-  parameter.
+  do not read the owner. `Name` has no `Deref<Target = str>`, `Display`, `Ord`,
+  `Borrow<str>` or `From<&str>`, and its `Hash` is of the id: code asks
+  `ast.names.text(&name)` and `ast.names.intern(text)`, and compares by id with a
+  constant of the seed list (`Name::THIS`). A table read of a computed text takes
+  `SymbolArena::get_text`, which keeps no text. Own traits (`ChildVisit`, `EndLike`,
+  `Discriminator`, `ModuleSpecifierGenerationHost`) take the parameter.
 
 ### Storage inside `Ast`
 
@@ -147,7 +149,7 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
 | Node columns | `Box<[T]>`; `Cell` for what the bind writes (`flags`, `up`, `bind` of `NodeRecord`) | The parse writes through `&mut`, the bind through `&Ast` |
 | Node data | `OwnedAst` while a file is parsed: cells in `Rc` chunks, so a reader that makes nodes can hold one. `Box<[Option<BoxedData>]>` by slot after the publish (`OwnedAst::into_slots`). `None` is the nil slot, an alias slot, or a name slot, whose data is the one shared `shared_name_node` | One index for a published read, as Go's `node.data`. No per-file `cell_of` and no second table stay |
 | Lists | `OwnedList` in a table of the file; `StoreList` (file, index and what the hot reads need) is the handle, and a field of node data is the index | `StaticList` and `ListRef::Ts` went with the leaked tier, so a list has one representation |
-| Interner | Text by id in append-only chunks of `OnceCell<Box<str>>`, as `TEXTS` is today; hash to id in a `RefCell` map | `Shard.ids` and `CACHE` hold `&'static str`. Chunks give `text(&self) -> &str` with no guard |
+| Interner | `Names` (`core/names.rs`): text by sequence number in chunks that double, of `OnceCell<Box<str>>`; hash of the text to id in a `RefCell` map, with a map of the texts whose hash another text has. A new `Names` starts from the fixed seed list, whose ids are the `Name` constants | Chunks give `text(&self) -> &str` with no guard, and a text keeps its place as the table grows, so a scanner, a file name read and a joined text read hold a borrow of the `Ast` |
 | `LAZY_JSDOC` | `FileCaches::lazy_js_doc`, a `NodeCache` by node, the base's key, read through `SliceRepr::LazyJsDoc` | Few nodes have an entry, so a column of slots cost more than the map; `NodeSlice` is `Copy` and holds no `Rc`, so it reads the entry at each use |
 | Subtree facts | A `Cell<u32>` column of the file once published; a `Vec` by file id in `FileCaches` before that | No borrow leaves the read. The unpublished column is not in the store, because a data read holds the store's borrow while it computes facts |
 | ECMA line map | `OnceCell<Rc<[i32]>>` of the file; `FileCaches` for a file with no block | Computed once per file |
@@ -166,7 +168,9 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
 **A new failure mode.** Handles have no lifetime and file ids start at 0 in each
 `Ast`, so a `Node` read with another `Ast` gives wrong data and no error, and test
 roots that parse with no program hold an `Ast` of their own. A synthetic handle is
-the same since ARC-004: slot numbers restart in each arena. A flow id of another
+the same since ARC-004: slot numbers restart in each arena. A `Name` is the same
+since ARC-011: ids restart in each `Names`, so a name of another `Ast` reads another
+text, and panics only past the end of the table. A flow id of another
 checker is the same (`Checker::synthetic_flow`). The rule is that no id leaves the
 scope of its `Program`: a `Diagnostic` holds a `Node`, so it is rendered or
 projected before the drop, and the contract's types hold none. So a parse keeps the
@@ -188,14 +192,14 @@ one's diagnostics to the second's files by path (`in_program`).
 D-001 to D-049 kept the Go port's state where it was. This is what remains,
 after DEL-011, the ARC-001 prototype, ARC-009, which deleted the sharing between
 program versions, ARC-002, which made `Program` the owner of a compilation
-(D-054), ARC-003, which moved the node store into `Ast` (D-056), and ARC-004,
-which moved the synthetic arena and the symbol ids to their owners (D-057). Every
+(D-054), ARC-003, which moved the node store into `Ast` (D-056), ARC-004,
+which moved the synthetic arena and the symbol ids to their owners (D-057), and
+ARC-011, which moved the interner into `Ast` (D-058). Every
 thread-local and mutable static is
 in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
-| Interner | `core::intern` statics, thread-local caches, `lib_names` preload, `LazyLock<Name>` constants; a file name and a joined text are interned, so they are `&'static str` until this moves | `Ast::names`; well-known names are constants of a fixed seed list | ARC-011 |
 | File system | `OS_OVERRIDE`, `OS_VFS`, `OVERRIDE_FS`, `WRAPPED_OS_FS` | The host passed to `Program::load` | ARC-005 |
 | Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES`, `gostd::local` | Deleted with R-17 and R-18 | SAF-002, ARC-008 |
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog, regular expression aliases | Stay: constants, no program data | ARC-005 lists them |
@@ -223,7 +227,7 @@ then does state move, one owner at a time.
 | 2 | ARC-002 | `Program` owns options and tables; `prog()` goes; `'a` reaches the holders | Measured on the change: 162 files, 4,061 lines added and 5,143 removed (`docs/work-items/ARC-002.md`); the 13 holders and 221 impl headers; 15 cells | Ownership |
 | 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go, and the caches keyed by node come along, because file ids restart in each `Ast` | Measured on the change: `docs/work-items/ARC-003.md` | Ownership, `perf` |
 | 4 | ARC-004 | Synthetic nodes and the rest of the ids | Measured on the change: `docs/work-items/ARC-004.md` | Ownership, `perf` |
-| 5 | ARC-011 | The interner and lib names | About 500 `Name` sites; 18 cells | Ownership, `perf` |
+| 5 | ARC-011 | The interner and lib names | Measured on the change: `docs/work-items/ARC-011.md` | Ownership, `perf` |
 | 6 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 35 cells, 29 of them immutable tables to list | Ownership, `perf` |
 
 ARC-008 and SAF-002 own the last Go emulation cells, so the end state "no

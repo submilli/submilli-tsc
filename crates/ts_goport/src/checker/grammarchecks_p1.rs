@@ -75,7 +75,7 @@ impl<'a> Checker<'a> {
             let reports: Rc<RefCell<Vec<(&'static Message, i32, i32, Vec<String>)>>> =
                 Rc::new(RefCell::new(Vec::new()));
             let text = source_file_text(self.ast, source_file);
-            let mut reg_exp_scanner = crate::frontend::scanner::new_scanner();
+            let mut reg_exp_scanner = crate::frontend::scanner::new_scanner(&self.ast.names);
             let sink = reports.clone();
             reg_exp_scanner.set_on_error(Some(Box::new(
                 move |message: &'static Message, start: i32, length: i32, args: Vec<String>| {

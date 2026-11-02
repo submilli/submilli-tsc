@@ -167,11 +167,18 @@ impl<'a> Checker<'a> {
                         let symbol = self.get_symbol_of_declaration(container);
                         // Handle unqualified references to class static members and class or interface instance members
                         let exports = self.get_exports_of_symbol(symbol);
-                        let s = self.get_symbol(exports, name.text(self.ast), meaning);
+                        let s = self.get_symbol(
+                            exports,
+                            &self.ast.names.intern(name.text(self.ast)),
+                            meaning,
+                        );
                         result = self.get_merged_symbol(s);
                         if result.is_nil() {
                             let declared_type = self.get_declared_type_of_symbol(symbol);
-                            result = self.get_property_of_type(declared_type, name.text(self.ast));
+                            result = self.get_property_of_type(
+                                declared_type,
+                                &self.ast.names.intern(name.text(self.ast)),
+                            );
                         }
                     }
                 }
@@ -490,7 +497,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if !declarations.is_empty() {
-                    let symbol = self.new_symbol(SymbolFlags::PROPERTY, INTERNAL_SYMBOL_NAME_INDEX);
+                    let symbol = self.new_symbol(SymbolFlags::PROPERTY, Name::INTERNAL_INDEX);
                     let type_symbol = self.ty(t).symbol;
                     {
                         let s = self.sym_mut(symbol);
@@ -545,7 +552,7 @@ impl<'a> Checker<'a> {
         match node.kind(self.ast) {
             SyntaxKind::Identifier => {
                 let arguments_name = self.sym(self.arguments_symbol).name.clone();
-                return node.text(self.ast) == arguments_name && {
+                return node.text(self.ast) == self.ast.names.text(&arguments_name) && {
                     let resolved = self.get_resolved_symbol(node);
                     // PORT: Go c.IsArgumentsSymbol (services.go) is `symbol == c.argumentsSymbol`; inlined.
                     resolved == self.arguments_symbol

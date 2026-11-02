@@ -145,10 +145,11 @@ mod tests {
     /// checker) takes the next block. A new arena starts with no ids.
     #[test]
     fn each_go_read_gives_the_symbol_its_id_once() {
+        let names = crate::core::Names::new();
         let mut symbols = SymbolArena::new();
         let [tried, had, got, inserted, memo, global, other] =
             ["tried", "had", "got", "inserted", "memo", "global", "other"]
-                .map(|name| symbols.new_symbol(SymbolFlags::NONE, name));
+                .map(|name| symbols.new_symbol(SymbolFlags::NONE, names.intern(name)));
         let mut store = ValueSymbolLinkStore::default();
         let next = || symbols.id_counters();
         assert_eq!(next(), (0, 0));

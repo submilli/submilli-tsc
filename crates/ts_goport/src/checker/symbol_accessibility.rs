@@ -390,10 +390,9 @@ impl<'a> Checker<'a> {
                 self.external_module_container_index()
                     .add(target, container);
             }
-            let export_equals = self.symbols.get(
-                self.sym(container).exports,
-                INTERNAL_SYMBOL_NAME_EXPORT_EQUALS,
-            );
+            let export_equals = self
+                .symbols
+                .get(self.sym(container).exports, &Name::EXPORT_EQUALS);
             if export_equals.is_some() {
                 let target = self.get_resolved_target(export_equals);
                 self.external_module_container_index()
@@ -481,10 +480,9 @@ impl<'a> Checker<'a> {
         if file_symbol.is_nil() || self.sym(file_symbol).exports.is_nil() {
             return SymbolId::NIL;
         }
-        let exported = self.symbols.get(
-            self.sym(file_symbol).exports,
-            INTERNAL_SYMBOL_NAME_EXPORT_EQUALS,
-        );
+        let exported = self
+            .symbols
+            .get(self.sym(file_symbol).exports, &Name::EXPORT_EQUALS);
         if exported.is_nil() {
             return SymbolId::NIL;
         }
@@ -616,9 +614,7 @@ impl<'a> Checker<'a> {
         // the container itself as the alias for the symbol
         let container_exports = self.sym(container).exports;
         if container_exports.is_some() {
-            let export_equals = self
-                .symbols
-                .get(container_exports, INTERNAL_SYMBOL_NAME_EXPORT_EQUALS);
+            let export_equals = self.symbols.get(container_exports, &Name::EXPORT_EQUALS);
             if export_equals.is_some()
                 && self
                     .get_symbol_if_same_reference(export_equals, symbol)
@@ -629,7 +625,7 @@ impl<'a> Checker<'a> {
         }
         let exports = self.get_exports_of_symbol(container);
         let symbol_name = self.sym(symbol).name.clone();
-        let quick = self.symbols.get_name(exports, &symbol_name);
+        let quick = self.symbols.get(exports, &symbol_name);
         if quick.is_some() && self.get_symbol_if_same_reference(quick, symbol).is_some() {
             return quick;
         }
@@ -822,7 +818,7 @@ impl<'a> Checker<'a> {
         let is_globals = table_id == SymbolTableID::KIND_GLOBALS;
         // If symbol is directly available by its name in the symbol table
         let name = self.sym(ctx.symbol).name.clone();
-        let res = self.symbols.get_name(symbols, &name);
+        let res = self.symbols.get(symbols, &name);
         if res.is_some() && self.is_accessible(ctx, res, SymbolId::NIL, ignore_qualification) {
             return vec![ctx.symbol];
         }
@@ -843,7 +839,7 @@ impl<'a> Checker<'a> {
         // This avoids iterating thousands of non-alias symbols in large tables like globals.
         for symbol_from_symbol_table in self.get_symbol_table_aliases(symbols, table_id) {
             let s_name = self.sym(symbol_from_symbol_table).name.clone();
-            let s_name = s_name.as_str();
+            let s_name = self.ast.names.text(&s_name);
             let s_decls = self.sym(symbol_from_symbol_table).declarations.clone();
             // for every non-default, non-export= alias symbol in scope, check if it refers to or can chain to the target symbol
             if s_name != INTERNAL_SYMBOL_NAME_EXPORT_EQUALS
@@ -1048,7 +1044,7 @@ impl<'a> Checker<'a> {
             enclosing_declaration,
             &mut |c, symbol_table, _, _, _, _| {
                 // If symbol of this name is not available in the symbol table we are ok
-                let res = c.symbols.get_name(symbol_table, &name);
+                let res = c.symbols.get(symbol_table, &name);
                 if res.is_nil() {
                     return false;
                 }
@@ -1167,7 +1163,7 @@ impl<'a> Checker<'a> {
                             if table.is_nil() {
                                 table = self.symbols.new_table();
                             }
-                            self.symbols.set(table, key, member_symbol);
+                            self.symbols.set(table, &key, member_symbol);
                         }
                     }
                     if table.is_some()
@@ -1234,7 +1230,8 @@ impl<'a> Checker<'a> {
             return SymbolTable::NIL;
         }
         let table = self.symbols.new_table();
-        self.symbols.set(table, name_text, class_symbol);
+        self.symbols
+            .set(table, &self.ast.names.intern(name_text), class_symbol);
         self.class_expression_name_tables.insert(location, table);
         table
     }

@@ -552,7 +552,7 @@ impl<'a> Checker<'a> {
                             alias.type_arguments(),
                             false, /*isBareList*/
                         );
-                        if is_reserved_member_name(&self.sym(sym).name)
+                        if is_reserved_member_name(self.ast.names.text(&self.sym(sym).name))
                             && !self.sym(sym).flags.intersects(SymbolFlags::CLASS)
                         {
                             return f.new_type_reference_node(
