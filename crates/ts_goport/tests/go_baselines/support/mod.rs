@@ -1,5 +1,4 @@
 pub mod baseline;
-pub mod child;
 pub mod directives;
 pub mod harnessutil;
 pub mod iovfs;

@@ -1,37 +1,21 @@
 //! Programs on a map file system, for the tests that build one.
-//!
-//! PORT: Go tests make any number of programs in one process. In the port a
-//! program reads the OS file system (`osvfs_fs()`), which a test process
-//! replaces once (`install_os_override`). So each test that builds a program
-//! runs in a child process of its own (`in_child`) and installs the override
-//! for its map file system there.
 
-use crate::support::child::run_test_in_child;
 use crate::support::test_project::test_project_input;
-use crate::support::vfstest::MapFs;
-use std::sync::Arc;
 use ts_goport::frontend::bundled;
 use ts_goport::frontend::compiler::{ProgramInput, ProgramOptions, new_compiler_host};
 use ts_goport::frontend::parser::ParsedSourceFile;
-use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override};
+use ts_goport::frontend::vfs::Fs;
 use ts_goport::prelude::*;
 
-/// Runs `body` in a child process of its own. `module_path` is the
-/// `module_path!()` of the test and `name` its function name.
-pub(crate) fn in_child(module_path: &str, name: &str, body: impl FnOnce() + Send + 'static) {
-    // libtest names have no crate name.
-    let module = module_path.split_once("::").map_or("", |(_, rest)| rest);
-    run_test_in_child(&format!("{module}::{name}"), body);
-}
-
-/// Makes `map_fs` the OS file system and `cwd` the OS current directory of
-/// this process (a child of `in_child`).
-pub(crate) fn install_map_fs(map_fs: &MapFs, cwd: &str) {
-    let shared = map_fs.clone();
-    install_os_override(OsOverride {
-        fs: Arc::new(move || -> Rc<dyn Fs> { shared.fs() }),
-        current_directory: cwd.to_string(),
-    });
+/// Runs `body` on a thread with the compile stack.
+pub(crate) fn on_compile_thread(body: impl FnOnce() + Send + 'static) {
+    let handle = std::thread::Builder::new()
+        .stack_size(ts_goport::program::COMPILE_STACK_BYTES)
+        .spawn(body)
+        .expect("spawn the compile thread");
+    if let Err(payload) = handle.join() {
+        std::panic::resume_unwind(payload);
+    }
 }
 
 /// The library of `new_program`: the bundled one at the checker's language

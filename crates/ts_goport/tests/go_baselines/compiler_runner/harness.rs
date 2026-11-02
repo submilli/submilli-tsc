@@ -4,18 +4,14 @@
 //! configurations, `SkipUnsupportedCompilerOptions`, `EnumerateFiles`).
 //!
 //! PORT: a compilation owns its `Program`s, so `CompileFiles` runs its caller
-//! inside the frame that holds them (`compile_files`'s `body`). The OS override
-//! is for the whole process, so every compilation of one test shares one
-//! `MapFs` (`GLOBAL_FS`): a compilation imports its files into it, and
-//! `CompilationResult::enter` imports the files of that compilation again. A
-//! test process runs one test configuration (see child.rs).
+//! inside the frame that holds them (`compile_files`'s `body`).
 //!
 //! PORT: Go `t.Fatalf` and `t.Skipf` are panics here (`fatal`, `skip`); the
 //! child catches them per subtest.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use ts_goport::baseline::type_symbol::TestFile;
 use ts_goport::frontend::bundled;
@@ -28,7 +24,6 @@ use ts_goport::frontend::tspath::{
     get_encoded_root_length, get_normalized_absolute_path, get_root_length, has_rooted_url_suffix,
     has_trailing_directory_separator, has_url_root,
 };
-use ts_goport::frontend::vfs::{OsOverride, install_os_override};
 use ts_goport::program::{self as tsprogram, CheckerPool, Program};
 
 use crate::support::baseline::{is_merged_layout, test_data_path};
@@ -220,11 +215,6 @@ pub fn compile_files_ex<R>(
     }
 
     let fs = MapFs::from_map(testfs, harness_options.use_case_sensitive_file_names);
-    install_global_fs(
-        &fs,
-        current_directory,
-        harness_options.use_case_sensitive_file_names,
-    );
 
     // ts#64159 (harnessutil.go:208): the base directory is the current
     // directory: the harness has no config file.
@@ -244,7 +234,7 @@ pub fn compile_files_ex<R>(
         tracer_writer,
         Some(tracer_bytes),
     )));
-    let host = create_compiler_host(current_directory, tracer.clone());
+    let host = create_compiler_host(fs.fs(), current_directory, tracer.clone());
     compile_files_with_host(host, config, harness_options, options, |mut result| {
         result.symlinks = symlinks.clone();
         result.trace = tracer.borrow().string();
@@ -512,16 +502,15 @@ fn go_atoi(value: &str) -> Option<i64> {
 
 // Go: harnessutil.go:590 createCompilerHost
 // PORT: Go wraps the map file system in `bundled.WrapFS` and the output
-// recorder. Here the host reads the shared map through bundled; nothing is
-// emitted, so there is nothing to record.
+// recorder. Nothing is emitted here, so there is nothing to record.
 fn create_compiler_host(
+    fs: Rc<dyn Fs>,
     current_directory: &str,
     tracer: Rc<RefCell<TracerForBaselining>>,
 ) -> Rc<dyn CompilerHost> {
-    let fs = bundled::wrap_fs(global_fs().fs());
     new_compiler_host(
         current_directory,
-        fs,
+        bundled::wrap_fs(fs),
         &bundled::lib_path(),
         Some(Rc::new(move |msg: &'static Message, args: Vec<String>| {
             tracer.borrow_mut().trace(msg, args);
@@ -668,30 +657,19 @@ fn get_program_like_diagnostics(
 
 // Go: diagnostics/diagnostics.go:164 NewAdHocMessage, used as
 // `ast.NewCompilerDiagnostic(diagnostics.NewAdHocMessage(message))`.
-// PORT: `ts_goport::diagnostics::Message` has a `u32` code, so the Go code -1 is set
-// on the diagnostic (`Diagnostic.code`, which the baselines print). A
-// diagnostic holds a `&'static Message`, so the message is leaked. Decision
-// (bump A queue #78): this test helper stays out of the shared
-// `ts_goport::diagnostics` module.
-// PORT: the key is "", not the Go "-1", as the port's ad hoc messages
-// (`ast::new_diagnostic_from_text`): a message with code 0 and a key is the
-// Go nil message of a serialized diagnostic (`ast::is_nil_message`), and
-// `Localize` would look "-1" up in the catalog and panic. With "" the
-// baseline prints the text, as Go does.
+// PORT: `ts_goport::diagnostics::Message` has a `u32` code and a static text,
+// so the diagnostic holds the Go code -1 and the text, with the nil message
+// (`new_external_diagnostic`). `Localize` reads the text, and with no source
+// the baseline prints what Go prints.
 fn new_ad_hoc_compiler_diagnostic(message: String) -> Diagnostic {
-    let text: &'static str = Box::leak(message.into_boxed_str());
-    let message: &'static Message = Box::leak(Box::new(Message::new(
-        0,
-        ts_goport::diagnostics::Category::Error,
+    ts_goport::ast::new_external_diagnostic(
+        Node::NIL,
+        TextRange::new(-1, -1),
         "",
-        text,
-        false,
-        false,
-        false,
-    )));
-    let mut diag = ts_goport::ast::new_compiler_diagnostic(message, Vec::new());
-    diag.code = -1;
-    diag
+        ts_goport::diagnostics::Category::Error,
+        -1,
+        &message,
+    )
 }
 
 // Go: harnessutil.go:698 CompilationResult
@@ -718,8 +696,6 @@ pub struct CompilationResult<'a> {
     pub current_directory: String,
     /// Go `Host.FS().CaseSensitivity()`.
     pub use_case_sensitive_file_names: bool,
-    /// The files of the compilation's file system.
-    fs_state: crate::support::vfstest::MapFsState,
 }
 
 // Go: harnessutil.go:724 newCompilationResult
@@ -745,7 +721,6 @@ fn new_compilation_result<'a>(
         trace: String::new(),
         current_directory,
         use_case_sensitive_file_names,
-        fs_state: global_fs().export_state(),
     };
 
     // The inputs in program order.
@@ -765,11 +740,6 @@ impl CompilationResult<'_> {
     // PORT: Go's `GetSourceFile(..).ContentMapper()`, the content-mapped
     // files and `Program.GetContentMapper` (tsgo#4712) went with the content
     // mappers (DEL-001).
-
-    /// Makes the file system of the compilation the shared one.
-    pub fn enter(&self) {
-        global_fs().import_state(self.fs_state.clone());
-    }
 
     /// Go `Program.GetSourceFile(fileName).FileName()`, or `None`.
     pub fn source_file_name(&self, file_name: &str) -> Option<String> {
@@ -795,6 +765,21 @@ impl CompilationResult<'_> {
 
 // PORT: Go `testBuildInfoReader` (harnessutil.go:950) went with the
 // incremental program (DEL-004).
+
+// What Go `NewAdHocMessage` gives a baseline: the text, with the code -1.
+#[test]
+fn an_ad_hoc_diagnostic_has_its_text_and_the_code_minus_one() {
+    let diagnostic = new_ad_hoc_compiler_diagnostic("the text".to_string());
+    assert_eq!(diagnostic.formatted_text(), "the text");
+    assert_eq!(diagnostic.code(), -1);
+    assert_eq!(
+        diagnostic.category(),
+        ts_goport::diagnostics::Category::Error
+    );
+    assert_eq!(diagnostic.source(), "");
+    assert_eq!((diagnostic.pos(), diagnostic.end()), (-1, -1));
+    assert!(diagnostic.file().is_nil());
+}
 
 // Go has no counterpart: its diagnostics hold a `*SourceFile`. A file id means
 // something only with its `Ast`, and two programs can give one file two ids.
@@ -1235,42 +1220,4 @@ fn fail_on_unsupported_compiler_options(options: &TestOptions) -> Option<String>
         return Some(format!("unsupported outFile {}", options.out_file));
     }
     None
-}
-
-// ---------------------------------------------------------------------------
-// The shared file system
-// ---------------------------------------------------------------------------
-
-static GLOBAL_FS: OnceLock<MapFs> = OnceLock::new();
-
-/// The map file system that the OS override shows. The first compilation
-/// makes it and installs the override.
-pub fn global_fs() -> &'static MapFs {
-    GLOBAL_FS
-        .get()
-        .expect("the compiler runner file system is installed by the first compilation")
-}
-
-/// Makes `fs` the files of the shared file system. The first call installs
-/// the OS override with `current_directory`. Every compilation of a test
-/// process has the same current directory and case sensitivity.
-fn install_global_fs(fs: &MapFs, current_directory: &str, use_case_sensitive_file_names: bool) {
-    static INSTALLED: OnceLock<(String, bool)> = OnceLock::new();
-    let first = INSTALLED.get_or_init(|| {
-        let global = MapFs::from_map(
-            BTreeMap::<String, MapFile>::new(),
-            use_case_sensitive_file_names,
-        );
-        assert!(GLOBAL_FS.set(global).is_ok(), "GLOBAL_FS set twice");
-        install_os_override(OsOverride {
-            fs: Arc::new(|| -> Rc<dyn Fs> { global_fs().fs() }),
-            current_directory: current_directory.to_string(),
-        });
-        (current_directory.to_string(), use_case_sensitive_file_names)
-    });
-    assert!(
-        first.0 == current_directory && first.1 == use_case_sensitive_file_names,
-        "compiler runner: one test process has one current directory and case sensitivity"
-    );
-    global_fs().import_state(fs.export_state());
 }

@@ -208,9 +208,8 @@ pub struct Program {
     /// The host's current directory, against which the program's paths are
     /// made (`crate::program::get_current_directory`).
     pub(crate) cwd: String,
-    /// The OS file system's case sensitivity, which the node-side lookups use
-    /// (`crate::program::use_case_sensitive_file_names`).
-    pub(crate) os_use_case_sensitive_file_names: bool,
+    /// Go `caseSensitivity`: the rule of the host's file system.
+    use_case_sensitive_file_names: bool,
     /// The Go `SourceFile` fields that the program sets, for each program
     /// file, by slot (`Ast::file_slot`).
     pub(crate) file_meta: Vec<crate::program::FileProgramMeta>,
@@ -342,7 +341,7 @@ impl Program {
 
     // Go: program.go:265 (*Program).UseCaseSensitiveFileNames
     pub fn use_case_sensitive_file_names(&self) -> bool {
-        self.host().fs().use_case_sensitive_file_names()
+        self.use_case_sensitive_file_names
     }
 
     // Go: program.go:269 (*Program).UsesUriStyleNodeCoreModules
@@ -432,6 +431,7 @@ impl Program {
         // processed first.
         let (processed_files, module_resolution_error) =
             process_all_program_files(&ast, config.clone(), hosts.clone(), factories)?;
+        let use_case_sensitive_file_names = hosts.host.fs().use_case_sensitive_file_names();
         let mut p = Program {
             ast,
             opts: config,
@@ -445,7 +445,7 @@ impl Program {
             package_names: LazyValue::default(),
             has_ts_file: OnceCell::new(),
             cwd: String::new(),
-            os_use_case_sensitive_file_names: false,
+            use_case_sensitive_file_names,
             file_meta: Vec::new(),
             package_json_copies: Default::default(),
             bound_symbols: OnceCell::new(),

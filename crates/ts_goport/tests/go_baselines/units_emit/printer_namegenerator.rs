@@ -1,6 +1,6 @@
 //! Port of internal/printer/namegenerator_test.go.
 
-use super::childprog::{in_child, install_map_fs, new_program_without_library, source_file};
+use super::childprog::{new_program_without_library, on_compile_thread, source_file};
 use crate::support::vfstest::MapFs;
 use ts_goport::prelude::*;
 use ts_goport::program::bind_all;
@@ -26,17 +26,11 @@ fn name_generator<'a>(
 /// binder.BindSourceFile(file)`, then `body(file)`.
 // PORT: the name generator reads the locals of a bound file through its emit
 // context (`is_unique_local_name`). So the file is the one root file
-// `/main.ts` of a program with no lib files, made and bound in a child process
+// `/main.ts` of a program with no lib files, made and bound on a compile thread
 // (see `childprog`), and `body` runs there.
-fn with_bound_file(
-    module_path: &'static str,
-    name: &'static str,
-    text: &'static str,
-    body: impl FnOnce(&Program, Node) + Send + 'static,
-) {
-    in_child(module_path, name, move || {
+fn with_bound_file(text: &'static str, body: impl FnOnce(&Program, Node) + Send + 'static) {
+    on_compile_thread(move || {
         let map_fs = MapFs::from_map([("/main.ts", text)], true);
-        install_map_fs(&map_fs, "/");
         let p = new_program_without_library(map_fs.fs(), "/", &["/main.ts"]);
         bind_all(&p);
         body(&p, source_file(&p, "/main.ts").root);
@@ -309,105 +303,85 @@ fn unique_private_name_scoped() {
 // Go: printer/namegenerator_test.go:254 TestGeneratedNameForIdentifier1
 #[test]
 fn generated_name_for_identifier1() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_identifier1",
-        "function f() {}",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("function f() {}", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).name(ast);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0).name(ast);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("f_1", text1);
-        },
-    );
+        assert_eq!("f_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:271 TestGeneratedNameForIdentifier2
 #[test]
 fn generated_name_for_identifier2() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_identifier2",
-        "function f() {}",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("function f() {}", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).name(ast);
-            let name1 = ec.factory().new_generated_name_for_node_ex(
-                n,
-                AutoGenerateOptions {
-                    prefix: "a".into(),
-                    suffix: "b".into(),
-                    ..Default::default()
-                },
-            );
+        let n = file.statements(ast).get(0).name(ast);
+        let name1 = ec.factory().new_generated_name_for_node_ex(
+            n,
+            AutoGenerateOptions {
+                prefix: "a".into(),
+                suffix: "b".into(),
+                ..Default::default()
+            },
+        );
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("afb", text1);
-        },
-    );
+        assert_eq!("afb", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:291 TestGeneratedNameForIdentifier3
 #[test]
 fn generated_name_for_identifier3() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_identifier3",
-        "function f() {}",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("function f() {}", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).name(ast);
-            let name1 = ec.factory().new_generated_name_for_node_ex(
-                n,
-                AutoGenerateOptions {
-                    prefix: "a".into(),
-                    suffix: "b".into(),
-                    ..Default::default()
-                },
-            );
-            let name2 = ec.factory().new_generated_name_for_node(name1);
+        let n = file.statements(ast).get(0).name(ast);
+        let name1 = ec.factory().new_generated_name_for_node_ex(
+            n,
+            AutoGenerateOptions {
+                prefix: "a".into(),
+                suffix: "b".into(),
+                ..Default::default()
+            },
+        );
+        let name2 = ec.factory().new_generated_name_for_node(name1);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name2);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name2);
 
-            assert_eq!("afb_1", text1);
-        },
-    );
+        assert_eq!("afb_1", text1);
+    });
 }
 
 // namespace reuses name if it does not collide with locals
 // Go: printer/namegenerator_test.go:313 TestGeneratedNameForNamespace1
 #[test]
 fn generated_name_for_namespace1() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_namespace1",
-        "namespace foo { }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("namespace foo { }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let ns1 = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(ns1);
+        let ns1 = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(ns1);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("foo", text1);
-        },
-    );
+        assert_eq!("foo", text1);
+    });
 }
 
 // PORT: no Go test. An emit context with no program has no locals to collide
@@ -415,44 +389,34 @@ fn generated_name_for_namespace1() {
 // symbols.
 #[test]
 fn generated_name_with_no_symbols_has_no_locals() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_with_no_symbols_has_no_locals",
-        "namespace foo { var foo; }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context(ast);
+    with_bound_file("namespace foo { var foo; }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context(ast);
 
-            let ns = file.statements(ast).get(0);
-            let name = ec.factory().new_generated_name_for_node(ns);
+        let ns = file.statements(ast).get(0);
+        let name = ec.factory().new_generated_name_for_node(ns);
 
-            let mut g = name_generator(ast, &ec, true);
-            assert_eq!("foo", g.generate_name(name));
-        },
-    );
+        let mut g = name_generator(ast, &ec, true);
+        assert_eq!("foo", g.generate_name(name));
+    });
 }
 
 // namespace uses generated name if it collides with locals
 // Go: printer/namegenerator_test.go:331 TestGeneratedNameForNamespace2
 #[test]
 fn generated_name_for_namespace2() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_namespace2",
-        "namespace foo { var foo; }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("namespace foo { var foo; }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let ns1 = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(ns1);
+        let ns1 = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(ns1);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("foo_1", text1);
-        },
-    );
+        assert_eq!("foo_1", text1);
+    });
 }
 
 // avoids collisions when unscoped
@@ -460,8 +424,6 @@ fn generated_name_for_namespace2() {
 #[test]
 fn generated_name_for_namespace3() {
     with_bound_file(
-        module_path!(),
-        "generated_name_for_namespace3",
         "namespace ns1 { namespace foo { var foo; } } namespace ns2 { namespace foo { var foo; } }",
         |p, file| {
             let ast = p.ast();
@@ -487,8 +449,6 @@ fn generated_name_for_namespace3() {
 #[test]
 fn generated_name_for_namespace4() {
     with_bound_file(
-        module_path!(),
-        "generated_name_for_namespace4",
         "namespace ns1 { namespace foo { var foo; } } namespace ns2 { namespace foo { var foo; } }",
         |p, file| {
             let ast = p.ast();
@@ -518,313 +478,243 @@ fn generated_name_for_namespace4() {
 // Go: printer/namegenerator_test.go:398 TestGeneratedNameForNodeCached
 #[test]
 fn generated_name_for_node_cached() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_node_cached",
-        "namespace foo { var foo; }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("namespace foo { var foo; }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let ns1 = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(ns1);
-            let name2 = ec.factory().new_generated_name_for_node(ns1);
+        let ns1 = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(ns1);
+        let name2 = ec.factory().new_generated_name_for_node(ns1);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
-            let text2 = g.generate_name(name2);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
+        let text2 = g.generate_name(name2);
 
-            assert_eq!("foo_1", text1);
-            assert_eq!("foo_1", text2);
-        },
-    );
+        assert_eq!("foo_1", text1);
+        assert_eq!("foo_1", text2);
+    });
 }
 
 // Go: printer/namegenerator_test.go:418 TestGeneratedNameForImport
 #[test]
 fn generated_name_for_import() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_import",
-        "import * as foo from 'foo'",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("import * as foo from 'foo'", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("foo_1", text1);
-        },
-    );
+        assert_eq!("foo_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:435 TestGeneratedNameForExport
 #[test]
 fn generated_name_for_export() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_export",
-        "export * as foo from 'foo'",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("export * as foo from 'foo'", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("foo_1", text1);
-        },
-    );
+        assert_eq!("foo_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:452 TestGeneratedNameForFunctionDeclaration1
 #[test]
 fn generated_name_for_function_declaration1() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_function_declaration1",
-        "export function f() {}",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("export function f() {}", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("f_1", text1);
-        },
-    );
+        assert_eq!("f_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:469 TestGeneratedNameForFunctionDeclaration2
 #[test]
 fn generated_name_for_function_declaration2() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_function_declaration2",
-        "export default function () {}",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("export default function () {}", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("default_1", text1);
-        },
-    );
+        assert_eq!("default_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:486 TestGeneratedNameForClassDeclaration1
 #[test]
 fn generated_name_for_class_declaration1() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_class_declaration1",
-        "export class C {}",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("export class C {}", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("C_1", text1);
-        },
-    );
+        assert_eq!("C_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:503 TestGeneratedNameForClassDeclaration2
 #[test]
 fn generated_name_for_class_declaration2() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_class_declaration2",
-        "export default class {}",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("export default class {}", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("default_1", text1);
-        },
-    );
+        assert_eq!("default_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:520 TestGeneratedNameForExportAssignment
 #[test]
 fn generated_name_for_export_assignment() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_export_assignment",
-        "export default 0",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("export default 0", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("default_1", text1);
-        },
-    );
+        assert_eq!("default_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:537 TestGeneratedNameForClassExpression
 #[test]
 fn generated_name_for_class_expression() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_class_expression",
-        "(class {})",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("(class {})", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).expression(ast).expression(ast);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0).expression(ast).expression(ast);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("class_1", text1);
-        },
-    );
+        assert_eq!("class_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:554 TestGeneratedNameForMethod1
 #[test]
 fn generated_name_for_method1() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_method1",
-        "class C { m() {} }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("class C { m() {} }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).members(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0).members(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("m_1", text1);
-        },
-    );
+        assert_eq!("m_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:571 TestGeneratedNameForMethod2
 #[test]
 fn generated_name_for_method2() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_method2",
-        "class C { 0() {} }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("class C { 0() {} }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).members(ast).get(0);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0).members(ast).get(0);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("_a", text1);
-        },
-    );
+        assert_eq!("_a", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:588 TestGeneratedPrivateNameForMethod
 #[test]
 fn generated_private_name_for_method() {
-    with_bound_file(
-        module_path!(),
-        "generated_private_name_for_method",
-        "class C { m() {} }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("class C { m() {} }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).members(ast).get(0);
-            let name1 = ec.factory().new_generated_private_name_for_node(n);
+        let n = file.statements(ast).get(0).members(ast).get(0);
+        let name1 = ec.factory().new_generated_private_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("#m_1", text1);
-        },
-    );
+        assert_eq!("#m_1", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:605 TestGeneratedNameForComputedPropertyName
 #[test]
 fn generated_name_for_computed_property_name() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_computed_property_name",
-        "class C { [x] }",
-        |p, file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("class C { [x] }", |p, file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = file.statements(ast).get(0).members(ast).get(0).name(ast);
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = file.statements(ast).get(0).members(ast).get(0).name(ast);
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("_a", text1);
-        },
-    );
+        assert_eq!("_a", text1);
+    });
 }
 
 // Go: printer/namegenerator_test.go:622 TestGeneratedNameForOther
 #[test]
 fn generated_name_for_other() {
-    with_bound_file(
-        module_path!(),
-        "generated_name_for_other",
-        "class C { [x] }",
-        |p, _file| {
-            let ast = p.ast();
-            let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
+    with_bound_file("class C { [x] }", |p, _file| {
+        let ast = p.ast();
+        let ec = new_emit_context_with_symbols(ast, bound_symbols(p));
 
-            let n = ec.factory().new_object_literal_expression(
-                ec.factory().new_node_list(&[]),
-                false, /*multiLine*/
-            );
-            let name1 = ec.factory().new_generated_name_for_node(n);
+        let n = ec.factory().new_object_literal_expression(
+            ec.factory().new_node_list(&[]),
+            false, /*multiLine*/
+        );
+        let name1 = ec.factory().new_generated_name_for_node(n);
 
-            let mut g = name_generator(ast, &ec, true);
-            let text1 = g.generate_name(name1);
+        let mut g = name_generator(ast, &ec, true);
+        let text1 = g.generate_name(name1);
 
-            assert_eq!("_a", text1);
-        },
-    );
+        assert_eq!("_a", text1);
+    });
 }

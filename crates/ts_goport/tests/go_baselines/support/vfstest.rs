@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::rc::Rc;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use ts_goport::frontend::tspath::{
     get_canonical_file_name, is_rooted_disk_path, normalize_path, path_is_absolute,
@@ -727,8 +727,6 @@ impl MapFs {
     }
 
     /// The `iovfs` view (Go `FromMap` result).
-    // PORT: the case flag is read now; `import_state` does not change a view
-    // made before it.
     pub fn io_vfs(&self) -> IoVfs {
         iovfs::from(Arc::new(self.clone()), self.use_case_sensitive_file_names())
     }
@@ -930,106 +928,6 @@ impl MapFs {
         let m = self.read();
         let canonical = m.get_canonical_path(path);
         m.m.get(&canonical).map(|file_info| file_info.file.clone())
-    }
-
-    /// The whole map as plain data, for the child process protocol.
-    pub fn export_state(&self) -> MapFsState {
-        let m = self.read();
-        MapFsState {
-            use_case_sensitive_file_names: m.use_case_sensitive_file_names,
-            files: m
-                .m
-                .iter()
-                .map(|(canonical, entry)| {
-                    let sys = entry.sys.clone().unwrap_or_default();
-                    MapFsStateFile {
-                        canonical: canonical.clone(),
-                        data: entry.file.data.clone(),
-                        mode: entry.file.mode.0,
-                        mod_time: entry.file.mod_time,
-                        realpath: sys.realpath,
-                        sys_original: sys.original,
-                    }
-                })
-                .collect(),
-            symlinks: m
-                .symlinks
-                .iter()
-                .map(|(from, to)| (from.clone(), to.clone()))
-                .collect(),
-        }
-    }
-
-    /// Replaces the whole map with `state` (see `export_state`). The clock
-    /// stays.
-    pub fn import_state(&self, state: MapFsState) {
-        let mut m = self.write();
-        m.use_case_sensitive_file_names = state.use_case_sensitive_file_names;
-        m.m = state
-            .files
-            .into_iter()
-            .map(|file| {
-                (
-                    file.canonical,
-                    FsEntry {
-                        file: MapFile {
-                            data: file.data,
-                            mode: FileMode(file.mode),
-                            mod_time: file.mod_time,
-                        },
-                        sys: Some(Sys {
-                            original: file.sys_original,
-                            realpath: file.realpath,
-                        }),
-                    },
-                )
-            })
-            .collect();
-        m.symlinks = state.symlinks.into_iter().collect();
-    }
-}
-
-/// The state of a `MapFs` as plain data (see `MapFs::export_state`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MapFsState {
-    pub use_case_sensitive_file_names: bool,
-    /// Sorted by `canonical`.
-    pub files: Vec<MapFsStateFile>,
-    /// Canonical symlink path and canonical target, sorted by path.
-    pub symlinks: Vec<(String, String)>,
-}
-
-/// One map entry of a `MapFsState`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MapFsStateFile {
-    /// The map key (Go `canonicalPath`, without the leading '/').
-    pub canonical: String,
-    /// The Go bytes.
-    pub data: Vec<u8>,
-    /// Go `fs.FileMode` bits.
-    pub mode: u32,
-    /// `None` is the Go zero time. See `unix_nanos` and `from_unix_nanos`.
-    pub mod_time: Option<SystemTime>,
-    /// Go `sys.realpath`.
-    pub realpath: String,
-    /// Go `sys.original`.
-    pub sys_original: Option<i64>,
-}
-
-/// Go `t.UnixNano()` of a time, for the child process protocol.
-pub fn unix_nanos(t: SystemTime) -> i64 {
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => d.as_nanos() as i64,
-        Err(err) => -(err.duration().as_nanos() as i64),
-    }
-}
-
-/// Go `time.Unix(0, nanos)`.
-pub fn from_unix_nanos(nanos: i64) -> SystemTime {
-    if nanos >= 0 {
-        UNIX_EPOCH + Duration::from_nanos(nanos as u64)
-    } else {
-        UNIX_EPOCH - Duration::from_nanos(nanos.unsigned_abs())
     }
 }
 

@@ -687,19 +687,9 @@ fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
 }
 
 // Go `ast.NewCompilerDiagnostic(diagnostics.NewAdHocMessage(message))`.
-// PORT: as `compiler_runner::harness::new_ad_hoc_compiler_diagnostic`: a
-// `ts_goport::diagnostics::Message` code is a `u32`, so the Go code -1 is set on the
-// diagnostic, and the message is leaked.
-fn new_ad_hoc_compiler_diagnostic(text: &'static str) -> Diagnostic {
-    let message: &'static Message = Box::leak(Box::new(Message::new(
-        0,
-        ts_goport::diagnostics::Category::Error,
-        "-1",
-        text,
-        false,
-        false,
-        false,
-    )));
+// PORT: a `ts_goport::diagnostics::Message` code is a `u32`, so the Go code -1
+// is set on the diagnostic.
+fn new_ad_hoc_compiler_diagnostic(message: &'static Message) -> Diagnostic {
     let mut diagnostic = new_compiler_diagnostic(message, Vec::new());
     diagnostic.code = -1;
     diagnostic
@@ -710,8 +700,26 @@ fn new_ad_hoc_compiler_diagnostic(text: &'static str) -> Diagnostic {
 fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
     let ast = &Ast::new();
     let mut collection = DiagnosticsCollection::default();
-    let first = new_ad_hoc_compiler_diagnostic("first");
-    let second = new_ad_hoc_compiler_diagnostic("second");
+    static FIRST: Message = Message::new(
+        0,
+        ts_goport::diagnostics::Category::Error,
+        "-1",
+        "first",
+        false,
+        false,
+        false,
+    );
+    static SECOND: Message = Message::new(
+        0,
+        ts_goport::diagnostics::Category::Error,
+        "-1",
+        "second",
+        false,
+        false,
+        false,
+    );
+    let first = new_ad_hoc_compiler_diagnostic(&FIRST);
+    let second = new_ad_hoc_compiler_diagnostic(&SECOND);
 
     collection.add(ast, first);
     collection.add(ast, second);

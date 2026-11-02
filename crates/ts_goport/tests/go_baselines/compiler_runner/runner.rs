@@ -3,7 +3,7 @@
 //!
 //! PORT: Go runs each test configuration as a parallel subtest in one
 //! process. Here each configuration runs in a child process of its own
-//! (child.rs), because a program and the OS override are process state.
+//! (child.rs), so a crash stays in its configuration.
 //! `run_single_config_test` is the child side: it runs the Go subtests in
 //! Go order and reports each one (`Report`).
 
@@ -251,8 +251,7 @@ pub struct CompilerFileBasedTest {
 }
 
 /// Go `osvfs.FS().ReadFile(filename)`: the port form text, with a UTF-8
-/// byte order mark removed and UTF-16 decoded. Call it before the OS
-/// override is installed.
+/// byte order mark removed and UTF-16 decoded.
 pub fn read_test_file(filename: &str) -> String {
     let (content, ok) = ts_goport::frontend::vfs::osvfs_fs().read_file(filename);
     if !ok {
@@ -502,7 +501,6 @@ impl CompilerTest<'_> {
                 self.filename
             ),
             || {
-                self.result.enter();
                 let files: Vec<TestFile> = self
                     .to_be_compiled
                     .iter()
@@ -550,7 +548,6 @@ impl CompilerTest<'_> {
         if no_types_and_symbols {
             return;
         }
-        self.result.enter();
         let all_files: Vec<TestFile> = self
             .to_be_compiled
             .iter()
@@ -630,7 +627,6 @@ impl CompilerTest<'_> {
     // Go: compiler_runner.go:529 verifyUnionOrdering
     pub fn verify_union_ordering(&self, report: Report<'_>) {
         run_subtest(report, "unionordering", "Panic on union ordering", || {
-            self.result.enter();
             let failures: Vec<String> = tsprogram::for_each_checker_parallel(
                 &mut self.result.pool.borrow_mut(),
                 |_, checker| check_union_ordering(checker),
@@ -653,7 +649,6 @@ impl CompilerTest<'_> {
             "parentpointers",
             "Panic on source file parent pointers",
             || {
-                self.result.enter();
                 let program = self.result.program;
                 let ast = program.ast();
                 for f in tsprogram::source_files(program) {

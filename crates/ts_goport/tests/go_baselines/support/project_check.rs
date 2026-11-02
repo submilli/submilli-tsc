@@ -5,8 +5,8 @@
 //! through the library calls `tsc` made.
 //!
 //! The child (this test binary again, test `__project_check_child`)
-//! installs the osvfs override for the map file system, parses the command
-//! line and the config (Go `execute/tsc.go` `tscCompilation`), makes the
+//! makes the map file system, parses the command line and the config (Go
+//! `execute/tsc.go` `tscCompilation`), makes the
 //! program (`Program::load`, Go `compiler.NewProgram`),
 //! collects its diagnostics as Go `EmitFilesAndReportErrors` does
 //! (`GetDiagnosticsOfAnyProgram`, then the emit's, sorted and deduplicated)
@@ -15,7 +15,8 @@
 //! lines when that option is set. It also reads the `--extendedDiagnostics`
 //! counts of the program (`Symbols`, `Types`, `Instantiations`).
 //!
-//! A child process per check: the OS override is for the process.
+//! A child process per check, as `tsc` was one: a check `on_disk` runs in a
+//! directory of its own.
 //!
 //! A check `on_disk` runs in a real directory instead, as `tsgo` ran there:
 //! the OS file system with the bundled libs (Go `osSys`), the directory as
@@ -29,7 +30,6 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ts_goport::diagnostics::Category;
@@ -41,7 +41,7 @@ use ts_goport::frontend::diagnosticwriter::{
     FormattingOptions, Writer, write_format_diagnostics_to,
 };
 use ts_goport::frontend::tspath::{ComparePathsOptions, combine_paths, normalize_path};
-use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override, os_current_dir, osvfs_fs};
+use ts_goport::frontend::vfs::{Fs, os_current_dir, osvfs_fs};
 use ts_goport::program::{self as tsprogram, CheckerPool, Program};
 
 use crate::support::directives::{Value, get_directive};
@@ -229,8 +229,7 @@ fn check_in_process(check: &ProjectCheck) -> CheckResult {
     run_check(check, fs, cwd, &lib_path)
 }
 
-/// The map file system of `check` with the test libraries, installed as
-/// the OS override of this process.
+/// The map file system of `check` with the test libraries.
 fn map_fs_of(check: &ProjectCheck) -> Rc<dyn Fs> {
     let mut files: Vec<(String, MapFile)> = check
         .files
@@ -247,13 +246,7 @@ fn map_fs_of(check: &ProjectCheck) -> Rc<dyn Fs> {
             files.push((path, MapFile::from(lib_text.as_str())));
         }
     }
-    let map_fs = MapFs::from_map(files, true);
-    let shared = map_fs.clone();
-    install_os_override(OsOverride {
-        fs: Arc::new(move || -> Rc<dyn Fs> { shared.fs() }),
-        current_directory: check.cwd.clone(),
-    });
-    map_fs.fs()
+    MapFs::from_map(files, true).fs()
 }
 
 /// The command line of a check: `-p <config>`, and options for the config's.

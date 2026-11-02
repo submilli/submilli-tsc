@@ -4,12 +4,12 @@
 //! benchmarks are not ported; internal/checker/tracer_test.go went with
 //! tracing (DEL-004).
 //!
-//! Each test builds a program, so it runs in a child process of its own
+//! Each test builds a program, so it runs on a compile thread
 //! (see `childprog`).
 
 use super::Subtests;
 use super::childprog::{
-    in_child, install_map_fs, new_program, new_program_of_project, new_program_without_library,
+    new_program, new_program_of_project, new_program_without_library, on_compile_thread,
     source_file,
 };
 use crate::support::vfstest::{MapFile, MapFs};
@@ -200,18 +200,16 @@ const PROGRAM_TEST_CASES: &[ProgramTest] = &[
 ];
 
 // Go: compiler/program_test.go:446 TestProgram
-// PORT: the Go subtests run on one map file system each. Here they run in
-// one child process with one map file system (the OS override is set once
-// per process); each subtest writes its files over the previous ones, and
-// every case writes the same eleven file names.
+// PORT: the Go subtests run on one map file system each. Here they share one:
+// each subtest writes its files over the previous ones, and every case writes
+// the same eleven file names.
 #[test]
 fn test_program() {
-    in_child(module_path!(), "test_program", || {
+    on_compile_thread(|| {
         let map_fs = MapFs::from_map(
             Vec::<(String, MapFile)>::new(),
             false, /*useCaseSensitiveFileNames*/
         );
-        install_map_fs(&map_fs, "c:/dev/src");
         let lib_prefix = format!("{}/", bundled::lib_path());
         let mut t = Subtests::new("TestProgram");
         for &(test_name, files) in PROGRAM_TEST_CASES {
@@ -256,36 +254,58 @@ fn test_program() {
 
 // Go: compiler/checkerpool_test.go:12 TestGetSourceFileForResolvedModuleUsesResolvedPath
 // (ts#64159). PORT: Go makes a `Program` with only `filesByPath`; the port
-// loads a program of the file, so the test runs in a child process.
+// loads a program of the file.
 #[test]
 fn test_get_source_file_for_resolved_module_uses_resolved_path() {
-    in_child(
-        module_path!(),
-        "test_get_source_file_for_resolved_module_uses_resolved_path",
-        || {
-            let map_fs = MapFs::from_map(
-                Vec::<(String, MapFile)>::new(),
-                true, /*useCaseSensitiveFileNames*/
-            );
-            install_map_fs(&map_fs, "/");
-            let _ = map_fs
-                .fs()
-                .write_file("/resolved.ts", "export const x = 1;\n");
-            let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
-            let resolved = ts_goport::program::ResolvedModule {
-                resolved_file_name: "/different.ts".to_string(),
-                resolved_path: ts_goport::frontend::tspath::Path("/resolved.ts".to_string()),
-                ..Default::default()
-            };
-            let got = program.get_source_file_for_resolved_module(&resolved);
-            assert!(
-                got.as_ref()
-                    .is_some_and(|file| file.parse_options.file_name == "/resolved.ts"),
-                "GetSourceFileForResolvedModule() = {:?}, want /resolved.ts",
-                got.map(|file| file.parse_options.file_name.clone())
-            );
-        },
-    );
+    on_compile_thread(|| {
+        let map_fs = MapFs::from_map(
+            Vec::<(String, MapFile)>::new(),
+            true, /*useCaseSensitiveFileNames*/
+        );
+        let _ = map_fs
+            .fs()
+            .write_file("/resolved.ts", "export const x = 1;\n");
+        let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
+        let resolved = ts_goport::program::ResolvedModule {
+            resolved_file_name: "/different.ts".to_string(),
+            resolved_path: ts_goport::frontend::tspath::Path("/resolved.ts".to_string()),
+            ..Default::default()
+        };
+        let got = program.get_source_file_for_resolved_module(&resolved);
+        assert!(
+            got.as_ref()
+                .is_some_and(|file| file.parse_options.file_name == "/resolved.ts"),
+            "GetSourceFileForResolvedModule() = {:?}, want /resolved.ts",
+            got.map(|file| file.parse_options.file_name.clone())
+        );
+    });
+}
+
+// PORT: no Go test. A program takes its case rule from the file system of its
+// host, whatever the OS says and whatever else the process holds (ARC-005).
+#[test]
+fn test_a_program_takes_the_case_rule_of_its_host() {
+    on_compile_thread(|| {
+        let program_of = |case_sensitive: bool| {
+            let map_fs = MapFs::from_map([("/A.ts", "export {};\n")], case_sensitive);
+            new_program_without_library(map_fs.fs(), "/", &["/A.ts"])
+        };
+        let path_of = |program: &Program| {
+            let ast = program.ast();
+            let files = ts_goport::program::source_files(program);
+            ts_goport::ast::source_file_info(ast, files[0]).path.clone()
+        };
+        let sensitive = program_of(true);
+        let insensitive = program_of(false);
+        assert!(ts_goport::program::use_case_sensitive_file_names(
+            &sensitive
+        ));
+        assert!(!ts_goport::program::use_case_sensitive_file_names(
+            &insensitive
+        ));
+        assert_eq!(path_of(&sensitive), "/A.ts");
+        assert_eq!(path_of(&insensitive), "/a.ts");
+    });
 }
 
 // PORT: no Go test. Go program.go:2111 looks up `ResolvedPath` as it is,
@@ -293,81 +313,71 @@ fn test_get_source_file_for_resolved_module_uses_resolved_path() {
 // resolver makes such a resolution). The port did a `to_path` of the name.
 #[test]
 fn test_get_source_file_for_resolved_module_empty_path_misses() {
-    in_child(
-        module_path!(),
-        "test_get_source_file_for_resolved_module_empty_path_misses",
-        || {
-            let map_fs = MapFs::from_map(
-                Vec::<(String, MapFile)>::new(),
-                true, /*useCaseSensitiveFileNames*/
-            );
-            install_map_fs(&map_fs, "/");
-            let _ = map_fs
-                .fs()
-                .write_file("/resolved.ts", "export const x = 1;\n");
-            let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
-            let resolved = ts_goport::program::ResolvedModule {
-                resolved_file_name: "/resolved.ts".to_string(),
-                ..Default::default()
-            };
-            let got = program.get_source_file_for_resolved_module(&resolved);
-            assert!(
-                got.is_none(),
-                "GetSourceFileForResolvedModule() = {:?}, want nil",
-                got.map(|file| file.parse_options.file_name.clone())
-            );
-        },
-    );
+    on_compile_thread(|| {
+        let map_fs = MapFs::from_map(
+            Vec::<(String, MapFile)>::new(),
+            true, /*useCaseSensitiveFileNames*/
+        );
+        let _ = map_fs
+            .fs()
+            .write_file("/resolved.ts", "export const x = 1;\n");
+        let program = new_program_without_library(map_fs.fs(), "/", &["/resolved.ts"]);
+        let resolved = ts_goport::program::ResolvedModule {
+            resolved_file_name: "/resolved.ts".to_string(),
+            ..Default::default()
+        };
+        let got = program.get_source_file_for_resolved_module(&resolved);
+        assert!(
+            got.is_none(),
+            "GetSourceFileForResolvedModule() = {:?}, want nil",
+            got.map(|file| file.parse_options.file_name.clone())
+        );
+    });
 }
 
 // Go: compiler/program_test.go:540 TestIncludeProcessorDiagnosticsWithMissingFileCasing
 #[test]
 fn test_include_processor_diagnostics_with_missing_file_casing() {
-    in_child(
-        module_path!(),
-        "test_include_processor_diagnostics_with_missing_file_casing",
-        || {
-            // Use case-sensitive file names so that /src/MyFile.ts and /src/myFile.ts
-            // have different canonical paths but the same lower-case path, triggering
-            // file casing diagnostics in the include processor.
-            let map_fs = MapFs::from_map(
-                Vec::<(String, MapFile)>::new(),
-                true, /*useCaseSensitiveFileNames*/
+    on_compile_thread(|| {
+        // Use case-sensitive file names so that /src/MyFile.ts and /src/myFile.ts
+        // have different canonical paths but the same lower-case path, triggering
+        // file casing diagnostics in the include processor.
+        let map_fs = MapFs::from_map(
+            Vec::<(String, MapFile)>::new(),
+            true, /*useCaseSensitiveFileNames*/
+        );
+
+        // Only create the lowercase version; /src/MyFile.ts does not exist.
+        let _ = map_fs
+            .fs()
+            .write_file("/src/myFile.ts", "export const y = 2;");
+
+        // List both casings as root files. The first one (/src/MyFile.ts) will fail
+        // to load because it does not exist on the case-sensitive filesystem.
+        let program = new_program(
+            map_fs.fs(),
+            "/",
+            &["/src/MyFile.ts", "/src/myFile.ts"],
+            CompilerOptions {
+                skip_default_lib_check: Tristate::True,
+                ..Default::default()
+            },
+        );
+
+        // GetProgramDiagnostics triggers getDiagnostics which processes all
+        // include processor diagnostics including the casing diagnostic whose
+        // file path points to the missing /src/MyFile.ts. Before the fix this
+        // panicked with a nil pointer dereference.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            get_program_diagnostics(&program)
+        }));
+        if let Err(payload) = result {
+            panic!(
+                "assertion failed: error is not nil: panic: {}",
+                crate::support::subtests::panic_message(payload.as_ref())
             );
-            install_map_fs(&map_fs, "/");
-
-            // Only create the lowercase version; /src/MyFile.ts does not exist.
-            let _ = map_fs
-                .fs()
-                .write_file("/src/myFile.ts", "export const y = 2;");
-
-            // List both casings as root files. The first one (/src/MyFile.ts) will fail
-            // to load because it does not exist on the case-sensitive filesystem.
-            let program = new_program(
-                map_fs.fs(),
-                "/",
-                &["/src/MyFile.ts", "/src/myFile.ts"],
-                CompilerOptions {
-                    skip_default_lib_check: Tristate::True,
-                    ..Default::default()
-                },
-            );
-
-            // GetProgramDiagnostics triggers getDiagnostics which processes all
-            // include processor diagnostics including the casing diagnostic whose
-            // file path points to the missing /src/MyFile.ts. Before the fix this
-            // panicked with a nil pointer dereference.
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                get_program_diagnostics(&program)
-            }));
-            if let Err(payload) = result {
-                panic!(
-                    "assertion failed: error is not nil: panic: {}",
-                    crate::support::subtests::panic_message(payload.as_ref())
-                );
-            }
-        },
-    );
+        }
+    });
 }
 
 /// `collectPackageNames` looks up the package scope of the directory of each
@@ -379,73 +389,68 @@ fn test_include_processor_diagnostics_with_missing_file_casing() {
 // PORT: no Go counterpart.
 #[test]
 fn test_collect_package_names_looks_up_the_scope_of_the_file_directory() {
-    in_child(
-        module_path!(),
-        "test_collect_package_names_looks_up_the_scope_of_the_file_directory",
-        || {
-            let map_fs = MapFs::from_map(
-                Vec::<(String, MapFile)>::new(),
-                true, /*useCaseSensitiveFileNames*/
-            );
-            install_map_fs(&map_fs, "/src");
-            for (file_name, contents) in [
-                (
-                    "/src/index.ts",
-                    "import { x } from \"pkg\";\nimport { y } from \"pkg/sub\";\n",
-                ),
-                (
-                    "/src/node_modules/pkg/package.json",
-                    r#"{"name":"pkg","types":"index.d.ts"}"#,
-                ),
-                (
-                    "/src/node_modules/pkg/index.d.ts",
-                    "export declare const x: number;\n",
-                ),
-                (
-                    "/src/node_modules/pkg/sub.d.ts",
-                    "export declare const y: number;\n",
-                ),
-            ] {
-                let _ = map_fs.fs().write_file(file_name, contents);
-            }
-            let recording = Rc::new(Cell::new(false));
-            let calls: Rc<RefCell<Vec<String>>> = Rc::default();
-            let fs = {
-                let inner = map_fs.fs();
-                let recording = Rc::clone(&recording);
-                let calls = Rc::clone(&calls);
-                wrapvfs_wrap(
-                    map_fs.fs(),
-                    Replacements {
-                        directory_exists: Some(Box::new(move |path: &str| {
-                            if recording.get() {
-                                calls.borrow_mut().push(path.to_string());
-                            }
-                            inner.directory_exists(path)
-                        })),
-                        ..Default::default()
-                    },
-                )
-            };
-            let program = new_program(fs, "/src", &["/src/index.ts"], CompilerOptions::default());
-            let ast = program.ast();
+    on_compile_thread(|| {
+        let map_fs = MapFs::from_map(
+            Vec::<(String, MapFile)>::new(),
+            true, /*useCaseSensitiveFileNames*/
+        );
+        for (file_name, contents) in [
+            (
+                "/src/index.ts",
+                "import { x } from \"pkg\";\nimport { y } from \"pkg/sub\";\n",
+            ),
+            (
+                "/src/node_modules/pkg/package.json",
+                r#"{"name":"pkg","types":"index.d.ts"}"#,
+            ),
+            (
+                "/src/node_modules/pkg/index.d.ts",
+                "export declare const x: number;\n",
+            ),
+            (
+                "/src/node_modules/pkg/sub.d.ts",
+                "export declare const y: number;\n",
+            ),
+        ] {
+            let _ = map_fs.fs().write_file(file_name, contents);
+        }
+        let recording = Rc::new(Cell::new(false));
+        let calls: Rc<RefCell<Vec<String>>> = Rc::default();
+        let fs = {
+            let inner = map_fs.fs();
+            let recording = Rc::clone(&recording);
+            let calls = Rc::clone(&calls);
+            wrapvfs_wrap(
+                map_fs.fs(),
+                Replacements {
+                    directory_exists: Some(Box::new(move |path: &str| {
+                        if recording.get() {
+                            calls.borrow_mut().push(path.to_string());
+                        }
+                        inner.directory_exists(path)
+                    })),
+                    ..Default::default()
+                },
+            )
+        };
+        let program = new_program(fs, "/src", &["/src/index.ts"], CompilerOptions::default());
+        let ast = program.ast();
 
-            recording.set(true);
-            assert!(program.resolved_package_names(ast).contains("pkg"));
-            assert!(program.deep_import_package_names(ast).contains("pkg"));
-            let calls = calls.borrow();
-            assert!(
-                !calls.iter().any(|path| path.ends_with(".d.ts")),
-                "directoryExists of a resolved file: {calls:?}"
-            );
-        },
-    );
+        recording.set(true);
+        assert!(program.resolved_package_names(ast).contains("pkg"));
+        assert!(program.deep_import_package_names(ast).contains("pkg"));
+        let calls = calls.borrow();
+        assert!(
+            !calls.iter().any(|path| path.ends_with(".d.ts")),
+            "directoryExists of a resolved file: {calls:?}"
+        );
+    });
 }
 
 // Go: checker/checker_test.go:22 TestGetSymbolAtLocation
 #[test]
 fn test_get_symbol_at_location() {
-    in_child(module_path!(), "test_get_symbol_at_location", || {
+    on_compile_thread(|| {
         let content = "interface Foo {
   bar: string;
 }
@@ -466,7 +471,6 @@ foo.bar;";
             ],
             false, /*useCaseSensitiveFileNames*/
         );
-        install_map_fs(&map_fs, "/");
         let cd = "/";
         let p = new_program_of_project(map_fs.fs(), cd, "/tsconfig.json");
         let ast = p.ast();
@@ -502,35 +506,30 @@ foo.bar;";
 // "'Foo' is declared but its value is never read".
 #[test]
 fn test_lazy_js_doc_link_marks_its_target_used() {
-    in_child(
-        module_path!(),
-        "test_lazy_js_doc_link_marks_its_target_used",
-        || {
-            let map_fs = MapFs::from_map(
-                [
-                    (
-                        "/a.ts",
-                        "import { Foo } from \"./foo\";\nf();\n/** @deprecated {@link\u{C}Foo} */\nexport function f() {}\n",
-                    ),
-                    ("/foo.ts", "export class Foo {}\n"),
-                    (
-                        "/tsconfig.json",
-                        r#"{"compilerOptions":{"strict":true,"noUnusedLocals":true,"noEmit":true,"module":"esnext","target":"es2022"},"files":["a.ts","foo.ts"]}"#,
-                    ),
-                ],
-                false, /*useCaseSensitiveFileNames*/
-            );
-            install_map_fs(&map_fs, "/");
-            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
-            let mut pool = CheckerPool::new(&p);
-            let file = source_file(&p, "/a.ts").root;
-            let codes: Vec<i32> = get_semantic_diagnostics(&mut pool, file)
-                .iter()
-                .map(Diagnostic::code)
-                .collect();
-            assert_eq!(codes, Vec::<i32>::new());
-        },
-    );
+    on_compile_thread(|| {
+        let map_fs = MapFs::from_map(
+            [
+                (
+                    "/a.ts",
+                    "import { Foo } from \"./foo\";\nf();\n/** @deprecated {@link\u{C}Foo} */\nexport function f() {}\n",
+                ),
+                ("/foo.ts", "export class Foo {}\n"),
+                (
+                    "/tsconfig.json",
+                    r#"{"compilerOptions":{"strict":true,"noUnusedLocals":true,"noEmit":true,"module":"esnext","target":"es2022"},"files":["a.ts","foo.ts"]}"#,
+                ),
+            ],
+            false, /*useCaseSensitiveFileNames*/
+        );
+        let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
+        let mut pool = CheckerPool::new(&p);
+        let file = source_file(&p, "/a.ts").root;
+        let codes: Vec<i32> = get_semantic_diagnostics(&mut pool, file)
+            .iter()
+            .map(Diagnostic::code)
+            .collect();
+        assert_eq!(codes, Vec::<i32>::new());
+    });
 }
 
 // PORT: no Go test (followups22, R169 reviewer on basetype1). A list of more
@@ -539,58 +538,53 @@ fn test_lazy_js_doc_link_marks_its_target_used() {
 // `hasBaseType`'s (checker.go:19987).
 #[test]
 fn test_has_base_type_walks_long_base_type_lists() {
-    in_child(
-        module_path!(),
-        "test_has_base_type_walks_long_base_type_lists",
-        || {
-            let map_fs = MapFs::from_map(
-                [
-                    (
-                        "/a.ts",
-                        "class A {}\ninterface I {}\nclass B extends A implements I {}\nclass C extends B {}\ninterface J {}\ninterface K extends A, B, C, I {}\ninterface L extends K, A, B, C {}\n",
-                    ),
-                    (
-                        "/tsconfig.json",
-                        r#"{"compilerOptions":{"strict":true,"noEmit":true},"files":["a.ts"]}"#,
-                    ),
-                ],
-                false, /*useCaseSensitiveFileNames*/
-            );
-            install_map_fs(&map_fs, "/");
-            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
-            let ast = p.ast();
-            let mut pool = CheckerPool::new(&p);
-            let file = ts_goport::program::get_source_file(&p, "/a.ts");
-            ts_goport::program::with_type_checker_for_file(&mut pool, file, |c| {
-                let statements = file.statements(ast);
-                let mut declared = |i: usize| {
-                    let symbol = c.get_symbol_at_location_exported(statements.get(i).name(ast));
-                    c.get_declared_type_of_symbol(symbol)
-                };
-                let [a, i, b, cc, j, k, l] = [0, 1, 2, 3, 4, 5, 6].map(&mut declared);
-                // Resolve the base types first, so each step of the walk
-                // reads the resolved lists.
-                for t in [a, i, b, cc, j, k, l] {
-                    c.get_base_types_shared(t);
-                }
-                for (t, bases) in [(k, vec![a, b, cc, i]), (l, vec![k, a, b, cc])] {
-                    let mut buf = Default::default();
-                    let list = c.ty(t).resolved_base_types().expect("resolved");
-                    assert_eq!(list.detach(&mut buf), None, "a long list is owned");
-                    assert_eq!(&list[..], &bases[..], "base types of {t:?}");
-                }
-                // L -> K -> I and L -> K -> C -> B -> A, through two long
-                // lists. J is no base of either.
-                assert!(c.has_base_type(l, i));
-                assert!(c.has_base_type(l, a));
-                assert!(c.has_base_type(l, k));
-                assert!(c.has_base_type(k, cc));
-                assert!(!c.has_base_type(l, j));
-                assert!(!c.has_base_type(k, l));
-                assert!(!c.has_base_type(a, k));
-            });
-        },
-    );
+    on_compile_thread(|| {
+        let map_fs = MapFs::from_map(
+            [
+                (
+                    "/a.ts",
+                    "class A {}\ninterface I {}\nclass B extends A implements I {}\nclass C extends B {}\ninterface J {}\ninterface K extends A, B, C, I {}\ninterface L extends K, A, B, C {}\n",
+                ),
+                (
+                    "/tsconfig.json",
+                    r#"{"compilerOptions":{"strict":true,"noEmit":true},"files":["a.ts"]}"#,
+                ),
+            ],
+            false, /*useCaseSensitiveFileNames*/
+        );
+        let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
+        let ast = p.ast();
+        let mut pool = CheckerPool::new(&p);
+        let file = ts_goport::program::get_source_file(&p, "/a.ts");
+        ts_goport::program::with_type_checker_for_file(&mut pool, file, |c| {
+            let statements = file.statements(ast);
+            let mut declared = |i: usize| {
+                let symbol = c.get_symbol_at_location_exported(statements.get(i).name(ast));
+                c.get_declared_type_of_symbol(symbol)
+            };
+            let [a, i, b, cc, j, k, l] = [0, 1, 2, 3, 4, 5, 6].map(&mut declared);
+            // Resolve the base types first, so each step of the walk
+            // reads the resolved lists.
+            for t in [a, i, b, cc, j, k, l] {
+                c.get_base_types_shared(t);
+            }
+            for (t, bases) in [(k, vec![a, b, cc, i]), (l, vec![k, a, b, cc])] {
+                let mut buf = Default::default();
+                let list = c.ty(t).resolved_base_types().expect("resolved");
+                assert_eq!(list.detach(&mut buf), None, "a long list is owned");
+                assert_eq!(&list[..], &bases[..], "base types of {t:?}");
+            }
+            // L -> K -> I and L -> K -> C -> B -> A, through two long
+            // lists. J is no base of either.
+            assert!(c.has_base_type(l, i));
+            assert!(c.has_base_type(l, a));
+            assert!(c.has_base_type(l, k));
+            assert!(c.has_base_type(k, cc));
+            assert!(!c.has_base_type(l, j));
+            assert!(!c.has_base_type(k, l));
+            assert!(!c.has_base_type(a, k));
+        });
+    });
 }
 
 // PORT: no Go test (basetype1). `has_base_type` (Go `hasBaseType`,
@@ -602,97 +596,92 @@ fn test_has_base_type_walks_long_base_type_lists() {
 // and must equal `get_base_types_shared` after it.
 #[test]
 fn test_has_base_type_reads_resolved_base_types_in_place() {
-    in_child(
-        module_path!(),
-        "test_has_base_type_reads_resolved_base_types_in_place",
-        || {
-            let map_fs = MapFs::from_map(
-                [
-                    (
-                        "/a.ts",
-                        "class A {}\ninterface I {}\nclass B extends A implements I {}\ninterface J extends B, I {}\nclass C extends B {}\nclass G<T> { x!: T }\nclass H extends G<string> {}\ndeclare const t: [string, number];\ninterface K extends A, B, C, I {}\n",
-                    ),
-                    (
-                        "/tsconfig.json",
-                        r#"{"compilerOptions":{"strict":true,"noEmit":true},"files":["a.ts"]}"#,
-                    ),
-                ],
-                false, /*useCaseSensitiveFileNames*/
-            );
-            install_map_fs(&map_fs, "/");
-            let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
-            let ast = p.ast();
-            let mut pool = CheckerPool::new(&p);
-            let statements = source_file(&p, "/a.ts").root.statements(ast);
-            with_checker(&mut pool, |c| {
-                let mut declared = |i: usize| {
-                    let symbol = c.get_symbol_at_location_exported(statements.get(i).name(ast));
-                    c.get_declared_type_of_symbol(symbol)
-                };
-                let [a, i, b, j, cc, g, h, k] = [0, 1, 2, 3, 4, 5, 6, 8].map(&mut declared);
-                let t_name = statements
-                    .get(7)
-                    .declaration_list(ast)
-                    .declarations(ast)
-                    .nodes(ast)
-                    .get(0)
-                    .name(ast);
-                let t_symbol = c.get_symbol_at_location_exported(t_name);
-                let t_type = c.get_type_of_symbol(t_symbol);
-                let tuple = c.ty(t_type).target();
-                let resolved =
-                    |c: &Checker, t: TypeId| c.ty(t).resolved_base_types().map(|l| l.to_vec());
-                for t in [a, i, b, j, cc, g, h, k, tuple] {
-                    assert_eq!(
-                        resolved(c, t),
-                        None,
-                        "base types of {t:?} resolved too early"
-                    );
-                }
-                // A type that is not a class, interface or tuple: no
-                // in-place read, and `getBaseTypes` gives nil.
-                assert_eq!(resolved(c, c.string_type), None);
-                assert!(c.get_base_types_shared(c.string_type).is_empty());
+    on_compile_thread(|| {
+        let map_fs = MapFs::from_map(
+            [
+                (
+                    "/a.ts",
+                    "class A {}\ninterface I {}\nclass B extends A implements I {}\ninterface J extends B, I {}\nclass C extends B {}\nclass G<T> { x!: T }\nclass H extends G<string> {}\ndeclare const t: [string, number];\ninterface K extends A, B, C, I {}\n",
+                ),
+                (
+                    "/tsconfig.json",
+                    r#"{"compilerOptions":{"strict":true,"noEmit":true},"files":["a.ts"]}"#,
+                ),
+            ],
+            false, /*useCaseSensitiveFileNames*/
+        );
+        let p = new_program_of_project(map_fs.fs(), "/", "/tsconfig.json");
+        let ast = p.ast();
+        let mut pool = CheckerPool::new(&p);
+        let statements = source_file(&p, "/a.ts").root.statements(ast);
+        with_checker(&mut pool, |c| {
+            let mut declared = |i: usize| {
+                let symbol = c.get_symbol_at_location_exported(statements.get(i).name(ast));
+                c.get_declared_type_of_symbol(symbol)
+            };
+            let [a, i, b, j, cc, g, h, k] = [0, 1, 2, 3, 4, 5, 6, 8].map(&mut declared);
+            let t_name = statements
+                .get(7)
+                .declaration_list(ast)
+                .declarations(ast)
+                .nodes(ast)
+                .get(0)
+                .name(ast);
+            let t_symbol = c.get_symbol_at_location_exported(t_name);
+            let t_type = c.get_type_of_symbol(t_symbol);
+            let tuple = c.ty(t_type).target();
+            let resolved =
+                |c: &Checker, t: TypeId| c.ty(t).resolved_base_types().map(|l| l.to_vec());
+            for t in [a, i, b, j, cc, g, h, k, tuple] {
+                assert_eq!(
+                    resolved(c, t),
+                    None,
+                    "base types of {t:?} resolved too early"
+                );
+            }
+            // A type that is not a class, interface or tuple: no
+            // in-place read, and `getBaseTypes` gives nil.
+            assert_eq!(resolved(c, c.string_type), None);
+            assert!(c.get_base_types_shared(c.string_type).is_empty());
 
-                // C -> B -> A. The walk resolves C's base types; the
-                // circularity check in Go `resolveBaseTypesOfClass`
-                // (`hasBaseType(B, C)`, checker.go:19696) resolves B's and A's,
-                // so the walk then reads B's in place.
-                assert!(c.has_base_type(cc, a));
-                assert_eq!(resolved(c, cc), Some(vec![b]));
-                assert_eq!(resolved(c, b), Some(vec![a]));
-                assert!(!c.has_base_type(a, cc));
-                assert_eq!(resolved(c, a), Some(Vec::new()));
-                // The second walk takes the in-place read for C and B.
-                assert!(!c.has_base_type(cc, i));
-                assert_eq!(resolved(c, i), None);
-                assert!(c.has_base_type(j, i));
-                assert_eq!(resolved(c, j), Some(vec![b, i]));
-                // H's base is the reference G<string>; its target is G.
-                assert!(c.has_base_type(h, g));
-                assert!(!c.has_base_type(g, h));
-                let h_bases = resolved(c, h).expect("base types of H");
-                assert_eq!(h_bases.len(), 1);
-                assert_ne!(h_bases[0], g);
-                assert_eq!(c.get_target_type(h_bases[0]), g);
-                assert!(c.has_base_type(t_type, c.global_array_type));
-                // More base types than an inline list holds.
-                assert!(c.has_base_type(k, i));
-                assert_eq!(resolved(c, k), Some(vec![a, b, cc, i]));
+            // C -> B -> A. The walk resolves C's base types; the
+            // circularity check in Go `resolveBaseTypesOfClass`
+            // (`hasBaseType(B, C)`, checker.go:19696) resolves B's and A's,
+            // so the walk then reads B's in place.
+            assert!(c.has_base_type(cc, a));
+            assert_eq!(resolved(c, cc), Some(vec![b]));
+            assert_eq!(resolved(c, b), Some(vec![a]));
+            assert!(!c.has_base_type(a, cc));
+            assert_eq!(resolved(c, a), Some(Vec::new()));
+            // The second walk takes the in-place read for C and B.
+            assert!(!c.has_base_type(cc, i));
+            assert_eq!(resolved(c, i), None);
+            assert!(c.has_base_type(j, i));
+            assert_eq!(resolved(c, j), Some(vec![b, i]));
+            // H's base is the reference G<string>; its target is G.
+            assert!(c.has_base_type(h, g));
+            assert!(!c.has_base_type(g, h));
+            let h_bases = resolved(c, h).expect("base types of H");
+            assert_eq!(h_bases.len(), 1);
+            assert_ne!(h_bases[0], g);
+            assert_eq!(c.get_target_type(h_bases[0]), g);
+            assert!(c.has_base_type(t_type, c.global_array_type));
+            // More base types than an inline list holds.
+            assert!(c.has_base_type(k, i));
+            assert_eq!(resolved(c, k), Some(vec![a, b, cc, i]));
 
-                for t in [a, b, j, cc, g, h, k, tuple] {
-                    let shared = c.get_base_types_shared(t).to_vec();
-                    assert_eq!(resolved(c, t), Some(shared.clone()), "base types of {t:?}");
-                    let mut buf = Default::default();
-                    let list = c.ty(t).resolved_base_types().expect("resolved");
-                    // `None` only for an owned list.
-                    if let Some(items) = list.detach(&mut buf) {
-                        assert_eq!(items, &shared[..], "detached base types of {t:?}");
-                    }
+            for t in [a, b, j, cc, g, h, k, tuple] {
+                let shared = c.get_base_types_shared(t).to_vec();
+                assert_eq!(resolved(c, t), Some(shared.clone()), "base types of {t:?}");
+                let mut buf = Default::default();
+                let list = c.ty(t).resolved_base_types().expect("resolved");
+                // `None` only for an owned list.
+                if let Some(items) = list.detach(&mut buf) {
+                    assert_eq!(items, &shared[..], "detached base types of {t:?}");
                 }
-            });
-        },
-    );
+            }
+        });
+    });
 }
 
 // PORT: Go checker/tracer_test.go (`TestTracerPushPreservesEndArgMutations`)

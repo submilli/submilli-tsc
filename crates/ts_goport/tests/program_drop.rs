@@ -1,8 +1,8 @@
 //! A dropped `Program` frees its nodes (ARC-003) and its names (ARC-011): loading
 //! and dropping a program again leaves the live heap of the process where it
 //! was, even when each program brings new names. This is a test binary
-//! of its own, because it counts every allocation of the process. The soak test
-//! of a whole compilation is ARC-005's.
+//! of its own, because it counts every allocation of the process. `tests/soak.rs`
+//! does the same for whole compilations of the corpus.
 
 use std::rc::Rc;
 

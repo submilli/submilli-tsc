@@ -24,6 +24,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   `scripts/check.sh` runs `--workspace --all-targets`, which skips the
   target because it is `test = false` (as the old CI did), so no gate sees
   them. Found by FND-002, whose harness edits add none.
+  The `soak` target of ARC-005 includes the same harness files and is
+  `test = false` too: `--test soak` gives 3 errors, all in those files
+  (`compiler_runner/child.rs` two, `support/iovfs.rs` one), none in `soak.rs`.
 - Pin behavior: not applicable (test code).
 - Owner: SAF-001, which brings the lint ratchet and decides how test code is
   linted; most of the affected files are deleted earlier with their
@@ -177,5 +180,25 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed, on the base and on ARC-011 alike: at n = 2,000, 4,000 and 8,000 the run costs
   1.21, 1.44 and 2.34 G instructions over 1.14 G with no misspelling: four times more per
   doubling. Long names with no misspelling and long strings stay flat to 80,000.
+- Pin behavior: not measured; the product must end such input within its budget.
+- Owner: SAF-002's work budget.
+
+## I-014 — A `package.json` import that maps to itself overflows the stack
+
+- Repro: `package.json` with `{"name":"p","imports":{"#a":"#a"}}` beside `a.ts` with
+  `import {v} from "#a";`, checked with `submilli-tsc check a.ts` (found by the ARC-005
+  review, 2026-11-02).
+- Observed, on the base and on ARC-005 alike: "has overflowed its stack", exit 134, in
+  0.14 s at 1.1 GB resident. The recursion is `load_module_from_target_export_or_import`
+  (`frontend/module/resolver_p1.rs`). A chain `#a0` to `#a1` and on passes to about
+  318,000 entries.
+- Pin behavior: `resolver.go:961` has the same recursion with no guard; read, not run.
+- Owner: SAF-006, which frees the loader of panics, with SAF-002's depth budget.
+
+## I-015 — A long reversed chain of `extends` takes gigabytes
+
+- Repro: `class C0 extends C1 {}`, `class C1 extends C2 {}` and on, 4,000 lines, checked
+  with `submilli-tsc check` (found by the ARC-005 review, 2026-11-02).
+- Observed, on the base and on ARC-005 alike: 3.7 GB resident and 59 G instructions.
 - Pin behavior: not measured; the product must end such input within its budget.
 - Owner: SAF-002's work budget.

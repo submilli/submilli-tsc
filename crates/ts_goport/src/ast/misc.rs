@@ -327,13 +327,6 @@ impl Diagnostic {
         self.repopulate_info = info;
     }
 
-    // Go: ast/diagnostic.go:82 SetExternalData (tsgo#4712)
-    pub fn set_external_data(&mut self, source: &str, message_text: &str) -> &mut Self {
-        self.source = source.to_string();
-        self.message_text = message_text.to_string();
-        self
-    }
-
     // Go: ast/diagnostic.go:88 SetMessageChain
     // PORT: Go returns the receiver for chaining; this returns `&mut Self`.
     pub fn set_message_chain(&mut self, message_chain: Vec<Diagnostic>) -> &mut Self {
@@ -369,14 +362,12 @@ impl Diagnostic {
     // in place after cloning, so a deep clone behaves the same.
 
     // Go: ast/diagnostic.go:117 Localize
-    // PORT: the port resolves the message when it makes the diagnostic (see
-    // NewDiagnosticFromSerialized below), so the Go `d.messageKey` is read
-    // only for the Go nil message (`NIL_MESSAGE` with the key "", or an
-    // unknown key), and Go panics there as it does here.
+    // PORT: a port diagnostic has its message from the start, so the Go
+    // `d.messageKey` is read only for the Go nil message (`NIL_MESSAGE`, with
+    // the key ""), and Go panics there as it does here.
     // PORT: Go returns the message text when `d.message == nil`. Go sets the
-    // text only on a diagnostic with a nil message: `NewExternalDiagnostic`
-    // and `SetExternalData` on a serialized diagnostic. A serialized port
-    // diagnostic has its resolved message, so the text alone decides.
+    // text only on a diagnostic with a nil message (`NewExternalDiagnostic`),
+    // so the text alone decides.
     // PORT: Go takes the locale; the messages are English only (DEL-007,
     // D-045), so this is Go's `Localize(locale.Default)`.
     /// The message of the diagnostic with its arguments.
@@ -410,8 +401,7 @@ impl Diagnostic {
 }
 
 /// The Go nil `*diagnostics.Message` of a diagnostic: `NewExternalDiagnostic`
-/// makes one (tsgo#4712), and so does `NewDiagnosticFromSerialized` with the
-/// key "" of a serialized external diagnostic.
+/// makes one (tsgo#4712).
 // PORT: `core::Diagnostic.message` is `&'static Message`, so the nil message
 // is this empty one. Its key is "" and its code 0; the diagnostic keeps its
 // own code and category.
@@ -425,29 +415,10 @@ pub static NIL_MESSAGE: &crate::diagnostics::Message = &crate::diagnostics::Mess
     false,
 );
 
-/// True for the Go nil message: `NIL_MESSAGE`, or the message of an
-/// unknown key (`unknown_key_message`).
+/// True for the Go nil message, `NIL_MESSAGE`.
 #[must_use]
 pub fn is_nil_message(message: &'static crate::diagnostics::Message) -> bool {
-    std::ptr::eq(message, NIL_MESSAGE) || (message.code() == 0 && !message.key().is_empty())
-}
-
-/// The Go nil message of a serialized diagnostic whose key is not in the
-/// catalog: code 0 and the key, which no other message has (catalog
-/// messages have a code, and the nil and ad hoc messages the key "").
-// PORT: the message is leaked, as the ad hoc messages are. Only a bad
-// `.tsbuildinfo` has such a key.
-fn unknown_key_message(key: &str) -> &'static crate::diagnostics::Message {
-    let key: &'static str = Box::leak(key.to_string().into_boxed_str());
-    Box::leak(Box::new(crate::diagnostics::Message::new(
-        0,
-        crate::diagnostics::Category::Error,
-        key,
-        "",
-        false,
-        false,
-        false,
-    )))
+    std::ptr::eq(message, NIL_MESSAGE)
 }
 
 // Go: diagnostics/diagnostics.go:129 Format
@@ -473,124 +444,6 @@ pub fn format_message(message: &'static crate::diagnostics::Message, args: &[Str
         Ok(text) => text,
         Err(_) => crate::core::go_panic("Invalid formatting placeholder".to_string()),
     }
-}
-
-// Go: ast/diagnostic.go:166 NewDiagnosticFromSerialized
-// PORT: Go keeps `message` nil and resolves the key lazily in `Localize`
-// (panicking on an unknown key). `core::Diagnostic` needs the message, so a
-// known key is resolved here. The key "" of a serialized external
-// diagnostic (tsgo#4712: Go `SetExternalData` gives it its text next) is the
-// Go nil message, and `formatted_text` panics on it without a text, as Go does.
-// An unknown key (a bad `.tsbuildinfo`) is a nil message that keeps the key
-// (`unknown_key_message`), so `formatted_text` panics when Go does, with Go's
-// text, and the build info keeps the key.
-// SIZE (inlineout1): out of line. PGO put a copy in a hot caller; it runs once per diagnostic.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn new_diagnostic_from_serialized(
-    file: Node,
-    loc: TextRange,
-    code: i32,
-    category: crate::diagnostics::Category,
-    message_key: &str,
-    message_args: Vec<String>,
-    message_chain: Vec<Diagnostic>,
-    related_information: Vec<Diagnostic>,
-    reports_unnecessary: bool,
-    reports_deprecated: bool,
-) -> Diagnostic {
-    // Go `Localize` resolves the key with the generated `keyToMessage`, which
-    // also knows the messages that are local to this crate.
-    let message = match crate::diag::key_to_message(message_key) {
-        Some(message) => message,
-        None if message_key.is_empty() => NIL_MESSAGE,
-        None => unknown_key_message(message_key),
-    };
-    Diagnostic {
-        file,
-        pos: loc.pos(),
-        end: loc.end(),
-        code,
-        category,
-        source: String::new(),
-        message,
-        message_text: String::new(),
-        message_args,
-        message_chain,
-        related_information,
-        reports_unnecessary,
-        reports_deprecated,
-        repopulate_info: None,
-    }
-}
-
-// Go: ast/diagnostic.go:194 NewDiagnosticFromText (ts#63950)
-// PORT: Go `file *SourceFile` is the SourceFile node (nil is `Node::NIL`).
-// Go sets `message` to `diagnostics.NewAdHocMessage(text)` and leaves
-// `messageKey` empty. The port reads the key from the message
-// (`message_key`), so the ad hoc message has the key "" here, not the Go
-// "-1": `MessageKey()` is "" as in Go, and no locale has either key. The
-// message code is 0, not the Go -1 (`Message` codes are `u32`); the
-// diagnostic keeps its own code, and nothing reads the message code.
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn new_diagnostic_from_text(
-    file: Node,
-    loc: TextRange,
-    code: i32,
-    category: crate::diagnostics::Category,
-    text: &str,
-    message_chain: Vec<Diagnostic>,
-    related_information: Vec<Diagnostic>,
-    reports_unnecessary: bool,
-    reports_deprecated: bool,
-) -> Diagnostic {
-    Diagnostic {
-        file,
-        pos: loc.pos(),
-        end: loc.end(),
-        code,
-        category,
-        source: String::new(),
-        message: new_ad_hoc_message(text),
-        message_text: String::new(),
-        message_args: Vec::new(),
-        message_chain,
-        related_information,
-        reports_unnecessary,
-        reports_deprecated,
-        repopulate_info: None,
-    }
-}
-
-// Go: diagnostics/diagnostics.go:164 NewAdHocMessage
-// PORT: a diagnostic holds a `&'static Message`, so each distinct text is
-// leaked once and shared (Go allocates a new message per call). The key is
-// "" (see `new_diagnostic_from_text`, the only user).
-fn new_ad_hoc_message(message: &str) -> &'static crate::diagnostics::Message {
-    static AD_HOC_MESSAGES: std::sync::LazyLock<
-        std::sync::Mutex<FxHashMap<String, &'static crate::diagnostics::Message>>,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(FxHashMap::default()));
-    let mut messages = AD_HOC_MESSAGES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(existing) = messages.get(message) {
-        return *existing;
-    }
-    let text: &'static str = Box::leak(message.to_string().into_boxed_str());
-    let leaked: &'static crate::diagnostics::Message =
-        Box::leak(Box::new(crate::diagnostics::Message::new(
-            0,
-            crate::diagnostics::Category::Error,
-            "",
-            text,
-            false,
-            false,
-            false,
-        )));
-    messages.insert(message.to_string(), leaked);
-    leaked
 }
 
 // Go: ast/diagnostic.go:218 NewDiagnostic
@@ -975,9 +828,8 @@ pub fn equal_diagnostics_no_related_info_after_path(d1: &Diagnostic, d2: &Diagno
 
 // Go: ast/diagnostic.go:419 getDiagnosticMessageIdentity (#4825, tsgo#4712)
 // PORT: a port diagnostic has its message, or `NIL_MESSAGE` for the Go nil
-// message, whose text and key are both "" (see
-// `new_diagnostic_from_serialized`). Go `message.String()` is the message
-// text.
+// message, whose text and key are both "". Go `message.String()` is the
+// message text.
 fn get_diagnostic_message_identity(diagnostic: &Diagnostic) -> &str {
     if !diagnostic.message_text().is_empty() {
         return diagnostic.message_text();

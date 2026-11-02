@@ -76,9 +76,9 @@ pub struct Message {
 }
 
 impl Message {
-    /// A message made outside the catalog: `ast::NIL_MESSAGE` and the ad
-    /// hoc messages (code 0, key ""), the messages that Go removed
-    /// (`diag.rs`). It keeps its key and text on every target.
+    /// A message made outside the catalog: `ast::NIL_MESSAGE` (code 0, key
+    /// ""), the messages that Go removed (`diag.rs`). It keeps its key and
+    /// text on every target.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(

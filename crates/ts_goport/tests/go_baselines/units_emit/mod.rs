@@ -15,9 +15,9 @@
 //! `t.Parallel()` is dropped). Each Go `Test` function is one `#[test]`.
 //! Go benchmarks and fuzz targets are not ported.
 //!
-//! Tests that install a map file system (compiler, checker, name generation with
-//! a bound file, import elision) run in a child process of their own
-//! (`support::child::run_test_in_child`): the OS override is process-wide.
+//! Tests that make a program on a map file system (compiler, checker, name
+//! generation with a bound file, import elision) run on a thread with the
+//! compile stack (`childprog::on_compile_thread`).
 
 mod ast_tests;
 mod checker_tests;
@@ -79,10 +79,4 @@ pub(crate) fn assert_equal<T: PartialEq + std::fmt::Debug>(
             "assertion failed: {what}\n  actual:   {actual:?}\n  expected: {expected:?}"
         ))
     }
-}
-
-/// A text leaked for the parser, which takes `&'static str` (Go strings
-/// live as long as their references).
-pub(crate) fn leak(text: &str) -> &'static str {
-    Box::leak(text.to_string().into_boxed_str())
 }

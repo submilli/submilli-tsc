@@ -1,6 +1,5 @@
 //! Port of internal/testutil/parsetestutil/parsetestutil.go.
 
-use super::leak;
 use crate::support::vfstest::{MapFile, MapFs};
 use ts_goport::ast::{NodeVisitorHooks, new_node_visitor, set_node_loc, source_file_diagnostics};
 use ts_goport::frontend::compiler::{
@@ -32,7 +31,7 @@ pub(crate) fn parse_type_script_file(ast: &Ast, text: &str) -> ParsedSourceFile 
             path: Path(file_name.to_string()),
             ..Default::default()
         },
-        leak(text),
+        FileText::new(text.to_string()),
         get_script_kind_from_file_name(file_name),
     )
 }

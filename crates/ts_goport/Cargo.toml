@@ -29,7 +29,15 @@ name = "go_baselines"
 path = "tests/go_baselines/main.rs"
 test = false
 
+# ARC-005: compiles corpus configurations in one process and watches memory.
+# It runs in the `soak` stage of `scripts/check.sh`, alone in its process.
+[[test]]
+name = "soak"
+path = "tests/soak.rs"
+test = false
+harness = false
+
 [dev-dependencies]
-# `tests/program_drop.rs` counts the live heap; a counting allocator needs
-# `unsafe`, which this workspace forbids, so the test takes dhat's.
+# `tests/program_drop.rs` and `tests/soak.rs` count the live heap; a counting
+# allocator needs `unsafe`, which this workspace forbids, so they take dhat's.
 dhat = "=0.3.3"

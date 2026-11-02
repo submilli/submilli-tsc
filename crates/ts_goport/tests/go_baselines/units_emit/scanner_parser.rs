@@ -14,8 +14,8 @@
 //! functions, so they are in `src/scanner_util/scanner_test.rs`.
 
 use super::Subtests;
+use super::must;
 use super::parsetestutil::{check_diagnostics, parse_type_script, parse_type_script_file};
-use super::{leak, must};
 use ts_goport::ast::{source_file_diagnostics, source_file_get_position_map};
 use ts_goport::frontend::parser::{ParsedSourceFile, SourceFileParseOptions, parse_source_file};
 use ts_goport::frontend::scanner::new_scanner;
@@ -32,7 +32,7 @@ fn json_file_parses_no_type_arguments_in_an_expression() {
         path: Path("/index.json".to_string()),
         ..Default::default()
     };
-    let file = parse_source_file(ast, &opts, leak("{ \"a\": f<x>(1) }"), ScriptKind::JSON);
+    let file = parse_source_file(ast, &opts, "{ \"a\": f<x>(1) }", ScriptKind::JSON);
     let object = file.statements(ast).nodes(ast).get(0).expression(ast);
     let value = object.properties(ast).get(0).initializer(ast);
     assert_eq!(value.kind(ast), SyntaxKind::BinaryExpression);
@@ -87,7 +87,12 @@ class MissingImplements implements B. {}
         ..Default::default()
     };
 
-    let file = parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS);
+    let file = parse_source_file(
+        ast,
+        &opts,
+        FileText::new(source_text.to_string()),
+        ScriptKind::TS,
+    );
     let statements = file.statements(ast).nodes(ast);
     // Go `decl.HeritageClauses.Nodes[clause].AsHeritageClause().Types.Nodes[0].Kind`.
     let first_element_kind = |decl: Node, clause: usize| {
@@ -369,7 +374,12 @@ fn test_text_of_js_doc_node_that_ends_inside_a_char() {
         path: Path("/index.ts".to_string()),
         ..Default::default()
     };
-    let file = parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS);
+    let file = parse_source_file(
+        ast,
+        &opts,
+        FileText::new(source_text.to_string()),
+        ScriptKind::TS,
+    );
     let js_doc = file.jsdoc_cache[&file.end_of_file_token][0];
     let tags = js_doc.tags(ast);
     let tag = tags
@@ -457,7 +467,12 @@ namespace N {
         ..Default::default()
     };
 
-    let file = parse_source_file(ast, &opts, leak(source_text), ScriptKind::TS);
+    let file = parse_source_file(
+        ast,
+        &opts,
+        FileText::new(source_text.to_string()),
+        ScriptKind::TS,
+    );
 
     let position_map = source_file_get_position_map(ast, file.root);
     assert!(!position_map.is_ascii_only());

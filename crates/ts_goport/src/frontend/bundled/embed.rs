@@ -50,30 +50,9 @@ struct WrappedFs {
     fs: Rc<dyn Fs>,
 }
 
-thread_local! {
-    /// `wrap_fs(osvfs_fs())` of this thread. The wrapper has no state, so
-    /// one value per thread is the same as a new one per call.
-    static WRAPPED_OS_FS: std::cell::OnceCell<Rc<dyn Fs>> = const { std::cell::OnceCell::new() };
-}
-
 // Go: embed.go:42 wrapFS
-// PERF: the wrapper of the OS file system is one value per thread, so
-// `is_wrapped_os_fs` can know it (see there).
 pub fn wrap_fs(fs: Rc<dyn Fs>) -> Rc<dyn Fs> {
-    if Rc::ptr_eq(&fs, &osvfs_fs()) {
-        return WRAPPED_OS_FS.with(|os| os.get_or_init(|| Rc::new(WrappedFs { fs })).clone());
-    }
     Rc::new(WrappedFs { fs })
-}
-
-/// True when `fs` is Go `sys.FS()` of this thread: `wrap_fs(osvfs_fs())`
-/// with no OS override installed. Then a bundled path reads as its
-/// embedded text (`bundled_text`), so the compiler host takes that text
-/// with no copy (`CompilerHost::get_source_file`).
-// PORT: not in Go.
-pub fn is_wrapped_os_fs(fs: &Rc<dyn Fs>) -> bool {
-    !os_override_installed()
-        && WRAPPED_OS_FS.with(|os| os.get().is_some_and(|os| Rc::ptr_eq(os, fs)))
 }
 
 impl Fs for WrappedFs {
@@ -101,6 +80,11 @@ impl Fs for WrappedFs {
             };
         }
         self.fs.read_file(path)
+    }
+
+    // PORT: not in Go, whose `ReadFile` copies nothing.
+    fn static_text(&self, path: &str) -> Option<&'static str> {
+        bundled_text(path)
     }
 
     // Go: embed.go:66 DirectoryExists

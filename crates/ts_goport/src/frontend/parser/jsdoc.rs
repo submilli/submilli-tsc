@@ -2242,7 +2242,7 @@ mod tests {
                 path: Path("/a.ts".to_string()),
                 ..Default::default()
             },
-            &*Box::leak(text.into_boxed_str()),
+            FileText::new(text),
             ScriptKind::TS,
         );
         NO_REPLAY.set(false);

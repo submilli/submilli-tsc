@@ -10,10 +10,9 @@ use super::types::ModuleSpecifierGenerationHost;
 use std::rc::Rc;
 
 /// A program as a `ModuleSpecifierGenerationHost`. It is a value of its own
-/// because a host and the frontend's `Program` answer two questions with one
-/// name: `get_current_directory` is the host's directory here and the base
-/// directory there, and `use_case_sensitive_file_names` is the OS file system's
-/// here and the host's there.
+/// because a host and the frontend's `Program` answer one question differently
+/// under one name: `get_current_directory` is the host's directory here and the
+/// base directory there.
 #[derive(Clone, Copy)]
 pub struct ProgramHost<'a> {
     program: &'a Program,

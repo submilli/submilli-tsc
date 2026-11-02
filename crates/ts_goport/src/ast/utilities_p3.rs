@@ -1708,7 +1708,7 @@ mod node_at_position_cursor_tests {
     use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
     use crate::frontend::tspath::Path;
 
-    fn parse(ast: &Ast, name: &str, text: &'static str, kind: ScriptKind) -> Node {
+    fn parse(ast: &Ast, name: &str, text: impl Into<FileText>, kind: ScriptKind) -> Node {
         parse_source_file(
             ast,
             &SourceFileParseOptions {
@@ -1761,7 +1761,10 @@ mod node_at_position_cursor_tests {
             );
         }
         wide += "    // import before the brace\n};\nexport default _default; // require\n";
-        check(ast, parse(ast, "/wide.d.ts", wide.leak(), ScriptKind::TS));
+        check(
+            ast,
+            parse(ast, "/wide.d.ts", FileText::new(wide), ScriptKind::TS),
+        );
 
         check(
             ast,
@@ -1837,7 +1840,7 @@ mod node_at_position_cursor_tests {
             wide += &format!("    m{i}: typeof import(\"./m{i}\");\n");
         }
         wide += "};\nexport default _default;\n";
-        let file = parse(ast, "/wide.d.ts", wide.leak(), ScriptKind::TS);
+        let file = parse(ast, "/wide.d.ts", FileText::new(wide), ScriptKind::TS);
         let end = source_file_text(ast, file).len() as i32;
         for include_js_doc in [false, true] {
             let mut cursor = NodeAtPositionCursor::default();
@@ -1861,15 +1864,14 @@ mod module_instance_state_tests {
     /// The state of namespace `O` in `body`, which goes in
     /// `declare const y: number; declare namespace O { ... }`.
     fn state_of_o(ast: &Ast, body: &str) -> ModuleInstanceState {
-        let text: &'static str =
-            format!("export {{}};\ndeclare const y: number;\ndeclare namespace O {{\n{body}\n}}\n")
-                .leak();
+        let text =
+            format!("export {{}};\ndeclare const y: number;\ndeclare namespace O {{\n{body}\n}}\n");
         let options = SourceFileParseOptions {
             file_name: "/index.ts".to_string(),
             path: Path("/index.ts".to_string()),
             ..Default::default()
         };
-        let file = parse_source_file(ast, &options, text, ScriptKind::TS).root;
+        let file = parse_source_file(ast, &options, FileText::new(text), ScriptKind::TS).root;
         let o = file
             .statements(ast)
             .to_vec()

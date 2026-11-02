@@ -404,7 +404,7 @@ pub fn get_current_directory(program: &Program) -> &str {
 // Go: compiler/program.go:265 UseCaseSensitiveFileNames
 #[must_use]
 pub fn use_case_sensitive_file_names(program: &Program) -> bool {
-    program.os_use_case_sensitive_file_names
+    program.use_case_sensitive_file_names()
 }
 
 // Go: compiler/program.go:269 UsesUriStyleNodeCoreModules

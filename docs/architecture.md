@@ -194,18 +194,29 @@ after DEL-011, the ARC-001 prototype, ARC-009, which deleted the sharing between
 program versions, ARC-002, which made `Program` the owner of a compilation
 (D-054), ARC-003, which moved the node store into `Ast` (D-056), ARC-004,
 which moved the synthetic arena and the symbol ids to their owners (D-057), and
-ARC-011, which moved the interner into `Ast` (D-058). Every
+ARC-011, which moved the interner into `Ast` (D-058), and ARC-005, which took the
+last leaks and the file system cells (D-060). Every
 thread-local and mutable static is
 in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
-| File system | `OS_OVERRIDE`, `OS_VFS`, `OVERRIDE_FS`, `WRAPPED_OS_FS` | The host passed to `Program::load` | ARC-005 |
 | Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES`, `gostd::local` | Deleted with R-17 and R-18 | SAF-002, ARC-008 |
-| Immutable tables | Unicode tables, keyword maps, the diagnostic catalog, regular expression aliases | Stay: constants, no program data | ARC-005 lists them |
+| Immutable tables | Unicode tables, keyword maps, the diagnostic catalog and its keys, regular expression aliases, finders of constants | Stay: constants, no program data | The inventory lists them |
+| Facts of the process | The case rule of the OS, whether `/proc/self/fd` exists, the directory of the executable with `noembed` | Stay: each read once from the OS, no program data | The inventory lists them |
 
 `GoFile` and the binder's per-file data are in the file's block. Node ids keep
 their shape: file id in the high half, slot + 1 in the low half.
+
+A program reads files only through the host in its `ProgramOptions`, its case rule
+included. `osvfs_fs()` makes a value with no state, and a host over it is a choice of
+the caller (`program::load_input`, the CLI), not a default that a test replaces, so a
+process can hold programs on different file systems. `Fs::static_text` gives an
+embedded lib with no copy.
+
+`tests/soak.rs` guards this on a slice of the corpus, in the `soak` stage of
+`scripts/check.sh`: a program's memory goes with it, on the paths that slice takes,
+and resident memory stays flat. D-060 says what each measure can miss.
 
 Reads in `ast/store.rs` keep their structure: one lookup (`file_block`) and the same
 columns.
@@ -228,7 +239,7 @@ then does state move, one owner at a time.
 | 3 | ARC-003 | The node store moves into `Ast`; the leaked AST arena, file liveness and the second node tier go, and the caches keyed by node come along, because file ids restart in each `Ast` | Measured on the change: `docs/work-items/ARC-003.md` | Ownership, `perf` |
 | 4 | ARC-004 | Synthetic nodes and the rest of the ids | Measured on the change: `docs/work-items/ARC-004.md` | Ownership, `perf` |
 | 5 | ARC-011 | The interner and lib names | Measured on the change: `docs/work-items/ARC-011.md` | Ownership, `perf` |
-| 6 | ARC-005 | Remaining leaks and statics; the soak test | The inventory's remainder: 35 cells, 29 of them immutable tables to list | Ownership, `perf` |
+| 6 | ARC-005 | Remaining leaks and statics; the soak test | Measured on the change: `docs/work-items/ARC-005.md` | Ownership, `perf` |
 
 ARC-008 and SAF-002 own the last Go emulation cells, so the end state "no
 `thread_local!` in compiler code" is checked at SAF-002; each earlier row accepts

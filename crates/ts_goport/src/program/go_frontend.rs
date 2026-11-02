@@ -199,7 +199,7 @@ fn program_options_of(input: ProgramInput, cwd: &str) -> ProgramOptions {
 /// Builds the Go files of the stores that `program` parsed, publishes them and
 /// sets the tables of the program.
 pub(crate) fn publish_program(program: &mut Program) -> Result<(), String> {
-    let use_case_sensitive_file_names = osvfs_fs().use_case_sensitive_file_names();
+    let use_case_sensitive_file_names = program.use_case_sensitive_file_names();
     let cwd = program.host().get_current_directory();
     let ast = &program.ast;
     let files = program.processed_files.files.as_slice();
@@ -233,7 +233,6 @@ pub(crate) fn publish_program(program: &mut Program) -> Result<(), String> {
         return Err("a program publishes its files once".to_string());
     }
     program.cwd = cwd;
-    program.os_use_case_sensitive_file_names = use_case_sensitive_file_names;
     program.file_meta = file_meta;
     Ok(())
 }

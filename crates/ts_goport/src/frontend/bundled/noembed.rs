@@ -62,10 +62,3 @@ pub fn bundled_text(_path: &str) -> Option<&'static str> {
 pub fn is_bundled(_path: &str) -> bool {
     false
 }
-
-/// True when `fs` is Go `sys.FS()` of this thread: `wrap_fs(osvfs_fs())`,
-/// which is `osvfs_fs()` here, with no OS override installed (see embed.rs).
-// PORT: not in Go.
-pub fn is_wrapped_os_fs(fs: &Rc<dyn Fs>) -> bool {
-    !os_override_installed() && Rc::ptr_eq(fs, &osvfs_fs())
-}

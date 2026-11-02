@@ -39,8 +39,6 @@ pub struct CompilerHostImpl {
     // `GetResolvedProjectReference`, which went with project references
     // (DEL-012).
     trace: TraceFn,
-    /// `fs` is `bundled::is_wrapped_os_fs` (maybe behind the cache).
-    plain_os_fs: bool,
 }
 
 // Go: host.go:42 NewCachedFSCompilerHost
@@ -57,13 +55,11 @@ pub fn new_cached_fs_compiler_host(
     default_library_path: &str,
     trace: Option<TraceFn>,
 ) -> Rc<dyn CompilerHost> {
-    let plain_os_fs = is_wrapped_os_fs(&fs);
-    new_compiler_host_with(
+    new_compiler_host(
         current_directory,
         cachedvfs_from(fs),
         default_library_path,
         trace,
-        plain_os_fs,
     )
 }
 
@@ -74,26 +70,6 @@ pub fn new_compiler_host(
     default_library_path: &str,
     trace: Option<TraceFn>,
 ) -> Rc<dyn CompilerHost> {
-    let plain_os_fs = is_wrapped_os_fs(&fs);
-    new_compiler_host_with(
-        current_directory,
-        fs,
-        default_library_path,
-        trace,
-        plain_os_fs,
-    )
-}
-
-/// Go `NewCompilerHost` body. `plain_os_fs`: `fs` shows the plain OS file
-/// system (Go `sys.FS()`, maybe behind `cachedvfs`), where a bundled lib
-/// reads as its embedded text (`get_source_file`).
-fn new_compiler_host_with(
-    current_directory: &str,
-    fs: Rc<dyn Fs>,
-    default_library_path: &str,
-    trace: Option<TraceFn>,
-    plain_os_fs: bool,
-) -> Rc<dyn CompilerHost> {
     // PORT: Go nil func is `None`.
     let trace = trace.unwrap_or_else(|| Rc::new(|_msg: &'static Message, _args: Vec<String>| {}));
     Rc::new(CompilerHostImpl {
@@ -101,7 +77,6 @@ fn new_compiler_host_with(
         fs,
         default_library_path: default_library_path.to_string(),
         trace,
-        plain_os_fs,
     })
 }
 
@@ -133,14 +108,9 @@ impl CompilerHost for CompilerHostImpl {
         opts: &SourceFileParseOptions,
     ) -> Option<Rc<ParsedSourceFile>> {
         let script_kind = ensure_script_kind_from_file_name(&opts.file_name);
-        // A bundled lib on the plain OS file system is its embedded text
-        // (what `WrappedFs::read_file` copies).
-        let bundled = if self.plain_os_fs {
-            bundled_text(&opts.file_name)
-        } else {
-            None
-        };
-        let text: FileText = match bundled {
+        // A bundled lib is its embedded text (what `WrappedFs::read_file`
+        // copies).
+        let text: FileText = match self.fs.static_text(&opts.file_name) {
             Some(text) => text.into(),
             None => {
                 let (text, ok) = CompilerHost::fs(self).read_file(&opts.file_name);

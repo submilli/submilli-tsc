@@ -1,8 +1,8 @@
 //! The process protocol of the compiler runner. No Go equivalent: Go runs
 //! every test configuration as a parallel subtest of one process.
 //!
-//! PORT: a program and the OS override (`install_os_override`) are process
-//! state, so each test configuration (`ConfigCase`) runs in a child process
+//! PORT: a program is not `Send`, and a crash takes its process, so each
+//! test configuration (`ConfigCase`) runs in a child process
 //! (this test binary again, test `compiler_runner::__compiler_runner_child`).
 //! The parent writes a request file (`key=value` lines) and names it in
 //! `COMPILER_RUNNER_REQUEST`. The child appends one line per Go subtest to
@@ -85,7 +85,7 @@ const MAX_LISTED_FAILURES: usize = 60;
 
 const KNOWN_FAILURES: &str = include_str!("known_failures.txt");
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -118,7 +118,7 @@ fn unescape(text: &str) -> String {
     out
 }
 
-fn truncate(text: &str) -> &str {
+pub(crate) fn truncate(text: &str) -> &str {
     if text.len() <= MAX_MESSAGE {
         return text;
     }

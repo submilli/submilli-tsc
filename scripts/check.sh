@@ -18,6 +18,9 @@ Stages, in order:
   test         cargo test --release --workspace
   baselines    the go_baselines suites other than the corpus (support,
                units_*, project_checks)
+  soak         1,000 corpus configurations in one process: resident memory
+               flat after the warm-up, live heap back to the byte
+               (crates/ts_goport/tests/soak.rs)
   ratchet      scripts/safety-ratchet.sh check (from SAF-001; skipped before)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
@@ -116,6 +119,9 @@ stage_ratchet() {
   fi
 }
 
+# The soak test has its own stage and target: it measures its whole process.
+stage_soak() { cargo test --release --locked -p ts_goport --test soak; }
+
 # The corpus floor in pin mode (D-003, D-030): scripts/conformance.sh runs the
 # whole corpus and compares it with conformance/baseline.tsv.gz and
 # conformance/exclusions.tsv.
@@ -129,6 +135,7 @@ gate codegen stage_codegen
 gate clippy stage_clippy
 gate test stage_test
 gate baselines stage_baselines
+gate soak stage_soak
 gate ratchet stage_ratchet
 gate conformance stage_conformance
 
