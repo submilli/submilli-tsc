@@ -1,0 +1,415 @@
+//! Whether a namespace is instantiated (`get_module_instance_state`), with the
+//! walk's explicit ancestor stack.
+
+use crate::gostd::slices::go_ptr_slice_grow;
+use crate::prelude::*;
+
+// GetModuleInstanceState is used during binding as well as in transformations and tests, and therefore may be invoked
+// with a node that does not yet have its `Parent` pointer set. In this case, an `ancestors` represents a stack of
+// virtual `Parent` pointers that can be used to walk up the tree. Since `getModuleInstanceStateForAliasTarget` may
+// potentially walk up out of the provided `Node`, merely setting the parent pointers for a given `ModuleDeclaration`
+// prior to invoking `GetModuleInstanceState` is not sufficient. It is, however, necessary that the `Parent` pointers
+// for all ancestors of the `Node` provided to `GetModuleInstanceState` have been set.
+
+// A Go `[]*Node` value of the `ancestors` stack, as a slice header: `len` entries from slot `start` of the
+// call's `ModuleInstanceWalk`, in a backing array of capacity `cap`. `NIL` is Go's nil slice.
+#[derive(Clone, Copy)]
+struct Ancestors {
+    start: u32,
+    len: u32,
+    cap: u32,
+}
+
+impl Ancestors {
+    const NIL: Self = Self {
+        start: 0,
+        len: 0,
+        cap: 0,
+    };
+}
+
+// The state of one GetModuleInstanceState call: Go's `visited` map and the backing arrays of its `ancestors`
+// slices.
+// PORT: Go `append` writes into the backing array while the capacity allows, and `ancestors[:n]` keeps the
+// capacity. So a push after a pop writes over entries that an outer frame still holds, and that frame's next
+// getModuleInstanceStateForAliasTarget walk reads them: it can then search blocks that are not ancestors of
+// the specifier, and the state differs from the real scope in both directions. The port keeps Go's arrays and
+// capacities so that each walk reads what Go reads. `visited` is keyed by the Node handle instead of Go
+// `NodeId` (same identity).
+#[derive(Default)]
+struct ModuleInstanceWalk {
+    visited: FxHashMap<Node, ModuleInstanceState>,
+    // The slots of all live backing arrays, one array after the other.
+    slots: Vec<Node>,
+}
+
+impl ModuleInstanceWalk {
+    // Push a virtual parent pointer onto `ancestors` and return it.
+    // PORT: Go `append(ancestors, parent)`. `stack_store` is true while the calling frame's 32-byte stack store
+    // for this append is unused: for an append that does not escape, Go 1.27 gives the first append to an
+    // empty slice in a frame that store (cap 4) instead of calling growslice (cmd/compile ssagen
+    // `(*state).append`).
+    // Go: ast/utilities.go:2428 pushAncestor
+    #[inline]
+    fn push_ancestor(
+        &mut self,
+        ancestors: Ancestors,
+        parent: Node,
+        stack_store: &mut bool,
+    ) -> Ancestors {
+        let Ancestors { start, len, cap } = ancestors;
+        if len < cap {
+            self.slots[(start + len) as usize] = parent;
+            return Ancestors {
+                start,
+                len: len + 1,
+                cap,
+            };
+        }
+        self.grow_ancestors(ancestors, parent, stack_store)
+    }
+
+    // The `append` of push_ancestor to a full slice: a new backing array at the end of `slots`.
+    #[inline(never)]
+    fn grow_ancestors(
+        &mut self,
+        ancestors: Ancestors,
+        parent: Node,
+        stack_store: &mut bool,
+    ) -> Ancestors {
+        let Ancestors { start, len, cap } = ancestors;
+        let new_cap = if len == 0 && std::mem::take(stack_store) {
+            4
+        } else {
+            go_ptr_slice_grow(cap as usize, len as usize + 1)
+        };
+        let new_start = self.slots.len();
+        let old = start as usize..(start + len) as usize;
+        self.slots.extend_from_within(old);
+        self.slots.push(parent);
+        self.slots.resize(new_start + new_cap, Node::NIL);
+        Ancestors {
+            start: new_start as u32,
+            len: len + 1,
+            cap: new_cap as u32,
+        }
+    }
+
+    // If a virtual `Parent` exists on the stack, returns the previous stack entry and the virtual `Parent`.
+    // Otherwise, we return `nil` and the value of `node.Parent`.
+    // Go: ast/utilities.go:2434 popAncestor
+    #[inline]
+    fn pop_ancestor(&self, ast: &Ast, ancestors: Ancestors, node: Node) -> (Ancestors, Node) {
+        if ancestors.len == 0 {
+            return (Ancestors::NIL, node.parent(ast));
+        }
+        let len = ancestors.len - 1;
+        let parent = self.slots[(ancestors.start + len) as usize];
+        (Ancestors { len, ..ancestors }, parent)
+    }
+}
+
+// Go type ModuleInstanceState (ast/utilities.go:2294) lives in crate::flags.
+
+// Go: ast/utilities.go:2451 GetModuleInstanceState
+pub fn get_module_instance_state(ast: &Ast, node: Node) -> ModuleInstanceState {
+    // PORT: Go passes a nil `visited` map and getModuleInstanceStateCached allocates it on first use.
+    // Every later call shares that map, so allocating it here is equivalent.
+    let mut walk = ModuleInstanceWalk {
+        visited: FxHashMap::default(),
+        slots: Vec::new(),
+    };
+    get_module_instance_state_unexported(ast, node, Ancestors::NIL, &mut walk)
+}
+
+// PORT: Go `getModuleInstanceState` has the same snake name as the exported
+// `GetModuleInstanceState`. The exported one keeps the plain name because
+// other packages call it; this private one gets the `_unexported` suffix.
+// Go: ast/utilities.go:2455 getModuleInstanceState
+fn get_module_instance_state_unexported(
+    ast: &Ast,
+    node: Node,
+    ancestors: Ancestors,
+    walk: &mut ModuleInstanceWalk,
+) -> ModuleInstanceState {
+    let body = node.body(ast);
+    if body.is_some() {
+        let ancestors = walk.push_ancestor(ancestors, node, &mut true);
+        get_module_instance_state_cached(ast, body, ancestors, walk)
+    } else {
+        ModuleInstanceState::INSTANTIATED
+    }
+}
+
+// Go: ast/utilities.go:2464 getModuleInstanceStateCached
+fn get_module_instance_state_cached(
+    ast: &Ast,
+    node: Node,
+    ancestors: Ancestors,
+    walk: &mut ModuleInstanceWalk,
+) -> ModuleInstanceState {
+    if let Some(&cached) = walk.visited.get(&node) {
+        if cached != ModuleInstanceState::UNKNOWN {
+            return cached;
+        }
+        return ModuleInstanceState::NON_INSTANTIATED;
+    }
+    walk.visited.insert(node, ModuleInstanceState::UNKNOWN);
+    // PORT: the arrays that the worker makes are dead when it returns, because no caller holds a slice of them
+    // (Go's GC frees them). Its writes into older arrays stay. So the walk keeps only the arrays of the frames on
+    // the call stack.
+    let live = walk.slots.len();
+    let result = get_module_instance_state_worker(ast, node, ancestors, walk);
+    walk.slots.truncate(live);
+    walk.visited.insert(node, result);
+    result
+}
+
+/// The `NamedExports` arm of `get_module_instance_state_worker`. It is out of
+/// line because the iterator of an owned list would grow the frame of a
+/// recursion over the source (I-010).
+#[inline(never)]
+fn get_module_instance_state_of_named_exports(
+    ast: &Ast,
+    node: Node,
+    export_clause: Node,
+    ancestors: Ancestors,
+    walk: &mut ModuleInstanceWalk,
+) -> ModuleInstanceState {
+    let mut state = ModuleInstanceState::NON_INSTANTIATED;
+    let ancestors = walk.push_ancestor(ancestors, node, &mut true);
+    let ancestors = walk.push_ancestor(ancestors, export_clause, &mut true);
+    for specifier in export_clause.elements(ast) {
+        let specifier_state =
+            get_module_instance_state_for_alias_target(ast, specifier, ancestors, walk);
+        if specifier_state > state {
+            state = specifier_state;
+        }
+        if state == ModuleInstanceState::INSTANTIATED {
+            return state;
+        }
+    }
+    state
+}
+
+// Go: ast/utilities.go:2481 getModuleInstanceStateWorker
+fn get_module_instance_state_worker(
+    ast: &Ast,
+    node: Node,
+    ancestors: Ancestors,
+    walk: &mut ModuleInstanceWalk,
+) -> ModuleInstanceState {
+    // A module is uninstantiated if it contains only
+    match node.kind(ast) {
+        SyntaxKind::InterfaceDeclaration | SyntaxKind::TypeAliasDeclaration => {
+            return ModuleInstanceState::NON_INSTANTIATED;
+        }
+        SyntaxKind::EnumDeclaration => {
+            if is_enum_const(ast, node) {
+                return ModuleInstanceState::CONST_ENUM_ONLY;
+            }
+        }
+        SyntaxKind::ImportDeclaration | SyntaxKind::ImportEqualsDeclaration => {
+            if !has_syntactic_modifier(ast, node, ModifierFlags::EXPORT) {
+                return ModuleInstanceState::NON_INSTANTIATED;
+            }
+        }
+        SyntaxKind::ExportDeclaration => {
+            let export_clause = node.export_clause(ast);
+            if node.module_specifier(ast).is_nil()
+                && export_clause.is_some()
+                && export_clause.kind(ast) == SyntaxKind::NamedExports
+            {
+                return get_module_instance_state_of_named_exports(
+                    ast,
+                    node,
+                    export_clause,
+                    ancestors,
+                    walk,
+                );
+            }
+        }
+        SyntaxKind::ModuleBlock => {
+            let mut state = ModuleInstanceState::NON_INSTANTIATED;
+            let ancestors = walk.push_ancestor(ancestors, node, &mut true);
+            node.for_each_child(ast, &mut |n: Node| -> bool {
+                let child_state = get_module_instance_state_cached(ast, n, ancestors, walk);
+                match child_state {
+                    ModuleInstanceState::NON_INSTANTIATED => {
+                        return false;
+                    }
+                    ModuleInstanceState::CONST_ENUM_ONLY => {
+                        state = ModuleInstanceState::CONST_ENUM_ONLY;
+                        return false;
+                    }
+                    ModuleInstanceState::INSTANTIATED => {
+                        state = ModuleInstanceState::INSTANTIATED;
+                        return true;
+                    }
+                    _ => {}
+                }
+                panic!("Unhandled case in getModuleInstanceStateWorker")
+            });
+            return state;
+        }
+        SyntaxKind::ModuleDeclaration => {
+            return get_module_instance_state_unexported(ast, node, ancestors, walk);
+        }
+        _ => {}
+    }
+    ModuleInstanceState::INSTANTIATED
+}
+
+// Go: ast/utilities.go:2535 getModuleInstanceStateForAliasTarget
+fn get_module_instance_state_for_alias_target(
+    ast: &Ast,
+    node: Node,
+    ancestors: Ancestors,
+    walk: &mut ModuleInstanceWalk,
+) -> ModuleInstanceState {
+    let name = node.property_name_or_name(ast);
+    if name.kind(ast) != SyntaxKind::Identifier {
+        // Skip for invalid syntax like this: export { "x" }
+        return ModuleInstanceState::INSTANTIATED;
+    }
+    let name_text = name.text_name(ast);
+    // PORT: the frame's stack store for the push below. One store serves every iteration of the loop, so only
+    // the first push onto an empty stack gets it (see push_ancestor).
+    let mut stack_store = true;
+    let (mut ancestors, mut p) = walk.pop_ancestor(ast, ancestors, node);
+    while p.is_some() {
+        if is_block(ast, p) || is_module_block(ast, p) || is_source_file(ast, p) {
+            let mut found = ModuleInstanceState::UNKNOWN;
+            let statements_ancestors = walk.push_ancestor(ancestors, p, &mut stack_store);
+            // PERF: the lists are read in place, as Go ranges over them. A heap copy of each block's statements for
+            // each specifier was about half of deep-nested-1500-preserve (followups82).
+            for statement in p.statements(ast) {
+                if node_has_name(ast, statement, &name_text) {
+                    let state = get_module_instance_state_cached(
+                        ast,
+                        statement,
+                        statements_ancestors,
+                        walk,
+                    );
+                    if found == ModuleInstanceState::UNKNOWN || state > found {
+                        found = state;
+                    }
+                    if found == ModuleInstanceState::INSTANTIATED {
+                        return found;
+                    }
+                    if statement.kind(ast) == SyntaxKind::ImportEqualsDeclaration {
+                        // Treat re-exports of import aliases as instantiated since they're ambiguous. This is consistent
+                        // with `export import x = mod.x` being treated as instantiated:
+                        //   import x = mod.x;
+                        //   export { x };
+                        found = ModuleInstanceState::INSTANTIATED;
+                    }
+                }
+            }
+            if found != ModuleInstanceState::UNKNOWN {
+                return found;
+            }
+        }
+        let (next_ancestors, next_p) = walk.pop_ancestor(ast, ancestors, p);
+        ancestors = next_ancestors;
+        p = next_p;
+    }
+    // Couldn't locate, assume could refer to a value
+    ModuleInstanceState::INSTANTIATED
+}
+
+// Go: ast/utilities.go:2572 IsInstantiatedModule
+pub fn is_instantiated_module(ast: &Ast, node: Node, preserve_const_enums: bool) -> bool {
+    let module_state = get_module_instance_state(ast, node);
+    module_state == ModuleInstanceState::INSTANTIATED
+        || (preserve_const_enums && module_state == ModuleInstanceState::CONST_ENUM_ONLY)
+}
+
+#[cfg(test)]
+mod module_instance_state_tests {
+    use super::*;
+    use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
+    use crate::frontend::tspath::Path;
+
+    /// The state of namespace `O` in `body`, which goes in
+    /// `declare const y: number; declare namespace O { ... }`.
+    fn state_of_o(ast: &Ast, body: &str) -> ModuleInstanceState {
+        let text =
+            format!("export {{}};\ndeclare const y: number;\ndeclare namespace O {{\n{body}\n}}\n");
+        let options = SourceFileParseOptions {
+            file_name: "/index.ts".to_string(),
+            path: Path("/index.ts".to_string()),
+            ..Default::default()
+        };
+        let file = parse_source_file(ast, &options, FileText::new(text), ScriptKind::TS).root;
+        let o = file
+            .statements(ast)
+            .to_vec()
+            .into_iter()
+            .find(|s| s.kind(ast) == SyntaxKind::ModuleDeclaration);
+        get_module_instance_state(ast, o.unwrap())
+    }
+
+    /// Go's `ancestors` slices share backing arrays, so the walk for one
+    /// export specifier can write over stack entries that a later walk
+    /// reads. Each case gives the state of the Go oracle at the pin
+    /// (NonInstantiated: TS2708 at `let v = O;`), not the state of the real
+    /// scope, which is the other one in the first three cases
+    /// (ancshare1 go-note, cases s1 to s4 and ladder m1).
+    #[test]
+    fn state_reads_shared_ancestor_arrays_like_go() {
+        let ast = &Ast::new();
+        let non = ModuleInstanceState::NON_INSTANTIATED;
+        let inst = ModuleInstanceState::INSTANTIATED;
+        let cases = [
+            // T's chain writes over I and its block, so `y` finds `interface y`.
+            (
+                "s1",
+                "namespace I { export { T, y }; } namespace T { interface y {} }",
+                non,
+            ),
+            // T's block goes where P's block was, so `y` skips `interface y` in P.
+            (
+                "s2",
+                "namespace P { interface y {} namespace I { export { T, y }; } } namespace T { }",
+                inst,
+            ),
+            // Two export lists of one block share its array.
+            (
+                "s3",
+                "namespace P { namespace I { export { T }; export { y }; } } namespace T { interface y {} }",
+                non,
+            ),
+            // The array is full, so the second export list copies it first.
+            (
+                "s4",
+                "namespace I { export { T }; export { y }; } namespace T { interface y {} }",
+                inst,
+            ),
+            // Two merged declarations of N: the walk of the first writes over the block of the second.
+            (
+                "merged",
+                "namespace A { namespace B { export { N }; } namespace N { export { Z }; } \
+                 namespace N { export { y }; } } namespace Z { interface y {} }",
+                non,
+            ),
+            // The inner walk for Z writes in the cap-8 array while T's chain fits in it, not after.
+            (
+                "m1-k1",
+                "namespace I1 { export { T, y }; } namespace T { namespace D1 { export { Z }; } } \
+                 namespace Z { interface y {} }",
+                non,
+            ),
+            (
+                "m1-k2",
+                "namespace I1 { export { T, y }; } \
+                 namespace T { namespace D1 { namespace D2 { export { Z }; } } } \
+                 namespace Z { interface y {} }",
+                inst,
+            ),
+        ];
+        for (name, body, want) in cases {
+            assert_eq!(state_of_o(ast, body), want, "{name}");
+        }
+    }
+}

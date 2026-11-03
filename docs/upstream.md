@@ -42,5 +42,5 @@ checkout lists the Go changes), and fix or drop the shortcut when the condition 
 DEL-005 deleted the hand-proved memos that had entries here (identmatch1, the distribution memo,
 `member_mask` with the `is_weak_type` bits, `UnionCalls`); their Go code runs again.
 
-- `crates/ts_goport/src/flags.rs` holds Go's integer flag and enum consts, kept in step by hand.
+- `crates/submilli-tsc/src/flags.rs` holds Go's integer flag and enum consts, kept in step by hand.
   Compare it with `internal/{ast,binder,checker,core}` at the new pin.

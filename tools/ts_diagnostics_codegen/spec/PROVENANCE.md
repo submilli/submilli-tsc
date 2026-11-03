@@ -1,7 +1,7 @@
 # Diagnostic catalog provenance
 
-The files crates/ts_goport/src/diagnostics/catalog.rs and
-crates/ts_goport/src/diag.rs are generated from
+The files crates/submilli-tsc/src/diagnostics/catalog.rs and
+crates/submilli-tsc/src/diag.rs are generated from
 tsc/internal/diagnostics/diagnostics_generated.go in the cached
 microsoft/TypeScript checkout at commit
 3e9236361fa97a9e6c685f4833ac457ae2d8c50a (2026-10-19, the bump E pin).
@@ -29,11 +29,11 @@ root:
 ```
 cargo run --release -p ts_diagnostics_codegen -- \
   --go-generated <go>/internal/diagnostics/diagnostics_generated.go \
-  --output crates/ts_goport/src/diagnostics/catalog.rs \
-  --names-output crates/ts_goport/src/diag.rs \
+  --output crates/submilli-tsc/src/diagnostics/catalog.rs \
+  --names-output crates/submilli-tsc/src/diag.rs \
   --removed tools/ts_diagnostics_codegen/spec/removed.txt \
   --provenance "microsoft/TypeScript@<commit> tsc/internal/diagnostics/diagnostics_generated.go"
-rustfmt --edition 2024 crates/ts_goport/src/diag.rs
+rustfmt --edition 2024 crates/submilli-tsc/src/diag.rs
 ```
 
 Then update the commit above and the catalog size in

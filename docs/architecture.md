@@ -19,10 +19,50 @@ ProgramInput ──> load ─────> bind ──────> check ──
 |---|---|---|
 | Load | `frontend/compiler` (Go `compiler.NewProgram`), `frontend/parser`, `frontend/scanner`, `frontend/module` | Parsed files, resolved modules, file order, program tables |
 | Bind | `binder/` | Symbols, the flow graph, binder fields of nodes |
-| Check | `checker/` (with the NodeBuilder, `printer/` and `pseudochecker/` for type display) | Types, diagnostics |
+| Check | `checker/` (with `checker/display`, `printer/` and `pseudochecker/` for type display) | Types, diagnostics |
 
 `docs/runtime-contract.md` is the boundary above this: inputs arrive in
 memory, and what leaves a compilation is owned data with no reference into it.
+
+## Module layout
+
+ARC-006 merged the Go line-range files into modules by subject; each module's
+`//!` comment says what it owns. A function keeps its `// Go:` marker, which
+names its source when the module does not. Within a module, items keep Go's
+order.
+
+| Path under `src/` | Owns |
+|---|---|
+| `checker/state.rs`, `globals.rs`, `reporting.rs` | `Checker` and its keys, setup and globals, diagnostic collections |
+| `checker/symbols/` | Tables and merging, name lookup, aliases, exports and late binding, external modules, references, the symbol at a location |
+| `checker/types/` | The data model (`model.rs`), constructors, the type of a symbol or a type node, members, and one module per kind of type |
+| `checker/instantiation/` | Type mappers and instantiation |
+| `checker/relations/` | Relater state, structured relations, members, variance, reporting and elaboration |
+| `checker/inference/` | Inference contexts, the walk that collects candidates, the choice among them |
+| `checker/flow/` | The flow walk, narrowing, references, reachability, assignments |
+| `checker/expressions/`, `calls/`, `statements/`, `declarations/`, `classes/` | Checks of each form |
+| `checker/grammar/` | Grammar checks |
+| `checker/display/` | Type display: the node builder and the checker's printer entry points (D-004) |
+| `checker/utilities/` | Checker-only syntax helpers, the order of symbols and types |
+| `binder/` | `Binder` state, symbols, declarations, the flow graph, strict mode, the walk |
+| `frontend/parser/`, `frontend/scanner/`, `frontend/module/` | Parser, scanner and module resolver by subject |
+| `printer/` | `Printer` state, writing, and one module per node family |
+| `ast/utilities/` | Syntax queries, one module per kind of question |
+
+A module that ARC-006 made is private to the crate (`pub(crate) mod`), and its
+directory re-exports its items (`pub use child::*`), so such an item is named at its
+directory or at the crate's prelude, with a few paths to one file where two
+modules hold the same private name. The module names repeat across directories
+(`members`, `signatures`), and a public `mod` would make the globs ambiguous. The
+older modules of `checker`, `ast`, `printer` and `frontend` stay `pub mod`.
+
+A private item that a move put out of its users' reach became `pub(crate)`
+(47 items, `docs/research/module-layout/promotions.tsv`). ARC-007 narrows these
+when each crate has its own surface.
+
+The packages are `submilli-tsc`, `submilli-tsc-compiler` and `submilli-tsc-util`
+(`crates/submilli-tsc`, with `parts/compiler` and `parts/util`); ARC-007 splits
+them along the spine.
 
 ## Ownership model
 
@@ -205,7 +245,7 @@ in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog and its keys, regular expression aliases, finders of constants | Stay: constants, no program data | The inventory lists them |
 | Facts of the process | The case rule of the OS, whether `/proc/self/fd` exists, the directory of the executable with `noembed` | Stay: each read once from the OS, no program data | The inventory lists them |
 
-`GoFile` and the binder's per-file data are in the file's block. Node ids keep
+`LoadedFile` and the binder's per-file data are in the file's block. Node ids keep
 their shape: file id in the high half, slot + 1 in the low half.
 
 A program reads files only through the host in its `ProgramOptions`, its case rule
@@ -285,7 +325,7 @@ The trial established how to thread a parameter through this code base safely.
 ## Port conventions
 
 This section replaces the rules of the upstream `PORTING.md` that still describe
-the code. ARC-006 to ARC-008, SAF and CLN change them; each change updates this
+the code. ARC-007, ARC-008, SAF and CLN change them; each change updates this
 section.
 
 ### Names

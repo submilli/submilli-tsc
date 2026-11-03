@@ -1,0 +1,15 @@
+RENAMES_MOD = {
+    "checker::nodebuilder": "checker::display::node_builder",
+    "checker::nodebuilder_hover": "checker::display::hover",
+    "checker::nodebuilder_scopes": "checker::display::scopes",
+    "checker::nodebuilder_types": "checker::display::builder_types",
+    "checker::printer_impl": "checker::display::printing",
+    "checker::pseudo_type_node_builder": "checker::display::pseudo_type_nodes",
+    "checker::symbol_tracker": "checker::display::symbol_tracker",
+    "checker::node_copy": "checker::display::node_copy",
+    "checker::symbol_accessibility": "checker::symbols::accessibility",
+    "checker::nameresolver": "checker::symbols::name_resolver",
+    "checker::emit_support": "checker::symbols::declaration_visibility",
+    "checker::mapper": "checker::instantiation::mapper",
+    "checker::types": "checker::types::model",
+}

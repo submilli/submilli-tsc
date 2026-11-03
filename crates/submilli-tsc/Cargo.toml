@@ -1,0 +1,43 @@
+[package]
+name = "submilli-tsc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Parts of this crate built as their own crates. Their files stay in src/
+# (see src/compiler_root.rs and src/util_root.rs).
+submilli-tsc-compiler = { path = "parts/compiler", default-features = false }
+submilli-tsc-util = { path = "parts/util" }
+rustc-hash = "=2.1.2"
+indexmap = "=2.14.0"
+
+[features]
+# Go build tag `noembed`, as in Go's release builds and npm packages: the
+# lib files are not in the binary. The binary reads them from its own
+# directory and prints their real paths, not `bundled:///libs/...`. Put them
+# there with crates/submilli-tsc/scripts/copy-libs.sh.
+noembed = ["submilli-tsc-util/noembed"]
+
+[lints]
+workspace = true
+
+# Rust port of the pinned typescript-go baseline tests. `test = false` keeps
+# it out of `cargo test --workspace`; run it with `--test go_baselines`.
+[[test]]
+name = "go_baselines"
+path = "tests/go_baselines/main.rs"
+test = false
+
+# ARC-005: compiles corpus configurations in one process and watches memory.
+# It runs in the `soak` stage of `scripts/check.sh`, alone in its process.
+[[test]]
+name = "soak"
+path = "tests/soak.rs"
+test = false
+harness = false
+
+[dev-dependencies]
+# `tests/program_drop.rs` and `tests/soak.rs` count the live heap; a counting
+# allocator needs `unsafe`, which this workspace forbids, so they take dhat's.
+dhat = "=0.3.3"

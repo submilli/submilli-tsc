@@ -40,7 +40,7 @@ run() {
   # read as lost passes.
   env -u COMPILER_RUNNER_FILTER -u COMPILER_RUNNER_SHARD \
     COMPILER_RUNNER_JOBS="$jobs" COMPILER_RUNNER_TMP="$out/tmp" COMPILER_RUNNER_RESULTS="$results" \
-    cargo test --release --locked -p ts_goport --test go_baselines -- compiler_runner::test_local \
+    cargo test --release --locked -p submilli-tsc --test go_baselines -- compiler_runner::test_local \
     >"$out/run.log" 2>&1
   local status=$?
   echo "corpus: $((SECONDS - started)) s"

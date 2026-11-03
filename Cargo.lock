@@ -95,33 +95,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
-name = "goport_core"
-version = "7.0.0-dev"
-dependencies = [
- "goport_util",
- "hashbrown",
- "indexmap",
- "memchr",
- "rustc-hash 2.1.2",
- "smallvec",
- "xxhash-rust",
-]
-
-[[package]]
-name = "goport_util"
-version = "7.0.0-dev"
-dependencies = [
- "indexmap",
- "memchr",
- "nix",
- "num-bigint",
- "num-traits",
- "rustc-hash 2.1.2",
- "rustix",
- "ryu-js",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -383,6 +356,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 
 [[package]]
+name = "submilli-tsc"
+version = "7.0.0-dev"
+dependencies = [
+ "dhat",
+ "indexmap",
+ "rustc-hash 2.1.2",
+ "submilli-tsc-compiler",
+ "submilli-tsc-util",
+]
+
+[[package]]
+name = "submilli-tsc-compiler"
+version = "7.0.0-dev"
+dependencies = [
+ "hashbrown",
+ "indexmap",
+ "memchr",
+ "rustc-hash 2.1.2",
+ "smallvec",
+ "submilli-tsc-util",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "submilli-tsc-util"
+version = "7.0.0-dev"
+dependencies = [
+ "indexmap",
+ "memchr",
+ "nix",
+ "num-bigint",
+ "num-traits",
+ "rustc-hash 2.1.2",
+ "rustix",
+ "ryu-js",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.118"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -413,17 +424,6 @@ version = "7.0.0-dev"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "ts_goport"
-version = "7.0.0-dev"
-dependencies = [
- "dhat",
- "goport_core",
- "goport_util",
- "indexmap",
- "rustc-hash 2.1.2",
 ]
 
 [[package]]

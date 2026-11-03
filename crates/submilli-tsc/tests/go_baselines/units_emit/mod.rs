@@ -1,0 +1,82 @@
+//! Rust ports of the Go compiler and emit unit tests (sub-track S3): ast,
+//! scanner, parser, module, modulespecifiers, compiler,
+//! checker and printer, with the Go test helpers testutil/parsetestutil and
+//! testutil/emittestutil. The sourcemap and transformers/tstransforms tests
+//! went with emit (DEL-003), the execute/build, execute/incremental,
+//! execute/tsc and tracer tests with the command line (DEL-004).
+//!
+//! Expected values are the Go test literals. A test that shows a port bug
+//! has `#[ignore = "bug: S3-NNN ..."]`; the bug is in
+//! `target/continuation-r97/tests2/bugs/S3.md`. A Go test that needs
+//! a Rust item that is not `pub` is listed there as blocked and is not
+//! ported.
+//!
+//! PORT: Go `t.Run` subtests run in order through `Subtests` (Go
+//! `t.Parallel()` is dropped). Each Go `Test` function is one `#[test]`.
+//! Go benchmarks and fuzz targets are not ported.
+//!
+//! Tests that make a program on a map file system (compiler, checker, name
+//! generation with a bound file, import elision) run on a thread with the
+//! compile stack (`childprog::on_compile_thread`).
+
+mod ast_tests;
+mod checker_tests;
+mod childprog;
+mod emittestutil;
+mod module_tests;
+mod parsetestutil;
+mod printer_emit;
+mod printer_misc;
+mod printer_namegenerator;
+mod printer_parenthesize;
+mod program_tests;
+mod scanner_parser;
+
+pub(crate) use crate::support::subtests::Subtests;
+use submilli_tsc::prelude::*;
+
+/// Go `nil` for a node, node list or modifier list argument. The parameter
+/// type picks the handle.
+pub(crate) trait Nil {
+    const NIL: Self;
+}
+
+impl Nil for Node {
+    const NIL: Node = Node::NIL;
+}
+
+impl Nil for NodeList {
+    const NIL: NodeList = NodeList::NIL;
+}
+
+impl Nil for ModifierList {
+    const NIL: ModifierList = ModifierList::NIL;
+}
+
+/// Go `nil` in a factory call (see `Nil`).
+pub(crate) fn nil<T: Nil>() -> T {
+    T::NIL
+}
+
+/// Fails the test with the message of a Go `t.Error` or `assert.*`.
+#[track_caller]
+pub(crate) fn must(result: Result<(), String>) {
+    if let Err(message) = result {
+        panic!("{message}");
+    }
+}
+
+/// Go `assert.Equal(t, a, b)` inside a subtest.
+pub(crate) fn assert_equal<T: PartialEq + std::fmt::Debug>(
+    actual: T,
+    expected: T,
+    what: &str,
+) -> Result<(), String> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "assertion failed: {what}\n  actual:   {actual:?}\n  expected: {expected:?}"
+        ))
+    }
+}

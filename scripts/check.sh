@@ -20,7 +20,7 @@ Stages, in order:
                units_*, project_checks)
   soak         1,000 corpus configurations in one process: resident memory
                flat after the warm-up, live heap back to the byte
-               (crates/ts_goport/tests/soak.rs)
+               (crates/submilli-tsc/tests/soak.rs)
   ratchet      scripts/safety-ratchet.sh check (from SAF-001; skipped before)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
@@ -96,8 +96,8 @@ stage_refs() {
 stage_fmt() { cargo fmt --all --check; }
 
 stage_codegen() {
-  cargo run --locked --quiet -p ts_ast_codegen -- check crates/ts_goport/src/astdata/syntax_kind.rs &&
-    cargo run --locked --quiet -p ts_ast_codegen -- check-ast crates/ts_goport/src/astdata/ast_generated.rs
+  cargo run --locked --quiet -p ts_ast_codegen -- check crates/submilli-tsc/src/astdata/syntax_kind.rs &&
+    cargo run --locked --quiet -p ts_ast_codegen -- check-ast crates/submilli-tsc/src/astdata/ast_generated.rs
 }
 
 stage_clippy() { cargo clippy --locked --workspace --all-targets -- -D warnings; }
@@ -107,7 +107,7 @@ stage_test() { cargo test --release --locked --workspace --no-fail-fast; }
 # go_baselines is `test = false`, so --workspace skips it; the corpus
 # (compiler_runner::test_local) is the conformance stage.
 stage_baselines() {
-  cargo test --release --locked -p ts_goport --test go_baselines --no-fail-fast -- \
+  cargo test --release --locked -p submilli-tsc --test go_baselines --no-fail-fast -- \
     --skip compiler_runner::test_local
 }
 
@@ -120,7 +120,7 @@ stage_ratchet() {
 }
 
 # The soak test has its own stage and target: it measures its whole process.
-stage_soak() { cargo test --release --locked -p ts_goport --test soak; }
+stage_soak() { cargo test --release --locked -p submilli-tsc --test soak; }
 
 # The corpus floor in pin mode (D-003, D-030): scripts/conformance.sh runs the
 # whole corpus and compares it with conformance/baseline.tsv.gz and

@@ -1,0 +1,1767 @@
+//! Builds the flow graph: flow node constructors, labels, and the flow of each
+//! statement and expression, with the explicit frames of binary expressions, and
+//! the predicates that decide which expressions narrow. The narrowing itself is
+//! the checker's (`checker/flow`).
+
+use crate::astdata::NodeData;
+use crate::prelude::*;
+
+impl<'a> Binder<'a> {
+    // Go: binder/binder.go:454 newFlowNode
+    pub fn new_flow_node(&mut self, flags: FlowFlags) -> FlowNodeId {
+        let id = FlowNodeId::new(self.file_index, self.flow_nodes.len());
+        self.flow_nodes.push(FlowNode {
+            flags,
+            ..FlowNode::default()
+        });
+        id
+    }
+
+    // Go: binder/binder.go:460 newFlowNodeEx
+    pub fn new_flow_node_ex(
+        &mut self,
+        flags: FlowFlags,
+        node: Node,
+        antecedent: FlowNodeId,
+    ) -> FlowNodeId {
+        let result = self.new_flow_node(flags);
+        let flow = self.flow_mut(result);
+        flow.node = node;
+        flow.antecedent = antecedent;
+        result
+    }
+
+    // Go: binder/binder.go:467 createLoopLabel
+    pub fn create_loop_label(&mut self) -> FlowNodeId {
+        self.new_flow_node(FlowFlags::LOOP_LABEL)
+    }
+
+    // Go: binder/binder.go:471 createBranchLabel
+    pub fn create_branch_label(&mut self) -> FlowNodeId {
+        self.new_flow_node(FlowFlags::BRANCH_LABEL)
+    }
+
+    // Go: binder/binder.go:475 createReduceLabel
+    //
+    // PORT: the Go `FlowReduceLabelData` node is stored in the flow node's
+    // `antecedents` as `[target, antecedents...]`; see `FlowReduceLabelData`.
+    pub fn create_reduce_label(
+        &mut self,
+        target: FlowNodeId,
+        antecedents: &[FlowNodeId],
+        antecedent: FlowNodeId,
+    ) -> FlowNodeId {
+        let result = self.new_flow_node_ex(FlowFlags::REDUCE_LABEL, Node::NIL, antecedent);
+        let mut data = Vec::with_capacity(antecedents.len() + 1);
+        data.push(target);
+        data.extend_from_slice(antecedents);
+        self.flow_mut(result).antecedents = data;
+        result
+    }
+
+    // Go: binder/binder.go:479 createFlowCondition
+    pub fn create_flow_condition(
+        &mut self,
+        flags: FlowFlags,
+        antecedent: FlowNodeId,
+        expression: Node,
+    ) -> FlowNodeId {
+        if self
+            .flow(antecedent)
+            .flags
+            .intersects(FlowFlags::UNREACHABLE)
+        {
+            return antecedent;
+        }
+        if expression.is_nil() {
+            if flags.intersects(FlowFlags::TRUE_CONDITION) {
+                return antecedent;
+            }
+            return self.unreachable_flow;
+        }
+        if (expression.kind(self.ast) == SyntaxKind::TrueKeyword
+            && flags.intersects(FlowFlags::FALSE_CONDITION)
+            || expression.kind(self.ast) == SyntaxKind::FalseKeyword
+                && flags.intersects(FlowFlags::TRUE_CONDITION))
+            && !is_expression_of_optional_chain_root(self.ast, expression)
+            && !is_nullish_coalesce(self.ast, expression.parent(self.ast))
+        {
+            return self.unreachable_flow;
+        }
+        if !is_narrowing_expression(self.ast, expression) {
+            return antecedent;
+        }
+        self.set_flow_node_referenced(antecedent);
+        self.new_flow_node_ex(flags, expression, antecedent)
+    }
+
+    // Go: binder/binder.go:499 createFlowMutation
+    pub fn create_flow_mutation(
+        &mut self,
+        flags: FlowFlags,
+        antecedent: FlowNodeId,
+        node: Node,
+    ) -> FlowNodeId {
+        self.set_flow_node_referenced(antecedent);
+        self.has_flow_effects = true;
+        let result = self.new_flow_node_ex(flags, node, antecedent);
+        if self.current_exception_target.is_some() {
+            let target = self.current_exception_target;
+            self.add_antecedent(target, result);
+        }
+        result
+    }
+
+    // Go: binder/binder.go:509 createFlowSwitchClause
+    //
+    // PORT: the Go `FlowSwitchClauseData` node is stored as `node` =
+    // switch statement and `antecedents` = `[clause_start, clause_end]`
+    // (raw values); see `FlowSwitchClauseData`.
+    pub fn create_flow_switch_clause(
+        &mut self,
+        antecedent: FlowNodeId,
+        switch_statement: Node,
+        clause_start: i32,
+        clause_end: i32,
+    ) -> FlowNodeId {
+        self.set_flow_node_referenced(antecedent);
+        let result = self.new_flow_node_ex(FlowFlags::SWITCH_CLAUSE, switch_statement, antecedent);
+        self.flow_mut(result).antecedents = vec![
+            FlowNodeId(u64::from(clause_start as u32)),
+            FlowNodeId(u64::from(clause_end as u32)),
+        ];
+        result
+    }
+
+    // Go: binder/binder.go:514 createFlowCall
+    pub fn create_flow_call(&mut self, antecedent: FlowNodeId, node: Node) -> FlowNodeId {
+        self.set_flow_node_referenced(antecedent);
+        self.has_flow_effects = true;
+        self.new_flow_node_ex(FlowFlags::CALL, node, antecedent)
+    }
+
+    // Go: binder/binder.go:520 newFlowList
+    //
+    // PORT: `*ast.FlowList` is a `Vec<FlowNodeId>`; nil is empty.
+    pub fn new_flow_list(&mut self, head: FlowNodeId, tail: &[FlowNodeId]) -> Vec<FlowNodeId> {
+        let mut result = Vec::with_capacity(tail.len() + 1);
+        result.push(head);
+        result.extend_from_slice(tail);
+        result
+    }
+
+    // Go: binder/binder.go:527 combineFlowLists
+    pub fn combine_flow_lists(
+        &mut self,
+        head: &[FlowNodeId],
+        tail: &[FlowNodeId],
+    ) -> Vec<FlowNodeId> {
+        if head.is_empty() {
+            return tail.to_vec();
+        }
+        let rest = self.combine_flow_lists(&head[1..], tail);
+        self.new_flow_list(head[0], &rest)
+    }
+
+    // Go: binder/binder.go:534 newSingleDeclaration
+    // PORT: returns `Declarations`, which holds one node inline, so no list
+    // is allocated.
+    pub fn new_single_declaration(&mut self, declaration: Node) -> Declarations {
+        Declarations::one(declaration)
+    }
+
+    // Go: binder/binder.go:538 setFlowNodeReferenced
+    //
+    // PORT: a package function in Go; a `Binder` method here because flow
+    // nodes live in `Binder::flow_nodes` while binding.
+    pub fn set_flow_node_referenced(&mut self, flow: FlowNodeId) {
+        let flow = self.flow_mut(flow);
+        // On first reference we set the Referenced flag, thereafter we set the Shared flag
+        if !flow.flags.intersects(FlowFlags::REFERENCED) {
+            flow.flags |= FlowFlags::REFERENCED;
+        } else {
+            flow.flags |= FlowFlags::SHARED;
+        }
+    }
+
+    // Go: binder/binder.go:547 addAntecedent
+    pub fn add_antecedent(&mut self, label: FlowNodeId, antecedent: FlowNodeId) {
+        if self
+            .flow(antecedent)
+            .flags
+            .intersects(FlowFlags::UNREACHABLE)
+        {
+            return;
+        }
+        // If antecedent isn't already on the Antecedents list, add it to the end of the list
+        if self.flow(label).antecedents.contains(&antecedent) {
+            return;
+        }
+        self.flow_mut(label).antecedents.push(antecedent);
+        self.set_flow_node_referenced(antecedent);
+    }
+
+    // Go: binder/binder.go:567 finishFlowLabel
+    pub fn finish_flow_label(&mut self, label: FlowNodeId) -> FlowNodeId {
+        let antecedents = &self.flow(label).antecedents;
+        if antecedents.is_empty() {
+            return self.unreachable_flow;
+        }
+        if antecedents.len() == 1 {
+            return antecedents[0];
+        }
+        label
+    }
+}
+
+// PORT: Binder storage used by this file. Go stores binder output on the AST
+// nodes and flow nodes directly. The Rust `Binder` (defined in `binder/state.rs`)
+// writes the node records and holds the rest until `bind_source_file` fills
+// the `LoadedFile` cells:
+// - `self.flow_nodes: Vec<FlowNode>`, indexed by `FlowNodeId::local_index()`.
+// - `self.node_bind: NodeBindRecords`, indexed by `node.node_id().index()`.
+// - `self.file_bind: FileBindData` (bind diagnostics and the other file data).
+// - `self.symbols: SymbolArena` (Go `symbolArena`).
+// - `self.active_label_list: Option<Rc<RefCell<ActiveLabel>>>`.
+// All direct access goes through the flow helpers below so a storage
+// mismatch is fixed in one place.
+impl<'a> Binder<'a> {
+    fn flow_flags(&self, flow: FlowNodeId) -> FlowFlags {
+        self.flow_nodes[flow.local_index()].flags
+    }
+
+    fn flow_antecedents(&self, flow: FlowNodeId) -> Vec<FlowNodeId> {
+        self.flow_nodes[flow.local_index()].antecedents.clone()
+    }
+
+    fn set_flow_antecedents(&mut self, flow: FlowNodeId, antecedents: Vec<FlowNodeId>) {
+        self.flow_nodes[flow.local_index()].antecedents = antecedents;
+    }
+
+    /// Writes the `flow_node` of a node: its record, or its extras entry
+    /// (`NodeBindRecords::set_flow_node`).
+    fn set_node_flow(&mut self, node: Node, flow: FlowNodeId) {
+        debug_assert!(
+            node.file_index() == self.file.file_index(),
+            "binder data for a node in another file"
+        );
+        self.node_bind.set_flow_node(node.node_id().index(), flow);
+    }
+}
+
+// PORT: Go `node.FlowNodeData() != nil`. True for node kinds whose Go data
+// embeds `FlowNodeBase` (StatementBase, IterationStatementBase,
+// AccessorDeclarationBase, Identifier, QualifiedName, BindingElement,
+// MethodDeclaration, KeywordExpression, ArrowFunction, FunctionExpression,
+// PropertyAccessExpression, ElementAccessExpression, MetaProperty).
+fn has_flow_node_data(ast: &Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        // IterationStatementBase
+        SyntaxKind::DoStatement
+            | SyntaxKind::WhileStatement
+            | SyntaxKind::ForStatement
+            // StatementBase
+            | SyntaxKind::ForInStatement
+            | SyntaxKind::ForOfStatement
+            | SyntaxKind::EmptyStatement
+            | SyntaxKind::IfStatement
+            | SyntaxKind::BreakStatement
+            | SyntaxKind::ContinueStatement
+            | SyntaxKind::ReturnStatement
+            | SyntaxKind::WithStatement
+            | SyntaxKind::SwitchStatement
+            | SyntaxKind::ThrowStatement
+            | SyntaxKind::TryStatement
+            | SyntaxKind::DebuggerStatement
+            | SyntaxKind::LabeledStatement
+            | SyntaxKind::ExpressionStatement
+            | SyntaxKind::Block
+            | SyntaxKind::VariableStatement
+            | SyntaxKind::MissingDeclaration
+            | SyntaxKind::FunctionDeclaration
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::InterfaceDeclaration
+            | SyntaxKind::TypeAliasDeclaration
+            | SyntaxKind::EnumDeclaration
+            | SyntaxKind::ModuleBlock
+            | SyntaxKind::NotEmittedStatement
+            | SyntaxKind::ImportDeclaration
+            | SyntaxKind::ExportAssignment
+            | SyntaxKind::NamespaceExportDeclaration
+            | SyntaxKind::ModuleDeclaration
+            | SyntaxKind::ImportEqualsDeclaration
+            | SyntaxKind::ExportDeclaration
+            // AccessorDeclarationBase
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor
+            // Other FlowNodeBase embedders
+            | SyntaxKind::Identifier
+            | SyntaxKind::QualifiedName
+            | SyntaxKind::BindingElement
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::ArrowFunction
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+            | SyntaxKind::MetaProperty
+            // KeywordExpression
+            | SyntaxKind::NullKeyword
+            | SyntaxKind::TrueKeyword
+            | SyntaxKind::FalseKeyword
+            | SyntaxKind::ThisKeyword
+            | SyntaxKind::SuperKeyword
+            | SyntaxKind::ImportKeyword
+    )
+}
+
+// Go: binder/binder.go:1818 isLogicalAssignmentExpression
+pub fn is_logical_assignment_expression(ast: &Ast, node: Node) -> bool {
+    is_logical_or_coalescing_assignment_expression(ast, skip_parentheses(ast, node))
+}
+
+impl<'a> Binder<'a> {
+    // Go: binder/binder.go:1822 bindAssignmentTargetFlow
+    pub fn bind_assignment_target_flow(&mut self, node: Node) {
+        match node.kind(self.ast) {
+            SyntaxKind::ArrayLiteralExpression => {
+                for e in node.elements(self.ast).iter() {
+                    if e.kind(self.ast) == SyntaxKind::SpreadElement {
+                        self.bind_assignment_target_flow(e.expression(self.ast));
+                    } else {
+                        self.bind_destructuring_target_flow(e);
+                    }
+                }
+            }
+            SyntaxKind::ObjectLiteralExpression => {
+                for p in node.properties(self.ast).iter() {
+                    match p.kind(self.ast) {
+                        SyntaxKind::PropertyAssignment => {
+                            self.bind_destructuring_target_flow(p.initializer(self.ast));
+                        }
+                        SyntaxKind::ShorthandPropertyAssignment => {
+                            self.bind_assignment_target_flow(p.name(self.ast));
+                        }
+                        SyntaxKind::SpreadAssignment => {
+                            self.bind_assignment_target_flow(p.expression(self.ast));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {
+                if is_narrowable_reference(self.ast, node) {
+                    self.current_flow =
+                        self.create_flow_mutation(FlowFlags::ASSIGNMENT, self.current_flow, node);
+                }
+            }
+        }
+    }
+
+    // Go: binder/binder.go:1850 bindDestructuringTargetFlow
+    pub fn bind_destructuring_target_flow(&mut self, node: Node) {
+        if is_binary_expression(self.ast, node)
+            && node.operator_token(self.ast).kind(self.ast) == SyntaxKind::EqualsToken
+        {
+            self.bind_assignment_target_flow(node.left(self.ast));
+        } else {
+            self.bind_assignment_target_flow(node);
+        }
+    }
+
+    // Go: binder/binder.go:1858 bindWhileStatement
+    pub fn bind_while_statement(&mut self, node: Node) {
+        let loop_label = self.create_loop_label();
+        let pre_while_label = self.set_continue_target(node, loop_label);
+        let pre_body_label = self.create_branch_label();
+        let post_while_label = self.create_branch_label();
+        self.add_antecedent(pre_while_label, self.current_flow);
+        self.current_flow = pre_while_label;
+        self.bind_condition(node.expression(self.ast), pre_body_label, post_while_label);
+        self.current_flow = self.finish_flow_label(pre_body_label);
+        self.bind_iterative_statement(node.statement(self.ast), post_while_label, pre_while_label);
+        self.add_antecedent(pre_while_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(post_while_label);
+    }
+
+    // Go: binder/binder.go:1872 bindDoStatement
+    pub fn bind_do_statement(&mut self, node: Node) {
+        let pre_do_label = self.create_loop_label();
+        let branch_label = self.create_branch_label();
+        let pre_condition_label = self.set_continue_target(node, branch_label);
+        let post_do_label = self.create_branch_label();
+        self.add_antecedent(pre_do_label, self.current_flow);
+        self.current_flow = pre_do_label;
+        self.bind_iterative_statement(node.statement(self.ast), post_do_label, pre_condition_label);
+        self.add_antecedent(pre_condition_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(pre_condition_label);
+        self.bind_condition(node.expression(self.ast), pre_do_label, post_do_label);
+        self.current_flow = self.finish_flow_label(post_do_label);
+    }
+
+    // Go: binder/binder.go:1886 bindForStatement
+    pub fn bind_for_statement(&mut self, node: Node) {
+        self.bind(node.initializer(self.ast));
+        if self.current_flow == self.unreachable_flow {
+            // Unlike while/do, the for-loop initializer is bound inside this function before the loop's
+            // flow graph is constructed. If it makes flow unreachable (e.g. a throwing IIFE), addAntecedent
+            // will filter out the unreachable entry to preLoopLabel, leaving only the back-edge from the
+            // incrementor. This creates a cycle with no exit that crashes isReachableFlowNodeWorker.
+            // Bail out early and just bind the remaining children with unreachable flow.
+            self.bind(node.condition(self.ast));
+            self.bind(node.statement(self.ast));
+            self.bind(node.incrementor(self.ast));
+            return;
+        }
+        let loop_label = self.create_loop_label();
+        let pre_loop_label = self.set_continue_target(node, loop_label);
+        let pre_body_label = self.create_branch_label();
+        let pre_incrementor_label = self.create_branch_label();
+        let post_loop_label = self.create_branch_label();
+        self.add_antecedent(pre_loop_label, self.current_flow);
+        self.current_flow = pre_loop_label;
+        self.bind_condition(node.condition(self.ast), pre_body_label, post_loop_label);
+        self.current_flow = self.finish_flow_label(pre_body_label);
+        self.bind_iterative_statement(
+            node.statement(self.ast),
+            post_loop_label,
+            pre_incrementor_label,
+        );
+        self.add_antecedent(pre_incrementor_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(pre_incrementor_label);
+        self.bind(node.incrementor(self.ast));
+        self.add_antecedent(pre_loop_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(post_loop_label);
+    }
+
+    // Go: binder/binder.go:1916 bindForInOrForOfStatement
+    pub fn bind_for_in_or_for_of_statement(&mut self, node: Node) {
+        self.bind(node.expression(self.ast));
+        if self.current_flow == self.unreachable_flow {
+            // Like the for-loop initializer, the for-in/for-of expression is bound before the loop's
+            // flow graph is constructed. If it makes flow unreachable (e.g. a throwing IIFE), addAntecedent
+            // will filter out the unreachable entry to preLoopLabel, leaving only the back-edge from the
+            // loop body. This creates a cycle with no exit that crashes isReachableFlowNodeWorker.
+            // Bail out early and just bind the remaining children with unreachable flow.
+            self.bind(node.initializer(self.ast));
+            self.bind(node.statement(self.ast));
+            return;
+        }
+        let loop_label = self.create_loop_label();
+        let pre_loop_label = self.set_continue_target(node, loop_label);
+        let post_loop_label = self.create_branch_label();
+        self.add_antecedent(pre_loop_label, self.current_flow);
+        self.current_flow = pre_loop_label;
+        if node.kind(self.ast) == SyntaxKind::ForOfStatement {
+            self.bind(node.await_modifier(self.ast));
+        }
+        self.add_antecedent(post_loop_label, self.current_flow);
+        let initializer = node.initializer(self.ast);
+        self.bind(initializer);
+        if initializer.kind(self.ast) != SyntaxKind::VariableDeclarationList {
+            self.bind_assignment_target_flow(initializer);
+        }
+        self.bind_iterative_statement(node.statement(self.ast), post_loop_label, pre_loop_label);
+        self.add_antecedent(pre_loop_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(post_loop_label);
+    }
+
+    // Go: binder/binder.go:1946 bindIfStatement
+    pub fn bind_if_statement(&mut self, node: Node) {
+        let then_label = self.create_branch_label();
+        let else_label = self.create_branch_label();
+        let post_if_label = self.create_branch_label();
+        // PERF: noderead2. Both branches from one node data read (Go
+        // `node.AsIfStatement()` fields).
+        let (then_statement, else_statement) = match frozen_data_ids(self.ast, node) {
+            Some((NodeData::IfStatement(d), ids)) => (
+                ids.node(d.then_statement),
+                d.else_statement.map_or(Node::NIL, |id| ids.node(id)),
+            ),
+            _ => (node.then_statement(self.ast), node.else_statement(self.ast)),
+        };
+        self.bind_condition(node.expression(self.ast), then_label, else_label);
+        self.current_flow = self.finish_flow_label(then_label);
+        self.bind(then_statement);
+        self.add_antecedent(post_if_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(else_label);
+        self.bind(else_statement);
+        self.add_antecedent(post_if_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(post_if_label);
+    }
+
+    // Go: binder/binder.go:1961 bindReturnStatement
+    pub fn bind_return_statement(&mut self, node: Node) {
+        self.bind(node.expression(self.ast));
+        if self.current_return_target.is_some() {
+            self.add_antecedent(self.current_return_target, self.current_flow);
+        }
+        self.current_flow = self.unreachable_flow;
+        self.has_explicit_return = true;
+        self.has_flow_effects = true;
+    }
+
+    // Go: binder/binder.go:1971 bindThrowStatement
+    pub fn bind_throw_statement(&mut self, node: Node) {
+        self.bind(node.expression(self.ast));
+        self.current_flow = self.unreachable_flow;
+        self.has_flow_effects = true;
+    }
+
+    // Go: binder/binder.go:1977 bindBreakStatement
+    pub fn bind_break_statement(&mut self, node: Node) {
+        self.bind_break_or_continue_statement(
+            node.label(self.ast),
+            self.current_break_target,
+            ActiveLabel::break_target_exported,
+        );
+    }
+
+    // Go: binder/binder.go:1981 bindContinueStatement
+    pub fn bind_continue_statement(&mut self, node: Node) {
+        self.bind_break_or_continue_statement(
+            node.label(self.ast),
+            self.current_continue_target,
+            ActiveLabel::continue_target_exported,
+        );
+    }
+
+    // Go: binder/binder.go:1985 bindBreakOrContinueStatement
+    pub fn bind_break_or_continue_statement(
+        &mut self,
+        label: Node,
+        current_target: FlowNodeId,
+        get_target: fn(&ActiveLabel) -> FlowNodeId,
+    ) {
+        self.bind(label);
+        if label.is_some() {
+            let active_label = self.find_active_label(label.text(self.ast));
+            if let Some(active_label) = active_label {
+                active_label.borrow_mut().referenced = true;
+                let target = get_target(&active_label.borrow());
+                self.bind_break_or_continue_flow(target);
+            }
+        } else {
+            self.bind_break_or_continue_flow(current_target);
+        }
+    }
+
+    // Go: binder/binder.go:1998 findActiveLabel
+    pub fn find_active_label(&self, name: &str) -> Option<Rc<RefCell<ActiveLabel>>> {
+        let mut label = self.active_label_list.clone();
+        while let Some(l) = label {
+            if l.borrow().name == name {
+                return Some(l);
+            }
+            label = l.borrow().next.clone();
+        }
+        None
+    }
+
+    // Go: binder/binder.go:2007 bindBreakOrContinueFlow
+    pub fn bind_break_or_continue_flow(&mut self, flow_label: FlowNodeId) {
+        if flow_label.is_some() {
+            self.add_antecedent(flow_label, self.current_flow);
+            self.current_flow = self.unreachable_flow;
+            self.has_flow_effects = true;
+        }
+    }
+
+    // Go: binder/binder.go:2015 bindTryStatement
+    pub fn bind_try_statement(&mut self, node: Node) {
+        // We conservatively assume that *any* code in the try block can cause an exception, but we only need
+        // to track code that causes mutations (because only mutations widen the possible control flow type of
+        // a variable). The exceptionLabel is the target label for control flows that result from exceptions.
+        // We add all mutation flow nodes as antecedents of this label such that we can analyze them as possible
+        // antecedents of the start of catch or finally blocks. Furthermore, we add the current control flow to
+        // represent exceptions that occur before any mutations.
+        let finally_block = node.finally_block(self.ast);
+        let catch_clause = node.catch_clause(self.ast);
+        let save_return_target = self.current_return_target;
+        let save_exception_target = self.current_exception_target;
+        let normal_exit_label = self.create_branch_label();
+        let return_label = self.create_branch_label();
+        let mut exception_label = self.create_branch_label();
+        if finally_block.is_some() {
+            self.current_return_target = return_label;
+        }
+        self.add_antecedent(exception_label, self.current_flow);
+        self.current_exception_target = exception_label;
+        self.bind(node.try_block(self.ast));
+        self.add_antecedent(normal_exit_label, self.current_flow);
+        if catch_clause.is_some() {
+            // Start of catch clause is the target of exceptions from try block.
+            self.current_flow = self.finish_flow_label(exception_label);
+            // The currentExceptionTarget now represents control flows from exceptions in the catch clause.
+            // Effectively, in a try-catch-finally, if an exception occurs in the try block, the catch block
+            // acts like a second try block.
+            exception_label = self.create_branch_label();
+            self.add_antecedent(exception_label, self.current_flow);
+            self.current_exception_target = exception_label;
+            self.bind(catch_clause);
+            self.add_antecedent(normal_exit_label, self.current_flow);
+        }
+        self.current_return_target = save_return_target;
+        self.current_exception_target = save_exception_target;
+        if finally_block.is_some() {
+            // Possible ways control can reach the finally block:
+            // 1) Normal completion of try block of a try-finally or try-catch-finally
+            // 2) Normal completion of catch block (following exception in try block) of a try-catch-finally
+            // 3) Return in try or catch block of a try-finally or try-catch-finally
+            // 4) Exception in try block of a try-finally
+            // 5) Exception in catch block of a try-catch-finally
+            // When analyzing a control flow graph that starts inside a finally block we want to consider all
+            // five possibilities above. However, when analyzing a control flow graph that starts outside (past)
+            // the finally block, we only want to consider the first two (if we're past a finally block then it
+            // must have completed normally). Likewise, when analyzing a control flow graph from return statements
+            // in try or catch blocks in an IIFE, we only want to consider the third. To make this possible, we
+            // inject a ReduceLabel node into the control flow graph. This node contains an alternate reduced
+            // set of antecedents for the pre-finally label. As control flow analysis passes by a ReduceLabel
+            // node, the pre-finally label is temporarily switched to the reduced antecedent set.
+            let finally_label = self.create_branch_label();
+            let normal_exit_antecedents = self.flow_antecedents(normal_exit_label);
+            let exception_antecedents = self.flow_antecedents(exception_label);
+            let return_antecedents = self.flow_antecedents(return_label);
+            let tail = self.combine_flow_lists(&exception_antecedents, &return_antecedents);
+            let combined = self.combine_flow_lists(&normal_exit_antecedents, &tail);
+            self.set_flow_antecedents(finally_label, combined);
+            self.current_flow = finally_label;
+            self.bind(finally_block);
+            if self
+                .flow_flags(self.current_flow)
+                .intersects(FlowFlags::UNREACHABLE)
+            {
+                // If the end of the finally block is unreachable, the end of the entire try statement is unreachable.
+                self.current_flow = self.unreachable_flow;
+            } else {
+                // If we have an IIFE return target and return statements in the try or catch blocks, add a control
+                // flow that goes back through the finally block and back through only the return statements.
+                if self.current_return_target.is_some() && !return_antecedents.is_empty() {
+                    let reduce = self.create_reduce_label(
+                        finally_label,
+                        &return_antecedents,
+                        self.current_flow,
+                    );
+                    self.add_antecedent(self.current_return_target, reduce);
+                }
+                // If we have an outer exception target (i.e. a containing try-finally or try-catch-finally), add a
+                // control flow that goes back through the finally block and back through each possible exception source.
+                if self.current_exception_target.is_some() && !exception_antecedents.is_empty() {
+                    let reduce = self.create_reduce_label(
+                        finally_label,
+                        &exception_antecedents,
+                        self.current_flow,
+                    );
+                    self.add_antecedent(self.current_exception_target, reduce);
+                }
+                // If the end of the finally block is reachable, but the end of the try and catch blocks are not,
+                // convert the current flow to unreachable. For example, 'try { return 1; } finally { ... }' should
+                // result in an unreachable current control flow.
+                if !normal_exit_antecedents.is_empty() {
+                    self.current_flow = self.create_reduce_label(
+                        finally_label,
+                        &normal_exit_antecedents,
+                        self.current_flow,
+                    );
+                } else {
+                    self.current_flow = self.unreachable_flow;
+                }
+            }
+        } else {
+            self.current_flow = self.finish_flow_label(normal_exit_label);
+        }
+    }
+
+    // Go: binder/binder.go:2096 bindSwitchStatement
+    pub fn bind_switch_statement(&mut self, node: Node) {
+        let post_switch_label = self.create_branch_label();
+        self.bind(node.expression(self.ast));
+        let save_break_target = self.current_break_target;
+        let save_pre_switch_case_flow = self.pre_switch_case_flow;
+        self.current_break_target = post_switch_label;
+        self.pre_switch_case_flow = self.current_flow;
+        let case_block = node.case_block(self.ast);
+        self.bind(case_block);
+        self.add_antecedent(post_switch_label, self.current_flow);
+        let has_default = case_block
+            .clauses(self.ast)
+            .nodes(self.ast)
+            .iter()
+            .any(|c| c.kind(self.ast) == SyntaxKind::DefaultClause);
+        if !has_default {
+            let clause_flow = self.create_flow_switch_clause(self.pre_switch_case_flow, node, 0, 0);
+            self.add_antecedent(post_switch_label, clause_flow);
+        }
+        self.current_break_target = save_break_target;
+        self.pre_switch_case_flow = save_pre_switch_case_flow;
+        self.current_flow = self.finish_flow_label(post_switch_label);
+    }
+
+    // Go: binder/binder.go:2117 bindCaseBlock
+    pub fn bind_case_block(&mut self, node: Node) {
+        let switch_statement = node.parent(self.ast);
+        let clauses = node.clauses(self.ast).nodes(self.ast);
+        let is_narrowing_switch = switch_statement.expression(self.ast).kind(self.ast)
+            == SyntaxKind::TrueKeyword
+            || is_narrowing_expression(self.ast, switch_statement.expression(self.ast));
+        let mut fallthrough_flow: FlowNodeId = self.unreachable_flow;
+        let mut i = 0usize;
+        while i < clauses.len() {
+            let clause_start = i;
+            while clauses.get(i).statements(self.ast).is_empty() && i + 1 < clauses.len() {
+                if fallthrough_flow == self.unreachable_flow {
+                    self.current_flow = self.pre_switch_case_flow;
+                }
+                self.bind(clauses.get(i));
+                i += 1;
+            }
+            let pre_case_label = self.create_branch_label();
+            let mut pre_case_flow = self.pre_switch_case_flow;
+            if is_narrowing_switch {
+                pre_case_flow = self.create_flow_switch_clause(
+                    self.pre_switch_case_flow,
+                    switch_statement,
+                    clause_start as i32,
+                    (i + 1) as i32,
+                );
+            }
+            self.add_antecedent(pre_case_label, pre_case_flow);
+            self.add_antecedent(pre_case_label, fallthrough_flow);
+            self.current_flow = self.finish_flow_label(pre_case_label);
+            let clause = clauses.get(i);
+            self.bind(clause);
+            fallthrough_flow = self.current_flow;
+            if !self
+                .flow_flags(self.current_flow)
+                .intersects(FlowFlags::UNREACHABLE)
+                && i != clauses.len() - 1
+            {
+                // PORT: Go `clause.AsCaseOrDefaultClause().FallthroughFlowNode`. `NodeBindData` has no
+                // separate field, and case/default clauses have no Go `FlowNodeData`, so the fallthrough
+                // flow node is stored in the clause's `flow_node` slot (read it with `clause.flow_node()`).
+                let current_flow = self.current_flow;
+                self.set_node_flow(clause, current_flow);
+            }
+            i += 1;
+        }
+    }
+
+    // Go: binder/binder.go:2148 bindCaseOrDefaultClause
+    pub fn bind_case_or_default_clause(&mut self, node: Node) {
+        let expression = node.expression(self.ast);
+        if expression.is_some() {
+            let save_current_flow = self.current_flow;
+            self.current_flow = self.pre_switch_case_flow;
+            self.bind(expression);
+            self.current_flow = save_current_flow;
+        }
+        self.bind_each(&node.statements(self.ast).to_vec());
+    }
+
+    // Go: binder/binder.go:2159 bindExpressionStatement
+    pub fn bind_expression_statement(&mut self, node: Node) {
+        let expression = node.expression(self.ast);
+        self.bind(expression);
+        self.maybe_bind_expression_flow_if_call(expression);
+    }
+
+    // Go: binder/binder.go:2165 maybeBindExpressionFlowIfCall
+    pub fn maybe_bind_expression_flow_if_call(&mut self, node: Node) {
+        // A top level or comma expression call expression with a dotted function name and at least one argument
+        // is potentially an assertion and is therefore included in the control flow.
+        if is_call_expression(self.ast, node) {
+            let expression = node.expression(self.ast);
+            if expression.kind(self.ast) != SyntaxKind::SuperKeyword
+                && is_dotted_name(self.ast, expression)
+            {
+                self.current_flow = self.create_flow_call(self.current_flow, node);
+            }
+        }
+    }
+
+    // Go: binder/binder.go:2175 bindLabeledStatement
+    pub fn bind_labeled_statement(&mut self, node: Node) {
+        let label = node.label(self.ast);
+        let post_statement_label = self.create_branch_label();
+        self.active_label_list = Some(Rc::new(RefCell::new(ActiveLabel {
+            next: self.active_label_list.take(),
+            name: label.text(self.ast).to_string(),
+            break_target: post_statement_label,
+            continue_target: FlowNodeId::NIL,
+            referenced: false,
+        })));
+        self.bind(label);
+        self.bind(node.statement(self.ast));
+        let active = self.active_label_list.clone().expect("active label list");
+        if !active.borrow().referenced {
+            // Mark the label as unused; the checker will decide whether to report it
+            self.add_node_flags(label, NodeFlags::UNREACHABLE);
+        }
+        self.active_label_list = active.borrow().next.clone();
+        self.add_antecedent(post_statement_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(post_statement_label);
+    }
+
+    // Go: binder/binder.go:2196 bindPrefixUnaryExpressionFlow
+    pub fn bind_prefix_unary_expression_flow(&mut self, node: Node) {
+        let operator = node.operator(self.ast);
+        if operator == SyntaxKind::ExclamationToken {
+            let save_true_target = self.current_true_target;
+            self.current_true_target = self.current_false_target;
+            self.current_false_target = save_true_target;
+            self.bind_each_child(node);
+            self.current_false_target = self.current_true_target;
+            self.current_true_target = save_true_target;
+        } else {
+            self.bind_each_child(node);
+            if operator == SyntaxKind::PlusPlusToken || operator == SyntaxKind::MinusMinusToken {
+                self.bind_assignment_target_flow(node.operand(self.ast));
+            }
+        }
+    }
+
+    // Go: binder/binder.go:2213 bindPostfixUnaryExpressionFlow
+    pub fn bind_postfix_unary_expression_flow(&mut self, node: Node) {
+        let operator = node.operator(self.ast);
+        self.bind_each_child(node);
+        if operator == SyntaxKind::PlusPlusToken || operator == SyntaxKind::MinusMinusToken {
+            self.bind_assignment_target_flow(node.operand(self.ast));
+        }
+    }
+
+    // Go: binder/binder.go:2221 bindDestructuringAssignmentFlow
+    // PERF: binderview1. `expr` holds the fields of the node (Go
+    // `node.AsBinaryExpression()`), read once.
+    pub fn bind_destructuring_assignment_flow(&mut self, expr: &BinaryView) {
+        if self.in_assignment_pattern {
+            self.in_assignment_pattern = false;
+            self.bind(expr.operator_token);
+            self.bind(expr.right);
+            self.in_assignment_pattern = true;
+            self.bind(expr.left);
+        } else {
+            self.in_assignment_pattern = true;
+            self.bind(expr.left);
+            self.in_assignment_pattern = false;
+            self.bind(expr.operator_token);
+            self.bind(expr.right);
+        }
+        self.bind_assignment_target_flow(expr.left);
+    }
+
+    // Go: binder/binder.go:2241 bindBinaryExpressionFlow
+    // PERF: binderview1. `expr` holds the fields of `node`, read once.
+    // PORT: issue #99. Go binds an operand that is a BinaryExpression by
+    // recursion (bind, bindChildren, bindBinaryExpressionFlow, and for a
+    // logical operator bindLogicalLikeExpression and bindCondition), 3 to 5
+    // frames for each level of a chain. A long chain overflows a small host
+    // stack (wasm). When an operand is a BinaryExpression, the binary frames
+    // (`BindBinaryFrame`) bind the chain instead: the same calls in Go's
+    // order, with a heap frame for each BinaryExpression operand.
+    pub fn bind_binary_expression_flow(&mut self, node: Node, expr: &BinaryView) {
+        let ast = self.ast;
+        if expr.left.kind(ast) == SyntaxKind::BinaryExpression
+            || expr.right.kind(ast) == SyntaxKind::BinaryExpression
+        {
+            let mut frames = BindFrames::new(self);
+            frames.push_flow(ast, node, *expr, None);
+            frames.run(ast);
+            return;
+        }
+        let operator = expr.operator;
+        if is_logical_or_coalescing_binary_operator(operator)
+            || is_logical_or_coalescing_assignment_operator(operator)
+        {
+            if is_top_level_logical_expression(ast, node) {
+                let post_expression_label = self.create_branch_label();
+                let save_current_flow = self.current_flow;
+                let save_has_flow_effects = self.has_flow_effects;
+                self.has_flow_effects = false;
+                self.bind_logical_like_expression(
+                    node,
+                    expr,
+                    post_expression_label,
+                    post_expression_label,
+                );
+                if self.has_flow_effects {
+                    self.current_flow = self.finish_flow_label(post_expression_label);
+                } else {
+                    self.current_flow = save_current_flow;
+                }
+                self.has_flow_effects = self.has_flow_effects || save_has_flow_effects;
+            } else {
+                self.bind_logical_like_expression(
+                    node,
+                    expr,
+                    self.current_true_target,
+                    self.current_false_target,
+                );
+            }
+        } else {
+            let left = expr.left;
+            let right = expr.right;
+            self.bind(left);
+            if operator == SyntaxKind::CommaToken {
+                self.maybe_bind_expression_flow_if_call(left);
+            }
+            self.bind(expr.operator_token);
+            self.bind(right);
+            self.bind_binary_expression_flow_end(node, expr);
+        }
+    }
+
+    /// The end of the non-logical arm of `bind_binary_expression_flow`,
+    /// after Right is bound (Go binder.go:2268-2279): the comma call flow,
+    /// then the assignment flow.
+    #[inline]
+    fn bind_binary_expression_flow_end(&mut self, node: Node, expr: &BinaryView) {
+        let operator = expr.operator;
+        let left = expr.left;
+        if operator == SyntaxKind::CommaToken {
+            self.maybe_bind_expression_flow_if_call(expr.right);
+        }
+        if is_assignment_operator(operator) && !is_assignment_target(self.ast, node) {
+            self.bind_assignment_target_flow(left);
+            if operator == SyntaxKind::EqualsToken
+                && left.kind(self.ast) == SyntaxKind::ElementAccessExpression
+            {
+                if is_narrowable_operand(self.ast, left.expression(self.ast)) {
+                    self.current_flow = self.create_flow_mutation(
+                        FlowFlags::ARRAY_MUTATION,
+                        self.current_flow,
+                        node,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The end of `bind_logical_like_expression`, after Right is bound (Go
+    /// binder.go:2295-2297): a logical assignment adds its assignment flow
+    /// and its own condition flows.
+    #[inline]
+    fn bind_logical_like_expression_end(
+        &mut self,
+        node: Node,
+        expr: &BinaryView,
+        true_target: FlowNodeId,
+        false_target: FlowNodeId,
+    ) {
+        if is_logical_or_coalescing_assignment_operator(expr.operator) {
+            self.bind_assignment_target_flow(expr.left);
+            let true_flow =
+                self.create_flow_condition(FlowFlags::TRUE_CONDITION, self.current_flow, node);
+            self.add_antecedent(true_target, true_flow);
+            let false_flow =
+                self.create_flow_condition(FlowFlags::FALSE_CONDITION, self.current_flow, node);
+            self.add_antecedent(false_target, false_flow);
+        }
+    }
+
+    // Go: binder/binder.go:2283 bindLogicalLikeExpression
+    // PERF: binderview1. `expr` holds the fields of `node`, read once.
+    pub fn bind_logical_like_expression(
+        &mut self,
+        node: Node,
+        expr: &BinaryView,
+        true_target: FlowNodeId,
+        false_target: FlowNodeId,
+    ) {
+        let pre_right_label = self.create_branch_label();
+        if expr.operator == SyntaxKind::AmpersandAmpersandToken
+            || expr.operator == SyntaxKind::AmpersandAmpersandEqualsToken
+        {
+            self.bind_condition(expr.left, pre_right_label, false_target);
+        } else {
+            self.bind_condition(expr.left, true_target, pre_right_label);
+        }
+        self.current_flow = self.finish_flow_label(pre_right_label);
+        self.bind(expr.operator_token);
+        if is_logical_or_coalescing_assignment_operator(expr.operator) {
+            self.do_with_conditional_branches(
+                &mut Binder::bind,
+                expr.right,
+                true_target,
+                false_target,
+            );
+        } else {
+            self.bind_condition(expr.right, true_target, false_target);
+        }
+        self.bind_logical_like_expression_end(node, expr, true_target, false_target);
+    }
+
+    // Go: binder/binder.go:2303 bindDeleteExpressionFlow
+    pub fn bind_delete_expression_flow(&mut self, node: Node) {
+        self.bind_each_child(node);
+        if node.expression(self.ast).kind(self.ast) == SyntaxKind::PropertyAccessExpression {
+            self.bind_assignment_target_flow(node.expression(self.ast));
+        }
+    }
+
+    // Go: binder/binder.go:2311 bindConditionalExpressionFlow
+    pub fn bind_conditional_expression_flow(&mut self, node: Node) {
+        let true_label = self.create_branch_label();
+        let false_label = self.create_branch_label();
+        let post_expression_label = self.create_branch_label();
+        let save_current_flow = self.current_flow;
+        let save_has_flow_effects = self.has_flow_effects;
+        self.has_flow_effects = false;
+        self.bind_condition(node.condition(self.ast), true_label, false_label);
+        self.current_flow = self.finish_flow_label(true_label);
+        self.bind(node.question_token(self.ast));
+        self.bind(node.when_true(self.ast));
+        self.add_antecedent(post_expression_label, self.current_flow);
+        self.current_flow = self.finish_flow_label(false_label);
+        self.bind(node.colon_token(self.ast));
+        self.bind(node.when_false(self.ast));
+        self.add_antecedent(post_expression_label, self.current_flow);
+        if self.has_flow_effects {
+            self.current_flow = self.finish_flow_label(post_expression_label);
+        } else {
+            self.current_flow = save_current_flow;
+        }
+        self.has_flow_effects = self.has_flow_effects || save_has_flow_effects;
+    }
+
+    // Go: binder/binder.go:2336 bindVariableDeclarationFlow
+    pub fn bind_variable_declaration_flow(&mut self, node: Node) {
+        self.bind_each_child(node);
+        if node.initializer(self.ast).is_some()
+            || is_for_in_or_of_statement(self.ast, node.parent(self.ast).parent(self.ast))
+        {
+            self.bind_initialized_variable_flow(node);
+        }
+    }
+
+    // Go: binder/binder.go:2343 bindInitializedVariableFlow
+    pub fn bind_initialized_variable_flow(&mut self, node: Node) {
+        let mut name = Node::NIL;
+        match node.kind(self.ast) {
+            SyntaxKind::VariableDeclaration => {
+                name = node.name(self.ast);
+            }
+            SyntaxKind::BindingElement => {
+                name = node.name(self.ast);
+            }
+            _ => {}
+        }
+        if name.is_some() && is_binding_pattern(self.ast, name) {
+            for child in name.elements(self.ast).iter() {
+                self.bind_initialized_variable_flow(child);
+            }
+        } else {
+            self.current_flow =
+                self.create_flow_mutation(FlowFlags::ASSIGNMENT, self.current_flow, node);
+        }
+    }
+
+    // Go: binder/binder.go:2360 bindAccessExpressionFlow
+    pub fn bind_access_expression_flow(&mut self, node: Node) {
+        if is_optional_chain(self.ast, node) {
+            self.bind_optional_chain_flow(node);
+        } else {
+            self.bind_each_child(node);
+        }
+    }
+
+    // Go: binder/binder.go:2368 bindOptionalChainFlow
+    pub fn bind_optional_chain_flow(&mut self, node: Node) {
+        if is_top_level_logical_expression(self.ast, node) {
+            let post_expression_label = self.create_branch_label();
+            let save_current_flow = self.current_flow;
+            let save_has_flow_effects = self.has_flow_effects;
+            self.bind_optional_chain(node, post_expression_label, post_expression_label);
+            if self.has_flow_effects {
+                self.current_flow = self.finish_flow_label(post_expression_label);
+            } else {
+                self.current_flow = save_current_flow;
+            }
+            self.has_flow_effects = self.has_flow_effects || save_has_flow_effects;
+        } else {
+            self.bind_optional_chain(node, self.current_true_target, self.current_false_target);
+        }
+    }
+
+    // Go: binder/binder.go:2385 bindOptionalChain
+    pub fn bind_optional_chain(
+        &mut self,
+        node: Node,
+        true_target: FlowNodeId,
+        false_target: FlowNodeId,
+    ) {
+        // For an optional chain, we emulate the behavior of a logical expression:
+        //
+        // a?.b         -> a && a.b
+        // a?.b.c       -> a && a.b.c
+        // a?.b?.c      -> a && a.b && a.b.c
+        // a?.[x = 1]   -> a && a[x = 1]
+        //
+        // To do this we descend through the chain until we reach the root of a chain (the expression with a `?.`)
+        // and build it's CFA graph as if it were the first condition (`a && ...`). Then we bind the rest
+        // of the node as part of the "true" branch, and continue to do so as we ascend back up to the outermost
+        // chain node. We then treat the entire node as the right side of the expression.
+        let mut pre_chain_label = FlowNodeId::NIL;
+        if is_optional_chain_root(self.ast, node) {
+            pre_chain_label = self.create_branch_label();
+        }
+        let optional_true_target = if pre_chain_label.is_some() {
+            pre_chain_label
+        } else {
+            true_target
+        };
+        self.bind_optional_expression(
+            node.expression(self.ast),
+            optional_true_target,
+            false_target,
+        );
+        if pre_chain_label.is_some() {
+            self.current_flow = self.finish_flow_label(pre_chain_label);
+        }
+        self.do_with_conditional_branches(
+            &mut Binder::bind_optional_chain_rest,
+            node,
+            true_target,
+            false_target,
+        );
+        if is_outermost_optional_chain(self.ast, node) {
+            let true_flow =
+                self.create_flow_condition(FlowFlags::TRUE_CONDITION, self.current_flow, node);
+            self.add_antecedent(true_target, true_flow);
+            let false_flow =
+                self.create_flow_condition(FlowFlags::FALSE_CONDITION, self.current_flow, node);
+            self.add_antecedent(false_target, false_flow);
+        }
+    }
+
+    // Go: binder/binder.go:2412 bindOptionalExpression
+    pub fn bind_optional_expression(
+        &mut self,
+        node: Node,
+        true_target: FlowNodeId,
+        false_target: FlowNodeId,
+    ) {
+        self.do_with_conditional_branches(&mut Binder::bind, node, true_target, false_target);
+        if !is_optional_chain(self.ast, node) || is_outermost_optional_chain(self.ast, node) {
+            let true_flow =
+                self.create_flow_condition(FlowFlags::TRUE_CONDITION, self.current_flow, node);
+            self.add_antecedent(true_target, true_flow);
+            let false_flow =
+                self.create_flow_condition(FlowFlags::FALSE_CONDITION, self.current_flow, node);
+            self.add_antecedent(false_target, false_flow);
+        }
+    }
+
+    // Go: binder/binder.go:2420 bindOptionalChainRest
+    pub fn bind_optional_chain_rest(&mut self, node: Node) -> bool {
+        match node.kind(self.ast) {
+            SyntaxKind::PropertyAccessExpression => {
+                self.bind(node.question_dot_token(self.ast));
+                self.bind(node.name(self.ast));
+            }
+            SyntaxKind::ElementAccessExpression => {
+                self.bind(node.question_dot_token(self.ast));
+                self.bind(node.argument_expression(self.ast));
+            }
+            SyntaxKind::CallExpression => {
+                self.bind(node.question_dot_token(self.ast));
+                self.bind_node_list(node.type_argument_list(self.ast));
+                self.bind_each(&node.arguments(self.ast).to_vec());
+            }
+            _ => {}
+        }
+        false
+    }
+
+    // Go: binder/binder.go:2436 bindCallExpressionFlow
+    pub fn bind_call_expression_flow(&mut self, node: Node) {
+        let call_expression = node.expression(self.ast);
+        if is_optional_chain(self.ast, node) {
+            self.bind_optional_chain_flow(node);
+        } else {
+            // If the target of the call expression is a function expression or arrow function we have
+            // an immediately invoked function expression (IIFE). Initialize the flowNode property to
+            // the current control flow (which includes evaluation of the IIFE arguments).
+            let expr = skip_parentheses(self.ast, call_expression);
+            if expr.kind(self.ast) == SyntaxKind::FunctionExpression
+                || expr.kind(self.ast) == SyntaxKind::ArrowFunction
+            {
+                self.bind_node_list(node.type_argument_list(self.ast));
+                self.bind_each(&node.arguments(self.ast).to_vec());
+                self.bind(call_expression);
+            } else {
+                self.bind_each_child(node);
+                if call_expression.kind(self.ast) == SyntaxKind::SuperKeyword {
+                    self.current_flow = self.create_flow_call(self.current_flow, node);
+                }
+            }
+        }
+        if is_property_access_expression(self.ast, call_expression) {
+            let access = call_expression;
+            if is_identifier(self.ast, access.name(self.ast))
+                && is_narrowable_operand(self.ast, access.expression(self.ast))
+                && is_push_or_unshift_identifier(self.ast, access.name(self.ast))
+            {
+                self.current_flow =
+                    self.create_flow_mutation(FlowFlags::ARRAY_MUTATION, self.current_flow, node);
+            }
+        }
+    }
+
+    // Go: binder/binder.go:2464 bindNonNullExpressionFlow
+    pub fn bind_non_null_expression_flow(&mut self, node: Node) {
+        if is_optional_chain(self.ast, node) {
+            self.bind_optional_chain_flow(node);
+        } else {
+            self.bind_each_child(node);
+        }
+    }
+
+    // Go: binder/binder.go:2472 bindBindingElementFlow
+    pub fn bind_binding_element_flow(&mut self, node: Node) {
+        // When evaluating a binding pattern, the initializer is evaluated before the binding pattern, per:
+        // - https://tc39.es/ecma262/#sec-destructuring-binding-patterns-runtime-semantics-iteratorbindinginitialization
+        //   - `BindingElement: BindingPattern Initializer?`
+        // - https://tc39.es/ecma262/#sec-runtime-semantics-keyedbindinginitialization
+        //   - `BindingElement: BindingPattern Initializer?`
+        self.bind(node.dot_dot_dot_token(self.ast));
+        self.bind(node.property_name(self.ast));
+        self.bind_initializer(node.initializer(self.ast));
+        self.bind(node.name(self.ast));
+    }
+
+    // Go: binder/binder.go:2485 bindParameterFlow
+    pub fn bind_parameter_flow(&mut self, node: Node) {
+        // PERF: query Q7-3. The node data is looked up once for the
+        // `_in` field reads. Binding never changes node data.
+        let d = parsed_node_data(self.ast, node);
+        self.bind_modifiers(node.modifiers_in(self.ast, d));
+        self.bind(node.dot_dot_dot_token(self.ast));
+        self.bind(node.question_token_in(self.ast, d));
+        self.bind(node.type_(self.ast));
+        self.bind_initializer(node.initializer_in(self.ast, d));
+        self.bind(node.name_in(self.ast, d));
+    }
+
+    // Go: binder/binder.go:2496 bindInitializer
+    // a BindingElement/Parameter does not have side effects if initializers are not evaluated and used. (see GH#49759)
+    pub fn bind_initializer(&mut self, node: Node) {
+        if node.is_nil() {
+            return;
+        }
+        let entry_flow = self.current_flow;
+        self.bind(node);
+        if entry_flow == self.unreachable_flow || entry_flow == self.current_flow {
+            return;
+        }
+        let exit_flow = self.create_branch_label();
+        self.add_antecedent(exit_flow, entry_flow);
+        self.add_antecedent(exit_flow, self.current_flow);
+        self.current_flow = self.finish_flow_label(exit_flow);
+    }
+
+    // Go: binder/binder.go:2511 setFlowNode
+    // PORT: Go package function that writes to the node. Binder output lives
+    // in the binder until the file is bound, so this is a `Binder` method.
+    pub fn set_flow_node(&mut self, node: Node, flow_node: FlowNodeId) {
+        if has_flow_node_data(self.ast, node) {
+            self.set_node_flow(node, flow_node);
+        }
+    }
+
+    // Go: binder/binder.go:2518 setReturnFlowNode
+    // PORT: Binder method for the same reason as `set_flow_node`.
+    pub fn set_return_flow_node(&mut self, node: Node, return_flow_node: FlowNodeId) {
+        match node.kind(self.ast) {
+            SyntaxKind::Constructor
+            | SyntaxKind::FunctionDeclaration
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::ClassStaticBlockDeclaration => {
+                self.set_node_return_flow_node(node, return_flow_node);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A BinaryExpression on the binder's work stack (`Binder::binary_frames`,
+/// issue #99). The frames bind a chain of BinaryExpressions with the calls
+/// of Go's recursion, in Go's order: `bind` (its kind arm, then the parse
+/// error flags around `bindChildren`), `bindChildren` (`inAssignmentPattern`,
+/// the unreachable path), `bindBinaryExpressionFlow`, and for a logical
+/// operator `bindLogicalLikeExpression` and the `bindCondition` or
+/// `doWithConditionalBranches` call of each operand. Only an operand that is
+/// a BinaryExpression gets a frame; any other operand is bound by the usual
+/// call.
+#[derive(Clone, Copy)]
+pub struct BindBinaryFrame {
+    node: Node,
+    expr: BinaryView,
+    stage: BindStage,
+    /// The targets of Go `bindLogicalLikeExpression` (logical operators).
+    true_target: FlowNodeId,
+    false_target: FlowNodeId,
+    /// Go `preRightLabel` of `bindLogicalLikeExpression`.
+    pre_right_label: FlowNodeId,
+    /// What Go `bindBinaryExpressionFlow` saved for a top-level logical
+    /// expression.
+    top_level: Option<TopLevelLogical>,
+    /// What the operand's call, `bind` and `bindChildren` saved. None for
+    /// the frame of the node that `bind_binary_expression_flow` got: its
+    /// callers run those steps.
+    entered: Option<EnteredOperand>,
+}
+
+/// The next step of a `BindBinaryFrame`.
+#[derive(Clone, Copy)]
+enum BindStage {
+    /// Bind Left (Go binder.go:2261).
+    Left,
+    /// Left is bound: Type, the comma call flow of Left, the operator, then
+    /// Right (binder.go:2262-2267).
+    Right,
+    /// Right is bound (binder.go:2268-2279).
+    End,
+    /// Bind Left as a condition (binder.go:2285-2290).
+    LogicalLeft,
+    /// Left is bound: finish the pre-right label, the operator, then Right
+    /// (binder.go:2291-2294, 2299).
+    LogicalRight,
+    /// Right is bound (binder.go:2295-2297), then the end of a top-level
+    /// logical expression (binder.go:2251-2256).
+    LogicalEnd,
+}
+
+/// Go `bindBinaryExpressionFlow` for a top-level logical expression.
+#[derive(Clone, Copy)]
+struct TopLevelLogical {
+    post_expression_label: FlowNodeId,
+    save_current_flow: FlowNodeId,
+    save_has_flow_effects: bool,
+}
+
+/// How a frame binds an operand that is a BinaryExpression.
+#[derive(Clone, Copy)]
+enum OperandCall {
+    /// Go `b.bind(operand)`.
+    Bind,
+    /// Go `b.bindCondition(operand, trueTarget, falseTarget)`.
+    Condition(FlowNodeId, FlowNodeId),
+    /// Go `b.doWithConditionalBranches((*Binder).bind, operand, trueTarget, falseTarget)`.
+    Branches(FlowNodeId, FlowNodeId),
+}
+
+/// What a frame's operand call saved before it got to Go
+/// `bindBinaryExpressionFlow` of the operand.
+#[derive(Clone, Copy)]
+struct EnteredOperand {
+    call: OperandCall,
+    /// `doWithConditionalBranches` (also in `bindCondition`). NIL for a
+    /// Bind call, which does not restore them.
+    save_true_target: FlowNodeId,
+    save_false_target: FlowNodeId,
+    /// `bind`.
+    this_node_or_any_subnodes_has_error: bool,
+    save_seen_parse_error: bool,
+    /// `bindChildren`.
+    save_in_assignment_pattern: bool,
+}
+
+/// The binder with its binary frames from `base` up. A drop truncates the
+/// frames to `base`, so a panic (the LSP catches one for each request)
+/// leaves none behind.
+struct BindFrames<'a, 'b> {
+    b: &'a mut Binder<'b>,
+    base: usize,
+}
+
+impl Drop for BindFrames<'_, '_> {
+    fn drop(&mut self) {
+        self.b.binary_frames.truncate(self.base);
+    }
+}
+
+impl<'a, 'b> BindFrames<'a, 'b> {
+    fn new(b: &'a mut Binder<'b>) -> Self {
+        let base = b.binary_frames.len();
+        Self { b, base }
+    }
+
+    /// Go `bindBinaryExpressionFlow(node)` up to its first operand, and for
+    /// a logical operator `bindLogicalLikeExpression` up to Left: pushes the
+    /// frame of `node`.
+    fn push_flow(
+        &mut self,
+        ast: &Ast,
+        node: Node,
+        expr: BinaryView,
+        entered: Option<EnteredOperand>,
+    ) {
+        let b = &mut *self.b;
+        let mut frame = BindBinaryFrame {
+            node,
+            expr,
+            stage: BindStage::Left,
+            true_target: FlowNodeId::NIL,
+            false_target: FlowNodeId::NIL,
+            pre_right_label: FlowNodeId::NIL,
+            top_level: None,
+            entered,
+        };
+        let operator = expr.operator;
+        if is_logical_or_coalescing_binary_operator(operator)
+            || is_logical_or_coalescing_assignment_operator(operator)
+        {
+            if is_top_level_logical_expression(ast, node) {
+                let post_expression_label = b.create_branch_label();
+                frame.top_level = Some(TopLevelLogical {
+                    post_expression_label,
+                    save_current_flow: b.current_flow,
+                    save_has_flow_effects: b.has_flow_effects,
+                });
+                b.has_flow_effects = false;
+                frame.true_target = post_expression_label;
+                frame.false_target = post_expression_label;
+            } else {
+                frame.true_target = b.current_true_target;
+                frame.false_target = b.current_false_target;
+            }
+            frame.pre_right_label = b.create_branch_label();
+            frame.stage = BindStage::LogicalLeft;
+        }
+        b.binary_frames.push(frame);
+    }
+
+    /// Runs the frames above `base` until none is left.
+    fn run(&mut self, ast: &Ast) {
+        while self.b.binary_frames.len() > self.base {
+            let top = self.b.binary_frames.len() - 1;
+            let frame = self.b.binary_frames[top];
+            let expr = frame.expr;
+            match frame.stage {
+                BindStage::Left => {
+                    self.b.binary_frames[top].stage = BindStage::Right;
+                    self.bind_operand(ast, expr.left, OperandCall::Bind);
+                }
+                BindStage::Right => {
+                    let b = &mut *self.b;
+                    b.binary_frames[top].stage = BindStage::End;
+                    if expr.operator == SyntaxKind::CommaToken {
+                        b.maybe_bind_expression_flow_if_call(expr.left);
+                    }
+                    b.bind(expr.operator_token);
+                    self.bind_operand(ast, expr.right, OperandCall::Bind);
+                }
+                BindStage::End => {
+                    self.b.binary_frames.pop();
+                    self.b.bind_binary_expression_flow_end(frame.node, &expr);
+                    self.leave(frame);
+                }
+                BindStage::LogicalLeft => {
+                    self.b.binary_frames[top].stage = BindStage::LogicalRight;
+                    let call = if expr.operator == SyntaxKind::AmpersandAmpersandToken
+                        || expr.operator == SyntaxKind::AmpersandAmpersandEqualsToken
+                    {
+                        OperandCall::Condition(frame.pre_right_label, frame.false_target)
+                    } else {
+                        OperandCall::Condition(frame.true_target, frame.pre_right_label)
+                    };
+                    self.bind_operand(ast, expr.left, call);
+                }
+                BindStage::LogicalRight => {
+                    let b = &mut *self.b;
+                    b.binary_frames[top].stage = BindStage::LogicalEnd;
+                    b.current_flow = b.finish_flow_label(frame.pre_right_label);
+                    b.bind(expr.operator_token);
+                    let call = if is_logical_or_coalescing_assignment_operator(expr.operator) {
+                        OperandCall::Branches(frame.true_target, frame.false_target)
+                    } else {
+                        OperandCall::Condition(frame.true_target, frame.false_target)
+                    };
+                    self.bind_operand(ast, expr.right, call);
+                }
+                BindStage::LogicalEnd => {
+                    let b = &mut *self.b;
+                    b.binary_frames.pop();
+                    b.bind_logical_like_expression_end(
+                        frame.node,
+                        &expr,
+                        frame.true_target,
+                        frame.false_target,
+                    );
+                    if let Some(top_level) = frame.top_level {
+                        if b.has_flow_effects {
+                            b.current_flow = b.finish_flow_label(top_level.post_expression_label);
+                        } else {
+                            b.current_flow = top_level.save_current_flow;
+                        }
+                        b.has_flow_effects = b.has_flow_effects || top_level.save_has_flow_effects;
+                    }
+                    self.leave(frame);
+                }
+            }
+        }
+    }
+
+    /// Binds `operand` as `call` does. An operand that is a BinaryExpression
+    /// runs Go `bind` and `bindChildren` up to `bindBinaryExpressionFlow`,
+    /// which gets a frame. The unreachable path and a destructuring
+    /// assignment run `bind_children_of_kind` (Go `bindChildren`) as it is.
+    fn bind_operand(&mut self, ast: &Ast, operand: Node, call: OperandCall) {
+        let b = &mut *self.b;
+        if operand.kind(ast) != SyntaxKind::BinaryExpression {
+            match call {
+                OperandCall::Bind => {
+                    b.bind(operand);
+                }
+                OperandCall::Condition(true_target, false_target) => {
+                    b.bind_condition(operand, true_target, false_target);
+                }
+                OperandCall::Branches(true_target, false_target) => {
+                    b.do_with_conditional_branches(
+                        &mut Binder::bind,
+                        operand,
+                        true_target,
+                        false_target,
+                    );
+                }
+            }
+            return;
+        }
+        // Go `doWithConditionalBranches` (binder.go:1790). A Bind call does
+        // not save or set the targets.
+        let (save_true_target, save_false_target) = match call {
+            OperandCall::Bind => (FlowNodeId::NIL, FlowNodeId::NIL),
+            OperandCall::Condition(true_target, false_target)
+            | OperandCall::Branches(true_target, false_target) => {
+                let saved = (b.current_true_target, b.current_false_target);
+                b.current_true_target = true_target;
+                b.current_false_target = false_target;
+                saved
+            }
+        };
+        // Go `bind` (binder.go:577) of a BinaryExpression, up to
+        // `bindChildren`. Its container flags are None.
+        let expr = b.binary_view(operand);
+        b.bind_binary_expression_kind(operand, &expr);
+        let this_node_or_any_subnodes_has_error = b
+            .node_flags(operand)
+            .intersects(NodeFlags::THIS_NODE_HAS_ERROR);
+        let save_seen_parse_error = b.seen_parse_error;
+        b.seen_parse_error = false;
+        let entered = EnteredOperand {
+            call,
+            save_true_target,
+            save_false_target,
+            this_node_or_any_subnodes_has_error,
+            save_seen_parse_error,
+            save_in_assignment_pattern: b.in_assignment_pattern,
+        };
+        if b.current_flow == b.unreachable_flow || expr.is_destructuring_assignment(ast) {
+            // Go `bindChildren` as it is. It ends with `inAssignmentPattern`
+            // as it found it, as `leave_operand` sets it.
+            b.bind_children_of_kind(operand, SyntaxKind::BinaryExpression, Some(&expr));
+            b.leave_operand(operand, entered);
+            return;
+        }
+        // Go `bindChildren` (binder.go:1646) up to `bindBinaryExpressionFlow`.
+        b.in_assignment_pattern = false;
+        self.push_flow(ast, operand, expr, Some(entered));
+    }
+
+    /// The end of a frame: for an operand, the end of Go `bindChildren`,
+    /// `bind` and the operand's call.
+    fn leave(&mut self, frame: BindBinaryFrame) {
+        if let Some(entered) = frame.entered {
+            self.b.leave_operand(frame.node, entered);
+        }
+    }
+}
+
+impl<'a> Binder<'a> {
+    /// The end of Go `bindChildren` (binder.go:1742), `bind`
+    /// (binder.go:740-748) and the operand's call, for a BinaryExpression
+    /// operand of a binary frame.
+    fn leave_operand(&mut self, node: Node, entered: EnteredOperand) {
+        self.in_assignment_pattern = entered.save_in_assignment_pattern;
+        let mut this_node_or_any_subnodes_has_error = entered.this_node_or_any_subnodes_has_error;
+        if self.seen_parse_error {
+            this_node_or_any_subnodes_has_error = true;
+        }
+        self.seen_parse_error = entered.save_seen_parse_error;
+        if this_node_or_any_subnodes_has_error {
+            self.add_node_flags(node, NodeFlags::THIS_NODE_OR_ANY_SUB_NODES_HAS_ERROR);
+            self.seen_parse_error = true;
+        }
+        match entered.call {
+            OperandCall::Bind => {}
+            OperandCall::Branches(..) => {
+                self.current_true_target = entered.save_true_target;
+                self.current_false_target = entered.save_false_target;
+            }
+            OperandCall::Condition(true_target, false_target) => {
+                self.current_true_target = entered.save_true_target;
+                self.current_false_target = entered.save_false_target;
+                self.bind_condition_flows(node, true_target, false_target);
+            }
+        }
+    }
+}
+
+// Go: binder/binder.go:2531 isGeneratorFunctionExpression
+pub fn is_generator_function_expression(ast: &Ast, node: Node) -> bool {
+    is_function_expression(ast, node) && node.asterisk_token(ast).is_some()
+}
+
+// Go: binder/binder.go:2624 isNarrowingExpression
+pub fn is_narrowing_expression(ast: &Ast, expr: Node) -> bool {
+    match expr.kind(ast) {
+        SyntaxKind::Identifier | SyntaxKind::ThisKeyword => true,
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+            contains_narrowable_reference(ast, expr)
+        }
+        SyntaxKind::CallExpression => has_narrowable_argument(ast, expr),
+        SyntaxKind::ParenthesizedExpression
+        | SyntaxKind::NonNullExpression
+        | SyntaxKind::TypeOfExpression => is_narrowing_expression(ast, expr.expression(ast)),
+        SyntaxKind::BinaryExpression => {
+            is_narrowing_binary_expression(ast, &BinaryView::new(ast, expr))
+        }
+        SyntaxKind::PrefixUnaryExpression => {
+            expr.operator(ast) == SyntaxKind::ExclamationToken
+                && is_narrowing_expression(ast, expr.operand(ast))
+        }
+        _ => false,
+    }
+}
+
+// Go: binder/binder.go:2642 containsNarrowableReference
+pub fn contains_narrowable_reference(ast: &Ast, expr: Node) -> bool {
+    if is_narrowable_reference(ast, expr) {
+        return true;
+    }
+    if expr.flags(ast).intersects(NodeFlags::OPTIONAL_CHAIN) {
+        match expr.kind(ast) {
+            SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+            | SyntaxKind::CallExpression
+            | SyntaxKind::NonNullExpression => {
+                return contains_narrowable_reference(ast, expr.expression(ast));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+// Go: binder/binder.go:2655 isNarrowableReference
+pub fn is_narrowable_reference(ast: &Ast, node: Node) -> bool {
+    match node.kind(ast) {
+        SyntaxKind::Identifier
+        | SyntaxKind::ThisKeyword
+        | SyntaxKind::SuperKeyword
+        | SyntaxKind::MetaProperty => true,
+        SyntaxKind::PropertyAccessExpression
+        | SyntaxKind::ParenthesizedExpression
+        | SyntaxKind::NonNullExpression => is_narrowable_reference(ast, node.expression(ast)),
+        // PERF: binderview1. Go `IsStringOrNumericLiteralLike(arg) ||
+        // IsEntityNameExpression(arg) && isNarrowableReference(Expression)`
+        // with the kind of `arg` read once: a literal is no entity name, and
+        // an entity name is an identifier or a property access.
+        SyntaxKind::ElementAccessExpression => {
+            let argument_expression = node.argument_expression(ast);
+            match argument_expression.kind(ast) {
+                SyntaxKind::StringLiteral
+                | SyntaxKind::NoSubstitutionTemplateLiteral
+                | SyntaxKind::NumericLiteral => true,
+                SyntaxKind::Identifier => is_narrowable_reference(ast, node.expression(ast)),
+                SyntaxKind::PropertyAccessExpression => {
+                    is_entity_name_expression(ast, argument_expression)
+                        && is_narrowable_reference(ast, node.expression(ast))
+                }
+                _ => false,
+            }
+        }
+        SyntaxKind::BinaryExpression => {
+            let expr = BinaryView::new(ast, node);
+            expr.operator == SyntaxKind::CommaToken && is_narrowable_reference(ast, expr.right)
+                || is_assignment_operator(expr.operator)
+                    && is_left_hand_side_expression(ast, expr.left)
+        }
+        _ => false,
+    }
+}
+
+// Go: binder/binder.go:2673 hasNarrowableArgument
+pub fn has_narrowable_argument(ast: &Ast, expr: Node) -> bool {
+    for argument in expr.arguments(ast).iter() {
+        if contains_narrowable_reference(ast, argument) {
+            return true;
+        }
+    }
+    let call_expression = expr.expression(ast);
+    if is_property_access_expression(ast, call_expression) {
+        if contains_narrowable_reference(ast, call_expression.expression(ast)) {
+            return true;
+        }
+    }
+    false
+}
+
+// Go: binder/binder.go:2688 isNarrowingBinaryExpression
+// PORT: Go takes `*ast.BinaryExpression`; this takes its fields, read once
+// (`BinaryView`).
+pub fn is_narrowing_binary_expression(ast: &Ast, expr: &BinaryView) -> bool {
+    match expr.operator {
+        SyntaxKind::EqualsToken
+        | SyntaxKind::BarBarEqualsToken
+        | SyntaxKind::AmpersandAmpersandEqualsToken
+        | SyntaxKind::QuestionQuestionEqualsToken => contains_narrowable_reference(ast, expr.left),
+        SyntaxKind::EqualsEqualsToken
+        | SyntaxKind::ExclamationEqualsToken
+        | SyntaxKind::EqualsEqualsEqualsToken
+        | SyntaxKind::ExclamationEqualsEqualsToken => {
+            let left = skip_parentheses(ast, expr.left);
+            let right = skip_parentheses(ast, expr.right);
+            is_narrowable_operand(ast, left)
+                || is_narrowable_operand(ast, right)
+                || is_narrowing_type_of_operands(ast, right, left)
+                || is_narrowing_type_of_operands(ast, left, right)
+                || (is_boolean_literal(ast, right) && is_narrowing_expression(ast, left)
+                    || is_boolean_literal(ast, left) && is_narrowing_expression(ast, right))
+        }
+        SyntaxKind::InstanceOfKeyword => is_narrowable_operand(ast, expr.left),
+        SyntaxKind::InKeyword => is_narrowing_expression(ast, expr.right),
+        SyntaxKind::CommaToken => is_narrowing_expression(ast, expr.right),
+        _ => false,
+    }
+}
+
+// Go: binder/binder.go:2708 isNarrowableOperand
+pub fn is_narrowable_operand(ast: &Ast, expr: Node) -> bool {
+    match expr.kind(ast) {
+        SyntaxKind::ParenthesizedExpression => {
+            return is_narrowable_operand(ast, expr.expression(ast));
+        }
+        SyntaxKind::BinaryExpression => {
+            let binary = BinaryView::new(ast, expr);
+            match binary.operator {
+                SyntaxKind::EqualsToken => {
+                    return is_narrowable_operand(ast, binary.left);
+                }
+                SyntaxKind::CommaToken => {
+                    return is_narrowable_operand(ast, binary.right);
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    contains_narrowable_reference(ast, expr)
+}
+
+// Go: binder/binder.go:2724 isNarrowingTypeOfOperands
+pub fn is_narrowing_type_of_operands(ast: &Ast, expr1: Node, expr2: Node) -> bool {
+    is_type_of_expression(ast, expr1)
+        && is_narrowable_operand(ast, expr1.expression(ast))
+        && is_string_literal_like(ast, expr2)
+}

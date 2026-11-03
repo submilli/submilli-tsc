@@ -1,0 +1,557 @@
+# Breakpoints: `> first-item target` starts a run; `= item target` moves one item out of the run.
+source checker/checker_p01.rs
+> TypeSystemEntity checker/state
+> InferenceContext checker/inference/context
+> INTRINSIC_TYPE_KINDS checker/state
+> IterationTypes checker/types/iteration
+> WideningContext checker/types/widening
+> VarianceStackEntry checker/state
+
+source checker/checker_p02.rs
+> create_file_index_map checker/globals
+> create_name_resolver checker/symbols/name_lookup
+
+source checker/checker_p03.rs
+> is_immediately_used_in_initializer_of_block_scoped_variable checker/symbols/name_lookup
+> get_type_only_alias_declaration checker/symbols/aliases
+> get_symbol checker/symbols/tables
+> check_source_file checker/statements/source_file
+> check_type_parameter checker/declarations/signatures
+> check_method_declaration checker/classes/members
+
+source checker/checker_p04.rs
+> or_else_node_p04 checker/declarations/type_nodes
+> check_function_declaration checker/declarations/functions
+> check_block checker/statements/control_flow
+
+source checker/checker_p05.rs
+> or_else_node checker/statements/control_flow
+> check_binding_element checker/statements/variables
+> check_class_declaration checker/classes/heritage
+
+source checker/checker_p06.rs
+> file_extension_is_one_of_p06 checker/declarations/modules
+= InheritanceInfo checker/classes/heritage
+> check_index_constraint_for_property checker/classes/heritage
+> check_property_initialization checker/classes/members
+> check_interface_declaration checker/classes/heritage
+> check_enum_declaration checker/declarations/modules
+
+source checker/checker_p07.rs
+> has_exported_members_of_kind checker/declarations/modules
+> check_variable_statement checker/statements/variables
+> check_iterated_type_or_element_type checker/types/iteration
+
+source checker/checker_p08.rs
+> get_iteration_types_of_iterator_result checker/types/iteration
+> check_alias_symbol checker/declarations/type_nodes
+> register_for_unused_identifiers_check checker/statements/unused
+> check_expression_statement checker/expressions/entry
+
+source checker/checker_p09.rs
+> info_has_inference_candidates checker/expressions/entry
+> check_private_identifier_expression checker/expressions/primary
+> check_array_literal checker/expressions/array_literals
+> check_qualified_name checker/expressions/element_access
+> check_import_call_expression checker/calls/expressions
+
+source checker/checker_p10.rs
+> CallState checker/calls/resolution
+
+source checker/checker_p11.rs
+> node_slice_element_or_nil checker/calls/resolution
+> get_candidate_for_overload_failure checker/calls/errors
+> resolve_untyped_call checker/calls/resolution
+> invocation_error_details checker/calls/errors
+> is_generic_function_returning_function checker/calls/resolution
+> check_tagged_template_expression checker/calls/expressions
+> check_parenthesized_expression checker/expressions/primary
+> check_class_expression checker/classes/heritage
+> check_function_expression_or_object_literal_method checker/expressions/functions
+
+source checker/checker_p12.rs
+> InstantiationExpressionTypeState checker/expressions/type_assertions
+> create_union_signature checker/expressions/functions
+> check_collisions_for_declaration_name checker/declarations/functions
+> check_type_of_expression checker/expressions/operators
+> check_expression_with_type_arguments checker/expressions/type_assertions
+> check_meta_property checker/expressions/primary
+> check_delete_expression checker/expressions/operators
+> check_spread_expression checker/expressions/primary
+> check_synthetic_expression checker/expressions/identifiers
+
+source checker/checker_p13.rs
+> is_same_scoped_binding_element checker/expressions/identifiers
+> check_property_access_expression checker/expressions/property_access
+> check_property_accessibility checker/classes/accessibility
+> get_this_parameter_from_node_context checker/expressions/this
+> CONTROL_FLOW_CONTAINER_SLOTS checker/expressions/property_access
+
+source checker/checker_p14.rs
+> try_get_this_type_at checker/expressions/this
+> check_assertion checker/expressions/type_assertions
+> check_binary_expression checker/expressions/binary
+
+source checker/checker_p15.rs
+> ObjectLiteralBuildState checker/expressions/object_literals
+> check_in_expression checker/expressions/binary
+> check_object_literal checker/expressions/object_literals
+> is_const_context checker/expressions/const_context
+> check_property_assignment checker/expressions/object_literals
+> get_narrowed_type_of_symbol checker/expressions/identifiers
+> check_object_literal_method checker/expressions/object_literals
+> get_resolved_symbol checker/symbols/name_lookup
+> get_diagnostics_exported checker/reporting
+> ConstTypeVariableMemo checker/expressions/const_context
+> is_inline_import_attributes checker/declarations/modules
+
+source checker/checker_p16.rs
+> error_or_suggestion checker/reporting
+> new_symbol checker/symbols/tables
+> resolve_symbol checker/symbols/aliases
+
+source checker/checker_p17.rs
+> message_is_p17 checker/symbols/aliases
+> get_module_specifier_for_import_or_export checker/symbols/external_modules
+= mark_symbol_of_alias_declaration_if_type_only checker/symbols/aliases
+> get_target_of_alias_declaration checker/symbols/aliases
+> maps_clone_p17 checker/symbols/external_modules
+
+source checker/checker_p18.rs
+> ExportCollision checker/symbols/exports
+> resolve_alias_exported checker/symbols/aliases
+> get_type_of_symbol_with_deferred_type checker/types/of_symbols
+
+source checker/checker_p19.rs
+> check_declaration_initializer checker/types/of_symbols
+> get_constraint_of_type checker/types/constraints
+> get_declared_type_of_class_or_interface checker/types/declared
+> CacheHashKey checker/types/keys
+> check_right_hand_side_of_for_of checker/types/of_symbols
+> key_hash_tests checker/types/keys
+
+source checker/checker_p20.rs
+> get_binding_element_type_from_parent_type checker/types/of_symbols
+> widen_type_for_variable_like_declaration checker/types/widening
+> get_type_of_enum_member checker/types/of_symbols
+
+source checker/checker_p21.rs
+> add_optionality checker/types/optionality
+> get_declaration_node_flags_from_symbol checker/symbols/tables
+> push_type_resolution checker/types/resolution_cycles
+> get_properties_of_type checker/types/members
+> resolve_structured_type_members checker/types/resolved_members
+> get_base_types checker/types/base_types
+> get_signature_instantiation checker/types/signatures
+> resolve_base_types_of_interface checker/types/base_types
+> AugmentFilters checker/types/members
+
+source checker/checker_p22.rs
+> append_if_unique_p22 checker/types/base_types
+> add_inherited_members checker/types/resolved_members
+> get_signatures_of_symbol checker/types/signatures
+> has_bindable_name checker/symbols/exports
+> get_return_type_of_signature checker/types/return_types
+
+source checker/checker_p23.rs
+> report_errors_from_widening checker/types/widening
+> get_type_predicate_from_body checker/types/return_types
+> add_optional_type_marker checker/types/optionality
+> instantiate_signature checker/instantiation/types
+> resolve_anonymous_type_members checker/types/resolved_members
+> create_instantiated_symbol_table checker/instantiation/types
+> is_thisless checker/types/declared
+= instantiated_symbol_of checker/instantiation/types
+> get_default_construct_signatures checker/types/resolved_members
+
+source checker/checker_p24.rs
+> TemporaryPropertyCounts checker/types/union_properties
+= NamedMembersScratch checker/types/members
+= NamedMembersOrder checker/types/members
+> find_mixins checker/types/resolved_members
+> get_property_of_object_type checker/types/union_properties
+> is_mapped_type_generic_indexed_access checker/types/apparent
+> type_at checker/types/references
+> get_named_members checker/types/members
+> instantiate_type checker/instantiation/types
+> DeclarationSet checker/types/union_properties
+
+source checker/checker_p25.rs
+> object_instantiations checker/instantiation/types
+> get_homomorphic_type_variable checker/types/mapped
+> instantiate_reverse_mapped_type checker/instantiation/types
+> try_get_type_from_type_node checker/types/type_nodes
+
+source checker/checker_p26.rs
+> get_type_arguments_from_node checker/types/type_nodes
+> create_normalized_type_reference checker/types/tuples
+> get_type_from_type_alias_reference checker/types/type_nodes
+> get_declared_type_of_symbol checker/types/declared
+> get_declared_type_of_enum checker/types/enums
+> get_declared_type_of_alias checker/types/declared
+> get_type_from_type_query_node checker/types/type_nodes
+
+source checker/checker_p27.rs
+> is_variadic_tuple_element checker/types/type_nodes
+> get_conditional_type checker/types/conditional
+> get_permissive_instantiation checker/instantiation/types
+> get_true_type_from_conditional_type checker/types/conditional
+> get_type_from_infer_type_node checker/types/type_nodes
+> create_type_from_generic_global_type checker/globals
+> create_iterable_type checker/types/tuples
+> is_generic_type checker/types/generics
+> get_unique_literal_type_for_type_parameter checker/types/conditional
+> new_type checker/types/constructors
+
+source checker/checker_p28.rs
+> new_unique_es_symbol_type checker/types/constructors
+> get_regular_type_of_literal_type checker/types/literals
+> map_type_with_alias checker/types/unions
+
+source checker/checker_p29.rs
+> intersect_types checker/types/intersections
+> get_constituent_count checker/types/unions
+> check_cross_product_union checker/types/intersections
+> get_index_type checker/types/indexed_access
+
+source checker/checker_p30.rs
+> BASE_CONSTRAINT_FLAGS checker/types/constraints
+> get_property_type_for_index_type checker/types/indexed_access
+> get_no_infer_type checker/types/simplified
+> get_base_constraint_or_type checker/types/constraints
+> maybe_type_of_kind checker/types/kinds
+> compare_properties checker/relations/identity
+> mark_property_as_referenced checker/symbols/references
+> expand_signature_parameters_with_tuple_members checker/types/signatures
+> is_unknown_like_union_type checker/types/unions
+> get_normalized_type checker/types/simplified
+
+source checker/checker_p31.rs
+> distribute_object_over_index_type checker/types/simplified
+> get_modifiers_type_from_mapped_type checker/types/mapped
+> extract_types_of_kind checker/types/unions
+> get_regular_type_of_object_literal checker/types/widening
+> mark_linked_references checker/symbols/references
+> get_promised_type_of_promise checker/types/promises
+= CachedTypeKind checker/types/simplified
+
+source checker/checker_p32.rs
+> MAX_TEMPLATE_LITERAL_TYPE_LENGTH checker/types/template_literals
+> get_type_of_first_parameter_of_signature checker/types/signatures
+> get_mapped_type_modifiers checker/types/mapped
+> get_optional_expression_type checker/types/optionality
+> get_constraint_declaration checker/types/constraints
+> get_template_literal_type checker/types/template_literals
+> substitute_indexed_mapped_type checker/types/mapped
+> could_access_optional_property checker/types/indexed_access
+> get_contextual_type checker/expressions/contextual
+> end_template_text checker/types/template_literals
+
+source checker/checker_p33.rs
+> EffectiveArgs checker/calls/arguments
+> get_contextual_type_for_object_literal_element checker/expressions/contextual
+> get_effective_call_arguments checker/calls/arguments
+> get_type_of_property_of_contextual_type checker/expressions/contextual
+
+source checker/checker_p34.rs
+> INTERSECTION_ARM checker/types/facts
+> instantiate_instantiable_types checker/expressions/contextual
+> get_type_facts checker/types/facts
+> check_awaited_type checker/types/promises
+> is_some_symbol_assigned checker/flow/assignments
+> get_target_type_method checker/flow/narrowing
+> get_symbol_at_location_exported checker/symbols/at_location
+> tests checker/types/facts
+
+source checker/checker_p35.rs
+> get_index_signatures_at_location checker/symbols/at_location
+
+source checker/flow_p1.rs
+> FlowType checker/flow/walk
+> narrow_type_by_type_predicate checker/flow/narrowing
+= get_type_at_flow_condition checker/flow/walk
+
+source checker/flow_p2.rs
+> get_instance_type checker/flow/narrowing
+= get_type_at_switch_clause checker/flow/walk
+> get_type_at_flow_branch_label checker/flow/walk
+> get_discriminant_property_access checker/flow/narrowing
+> get_evolving_array_type checker/flow/evolving_arrays
+> report_flow_control_error checker/flow/walk
+> memo_resolved_symbol checker/flow/references
+
+source checker/flow_p3.rs
+> get_reference_root checker/flow/references
+> replace_primitives_with_literals checker/flow/narrowing
+> is_exhaustive_switch_statement checker/flow/switches
+> get_effects_signature checker/flow/assertions
+> get_initial_type checker/flow/assigned_types
+> get_type_predicate_argument checker/flow/assertions
+> get_flow_type_in_constructor checker/flow/walk
+> is_reachable_flow_node checker/flow/reachability
+> is_symbol_assigned_definitely checker/flow/assignments
+
+source checker/relater_p1.rs
+> DiagnosticAndArguments checker/relations/keys
+> relation_of checker/relations/queries
+> check_type_assignable_to checker/relations/reporting
+> elaborate_error checker/relations/elaboration
+> is_weak_type checker/relations/excess_properties
+> is_deeply_nested_type checker/relations/recursion
+> get_best_matching_type checker/relations/discriminants
+> tests checker/relations/keys
+
+source checker/relater_p2.rs
+> find_best_type_for_invokable checker/relations/discriminants
+> get_type_names_for_error_display checker/relations/reporting
+> symbol_value_declaration_is_context_sensitive checker/relations/discriminants
+> get_variances checker/relations/variance
+> is_signature_assignable_to checker/relations/signatures
+> get_parameter_count checker/types/parameters
+
+source checker/relater_p3.rs
+> get_nameable_declaration_at_position checker/types/parameters
+> get_type_predicate_of_signature checker/types/type_predicates
+> find_matching_signatures checker/relations/identity
+> get_effective_constraint_of_intersection checker/types/constraints
+> template_literal_types_definitely_unrelated checker/relations/template_literals
+> visibility_to_string checker/relations/relater
+> LiteralPartMatch checker/relations/template_literals
+> related_info_tests checker/relations/relater
+
+source checker/relater_p4.rs
+> UNION_SUBSET_MEMO_MIN checker/relations/unions
+= relate_variances checker/relations/structured
+= error_chain_eq checker/relations/structured
+> recursive_type_related_to checker/relations/structured
+> union_subset_tests checker/relations/unions
+
+source checker/relater_p5.rs
+> msg_eq checker/relations/structured
+> properties_related_to checker/relations/members
+> report_error_results checker/relations/reporting
+> is_type_derived_from checker/relations/queries
+
+source checker/inference_p1.rs
+> InferenceKey checker/inference/state
+> infer_types checker/inference/from_types
+> is_deeply_nested_inference_top checker/inference/state
+> infer_from_matching_types checker/inference/from_types
+> infer_to_multiple_types checker/inference/to_targets
+> tests checker/inference/state
+
+source checker/inference_p2.rs
+> infer_type_for_homomorphic_mapped_type checker/inference/reverse_mapped
+> types_definitely_unrelated checker/inference/candidates
+> new_inference_context checker/inference/context
+> union_object_and_array_literal_candidates checker/inference/candidates
+> new_inference_info checker/inference/context
+
+source checker/grammarchecks_p1.rs
+> grammar_error_on_first_token checker/grammar/expressions
+> check_grammar_mapped_type checker/grammar/declarations
+> check_grammar_export_declaration checker/grammar/modules
+> check_grammar_modifiers checker/grammar/modifiers
+> check_grammar_for_disallowed_trailing_comma checker/grammar/declarations
+> check_grammar_arrow_function checker/grammar/expressions
+> check_grammar_index_signature_parameters checker/grammar/declarations
+> file_extension_is_one_of_gc1 checker/grammar/modules
+
+source checker/grammarchecks_p2.rs
+> SeenPropertyNames checker/grammar/expressions
+> check_grammar_interface_declaration checker/grammar/declarations
+> check_grammar_object_literal_expression checker/grammar/expressions
+> check_grammar_for_in_or_for_of_statement checker/grammar/statements
+> check_grammar_accessor checker/grammar/declarations
+> check_grammar_break_or_continue_statement checker/grammar/statements
+> check_grammar_await_or_await_using checker/grammar/expressions
+> check_grammar_for_disallowed_block_scoped_variable checker/grammar/statements
+> check_grammar_meta_property checker/grammar/expressions
+
+source checker/grammarchecks_p3.rs
+> check_grammar_constructor_type_parameters checker/grammar/declarations
+> check_grammar_top_level_element_for_required_declare checker/grammar/statements
+> check_grammar_numeric_literal checker/grammar/expressions
+> check_grammar_import_clause checker/grammar/modules
+
+source checker/nodebuilder_impl_p1.rs
+> CompositeSymbolIdentity checker/display/builder
+
+source checker/nodebuilder_impl_p2.rs
+> Nb checker/display/signatures
+
+source checker/nodebuilder_impl_p3.rs
+> nb_ctx checker/display/members
+
+source checker/nodebuilder_impl_p4.rs
+> nb_ctx checker/display/type_nodes
+
+source checker/utilities_p1.rs
+> new_diagnostic_for_node checker/utilities/syntax
+> create_symbol_table checker/utilities/sorting
+= create_symbol_table checker/symbols/tables
+= ORDERED_SET_MAP_THRESHOLD checker/utilities/collections
+> get_declaration_modifier_flags_from_symbol checker/utilities/syntax
+> OrderedSet checker/utilities/collections
+> get_containing_function_or_class_static_block checker/utilities/syntax
+> union_sort_tests checker/utilities/sorting
+
+source checker/utilities_p2.rs
+^ checker/utilities/syntax
+
+source ast/utilities_p1.rs
+> IdCell ast/ids
+> get_symbol_table ast/utilities/kinds
+> symbol_id_tests ast/ids
+> binary_view_tests ast/utilities/kinds
+
+source ast/utilities_p2.rs
+> find_ancestor ast/utilities/ancestors
+> modifier_to_flag ast/utilities/modifiers
+> is_function_or_module_block ast/utilities/declarations
+
+source ast/utilities_p3.rs
+> get_super_container ast/utilities/expressions
+> is_any_import_or_re_export ast/utilities/modules
+> is_expression_node ast/utilities/expressions
+> entity_name_to_string ast/utilities/names
+> is_js_doc_node ast/utilities/expressions
+> get_new_target_container ast/utilities/declarations
+> Ancestors ast/utilities/module_instance
+> node_has_name ast/utilities/declarations
+> is_default_import ast/utilities/modules
+> get_declaration_container ast/utilities/declarations
+> is_parse_tree_node ast/utilities/positions
+> find_import_or_require ast/utilities/modules
+> node_at_position_cursor_tests ast/utilities/positions
+> module_instance_state_tests ast/utilities/module_instance
+
+source ast/utilities_p4.rs
+> is_require_call ast/utilities/modules
+> get_class_like_declaration_of_symbol ast/utilities/declarations
+> is_call_like_expression ast/utilities/expressions
+> is_contextual_keyword ast/utilities/declarations
+> is_valid_type_only_alias_use_site ast/utilities/modules
+> is_part_of_possibly_valid_type ast/utilities/declarations
+> is_right_side_of_property_access ast/utilities/expressions
+
+source ast/utilities_p5.rs
+> is_new_expression_target ast/utilities/expressions
+> HasFileNameImpl ast/utilities/positions
+> has_comment ast/utilities/expressions
+> is_js_doc_name_reference_context ast/utilities/js_doc
+> is_primitive_literal_value ast/utilities/declarations
+> tests ast/utilities/expressions
+
+source ast/factory_p3.rs
+^ ast/factory_statements
+
+source binder/binder_p1.rs
+> ExpandoAssignmentInfo binder/state
+> new_symbol binder/symbols
+> new_flow_node binder/flow_graph
+> bind binder/declarations
+= bind_module_declaration binder/symbols
+= declare_module_symbol binder/symbols
+> members_size_hint binder/state
+> Pattern binder/symbols
+= remove_file_extension binder/declarations
+> tests binder/state
+
+source binder/binder_p2.rs
+> node_flags binder/state
+> bind_function_expression binder/declarations
+> check_contextual_identifier binder/strict_mode
+> bind_container binder/tree_walk
+
+source binder/binder_p3.rs
+> p3_flow_flags binder/flow_graph
+> add_to_container_chain binder/symbols
+> get_container_flags binder/tree_walk
+> is_narrowing_expression binder/flow_graph
+> error_on_node binder/state
+> get_optional_symbol_flag_for_node binder/symbols
+
+source frontend/parser/parser_p1.rs
+^ frontend/parser/state
+> parse_list_index frontend/parser/lists
+> parse_statement frontend/parser/statements
+> scan_error frontend/parser/state
+
+source frontend/parser/parser_p2.rs
+^ frontend/parser/statements
+> parse_function_declaration frontend/parser/declarations
+> parse_class_declaration frontend/parser/classes
+> parse_interface_declaration frontend/parser/declarations
+> parse_import_declaration_or_import_equals_declaration frontend/parser/modules
+> parse_type frontend/parser/types
+
+source frontend/parser/parser_p3.rs
+^ frontend/parser/types
+> new_identifier frontend/parser/identifiers
+> parse_type_arguments_of_type_reference frontend/parser/types
+> parse_accessor_declaration frontend/parser/classes
+> is_index_signature frontend/parser/types
+> parse_modifiers frontend/parser/modifiers
+> parse_expression frontend/parser/expressions
+
+source frontend/parser/parser_p4.rs
+^ frontend/parser/expressions
+
+source frontend/parser/parser_p5.rs
+^ frontend/parser/expressions
+> parse_identifier_name_error_on_unicode_escape_sequence frontend/parser/identifiers
+> new_node_list frontend/parser/lists
+> scan_type_member_start frontend/parser/lookahead
+> set_context_flags frontend/parser/state
+> get_comment_pragmas frontend/parser/pragmas
+
+source frontend/scanner/scanner_p1.rs
+^ frontend/scanner/state
+> RUNE_ERROR frontend/scanner/runes
+> TEXT_TO_KEYWORD frontend/scanner/keywords
+> ScannerState frontend/scanner/state
+> scan_conflict_marker_trivia_at_pos frontend/scanner/tokens
+
+source frontend/scanner/scanner_p2.rs
+^ frontend/scanner/literals
+> ASCII_IDENT_PART frontend/scanner/keywords
+> NumberFragment frontend/scanner/literals
+> re_scan_hash_token frontend/scanner/tokens
+> scan_ascii_identifier frontend/scanner/literals
+
+source frontend/module/resolver_p1.rs
+^ frontend/module/resolver
+
+source frontend/module/resolver_p2.rs
+^ frontend/module/loading
+> Pattern frontend/module/patterns
+> normalize_path_for_cjs_resolution frontend/module/loading
+
+source frontend/ast_factory_p2.rs
+^ frontend/ast_factory
+
+source printer/printer_p1.rs
+^ printer/state
+> write_as printer/writing
+> write_token_text printer/tokens
+
+source printer/printer_p2.rs
+^ printer/signatures
+> emit_keyword_type_node printer/type_nodes
+
+source printer/printer_p3.rs
+^ printer/expressions
+> is_empty_block printer/statements
+
+source printer/printer_p4.rs
+^ printer/declarations
+> emit_shebang_if_needed printer/source_files
+> tests printer/declarations
+
+source printer/printer_p5.rs
+^ printer/lists
+> emit printer/source_files
+> emit_comments_before_node printer/comments
+> should_reuse_temp_variable_scope printer/name_generation
+> enter_node printer/lists

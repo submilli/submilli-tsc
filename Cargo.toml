@@ -1,8 +1,8 @@
 [workspace]
 members = [
-    "crates/ts_goport",
-    "crates/ts_goport/parts/goport_core",
-    "crates/ts_goport/parts/goport_util",
+    "crates/submilli-tsc",
+    "crates/submilli-tsc/parts/compiler",
+    "crates/submilli-tsc/parts/util",
     "tools/ts_ast_codegen",
     "tools/ts_diagnostics_codegen",
 ]

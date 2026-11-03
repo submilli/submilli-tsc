@@ -42,7 +42,7 @@ Before changing code, read:
   code already reproduces it; the code is the implementation reference, the
   Go source settles doubts.
 - **Expected output:** the pin's cases and baselines, `tsc/testdata`, run by
-  the ported compiler runner (`crates/ts_goport/tests/go_baselines/compiler_runner`
+  the ported compiler runner (`crates/submilli-tsc/tests/go_baselines/compiler_runner`
   until ARC-007 moves it). The floor (D-003) is what passes at the fork point.
 - **Submilli library:** the runtime's prelude and `PackageDeclaration`s are
   the truth for the global scope. There is no JavaScript target and no

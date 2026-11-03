@@ -1,0 +1,34 @@
+# The bottom part of submilli_tsc: Go std pieces, tspath, vfs, json, diag,
+# astdata, diagnostics and jsnum. Its files stay in
+# crates/submilli-tsc/src; the crate root lists them.
+[package]
+name = "submilli-tsc-util"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "../../src/util_root.rs"
+
+[dependencies]
+rustc-hash = "=2.1.2"
+indexmap = "=2.14.0"
+memchr = "=2.8.2"
+# jsnum.rs (was the ts_jsnum crate).
+num-bigint = "=0.4.6"
+num-traits = "=0.2.19"
+ryu-js = "=1.0.2"
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
+
+# frontend/nativepath.rs (Linux only): `close` of the realpath descriptor.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "=0.31.3", default-features = false }
+
+[features]
+# Go build tag `noembed`: the lib files are read from next to the binary, not
+# embedded (src/frontend/bundled.rs). Build it through submilli_tsc's feature.
+noembed = []
+
+[lints]
+workspace = true

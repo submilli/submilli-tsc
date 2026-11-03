@@ -6,7 +6,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-002 — Clippy does not lint the `go_baselines` test target
 
-- Repro: `cargo clippy --locked -p ts_goport --test go_baselines -- -D warnings`
+- Repro: `cargo clippy --locked -p submilli-tsc --test go_baselines -- -D warnings`
   (2026-10-28, `655a2331`).
 - Observed: 87 errors in the harness: 41 in `units_platform/tspath.rs`, the
   rest in other `units_platform` files, `project_lsp`, `tsctests`,
@@ -40,7 +40,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   reported from the build info (found by the DEL-001 review, 2026-10-28; the
   base `794113e5` and the candidate behave the same).
 - Observed: panic "index out of range [-1]" at
-  `crates/ts_goport/src/scanner_util.rs:1621` (the line and column of the
+  `crates/submilli-tsc/src/scanner_util.rs:1621` (the line and column of the
   position), with or without a `source` field.
 - Pin behavior: Go gets line -1 from `scanner.ComputeLineOfPosition`
   (scanner.go:2656) and panics on `lineMap[line]`; the port reproduces that
@@ -61,7 +61,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   run `tsgo -p tsconfig.json` again so that the diagnostic is reported from
   the build info (found by the DEL-002 review, 2026-10-29).
 - Observed: `panic: Unknown diagnostic message: <key>` at
-  `crates/ts_goport/src/diagnostics_loc.rs:242` when the diagnostic is
+  `crates/submilli-tsc/src/diagnostics_loc.rs:242` when the diagnostic is
   printed; exit 2. The base `f7777c38` panics the same way on any unknown
   key, and also rebuilt (did not reuse) a file that had an `effect` member;
   since DEL-002 (D-035) such a file is reused, as tsgo at the pin reuses it.
@@ -190,7 +190,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   review, 2026-11-02).
 - Observed, on the base and on ARC-005 alike: "has overflowed its stack", exit 134, in
   0.14 s at 1.1 GB resident. The recursion is `load_module_from_target_export_or_import`
-  (`frontend/module/resolver_p1.rs`). A chain `#a0` to `#a1` and on passes to about
+  (`frontend/module/resolver.rs`). A chain `#a0` to `#a1` and on passes to about
   318,000 entries.
 - Pin behavior: `resolver.go:961` has the same recursion with no guard; read, not run.
 - Owner: SAF-006, which frees the loader of panics, with SAF-002's depth budget.
