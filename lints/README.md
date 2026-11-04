@@ -55,7 +55,9 @@ calls, ...); overflowing `pow`, `abs`, `sum`, `product`,
 `thread::Builder::stack_size`); thread starts that panic when the OS cannot
 create a thread (`thread::spawn`, `thread::Scope::spawn`); the lock, once
 and atomic types that would hold process globals; and `RandomState`, whose
-OS entropy initialization can panic (SAF-002 brings the keyed state that
+OS entropy initialization can panic, with the `new` and `with_capacity`
+constructors of std's `HashMap` and `HashSet` that make one (this repository's
+entries; `submilli_tsc_core::hashing::KeyedState`, D-069, is the keyed state that
 replaces it).
 
 What this repository adds to submilli-tsc2's list:
@@ -66,10 +68,9 @@ What this repository adds to submilli-tsc2's list:
   expansion; a `disallowed_methods` entry does not, so an unwrap in a
   `macro_rules!` body still counts. Outside macros each such site counts
   twice, once per lint.
-- The Go panic emulation of this port (R-17): `go_assert!`, `unported!`,
-  `go_panic`, `go_panic_typed`, `go_repanic`, `resume_go_panic`,
-  `go_nil_dereference`, `go_nil_dereference_at`, `go_recover`,
-  `go_after_recover`, `debug::fail`, `debug::assert_failed`,
+- The Go panic emulation of this port (R-17): `go_assert!`,
+  `go_panic`, `go_nil_dereference`, `go_nil_dereference_at`,
+  `debug::fail`, `debug::assert_failed`,
   `debug::assert_never`, `debug::fail_bad_syntax_kind` and
   `go_node_as_panic`; and every other function of the production crates
   that returns `!` (`field_panic`, `type_cast_panic`, `panic_past_text`,
@@ -86,7 +87,8 @@ What this repository adds to submilli-tsc2's list:
   returning `!` has an entry under its own path, while no method, and no
   `fn` inside a block or an inline module, may return `!` (its calls could
   not be counted by a path the ratchet can check). An entry goes when its last site and its definition go
-  (SAF-002 to SAF-014).
+  (SAF-002 to SAF-014; SAF-002 removed `unported!`, `go_panic_typed`,
+  `go_repanic`, `resume_go_panic`, `go_recover` and `go_after_recover`, D-069).
 
 The list is curated. It grows when code starts using another panicking,
 leaking or global-state API (see the review-only list below).
@@ -134,7 +136,7 @@ assertion in the exempt form above counts nothing: only the `assert!` that
 opens the `const _: () =` item, on a line that holds the item alone.
 
 **Exported macros.** `lints/exported-macros.tsv` lists every
-`#[macro_export]` macro of the production crates (five today) with its file,
+`#[macro_export]` macro of the production crates (four today) with its file,
 a token count of the panic-capable operations in its body (casts, indexing
 and slicing, arithmetic operators with compound assignment and unary minus,
 `unwrap`/`expect`, the panic and assertion macros; comments, literals, `->`,
@@ -296,6 +298,9 @@ forbidding pass and its fixture checks to `scripts/check.sh`.
 
 No lint or configuration catches these; reviewers do:
 
+- a std `HashMap` or `HashSet` with its default `RandomState` made by
+  `Default::default` (or `collect`), which no entry names: use a keyed or an Fx
+  map;
 - operator shifts (`<<`, `>>`) by an amount that can reach the bit width: use
   `checked_shl` / `checked_shr`;
 - map indexing with the operator (`map[&key]` on `HashMap`, `BTreeMap`,

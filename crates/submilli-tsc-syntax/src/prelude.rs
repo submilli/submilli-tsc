@@ -35,7 +35,6 @@ pub use std::cell::RefCell;
 pub use std::rc::Rc;
 pub use submilli_tsc_core::diag;
 pub use submilli_tsc_core::go_assert;
-pub use submilli_tsc_core::unported;
 
 // Names that more than one glob above exports. Pick one explicitly so the
 // globs are not ambiguous.

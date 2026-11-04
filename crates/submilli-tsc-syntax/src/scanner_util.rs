@@ -4516,7 +4516,7 @@ mod position_panic_tests {
     // Go, not with a Rust index panic.
     #[test]
     fn a_position_out_of_the_text_panics_as_go() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let text = "let a = 1;\nlet é = 2;\n";
         let file = parse_source_file(
             ast,

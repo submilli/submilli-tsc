@@ -201,7 +201,7 @@ impl Node {
 
 /// `Name` and the interner (`Ast::names`).
 mod names;
-pub use names::{Name, Names};
+pub use names::{Name, Names, TableKey};
 
 /// `Symbol::declarations` (Go `[]*ast.Node`). An empty list allocates
 /// nothing and a single declaration is stored inline. Longer lists share one
@@ -825,20 +825,53 @@ mod chunk_tests {
         assert_eq!((*values.get(10), values.len()), (2, 600));
     }
 
+    // A file arena whose tables were indexed under another key joins with its
+    // tables indexed again under the binder's: every name of a table past the
+    // linear size (so with an index) is found after the join.
+    #[test]
+    fn a_file_arena_of_another_key_joins_under_the_binder_key() {
+        use submilli_tsc_core::hashing::KeyedState;
+        let names = crate::core::Names::for_tests();
+        let other = crate::core::TableKey::new(&KeyedState::from_entropy().unwrap());
+        assert_ne!(other, names.table_key());
+        let mut arena = SymbolArena::new(names.table_key());
+        let mut file = SymbolArena::new_file(other);
+        let members = file.new_table();
+        let texts: Vec<String> = (0..64).map(|i| format!("member{i}")).collect();
+        let symbols: Vec<SymbolId> = texts
+            .iter()
+            .map(|text| {
+                let symbol = file.new_symbol(SymbolFlags::NONE, names.intern(text));
+                file.set(members, &names.intern(text), symbol);
+                symbol
+            })
+            .collect();
+        let offsets = arena.append_file_arena(file);
+        let members = offsets.table(members);
+        for (text, symbol) in texts.iter().zip(&symbols) {
+            assert_eq!(
+                arena.get(members, &names.intern(text)),
+                offsets.symbol(*symbol),
+                "{text}"
+            );
+        }
+        assert!(arena.get(members, &names.intern("absent")).is_nil());
+    }
+
     // A file arena joins a binder arena as it would bind there: its ids move
     // by the entries already there, past the odd chunks, and its tables point
     // to its symbols.
     #[test]
     fn a_file_arena_joins_a_binder_arena() {
-        let names = crate::core::Names::new();
-        let mut arena = SymbolArena::new();
+        let names = crate::core::Names::for_tests();
+        let mut arena = SymbolArena::new(crate::core::TableKey::for_tests());
         let before = arena.new_symbol(SymbolFlags::NONE, names.intern("before"));
         for _ in 0..299 {
             arena.new_symbol(SymbolFlags::NONE, names.intern("other"));
         }
         let offsets = arena.next_file_offsets();
 
-        let mut file = SymbolArena::new_file();
+        let mut file = SymbolArena::new_file(crate::core::TableKey::for_tests());
         let symbol = file.new_symbol(SymbolFlags::NONE, names.intern("f"));
         let members = file.new_table();
         file.set(members, &names.intern("f"), symbol);
@@ -964,8 +997,8 @@ mod chunk_tests {
     // a checker copy shares it and copies it on its first write.
     #[test]
     fn declaration_lists_are_freed_with_their_arena() {
-        let names = crate::core::Names::new();
-        let mut binder = SymbolArena::new();
+        let names = crate::core::Names::for_tests();
+        let mut binder = SymbolArena::new(crate::core::TableKey::for_tests());
         let symbol = binder.new_symbol(SymbolFlags::NONE, names.intern("s"));
         for _ in 0..2 {
             binder.sym_mut(symbol).declarations.push(Node::NIL);
@@ -991,8 +1024,8 @@ mod chunk_tests {
     // the path every bound program takes.
     #[test]
     fn declaration_lists_of_a_file_arena_are_freed_with_the_array_it_joins() {
-        let names = crate::core::Names::new();
-        let mut file = SymbolArena::new_file();
+        let names = crate::core::Names::for_tests();
+        let mut file = SymbolArena::new_file(crate::core::TableKey::for_tests());
         // The first symbol joins through the head that fills the binder's
         // first chunk; the second, a chunk on, in a chunk that moves whole.
         let symbols: Vec<SymbolId> = (0..3 * COW_CHUNK_LEN)
@@ -1005,7 +1038,7 @@ mod chunk_tests {
             }
             list_of(&file.sym(symbol).declarations)
         });
-        let mut binder = SymbolArena::new();
+        let mut binder = SymbolArena::new(crate::core::TableKey::for_tests());
         let offsets = binder.append_file_arena(file);
         for (symbol, list) in symbols.into_iter().zip(&lists) {
             assert_eq!(Rc::strong_count(list), 2, "the join moves the list");
@@ -1022,8 +1055,8 @@ mod chunk_tests {
     // chunks and reads the binder symbols by their binder ids.
     #[test]
     fn a_checker_arena_makes_its_own_symbols_in_the_odd_chunks() {
-        let names = crate::core::Names::new();
-        let mut binder = SymbolArena::new();
+        let names = crate::core::Names::for_tests();
+        let mut binder = SymbolArena::new(crate::core::TableKey::for_tests());
         let early = binder.new_symbol(SymbolFlags::NONE, names.intern("early"));
         let mut checker = binder.for_checker();
         let own = checker.new_symbol(SymbolFlags::TRANSIENT, names.intern("own"));
@@ -1095,10 +1128,10 @@ struct TableEntry {
 const _: () = assert!(std::mem::size_of::<TableEntry>() == 8);
 
 impl TableEntry {
-    /// The table hash of the name.
+    /// The table hash of the name under the program's `key`.
     #[inline]
-    fn hash(&self) -> u32 {
-        Name::from_id(self.name).table_hash()
+    fn hash(&self, key: TableKey) -> u32 {
+        Name::from_id(self.name).table_hash(key)
     }
 }
 
@@ -1159,13 +1192,13 @@ impl Table {
 
     /// Makes room for `additional` more entries (see `has_room`). Entry
     /// order does not change.
-    fn reserve(&mut self, additional: usize) {
+    fn reserve(&mut self, additional: usize, key: TableKey) {
         self.entries.reserve(additional);
         let len = self.entries.len() + additional;
         if len > TABLE_LINEAR_MAX && self.index.len() < len * 2 {
             let mut index = Self::empty_index(len);
             for (position, entry) in self.entries.iter().enumerate() {
-                Self::index_insert(&mut index, entry.hash(), position);
+                Self::index_insert(&mut index, entry.hash(key), position);
             }
             self.index = index;
         }
@@ -1221,12 +1254,12 @@ impl Table {
     // line, so `push`, which calls it when a table grows, stays small enough
     // to inline into its callers.
     #[inline(never)]
-    fn reindex(&mut self) {
+    fn reindex(&mut self, key: TableKey) {
         let mut filter = 0;
         let mut index = Self::empty_index(self.entries.len());
         let indexed = !index.is_empty();
         for (position, entry) in self.entries.iter().enumerate() {
-            let hash = entry.hash();
+            let hash = entry.hash(key);
             filter |= filter_bit(hash);
             if indexed {
                 Self::index_insert(&mut index, hash, position);
@@ -1237,11 +1270,11 @@ impl Table {
     }
 
     /// Go `table[name] = symbol`. A new name goes last, like `IndexMap`.
-    fn insert(&mut self, name: &Name, symbol: SymbolId) {
-        let hash = name.table_hash();
+    fn insert(&mut self, name: &Name, symbol: SymbolId, key: TableKey) {
+        let hash = name.table_hash(key);
         match self.find_id(hash, name.id()) {
             Some(position) => self.entries[position].symbol = symbol,
-            None => self.push(hash, name.id(), symbol),
+            None => self.push(hash, name.id(), symbol, key),
         }
     }
 
@@ -1249,7 +1282,7 @@ impl Table {
     // PERF: inline, as before the filter: out of line, the binder's inserts
     // paid a call per new entry (+0.2% instructions on Hono).
     #[inline]
-    fn push(&mut self, hash: u32, name: u32, symbol: SymbolId) {
+    fn push(&mut self, hash: u32, name: u32, symbol: SymbolId, key: TableKey) {
         self.entries.push(TableEntry { name, symbol });
         self.filter |= filter_bit(hash);
         let len = self.entries.len();
@@ -1259,15 +1292,15 @@ impl Table {
         if self.index.len() >= len * 2 {
             Self::index_insert(&mut self.index, hash, len - 1);
         } else if len > TABLE_LINEAR_MAX {
-            self.reindex();
+            self.reindex(key);
         }
     }
 
     /// Go `delete(table, name)`. Later entries keep their order.
-    fn remove(&mut self, name: &Name) {
-        if let Some(position) = self.find_id(name.table_hash(), name.id()) {
+    fn remove(&mut self, name: &Name, key: TableKey) {
+        if let Some(position) = self.find_id(name.table_hash(key), name.id()) {
             self.entries.remove(position);
-            self.reindex();
+            self.reindex(key);
         }
     }
 }
@@ -1293,6 +1326,9 @@ pub struct SymbolArena<'a> {
     tables: CowChunks<'a, Table>,
     /// Where `crate::ast::get_symbol_id` keeps the ids of these symbols.
     ids: SymbolIds,
+    /// The program's table hash key (`Names::table_key`), which every arena
+    /// of the program has, so a table indexes alike in each.
+    table_key: TableKey,
 }
 
 /// Whether symbol or table index `index` of a checker arena is one that the
@@ -1388,34 +1424,38 @@ pub enum IdSlot {
     Own(u32),
 }
 
-impl Default for SymbolArena<'_> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<'a> SymbolArena<'a> {
-    /// The binder arena of a program: interleaved (see `SymbolArena`).
+    /// The binder arena of a program, whose tables hash under `table_key`
+    /// (`Names::table_key`): interleaved (see `SymbolArena`).
     #[must_use]
-    pub fn new() -> Self {
-        Self::with_arrays(CowChunks::new_interleaved(), CowChunks::new_interleaved())
+    pub fn new(table_key: TableKey) -> Self {
+        Self::with_arrays(
+            CowChunks::new_interleaved(),
+            CowChunks::new_interleaved(),
+            table_key,
+        )
     }
 
     /// A file arena: one file binds into it on its own, and it joins a
     /// binder arena (`append_file_arena`, `prepare_file_arena`). It is not
     /// interleaved, so its ids are dense.
     #[must_use]
-    pub fn new_file() -> Self {
-        Self::with_arrays(CowChunks::new(), CowChunks::new())
+    pub fn new_file(table_key: TableKey) -> Self {
+        Self::with_arrays(CowChunks::new(), CowChunks::new(), table_key)
     }
 
-    fn with_arrays(mut symbols: CowChunks<'a, Symbol>, mut tables: CowChunks<'a, Table>) -> Self {
+    fn with_arrays(
+        mut symbols: CowChunks<'a, Symbol>,
+        mut tables: CowChunks<'a, Table>,
+        table_key: TableKey,
+    ) -> Self {
         symbols.push(Symbol::default());
         tables.push(Table::default());
         Self {
             symbols,
             tables,
             ids: SymbolIds::shared(),
+            table_key,
         }
     }
 
@@ -1442,6 +1482,7 @@ impl<'a> SymbolArena<'a> {
             symbols,
             tables: self.tables.for_checker(),
             ids: SymbolIds::own(own_base, self.symbols.len(), Rc::clone(&self.ids.program)),
+            table_key: self.table_key,
         }
     }
 
@@ -1552,13 +1593,11 @@ impl<'a> SymbolArena<'a> {
                 name: name.id(),
                 symbol,
             }));
-        table.reindex();
+        table.reindex(self.table_key);
         debug_assert!(
-            table
-                .entries
-                .iter()
-                .enumerate()
-                .all(|(position, e)| table.find_id(e.hash(), e.name) == Some(position)),
+            table.entries.iter().enumerate().all(|(position, e)| table
+                .find_id(e.hash(self.table_key), e.name)
+                == Some(position)),
             "table entries with the same name"
         );
         self.push_table(table)
@@ -1624,7 +1663,9 @@ impl<'a> SymbolArena<'a> {
         if table.is_nil() || self.tables.get(table.index()).has_room(additional) {
             return;
         }
-        self.tables.get_mut(table.index()).reserve(additional);
+        self.tables
+            .get_mut(table.index())
+            .reserve(additional, self.table_key);
     }
 
     /// Go `table[name]`, plus the slot of `name` in `table`, so that
@@ -1635,7 +1676,7 @@ impl<'a> SymbolArena<'a> {
     #[inline(always)]
     #[must_use]
     pub fn get_slot(&self, table: SymbolTable, name: &Name) -> (SymbolId, TableSlot) {
-        let hash = name.table_hash();
+        let hash = name.table_hash(self.table_key);
         let mut found = (SymbolId::NIL, None);
         if table.is_some() {
             let current = self.tables.get(table.index());
@@ -1658,6 +1699,7 @@ impl<'a> SymbolArena<'a> {
     #[inline(always)]
     pub fn set_slot(&mut self, slot: TableSlot, symbol: SymbolId) {
         assert!(slot.table.is_some(), "assignment to entry in nil map");
+        let key = self.table_key;
         let current = self.tables.get_mut(slot.table.index());
         match slot.position {
             Some(position) => current.entries[position].symbol = symbol,
@@ -1666,7 +1708,7 @@ impl<'a> SymbolArena<'a> {
                     current.find_id(slot.hash, slot.name).is_none(),
                     "table changed after get_slot"
                 );
-                current.push(slot.hash, slot.name, symbol);
+                current.push(slot.hash, slot.name, symbol, key);
             }
         }
     }
@@ -1692,22 +1734,26 @@ impl<'a> SymbolArena<'a> {
     /// every id moves by the number of entries already here.
     pub fn append_file_arena(&mut self, file_arena: SymbolArena<'a>) -> ArenaOffsets {
         let offsets = self.next_file_offsets();
-        self.append_prepared_file_arena(file_arena.prepare_file_arena(offsets))
+        let key = self.table_key;
+        self.append_prepared_file_arena(file_arena.prepare_file_arena(offsets, key))
     }
 
     /// Moves every id in this file arena by `offsets`, in place, and puts
     /// the entries in chunks for `append_prepared_file_arena` with the same
-    /// offsets.
+    /// offsets, its tables indexed under `key`, the table key of the arena
+    /// they join: a file arena of the program has it already, so a table is
+    /// indexed again only for an arena of another key.
     // PORT: the names of private identifier symbols hold no symbol id
     // (`get_symbol_name_for_private_identifier`, edleak1), so no name moves.
     // PERF: the entries are changed in place and moved by chunk. Rebuilding
     // each symbol in an iterator chain was most of the join time.
     #[must_use]
-    pub fn prepare_file_arena(self, offsets: ArenaOffsets) -> PreparedFileArena<'a> {
+    fn prepare_file_arena(self, offsets: ArenaOffsets, key: TableKey) -> PreparedFileArena<'a> {
         let SymbolArena {
             symbols,
             tables,
             ids: _,
+            table_key,
         } = self;
         // apisym1c: ids move with offset 0 too, from the second chunk on.
         let symbols = symbols.into_aligned(1, offsets.symbols as usize + 1, |symbol| {
@@ -1720,6 +1766,9 @@ impl<'a> SymbolArena<'a> {
             for entry in &mut table.entries {
                 entry.symbol = offsets.symbol(entry.symbol);
             }
+            if table_key != key {
+                table.reindex(key);
+            }
         });
         PreparedFileArena {
             symbols,
@@ -1730,7 +1779,7 @@ impl<'a> SymbolArena<'a> {
 
     /// Appends a file arena that `prepare_file_arena` prepared with the
     /// offsets that `next_file_offsets` gives now, and returns them.
-    pub fn append_prepared_file_arena(&mut self, prepared: PreparedFileArena<'a>) -> ArenaOffsets {
+    fn append_prepared_file_arena(&mut self, prepared: PreparedFileArena<'a>) -> ArenaOffsets {
         let offsets = self.next_file_offsets();
         assert_eq!(
             offsets, prepared.offsets,
@@ -1776,7 +1825,7 @@ impl<'a> SymbolArena<'a> {
             return SymbolId::NIL;
         }
         table
-            .find_id(name.table_hash(), name.id())
+            .find_id(name.table_hash(self.table_key), name.id())
             .map_or(SymbolId::NIL, |position| table.entries[position].symbol)
     }
 
@@ -1793,7 +1842,8 @@ impl<'a> SymbolArena<'a> {
     /// Go `table[name] = symbol`. Panics on a nil table, like Go.
     pub fn set(&mut self, table: SymbolTable, name: &Name, symbol: SymbolId) {
         assert!(table.is_some(), "assignment to entry in nil map");
-        self.tables.get_mut(table.index()).insert(name, symbol);
+        let key = self.table_key;
+        self.tables.get_mut(table.index()).insert(name, symbol, key);
     }
 
     /// Go `if table[name] == nil { table[name] = symbol }` with one lookup.
@@ -1814,7 +1864,7 @@ impl<'a> SymbolArena<'a> {
         replace: impl FnOnce(&Symbol) -> bool,
     ) -> bool {
         assert!(table.is_some(), "assignment to entry in nil map");
-        let hash = name.table_hash();
+        let hash = name.table_hash(self.table_key);
         let found = {
             let current = self.tables.get(table.index());
             current
@@ -1827,10 +1877,11 @@ impl<'a> SymbolArena<'a> {
             }
         }
         // Only a write takes a shared table chunk back, like `set`.
+        let key = self.table_key;
         let current = self.tables.get_mut(table.index());
         match found {
             Some((position, _)) => current.entries[position].symbol = symbol,
-            None => current.push(hash, name.id(), symbol),
+            None => current.push(hash, name.id(), symbol, key),
         }
         true
     }
@@ -1838,7 +1889,8 @@ impl<'a> SymbolArena<'a> {
     /// Go `delete(table, name)`.
     pub fn delete(&mut self, table: SymbolTable, name: &Name) {
         if table.is_some() {
-            self.tables.get_mut(table.index()).remove(name);
+            let key = self.table_key;
+            self.tables.get_mut(table.index()).remove(name, key);
         }
     }
 
@@ -2790,8 +2842,8 @@ mod table_filter_tests {
 
     #[test]
     fn table_filter_keeps_every_entry_findable() {
-        let names = crate::core::Names::new();
-        let mut arena = SymbolArena::new();
+        let names = crate::core::Names::for_tests();
+        let mut arena = SymbolArena::new(crate::core::TableKey::for_tests());
         let name = |n: usize| names.intern(format!("corefix1_name_{n}").as_str());
         for size in [0, 1, 7, 8, 9, 40, 255, 256, 300] {
             let set = arena.new_table();
@@ -3012,15 +3064,14 @@ mod link_store_tests {
     }
 }
 
-// Go panics and unported hits: the core crate's `panic_value`.
+// Go panics: the core crate's `panic_value`.
 pub use submilli_tsc_core::panic_value::*;
 
 /// Runs `f` and returns the text of the Go panic that it raises. Fails the
 /// test when `f` does not panic or raises a plain Rust panic. Tests of the
-/// Go `debug.*` sites (`debug`) use it. Not `cfg(test)`: the api
-/// tests in submilli_tsc use it too, and `cfg(test)` is per crate.
-#[doc(hidden)]
-pub fn go_panic_text(f: impl FnOnce()) -> String {
+/// Go `debug.*` sites (`debug`) use it.
+#[cfg(test)]
+pub(crate) fn go_panic_text(f: impl FnOnce()) -> String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("no panic");
     match payload.downcast::<PanicValue>() {
         Ok(p) => p.message,

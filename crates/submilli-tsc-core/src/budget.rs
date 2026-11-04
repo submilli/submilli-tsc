@@ -1,0 +1,512 @@
+//! The budget of one program: the limits that bound its work, and the
+//! per-program state that enforces them (submilli-tsc2's `Budget`,
+//! `crates/core/src/budget.rs` at `5dd7095`).
+//!
+//! A [`Bound`] caps a measured size or depth: the code that measures it
+//! passes the value, including the level or item it is about to add, to
+//! [`Budget::check`]. A [`Counter`] is an allowance spent over the whole
+//! program through [`Budget::charge`]. Either one running out is a
+//! [`LimitExceeded`] and, at the program boundary, a
+//! `CompilerFailure::Limit`.
+//!
+//! The first failure latches: every later check and charge fails with it,
+//! so a caller that dropped the error cannot keep compiling, and
+//! [`Budget::checkpoint`] reports it where a phase can stop. Code that meets
+//! a broken invariant and cannot return a `Result` yet latches an
+//! [`InternalError`] the same way ([`Budget::fail`]): it goes on with a
+//! neutral value, and the boundary reports the failure and publishes
+//! nothing that the value reached.
+//!
+//! A `Budget` is shared by `&`, as every phase reads the program's `Ast` by
+//! `&` (`docs/architecture.md`), so its state is in cells; no method can
+//! panic.
+//!
+//! The limits: `NameCount` is the interner's id space (the pin has no such
+//! limit; the port's ids are 31 bits, D-058). `SyntaxHeight`, `TypeNodes`,
+//! `TypeDepth` and `TypeWork` are the runtime's front-end limits under the
+//! runtime's names, values and messages (`compiler_limits.rs`,
+//! `tree_height.rs` and `type_size.rs` of the interpreter crate of
+//! `submilli-public`); they are the product's, and the issues that record
+//! the typed AST and check `submilli` mode charge them (D-069). Each area
+//! issue adds the depth and work limits of its own recursions, with
+//! maxima measured at its sites.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use std::cell::{Cell, OnceCell};
+
+use crate::failure::{Fatal, InternalError, LimitExceeded, LimitReason};
+
+/// The limit constants. A value may be tightened, never loosened, relative
+/// to the runtime's.
+pub mod limits {
+    /// Height of parsed syntax, counting expressions, statements and type
+    /// annotations (the runtime's `tree_height::MAX_SYNTAX_HEIGHT`).
+    pub const MAX_SYNTAX_HEIGHT: u64 = 256;
+    /// Nodes in one type (the runtime's `MAX_TYPE_NODES`).
+    pub const MAX_TYPE_NODES: u64 = 1 << 16;
+    /// Nesting depth of one type (the runtime's `MAX_TYPE_DEPTH`).
+    pub const MAX_TYPE_DEPTH: u64 = 512;
+    /// Steps of type work, building and comparing types, that one compiler
+    /// phase may spend (the runtime's `MAX_TYPE_WORK`). A `Budget` holds one
+    /// allowance; the issue that charges it (INT-005) gives each phase the
+    /// runtime gives one its own.
+    pub const MAX_TYPE_WORK: u64 = 1 << 24;
+    /// Distinct names of one program: the sequence numbers of
+    /// `core::names` are 31 bits, and 0 is the empty name.
+    pub const MAX_NAMES: u64 = (1 << 31) - 1;
+}
+
+/// A cap on a measured size or depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Bound {
+    SyntaxHeight,
+    TypeNodes,
+    TypeDepth,
+    NameCount,
+}
+
+impl Bound {
+    pub const ALL: [Bound; 4] = [
+        Bound::SyntaxHeight,
+        Bound::TypeNodes,
+        Bound::TypeDepth,
+        Bound::NameCount,
+    ];
+
+    /// The constant's name: the runtime's, or this compiler's for
+    /// `NameCount`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Bound::SyntaxHeight => "MAX_SYNTAX_HEIGHT",
+            Bound::TypeNodes => "MAX_TYPE_NODES",
+            Bound::TypeDepth => "MAX_TYPE_DEPTH",
+            Bound::NameCount => "MAX_NAMES",
+        }
+    }
+
+    /// The largest value the product admits.
+    #[must_use]
+    pub const fn maximum(self) -> u64 {
+        match self {
+            Bound::SyntaxHeight => limits::MAX_SYNTAX_HEIGHT,
+            Bound::TypeNodes => limits::MAX_TYPE_NODES,
+            Bound::TypeDepth => limits::MAX_TYPE_DEPTH,
+            Bound::NameCount => limits::MAX_NAMES,
+        }
+    }
+
+    /// The message for this limit, the runtime's where it has the limit.
+    #[must_use]
+    pub fn message(self, max: u64) -> String {
+        match self {
+            Bound::SyntaxHeight => {
+                format!("syntax nesting exceeds the compiler limit of {max} levels")
+            }
+            Bound::TypeNodes => format!("type is larger than the compiler limit of {max} parts"),
+            Bound::TypeDepth => format!("type nesting exceeds the compiler limit of {max} levels"),
+            Bound::NameCount => {
+                format!("the program has more than the compiler limit of {max} distinct names")
+            }
+        }
+    }
+
+    /// The help for this limit, the runtime's where it has the limit.
+    #[must_use]
+    pub fn help(self) -> Vec<String> {
+        let help: &[&str] = match self {
+            Bound::SyntaxHeight => {
+                &["split long operator chains or deeply nested code into intermediate declarations"]
+            }
+            Bound::TypeNodes => &[
+                "every place a type mentions another copies it: a value or type parameter used \
+                 twice in an object, or an alias or generic that uses its parameter twice, \
+                 doubles the type at each level of nesting",
+                "declare repeated shapes as an `interface` (interface references are not \
+                 copied), or nest fewer levels",
+            ],
+            Bound::TypeDepth => &[
+                "each object, array, union or alias wrapped around a type adds a level, \
+                 including types inferred from nested values",
+                "declare intermediate shapes as an `interface`, or nest fewer levels",
+            ],
+            Bound::NameCount => &[
+                "every identifier, property name, string literal type and computed type text \
+                 is a name; split the program into smaller ones, or compute fewer distinct \
+                 template literal and string types",
+            ],
+        };
+        help.iter().map(|line| (*line).to_string()).collect()
+    }
+}
+
+/// An allowance spent over the whole program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Counter {
+    TypeWork,
+}
+
+impl Counter {
+    pub const ALL: [Counter; 1] = [Counter::TypeWork];
+
+    /// The runtime's constant name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Counter::TypeWork => "MAX_TYPE_WORK",
+        }
+    }
+
+    /// The whole allowance the product grants.
+    #[must_use]
+    pub const fn maximum(self) -> u64 {
+        match self {
+            Counter::TypeWork => limits::MAX_TYPE_WORK,
+        }
+    }
+
+    /// The runtime's message for this limit.
+    #[must_use]
+    pub fn message(self, max: u64) -> String {
+        match self {
+            Counter::TypeWork => format!(
+                "building and comparing types takes more than the compiler limit of {max} steps"
+            ),
+        }
+    }
+
+    /// The runtime's help for this limit.
+    #[must_use]
+    pub fn help(self) -> Vec<String> {
+        match self {
+            Counter::TypeWork => vec![
+                "building types by instantiating generics and inherited members, and comparing \
+                 them, has a total budget per compilation; a runtime type check of an interface \
+                 also compares each collection type built from the literals in its fields"
+                    .into(),
+                "instantiate or compare large types fewer times, shorten long `extends` chains, \
+                 or name large literal unions in fewer runtime-checked interfaces"
+                    .into(),
+            ],
+        }
+    }
+}
+
+/// The maxima a [`Budget`] enforces: the product's, or lower ones for a
+/// test that needs a limit to run out on a small program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    syntax_height: u64,
+    type_nodes: u64,
+    type_depth: u64,
+    names: u64,
+    type_work: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::PRODUCT
+    }
+}
+
+impl Limits {
+    /// The product's maxima.
+    pub const PRODUCT: Limits = Limits {
+        syntax_height: Bound::SyntaxHeight.maximum(),
+        type_nodes: Bound::TypeNodes.maximum(),
+        type_depth: Bound::TypeDepth.maximum(),
+        names: Bound::NameCount.maximum(),
+        type_work: Counter::TypeWork.maximum(),
+    };
+
+    /// These limits with `bound` at most `max`. A limit is only ever
+    /// lowered, so code may rely on the product's maximum as a hard bound.
+    #[must_use]
+    pub fn with_bound(mut self, bound: Bound, max: u64) -> Self {
+        let slot = self.bound_mut(bound);
+        *slot = (*slot).min(max);
+        self
+    }
+
+    /// These limits with `counter` at most `max`.
+    #[must_use]
+    pub fn with_counter(mut self, counter: Counter, max: u64) -> Self {
+        let slot = self.counter_mut(counter);
+        *slot = (*slot).min(max);
+        self
+    }
+
+    #[must_use]
+    pub const fn bound(&self, bound: Bound) -> u64 {
+        match bound {
+            Bound::SyntaxHeight => self.syntax_height,
+            Bound::TypeNodes => self.type_nodes,
+            Bound::TypeDepth => self.type_depth,
+            Bound::NameCount => self.names,
+        }
+    }
+
+    #[must_use]
+    pub const fn counter(&self, counter: Counter) -> u64 {
+        match counter {
+            Counter::TypeWork => self.type_work,
+        }
+    }
+
+    const fn bound_mut(&mut self, bound: Bound) -> &mut u64 {
+        match bound {
+            Bound::SyntaxHeight => &mut self.syntax_height,
+            Bound::TypeNodes => &mut self.type_nodes,
+            Bound::TypeDepth => &mut self.type_depth,
+            Bound::NameCount => &mut self.names,
+        }
+    }
+
+    const fn counter_mut(&mut self, counter: Counter) -> &mut u64 {
+        match counter {
+            Counter::TypeWork => &mut self.type_work,
+        }
+    }
+}
+
+/// The limit state of one program: what each counter has spent, and the
+/// first failure, which latches.
+#[derive(Debug, Default)]
+pub struct Budget {
+    limits: Limits,
+    type_work_spent: Cell<u64>,
+    failure: OnceCell<Fatal>,
+}
+
+impl Budget {
+    /// A budget with the product's limits.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A budget with `limits`.
+    #[must_use]
+    pub fn with_limits(limits: Limits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
+    /// Admits `value` if it is at most `bound`'s maximum. `value` counts the
+    /// level or item about to be added, so a measure at the maximum passes
+    /// and one more fails.
+    ///
+    /// # Errors
+    ///
+    /// The latched failure, or the bound's limit, which latches.
+    pub fn check(&self, bound: Bound, value: u64) -> Result<(), Fatal> {
+        self.checkpoint()?;
+        let max = self.limits.bound(bound);
+        if value > max {
+            return Err(self.latch(LimitExceeded::new(LimitReason::Bound { bound, max }).into()));
+        }
+        Ok(())
+    }
+
+    /// Spends `units` of `counter`'s allowance. Spending exactly the whole
+    /// allowance succeeds; a charge that would pass it spends nothing and
+    /// fails.
+    ///
+    /// # Errors
+    ///
+    /// The latched failure, or the counter's limit, which latches.
+    pub fn charge(&self, counter: Counter, units: u64) -> Result<(), Fatal> {
+        self.checkpoint()?;
+        let max = self.limits.counter(counter);
+        let spent = self.spent_cell(counter);
+        match spent.get().checked_add(units).filter(|total| *total <= max) {
+            Some(total) => {
+                spent.set(total);
+                Ok(())
+            }
+            None => {
+                Err(self.latch(LimitExceeded::new(LimitReason::Counter { counter, max }).into()))
+            }
+        }
+    }
+
+    /// Latches `error` unless a failure is latched already, and gives the
+    /// latched failure: for code that meets a broken invariant and cannot
+    /// return it.
+    pub fn fail(&self, error: InternalError) -> Fatal {
+        self.latch(Fatal::Internal(error))
+    }
+
+    #[must_use]
+    pub fn spent(&self, counter: Counter) -> u64 {
+        self.spent_cell(counter).get()
+    }
+
+    /// The first failure, if any.
+    #[must_use]
+    pub fn failure(&self) -> Option<&Fatal> {
+        self.failure.get()
+    }
+
+    /// Fails with the first failure, if any.
+    ///
+    /// # Errors
+    ///
+    /// The latched failure.
+    pub fn checkpoint(&self) -> Result<(), Fatal> {
+        match self.failure.get() {
+            Some(failure) => Err(failure.clone()),
+            None => Ok(()),
+        }
+    }
+
+    const fn spent_cell(&self, counter: Counter) -> &Cell<u64> {
+        match counter {
+            Counter::TypeWork => &self.type_work_spent,
+        }
+    }
+
+    /// Keeps `failure` unless one is kept already, and gives the kept one.
+    fn latch(&self, failure: Fatal) -> Fatal {
+        self.failure.get_or_init(|| failure).clone()
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use super::*;
+    use crate::failure::{CompilerFailure, CompilerStage};
+
+    fn bound_limit(bound: Bound, max: u64) -> Fatal {
+        LimitExceeded::new(LimitReason::Bound { bound, max }).into()
+    }
+
+    // A measure at the maximum passes, and one more fails.
+    #[test]
+    fn a_bound_admits_its_maximum() {
+        let budget = Budget::with_limits(Limits::PRODUCT.with_bound(Bound::TypeDepth, 4));
+        assert_eq!(budget.check(Bound::TypeDepth, 4), Ok(()));
+        assert_eq!(budget.failure(), None);
+        assert_eq!(
+            budget.check(Bound::TypeDepth, 5),
+            Err(bound_limit(Bound::TypeDepth, 4))
+        );
+    }
+
+    // A charge to the whole allowance passes; one that would pass it spends
+    // nothing and fails.
+    #[test]
+    fn a_counter_spends_up_to_its_allowance() {
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
+        assert_eq!(budget.charge(Counter::TypeWork, 7), Ok(()));
+        assert_eq!(budget.charge(Counter::TypeWork, 3), Ok(()));
+        assert_eq!(budget.spent(Counter::TypeWork), 10);
+        let limit: Fatal = LimitExceeded::new(LimitReason::Counter {
+            counter: Counter::TypeWork,
+            max: 10,
+        })
+        .into();
+        assert_eq!(budget.charge(Counter::TypeWork, 1), Err(limit));
+        assert_eq!(budget.spent(Counter::TypeWork), 10);
+        // An overflowing charge fails too.
+        let budget = Budget::new();
+        assert!(budget.charge(Counter::TypeWork, u64::MAX).is_err());
+        assert_eq!(budget.spent(Counter::TypeWork), 0);
+    }
+
+    // The first failure latches: later checks and charges that would pass
+    // fail with it, and a later failure does not replace it.
+    #[test]
+    fn the_first_failure_latches() {
+        let budget = Budget::with_limits(Limits::PRODUCT.with_bound(Bound::NameCount, 2));
+        let first = budget.check(Bound::NameCount, 3).unwrap_err();
+        assert_eq!(first, bound_limit(Bound::NameCount, 2));
+        assert_eq!(budget.check(Bound::NameCount, 1), Err(first.clone()));
+        assert_eq!(budget.check(Bound::TypeDepth, 0), Err(first.clone()));
+        assert_eq!(budget.charge(Counter::TypeWork, 0), Err(first.clone()));
+        assert_eq!(budget.fail(InternalError::new("later")), first);
+        assert_eq!(budget.checkpoint(), Err(first.clone()));
+        assert_eq!(budget.failure(), Some(&first));
+    }
+
+    // An internal error latches like a limit, and stops later work.
+    #[test]
+    fn an_internal_error_latches() {
+        let budget = Budget::new();
+        assert_eq!(budget.checkpoint(), Ok(()));
+        let error = InternalError::new("unknown name id 7");
+        assert_eq!(budget.fail(error.clone()), Fatal::Internal(error.clone()));
+        assert_eq!(
+            budget.check(Bound::NameCount, 0),
+            Err(Fatal::Internal(error))
+        );
+        let failure = budget
+            .checkpoint()
+            .unwrap_err()
+            .into_compiler_failure(CompilerStage::Infer);
+        assert_eq!(
+            failure,
+            CompilerFailure::Internal {
+                stage: CompilerStage::Infer,
+                span: None,
+                message: "unknown name id 7".to_string(),
+            }
+        );
+    }
+
+    // Limits are only lowered, and the product's are the constants.
+    #[test]
+    fn limits_are_only_lowered() {
+        let limits = Limits::PRODUCT
+            .with_bound(Bound::NameCount, u64::MAX)
+            .with_counter(Counter::TypeWork, u64::MAX);
+        assert_eq!(limits, Limits::PRODUCT);
+        for bound in Bound::ALL {
+            assert_eq!(
+                Limits::PRODUCT.bound(bound),
+                bound.maximum(),
+                "{}",
+                bound.name()
+            );
+            assert!(!bound.help().is_empty());
+            assert!(bound.message(1).contains('1'));
+        }
+        for counter in Counter::ALL {
+            assert_eq!(Limits::PRODUCT.counter(counter), counter.maximum());
+            assert!(!counter.help().is_empty());
+        }
+        assert_eq!(
+            Limits::PRODUCT
+                .with_bound(Bound::TypeNodes, 3)
+                .bound(Bound::TypeNodes),
+            3
+        );
+    }
+}

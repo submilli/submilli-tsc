@@ -944,7 +944,7 @@ mod debug_site_tests {
     // `debug.Assert(p.parsingContexts != 0, "Missing parsing context")`.
     #[test]
     fn missing_parsing_context_is_a_go_debug_failure() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let text = go_panic_text(|| {
             new_parser(ast, &std::cell::OnceCell::new()).is_in_some_parsing_context();
         });

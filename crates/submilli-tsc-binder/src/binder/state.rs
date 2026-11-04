@@ -365,7 +365,7 @@ pub fn bind_source_file_detached<'a>(
     let mut b = Binder {
         file,
         file_index,
-        symbols: std::mem::take(symbols),
+        symbols: std::mem::replace(symbols, SymbolArena::new_file(ast.names.table_key())),
         node_bind,
         flow_nodes,
         frozen_ids: frozen_store_ids(ast, file_index),
@@ -375,7 +375,7 @@ pub fn bind_source_file_detached<'a>(
     b.bind(file);
     b.bind_deferred_expando_assignments();
     b.file_bind.symbol_count = b.symbol_count;
-    *symbols = std::mem::take(&mut b.symbols);
+    *symbols = std::mem::replace(&mut b.symbols, SymbolArena::new_file(ast.names.table_key()));
     let Binder {
         node_bind,
         file_bind,
@@ -483,7 +483,7 @@ impl<'a> Binder<'a> {
             seen_parse_error: Default::default(),
             symbol_count: Default::default(),
             not_const_enum_only_modules: Default::default(),
-            symbols: Default::default(),
+            symbols: SymbolArena::new_file(ast.names.table_key()),
             flow_nodes: Default::default(),
             expando_assignments: Default::default(),
             file_index: Default::default(),

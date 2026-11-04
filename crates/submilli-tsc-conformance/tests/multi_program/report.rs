@@ -19,6 +19,7 @@ use submilli_tsc::frontend::diagnosticwriter::{
 use submilli_tsc::frontend::tspath::{ComparePathsOptions, combine_paths, normalize_path};
 use submilli_tsc::frontend::vfs::{os_current_dir, osvfs_fs};
 use submilli_tsc::prelude::*;
+use submilli_tsc_conformance::go_panic::unported_report;
 
 use super::test_project::test_project_input;
 
@@ -39,12 +40,18 @@ pub fn project_input(config: &str) -> ProgramInput {
 
 /// A new program of `config`.
 pub fn load(config: &str) -> Program {
-    load_input(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
+    let program =
+        load_input(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"));
+    submilli_tsc_conformance::assert_no_failure(&program, config);
+    program
 }
 
 /// `load` with the checks of `program::load_input_checked`.
 pub fn load_checked(config: &str) -> Program {
-    load_input_checked(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"))
+    let program =
+        load_input_checked(project_input(config)).unwrap_or_else(|e| panic!("load {config}: {e}"));
+    submilli_tsc_conformance::assert_no_failure(&program, config);
+    program
 }
 
 /// The report of the program of `pool`: the stdout text (port form bytes) and
@@ -94,6 +101,7 @@ pub fn report_of(pool: &mut CheckerPool<'_>, list_files: bool) -> (Vec<u8>, i32)
     drop(writer);
     let hits = unported_report();
     assert!(hits.is_empty(), "the program hit unported code: {hits:?}");
+    submilli_tsc_conformance::assert_no_failure(program, "the report");
     let status = if diagnostics.is_empty() {
         0
     } else {

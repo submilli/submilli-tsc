@@ -2061,7 +2061,7 @@ mod tests {
 
     #[test]
     fn factory_nodes_read_like_go_nodes() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let this = f.new_keyword_expression(SyntaxKind::ThisKeyword);
         let name = f.new_identifier("x");
@@ -2098,7 +2098,7 @@ mod tests {
 
     #[test]
     fn literal_flags_are_masked_like_go() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let s = f.new_string_literal("a", TokenFlags(-1));
         assert_eq!(s.token_flags(ast), TokenFlags::STRING_LITERAL_FLAGS);
@@ -2109,7 +2109,7 @@ mod tests {
 
     #[test]
     fn synthetic_expression_keeps_its_type() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let e = f.new_synthetic_expression(TypeId(42), true, Node::NIL);
         assert_eq!(synthetic_expression_type(ast, e), TypeId(42));

@@ -35,7 +35,6 @@ pub use crate::printer::*;
 pub use crate::program::*;
 pub use crate::pseudochecker;
 pub use crate::scanner_util::*;
-pub use crate::unported;
 pub use indexmap::{IndexMap, IndexSet};
 pub use rustc_hash::{FxHashMap, FxHashSet};
 pub use std::cell::RefCell;

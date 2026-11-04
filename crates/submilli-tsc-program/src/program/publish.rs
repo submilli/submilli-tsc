@@ -25,7 +25,11 @@ pub(super) fn load_input(
     check_include_diagnostics: bool,
 ) -> Result<Program, String> {
     let cwd = current_directory()?;
-    Program::load_with(program_options_of(input, &cwd), check_include_diagnostics)
+    Program::load_with(
+        program_options_of(input, &cwd),
+        check_include_diagnostics,
+        submilli_tsc_core::budget::Budget::new(),
+    )
 }
 
 /// Builds the include processor diagnostics of `program` where Go first reads

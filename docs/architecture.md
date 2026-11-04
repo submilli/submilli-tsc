@@ -288,7 +288,6 @@ in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
-| Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES` | Deleted with R-17 | SAF-002 |
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog and its keys, regular expression aliases, finders of constants | Stay: constants, no program data | The inventory lists them |
 | Facts of the process | The case rule of the OS, whether `/proc/self/fd` exists, the directory of the executable with `noembed` | Stay: each read once from the OS, no program data | The inventory lists them |
 
@@ -328,9 +327,29 @@ then does state move, one owner at a time.
 | 5 | ARC-011 | The interner and lib names | Measured on the change: `docs/work-items/ARC-011.md` | Ownership, `perf` |
 | 6 | ARC-005 | Remaining leaks and statics; the soak test | Measured on the change: `docs/work-items/ARC-005.md` | Ownership, `perf` |
 
-SAF-002 owns the last Go emulation cells, so the end state "no
-`thread_local!` in compiler code" is checked at SAF-002; each earlier row accepts
+SAF-002 deleted the last Go emulation cells (`GO_RECOVER_DEPTH`, `UNPORTED_NAMES`,
+D-069), so the compiler has no `thread_local!` and no mutable static but the
+immutable tables and the facts of the process above; each earlier row accepted
 on its own cells, ARC-008 last (D-065).
+
+## Failures, budget and keys
+
+A program's fatal failures and its limits are SAF-002's (D-069):
+
+- `submilli_tsc_core::failure`: `CompilerFailure`, `CompilerStage`, `FileId` and
+  `Span` in the runtime's shape, and the internal causes `InternalError`,
+  `LimitExceeded` and `Fatal`.
+- `submilli_tsc_core::budget::Budget`: the limits of one program, owned by its
+  `Ast` through `Names` and read as `ast.budget()`. A check or charge past a limit,
+  or an internal error that a site cannot return (`Budget::fail`), latches the first
+  failure; the site goes on with a neutral value.
+- `submilli_tsc_core::hashing::KeyedState`: the program's SipHash keys, drawn from
+  the OS by `Program::load` (`Ast::new`); the interner's text hash and the symbol
+  table hash (`TableKey`) are keyed with them. A test without a program uses
+  `Ast::for_tests` (fixed keys, `test-support`).
+- `submilli_tsc::boundary`: load, check and render with a checkpoint after each; a
+  latched failure gives one `ProgramFailure` and nothing else. The command line
+  checks through it.
 
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
@@ -390,8 +409,8 @@ section.
   (`byte_text`), a Go type name in a JSON error is a `reflect_type_name`, a
   reference implementation in a test is `reference_*`, and `go_flags!` and
   `go_enum!` are `flag_set!` and `int_enum!`. Only the panic emulation keeps
-  its Go names (`go_panic`, `go_assert!`, `go_recover`, `go_nil_dereference`,
-  ...) until SAF-002 and the SAF area issues remove it. Go's standard library
+  its Go names (`go_panic`, `go_assert!`, `go_nil_dereference`, ...) until the
+  SAF area issues remove it; SAF-002 removed the recover emulation (D-069). Go's standard library
   is std, a typed error (`ModuleResolutionError`, `StaticResolutionsError`,
   `regexp::syntax::Error`) or, where std gives another result, `gostd`, whose
   module comment says why for each part.

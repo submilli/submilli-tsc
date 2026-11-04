@@ -1306,7 +1306,7 @@ module.exports.k = k;
     // from `c` is kept. A checker keeps the answer from a program file.
     #[test]
     fn control_flow_container_memo_keeps_only_stores_with_local_parents() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let a = new_file_store(ast, "/cfcache_local/a.ts", "x;");
         let b = new_file_store(ast, "/cfcache_local/b.ts", "y;");
         let c = new_file_store(ast, "/cfcache_local/c.ts", "x;");

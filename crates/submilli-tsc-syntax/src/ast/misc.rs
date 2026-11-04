@@ -1750,7 +1750,7 @@ mod tests {
     // sends back in its internal error.
     #[test]
     fn go_node_as_panic_names_both_go_types() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let block = f.new_block(f.new_node_list(&[]), false);
         let payload = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1773,7 +1773,7 @@ mod tests {
     // r-typenode).
     #[test]
     fn unhandled_type_node_panic_names_the_go_kind() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let name = f.new_identifier("x");
         let payload =

@@ -45,7 +45,13 @@ fn a_bind_that_is_not_installed_resets_the_node_records() {
         .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
         .expect("a.ts is in the program");
     let parsed = record_fields(ast, file.file_index());
-    let bind = || bind_source_file_detached(ast, file, &mut SymbolArena::new_file());
+    let bind = || {
+        bind_source_file_detached(
+            ast,
+            file,
+            &mut SymbolArena::new_file(crate::core::TableKey::for_tests()),
+        )
+    };
 
     let first = bind();
     assert_ne!(

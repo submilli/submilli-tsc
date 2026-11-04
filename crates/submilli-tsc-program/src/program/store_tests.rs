@@ -215,7 +215,7 @@ fn a_parse_after_the_publish_takes_the_next_id() {
     );
     assert_eq!(first_name(ast, root_of(&program)).text(ast), "x");
 
-    let unpublished = Ast::new();
+    let unpublished = Ast::for_tests();
     new_file_store(&unpublished, "/a.ts", "");
     let error = publish_file_stores(&unpublished, Vec::new()).unwrap_err();
     assert!(

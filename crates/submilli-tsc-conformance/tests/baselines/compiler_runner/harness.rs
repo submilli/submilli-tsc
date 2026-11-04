@@ -589,14 +589,20 @@ fn compile_files_with_host<R>(
 
     // ts#64159 (harnessutil.go:695): the result's current directory is the
     // harness option, not the host's.
-    body(new_compilation_result(
+    let result = body(new_compilation_result(
         harness_options.current_directory.clone(),
         use_case_sensitive_file_names,
         post_pool,
         errors,
         harness_options,
         options,
-    ))
+    ));
+    // A program whose budget latched a failure has no result of its own
+    // (`submilli_tsc::boundary`): its configuration fails instead of
+    // comparing what the work after the failure made.
+    submilli_tsc_conformance::assert_no_failure(&pre_program, "the pre program");
+    submilli_tsc_conformance::assert_no_failure(&post_program, "the post program");
+    result
 }
 
 /// `d`, a diagnostic of the program of `from`, as a diagnostic of the program of

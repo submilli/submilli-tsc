@@ -1355,7 +1355,7 @@ mod tests {
     // the pin, but not a `.tsx` root, in any case.
     #[test]
     fn allow_non_ts_extensions_does_not_admit_tsx_or_js() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let names: Vec<String> = program_file_names_with(
             ast,
             "non_ts_tsx",
@@ -1421,7 +1421,7 @@ mod tests {
     // empty list is not nil, so it loads no lib.
     #[test]
     fn empty_lib_list_loads_no_lib() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         assert_eq!(
             lib_file_names(ast, "empty", r#"{ "lib": [] }"#),
             Vec::<String>::new()
@@ -1433,7 +1433,7 @@ mod tests {
     // as under the pin's `noLib`.
     #[test]
     fn a_program_without_a_library_loads_no_lib_file() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let files = [(
             "a.ts",
             "/// <reference lib=\"es2015.core\" />\nexport const a = 1;\n",

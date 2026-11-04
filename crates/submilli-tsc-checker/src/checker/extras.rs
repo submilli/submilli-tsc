@@ -3,6 +3,7 @@
 //! synthetic flow nodes.
 
 use crate::prelude::*;
+use submilli_tsc_core::failure::InternalError;
 
 /// File index for flow nodes that the checker creates. Go allocates
 /// `&ast.FlowNode{}` values; here the checker that makes one owns it
@@ -33,15 +34,31 @@ impl<'a> Checker<'a> {
     /// tells the ids of two checkers apart: an id of another checker that is
     /// in range reads a flow node of this one, and only an id past the end
     /// stops here. Nothing outside a checker keeps an id. This is the
-    /// invariant site of D-044, which SAF-002 makes fallible.
+    /// invariant site of D-044: an id past the end latches an internal error
+    /// in the program's budget (D-069) and reads as an unreachable flow node,
+    /// which ends a flow walk; the program boundary reports the error and
+    /// publishes nothing that the walk reached.
     pub(crate) fn synthetic_flow(&self, flow: FlowNodeId) -> Rc<FlowNode> {
         match self.synthetic_flows.get(flow.local_index()) {
             Some(data) => Rc::clone(data),
-            None => panic!(
-                "flow node {} is past the end of this checker's list",
-                flow.local_index()
-            ),
+            None => self.unknown_synthetic_flow(flow),
         }
+    }
+
+    /// `synthetic_flow` of an id past the end of this checker's list.
+    #[cold]
+    #[inline(never)]
+    fn unknown_synthetic_flow(&self, flow: FlowNodeId) -> Rc<FlowNode> {
+        let _ = self.ast.budget().fail(InternalError::new(format!(
+            "Checker::synthetic_flow: flow node {} is past the end of this checker's list",
+            flow.local_index()
+        )));
+        Rc::new(FlowNode {
+            flags: FlowFlags::UNREACHABLE,
+            node: Node::NIL,
+            antecedent: FlowNodeId::NIL,
+            antecedents: Vec::new(),
+        })
     }
 
     /// Go `*FlowNode` dereference of a flow node of this checker's program
@@ -163,11 +180,23 @@ mod tests {
         assert_eq!(first, second, "each checker starts at slot 0");
     }
 
+    // An id past the list latches an internal error in the program's budget,
+    // which the program boundary reports, and reads as an unreachable node.
     #[test]
-    #[should_panic(expected = "is past the end of this checker's list")]
-    fn a_flow_id_past_the_list_stops_at_the_invariant_site() {
+    fn a_flow_id_past_the_list_latches_an_internal_error() {
         with_program_checker("export {};\n", |c| {
-            let _ = c.synthetic_flow(FlowNodeId::new(SYNTHETIC_FLOW_FILE, 0));
+            assert!(c.ast.budget().failure().is_none());
+            let flow = c.synthetic_flow(FlowNodeId::new(SYNTHETIC_FLOW_FILE, 0));
+            assert_eq!(flow.flags, FlowFlags::UNREACHABLE);
+            assert!(flow.antecedent.is_nil());
+            let Some(submilli_tsc_core::failure::Fatal::Internal(error)) = c.ast.budget().failure()
+            else {
+                panic!("no internal error: {:?}", c.ast.budget().failure());
+            };
+            assert!(
+                error.message().contains("flow node 0 is past the end"),
+                "{error}"
+            );
         });
     }
 }

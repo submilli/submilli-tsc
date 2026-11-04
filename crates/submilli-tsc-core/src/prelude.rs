@@ -25,7 +25,6 @@ pub use crate::byte_text::*;
 pub use crate::diag;
 pub use crate::go_assert;
 pub use crate::panic_value::*;
-pub use crate::unported;
 pub use indexmap::{IndexMap, IndexSet};
 pub use rustc_hash::{FxHashMap, FxHashSet};
 pub use std::cell::RefCell;

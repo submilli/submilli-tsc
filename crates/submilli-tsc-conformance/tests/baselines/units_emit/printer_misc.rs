@@ -117,7 +117,7 @@ fn test_is_recognized_triple_slash_comment() {
 // Go: printer/printer_test.go:2433 TestNameGeneration
 #[test]
 fn test_name_generation() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let f = ec.factory();
     let file = f.new_source_file(

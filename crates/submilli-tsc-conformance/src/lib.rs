@@ -14,5 +14,15 @@
 )]
 
 pub mod baseline;
+pub mod go_panic;
+
+/// Panics when `program`'s budget latched a failure (`Ast::budget`): such a
+/// program has no result of its own (`submilli_tsc::boundary`), so a harness
+/// run that reads it fails, as it did when the latching sites panicked.
+pub fn assert_no_failure(program: &submilli_tsc::program::Program, what: &str) {
+    if let Some(failure) = program.ast().budget().failure() {
+        panic!("{what}: the program failed at its boundary: {failure}");
+    }
+}
 
 use submilli_tsc::{frontend, prelude};

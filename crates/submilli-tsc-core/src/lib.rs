@@ -2,7 +2,9 @@
 //! (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options
 //! and the flag types that options and the crates above share (`options`,
 //! `flags`), numbers and the text of byte strings (`jsnum`, `byte_text`), the
-//! panic emulation (`panic_value`, with the pin's `debug` checks), the Go
+//! failures, the budget and the keyed hashing of a program (`failure`,
+//! `budget`, `hashing`), the panic emulation (`panic_value`, with the pin's
+//! `debug` checks), the Go
 //! standard library behavior that std lacks (`gostd`) and the
 //! file system and path layer (`frontend`: `tspath`, `vfs`, `json`, `bundled`,
 //! ...). It knows nothing of nodes, symbols or programs.
@@ -23,14 +25,17 @@
 )]
 
 pub mod astdata;
+pub mod budget;
 pub mod byte_text;
 pub mod debug;
 pub mod diag;
 pub mod diagnostics;
+pub mod failure;
 pub mod flags;
 mod flags_macros;
 pub mod frontend;
 pub mod gostd;
+pub mod hashing;
 pub mod jsnum;
 pub mod options;
 pub mod panic_value;

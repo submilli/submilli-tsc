@@ -832,7 +832,7 @@ mod tests {
     // equal but keep different file nodes show the tie order of the sort.
     #[test]
     fn sort_and_deduplicate_matches_the_value_sort() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         fn reference(ast: &Ast, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
             crate::gostd::slices::sort_func(&mut diagnostics, |a, b| {

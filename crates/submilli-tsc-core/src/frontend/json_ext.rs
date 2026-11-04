@@ -1249,32 +1249,6 @@ fn unmarshal_array_any(dec: &mut JsonDecoder<'_>) -> Result<Vec<LspAny>, JsonErr
     Ok(arr)
 }
 
-// Go: arshal_default.go:1847 makeInterfaceArshaler (unmarshal) for a Go
-// `any` field held as `Option<Box<dyn AnyValue>>` (`RequestMessage.Params`,
-// `ResponseMessage.Result`). `null` sets nil; a nil `any` gets a fresh
-// `LspAny`; an existing `LspAny` decodes in place.
-pub fn unmarshal_any_interface(
-    dec: &mut JsonDecoder<'_>,
-    va: &mut Option<Box<dyn AnyValue>>,
-) -> Result<(), JsonError> {
-    if dec.peek_kind() == b'n' {
-        dec.read_token()?;
-        *va = None;
-        return Ok(());
-    }
-    if let Some(existing) = va {
-        let existing: &mut dyn Any = &mut **existing;
-        return match existing.downcast_mut::<LspAny>() {
-            Some(v) => v.unmarshal_json_from(dec),
-            None => unported!("json.Unmarshal into a non-nil any of a typed value"),
-        };
-    }
-    let mut v = LspAny::Null;
-    v.unmarshal_json_from(dec)?;
-    *va = Some(Box::new(v));
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // json.Value
 // ---------------------------------------------------------------------------

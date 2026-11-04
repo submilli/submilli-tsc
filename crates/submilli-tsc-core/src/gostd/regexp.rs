@@ -542,7 +542,7 @@ impl<'a> Machine<'a> {
 
 /// Go `regexp/syntax`.
 pub mod syntax {
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap as HashMap;
     use std::fmt;
     use std::sync::LazyLock;
 
@@ -901,7 +901,7 @@ pub mod syntax {
                 // We need to start tracking size.
                 // Make the map and belatedly populate it
                 // with info about everything we've constructed so far.
-                self.size = Some(HashMap::new());
+                self.size = Some(HashMap::default());
                 for re in self.stack.clone() {
                     self.check_size(re)?;
                 }
@@ -973,7 +973,7 @@ pub mod syntax {
                 return Ok(());
             }
             if self.height.is_none() {
-                self.height = Some(HashMap::new());
+                self.height = Some(HashMap::default());
                 for re in self.stack.clone() {
                     self.check_height(re)?;
                 }
@@ -2721,8 +2721,8 @@ pub mod syntax {
     /// initAliases initializes categoryAliases by canonicalizing unicode.CategoryAliases.
     fn init_aliases() -> Aliases {
         let mut aliases = Aliases {
-            categories: HashMap::new(),
-            scripts: HashMap::new(),
+            categories: HashMap::default(),
+            scripts: HashMap::default(),
         };
         for &(name, actual) in unicode_tables::CATEGORY_ALIASES {
             aliases.categories.insert(canonical_name(name), actual);

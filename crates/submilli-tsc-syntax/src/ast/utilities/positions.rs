@@ -238,7 +238,7 @@ mod node_at_position_cursor_tests {
 
     #[test]
     fn the_cursor_finds_the_node_of_a_root_descent() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         // A wide type literal, as @redis/client `commands/index.d.ts`.
         let mut wide = String::from("// import require\ndeclare const _default: {\n");
         for i in 0..300 {
@@ -320,7 +320,7 @@ mod node_at_position_cursor_tests {
     /// `last_position` down fails (the followups33 skeptic's mutant CURS).
     #[test]
     fn a_smaller_position_gets_the_node_of_a_root_descent() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let mut wide = String::from("declare const _default: {\n");
         for i in 0..20 {
             wide += &format!("    m{i}: typeof import(\"./m{i}\");\n");

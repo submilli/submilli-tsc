@@ -1270,7 +1270,7 @@ mod binary_view_tests {
     /// synthetic right operand, `FrozenIds::Records`), and with no ids.
     #[test]
     fn binary_view_reads_what_the_accessors_read() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let plain = new_file_store(ast, "/binaryview/a.ts", "x = y;");
         let aliased = new_file_store(ast, "/binaryview/b.ts", "x + s;");
         let make = |file: usize, operator: SyntaxKind, right: Node| {

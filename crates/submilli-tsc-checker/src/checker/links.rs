@@ -145,8 +145,8 @@ mod tests {
     /// checker) takes the next block. A new arena starts with no ids.
     #[test]
     fn each_go_read_gives_the_symbol_its_id_once() {
-        let names = crate::core::Names::new();
-        let mut symbols = SymbolArena::new();
+        let names = crate::core::Names::for_tests();
+        let mut symbols = SymbolArena::new(crate::core::TableKey::for_tests());
         let [tried, had, got, inserted, memo, global, other] =
             ["tried", "had", "got", "inserted", "memo", "global", "other"]
                 .map(|name| symbols.new_symbol(SymbolFlags::NONE, names.intern(name)));

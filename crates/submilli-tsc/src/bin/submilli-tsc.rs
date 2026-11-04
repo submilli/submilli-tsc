@@ -14,10 +14,16 @@
 //! one JSON object instead (see `write_json`); `docs/diagnostics.md` is the
 //! specification DIA-001 extends.
 //!
-//! Exit status: 0 when no diagnostic is an error, 1 when one is, 2 for a
-//! command line it cannot read, 3 when the compiler fails (the program
-//! cannot load, or the compile thread cannot start or panics). Nothing is
-//! printed on stdout unless the check completes.
+//! The check runs through the per-program boundary (`submilli_tsc::boundary`).
+//! A program that fails there, at a compiler limit or an internal error,
+//! prints one diagnostic instead of its diagnostics: `STC0002` for a limit,
+//! `STC0001` for an internal error, with the message and help of the
+//! runtime's `CompileError::into_diagnostics` (`docs/diagnostics.md`).
+//!
+//! Exit status: 0 when no diagnostic is an error, 1 when one is (a limit
+//! included), 2 for a command line it cannot read, 3 when the compiler fails
+//! (an internal error, or the compile thread cannot start or panics). On a
+//! panic nothing is printed on stdout.
 //!
 //! The diagnostics are those of the pin's `tsc --noEmit --target esnext` on
 //! the same files and options (Go `execute/tsc/emit.go` `EmitFilesAndReportErrors`, through
@@ -44,6 +50,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use submilli_tsc::ast::Ast;
+use submilli_tsc::boundary::{self, FailureLocation, ProgramFailure};
 use submilli_tsc::diagnostics::Category;
 use submilli_tsc::frontend::bundled;
 use submilli_tsc::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
@@ -57,8 +64,9 @@ use submilli_tsc::frontend::tspath::{
 use submilli_tsc::frontend::vfs::os_current_dir;
 use submilli_tsc::frontend::vfs::osvfs::osvfs_fs;
 use submilli_tsc::prelude::{CompilerOptions, Diagnostic, Tristate};
-use submilli_tsc::program::{self, CheckerPool, Program};
+use submilli_tsc::program::{self, Program};
 use submilli_tsc::scanner_util::text_bytes;
+use submilli_tsc_core::failure::CompilerFailure;
 
 const CHECK_LIBRARY: &str = "lib.esnext.full.d.ts";
 
@@ -81,10 +89,10 @@ struct Check {
     format: Format,
 }
 
-/// The output of a completed check.
+/// The output of a check: the program's diagnostics, or its one failure.
 struct Report {
     output: Vec<u8>,
-    has_errors: bool,
+    status: u8,
 }
 
 fn main() -> ExitCode {
@@ -120,11 +128,7 @@ fn main() -> ExitCode {
             let mut stdout = std::io::stdout().lock();
             let _ = stdout.write_all(&report.output);
             let _ = stdout.flush();
-            if report.has_errors {
-                ExitCode::from(EXIT_ERRORS)
-            } else {
-                ExitCode::SUCCESS
-            }
+            ExitCode::from(report.status)
         }
         Ok(Err(message)) => {
             let _ = writeln!(std::io::stderr(), "submilli-tsc: {message}");
@@ -165,7 +169,8 @@ fn parse_args(args: &[String]) -> Result<Check, String> {
 }
 
 /// Loads the program of `check.paths`, checks it and renders its
-/// diagnostics. `Err` when the program cannot load.
+/// diagnostics, or its one failure. `Err` when the current directory cannot
+/// be read.
 fn run_check(check: &Check) -> Result<Report, String> {
     let current_directory = os_current_dir()
         .map(|dir| normalize_path(&dir))
@@ -195,42 +200,43 @@ fn run_check(check: &Check) -> Result<Report, String> {
     // Go: execute/tsc.go:293 NewCachedFSCompilerHost and :321 NewProgram,
     // as `tsc` makes the program of a command line with file names.
     let host = new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None);
-    let program = Program::load(ProgramOptions {
+    let options = ProgramOptions {
         host,
         config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
         skip_module_resolution: false,
-    })?;
-    let ast = program.ast();
-    let pool = RefCell::new(CheckerPool::new(&program));
-    // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
-    // the diagnostics of `GetDiagnosticsOfAnyProgram`, sorted and
-    // deduplicated.
-    let diagnostics = program::sort_and_deduplicate_diagnostics(
-        ast,
-        program::get_diagnostics_of_any_program(
-            &program,
-            None,
-            &mut |file| program::get_bind_diagnostics(&program, file),
-            &mut |file| program::get_semantic_diagnostics(&mut pool.borrow_mut(), file),
-            &mut || program::get_global_diagnostics(&mut pool.borrow_mut()),
-            true,
-        ),
-    );
-    let has_errors = diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.category() == Category::Error);
+    };
     let format_options = FormattingOptions {
         new_line: "\n".to_string(),
         compare_paths_options,
     };
-    let output = match check.format {
+    let checked = boundary::check_program(options, |program, diagnostics| {
+        render_diagnostics(program, diagnostics, check.format, &format_options)
+    });
+    Ok(match checked {
+        Ok(report) => report,
+        Err(failure) => render_failure(&failure, check.format, &format_options),
+    })
+}
+
+/// The output of a check that completed with `diagnostics`.
+fn render_diagnostics(
+    program: &Program,
+    diagnostics: &[Diagnostic],
+    format: Format,
+    format_options: &FormattingOptions,
+) -> Report {
+    let ast = program.ast();
+    let has_errors = diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.category() == Category::Error);
+    let output = match format {
         Format::Text => {
             let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
             let writer: Writer = buffer.clone();
-            write_format_diagnostics_to(ast, &writer, &diagnostics, &format_options);
+            write_format_diagnostics_to(ast, &writer, diagnostics, format_options);
             drop(writer);
             let text = buffer.take();
             // The writer keeps the port form (`scanner_util::UNIT_MARKER`).
@@ -239,9 +245,95 @@ fn run_check(check: &Check) -> Result<Report, String> {
                 Err(err) => err.into_bytes(),
             }
         }
-        Format::Json => write_json(ast, &diagnostics, &format_options).into_bytes(),
+        Format::Json => write_json(ast, diagnostics, format_options).into_bytes(),
     };
-    Ok(Report { output, has_errors })
+    Report {
+        output,
+        status: if has_errors { EXIT_ERRORS } else { 0 },
+    }
+}
+
+/// The output of a program that failed at its boundary: one diagnostic, as
+/// the runtime's `CompileError::into_diagnostics` makes it. A limit is
+/// `STC0002` with the limit's message and help and exits 1, as a source error
+/// the author can fix; an internal error is `STC0001` with the failure's text
+/// and the runtime's help, and exits 3. The location is the failure's span,
+/// or none.
+fn render_failure(
+    failure: &ProgramFailure,
+    format: Format,
+    format_options: &FormattingOptions,
+) -> Report {
+    let (code, message, help, status) = match &failure.failure {
+        CompilerFailure::Limit { message, help, .. } => {
+            ("STC0002", message.clone(), help.clone(), EXIT_ERRORS)
+        }
+        CompilerFailure::Internal { .. } => (
+            "STC0001",
+            failure.failure.to_string(),
+            vec!["report this compiler error with the source program".to_string()],
+            EXIT_INTERNAL,
+        ),
+    };
+    let location = failure.location.as_ref().map(|location| {
+        let file_name =
+            convert_to_relative_path(&location.file_name, &format_options.compare_paths_options);
+        (file_name, location)
+    });
+    let mut out = String::new();
+    match format {
+        Format::Text => {
+            if let Some((file_name, location)) = &location {
+                let _ = write!(
+                    out,
+                    "{file_name}({},{}): ",
+                    i64::from(location.line).saturating_add(1),
+                    i64::from(location.column).saturating_add(1)
+                );
+            }
+            let _ = writeln!(out, "error {code}: {message}");
+            for line in &help {
+                let _ = writeln!(out, "  help: {line}");
+            }
+        }
+        Format::Json => {
+            out.push_str("{\"diagnostics\":[{\"code\":");
+            push_json_string(&mut out, code);
+            out.push_str(",\"severity\":\"error\",");
+            match &location {
+                Some((file_name, location)) => push_failure_location(&mut out, file_name, location),
+                None => out.push_str("\"span\":null,\"line\":null,\"column\":null"),
+            }
+            out.push_str(",\"message\":");
+            push_json_string(&mut out, &message);
+            out.push_str(",\"chain\":[],\"related\":[],\"help\":[");
+            for (index, line) in help.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                push_json_string(&mut out, line);
+            }
+            out.push_str("]}]}\n");
+        }
+    }
+    Report {
+        output: text_bytes(&out).into_owned(),
+        status,
+    }
+}
+
+/// Appends `"span":...,"line":...,"column":...` for a failure's location.
+fn push_failure_location(out: &mut String, file_name: &str, location: &FailureLocation) {
+    out.push_str("\"span\":{\"file\":");
+    push_json_string(out, file_name);
+    let _ = write!(
+        out,
+        ",\"start\":{},\"end\":{}}},\"line\":{},\"column\":{}",
+        location.start,
+        location.end,
+        i64::from(location.line).saturating_add(1),
+        i64::from(location.column).saturating_add(1),
+    );
 }
 
 /// The `--json` output: `{"diagnostics":[...]}` with one object per
@@ -376,7 +468,119 @@ fn push_json_string(out: &mut String, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Format, parse_args, push_json_string};
+    use super::{
+        EXIT_ERRORS, EXIT_INTERNAL, FailureLocation, Format, FormattingOptions, ProgramFailure,
+        parse_args, push_json_string, render_failure,
+    };
+    use submilli_tsc::frontend::tspath::ComparePathsOptions;
+    use submilli_tsc_core::failure::{CompilerFailure, CompilerStage};
+
+    fn format_options() -> FormattingOptions {
+        FormattingOptions {
+            new_line: "\n".to_string(),
+            compare_paths_options: ComparePathsOptions {
+                current_directory: "/work".to_string(),
+                use_case_sensitive_file_names: true,
+            },
+        }
+    }
+
+    fn rendered(failure: &ProgramFailure, format: Format) -> (String, u8) {
+        let report = render_failure(failure, format, &format_options());
+        (
+            String::from_utf8(report.output).unwrap_or_default(),
+            report.status,
+        )
+    }
+
+    // A limit is one STC0002 diagnostic with its help, and exits 1; with a
+    // location, the text form is the pin's `file(line,col)` prefix.
+    #[test]
+    fn a_limit_renders_as_one_stc0002_diagnostic() {
+        let failure = ProgramFailure {
+            failure: CompilerFailure::Limit {
+                stage: CompilerStage::Parse,
+                span: None,
+                message: "too many".to_string(),
+                help: vec!["split it".to_string()],
+            },
+            location: Some(FailureLocation {
+                file_name: "/work/a.ts".to_string(),
+                start: 15,
+                end: 16,
+                line: 1,
+                column: 4,
+            }),
+        };
+        assert_eq!(
+            rendered(&failure, Format::Text),
+            (
+                "a.ts(2,5): error STC0002: too many\n  help: split it\n".to_string(),
+                EXIT_ERRORS
+            )
+        );
+        assert_eq!(
+            rendered(&failure, Format::Json),
+            (
+                "{\"diagnostics\":[{\"code\":\"STC0002\",\"severity\":\"error\",\
+                 \"span\":{\"file\":\"a.ts\",\"start\":15,\"end\":16},\"line\":2,\"column\":5,\
+                 \"message\":\"too many\",\"chain\":[],\"related\":[],\"help\":[\"split it\"]}]}\n"
+                    .to_string(),
+                EXIT_ERRORS
+            )
+        );
+    }
+
+    // An internal error is one STC0001 diagnostic with the runtime's text and
+    // help, and exits 3; with no span it has no location.
+    #[test]
+    fn an_internal_error_renders_as_one_stc0001_diagnostic() {
+        let failure = ProgramFailure {
+            failure: CompilerFailure::Internal {
+                stage: CompilerStage::Infer,
+                span: None,
+                message: "unknown name id 9".to_string(),
+            },
+            location: None,
+        };
+        assert_eq!(
+            rendered(&failure, Format::Text),
+            (
+                "error STC0001: internal compiler failure during Infer: unknown name id 9\n\
+                 \x20 help: report this compiler error with the source program\n"
+                    .to_string(),
+                EXIT_INTERNAL
+            )
+        );
+        let (json, status) = rendered(&failure, Format::Json);
+        assert_eq!(status, EXIT_INTERNAL);
+        // A load that fails is an internal failure of the parse stage.
+        let load = ProgramFailure {
+            failure: CompilerFailure::Internal {
+                stage: CompilerStage::Parse,
+                span: None,
+                message: "a host gave a parse of another program".to_string(),
+            },
+            location: None,
+        };
+        assert_eq!(
+            rendered(&load, Format::Text),
+            (
+                "error STC0001: internal compiler failure during Parse: a host gave a parse of \
+                 another program\n  help: report this compiler error with the source program\n"
+                    .to_string(),
+                EXIT_INTERNAL
+            )
+        );
+        assert!(
+            json.starts_with(
+                "{\"diagnostics\":[{\"code\":\"STC0001\",\"severity\":\"error\",\"span\":null,\
+                 \"line\":null,\"column\":null,\"message\":\"internal compiler failure during \
+                 Infer: unknown name id 9\""
+            ),
+            "{json}"
+        );
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| (*arg).to_string()).collect()

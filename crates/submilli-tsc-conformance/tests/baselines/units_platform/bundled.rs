@@ -52,7 +52,7 @@ fn a_wrapped_file_system_gives_a_lib_with_no_copy() {
         new_cached_fs_compiler_host("/", wrapped, &bundled::lib_path(), None),
     ];
     for host in hosts {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let parse = |name: &str| {
             let options = SourceFileParseOptions {
                 file_name: name.to_string(),

@@ -1053,7 +1053,7 @@ mod tests {
     // has the invalid precedence -1 (gaps2a skeptic repro r-prec).
     #[test]
     fn unhandled_precedence_panic_prints_the_number() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let (left, right) = (f.new_identifier("x"), f.new_identifier("y"));
         let operator = f.new_token(SyntaxKind::OpenBraceToken);

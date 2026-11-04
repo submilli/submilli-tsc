@@ -174,13 +174,13 @@ fn bind_files_last_queued_first(ast: &Ast, files: &[Node]) -> SymbolArena<'stati
         .iter()
         .rev()
         .map(|&file| {
-            let mut file_symbols = SymbolArena::new_file();
+            let mut file_symbols = SymbolArena::new_file(ast.names.table_key());
             let bound = bind_source_file_detached(ast, file, &mut file_symbols);
             (bound, file_symbols)
         })
         .collect();
     bound.reverse();
-    let mut symbols = SymbolArena::new();
+    let mut symbols = SymbolArena::new(ast.names.table_key());
     for (mut file, file_symbols) in bound {
         let offsets = symbols.append_file_arena(file_symbols);
         symbols.seal();

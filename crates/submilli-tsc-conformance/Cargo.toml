@@ -32,6 +32,8 @@ test = false
 harness = false
 
 [dev-dependencies]
+# `Ast::for_tests` for the unit suites that parse with no program.
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
 # `tests/program_drop.rs` and `tests/soak.rs` count the live heap; a counting
 # allocator needs `unsafe`, which this workspace forbids, so they take dhat's.
 dhat = "=0.3.3"

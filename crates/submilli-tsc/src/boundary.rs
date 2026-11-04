@@ -1,0 +1,214 @@
+//! The per-program boundary: loads a program, checks it and hands its
+//! diagnostics to the caller, or gives one failure and nothing else.
+//!
+//! A program fails when its load fails, or when a limit of its budget runs
+//! out or an internal error is latched there (`Ast::budget`,
+//! `submilli_tsc_core::budget`): the code that meets either goes on with a
+//! neutral value where it cannot return a `Result` yet, so what it computed
+//! after that point is not the program's. The boundary reads the budget after
+//! each phase and, once a failure is latched, publishes nothing that the
+//! phase made, not even the diagnostics reported before it: the result is
+//! one `CompilerFailure` with the stage that ran (`Parse` for the load,
+//! `Infer` for the check and the caller's rendering), which the command line
+//! renders as one diagnostic (`STC0001`, `STC0002`, `docs/diagnostics.md`).
+//!
+//! A panic is not caught here. It ends the thread that compiles, whose join
+//! is the backstop of the command line; INT-001's API keeps the one
+//! `catch_unwind` (`AGENTS.md`).
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use std::cell::RefCell;
+
+use submilli_tsc_core::budget::Budget;
+use submilli_tsc_core::failure::{CompilerFailure, CompilerStage, InternalError, Span};
+
+use crate::ast::{Ast, try_loaded_file};
+use crate::frontend::compiler::ProgramOptions;
+use crate::frontend::diagnosticwriter::{
+    FileLike, get_ecma_line_and_utf16_character_of_file_position,
+};
+use crate::prelude::Diagnostic;
+use crate::program::{self, CheckerPool, Program};
+
+/// Where a failure's span points, read while its program was alive: a
+/// `Span` names a file of the program's `Ast`, which goes with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailureLocation {
+    /// The file name, as the program has it.
+    pub file_name: String,
+    /// The pin's offsets of the span in the file.
+    pub start: u32,
+    pub end: u32,
+    /// The 0-based line and UTF-16 column of `start`.
+    pub line: i32,
+    pub column: i32,
+}
+
+/// A program that failed at its boundary: the one failure, and where its
+/// span points when it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramFailure {
+    pub failure: CompilerFailure,
+    pub location: Option<FailureLocation>,
+}
+
+/// Loads the program of `options` with the product's limits, checks it and
+/// gives `render` its diagnostics (the pin's `GetDiagnosticsOfAnyProgram`,
+/// sorted and deduplicated). `render`'s result is the program's, unless a
+/// failure is latched before `render` returns.
+///
+/// # Errors
+///
+/// The program's one failure (see the module documentation).
+pub fn check_program<R>(
+    options: ProgramOptions,
+    render: impl FnOnce(&Program, &[Diagnostic]) -> R,
+) -> Result<R, ProgramFailure> {
+    check_program_with_budget(options, Budget::new(), render)
+}
+
+/// `check_program` with `budget`, whose limits may be lower than the
+/// product's.
+///
+/// # Errors
+///
+/// The program's one failure.
+pub fn check_program_with_budget<R>(
+    options: ProgramOptions,
+    budget: Budget,
+    render: impl FnOnce(&Program, &[Diagnostic]) -> R,
+) -> Result<R, ProgramFailure> {
+    let program = Program::load_with_budget(options, budget).map_err(|message| ProgramFailure {
+        failure: CompilerFailure::Internal {
+            stage: CompilerStage::Parse,
+            span: None,
+            message,
+        },
+        location: None,
+    })?;
+    checkpoint(program.ast(), CompilerStage::Parse)?;
+    check_loaded(&program, render)
+}
+
+/// The check of a loaded program whose load passed its checkpoint: its
+/// diagnostics, then `render`, each phase followed by a checkpoint.
+///
+/// # Errors
+///
+/// The program's one failure.
+pub fn check_loaded<R>(
+    program: &Program,
+    render: impl FnOnce(&Program, &[Diagnostic]) -> R,
+) -> Result<R, ProgramFailure> {
+    let ast = program.ast();
+    let pool = RefCell::new(CheckerPool::new(program));
+    // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
+    // the diagnostics of `GetDiagnosticsOfAnyProgram`, sorted and
+    // deduplicated.
+    let diagnostics = program::sort_and_deduplicate_diagnostics(
+        ast,
+        program::get_diagnostics_of_any_program(
+            program,
+            None,
+            &mut |file| program::get_bind_diagnostics(program, file),
+            &mut |file| {
+                with_pool(ast, &pool, |pool| {
+                    program::get_semantic_diagnostics(pool, file)
+                })
+            },
+            &mut || with_pool(ast, &pool, program::get_global_diagnostics),
+            true,
+        ),
+    );
+    checkpoint(ast, CompilerStage::Infer)?;
+    let rendered = render(program, &diagnostics);
+    checkpoint(ast, CompilerStage::Infer)?;
+    Ok(rendered)
+}
+
+/// `read` of the checker pool. The two readers of the pool run one after the
+/// other, so its borrow does not fail; were it to, that is an internal error,
+/// latched, and no diagnostics.
+fn with_pool<'a>(
+    ast: &Ast,
+    pool: &RefCell<CheckerPool<'a>>,
+    read: impl FnOnce(&mut CheckerPool<'a>) -> Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    match pool.try_borrow_mut() {
+        Ok(mut pool) => read(&mut pool),
+        Err(_) => {
+            let _ = ast.budget().fail(InternalError::new(
+                "boundary::check_loaded: the checker pool is borrowed by another reader",
+            ));
+            Vec::new()
+        }
+    }
+}
+
+/// The failure latched in `ast`'s budget, if any, as a failure of `stage`.
+fn checkpoint(ast: &Ast, stage: CompilerStage) -> Result<(), ProgramFailure> {
+    ast.budget().checkpoint().map_err(|fatal| {
+        let failure = fatal.into_compiler_failure(stage);
+        let span = match &failure {
+            CompilerFailure::Limit { span, .. } | CompilerFailure::Internal { span, .. } => *span,
+        };
+        ProgramFailure {
+            location: span.and_then(|span| locate(ast, span)),
+            failure,
+        }
+    })
+}
+
+/// Where `span` points in `ast`, or `None` for a span of no published file or
+/// outside its file's text. The span comes with a broken invariant, so it is
+/// not trusted: the line computation panics on a position past the text, and
+/// a span that does not fit its file has no location.
+fn locate(ast: &Ast, span: Span) -> Option<FailureLocation> {
+    let file = try_loaded_file(ast, usize::try_from(span.file.0).ok()?)?;
+    let file = FileLike::Source(file.root);
+    let text_len = file.text(ast).len();
+    let end = usize::try_from(span.end).ok()?;
+    if span.start > span.end || end > text_len {
+        return None;
+    }
+    let (line, column) = get_ecma_line_and_utf16_character_of_file_position(
+        ast,
+        &file,
+        i32::try_from(span.start).ok()?,
+    );
+    Some(FailureLocation {
+        file_name: file.file_name(ast).to_string(),
+        start: span.start,
+        end: span.end,
+        line,
+        column,
+    })
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod tests;

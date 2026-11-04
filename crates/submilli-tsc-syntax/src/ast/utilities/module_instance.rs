@@ -358,7 +358,7 @@ mod module_instance_state_tests {
     /// (ancshare1 go-note, cases s1 to s4 and ladder m1).
     #[test]
     fn state_reads_shared_ancestor_arrays_like_go() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let non = ModuleInstanceState::NON_INSTANTIATED;
         let inst = ModuleInstanceState::INSTANTIATED;
         let cases = [

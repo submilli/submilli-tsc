@@ -26,7 +26,7 @@ use submilli_tsc::prelude::*;
 // the JavaScript context flag, so `f<x>(1)` is a comparison there.
 #[test]
 fn json_file_parses_no_type_arguments_in_an_expression() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let opts = SourceFileParseOptions {
         file_name: "/index.json".to_string(),
         path: Path("/index.json".to_string()),
@@ -44,7 +44,7 @@ fn json_file_parses_no_type_arguments_in_an_expression() {
 // `encode_js_string_rune` also writes.
 #[test]
 fn test_scan_string_preserves_lone_surrogates() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let mut s = new_scanner(&ast.names);
     s.set_text(r#""🦀퟿\ud800\ud801🦀""#);
     assert_eq!(s.scan(), SyntaxKind::StringLiteral);
@@ -59,7 +59,7 @@ fn test_scan_string_preserves_lone_surrogates() {
 // Go: scanner/scanner_test.go:95 TestScanSourceKeyword
 #[test]
 fn test_scan_source_keyword() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let mut s = new_scanner(&ast.names);
     s.set_text("source sourceValue");
 
@@ -73,7 +73,7 @@ fn test_scan_source_keyword() {
 // Go: parser/parser_test.go:158 TestHeritageClauseElementKinds
 #[test]
 fn test_heritage_clause_element_kinds() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let source_text = r#"
 class C extends Base<number> implements Contract<string> {}
 interface I extends Parent<boolean> {}
@@ -145,7 +145,7 @@ class MissingImplements implements B. {}
 // Go: parser/parser_test.go:191 TestParseStaticSourcePhaseImport (ts#63915)
 #[test]
 fn test_parse_static_source_phase_import() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     // (name, source, phaseModifier, bindingName, hasAttributes)
     let tests: &[(&str, &str, SyntaxKind, &str, bool)] = &[
         (
@@ -226,7 +226,7 @@ fn test_parse_static_source_phase_import() {
 // Go: parser/parser_test.go:267 TestParseSourceAsImportEqualsBinding (ts#63915)
 #[test]
 fn test_parse_source_as_import_equals_binding() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let file = parse_type_script(ast, r#"import source = require("./module.js");"#);
     must(check_diagnostics(ast, file));
     let statements = file.statements(ast);
@@ -241,7 +241,7 @@ fn test_parse_source_as_import_equals_binding() {
 // Go: parser/parser_test.go:279 TestParseInvalidStaticSourcePhaseImports (ts#63915)
 #[test]
 fn test_parse_invalid_static_source_phase_imports() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     // (source, hasName, hasNamedBindings)
     let tests: &[(&str, bool, bool)] = &[
         (r#"import source "./a.js";"#, false, false),
@@ -271,7 +271,7 @@ fn test_parse_invalid_static_source_phase_imports() {
 // Go: parser/parser_test.go:310 TestParseDynamicSourcePhaseImport (ts#63915)
 #[test]
 fn test_parse_dynamic_source_phase_import() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let parsed = parse_type_script_file(
         ast,
         r#"import.source("./a.wasm", { with: { type: "webassembly" } });"#,
@@ -312,7 +312,7 @@ fn test_parse_dynamic_source_phase_import() {
 // Go: parser/parser_test.go:334 TestParseEscapedDynamicImportPhase (ts#63915)
 #[test]
 fn test_parse_escaped_dynamic_import_phase() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     // (source, phaseName)
     let tests: &[(&str, &str)] = &[
         (r#"import.d\u0065fer("./a.js");"#, "defer"),
@@ -366,7 +366,7 @@ fn test_parse_escaped_dynamic_import_phase() {
 // the `&str` slice (CLI exit 70).
 #[test]
 fn test_text_of_js_doc_node_that_ends_inside_a_char() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     // `@see` makes the parse read the comment at once (Go `withJSDoc`).
     let source_text = "/** @see S @typedef {\"日";
     let opts = SourceFileParseOptions {
@@ -414,7 +414,7 @@ fn test_lazy_js_doc_second_call_gives_the_same_nodes() {
 // outside a program. Its lazy parse is `ast::resolve_file_store_js_doc`.
 #[test]
 fn test_lazy_js_doc_before_publish_second_call_gives_the_same_nodes() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let file = parse_lazy_js_doc_file(ast);
     check_lazy_js_doc_calls(ast, file.root);
 }
@@ -454,7 +454,7 @@ fn check_lazy_js_doc_calls(ast: &Ast, file: Node) {
 // by tsgo#4776, which also dropped the `ContainsNonASCII` assert.
 #[test]
 fn test_source_file_position_map_with_non_ascii_string_literal() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let source_text = "const x = \"─\";
 
 namespace N {

@@ -5,6 +5,8 @@
 
 use crate::frontend::prelude::*;
 use std::cell::OnceCell;
+use submilli_tsc_core::budget::Budget;
+use submilli_tsc_core::hashing::KeyedState;
 
 /// What a program compiles (Go `tsoptions.ParsedCommandLine` without the
 /// configuration file): the checking options, the root files and the
@@ -421,18 +423,28 @@ impl Program {
     // Go: program.go:314 NewProgram
     /// Loads a program: parses and resolves its files, verifies its options
     /// and publishes its files. It runs on the caller's thread, and the
-    /// program stays there. `Err` when a host gives a parse of an earlier
-    /// program.
+    /// program stays there. Its maps hash under keys drawn from the OS, and
+    /// its work is bounded by the product's limits (`Ast::budget`). `Err`
+    /// when a host gives a parse of an earlier program, or when the OS gives
+    /// no keys.
     pub fn load(opts: ProgramOptions) -> Result<Program, String> {
-        Self::load_with(opts, false)
+        Self::load_with(opts, false, Budget::new())
+    }
+
+    /// `load` with `budget`, for a test whose limits are lower than the
+    /// product's.
+    pub fn load_with_budget(opts: ProgramOptions, budget: Budget) -> Result<Program, String> {
+        Self::load_with(opts, false, budget)
     }
 
     pub(crate) fn load_with(
         opts: ProgramOptions,
         check_include_diagnostics: bool,
+        budget: Budget,
     ) -> Result<Program, String> {
         let (config, hosts, factories) = opts.split();
-        let ast = Ast::new();
+        let keys = KeyedState::from_entropy().map_err(|error| error.to_string())?;
+        let ast = Ast::new(keys, budget);
         // PORT: Go builds `p` with a zero `processedFiles` and then processes
         // the files. `ProcessedFiles` has no zero value, so the files are
         // processed first.

@@ -6184,7 +6184,7 @@ mod tests {
     // file the lookup gives nil (I-011).
     #[test]
     fn a_factory_source_file_with_no_file_reads_as_nil() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let statements = f.new_node_list(&[]);
         let end = f.new_token(SyntaxKind::EndOfFile);
@@ -6199,7 +6199,7 @@ mod tests {
     // of another program is another key.
     #[test]
     fn joined_text_is_kept_per_ast() {
-        let (first, second) = (Ast::new(), Ast::new());
+        let (first, second) = (Ast::for_tests(), Ast::for_tests());
         let n = Node(1);
         assert_eq!(joined_text(&first, n, || "one".to_string()), "one");
         assert_eq!(joined_text(&second, n, || "two".to_string()), "two");
@@ -6212,7 +6212,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "nil node dereference")]
     fn subtree_facts_of_nil_is_a_nil_dereference() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let _ = Node::NIL.subtree_facts(ast);
     }
 
@@ -6221,7 +6221,7 @@ mod tests {
     /// their facts on each call (`ast.go:1234`), with the same values.
     #[test]
     fn subtree_facts_are_cached_only_for_composite_kinds() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         fn collect(ast: &Ast, n: Node, out: &mut Vec<Node>) {
             out.push(n);
@@ -6282,7 +6282,7 @@ mod tests {
             const o = { a, b: 1, ...c, ['d']: 2, m() {}, get x() { return 1; } } satisfies O as const;\n\
             let t = tag<string>`a${1}b${2}c` + /re/g.source + 1n + (x, y++) - ~!x + (-x) ** 2;\n\
             /** @param a text */ function h(this: Window, a: unknown): asserts a is string {}\n";
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let root = crate::ast::publish_parse(ast, "/a.ts", SOURCE);
         // (nodes, nodes with a known chain, those with children).
         let mut counts = (0, 0, 0);
@@ -6306,7 +6306,7 @@ mod tests {
     /// is not one of them.
     #[test]
     fn no_child_kinds_are_the_kinds_of_the_leaf_arm() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         use crate::astdata as a;
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         let (s, f) = (String::new, a::TokenFlags(0));

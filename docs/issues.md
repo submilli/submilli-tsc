@@ -59,7 +59,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: not measured; the input nests 2n levels, which the product
   must bound with a limit or a budget, not a hang.
 - Owner: SAF-003 (the parser's nesting limit and budget); if the time is in
-  the checker, SAF-002's budget at the expression checker's entry.
+  the checker, SAF-012 (its work budget for the nested array literal), charging a work
+  limit of the program's `Budget` (SAF-002, D-069) with a maximum measured there.
 
 ## I-006 — The flow walk is quadratic on a long run of declarations
 
@@ -141,8 +142,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   their depth on both: 0.2 s at 5,000 levels, 1.6 s (base) and 1.1 s (ARC-002) at 20,000,
   9.2 s and 5.7 s at 50,000, and ARC-002 did not end in 10 minutes at 2,000,000.
 - Pin behavior: not measured; the product must end such input within its budget.
-- Owner: SAF-003 (nesting limit), with SAF-002's work budget and SAF-013 if the time is
-  in the checker.
+- Owner: SAF-003 (nesting limit); if the time is in the checker, SAF-012 (expressions),
+  charging a work limit of the program's `Budget` (SAF-002, D-069) with a maximum
+  measured there.
 
 ## I-013 — A spelling suggestion is quadratic in the length of a name
 
@@ -153,7 +155,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   1.21, 1.44 and 2.34 G instructions over 1.14 G with no misspelling: four times more per
   doubling. Long names with no misspelling and long strings stay flat to 80,000.
 - Pin behavior: not measured; the product must end such input within its budget.
-- Owner: SAF-002's work budget.
+- Owner: SAF-008, which bounds name resolution, charging a work limit of the
+  program's `Budget` (SAF-002, D-069) at the suggestion with a maximum measured on the
+  corpus.
 
 ## I-014 — A `package.json` import that maps to itself overflows the stack
 
@@ -173,4 +177,23 @@ fixes an entry removes it in the same change. IDs are never reused.
   with `submilli-tsc check` (found by the ARC-005 review, 2026-11-02).
 - Observed, on the base and on ARC-005 alike: 3.7 GB resident and 59 G instructions.
 - Pin behavior: not measured; the product must end such input within its budget.
-- Owner: SAF-002's work budget.
+- Owner: SAF-013 (classes), charging a work or depth limit of the program's
+  `Budget` (SAF-002, D-069) where the chain is resolved, with a maximum measured there.
+
+## I-016 — Maps keyed by source text hash without a key
+
+- Repro: the 160 `FxHashMap`, `FxHashSet` and `FxIndexMap` sites of the production
+  crates whose key is a `String`, `&str`, `Box<str>`, `Rc<str>` or a path (found by
+  SAF-002, 2026-11-04; listed by `rg 'Fx(Hash|Index)(Map|Set)<\s*(String|&.*str|Box<str>|Rc<str>|Cow<|Path)'`
+  outside tests): for example `FileCaches::name_tables`, the program lookups by path, the
+  package.json and module resolution caches. A source can choose texts of one Fx hash,
+  which share one probe chain.
+- Observed: not measured. The interner's maps and the symbol table hash, which every
+  lookup by name goes through since D-058, are keyed (D-069), so these are the lookups
+  by text that remain.
+- Pin behavior: Go's maps hash with a per-process random seed (`runtime.memhash`), so
+  the pin is not exposed to chosen collisions.
+- Owner: the area issue that makes each module free of panics and bounded (SAF-003 to
+  SAF-006 for the front end and the program, SAF-007 to SAF-014 for the checker)
+  converts its source-keyed maps to `KeyedHashMap` or `KeyedHashSet`
+  (`submilli_tsc_core::hashing`) with the program's keys, measuring hot ones.

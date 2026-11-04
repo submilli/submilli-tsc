@@ -956,10 +956,19 @@ fn is_contextually_typed(ast: &Ast, node: Node) -> bool {
 #[cfg(test)]
 mod debug_site_tests {
     use super::*;
-    use crate::core::go_panic_text;
     use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
     use crate::frontend::tspath::Path;
     use crate::pseudochecker::new_pseudo_checker;
+
+    /// Runs `f` and returns the text of the Go panic that it raises.
+    fn go_panic_text(f: impl FnOnce()) -> String {
+        let payload =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("no panic");
+        match payload.downcast::<crate::core::PanicValue>() {
+            Ok(panic) => panic.message,
+            Err(_) => panic!("not a PanicValue"),
+        }
+    }
 
     // Go: ls/findallreferences.go:2100 forEachDescendantOfKind (the ls copy is in
     // the upper crate).
@@ -1001,9 +1010,9 @@ mod debug_site_tests {
     // `debug.FailBadSyntaxKind` for a node the pseudochecker cannot type.
     #[test]
     fn bad_node_kinds_are_go_debug_failures() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let pc = new_pseudo_checker(ast, true, false);
-        let symbols = SymbolArena::new();
+        let symbols = SymbolArena::new(crate::core::TableKey::for_tests());
         let ident = node_of_kind(ast, "x;", SyntaxKind::Identifier);
         assert_eq!(
             go_panic_text(|| {

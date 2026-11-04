@@ -62,6 +62,7 @@ pub(crate) fn load_type_script(text: &str) -> (Program, Node) {
         skip_module_resolution: false,
     })
     .unwrap_or_else(|message| panic!("cannot load the program: {message}"));
+    submilli_tsc_conformance::assert_no_failure(&program, "the load");
     let ast = program.ast();
     let file = ast
         .file_at_path(file_name)

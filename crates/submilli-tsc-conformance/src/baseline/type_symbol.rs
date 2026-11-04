@@ -13,6 +13,7 @@ use crate::baseline::util::{
     is_default_library_file, remove_line_delimiters, remove_test_path_prefixes,
 };
 use crate::frontend::tspath::path::{get_base_file_name, get_normalized_absolute_path};
+use crate::go_panic::{record_unported, resume_go_panic};
 use crate::prelude::*;
 
 /// Go `baseline.NoContent`.

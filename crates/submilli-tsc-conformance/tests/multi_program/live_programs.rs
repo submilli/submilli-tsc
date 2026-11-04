@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use submilli_tsc::prelude::*;
+use submilli_tsc_conformance::go_panic::unported_report;
 
 const USAGE: &str = "usage: live_programs live <out-dir> check:<tsconfig>...
        live_programs release <out-dir> <tsconfig-p> <tsconfig-q>";

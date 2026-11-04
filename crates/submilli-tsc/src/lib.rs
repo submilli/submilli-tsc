@@ -4,7 +4,8 @@
 //! below at the paths they had before the crate split, so the command line
 //! and the conformance harness name the whole compiler at `submilli_tsc::`.
 //! `prelude` and `frontend::prelude` are the preludes of the whole compiler.
-//! INT-001 adds the runtime's API here.
+//! `boundary` is the per-program boundary that the command line checks
+//! through; INT-001 adds the runtime's API here.
 //!
 //! The crates, from the bottom: `submilli_tsc_core`, `submilli_tsc_syntax`,
 //! `submilli_tsc_binder`, `submilli_tsc_program`, `submilli_tsc_checker`
@@ -20,12 +21,13 @@
     non_snake_case
 )]
 
+pub mod boundary;
 pub mod frontend;
 pub mod prelude;
 
 pub use submilli_tsc_binder::binder;
 pub use submilli_tsc_checker::{checker, evaluator, flags, program, pseudochecker};
+pub use submilli_tsc_core::go_assert;
 pub use submilli_tsc_core::{astdata, debug, diag, diagnostics, gostd, jsnum, options};
-pub use submilli_tsc_core::{go_assert, unported};
 pub use submilli_tsc_program::modulespecifiers;
 pub use submilli_tsc_syntax::{args, ast, core, printer, scanner_util};

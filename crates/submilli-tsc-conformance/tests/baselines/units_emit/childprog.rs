@@ -74,7 +74,7 @@ pub(crate) fn new_program_with_config(
     config: Rc<ProgramInput>,
 ) -> Program {
     let host = new_compiler_host(cwd, bundled::wrap_fs(fs), &bundled::lib_path(), None);
-    Program::load(ProgramOptions {
+    let program = Program::load(ProgramOptions {
         host,
         config,
         typings_location: String::new(),
@@ -82,7 +82,9 @@ pub(crate) fn new_program_with_config(
         create_module_resolver: None,
         skip_module_resolution: false,
     })
-    .expect("a load gives new files")
+    .expect("a load gives new files");
+    submilli_tsc_conformance::assert_no_failure(&program, "the load");
+    program
 }
 
 /// Go `p.GetSourceFile(fileName)`.

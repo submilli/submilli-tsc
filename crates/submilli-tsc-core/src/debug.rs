@@ -2,8 +2,8 @@
 //! standard library): checks that stay on in release builds. A failed check
 //! is a Go panic (`core::go_panic`), so it prints "panic: Debug failure. ..."
 //! like Go. Use these only at a Go `debug.*` site. Checks that only the port
-//! has stay `debug_assert!`. This is part of the panic emulation: SAF-002 and
-//! the SAF issues of each area turn the sites into `Err(InternalError)`.
+//! has stay `debug_assert!`. This is part of the panic emulation: the SAF
+//! issues of each area turn the sites into `Err(InternalError)`.
 //!
 //! Go site to port site:
 //! - `debug.Assert(c)`: `go_assert!(c)`.

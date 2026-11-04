@@ -2261,7 +2261,7 @@ mod tests {
     /// diagnostics and counts (Go parses each speculative tag again).
     #[test]
     fn replayed_speculative_jsdoc_tags_match_a_full_parse() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let tags = |tag: &str, n: usize| (0..n).map(|_| tag).collect::<Vec<_>>().join(" ");
         let cases = [
             format!("/** {} */\nfunction f() {{}}\n", tags("@overload", 7)),
@@ -2313,7 +2313,7 @@ mod tests {
     /// --extendedDiagnostics`: 71, Go 70).
     #[test]
     fn replay_reads_the_not_parenthesized_arrow_set() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         // Parse 1: the true side of `c ? ... : ...` allows `in`. The arrow
         // `(y): U => ...` parses its body, then fails at the `;`. Parse 2:
         // the false side keeps the DisallowIn of the `for` initializer, and

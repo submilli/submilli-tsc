@@ -8,7 +8,6 @@ use crate::printer::{
     get_single_line_string_writer, new_printer, new_text_writer,
 };
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 /// Go `VerbosityContext` (checker/nodebuilder.go). Hover code sets it; the
 /// checker passes nil.
@@ -26,9 +25,7 @@ pub struct VerbosityContext {
 
 /// Rust-only: Go `oldVerbosity := nodeBuilder.verbosity; nodeBuilder.verbosity = vc;
 /// defer func() { nodeBuilder.verbosity = oldVerbosity }()`. It installs `vc` on the
-/// node builder and puts the old value back on drop. A Go defer also runs when
-/// the function panics, and so does this drop, so a caught `unported!` panic
-/// does not leave a hover verbosity on the checker's shared node builder.
+/// node builder and puts the old value back on drop, as the Go defer does.
 struct VerbosityRestore<'a> {
     node_builder: Rc<RefCell<NodeBuilder<'a>>>,
     old: Option<VerbosityContext>,
@@ -209,29 +206,17 @@ impl<'a> Checker<'a> {
         let _print = PrintScope::open(self.ast, &node_builder);
         let _verbosity = VerbosityRestore::install(&node_builder, vc);
         self.serialization_level += 1;
-        // PORT: Go does not restore serializationLevel when TypeToTypeNode
-        // panics. Go recovers a panic per LSP request (`lsp/server.go:1513`
-        // `recover`) and keeps the checker, so after two such panics a Go
-        // checker stays at maxSerializationLevel and every later type prints
-        // as "?". The port also catches port-only `unported!` panics per
-        // request, so it lowers the level before any panic continues. This
-        // differs from Go only after a Go panic inside TypeToTypeNode.
-        let type_node = match catch_unwind(AssertUnwindSafe(|| {
-            self.node_builder_type_to_type_node(
-                &node_builder,
-                t,
-                enclosing_declaration,
-                combined_flags,
-                InternalNodeBuilderFlags::NONE,
-                None,
-            )
-        })) {
-            Ok(type_node) => type_node,
-            Err(payload) => {
-                self.serialization_level -= 1;
-                resume_unwind(payload);
-            }
-        };
+        // Go does not restore serializationLevel when TypeToTypeNode panics,
+        // and neither does this: a panic ends the program, whose checker no
+        // one keeps (D-069).
+        let type_node = self.node_builder_type_to_type_node(
+            &node_builder,
+            t,
+            enclosing_declaration,
+            combined_flags,
+            InternalNodeBuilderFlags::NONE,
+            None,
+        );
         self.serialization_level -= 1;
         if type_node.is_nil() {
             panic!("should always get typenode");

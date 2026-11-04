@@ -2295,7 +2295,7 @@ mod tests {
 
     #[test]
     fn synthetic_lists_keep_go_pointer_identity() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let a = f.new_identifier("a");
         let statements = f.new_node_list(&[a]);
@@ -2324,7 +2324,7 @@ mod tests {
     // earlier entry, and a read that holds a node can make more nodes.
     #[test]
     fn synthetic_entries_stay_in_place_across_chunks() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let first = f.new_identifier("first");
         let list = f.new_node_list(&[first]);
@@ -2355,7 +2355,7 @@ mod tests {
     // each arena, and a dropped `Ast` leaves the nodes of another.
     #[test]
     fn a_node_belongs_to_the_arena_of_its_ast() {
-        let (first, second) = (Ast::new(), Ast::new());
+        let (first, second) = (Ast::for_tests(), Ast::for_tests());
         let a = NodeFactory::new(&first).new_identifier("a");
         let b = NodeFactory::new(&second).new_identifier("b");
         assert_eq!(a, b, "the test needs one handle for two nodes");
@@ -2368,7 +2368,7 @@ mod tests {
     // The arena goes with its `Ast`.
     #[test]
     fn a_dropped_ast_frees_its_synthetic_nodes() {
-        let ast = Ast::new();
+        let ast = Ast::for_tests();
         let a = NodeFactory::new(&ast).new_identifier("a");
         let chunk = data_chunk_of(&ast, a);
         assert!(chunk.upgrade().is_some());
@@ -2382,7 +2382,7 @@ mod tests {
     // case (a type parameter) gets the list.
     #[test]
     fn set_node_modifiers_skips_the_kinds_that_go_skips() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let mods = f.new_modifier_list(&[f.new_modifier(SyntaxKind::ExportKeyword)]);
         let member = f.new_enum_member(f.new_identifier("a"), Node::NIL);
@@ -2409,7 +2409,7 @@ mod tests {
     // call ends.
     #[test]
     fn set_node_modifiers_puts_the_list_in_the_node_owner() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let printer = NodeFactory::new(ast);
         printer.set_print_owned();
@@ -2449,7 +2449,7 @@ mod tests {
     // factories and of earlier calls stay, and a handle is never used again.
     #[test]
     fn print_scope_frees_the_nodes_of_its_call() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let printer = NodeFactory::new(ast);
         printer.set_print_owned();
         let plain = NodeFactory::new(ast);
@@ -2499,7 +2499,7 @@ mod tests {
     // makes ordinary nodes, and the end of the scope frees none of them.
     #[test]
     fn a_print_scope_belongs_to_its_ast() {
-        let (first, second) = (Ast::new(), Ast::new());
+        let (first, second) = (Ast::for_tests(), Ast::for_tests());
         let printer = NodeFactory::new(&second);
         printer.set_print_owned();
         enter_print_scope(&first);
@@ -2514,7 +2514,7 @@ mod tests {
     // Go `nextAutoGenerateId` counts per `Ast` here, as the node ids do.
     #[test]
     fn each_ast_counts_its_auto_generate_ids() {
-        let (first, second) = (Ast::new(), Ast::new());
+        let (first, second) = (Ast::for_tests(), Ast::for_tests());
         assert_eq!(
             [next_auto_generate_id(&first), next_auto_generate_id(&first)],
             [1, 2]
@@ -2526,7 +2526,7 @@ mod tests {
     // emptied cells of an earlier call in the same data chunk.
     #[test]
     fn a_pinned_print_scope_keeps_its_nodes() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let printer = NodeFactory::new(ast);
         printer.set_print_owned();
         let own = printer.new_identifier("own");
@@ -2560,7 +2560,7 @@ mod tests {
     // outermost scope ends.
     #[test]
     fn nested_print_scopes_free_at_the_outermost_end() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let printer = NodeFactory::new(ast);
         printer.set_print_owned();
         enter_print_scope(ast);
@@ -2584,7 +2584,7 @@ mod tests {
     // chunks go, and the print owner keeps one chunk per table.
     #[test]
     fn print_scopes_free_full_chunks() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let printer = NodeFactory::new(ast);
         printer.set_print_owned();
         let mut last = Vec::new();
@@ -2612,7 +2612,7 @@ mod tests {
                 assert_eq!(exit_print_scope(self.0), None);
             }
         }
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let printer = NodeFactory::new(ast);
         printer.set_print_owned();
         let made = std::cell::Cell::new(Node::NIL);
@@ -2738,7 +2738,7 @@ mod tests {
     // node of the `Ast` fills its open chunk, which is below the base.
     #[test]
     fn freed_print_chunks_leave_the_tables() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let printer = NodeFactory::new(ast);
         printer.set_print_owned();
         let f = NodeFactory::new(ast);

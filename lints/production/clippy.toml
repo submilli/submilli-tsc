@@ -17,7 +17,6 @@ disallowed-macros = [
     # allow-invalid: crates below the defining crate cannot resolve the path;
     # scripts/safety-ratchet.sh checks that each path names a definition.
     { path = "submilli_tsc_core::go_assert", reason = "Go debug.Assert: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
-    { path = "submilli_tsc_core::unported", reason = "a missing port is not a runtime state: port the code", allow-invalid = true },
 ]
 
 disallowed-methods = [
@@ -497,13 +496,8 @@ disallowed-methods = [
     { path = "std::thread::spawn", reason = "panics when the OS cannot create a thread; use std::thread::Builder::spawn and return the error" },
     # Go panic emulation of this port (R-17), as for go_assert above.
     { path = "submilli_tsc_core::panic_value::go_panic", reason = "Go panic: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
-    { path = "submilli_tsc_core::panic_value::go_panic_typed", reason = "Go panic: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
-    { path = "submilli_tsc_core::panic_value::go_repanic", reason = "Go panic: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
-    { path = "submilli_tsc_core::panic_value::resume_go_panic", reason = "Go panic: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
     { path = "submilli_tsc_core::panic_value::go_nil_dereference", reason = "Go nil dereference: a type without the None, or Err(InternalError)", allow-invalid = true },
     { path = "submilli_tsc_core::panic_value::go_nil_dereference_at", reason = "Go nil dereference: a type without the None, or Err(InternalError)", allow-invalid = true },
-    { path = "submilli_tsc_core::panic_value::go_recover", reason = "Go recover: propagate a Result", allow-invalid = true },
-    { path = "submilli_tsc_core::panic_value::go_after_recover", reason = "Go recover: propagate a Result", allow-invalid = true },
     { path = "submilli_tsc_core::debug::fail", reason = "Go debug.Fail: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
     { path = "submilli_tsc_core::debug::assert_never", reason = "Go debug.AssertNever: an exhaustive match", allow-invalid = true },
     { path = "submilli_tsc_core::debug::fail_bad_syntax_kind", reason = "Go debug.FailBadSyntaxKind: an exhaustive match", allow-invalid = true },
@@ -521,11 +515,17 @@ disallowed-methods = [
     { path = "submilli_tsc_syntax::scanner_util::panic_past_text", reason = "always panics: return Err(InternalError) or bound the read", allow-invalid = true },
     { path = "submilli_tsc_checker::checker::types::model::type_cast_panic", reason = "a type read as the wrong kind: match on the type data", allow-invalid = true },
     { path = "submilli_tsc_checker::checker::types::model::arena_chunk_full", reason = "always panics: return Err(InternalError) or a budget", allow-invalid = true },
+    # The constructors of std's maps and sets with its default RandomState
+    # (D-069); `Default::default` of one is review-only (lints/README.md).
+    { path = "std::collections::HashMap::new", reason = "RandomState's OS entropy initialization can panic; use KeyedHashMap for source keys or FxHashMap" },
+    { path = "std::collections::HashMap::with_capacity", reason = "RandomState's OS entropy initialization can panic; use KeyedHashMap for source keys or FxHashMap" },
+    { path = "std::collections::HashSet::new", reason = "RandomState's OS entropy initialization can panic; use KeyedHashSet for source keys or FxHashSet" },
+    { path = "std::collections::HashSet::with_capacity", reason = "RandomState's OS entropy initialization can panic; use KeyedHashSet for source keys or FxHashSet" },
     { path = "std::thread::Scope::spawn", reason = "panics when the OS cannot create a thread; use std::thread::Builder::spawn_scoped and return the error" },
 ]
 
 disallowed-types = [
-    { path = "std::hash::RandomState", reason = "OS entropy failure can panic; use the fallibly initialized keyed state of SAF-002" },
+    { path = "std::hash::RandomState", reason = "OS entropy failure can panic; use the fallibly initialized keyed state (submilli_tsc_core::hashing::KeyedState)" },
     { path = "std::sync::Mutex", reason = "no process globals or shared state: one checker per program" },
     { path = "std::sync::RwLock", reason = "no process globals or shared state: one checker per program" },
     { path = "std::sync::OnceLock", reason = "no process globals: state is owned by Program or Checker" },

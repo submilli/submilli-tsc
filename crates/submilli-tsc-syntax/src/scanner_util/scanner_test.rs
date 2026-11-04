@@ -14,7 +14,7 @@ use crate::prelude::*;
 /// Runs `f` with a factory of a new `Ast`.
 // PORT: Go builds bare `ast.Node` values. The port builds factory nodes.
 fn with_factory(f: impl FnOnce(&Ast, &NodeFactory<'_>)) {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     f(ast, &NodeFactory::new(ast));
 }
 

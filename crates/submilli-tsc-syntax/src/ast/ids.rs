@@ -295,8 +295,8 @@ mod symbol_id_tests {
     /// own, also at one index in both arenas.
     #[test]
     fn checker_symbols_have_ids_of_their_own() {
-        let names = crate::core::Names::new();
-        let mut binder = SymbolArena::new();
+        let names = crate::core::Names::for_tests();
+        let mut binder = SymbolArena::new(crate::core::TableKey::for_tests());
         let shared = binder.new_symbol(SymbolFlags::NONE, names.intern("shared"));
         let later = binder.new_symbol(SymbolFlags::NONE, names.intern("later"));
         let mut first = binder.for_checker();
@@ -331,8 +331,8 @@ mod symbol_id_tests {
     #[test]
     fn block_ids_come_with_the_block_counter() {
         std::thread::spawn(|| {
-            let names = crate::core::Names::new();
-            let mut binder = SymbolArena::new();
+            let names = crate::core::Names::for_tests();
+            let mut binder = SymbolArena::new(crate::core::TableKey::for_tests());
             let [a, b] =
                 ["a", "b"].map(|name| binder.new_symbol(SymbolFlags::NONE, names.intern(name)));
             let mut checker = binder.for_checker();
@@ -364,8 +364,8 @@ mod symbol_id_tests {
     fn block_ids_are_whole_blocks_in_order() {
         const O: u64 = BLOCK_ID_OFFSET;
         let given = std::thread::spawn(|| {
-            let names = crate::core::Names::new();
-            let mut binder = SymbolArena::new();
+            let names = crate::core::Names::for_tests();
+            let mut binder = SymbolArena::new(crate::core::TableKey::for_tests());
             let symbols: Vec<_> = (0..300)
                 .map(|n| binder.new_symbol(SymbolFlags::NONE, names.intern(&format!("s{n}"))))
                 .collect();
@@ -390,9 +390,9 @@ mod symbol_id_tests {
     /// has ids of its own, from a counter of its own.
     #[test]
     fn binder_arenas_of_two_programs_have_ids_of_their_own() {
-        let names = crate::core::Names::new();
-        let mut first = SymbolArena::new();
-        let mut second = SymbolArena::new();
+        let names = crate::core::Names::for_tests();
+        let mut first = SymbolArena::new(crate::core::TableKey::for_tests());
+        let mut second = SymbolArena::new(crate::core::TableKey::for_tests());
         let in_first = first.new_symbol(SymbolFlags::NONE, names.intern("a"));
         let in_second = second.new_symbol(SymbolFlags::NONE, names.intern("b"));
         let later = first.new_symbol(SymbolFlags::NONE, names.intern("later"));
@@ -432,7 +432,7 @@ mod node_id_tests {
     /// counts from the start, whatever else ran on the thread.
     #[test]
     fn each_ast_counts_its_node_ids() {
-        let (first, second) = (Ast::new(), Ast::new());
+        let (first, second) = (Ast::for_tests(), Ast::for_tests());
         let id_of = |ast: &Ast| {
             let node = NodeFactory::new(ast).new_identifier("n");
             let id = get_node_id(ast, node);

@@ -1421,10 +1421,13 @@ impl std::fmt::Debug for Ast {
 }
 
 impl Ast {
-    /// A context with no files. `Program::load` makes the one of a program; a
-    /// test that parses with no program makes its own.
+    /// A context with no files, whose maps hash under `keys` and whose work
+    /// `budget` bounds. `Program::load` makes the one of a program.
     #[must_use]
-    pub fn new() -> Ast {
+    pub fn new(
+        keys: submilli_tsc_core::hashing::KeyedState,
+        budget: submilli_tsc_core::budget::Budget,
+    ) -> Ast {
         Ast {
             identity: Rc::default(),
             blocks: OnceCell::new(),
@@ -1432,9 +1435,28 @@ impl Ast {
             files: OnceCell::new(),
             caches: FileCaches::default(),
             synthetic: RefCell::new(crate::ast::synthetic::SyntheticArena::new()),
-            names: crate::core::Names::new(),
+            names: crate::core::Names::new(keys, Rc::new(budget)),
             node_id: Cell::new(0),
         }
+    }
+
+    /// A context with no files, with the fixed keys of
+    /// `KeyedState::for_tests` and the product's limits, for a test that
+    /// parses with no program.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_tests() -> Ast {
+        Self::new(
+            submilli_tsc_core::hashing::KeyedState::for_tests(),
+            submilli_tsc_core::budget::Budget::new(),
+        )
+    }
+
+    /// The program's budget (`submilli_tsc_core::budget`): every phase charges
+    /// it and latches a failure there, and the program boundary reads it.
+    #[must_use]
+    pub fn budget(&self) -> &submilli_tsc_core::budget::Budget {
+        self.names.budget()
     }
 
     /// The identity of this `Ast` (`Ast::identity`).
@@ -1477,9 +1499,11 @@ impl Ast {
     }
 }
 
+/// `Ast::for_tests`: a production `Ast` draws its keys (`Ast::new`).
+#[cfg(any(test, feature = "test-support"))]
 impl Default for Ast {
     fn default() -> Self {
-        Ast::new()
+        Ast::for_tests()
     }
 }
 
@@ -5558,7 +5582,7 @@ mod tests {
     /// no files, and a program sets its files once.
     #[test]
     fn the_file_lookup_of_a_program() {
-        let ast = Ast::new();
+        let ast = Ast::for_tests();
         assert_eq!(ast.file_at_path("/a.ts"), None);
         assert!(ast.source_file_order().is_empty());
         let by_path = [("/a.ts", 0), ("/b.ts", 1), ("/redirect.ts", 2)]
@@ -5587,7 +5611,7 @@ mod tests {
 
     #[test]
     fn parser_factory_writes_into_the_file_store() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/a.ts", "a.b");
         let f = NodeFactory::for_file(ast, file);
         let a = f.new_identifier("a");
@@ -5627,7 +5651,7 @@ mod tests {
 
     #[test]
     fn freeze_makes_the_name_and_modifier_columns() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/c.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let keyword = f.new_identifier("await");
@@ -5666,7 +5690,7 @@ mod tests {
 
     #[test]
     fn replaced_data_updates_the_name_and_modifier_columns() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/d.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = f.new_identifier("a");
@@ -5709,7 +5733,7 @@ mod tests {
 
     #[test]
     fn slots_get_the_children_column() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/g.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = |n: Node| slot_index(n) as u32;
@@ -5798,7 +5822,7 @@ mod tests {
 
     #[test]
     fn slots_get_the_typed_column() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/i.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = |n: Node| slot_index(n) as u32;
@@ -5888,7 +5912,7 @@ mod tests {
     // recovers that panic must still find the other lists.
     #[test]
     fn set_parent_in_store_children_keeps_the_lists_after_a_panic() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/walk-panic.ts", "a;");
         let f = NodeFactory::for_file(ast, file);
         let a = f.new_identifier("a");
@@ -5916,7 +5940,7 @@ mod tests {
 
     #[test]
     fn child_links_follow_the_parent_writes() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/h.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let a = f.new_identifier("a");
@@ -5968,7 +5992,7 @@ mod tests {
 
     #[test]
     fn parsed_chains_equal_for_each_child() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         let text = "function f(a: number, b = 1) { return a + b; }\n\
             let x: Array<string> = [1, 2].map(y => `${y}`);\n\
@@ -6154,7 +6178,7 @@ mod tests {
 
     #[test]
     fn store_identifier_text_lives_in_the_name_column() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/e.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let id = f.new_identifier("abc");
@@ -6193,7 +6217,7 @@ mod tests {
 
     #[test]
     fn pending_lists_are_built_once_into_node_data() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         assert_eq!(std::mem::size_of::<NodeList>(), 16);
         assert_eq!(std::mem::size_of::<ModifierList>(), 16);
         let file = new_file_store(ast, "/f.ts", "");
@@ -6275,7 +6299,7 @@ mod tests {
     // the slot is the new data, before and after the publish.
     #[test]
     fn data_write_keeps_old_list_handles() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/owned-write.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let export = f.new_modifier(SyntaxKind::ExportKeyword);
@@ -6319,7 +6343,7 @@ mod tests {
     // the publish (the store) and after it (the block).
     #[test]
     fn foreign_parents_read_through_the_file_block() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let a = new_file_store(ast, "/foreign/a.ts", "x;");
         let b = new_file_store(ast, "/foreign/b.ts", "y; w;");
         let c = new_file_store(ast, "/foreign/c.ts", "v;");
@@ -6429,7 +6453,7 @@ mod tests {
     #[test]
     fn new_file_ids_stop_at_the_cap() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         ast.build.file_id_cap.set(1);
         assert_eq!(new_file_store(ast, "/fileidcap/a.ts", "a;"), 0);
         let next = catch_unwind(AssertUnwindSafe(|| {
@@ -6461,7 +6485,7 @@ mod tests {
         assert_eq!(build_entry(FIRST_BUILD_CHUNK), (1, 0));
         assert_eq!(build_entry(3 * FIRST_BUILD_CHUNK), (2, 0));
 
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let names: Vec<Node> = (0..3 * FIRST_BUILD_CHUNK + 1)
             .map(|i| {
                 let file = new_file_store(ast, "/chunks.ts", "");
@@ -6485,7 +6509,7 @@ mod tests {
     // build, before it writes the record.
     #[test]
     fn a_bind_flag_outside_binder_added_flags_panics_in_every_build() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let file = new_file_store(ast, "/bindflags/a.ts", "x;");
         let x = NodeFactory::for_file(ast, file).new_identifier("x");
@@ -6522,7 +6546,7 @@ mod tests {
     /// and dropped entries.
     #[test]
     fn identifier_name_cache_gives_the_interned_name() {
-        let names = crate::core::Names::new();
+        let names = crate::core::Names::for_tests();
         let mut idents = IdentNames::default();
         let mut check = |text: &str| {
             let (name, keyword) = identifier_name(&names, &mut idents, text);
@@ -6559,7 +6583,7 @@ mod tests {
     // the open chunk.
     #[test]
     fn a_held_read_works_inside_a_scoped_read() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/held.ts", "");
         let f = NodeFactory::for_file(ast, file);
         let first = f.new_expression_statement(Node::NIL);
@@ -6584,7 +6608,7 @@ mod tests {
     // lost there would give the next file its `LoadedFile`.
     #[test]
     fn a_borrowed_store_stops_the_publish_with_nothing_taken() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/held-a.ts", "");
         new_file_store(ast, "/held-b.ts", "");
         NodeFactory::for_file(ast, file).new_identifier("a");
@@ -6606,7 +6630,7 @@ mod tests {
     // caches of the `Ast`, by file and slot.
     #[test]
     fn subtree_facts_go_by_the_state_of_their_file() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let root = crate::ast::publish_parse(ast, "/a.ts", "const x = 1;\n");
         let block = file_block(ast, root.file_index()).unwrap();
         assert!(
@@ -6625,7 +6649,7 @@ mod tests {
             "a published file has no entry in the caches"
         );
 
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let first = new_file_store(ast, "/facts-a.ts", "");
         let second = new_file_store(ast, "/facts-b.ts", "");
         let (a, b) = (
@@ -6648,7 +6672,7 @@ mod tests {
     fn a_dropped_ast_frees_its_files() {
         for publish in [false, true] {
             let text = Rc::new("a;".to_string());
-            let ast = Ast::new();
+            let ast = Ast::for_tests();
             let file = new_file_store(&ast, "/drop.ts", FileText::Shared(Rc::clone(&text)));
             NodeFactory::for_file(&ast, file).new_identifier("a");
             freeze_file_store(&ast, file);
@@ -6667,7 +6691,7 @@ mod tests {
     /// names. The publish drops it.
     #[test]
     fn stores_give_the_identifier_cache_back_when_their_parse_ends() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let has_cache = || {
             let idents = ast.build.idents.take();
             let has = idents

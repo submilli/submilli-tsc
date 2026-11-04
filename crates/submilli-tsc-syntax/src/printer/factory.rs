@@ -1977,7 +1977,7 @@ mod tests {
     // outerExpression.Kind))`), which is `Kind.String()`.
     #[test]
     fn unexpected_outer_expression_panic_names_the_go_kind() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         let context = super::super::emit_context::new_emit_context(ast);
         let f = NodeFactory::new(ast, &Rc::downgrade(&context));
         let (outer, inner) = (f.new_identifier("x"), f.new_identifier("y"));

@@ -353,6 +353,7 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
     let count = |value: i32| u64::try_from(value).unwrap_or_default();
     let status = if diagnostics.is_empty() { 0 } else { 2 };
     let mut pool = pool.into_inner();
+    submilli_tsc_conformance::assert_no_failure(&program, "the project check");
     CheckResult {
         output,
         status,

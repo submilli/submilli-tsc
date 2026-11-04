@@ -1187,7 +1187,7 @@ mod tests {
     // KindSourceKeyword).
     #[test]
     fn unexpected_type_parameter_parent_panic_prints_the_kind_number() {
-        let ast = &Ast::new();
+        let ast = &Ast::for_tests();
         use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
         use std::panic::AssertUnwindSafe;
         let opts = SourceFileParseOptions {

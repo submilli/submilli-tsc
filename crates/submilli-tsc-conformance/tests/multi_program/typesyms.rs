@@ -35,6 +35,9 @@ use submilli_tsc::scanner_util::text_bytes;
 use submilli_tsc_conformance::baseline::type_symbol::{
     TestFile, generate_baseline, new_type_writer_walker,
 };
+use submilli_tsc_conformance::go_panic::{
+    EXIT_GO_PANIC, print_go_panic, record_unported, resume_go_panic, unported_report,
+};
 
 const UNPORTED_PREFIX: &str = "unported Go code";
 

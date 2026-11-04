@@ -40,7 +40,7 @@ fn with_bound_file(text: &'static str, body: impl FnOnce(&Program, Node) + Send 
 // Go: printer/namegenerator_test.go:13 TestTempVariable1
 #[test]
 fn temp_variable1() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_temp_variable();
     let name2 = ec.factory().new_temp_variable();
@@ -56,7 +56,7 @@ fn temp_variable1() {
 // Go: printer/namegenerator_test.go:28 TestTempVariable2
 #[test]
 fn temp_variable2() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_temp_variable_ex(AutoGenerateOptions {
         prefix: "A".into(),
@@ -80,7 +80,7 @@ fn temp_variable2() {
 // Go: printer/namegenerator_test.go:49 TestTempVariable3
 #[test]
 fn temp_variable3() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_temp_variable();
 
@@ -95,7 +95,7 @@ fn temp_variable3() {
 // Go: printer/namegenerator_test.go:63 TestTempVariableScoped
 #[test]
 fn temp_variable_scoped() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_temp_variable();
     let name2 = ec.factory().new_temp_variable();
@@ -113,7 +113,7 @@ fn temp_variable_scoped() {
 // Go: printer/namegenerator_test.go:80 TestTempVariableScopedReserved
 #[test]
 fn temp_variable_scoped_reserved() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_temp_variable_ex(AutoGenerateOptions {
         flags: GeneratedIdentifierFlags::RESERVED_IN_NESTED_SCOPES,
@@ -134,7 +134,7 @@ fn temp_variable_scoped_reserved() {
 // Go: printer/namegenerator_test.go:97 TestLoopVariable1
 #[test]
 fn loop_variable1() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_loop_variable();
     let name2 = ec.factory().new_loop_variable();
@@ -150,7 +150,7 @@ fn loop_variable1() {
 // Go: printer/namegenerator_test.go:112 TestLoopVariable2
 #[test]
 fn loop_variable2() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_loop_variable_ex(AutoGenerateOptions {
         prefix: "A".into(),
@@ -174,7 +174,7 @@ fn loop_variable2() {
 // Go: printer/namegenerator_test.go:133 TestLoopVariable3
 #[test]
 fn loop_variable3() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_loop_variable();
 
@@ -189,7 +189,7 @@ fn loop_variable3() {
 // Go: printer/namegenerator_test.go:147 TestLoopVariableScoped
 #[test]
 fn loop_variable_scoped() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_loop_variable();
     let name2 = ec.factory().new_loop_variable();
@@ -207,7 +207,7 @@ fn loop_variable_scoped() {
 // Go: printer/namegenerator_test.go:164 TestUniqueName1
 #[test]
 fn unique_name1() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_unique_name("foo");
     let name2 = ec.factory().new_unique_name("foo");
@@ -223,7 +223,7 @@ fn unique_name1() {
 // Go: printer/namegenerator_test.go:179 TestUniqueName2
 #[test]
 fn unique_name2() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_unique_name("foo");
 
@@ -239,7 +239,7 @@ fn unique_name2() {
 // Go: printer/namegenerator_test.go:194 TestUniqueNameScoped
 #[test]
 fn unique_name_scoped() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_unique_name("foo");
     let name2 = ec.factory().new_unique_name("foo");
@@ -256,7 +256,7 @@ fn unique_name_scoped() {
 // Go: printer/namegenerator_test.go:210 TestUniquePrivateName1
 #[test]
 fn unique_private_name1() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_unique_private_name("#foo");
     let name2 = ec.factory().new_unique_private_name("#foo");
@@ -272,7 +272,7 @@ fn unique_private_name1() {
 // Go: printer/namegenerator_test.go:225 TestUniquePrivateName2
 #[test]
 fn unique_private_name2() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_unique_private_name("#foo");
 
@@ -287,7 +287,7 @@ fn unique_private_name2() {
 // Go: printer/namegenerator_test.go:239 TestUniquePrivateNameScoped
 #[test]
 fn unique_private_name_scoped() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let ec = new_emit_context(ast);
     let name1 = ec.factory().new_unique_private_name("#foo");
     let name2 = ec.factory().new_unique_private_name("#foo");

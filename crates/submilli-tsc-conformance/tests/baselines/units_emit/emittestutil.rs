@@ -30,7 +30,7 @@ pub(crate) fn check_emit(
     // PORT: Go reparses as JSX when `file.LanguageVariant` is JSX; JSX is
     // deleted (R-11), so every file is the standard variant.
     // The reparse is a new file, so it has its own `Ast`.
-    let reparsed = Ast::new();
+    let reparsed = Ast::for_tests();
     let file2 = parse_type_script(&reparsed, &text);
     check_diagnostics_message(&reparsed, file2, "error on reparse: ")
 }

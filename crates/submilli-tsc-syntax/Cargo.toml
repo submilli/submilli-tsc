@@ -17,7 +17,10 @@ xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 [features]
 # Test fixtures that the tests of the crates above use (`publish_built_stores`,
 # `data_chunk_of`, the symbol id counters). Only `[dev-dependencies]` turn it on.
-test-support = []
+test-support = ["submilli-tsc-core/test-support"]
+
+[dev-dependencies]
+submilli-tsc-core = { path = "../submilli-tsc-core", features = ["test-support"] }
 
 [lints]
 workspace = true

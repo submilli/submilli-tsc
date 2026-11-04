@@ -627,7 +627,7 @@ fn deep_clone_node_sanity_check() {
 // between, and the other checks compare values.
 #[test]
 fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let new_diagnostic_with_related = |name: &str| {
         let mut diagnostic = new_compiler_diagnostic(diag::Cannot_find_name_0, args!["x"]);
         diagnostic.add_related_info(Some(new_compiler_diagnostic(
@@ -698,7 +698,7 @@ fn new_ad_hoc_compiler_diagnostic(message: &'static Message) -> Diagnostic {
 // Go: ast/diagnostic_test.go:44 TestDiagnosticsCollectionPreservesDistinctAdHocMessages
 #[test]
 fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let mut collection = DiagnosticsCollection::default();
     static FIRST: Message = Message::new(
         0,
@@ -738,7 +738,7 @@ fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
 // returned pointer; here the stored diagnostic must keep its own file.
 #[test]
 fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let parse = |file_name: &str| {
         parse_source_file(
             ast,
@@ -780,7 +780,7 @@ fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
 // pointer `first`; here `first` is the entry at index 0.
 #[test]
 fn test_external_diagnostic_identity() {
-    let ast = &Ast::new();
+    let ast = &Ast::for_tests();
     let file_name = "/src/file.vue";
     let file = parse_source_file(
         ast,

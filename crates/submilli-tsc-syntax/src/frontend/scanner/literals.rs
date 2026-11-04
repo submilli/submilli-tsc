@@ -1224,7 +1224,7 @@ mod tests {
         names.push("\u{e9}t\u{e9}".to_string());
         names.push("9lives".to_string());
         let stops = ["", " ", "(", "\\u0061", "\u{e9}", "\u{2028}", "-x", "#"];
-        let interner = crate::core::Names::new();
+        let interner = crate::core::Names::for_tests();
         let mut taken = 0;
         for name in &names {
             for stop in stops {

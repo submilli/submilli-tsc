@@ -7,11 +7,29 @@
 //! compiler itself tests or looks up is a constant of the fixed seed list
 //! (`well_known_names!`), which every `Names` starts from, so a test of it
 //! compares ids and needs no owner.
+//!
+//! A source chooses the texts it interns, and so which of them collide in a
+//! hash and how far apart their ids are. So both hashes are keyed with the
+//! program's keys (D-069): the text hash that finds an id is SipHash-1-3
+//! under the program's `KeyedState`, and the table hash of a name
+//! (`Name::table_hash`) a strongly universal hash of its sequence number
+//! under a `TableKey` derived from it. Neither reaches output: no map here
+//! is walked, and a symbol table keeps its entries in insertion order.
+//!
+//! The interner charges the program's `Budget` for each new name
+//! (`Bound::NameCount`), and a name it does not know latches an internal
+//! error there: both end the program at its boundary, which publishes
+//! nothing that the empty text they answer reached.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
+use std::rc::Rc;
+
+use submilli_tsc_core::budget::{Bound, Budget};
+use submilli_tsc_core::failure::InternalError;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedState};
 
 /// A symbol name and symbol table key (Go `string`). `Names` stores each
 /// distinct text once, so equal texts have equal ids and `==` compares ids. The
@@ -43,16 +61,32 @@ impl Name {
         *self == Name::DEFAULT
     }
 
-    /// The hash that a symbol table keeps a name by. Table order does not
-    /// depend on it: an entry stays where it was inserted.
+    /// The hash that a symbol table keeps a name by, under the program's
+    /// `key`. Table order does not depend on it: an entry stays where it was
+    /// inserted.
     // The sequence number, not the id: the id's low bit is the internal bit.
-    // Two rounds, because a source chooses which names it interns: the low bits
-    // of one product, which pick the index slot, depend only on the low bits of
-    // the number, so names 1024 apart would all start at one slot.
+    // A source chooses which names it interns, and fillers between them how
+    // far apart their numbers are, so the hash is keyed: Dietzfelbinger's
+    // multiply-add-shift, `(a * seq + b) mod 2^64` shifted right by 32 with
+    // `a` and `b` random 64-bit keys, is strongly universal on the 32 bits it
+    // gives for any number below 2^33 (a sequence number is below 2^31): the
+    // values of two names are a uniform pair over a draw of the keys. So are
+    // any functions of each, and two names collide in the slot bits of the
+    // index or the top bits of `Table::filter` with the probability of a fair
+    // draw, whichever numbers a source picks. For one draw, an arithmetic
+    // progression of numbers maps to a lattice, whose low bits can repeat
+    // (a stride of 3 filled 166 of 1,024 slots with 512 names), so a
+    // bijection of 32 bits, the two rounds of the base's table hash, mixes
+    // the value; it keeps the pairs uniform.
     #[inline]
-    pub(crate) fn table_hash(&self) -> u32 {
+    pub(crate) fn table_hash(&self, key: TableKey) -> u32 {
         const K: u32 = 0x9E37_79B9;
-        let hash = (self.0 >> 1).wrapping_mul(K);
+        let product = u64::from(self.0 >> 1)
+            .wrapping_mul(key.multiplier)
+            .wrapping_add(key.addend);
+        // The shift leaves 32 bits, so the conversion cannot fail.
+        let hash = u32::try_from(product >> 32).unwrap_or_default();
+        let hash = (hash ^ (hash >> 16)).wrapping_mul(K);
         let hash = (hash ^ (hash >> 15)).wrapping_mul(K);
         hash ^ (hash >> 16)
     }
@@ -70,6 +104,34 @@ impl Name {
     #[must_use]
     pub fn from_id(id: u32) -> Name {
         Name(id)
+    }
+}
+
+/// The key of the symbol table hash of one program (`Name::table_hash`),
+/// derived from the program's `KeyedState`, so every symbol arena of the
+/// program, which take it from its `Names`, indexes a table alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableKey {
+    multiplier: u64,
+    addend: u64,
+}
+
+impl TableKey {
+    /// The key that `keys` gives.
+    #[must_use]
+    pub fn new(keys: &KeyedState) -> Self {
+        TableKey {
+            multiplier: keys.derive(0),
+            addend: keys.derive(1),
+        }
+    }
+
+    /// The key of `KeyedState::for_tests`, for a test's symbol arena that has
+    /// no `Names` at hand.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_tests() -> Self {
+        Self::new(&KeyedState::for_tests())
     }
 }
 
@@ -220,15 +282,13 @@ impl Hasher for HashIsKey {
     }
 }
 
-/// The ids of the texts of one `Names`, by the `hash_text` hash of the text.
-#[derive(Default)]
+/// The ids of the texts of one `Names`, by the `Names::hash_text` hash of the
+/// text.
 struct TextIds {
     ids: HashMap<u64, u32, BuildHasherDefault<HashIsKey>>,
-    /// Texts whose hash another text in `ids` already has. This map has a hash
-    /// of its own, with a key: a source can choose texts of one Fx hash, which
-    /// would all share a chain here. Nothing walks it, so the key reaches no
-    /// output.
-    collisions: HashMap<Box<str>, u32>,
+    /// Texts whose hash another text in `ids` already has, by text, under the
+    /// same keys. Nothing walks it, so the keys reach no output.
+    collisions: KeyedHashMap<Box<str>, u32>,
 }
 
 /// The texts of ids of one chunk (`Names::chunks`).
@@ -248,28 +308,53 @@ pub struct Names {
     /// The ids by text. No method holds a borrow past its return, so its
     /// `try_borrow`s cannot fail.
     ids: RefCell<TextIds>,
-}
-
-impl Default for Names {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// The program's hash keys: the text hash, and the table key from them.
+    keys: KeyedState,
+    table_key: TableKey,
+    /// The program's budget, which the `Ast` shares.
+    budget: Rc<Budget>,
 }
 
 impl Names {
     /// The interner of a new `Ast`, with the seed list at the ids of its
-    /// constants.
+    /// constants, hashing under `keys` and charging `budget`.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(keys: KeyedState, budget: Rc<Budget>) -> Self {
         let names = Names {
             chunks: [const { OnceCell::new() }; CHUNKS],
             next: Cell::new(1),
-            ids: RefCell::default(),
+            ids: RefCell::new(TextIds {
+                ids: HashMap::default(),
+                collisions: KeyedHashMap::with_hasher(keys.clone()),
+            }),
+            table_key: TableKey::new(&keys),
+            keys,
+            budget,
         };
         for text in SEED {
             names.intern(text);
         }
         names
+    }
+
+    /// An interner with the fixed keys of `KeyedState::for_tests` and a budget
+    /// of the product's limits, for a test that needs no program.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_tests() -> Self {
+        Self::new(KeyedState::for_tests(), Rc::default())
+    }
+
+    /// The key of the program's symbol tables.
+    #[must_use]
+    pub fn table_key(&self) -> TableKey {
+        self.table_key
+    }
+
+    /// The program's budget.
+    #[must_use]
+    pub fn budget(&self) -> &Budget {
+        &self.budget
     }
 
     /// The next sequence number: one more than the texts this table holds,
@@ -285,7 +370,7 @@ impl Names {
         if text.is_empty() {
             return Name::default();
         }
-        self.intern_hashed(text, hash_text(text))
+        self.intern_hashed(text, self.hash_text(text))
     }
 
     /// The name of `text` if some `intern` made it, and no new name. A lookup by
@@ -297,12 +382,13 @@ impl Names {
         if text.is_empty() {
             return Some(Name::default());
         }
-        self.find_hashed(text, hash_text(text))
+        self.find_hashed(text, self.hash_text(text))
     }
 
-    /// The text of `name`, which lives as long as this `Names`.
-    // The `expect` is the base's, for a name of another `Names` past the end of
-    // this one (`docs/architecture.md`, "A new failure mode"): SAF-002 owns it.
+    /// The text of `name`, which lives as long as this `Names`. A name that
+    /// this `Names` did not give, from another `Ast` past the end of this one
+    /// (`docs/architecture.md`, "A new failure mode"), is a broken invariant:
+    /// it latches an internal error in the program's budget and reads as "".
     #[inline]
     #[must_use]
     pub fn text(&self, name: &Name) -> &str {
@@ -310,7 +396,22 @@ impl Names {
         if seq == 0 {
             return "";
         }
-        self.stored(seq).expect("unknown name id")
+        match self.stored(seq) {
+            Some(text) => text,
+            None => self.unknown_name(*name),
+        }
+    }
+
+    /// `text` of a name that has no text here. Out of line, so the read
+    /// stays one compare.
+    #[cold]
+    #[inline(never)]
+    fn unknown_name(&self, name: Name) -> &'static str {
+        let _ = self.budget.fail(InternalError::new(format!(
+            "Names::text: unknown name id {}: no name of this program has it",
+            name.0
+        )));
+        ""
     }
 
     /// `text` of `intern` of `text`: a copy that lives as long as this `Names`.
@@ -349,14 +450,18 @@ impl Names {
     }
 
     /// Adds `text`, whose hash is `hash` and which `find_hashed` did not find.
+    /// Past the program's limit of names (`Bound::NameCount`) the limit
+    /// latches, and the program fails at its boundary; the name is still
+    /// given while the id space lasts, so the work that goes on until the
+    /// boundary reads consistent texts. Past the id space, which the
+    /// product's limit is, `text` reads as "" and nothing is added: an id
+    /// would lose its top bit.
     fn insert(&self, text: &str, hash: u64) -> Name {
         let seq = self.next.get();
-        // `next` stays at most `SEQ_LIMIT`, and the `expect` is the base's
-        // limit: SAF-002 owns it, with "too many file ids".
-        let next = seq
-            .checked_add(1)
-            .filter(|&next| next <= SEQ_LIMIT)
-            .expect("name id overflow");
+        let _ = self.budget.check(Bound::NameCount, u64::from(seq));
+        let Some(next) = seq.checked_add(1).filter(|&next| next <= SEQ_LIMIT) else {
+            return Name::default();
+        };
         self.next.set(next);
         let internal = text.starts_with(crate::ast::INTERNAL_SYMBOL_NAME_PREFIX);
         let name = Name(id_of(seq, internal));
@@ -384,12 +489,12 @@ impl Names {
     }
 }
 
-/// Fx hash of `text`.
-#[inline]
-fn hash_text(text: &str) -> u64 {
-    let mut hasher = rustc_hash::FxHasher::default();
-    hasher.write(text.as_bytes());
-    hasher.finish()
+impl Names {
+    /// The keyed hash of `text` (SipHash-1-3 under the program's keys).
+    #[inline]
+    fn hash_text(&self, text: &str) -> u64 {
+        self.keys.hash_one(text)
+    }
 }
 
 /// Chunk and slot of sequence number `seq`.
@@ -411,7 +516,7 @@ mod tests {
     /// `Names`, with the internal bit of the text.
     #[test]
     fn seed_constants_are_the_names_of_their_texts() {
-        let names = Names::new();
+        let names = Names::for_tests();
         for (name, text) in [
             (Name::DEFAULT, "default"),
             (Name::EXPORT_EQUALS, "export="),
@@ -442,7 +547,7 @@ mod tests {
     /// starts past the seed list.
     #[test]
     fn a_text_has_one_name() {
-        let names = Names::new();
+        let names = Names::for_tests();
         assert_eq!(names.intern(""), Name::default());
         assert_eq!(names.text(&Name::default()), "");
         assert!(names.intern("").is_empty());
@@ -462,7 +567,7 @@ mod tests {
     /// borrow from `text` stays good.
     #[test]
     fn a_text_stays_where_it_is_across_chunks() {
-        let names = Names::new();
+        let names = Names::for_tests();
         let first = names.intern("first");
         let held = names.text(&first);
         let count = FIRST_CHUNK * 7;
@@ -502,7 +607,7 @@ mod tests {
     /// Two texts with one hash are two names: the second goes to `collisions`.
     #[test]
     fn texts_of_one_hash_keep_their_names() {
-        let names = Names::new();
+        let names = Names::for_tests();
         let first = names.intern_hashed("first", 7);
         let second = names.intern_hashed("second", 7);
         let third = names.intern_hashed("third", 7);
@@ -518,7 +623,7 @@ mod tests {
     /// another one, and an id past the end is no text.
     #[test]
     fn each_names_gives_ids_of_its_own() {
-        let (one, other) = (Names::new(), Names::new());
+        let (one, other) = (Names::for_tests(), Names::for_tests());
         let in_one = one.intern("a");
         let _ = other.intern("b");
         let in_other = other.intern("a");
@@ -527,19 +632,99 @@ mod tests {
         assert_eq!(one.stored(in_other.id() >> 1), None);
     }
 
-    /// The sequence numbers stop where `seq << 1 | 1` still fits an id.
+    /// The sequence numbers stop where `seq << 1 | 1` still fits an id: the
+    /// product's limit of names is the last sequence number, and a text past it
+    /// latches the limit, reads as "" and adds nothing. (A name at the last
+    /// number would make its chunk of 2^31 texts, so the test starts past it;
+    /// `a_lower_limit_stops_the_names_there` gives the last name.)
     #[test]
-    #[should_panic(expected = "name id overflow")]
     fn the_last_sequence_number_is_the_limit() {
-        let names = Names::new();
+        assert_eq!(
+            submilli_tsc_core::budget::limits::MAX_NAMES,
+            u64::from(SEQ_LIMIT - 1)
+        );
+        let names = Names::for_tests();
+        let last = names.intern("theLast");
         names.next.set(SEQ_LIMIT);
-        let _ = names.intern("oneTooMany");
+        assert_eq!(names.budget().failure(), None);
+        assert_eq!(names.intern("oneTooMany"), Name::default());
+        assert_eq!(names.next.get(), SEQ_LIMIT);
+        assert_eq!(names.find("oneTooMany"), None);
+        let failure = names.budget().failure().cloned();
+        let limit = submilli_tsc_core::failure::LimitExceeded::new(
+            submilli_tsc_core::failure::LimitReason::Bound {
+                bound: Bound::NameCount,
+                max: submilli_tsc_core::budget::limits::MAX_NAMES,
+            },
+        );
+        assert_eq!(failure, Some(limit.into()));
+        // A text interned before still has its name.
+        assert_eq!(names.intern("theLast"), last);
+    }
+
+    /// A program's limit of names below the id space latches at the first
+    /// name past it, and the names go on, so the texts stay consistent.
+    #[test]
+    fn a_lower_limit_latches_and_the_names_go_on() {
+        use submilli_tsc_core::budget::Limits;
+        let max = u64::try_from(SEED.len()).unwrap() + 2;
+        let budget = Rc::new(Budget::with_limits(
+            Limits::PRODUCT.with_bound(Bound::NameCount, max),
+        ));
+        let names = Names::new(KeyedState::for_tests(), budget);
+        let one = names.intern("one");
+        let two = names.intern("two");
+        assert_eq!(u64::from(two.id() >> 1), max, "the last name at the limit");
+        assert_eq!(names.budget().failure(), None);
+        let three = names.intern("three");
+        let limit = submilli_tsc_core::failure::LimitExceeded::new(
+            submilli_tsc_core::failure::LimitReason::Bound {
+                bound: Bound::NameCount,
+                max,
+            },
+        );
+        assert_eq!(names.budget().failure(), Some(&limit.into()));
+        assert_eq!(names.text(&three), "three");
+        assert_ne!(names.intern("four"), three);
+        assert_eq!((names.text(&one), names.text(&two)), ("one", "two"));
+    }
+
+    /// A name past the end of this `Names` reads as "" and latches an internal
+    /// error, where the base panicked.
+    #[test]
+    fn an_unknown_name_latches_an_internal_error() {
+        let (one, other) = (Names::for_tests(), Names::for_tests());
+        for i in 0..10 {
+            let _ = other.intern(&format!("n{i}"));
+        }
+        let foreign = other.intern("past");
+        assert_eq!(one.budget().failure(), None);
+        assert_eq!(one.text(&foreign), "");
+        let Some(submilli_tsc_core::failure::Fatal::Internal(error)) = one.budget().failure()
+        else {
+            panic!("no internal error: {:?}", one.budget().failure());
+        };
+        assert!(
+            error
+                .message()
+                .contains(&format!("unknown name id {}", foreign.id()))
+        );
+    }
+
+    /// Two programs hash a text under keys of their own.
+    #[test]
+    fn programs_hash_under_their_own_keys() {
+        let one = Names::new(KeyedState::from_entropy().unwrap(), Rc::default());
+        let other = Names::new(KeyedState::from_entropy().unwrap(), Rc::default());
+        assert_ne!(one.hash_text("a"), other.hash_text("a"));
+        assert_ne!(one.table_key(), other.table_key());
+        assert_eq!(one.intern("a"), other.intern("a"));
     }
 
     /// `find` gives what `intern` made and makes nothing.
     #[test]
     fn find_adds_no_name() {
-        let names = Names::new();
+        let names = Names::for_tests();
         let next = names.next.get();
         assert_eq!(names.find("neverInterned"), None);
         assert_eq!(names.next.get(), next);
@@ -552,7 +737,7 @@ mod tests {
     /// `stored_text` keeps one copy of a text.
     #[test]
     fn a_stored_text_is_kept_once() {
-        let names = Names::new();
+        let names = Names::for_tests();
         let held = names.stored_text("12345");
         assert!(std::ptr::eq(
             held,
@@ -565,10 +750,15 @@ mod tests {
     /// than half of the slots of a table of twice their number.
     #[test]
     fn table_hashes_spread_over_the_index() {
-        let names = Names::new();
+        let names = Names::for_tests();
         for prefix in ["", crate::ast::INTERNAL_SYMBOL_NAME_PREFIX] {
             let slots: rustc_hash::FxHashSet<u32> = (0..512)
-                .map(|i| names.intern(&format!("{prefix}x{i}")).table_hash() & 1023)
+                .map(|i| {
+                    names
+                        .intern(&format!("{prefix}x{i}"))
+                        .table_hash(names.table_key())
+                        & 1023
+                })
                 .collect();
             assert!(slots.len() > 256, "{prefix:?}: {}", slots.len());
         }
@@ -582,9 +772,10 @@ mod tests {
         let strides = (0..20)
             .map(|shift| 1u32 << shift)
             .chain([3, 377, 987, 4181, 46368, 0x101, 0x10001]);
+        let key = TableKey::for_tests();
         for stride in strides {
             let hashes: Vec<u32> = (0..512)
-                .map(|i| Name::from_id((41 + i * stride) << 1).table_hash())
+                .map(|i| Name::from_id((41 + i * stride) << 1).table_hash(key))
                 .collect();
             let slots: rustc_hash::FxHashSet<u32> = hashes.iter().map(|hash| hash & 1023).collect();
             assert!(slots.len() > 256, "stride {stride}: {}", slots.len());
@@ -597,7 +788,7 @@ mod tests {
     /// a quoted name.
     #[test]
     fn an_external_module_has_a_quoted_name() {
-        let ast = crate::ast::Ast::new();
+        let ast = crate::ast::Ast::for_tests();
         let module = |text: &str| crate::core::Symbol {
             flags: crate::flags::SymbolFlags::VALUE_MODULE,
             name: ast.names.intern(text),

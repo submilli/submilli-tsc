@@ -13,6 +13,10 @@ submilli-tsc-checker = { path = "../submilli-tsc-checker" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 
+[dev-dependencies]
+# `Names::next_sequence` for the boundary's tests.
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
+
 [features]
 # Go build tag `noembed`, as in Go's release builds and npm packages: the
 # lib files are not in the binary. The binary reads them from its own
