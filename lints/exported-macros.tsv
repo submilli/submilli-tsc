@@ -1,0 +1,11 @@
+# The exported macros of the production crates (scripts/safety-ratchet.sh,
+# lints/README.md): Clippy does not lint another crate's macro expansion,
+# so each body's panic-capable operations are counted from the source.
+# The count may not rise; a changed digest is a body to review. Written by
+# `scripts/safety-ratchet.sh update`.
+# macro	file	sites	digest
+submilli-tsc-core::flag_set	crates/submilli-tsc-core/src/flags_macros.rs	1	61a4b2a7f3fe434f
+submilli-tsc-core::go_assert	crates/submilli-tsc-core/src/debug.rs	0	90151e67852c228d
+submilli-tsc-core::int_enum	crates/submilli-tsc-core/src/flags_macros.rs	1	2e9d4e762991cc43
+submilli-tsc-core::unported	crates/submilli-tsc-core/src/panic_value.rs	1	a7b4975ce3b4dc1c
+submilli-tsc-syntax::args	crates/submilli-tsc-syntax/src/core.rs	0	c8e158e1aa156fdf

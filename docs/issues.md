@@ -4,35 +4,6 @@ Defects found outside the current issue's scope. Each entry: ID, minimal
 repro, observed behavior, the pin's behavior, owning issue. The issue that
 fixes an entry removes it in the same change. IDs are never reused.
 
-## I-002 — Clippy does not lint the `baselines` test target
-
-- Repro: `cargo clippy --locked -p submilli-tsc-conformance --test baselines -- -D warnings`
-  (2026-10-28, `655a2331`; the target was `-p submilli-tsc --test go_baselines`
-  until ARC-007 moved it to the harness crate and renamed it).
-- Observed: 87 errors in the harness: 41 in `units_platform/tspath.rs`, the
-  rest in other `units_platform` files, `project_lsp`, `tsctests`,
-  `tsoptions`, `support/iovfs.rs`, `units_emit/ls_tests.rs`,
-  `compiler_runner/harness.rs` and `compiler_runner/child.rs` (two). After
-  DEL-001 (2026-10-28), which deleted `project_lsp`, `ls_tests.rs` and the
-  content mapper tests of `tsoptions`: 67, in `units_platform` (57),
-  `tsctests` (6), `compiler_runner` (3) and `support/iovfs.rs` (1). After
-  DEL-003 (2026-10-29), which deleted the emit tests and most `tsctests`
-  inputs: 61, in `units_platform` (57), `compiler_runner` (3) and
-  `support/iovfs.rs` (1). After DEL-004 (2026-10-29), which deleted the
-  fswatch, watch manager and tracing tests and the tsc runner: 58, in
-  `units_platform` (54), `compiler_runner` (3) and `support/iovfs.rs` (1);
-  the files DEL-004 adds or edits add none. The `clippy` stage of
-  `scripts/check.sh` runs `--workspace --all-targets`, which skips the
-  target because it is `test = false` (as the old CI did), so no gate sees
-  them. Found by FND-002, whose harness edits add none.
-  The `soak` target of ARC-005 includes the same harness files and is
-  `test = false` too: `--test soak` gives 3 errors, all in those files
-  (`compiler_runner/child.rs` two, `support/iovfs.rs` one), none in `soak.rs`.
-- Pin behavior: not applicable (test code).
-- Owner: SAF-001, which brings the lint ratchet and decides how test code is
-  linted; most of the affected files are deleted earlier with their
-  subsystems (DEL-001, DEL-003, DEL-004).
-
 ## I-003 — A build info diagnostic with a negative position panics
 
 - Repro: a valid `.tsbuildinfo` of an incremental project whose

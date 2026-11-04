@@ -1,0 +1,7 @@
+# The exported macros of the production crates (scripts/safety-ratchet.sh,
+# lints/README.md): Clippy does not lint another crate's macro expansion,
+# so each body's panic-capable operations are counted from the source.
+# The count may not rise; a changed digest is a body to review. Written by
+# `scripts/safety-ratchet.sh update`.
+# macro	file	sites	digest
+.::first_of	src/macros.rs	1	64f6ca7ab6229647

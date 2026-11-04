@@ -1,0 +1,10 @@
+# Self-test of the production gate (lints/README.md): one violation per
+# family. Not a workspace member: it exists to be rejected, and
+# scripts/check.sh fails if it is accepted or a marked message is missing.
+[package]
+name = "production-gate-violations"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]

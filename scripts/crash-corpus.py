@@ -1,0 +1,808 @@
+#!/usr/bin/env python3
+"""The adversarial crash corpus (D-016, SAF-001; lints/README.md "Crash corpus").
+
+Generates adversarial inputs (submilli-tsc2's shapes, the 2026-10-24
+research inputs and the deep shapes SAF-003 names), runs each through the
+release CLI (`submilli-tsc check`) in a child process with a CPU-time and a
+resident-memory limit, and compares the outcomes with lints/known-crashes.tsv.
+Every shape that does not end normally must be listed there with its outcome;
+the list may only shrink: a listed shape that now ends normally, or a line
+that HEAD's copy lacks, fails the check.
+
+    scripts/crash-corpus.py check [--binary PATH]   # the gate
+    scripts/crash-corpus.py run [--shape NAME]...   # print outcomes only
+    scripts/crash-corpus.py update                  # rewrite the list (only shrinks)
+    scripts/crash-corpus.py write DIR [--shape NAME]...   # write the inputs
+    scripts/crash-corpus.py selftest                # classification and comparison
+
+Outcomes: `ok` (exit 0 or 1, within the CPU and memory limits: the check
+completed, with or without errors), `unread` (exit 0 or 1 with TS6053 or a
+TS5xxx option error: the CLI checked nothing), `slow` (above the slow line, instructions
+on macOS and CPU seconds elsewhere, or killed at the CPU limit), `hang` (killed by the wall guard), `memory`
+(resident memory above the limit), `panic` (a panic message, whatever the exit status),
+`internal` (exit 3 without one), `stack-overflow` (abort after Rust's stack
+overflow message), `signal-N` (any other signal) and `exit-N` (any other
+exit status), `unmeasured` (macOS could not read the counters). The
+evidence column is the same on every run: a panic or
+overflow message, or the limit that was passed.
+"""
+
+import argparse
+import ctypes
+import hashlib
+import json
+import concurrent.futures
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+KNOWN = "lints/known-crashes.tsv"
+# Outcomes that only exceed a limit. A listed shape may move between them,
+# or from one of them to `ok`; a move to any other outcome (a crash) is worse,
+# and the list does not take it.
+RESOURCE = {"slow", "memory", "hang"}
+CANARY = "canary-type-error"
+
+# Per child process (work item SAF-001 has the measures). A shape is `slow`
+# above the slow line: SLOW_INSTRUCTIONS instructions retired on macOS,
+# which a performance and an efficiency core count alike (CPU time differs
+# up to 5.7x between them), and SLOW_SECONDS of CPU elsewhere. Normal
+# shapes retire at most 19.4 G and slow ones at least 134 G, so the line
+# sits in the widest gap, 2.6x from both sides. The child is killed at
+# CPU_SECONDS (also `slow`: that limit only bounds the cost of the run, and
+# lets class-chain reach the memory limit first on an efficiency core). The
+# wall guard catches a child that waits instead of computing (`hang`). The
+# memory limit counts resident bytes, sampled while the child runs and read
+# from its rusage at the end; normal shapes peak at 232 MiB.
+SLOW_SECONDS = 3.0
+SLOW_INSTRUCTIONS = 50_000_000_000
+CPU_SECONDS = 40
+WALL_SECONDS = 300
+MEMORY_BYTES = 2 << 30
+POLL_SECONDS = 0.05
+JOBS = max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def nest(prefix, open_, inner, close, suffix, depth):
+    return prefix + open_ * depth + inner + close * depth + suffix
+
+
+def chain(head, link, count, tail):
+    return head + link * count + tail
+
+
+def numbered(count, item):
+    return "".join(item(index) for index in range(count))
+
+
+def string_literal_union(members):
+    return "type T =\n" + numbered(members, lambda i: f'  | "m{i}"\n') + ';\nconst t: T = "m0";\n'
+
+
+def narrowing_chain(steps):
+    text = "type U =\n" + numbered(steps, lambda i: f'  | {{ k: "k{i}"; v{i}: number }}\n')
+    text += ";\nfunction f(u: U): number {\n"
+    text += numbered(steps, lambda i: f'  if (u.k === "k{i}") {{\n    return u.v{i};\n  }}\n')
+    return text + "  return 0;\n}\n"
+
+
+def object_literal_keys(keys):
+    return "const o = {\n" + numbered(keys, lambda i: f"  k{i}: {i},\n") + "};\n"
+
+
+def class_chain(classes):
+    text = "class C0 {\n  m0(): number {\n    return 0;\n  }\n}\n"
+    return text + numbered(
+        classes - 1,
+        lambda i: f"class C{i + 1} extends C{i} {{\n  m{i + 1}(): number {{\n    return this.m{i}();\n  }}\n}}\n",
+    )
+
+
+def huge_numbers():
+    digits, hexa = "9" * 10_000, "f" * 10_000
+    return "".join(
+        [
+            f"const a = {digits};\n",
+            f"const b = 0.{digits}e-400;\n",
+            f"const c = 1e{digits};\n",
+            f"const d = 0x{hexa};\n",
+            f"const e = 0b{'1' * 10_000};\n",
+            f"const f = 0o{'7' * 10_000};\n",
+            f"const g = {digits}n;\n",
+            f"const g2 = 0x{hexa}n;\n",
+            "const h = 1_000_000.000_001e1_0;\n",
+            "const i = 1__0 + 1_ + 0x_1 + 0_1 + 08.5 + 09e1 + 01n + 1.5n + 1e3n;\n",
+            "const j = 1e + 0x + 0b2 + 0o8 + 1..toString() + .5 + 5.;\n",
+        ]
+    )
+
+
+LONE_SURROGATE_ESCAPES = (
+    'const a = "\\uD800";\n'
+    'const b = "\\uDC00\\uD800";\n'
+    'const c = "\\u{D800}\\u{DFFF}";\n'
+    "const d = `\\uD83E${a}\\uDD80`;\n"
+    "const e = tag`\\uD800${b}\\u{DC00}`;\n"
+    "type T = `\\uDBFF`;\n"
+    "const f = /\\uD800/u;\n"
+    "const \\uD800 = 1;\n"
+    "const g\\u{DC00} = 2;\n"
+    'const h = { "\\uD800": 1, ["\\uDC00"]: 2 };\n'
+)
+
+BYTE_ORDER_MARKS = (
+    "const\ufeffa\ufeff=\ufeff1;\n"
+    'const b = "b\ufeff\ufeff";\n'
+    "// \ufeff in a comment\n"
+    "const c = `c\ufeff${a}c\ufeff`;\n"
+    "const d\ufeffe = 2;\n"
+    "\ufeff\ufeff\ufeff\n"
+)
+
+NUL_BYTES = (
+    "const a = 1;\0\n"
+    'const b = "\0";\n'
+    "const c = `\0${a}\0`;\n"
+    "// \0 in a comment\n"
+    "/* \0 */\n"
+    "const d = /\0/;\n"
+    "const\0e = 2;\n"
+    "\0\0\0\n"
+)
+
+# Raw bytes: the CLI reads the file, so the input boundary sees them as they
+# are (submilli-tsc2 could only pass their lossy decoding).
+INVALID_UTF8 = (
+    b"const a\xff = 1;\nconst b = \"\xc3\x28\";\n// \xe2\x82\n"
+    b"const c = `\xf0\x28\x8c\xbc`;\n\xed\xa0\x80\xed\xb0\x80\nconst d = 2;\xc0\xaf\n"
+)
+
+# A UTF-16 file (the pin's reader decodes a UTF-16 byte order mark) whose
+# string holds a lone high surrogate and whose identifier a lone low one.
+UTF16_LONE_SURROGATE = (
+    b"\xff\xfe"
+    + 'const a = "'.encode("utf-16-le")
+    + b"\x00\xd8"
+    + '";\nconst b'.encode("utf-16-le")
+    + b"\x00\xdc"
+    + " = 1;\n".encode("utf-16-le")
+)
+
+MALFORMED_REGEXES = (
+    "const a = /(/;\n"
+    "const b = /[/;\n"
+    "const c = /a/gg;\n"
+    "const d = /\\u{110000}/u;\n"
+    "const e = /(?<n>a)(?<n>b)/;\n"
+    "const f = /[a-/v;\n"
+    "const g = /a{2,1}/;\n"
+    "const h = /\\p{Nope}/u;\n"
+    "const i = /(?<=a/;\n"
+    "const j = /abc\n"
+    "const k = 1 / 2 / /3/ / 4;\n"
+    "const l = /[\\]/;\n"
+    "const m = /a/xyz;\n"
+    "const n = /((((((((((a))))))))))\\11/;\n"
+)
+
+UNTERMINATED_TEMPLATE = "const a = `abc ${ x ${ `def ${ y\nconst b = `${`${`${`\nconst c = tag`\\u{` + `\\x` + `${\n"
+
+SELF_REFERENCE = (
+    "type A = A;\n"
+    "type B<T> = B<B<T>>;\n"
+    'type C = { c: C }["c"];\n'
+    "interface I extends I {}\n"
+    "interface J extends K {}\n"
+    "interface K extends J {}\n"
+    "class D extends D {}\n"
+    "let x = x;\n"
+    "const f = (): typeof f => f;\n"
+    "const g = () => g();\n"
+    "type E = typeof e;\n"
+    "const e: E = e;\n"
+)
+
+EXCLUDED_SYNTAX = (
+    "enum E { A, B = A + 1 }\n"
+    "namespace N { export const n = 1; }\n"
+    "declare global { interface Window {} }\n"
+    "@decorator class C { @field f = 1; m(@param p: number) {} }\n"
+    'import fs = require("fs");\n'
+    'const r = require("r");\n'
+    "export = N;\n"
+    "var v = 1;\n"
+    "delete v;\n"
+    "function* gen() { yield 1; yield* gen(); }\n"
+    "async function af() { await 1; for await (const x of gen()) {} }\n"
+    "async function* ag() { yield 1; }\n"
+    "{ using r = resource(); }\n"
+    "async function au() { await using r = resource(); }\n"
+    "function over(a: string): void;\n"
+    "function over(a: number): void;\n"
+    "function over(a: unknown) {}\n"
+    "interface S { [k: symbol]: number; [t: `x${string}`]: number }\n"
+    "const sym = Symbol();\n"
+    'eval("1");\n'
+    'import("./m");\n'
+    "let j: ?number;\n"
+)
+
+
+def single(text):
+    return {"input.ts": text.encode() if isinstance(text, str) else text}
+
+
+def shapes():
+    """Every shape: name to {file name: bytes}. Sizes are the sources'."""
+    table = {
+        # submilli-tsc2 crates/conformance/src/adversarial.rs (from the
+        # 2026-10-24 research note, section 5, at its sizes).
+        "deep-parentheses": single(nest("x = ", "(", "1", ")", ";\n", 20_000)),
+        "deep-arrays": single(nest("x = ", "[", "1", "]", ";\n", 20_000)),
+        "deep-array-literal-8000": single(nest("x = ", "[", "", "]", ";\n", 8_000)),
+        "deep-array-type": single(nest("type T = ", "Array<", "number", ">", ";\n", 5_000)),
+        "deep-if": single(nest("", "if (a) {\n", "f();\n", "}\n", "", 5_000)),
+        "deep-functions": single(nest("", "function f() {\n", "", "}\n", "", 5_000)),
+        "plus-chain": single(chain("x = a", " + a", 50_000, ";\n")),
+        "optional-chain-2000": single(chain("x = a", "?.a", 2_000, ";\n")),
+        "logical-chain-20000": single(chain("x = a", " && a", 20_000, ";\n")),
+        "optional-chain-8000": single(chain("x = a", "?.a", 8_000, ";\n")),
+        "string-literal-union": single(string_literal_union(20_000)),
+        "narrowing-chain": single(narrowing_chain(3_000)),
+        "object-literal-keys": single(object_literal_keys(100_000)),
+        "class-chain": single(class_chain(3_000)),
+        "long-identifier": single(f"const {'a' * (1 << 20)} = 1;\n"),
+        "long-string": single('const s = "' + "ab\\n" * ((2 << 20) // 4) + '";\n'),
+        "long-comment": single(f"/* {'* / ' * ((2 << 20) // 8)} */\nconst x = 1;\n// {'/' * ((2 << 20) // 2)}\n"),
+        "many-diagnostics": single(")" * 2_000),
+        "lone-surrogate-escapes": single(LONE_SURROGATE_ESCAPES),
+        "byte-order-marks": single(BYTE_ORDER_MARKS),
+        "nul-bytes": single(NUL_BYTES),
+        "invalid-utf8": single(INVALID_UTF8),
+        "huge-numbers": single(huge_numbers()),
+        "bigint-at-bound": single(f"const n = 0b{'1' * (1 << 16)}n;\n"),
+        "bigint-past-bound": single(f"const n = 0b{'1' * ((1 << 16) + 1)}n;\n"),
+        "malformed-regexes": single(MALFORMED_REGEXES),
+        "unterminated-template": single(UNTERMINATED_TEMPLATE),
+        "self-reference": single(SELF_REFERENCE),
+        "excluded-syntax": single(EXCLUDED_SYNTAX),
+        "excluded-syntax-script": single("with (a) {\n  b;\n}\n"),
+        "documentation-capability-bindings": single(
+            "/** @capability c {\n" + "a,\n" * 20_000 + "}\n */\nfunction f() {}\n"
+        ),
+        "import-cycle": {
+            "a.ts": b'import { b } from "./b";\nexport const a = () => b();\n',
+            "b.ts": b'import { c } from "./c";\nexport const b = () => c();\n',
+            "c.ts": b'import { a } from "./a";\nexport const c = () => a();\n',
+        },
+        # The 2026-10-24 research note's scaling series (section 5): the
+        # cubic nested array literal and optional chain at every size it
+        # measured (8,000 above).
+        "deep-array-literal-1000": single(nest("x = ", "[", "", "]", ";\n", 1_000)),
+        "deep-array-literal-2000": single(nest("x = ", "[", "", "]", ";\n", 2_000)),
+        "deep-array-literal-4000": single(nest("x = ", "[", "", "]", ";\n", 4_000)),
+        "optional-chain-1000": single(chain("x = a", "?.a", 1_000, ";\n")),
+        "optional-chain-4000": single(chain("x = a", "?.a", 4_000, ";\n")),
+        # SAF-003's named shapes (docs/plan.md): 20,000 deep.
+        "deep-arrows": single(nest("x = ", "() => ", "1", "", ";\n", 20_000)),
+        "deep-type-literals": single(nest("type T = ", "{ a: ", "number", " }", ";\n", 20_000)),
+        "deep-conditional-types": single(nest("type T<X> = ", "X extends 0 ? ", "1", " : 0", ";\n", 20_000)),
+        "utf16-lone-surrogate": single(UTF16_LONE_SURROGATE),
+        # Proves the run checked its input: it must end `ok` with TS2322.
+        CANARY: single('const x: number = "s";\n'),
+    }
+    return dict(sorted(table.items()))
+
+
+def write_shape(directory, files):
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name, content in files.items():
+        path = directory / name
+        path.write_bytes(content)
+        paths.append(path)
+    return paths
+
+
+class RUsageInfoV4(ctypes.Structure):
+    """macOS `rusage_info_v4` (<sys/resource.h>), read with proc_pid_rusage."""
+
+    _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64)
+        for name in (
+            "ri_user_time ri_system_time ri_pkg_idle_wkups ri_interrupt_wkups ri_pageins ri_wired_size "
+            "ri_resident_size ri_phys_footprint ri_proc_start_abstime ri_proc_exit_abstime "
+            "ri_child_user_time ri_child_system_time ri_child_pkg_idle_wkups ri_child_interrupt_wkups "
+            "ri_child_pageins ri_child_elapsed_abstime ri_diskio_bytesread ri_diskio_byteswritten "
+            "ri_cpu_time_qos_default ri_cpu_time_qos_maintenance ri_cpu_time_qos_background "
+            "ri_cpu_time_qos_utility ri_cpu_time_qos_legacy ri_cpu_time_qos_user_initiated "
+            "ri_cpu_time_qos_user_interactive ri_billed_system_time ri_serviced_system_time "
+            "ri_logical_writes ri_lifetime_max_phys_footprint ri_instructions ri_cycles ri_billed_energy "
+            "ri_serviced_energy ri_interval_max_phys_footprint ri_runnable_time"
+        ).split()
+    ]
+
+
+LIBPROC = ctypes.CDLL("/usr/lib/libproc.dylib") if sys.platform == "darwin" else None
+
+
+def process_info(pid):
+    """macOS: the child's resource info, also once it has exited and is not
+    yet reaped (`ri_proc_exit_abstime` set); None elsewhere or on failure."""
+    if LIBPROC is None:
+        return None
+    info = RUsageInfoV4()
+    return info if LIBPROC.proc_pid_rusage(pid, 4, ctypes.byref(info)) == 0 else None
+
+
+def resident_bytes(pid):
+    """The child's resident set size now, or 0 when it cannot be read."""
+    process = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True)
+    text = process.stdout.strip()
+    return int(text) * 1024 if text.isdigit() else 0
+
+
+def max_rss_bytes(usage):
+    # ru_maxrss is bytes on macOS and KiB on Linux.
+    return usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+
+
+def run_shape(binary, directory, name, files):
+    paths = write_shape(directory / name, files)
+    stderr_path = directory / f"{name}.stderr"
+    stdout_path = directory / f"{name}.stdout"
+    started = time.monotonic()
+    peak = 0
+    killed = None
+    with open(stderr_path, "wb") as stderr, open(stdout_path, "wb") as stdout:
+        # The shell sets the CPU limit and becomes the CLI (`exec`), so the
+        # pid is the CLI's; a preexec_fn is not safe beside the pool's threads.
+        # Soft before hard (macOS refuses a hard limit below the soft one);
+        # a failure exits 125, which no outcome takes for `ok`.
+        limits = f"ulimit -S -t {CPU_SECONDS} && ulimit -H -t {CPU_SECONDS + 5} || exit 125; exec \"$@\""
+        child = subprocess.Popen(
+            ["/bin/sh", "-c", limits, "sh", str(binary), "check", *[p.name for p in paths]],
+            cwd=directory / name,
+            stdout=stdout,
+            stderr=stderr,
+        )
+        instructions, reaped = None, False
+        while True:
+            # On macOS read the counters before reaping: the exited child
+            # still answers, with its final instruction count.
+            info = process_info(child.pid)
+            if info is not None:
+                instructions = info.ri_instructions
+                if info.ri_proc_exit_abstime:
+                    break
+            pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+            if pid:
+                reaped = True
+                break
+            peak = max(peak, resident_bytes(child.pid))
+            if killed is None and peak > MEMORY_BYTES:
+                killed = "memory"
+                child.kill()
+            elif killed is None and time.monotonic() - started > WALL_SECONDS:
+                killed = "hang"
+                child.kill()
+            time.sleep(POLL_SECONDS)
+    if not reaped:
+        _pid, status, usage = os.wait4(child.pid, 0)
+    child.returncode = 0  # reaped by wait4
+    seconds = usage.ru_utime + usage.ru_stime
+    peak = max(peak, max_rss_bytes(usage))
+    text = stderr_path.read_text(errors="replace")
+    output = stdout_path.read_text(errors="replace")
+    if LIBPROC is not None and instructions is None:
+        return {"shape": name, "outcome": "unmeasured", "evidence": "proc_pid_rusage failed", "cpu": seconds,
+                "rss": peak, "codes": set(), "instructions": 0, "digest": digest(files)}
+    outcome, evidence = classify(status, killed, seconds, peak, text, output, instructions)
+    codes = set(re.findall(r"error TS([0-9]+):", output))
+    return {"shape": name, "outcome": outcome, "evidence": evidence, "cpu": seconds, "rss": peak, "codes": codes,
+            "instructions": instructions or 0, "digest": digest(files)}
+
+
+def digest(files):
+    """A shape's input, pinned: a listed shape keeps it."""
+    hasher = hashlib.sha256()
+    for name in sorted(files):
+        hasher.update(name.encode() + b"\0" + files[name] + b"\0")
+    return hasher.hexdigest()[:16]
+
+
+def first_line(text, needle):
+    for line in text.splitlines():
+        if needle in line:
+            return line.strip()[:160]
+    return ""
+
+
+def too_slow(seconds, instructions):
+    """Above the slow line: instructions on macOS (the same on a performance
+    or an efficiency core), CPU seconds elsewhere."""
+    if instructions is not None:
+        return instructions > SLOW_INSTRUCTIONS
+    return seconds > SLOW_SECONDS
+
+
+def classify(status, killed, seconds, peak, stderr, stdout="", instructions=None):
+    if killed == "memory" or peak > MEMORY_BYTES:
+        return "memory", f"resident memory above {MEMORY_BYTES >> 20} MiB"
+    if killed == "hang":
+        return "hang", f"killed by the {WALL_SECONDS} s wall guard"
+    if os.WIFSIGNALED(status):
+        number = os.WTERMSIG(status)
+        if "has overflowed its stack" in stderr:
+            return "stack-overflow", first_line(stderr, "has overflowed its stack")
+        if number in (signal.SIGXCPU, signal.SIGKILL) and seconds >= CPU_SECONDS:
+            return "slow", "above the slow line"
+        return f"signal-{number}", first_line(stderr, "") or f"signal {number}"
+    # A caught panic is a failure whatever the exit status (AGENTS.md).
+    if "panicked at" in stderr:
+        return "panic", first_line(stderr, "panicked at")
+    code = os.WEXITSTATUS(status)
+    if code == 3:
+        return "internal", first_line(stderr, "submilli-tsc:")
+    if code not in (0, 1):
+        return f"exit-{code}", first_line(stderr, "")
+    # A missing root file (TS6053) or an option error (TS5xxx) means the
+    # CLI checked nothing, which must not pass for `ok`.
+    unread = re.search(r"^.*error TS(?:6053|5[0-9]{3}):.*$", stdout, re.M)
+    if unread:
+        return "unread", unread.group(0).strip()[:160]
+    if too_slow(seconds, instructions):
+        return "slow", "above the slow line"
+    return "ok", ""
+
+
+def run_all(binary, names):
+    table = shapes()
+    unknown = [n for n in names if n not in table]
+    if unknown:
+        raise SystemExit(f"unknown shape(s): {', '.join(unknown)}")
+    selected = {n: table[n] for n in (names or table)}
+    with tempfile.TemporaryDirectory(prefix="crash-corpus-") as scratch:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
+            futures = [pool.submit(run_shape, binary, Path(scratch), n, f) for n, f in selected.items()]
+            results = [f.result() for f in futures]
+    return sorted(results, key=lambda r: r["shape"])
+
+
+def read_known(text):
+    known = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        cells = line.split("\t")
+        if len(cells) != 4:
+            raise ValueError(f"{KNOWN}:{number}: expected shape, outcome, digest, evidence: {line!r}")
+        known[cells[0]] = (cells[1], cells[3], cells[2])
+    return known
+
+
+def write_known(results):
+    lines = [
+        "# Shapes of the crash corpus (scripts/crash-corpus.py) that do not end",
+        "# normally today, with their outcome and the first line of evidence. The",
+        "# list may only shrink: a fixed shape leaves it in the change that fixes it.",
+        "# The digest pins the shape's input (scripts/crash-corpus.py digest).",
+        "# shape\toutcome\tdigest\tevidence",
+    ]
+    for result in results:
+        if result["outcome"] != "ok":
+            evidence = result["evidence"].replace(chr(9), " ")
+            lines.append(f"{result['shape']}\t{result['outcome']}\t{result['digest']}\t{evidence}")
+    return "\n".join(lines) + "\n"
+
+
+def git(*args):
+    process = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    if process.returncode != 0:
+        raise SystemExit(f"cannot read HEAD: git {' '.join(args)}: {process.stderr.strip()[:300]}")
+    return process.stdout
+
+
+def committed_known():
+    """HEAD's list, or None when HEAD has none. Any git failure stops the run."""
+    if not git("ls-tree", "--name-only", "HEAD", "--", KNOWN).strip():
+        return None
+    return git("show", f"HEAD:{KNOWN}")
+
+
+def binary_path():
+    """The release CLI in cargo's target directory (CARGO_TARGET_DIR and the
+    configuration included)."""
+    process = subprocess.run(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    return Path(json.loads(process.stdout)["target_directory"]) / "release" / "submilli-tsc"
+
+
+def worse(results, committed):
+    """Shapes the list cannot take: a crash HEAD does not list, or a listed
+    resource outcome that became a crash."""
+    found = []
+    for result in results:
+        shape, outcome = result["shape"], result["outcome"]
+        if outcome == "ok" or committed is None:
+            continue
+        if shape not in committed:
+            found.append(f"{shape}: {outcome}, not listed at HEAD")
+        elif committed[shape][0] in RESOURCE and outcome not in RESOURCE:
+            found.append(f"{shape}: {outcome}, worse than {committed[shape][0]} at HEAD")
+    return found
+
+
+def canary_problems(results, complete=True):
+    """The canary ended `ok` with TS2322; a complete run must have run it."""
+    for result in results:
+        if result["shape"] == CANARY:
+            if result["outcome"] != "ok" or "2322" not in result["codes"]:
+                return [f"{CANARY}: {result['outcome']} without TS2322: the CLI checked nothing"]
+            return []
+    return [f"{CANARY}: not run; a complete run proves with it that the CLI checked its input"] if complete else []
+
+
+def compare(results, known, committed, complete=True):
+    """Problems of a run against the list and HEAD's list; `complete` when
+    the run had every shape."""
+    problems = []
+    measured = {r["shape"]: r for r in results}
+    for shape, (outcome, _evidence, pinned) in (committed or {}).items():
+        if shape in measured and measured[shape]["digest"] != pinned:
+            problems.append(f"{shape}: its input changed since HEAD listed it ({outcome}); a listed shape keeps its input")
+        elif complete and shape not in measured:
+            problems.append(f"{shape}: listed at HEAD but no longer a shape; it leaves the list only by ending ok")
+    for shape, result in measured.items():
+        outcome = result["outcome"]
+        if outcome == "ok":
+            if shape in known:
+                problems.append(f"{shape}: now ends normally; remove it from {KNOWN} (it only shrinks)")
+        elif shape not in known:
+            problems.append(f"{shape}: {outcome} ({result['evidence']}), not in {KNOWN}: a new crash")
+        elif known[shape][0] != outcome:
+            problems.append(f"{shape}: {outcome}, {KNOWN} says {known[shape][0]} (run update)")
+    for line in worse(results, committed):
+        if "worse than" in line:
+            problems.append(f"{line}; the list only shrinks")
+    for shape in known:
+        if shape not in measured:
+            problems.append(f"{shape}: in {KNOWN} but not a shape of the corpus")
+        elif committed is not None and shape not in committed:
+            problems.append(f"{shape}: added to {KNOWN} after HEAD; the list only shrinks")
+    return problems
+
+
+def print_results(results):
+    for r in results:
+        print(f"{r['shape']:36} {r['outcome']:15} cpu {r['cpu']:7.2f} s  rss {r['rss'] >> 20:5} MiB  {r['evidence']}")
+
+
+# Self-test: a stand-in for the CLI that does what its input file says, run
+# under small limits, and the comparison on made-up outcomes.
+FAKE_CLI = """#!/usr/bin/env python3
+import os, signal, sys, time
+action = open(sys.argv[2]).read().strip()
+if action == "ok":
+    sys.exit(1)
+if action == "panic":
+    sys.stderr.write("thread 'submilli-tsc' panicked at src/x.rs:1:1:\\nboom\\n")
+    sys.exit(3)
+if action == "internal":
+    sys.stderr.write("submilli-tsc: cannot load the program\\n")
+    sys.exit(3)
+if action == "overflow":
+    sys.stderr.write("thread 'submilli-tsc' has overflowed its stack\\nfatal runtime error: stack overflow\\n")
+    sys.stderr.flush()
+    os.kill(os.getpid(), signal.SIGABRT)
+if action == "spin":
+    while True:
+        pass
+if action == "busy":
+    end = time.process_time() + 0.6
+    while time.process_time() < end:
+        pass
+    sys.exit(0)
+if action == "memory":
+    block = bytearray(160 << 20)
+    for i in range(0, len(block), 4096):
+        block[i] = 1
+    time.sleep(1)
+    sys.exit(0)
+if action == "sleep":
+    time.sleep(60)
+if action == "usage":
+    sys.exit(2)
+if action == "caught":
+    sys.stderr.write("thread 'submilli-tsc' panicked at src/x.rs:1:1:\\ncaught\\n")
+    sys.exit(1)
+if action == "missing":
+    print("input.ts: error TS6053: File 'input.ts' not found.")
+    sys.exit(1)
+"""
+
+
+def selftest():
+    global SLOW_SECONDS, SLOW_INSTRUCTIONS, CPU_SECONDS, WALL_SECONDS, MEMORY_BYTES
+    SLOW_SECONDS, SLOW_INSTRUCTIONS, CPU_SECONDS, WALL_SECONDS, MEMORY_BYTES = 0.3, 500_000_000, 2, 10, 64 << 20
+    failures = []
+
+    def expect(name, got, want):
+        if got == want:
+            print(f"selftest: {name}: ok")
+        else:
+            failures.append(name)
+            print(f"selftest: {name}: FAILED: got {got!r}, expected {want!r}")
+
+    expected = {
+        "ok": "ok",
+        "panic": "panic",
+        "internal": "internal",
+        "overflow": "stack-overflow",
+        "spin": "slow",
+        "busy": "slow",
+        "memory": "memory",
+        "sleep": "hang",
+        "usage": "exit-2",
+        "missing": "unread",
+        "caught": "panic",
+    }
+    with tempfile.TemporaryDirectory(prefix="crash-corpus-selftest-") as scratch:
+        fake = Path(scratch) / "fake-cli"
+        fake.write_text(FAKE_CLI)
+        fake.chmod(0o755)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(expected)) as pool:
+            futures = {
+                action: pool.submit(run_shape, fake, Path(scratch), action, {"input.ts": action.encode()})
+                for action in expected
+            }
+            for action, outcome in expected.items():
+                result = futures[action].result()
+                expect(f"a child that does {action!r} is {outcome}", result["outcome"], outcome)
+        panic = futures["panic"].result()["evidence"]
+        expect("a panic's evidence is its message line", panic, "thread 'submilli-tsc' panicked at src/x.rs:1:1:")
+
+    expect(
+        "instructions decide, not seconds, where they are counted",
+        classify(0, None, 9.0, 0, "", "", instructions=SLOW_INSTRUCTIONS // 2)[0],
+        "ok",
+    )
+    expect("instructions above the line are slow", classify(0, None, 0.1, 0, "", "", instructions=SLOW_INSTRUCTIONS + 1)[0], "slow")
+    expect("seconds decide where instructions are not counted", classify(0, None, SLOW_SECONDS + 1, 0, "", "")[0], "slow")
+    def outcome(shape, value, codes=(), pinned="d"):
+        return {"shape": shape, "outcome": value, "evidence": "", "cpu": 0.0, "rss": 0, "codes": set(codes),
+                "instructions": 0, "digest": pinned}
+
+    known = {"a": ("slow", "", "d"), "b": ("panic", "", "d")}
+    expect("matching outcomes pass", compare([outcome("a", "slow"), outcome("b", "panic"), outcome("c", "ok")], known, known), [])
+    expect(
+        "a new crash fails",
+        compare([outcome("a", "slow"), outcome("b", "panic"), outcome("c", "memory")], known, known),
+        ["c: memory (), not in lints/known-crashes.tsv: a new crash"],
+    )
+    expect(
+        "a fixed shape must leave the list",
+        compare([outcome("a", "ok"), outcome("b", "panic")], known, known),
+        ["a: now ends normally; remove it from lints/known-crashes.tsv (it only shrinks)"],
+    )
+    expect(
+        "a changed outcome must be written",
+        compare([outcome("a", "slow"), outcome("b", "stack-overflow")], known, known),
+        ["b: stack-overflow, lints/known-crashes.tsv says panic (run update)"],
+    )
+    expect(
+        "the list cannot grow after HEAD",
+        compare([outcome("a", "slow"), outcome("b", "panic")], known, {"a": ("slow", "", "d")}),
+        ["b: added to lints/known-crashes.tsv after HEAD; the list only shrinks"],
+    )
+    expect(
+        "a resource outcome that becomes a crash is worse",
+        compare([outcome("a", "panic"), outcome("b", "panic")], {"a": ("panic", "", "d"), "b": ("panic", "", "d")}, known),
+        ["a: panic, worse than slow at HEAD; the list only shrinks"],
+    )
+    expect("update cannot take a worse outcome", worse([outcome("a", "stack-overflow"), outcome("b", "slow")], known), ["a: stack-overflow, worse than slow at HEAD"])
+    expect("update cannot take a new crash", worse([outcome("c", "slow")], known), ["c: slow, not listed at HEAD"])
+    expect("the canary must report TS2322", canary_problems([outcome(CANARY, "ok", ["6053"])]), [f"{CANARY}: ok without TS2322: the CLI checked nothing"])
+    expect("a canary with TS2322 passes", canary_problems([outcome(CANARY, "ok", ["2322"])]), [])
+    expect("a complete run needs the canary", canary_problems([outcome("a", "ok")]), [f"{CANARY}: not run; a complete run proves with it that the CLI checked its input"])
+    expect("a partial run may skip the canary", canary_problems([outcome("a", "ok")], complete=False), [])
+    expect(
+        "a listed shape keeps its input",
+        compare([outcome("a", "slow", pinned="e"), outcome("b", "panic")], known, known),
+        ["a: its input changed since HEAD listed it (slow); a listed shape keeps its input"],
+    )
+    expect(
+        "a listed shape cannot leave the corpus",
+        compare([outcome("b", "panic")], {"b": ("panic", "", "d")}, known),
+        ["a: listed at HEAD but no longer a shape; it leaves the list only by ending ok"],
+    )
+    expect("a partial run does not miss shapes", compare([outcome("b", "panic")], {"b": ("panic", "", "d")}, known, complete=False), [])
+    expect(
+        "a listed shape must exist",
+        compare([outcome("a", "slow")], known, known),
+        [
+            "b: listed at HEAD but no longer a shape; it leaves the list only by ending ok",
+            "b: in lints/known-crashes.tsv but not a shape of the corpus",
+        ],
+    )
+    if failures:
+        print(f"crash-corpus selftest: {len(failures)} failed")
+        return 1
+    print("crash-corpus selftest: all passed")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["check", "run", "update", "write", "selftest"])
+    parser.add_argument("directory", nargs="?")
+    parser.add_argument("--shape", action="append", default=[])
+    parser.add_argument("--binary", help="the CLI (default: the release build in cargo's target directory)")
+    parser.add_argument("--cpu-seconds", type=int, help="run only: another CPU limit, to measure")
+    parser.add_argument("--memory-mib", type=int, help="run only: another memory limit, to measure")
+    parser.add_argument("--jobs", type=int, help="run only: another number of parallel children")
+    args = parser.parse_args()
+    global CPU_SECONDS, MEMORY_BYTES, WALL_SECONDS, JOBS, SLOW_SECONDS
+    if args.command != "run" and (args.cpu_seconds or args.memory_mib or args.jobs):
+        parser.error("the limits are fixed for check and update")
+    if args.cpu_seconds:
+        CPU_SECONDS, WALL_SECONDS = args.cpu_seconds, max(WALL_SECONDS, 6 * args.cpu_seconds)
+        SLOW_SECONDS = float(args.cpu_seconds)
+    if args.memory_mib:
+        MEMORY_BYTES = args.memory_mib << 20
+    if args.jobs:
+        JOBS = args.jobs
+    if args.command == "selftest":
+        return selftest()
+    if args.command == "write":
+        if not args.directory:
+            parser.error("write needs a directory")
+        table = shapes()
+        for name in args.shape or table:
+            write_shape(Path(args.directory) / name, table[name])
+        return 0
+    binary = Path(args.binary) if args.binary else binary_path()
+    if not binary.exists():
+        print(f"{binary} does not exist: cargo build --release --locked -p submilli-tsc --bin submilli-tsc")
+        return 1
+    results = run_all(binary, args.shape)
+    print_results(results)
+    if args.command == "run":
+        return 0
+    path = ROOT / KNOWN
+    committed_text = committed_known()
+    try:
+        known = read_known(path.read_text()) if path.exists() else {}
+        committed = read_known(committed_text) if committed_text is not None else None
+    except ValueError as error:
+        print(error)
+        return 1
+    if args.command == "update":
+        if args.shape:
+            print("update runs every shape; drop --shape")
+            return 1
+        grown = worse(results, committed) + [p for p in compare(results, {}, committed) if "listed at HEAD" in p or "input changed" in p]
+        if grown:
+            print(f"not written: {'; '.join(grown)}; the list only shrinks")
+            return 1
+        path.write_text(write_known(results))
+        known = read_known(path.read_text())
+    if args.shape:
+        known = {k: v for k, v in known.items() if k in args.shape}
+    problems = compare(results, known, committed, complete=not args.shape) + canary_problems(results, complete=not args.shape)
+    for problem in problems:
+        print(problem)
+    print(f"crash-corpus: {len(results)} shapes, {sum(r['outcome'] != 'ok' for r in results)} known crashes, {len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

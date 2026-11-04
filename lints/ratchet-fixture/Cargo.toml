@@ -1,0 +1,11 @@
+# Self-test of the panic ratchet (lints/README.md "Ratchet"): a crate with
+# one counted site and one graduated module. Not a workspace member;
+# `scripts/safety-ratchet.sh selftest` copies it, changes it and expects each
+# change to fail the ratchet.
+[package]
+name = "ratchet-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]

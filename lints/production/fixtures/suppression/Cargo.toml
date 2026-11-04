@@ -1,0 +1,10 @@
+# Self-test of the production gate (lints/README.md): production code cannot
+# allow a workspace deny lint away. Not a workspace member: it exists to be
+# rejected, and scripts/check.sh fails if it is accepted.
+[package]
+name = "production-gate-suppression"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]

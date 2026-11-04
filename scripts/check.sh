@@ -14,14 +14,18 @@ Stages, in order:
   refs         the pinned TypeScript checkout exists at the pin
   fmt          cargo fmt --check
   codegen      the generated AST files match tools/ts_ast_codegen
-  clippy       cargo clippy --workspace --all-targets -D warnings
+  clippy       cargo clippy --workspace --all-targets -D warnings, and the
+               harness targets that --all-targets skips (baselines, soak)
   test         cargo test --release --workspace
   baselines    the suites of the `baselines` test other than the corpus (support,
                units_*, project_checks)
   soak         1,000 corpus configurations in one process: resident memory
                flat after the warm-up, live heap back to the byte
                (crates/submilli-tsc-conformance/tests/soak.rs)
-  ratchet      scripts/safety-ratchet.sh check (from SAF-001; skipped before)
+  ratchet      the panic ratchet: scripts/safety-ratchet.sh selftest and check
+               (lints/ratchet.tsv, lints/README.md)
+  crashes      the crash corpus through the release CLI: scripts/crash-corpus.py
+               selftest and check (lints/known-crashes.tsv)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
 
@@ -100,7 +104,11 @@ stage_codegen() {
     cargo run --locked --quiet -p ts_ast_codegen -- check-ast crates/submilli-tsc-core/src/astdata/ast_generated.rs
 }
 
-stage_clippy() { cargo clippy --locked --workspace --all-targets -- -D warnings; }
+# `baselines` and `soak` are `test = false`, which --all-targets skips (I-002).
+stage_clippy() {
+  cargo clippy --locked --workspace --all-targets -- -D warnings &&
+    cargo clippy --locked -p submilli-tsc-conformance --test baselines --test soak -- -D warnings
+}
 
 stage_test() { cargo test --release --locked --workspace --no-fail-fast; }
 
@@ -111,12 +119,17 @@ stage_baselines() {
     --skip compiler_runner::test_local
 }
 
-stage_ratchet() {
-  if [[ -x scripts/safety-ratchet.sh ]]; then
-    scripts/safety-ratchet.sh check
-  else
-    echo 'skipped: scripts/safety-ratchet.sh does not exist yet (SAF-001)'
-  fi
+# The panic ratchet (D-016): its self-test on lints/ratchet-fixture and the
+# production gate's fixtures, then the counts of the production crates.
+stage_ratchet() { scripts/safety-ratchet.sh selftest && scripts/safety-ratchet.sh check; }
+
+# The crash corpus (D-016): every adversarial shape through the release CLI
+# in a child process with CPU and memory limits, against
+# lints/known-crashes.tsv.
+stage_crashes() {
+  python3 scripts/crash-corpus.py selftest &&
+    cargo build --release --locked -p submilli-tsc --bin submilli-tsc &&
+    python3 scripts/crash-corpus.py check
 }
 
 # The soak test has its own stage and target: it measures its whole process.
@@ -137,6 +150,7 @@ gate test stage_test
 gate baselines stage_baselines
 gate soak stage_soak
 gate ratchet stage_ratchet
+gate crashes stage_crashes
 gate conformance stage_conformance
 
 if ((${#failures[@]})); then

@@ -255,6 +255,10 @@ pub fn is_not_exist(err: &FsError) -> bool {
 // Go: path/path.go Clean
 // PORT: `/`-only on every host. The `frontend::vfs` `filepath_clean` is
 // the host `filepath.Clean`, which writes `\` on Windows.
+#[allow(
+    clippy::if_same_then_else,
+    reason = "the branches of Go path.Clean, kept in its order"
+)]
 pub fn slash_path_clean(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();

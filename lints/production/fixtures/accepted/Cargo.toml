@@ -1,0 +1,10 @@
+# Self-test of the production gate (lints/README.md): the forms the policy
+# permits. Not a workspace member; scripts/check.sh fails if the gate or the
+# all-targets pass rejects it.
+[package]
+name = "production-gate-accepted"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]

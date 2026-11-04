@@ -575,6 +575,7 @@ fn ieee_parts2double(sign: bool, ieee_exponent: u32, ieee_mantissa: u64) -> f64 
 const MAX_MANTISSA: u64 = (1 << 53) - 1;
 
 // Go: string_test.go:22 stringTests
+#[allow(clippy::excessive_precision, reason = "Go test data, kept verbatim")]
 fn string_tests() -> Vec<(f64, &'static str)> {
     let mut tests = vec![
         (f64::NAN, "NaN"),
@@ -615,6 +616,7 @@ fn string_tests() -> Vec<(f64, &'static str)> {
 }
 
 // Go: ryu_test.go:39 ryuTests
+#[allow(clippy::excessive_precision, reason = "Go test data, kept verbatim")]
 fn ryu_tests() -> Vec<(f64, &'static str)> {
     vec![
         (2.2250738585072014e-308, "2.2250738585072014e-308"),

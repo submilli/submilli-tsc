@@ -44,7 +44,7 @@ checkout is read-only test data:
 
 ```sh
 scripts/fetch-references.sh          # ~/git/refs/typescript at the pin
-scripts/check.sh                     # plan, selftest, refs, fmt, codegen, clippy, tests, baselines
+scripts/check.sh                     # plan, selftest, refs, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes
 scripts/check.sh --conformance       # plus the corpus floor in pin mode
 ```
 
@@ -52,6 +52,12 @@ The corpus floor (D-003) is the fork point's result for every configuration and 
 [conformance/baseline.tsv.gz](conformance/baseline.tsv.gz). `scripts/conformance.sh` runs the
 corpus and `scripts/conformance-compare.py` fails on a lost pass or a new failure that
 [conformance/exclusions.tsv](conformance/exclusions.tsv) does not list for a deleted feature.
+
+The no-panic rule is enforced by a ratchet until the production lint gate (HRD-003): Clippy's
+restriction and `disallowed_*` hits per production file in [lints/ratchet.tsv](lints/ratchet.tsv),
+which may not rise, and an adversarial corpus through the CLI whose crashes
+[lints/known-crashes.tsv](lints/known-crashes.tsv) lists, which may only shrink
+([lints/README.md](lints/README.md)).
 
 The compiler is a stack of crates (`docs/architecture.md`, "Crates"): `crates/submilli-tsc-core`,
 `-syntax`, `-binder`, `-program` and `-checker`, the facade `crates/submilli-tsc` with the command

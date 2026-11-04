@@ -1,0 +1,9 @@
+# file	lint	item	count
+src/counted.rs	disallowed_methods	core::option::Option::unwrap	1
+src/counted.rs	unwrap_used	-	1
+src/platform.rs	disallowed_methods	core::option::Option::expect	1
+src/platform.rs	disallowed_methods	core::option::Option::unwrap	1
+src/platform.rs	expect_used	-	1
+src/platform.rs	indexing_slicing	-	1
+src/platform.rs	unwrap_used	-	1
+src/user.rs	disallowed_methods	core::option::Option::unwrap	2

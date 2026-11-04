@@ -4,6 +4,24 @@
 //! The crates above extend this module with their own flag types
 //! (`flags.rs` of the syntax, binder and checker crates).
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
 // The Go integer flag and enum consts of microsoft/TypeScript 673a5f17d713
 // (tsc/internal: ast, binder, checker and core), ported 1:1. The file is kept
 // in step with Go by hand at each pin bump. Change a value only to follow Go.

@@ -1,5 +1,8 @@
 # D-011: stable Rust, pinned. An upgrade is its own commit.
+# The targets are those of the panic ratchet's counting pass, which lints
+# every platform branch on any host (scripts/safety_ratchet.py, D-066).
 [toolchain]
 channel = "1.98.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
