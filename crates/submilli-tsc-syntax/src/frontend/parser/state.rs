@@ -7,8 +7,9 @@ use crate::frontend::prelude::*;
 use crate::frontend::scanner::{
     ErrorCallback, Scanner, ScannerState, TEXT_TO_KEYWORD, new_scanner,
 };
-use std::cell::OnceCell;
-use std::sync::LazyLock;
+use std::cell::{Cell, OnceCell};
+use submilli_tsc_core::budget::Bound;
+use submilli_tsc_core::failure::{FileId, InternalError, Span};
 
 // Go: parser.go:19 ParsingContext
 /// Go `ParsingContext`. The value is the bit index in `ParsingContexts`.
@@ -39,13 +40,14 @@ pub enum ParsingContext {
     ImportOrExportSpecifiers, // Named import clause's import specifier list
     ImportAttributes,         // Import attributes
     JsDocComment,             // Parsing via JSDocParser
-    Count,                    // Number of parsing contexts
 }
+// PORT: Go's `PCCount` is `ParsingContext::ALL.len()`, so no match needs a
+// case for it.
 
 impl ParsingContext {
     /// Go `range PCCount`: every context before `Count`, in order.
     // PORT: a Rust enum cannot be iterated as a Go int range.
-    pub const ALL: [ParsingContext; ParsingContext::Count as usize] = [
+    pub const ALL: [ParsingContext; 24] = [
         ParsingContext::SourceElements,
         ParsingContext::BlockStatements,
         ParsingContext::SwitchClauses,
@@ -73,6 +75,56 @@ impl ParsingContext {
     ];
 }
 
+/// Whether `context` is the last one. The match is exhaustive, so a new
+/// context does not compile until it is placed here, and then in
+/// `ParsingContext::ALL`, which `parsing_contexts_are_in_order` checks.
+const fn is_last_parsing_context(context: ParsingContext) -> bool {
+    match context {
+        ParsingContext::JsDocComment => true,
+        ParsingContext::SourceElements
+        | ParsingContext::BlockStatements
+        | ParsingContext::SwitchClauses
+        | ParsingContext::SwitchClauseStatements
+        | ParsingContext::TypeMembers
+        | ParsingContext::ClassMembers
+        | ParsingContext::EnumMembers
+        | ParsingContext::HeritageClauseElement
+        | ParsingContext::VariableDeclarations
+        | ParsingContext::ObjectBindingElements
+        | ParsingContext::ArrayBindingElements
+        | ParsingContext::ArgumentExpressions
+        | ParsingContext::ObjectLiteralMembers
+        | ParsingContext::ArrayLiteralMembers
+        | ParsingContext::Parameters
+        | ParsingContext::JsDocParameters
+        | ParsingContext::RestProperties
+        | ParsingContext::TypeParameters
+        | ParsingContext::TypeArguments
+        | ParsingContext::TupleElementTypes
+        | ParsingContext::HeritageClauses
+        | ParsingContext::ImportOrExportSpecifiers
+        | ParsingContext::ImportAttributes => false,
+    }
+}
+
+/// Whether `ParsingContext::ALL` lists the contexts by value from 0, the
+/// last one last: no context is missing before the last or listed twice.
+const fn parsing_contexts_are_in_order() -> bool {
+    let mut contexts = ParsingContext::ALL.as_slice();
+    let mut index: usize = 0;
+    while let [context, rest @ ..] = contexts {
+        if *context as usize != index || is_last_parsing_context(*context) != rest.is_empty() {
+            return false;
+        }
+        index = index.wrapping_add(1);
+        contexts = rest;
+    }
+    true
+}
+
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
+const _: () = assert!(parsing_contexts_are_in_order());
+
 // Go: parser.go:51 ParsingContexts
 pub type ParsingContexts = i32;
 
@@ -93,38 +145,120 @@ pub const JSDOC_SCANNER_INFO_HAS_SEE_OR_LINK: JsdocScannerInfo = 1 << 2;
 /// Go `p.diagnostics` and `p.hasParseError`.
 // PORT: Go `p.scanError` is a method value that writes the parser fields.
 // Here the scanner error callback and the parser share these two fields
-// through `Rc<RefCell<..>>` (plan contract 5), so the diagnostics keep the
-// Go order and the "same position" check.
-#[derive(Debug, Default)]
+// through an `Rc` (plan contract 5), so the diagnostics keep the Go order
+// and the "same position" check. The vector is in a `Cell`: each method
+// takes it out, changes it and puts it back, and calls nothing in between,
+// so no use can meet another (the `RefCell` this replaces could panic on a
+// borrow).
+#[derive(Default)]
 pub struct ParseDiagnostics {
-    pub diagnostics: Vec<Diagnostic>,
-    pub has_parse_error: bool,
+    diagnostics: Cell<Vec<Diagnostic>>,
+    has_parse_error: Cell<bool>,
 }
 
 impl ParseDiagnostics {
+    /// `change` applied to the diagnostics. `change` is one of this
+    /// type's own operations, none of which reaches this value again.
+    fn with<R>(&self, change: impl FnOnce(&mut Vec<Diagnostic>) -> R) -> R {
+        let mut diagnostics = self.diagnostics.take();
+        let result = change(&mut diagnostics);
+        self.diagnostics.set(diagnostics);
+        result
+    }
+
     // Go: parser.go:330 parseErrorAtRange
     /// Returns the index of the new diagnostic, or `None` when Go returns nil.
     // PORT: Go returns the `*ast.Diagnostic`. Rust diagnostics are owned
     // values, so the index in `diagnostics` is returned.
     pub fn parse_error_at_range(
-        &mut self,
+        &self,
         loc: TextRange,
         message: &'static crate::diagnostics::Message,
         args: Vec<String>,
     ) -> Option<usize> {
         // Don't report another error if it would just be at the same location as the last error
-        let mut result = None;
-        if self
-            .diagnostics
-            .last()
-            .is_none_or(|last| last.pos != loc.pos())
-        {
-            self.diagnostics
-                .push(new_diagnostic(Node::NIL, loc, message, args));
-            result = Some(self.diagnostics.len() - 1);
-        }
-        self.has_parse_error = true;
+        let result = self.with(|diagnostics| {
+            if diagnostics.last().is_none_or(|last| last.pos != loc.pos()) {
+                let index = diagnostics.len();
+                diagnostics.push(new_diagnostic(Node::NIL, loc, message, args));
+                Some(index)
+            } else {
+                None
+            }
+        });
+        self.has_parse_error.set(true);
         result
+    }
+
+    /// Go `len(p.diagnostics)`.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.with(|diagnostics| diagnostics.len())
+    }
+
+    /// Go `append(p.diagnostics, diagnostic)`.
+    pub fn push(&self, diagnostic: Diagnostic) {
+        self.with(|diagnostics| diagnostics.push(diagnostic));
+    }
+
+    /// Go `append(p.diagnostics, slice...)`.
+    pub fn extend_from_slice(&self, slice: &[Diagnostic]) {
+        self.with(|diagnostics| diagnostics.extend_from_slice(slice));
+    }
+
+    /// Go `p.diagnostics = p.diagnostics[:len]`.
+    pub fn truncate(&self, len: usize) {
+        self.with(|diagnostics| diagnostics.truncate(len));
+    }
+
+    /// The diagnostics, leaving none.
+    #[must_use]
+    pub fn take(&self) -> Vec<Diagnostic> {
+        self.diagnostics.take()
+    }
+
+    /// A copy of the diagnostics.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<Diagnostic> {
+        self.with(|diagnostics| diagnostics.clone())
+    }
+
+    /// The code of the last diagnostic, if there is one.
+    #[must_use]
+    pub fn last_code(&self) -> Option<i32> {
+        self.with(|diagnostics| diagnostics.last().map(|last| last.code))
+    }
+
+    /// Go `diagnostic.AddRelatedInfo(related)` on the diagnostic at
+    /// `index`. Go holds a pointer to the diagnostic: when a rewind has
+    /// dropped it since, the info goes to a diagnostic that is no longer
+    /// reported, so a missing index changes nothing here either.
+    pub fn add_related_info(&self, index: usize, related: Diagnostic) {
+        self.with(|diagnostics| {
+            if let Some(diagnostic) = diagnostics.get_mut(index) {
+                diagnostic.add_related_info(Some(related));
+            }
+        });
+    }
+
+    /// `add_related_info` on the last diagnostic, if there is one.
+    pub fn add_related_info_to_last(&self, related: Diagnostic) {
+        self.with(|diagnostics| {
+            if let Some(diagnostic) = diagnostics.last_mut() {
+                diagnostic.add_related_info(Some(related));
+            }
+        });
+    }
+
+    /// Go `p.hasParseError`.
+    #[must_use]
+    pub fn has_parse_error(&self) -> bool {
+        self.has_parse_error.get()
+    }
+
+    /// Go `p.hasParseError = value`.
+    pub fn set_has_parse_error(&self, value: bool) {
+        self.has_parse_error.set(value);
     }
 }
 
@@ -144,7 +278,7 @@ pub struct Parser<'a> {
     pub source_text: &'a str,
 
     pub script_kind: ScriptKind,
-    pub diagnostics: Rc<RefCell<ParseDiagnostics>>,
+    pub diagnostics: Rc<ParseDiagnostics>,
 
     pub token: SyntaxKind,
     pub source_flags: NodeFlags,
@@ -180,6 +314,13 @@ pub struct Parser<'a> {
     /// parse whose result was discarded (`speculate_js_doc_tag`), by the
     /// parser state where each one started.
     pub jsdoc_discards: FxHashMap<super::jsdoc::JsDocDiscardKey, super::jsdoc::JsDocDiscard>,
+    /// Not in Go: the guarded recursion levels the parse is in
+    /// (`Parser::nested`, `Bound::ParserNesting`, D-070).
+    pub(crate) nesting: u32,
+    /// Not in Go: the file whose text this parse reads, where a limit is
+    /// located (`current_token_span`): the new store of a whole parse, the
+    /// node's file of a lazy JSDoc parse.
+    pub(crate) file: Option<usize>,
 }
 
 // Go: parser.go:104 newParser
@@ -194,7 +335,7 @@ pub fn new_parser<'a>(ast: &'a Ast, jsdoc_cut_text: &'a OnceCell<String>) -> Par
         opts: SourceFileParseOptions::default(),
         source_text: "",
         script_kind: ScriptKind::default(),
-        diagnostics: Rc::new(RefCell::new(ParseDiagnostics::default())),
+        diagnostics: Rc::new(ParseDiagnostics::default()),
         token: SyntaxKind::Unknown,
         source_flags: NodeFlags::NONE,
         context_flags: NodeFlags::NONE,
@@ -214,27 +355,23 @@ pub fn new_parser<'a>(ast: &'a Ast, jsdoc_cut_text: &'a OnceCell<String>) -> Par
         jsdoc_cut_text,
         jsdoc_tail_first: i32::MAX,
         jsdoc_discards: FxHashMap::default(),
+        nesting: 0,
+        file: None,
     };
     res.initialize_closures();
     res
 }
 
 // Go: parser.go:110 viableKeywordSuggestions
+/// Go `viableKeywordSuggestions`: the keywords longer than two bytes.
 // PORT: Go calls `scanner.GetViableKeywordSuggestions()` (scanner.go:2288),
 // which ranges over the `textToKeyword` map. Go map order is random. Here the
 // order is the keyword table order.
-static VIABLE_KEYWORD_SUGGESTIONS: LazyLock<Vec<String>> = LazyLock::new(|| {
+pub fn viable_keyword_suggestions() -> impl Iterator<Item = &'static str> {
     TEXT_TO_KEYWORD
         .iter()
-        .filter(|(text, _)| text.len() > 2)
-        .map(|(text, _)| (*text).to_string())
-        .collect()
-});
-
-/// Go `viableKeywordSuggestions`.
-#[must_use]
-pub fn viable_keyword_suggestions() -> &'static [String] {
-    &VIABLE_KEYWORD_SUGGESTIONS
+        .map(|&(text, _)| text)
+        .filter(|text| text.len() > 2)
 }
 
 // Go: parser.go:116 isMissingNodeList
@@ -265,6 +402,7 @@ pub fn parse_source_file(
     let mut p = new_parser(ast, &jsdoc_cut_text);
     p.initialize_state(opts, &source_text, script_kind);
     p.store = new_file_store(ast, opts.file_name.as_str(), source_text.clone());
+    p.file = Some(p.store);
     p.skip_unit_marker_scans();
     let mut result = p.parse_into_store();
     result.set_parse_of(ast);
@@ -341,13 +479,14 @@ impl<'a> Parser<'a> {
                 }
             }
 
-            let expression = if expressions.len() > 1 {
+            // The loop ran at least once: the token was not the end.
+            let expression = if let [single] = expressions[..] {
+                single
+            } else {
                 let end = self.node_pos();
                 let elements = self.new_node_list(TextRange::new(pos, end), &expressions);
                 let array = self.factory.new_array_literal_expression(elements, false);
                 self.finish_node(array, pos)
-            } else {
-                expressions[0]
             };
             let statement = self.factory.new_expression_statement(expression);
             let statement = self.finish_node(statement, pos);
@@ -394,7 +533,7 @@ impl<'a> Parser<'a> {
                         diag::String_literal_with_double_quotes_expected,
                         args![],
                     );
-                    self.diagnostics.borrow_mut().diagnostics.push(d);
+                    self.diagnostics.push(d);
                 }
                 return;
             }
@@ -425,7 +564,7 @@ impl<'a> Parser<'a> {
             diag::Property_value_can_only_be_string_literal_numeric_literal_true_false_null_object_literal_or_array_literal,
             args![],
         );
-        self.diagnostics.borrow_mut().diagnostics.push(d);
+        self.diagnostics.push(d);
     }
 
     // Go: parser.go:269 validateJsonObjectLiteral
@@ -439,7 +578,7 @@ impl<'a> Parser<'a> {
                     diag::Property_assignment_expected,
                     args![],
                 );
-                self.diagnostics.borrow_mut().diagnostics.push(d);
+                self.diagnostics.push(d);
                 continue;
             }
             let name = element.name(self.ast);
@@ -450,7 +589,7 @@ impl<'a> Parser<'a> {
                     diag::String_literal_with_double_quotes_expected,
                     args![],
                 );
-                self.diagnostics.borrow_mut().diagnostics.push(d);
+                self.diagnostics.push(d);
             }
             self.validate_json_value(source_file, element.initializer(self.ast));
         }
@@ -464,10 +603,11 @@ impl<'a> Parser<'a> {
         script_kind: ScriptKind,
     ) {
         if script_kind == ScriptKind::UNKNOWN {
-            panic!(
+            // Go panics: the loader gives every file its kind.
+            self.fail(format!(
                 "ScriptKind must be specified when parsing source file: {}",
                 opts.file_name
-            );
+            ));
         }
 
         // PORT: `new_parser` always makes the scanner, so Go `NewScanner`
@@ -491,7 +631,7 @@ impl<'a> Parser<'a> {
 
     /// Scans the whole text once for `UNIT_MARKER` and tells the
     /// scanner, so string token values skip the scan of each value
-    /// (`Scanner::set_text_has_no_unit_marker`). A whole-file parse
+    /// (`Scanner::scan_text_for_unit_markers`). A whole-file parse
     /// calls it right before `parse_into_store`, not for a lib that loads
     /// from the snapshot: the scan would read the whole lib text, which
     /// the snapshot load does not (2.3 MiB more RSS on query-core, mostly
@@ -500,8 +640,7 @@ impl<'a> Parser<'a> {
     /// whole on each call.
     // PERF: parsefast2. Go uses the slice as is.
     fn skip_unit_marker_scans(&mut self) {
-        let no_marker = !crate::scanner_util::contains_unit_marker(self.source_text);
-        self.scanner.set_text_has_no_unit_marker(no_marker);
+        self.scanner.scan_text_for_unit_markers();
     }
 
     // Go: parser.go:322 parseErrorAt
@@ -533,9 +672,7 @@ impl<'a> Parser<'a> {
         message: &'static crate::diagnostics::Message,
         args: Vec<String>,
     ) -> Option<usize> {
-        self.diagnostics
-            .borrow_mut()
-            .parse_error_at_range(loc, message, args)
+        self.diagnostics.parse_error_at_range(loc, message, args)
     }
 
     /// Go `p.hasParseError`.
@@ -543,25 +680,24 @@ impl<'a> Parser<'a> {
     // callback sets it.
     #[must_use]
     pub fn has_parse_error(&self) -> bool {
-        self.diagnostics.borrow().has_parse_error
+        self.diagnostics.has_parse_error()
     }
 
     /// Go `p.hasParseError = value`.
     pub fn set_has_parse_error(&mut self, value: bool) {
-        self.diagnostics.borrow_mut().has_parse_error = value;
+        self.diagnostics.set_has_parse_error(value);
     }
 
     // Go: parser.go:352 mark
     #[must_use]
     pub fn mark(&self) -> ParserState<'a> {
-        let diagnostics = self.diagnostics.borrow();
         ParserState {
             scanner_state: self.scanner.mark(),
             context_flags: self.context_flags,
-            diagnostics_len: diagnostics.diagnostics.len(),
+            diagnostics_len: self.diagnostics.len(),
             jsdoc_infos_len: self.jsdoc_infos.len(),
             statement_has_await_identifier: self.statement_has_await_identifier,
-            has_parse_error: diagnostics.has_parse_error,
+            has_parse_error: self.diagnostics.has_parse_error(),
         }
     }
 
@@ -570,13 +706,68 @@ impl<'a> Parser<'a> {
         self.scanner.rewind(state.scanner_state);
         self.token = self.scanner.token();
         self.context_flags = state.context_flags;
-        {
-            let mut diagnostics = self.diagnostics.borrow_mut();
-            diagnostics.diagnostics.truncate(state.diagnostics_len);
-            diagnostics.has_parse_error = state.has_parse_error;
-        }
+        self.diagnostics.truncate(state.diagnostics_len);
+        self.diagnostics.set_has_parse_error(state.has_parse_error);
         self.jsdoc_infos.truncate(state.jsdoc_infos_len);
         self.statement_has_await_identifier = state.statement_has_await_identifier;
+    }
+
+    /// Parses one guarded level of the grammar's recursion with `parse`
+    /// (D-070). Not in Go, whose goroutine stack grows to 1 GB: every cycle
+    /// of the parser's recursion passes through one of these levels, so
+    /// `Bound::ParserNesting` caps the depth of the parser's stack. A level
+    /// past the bound latches the limit in the program's budget, located at
+    /// the current token, in a speculation too (abandoning only the
+    /// speculation could give a deep valid program another meaning). From
+    /// then on the scanner reads only the end of the text
+    /// (`Scanner::scan`), so `parse` and every level still open finish at
+    /// once at the end of the file, and the program boundary reports the
+    /// limit and publishes nothing of the parse.
+    #[inline]
+    pub(crate) fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.nesting;
+        let level = outer.saturating_add(1);
+        // The error is latched in the budget, where the scanner and the
+        // boundary read it.
+        let _ = self
+            .ast
+            .budget()
+            .check_at(Bound::ParserNesting, u64::from(level), || {
+                self.current_token_span()
+            });
+        self.nesting = level;
+        let result = parse(self);
+        self.nesting = outer;
+        result
+    }
+
+    /// A broken invariant of the parse (Go panics, or a port check fails):
+    /// latches `message` as an internal error of the program, so the program
+    /// boundary reports it and publishes nothing of the parse; the caller
+    /// goes on with a neutral value.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fail(&self, message: impl Into<std::borrow::Cow<'static, str>>) {
+        let _ = self.ast.budget().fail(InternalError::new(message));
+    }
+
+    /// Go `debug.Assert(holds, message)`: `fail` when `holds` is false.
+    #[inline]
+    pub(crate) fn ensure(&self, holds: bool, message: &'static str) {
+        if !holds {
+            self.fail(message);
+        }
+    }
+
+    /// The current token as a `Span` of this parse's file.
+    fn current_token_span(&self) -> Span {
+        let file = self
+            .file
+            .and_then(|file| u32::try_from(file).ok())
+            .map_or(FileId::COMPILER, FileId);
+        let start = u32::try_from(self.scanner.token_start()).unwrap_or(0);
+        let end = u32::try_from(self.scanner.token_end()).unwrap_or(start);
+        Span { file, start, end }
     }
 
     // Go: parser.go:377 lookAhead
@@ -667,9 +858,10 @@ impl<'a> Parser<'a> {
         let end_js_doc = self.jsdoc_scanner_info();
         let eof = self.parse_token_node();
         self.with_js_doc(eof, end_js_doc);
-        if eof.kind(self.ast) != SyntaxKind::EndOfFile {
-            panic!("Expected end of file token from scanner.");
-        }
+        self.ensure(
+            eof.kind(self.ast) == SyntaxKind::EndOfFile,
+            "Expected end of file token from scanner.",
+        );
         let list = self.new_node_list(TextRange::new(pos, end), &statements);
         let node = self
             .factory
@@ -683,6 +875,13 @@ impl<'a> Parser<'a> {
             eof,
         );
         self.finish_source_file(&mut result, is_declaration_file);
+        // Not in Go: once the program holds a failure (a nesting limit, say)
+        // the parse is not published, so the reparse and the module
+        // references, whose walks can cost the open levels once per word of
+        // the text, are not run (D-070).
+        if self.scanner.stopped() {
+            return result;
+        }
         if !result.is_declaration_file
             && !result.external_module_indicator.is_nil()
             && !self.possible_await_spans.is_empty()
@@ -709,7 +908,7 @@ impl<'a> Parser<'a> {
         result.comment_directives = self.scanner.comment_directives().to_vec();
         result.pragmas = get_comment_pragmas(&self.factory, self.source_text);
         self.process_pragmas_into_fields(result);
-        let diagnostics = self.diagnostics.borrow().diagnostics.clone();
+        let diagnostics = self.diagnostics.to_vec();
         result.diagnostics = attach_file_to_diagnostics(diagnostics, result.root).into();
         result.is_declaration_file = is_declaration_file;
         result.script_kind = self.script_kind;
@@ -765,55 +964,73 @@ impl<'a> Parser<'a> {
                 .flags(self.ast)
                 .intersects(NodeFlags::AWAIT_CONTEXT)
         {
+            // `i` is a statement index, far below `i32::MAX`.
             if self.possible_await_spans.last() != Some(&i) {
                 self.possible_await_spans.push(i);
-                self.possible_await_spans.push(i + 1);
+                self.possible_await_spans.push(i.saturating_add(1));
             } else if let Some(last) = self.possible_await_spans.last_mut() {
-                *last = i + 1;
+                *last = i.saturating_add(1);
             }
         }
         statement
     }
 
     // Go: parser.go:517 reparseTopLevelAwait
+    // PORT: the spans are statement indices that `parse_toplevel_statement`
+    // pushes in pairs. A read past them or past the statements, where Go
+    // would panic, latches an internal error and keeps the parse as it is.
     pub fn reparse_top_level_await(&mut self, source_file: &ParsedSourceFile) -> Node {
-        if self.possible_await_spans.len() % 2 == 1 {
-            panic!("possibleAwaitSpans malformed: odd number of indices, not paired into spans.");
+        if !self.possible_await_spans.len().is_multiple_of(2) {
+            self.fail(
+                "possibleAwaitSpans malformed: odd number of indices, not paired into spans.",
+            );
+            return source_file.root;
         }
         let source_statements = source_file.statements(self.ast).nodes(self.ast).to_vec();
         let mut statements: Vec<Node> = Vec::new();
-        let saved_parse_diagnostics =
-            std::mem::take(&mut self.diagnostics.borrow_mut().diagnostics);
+        let saved_parse_diagnostics = self.diagnostics.take();
+        let malformed = |p: &Self| {
+            p.fail("reparseTopLevelAwait: a span past the statements");
+            source_file.root
+        };
+        let span = |p: &Self, k: usize| {
+            p.possible_await_spans
+                .get(k)
+                .and_then(|&index| usize::try_from(index).ok())
+        };
 
         let mut after_await_statement: usize = 0;
-        let mut i = 0;
+        let mut i: usize = 0;
         while i < self.possible_await_spans.len() {
-            let next_await_statement = self.possible_await_spans[i] as usize;
+            let Some(next_await_statement) = span(self, i) else {
+                return malformed(self);
+            };
             // append all non-await statements between afterAwaitStatement and nextAwaitStatement
-            let prev_statement = source_statements[after_await_statement];
-            let next_statement = source_statements[next_await_statement];
-            statements
-                .extend_from_slice(&source_statements[after_await_statement..next_await_statement]);
+            let (Some(&prev_statement), Some(&next_statement), Some(copied)) = (
+                source_statements.get(after_await_statement),
+                source_statements.get(next_await_statement),
+                source_statements.get(after_await_statement..next_await_statement),
+            ) else {
+                return malformed(self);
+            };
+            statements.extend_from_slice(copied);
 
             // append all diagnostics associated with the copied range
             let diagnostic_start = saved_parse_diagnostics
                 .iter()
                 .position(|d| d.pos >= prev_statement.pos(self.ast));
             if let Some(diagnostic_start) = diagnostic_start {
-                let diagnostic_end = saved_parse_diagnostics[diagnostic_start..]
+                let rest = saved_parse_diagnostics
+                    .get(diagnostic_start..)
+                    .unwrap_or_default();
+                let diagnostic_end = rest
                     .iter()
                     .position(|d| d.pos >= next_statement.pos(self.ast));
                 let slice = match diagnostic_end {
-                    Some(diagnostic_end) => {
-                        &saved_parse_diagnostics
-                            [diagnostic_start..diagnostic_start + diagnostic_end]
-                    }
-                    None => &saved_parse_diagnostics[diagnostic_start..],
+                    Some(diagnostic_end) => rest.get(..diagnostic_end).unwrap_or(rest),
+                    None => rest,
                 };
-                self.diagnostics
-                    .borrow_mut()
-                    .diagnostics
-                    .extend_from_slice(slice);
+                self.diagnostics.extend_from_slice(slice);
             }
 
             let mut state = self.mark();
@@ -822,7 +1039,10 @@ impl<'a> Parser<'a> {
             self.scanner.reset_pos(next_statement.pos(self.ast));
             self.next_token();
 
-            after_await_statement = self.possible_await_spans[i + 1] as usize;
+            let Some(after) = span(self, i.saturating_add(1)) else {
+                return malformed(self);
+            };
+            after_await_statement = after;
             while self.token != SyntaxKind::EndOfFile {
                 let start_pos = self.scanner.token_full_start();
                 let statement = self.parse_statement();
@@ -831,16 +1051,24 @@ impl<'a> Parser<'a> {
                     self.next_token();
                 }
                 if after_await_statement < source_statements.len() {
-                    let last_await_statement = source_statements[after_await_statement - 1];
+                    let Some(&last_await_statement) = after_await_statement
+                        .checked_sub(1)
+                        .and_then(|last| source_statements.get(last))
+                    else {
+                        return malformed(self);
+                    };
                     if statement.end(self.ast) == last_await_statement.end(self.ast) {
                         // done reparsing this section
                         break;
                     }
                     if statement.end(self.ast) > last_await_statement.end(self.ast) {
                         // we ate into the next statement, so we must continue reparsing the next span
-                        i += 2;
+                        i = i.saturating_add(2);
                         if i < self.possible_await_spans.len() {
-                            after_await_statement = self.possible_await_spans[i + 1] as usize;
+                            let Some(after) = span(self, i.saturating_add(1)) else {
+                                return malformed(self);
+                            };
+                            after_await_statement = after;
                         } else {
                             after_await_statement = source_statements.len();
                         }
@@ -849,25 +1077,31 @@ impl<'a> Parser<'a> {
             }
 
             // Keep diagnostics from the reparse
-            state.diagnostics_len = self.diagnostics.borrow().diagnostics.len();
+            state.diagnostics_len = self.diagnostics.len();
             self.rewind(state);
-            i += 2;
+            i = i.saturating_add(2);
         }
 
         // append all statements between pos and the end of the list
         if after_await_statement < source_statements.len() {
-            let prev_statement = source_statements[after_await_statement];
-            statements.extend_from_slice(&source_statements[after_await_statement..]);
+            let (Some(&prev_statement), Some(copied)) = (
+                source_statements.get(after_await_statement),
+                source_statements.get(after_await_statement..),
+            ) else {
+                return malformed(self);
+            };
+            statements.extend_from_slice(copied);
 
             // append all diagnostics associated with the copied range
             let diagnostic_start = saved_parse_diagnostics
                 .iter()
                 .position(|d| d.pos >= prev_statement.pos(self.ast));
             if let Some(diagnostic_start) = diagnostic_start {
-                self.diagnostics
-                    .borrow_mut()
-                    .diagnostics
-                    .extend_from_slice(&saved_parse_diagnostics[diagnostic_start..]);
+                self.diagnostics.extend_from_slice(
+                    saved_parse_diagnostics
+                        .get(diagnostic_start..)
+                        .unwrap_or_default(),
+                );
             }
         }
 
@@ -890,15 +1124,17 @@ impl<'a> Parser<'a> {
 // PORT: Go `p.scanError` is a method. The scanner callback cannot borrow the
 // parser, so it writes the shared `ParseDiagnostics` (see there).
 fn scan_error(
-    diagnostics: &Rc<RefCell<ParseDiagnostics>>,
+    diagnostics: &ParseDiagnostics,
     message: &'static crate::diagnostics::Message,
     pos: i32,
     length: i32,
     args: Vec<String>,
 ) {
-    diagnostics
-        .borrow_mut()
-        .parse_error_at_range(TextRange::new(pos, pos + length), message, args);
+    diagnostics.parse_error_at_range(
+        TextRange::new(pos, pos.saturating_add(length)),
+        message,
+        args,
+    );
 }
 
 // Go: parser.go:227 getErrorSpanForNode
@@ -935,23 +1171,30 @@ pub fn is_declare_modifier(ast: &Ast, modifier: Node) -> bool {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod debug_site_tests {
     use super::new_parser;
     use crate::ast::Ast;
-    use crate::core::go_panic_text;
+    use submilli_tsc_core::failure::Fatal;
 
     // Go `isInSomeParsingContext` (parser.go:744) runs
-    // `debug.Assert(p.parsingContexts != 0, "Missing parsing context")`.
+    // `debug.Assert(p.parsingContexts != 0, "Missing parsing context")`,
+    // which panics; here it latches an internal error (D-070).
     #[test]
-    fn missing_parsing_context_is_a_go_debug_failure() {
+    fn missing_parsing_context_latches_an_internal_error() {
         let ast = &Ast::for_tests();
-        let text = go_panic_text(|| {
-            new_parser(ast, &std::cell::OnceCell::new()).is_in_some_parsing_context();
-        });
-        assert_eq!(
-            text,
-            "Debug failure. False expression: Missing parsing context"
-        );
+        new_parser(ast, &std::cell::OnceCell::new()).is_in_some_parsing_context();
+        let Some(Fatal::Internal(error)) = ast.budget().failure() else {
+            panic!("no internal error: {:?}", ast.budget().failure());
+        };
+        assert_eq!(error.message(), "Missing parsing context");
     }
 }
 
@@ -1022,11 +1265,11 @@ impl<'a> Parser<'a> {
 pub(in crate::frontend) fn debug_check_store_parents(ast: &Ast, parent: Node) {
     let fast = debug_store_child_link_state(ast, parent);
     set_parent_in_children_generic(ast, parent, parent);
-    debug_assert_eq!(
-        fast,
-        debug_store_child_link_state(ast, parent),
-        "R3-2: the store walk differs from the generic walk"
-    );
+    if fast != debug_store_child_link_state(ast, parent) {
+        let _ = ast.budget().fail(InternalError::new(
+            "R3-2: the store walk differs from the generic walk",
+        ));
+    }
 }
 
 /// The body of `override_parent_in_immediate_children` through the node

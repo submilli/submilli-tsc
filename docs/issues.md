@@ -58,8 +58,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   not known yet.
 - Pin behavior: not measured; the input nests 2n levels, which the product
   must bound with a limit or a budget, not a hang.
-- Owner: SAF-003 (the parser's nesting limit and budget); if the time is in
-  the checker, SAF-012 (its work budget for the nested array literal), charging a work
+- Since SAF-003 (D-070) the parser enters two levels per `[` and stops past its
+  4,096: n = 2,048 and more end in `STC0002` at once (the crash corpus shapes at 4,000
+  and 8,000). Below it the time is the checker's: the crash corpus measured 1.1 s CPU
+  at n = 1,000 and 5.2 s at n = 2,000, whose parse takes milliseconds.
+- Owner: SAF-012 (its work budget for the nested array literal), charging a work
   limit of the program's `Budget` (SAF-002, D-069) with a maximum measured there.
 
 ## I-006 — The flow walk is quadratic on a long run of declarations
@@ -115,9 +118,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   (`check_source_element_js_doc`; `docs/work-items/ARC-003.md`). Nested namespaces
   overflow at 1,200,000 levels, where the base overflowed at 1,002,500, in
   `get_module_instance_state_cached`.
-- Owner: SAF-003, whose nesting limit keeps source below these depths (its
-  acceptance has 20,000-deep type literals), with the checker's own bound in SAF-013.
-  Both choose limits from frame sizes measured after ARC-010.
+- Since SAF-003 (D-070) the parser's nesting bound keeps nested source at 4,096
+  parser levels (a type literal enters two), far below these depths. A tree is still
+  deeper than that where the parser builds it in a loop (`a.b.c...`, `a + a + ...`,
+  `T[][]...`), so the checker's recursions over such chains keep this issue open.
+- Owner: SAF-013 (the checker's own bound), with SAF-005 for the binder's walks,
+  choosing their limits from frame sizes measured at the documented stack.
 
 ## I-011 — A factory SourceFile with no published file reads file 0
 
@@ -142,9 +148,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   their depth on both: 0.2 s at 5,000 levels, 1.6 s (base) and 1.1 s (ARC-002) at 20,000,
   9.2 s and 5.7 s at 50,000, and ARC-002 did not end in 10 minutes at 2,000,000.
 - Pin behavior: not measured; the product must end such input within its budget.
-- Owner: SAF-003 (nesting limit); if the time is in the checker, SAF-012 (expressions),
-  charging a work limit of the program's `Budget` (SAF-002, D-069) with a maximum
-  measured there.
+- Since SAF-003 (D-070) the 20,000-deep object literal ends in the parser's nesting
+  limit (`STC0002`). Member chains and array types are parsed in loops, not nested,
+  so they stay as they were.
+- Owner: SAF-012 (expressions), charging a work limit of the program's `Budget`
+  (SAF-002, D-069) with a maximum measured there.
 
 ## I-013 — A spelling suggestion is quadratic in the length of a name
 
@@ -196,4 +204,38 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: the area issue that makes each module free of panics and bounded (SAF-003 to
   SAF-006 for the front end and the program, SAF-007 to SAF-014 for the checker)
   converts its source-keyed maps to `KeyedHashMap` or `KeyedHashSet`
-  (`submilli_tsc_core::hashing`) with the program's keys, measuring hot ones.
+  (`submilli_tsc_core::hashing`) with the program's keys, measuring hot ones. SAF-003
+  converted the scanner's number caches and the regular-expression group maps
+  (D-070); the parser has no other text-keyed map.
+
+## I-017 — Parser lookahead and recovery reread the text quadratically
+
+- Repro: `type T = { ` followed by n times `public ` and `% };`, or `x = [` followed by
+  n times `a < b, ` and `];`, checked with `submilli-tsc check` (found by SAF-003,
+  2026-11-04; submilli-tsc2 measured the same shapes, its D-048).
+- Observed, user CPU: the modifier run takes 0.6 s at n = 5,000, 2.4 s at 10,000 and
+  9.3 s at 20,000 on the base `8db4aeb3` (list recovery asks every enclosing context
+  whether the token starts an element, and the member lookahead skips the whole run of
+  modifiers each time); the comparisons take 1.3 s at n = 1,000 and 4.0 s at 2,000
+  after SAF-003 (each bare `<` is tried as type arguments that hold the rest of the
+  list), and end in the nesting limit from about 2,048 on.
+- Pin behavior: the same algorithms (parser.go `parseList` recovery,
+  `parseTypeArgumentsInExpression`); read, not run.
+- Owner: HRD-002 (work budgets), with a bound on the bytes the parser's scans read
+  (submilli-tsc2's `MAX_PARSER_REREAD_FACTOR`) measured on the corpus.
+
+## I-018 — The dynamic-import walk costs the tree's depth once per `import` word
+
+- Repro: 1,900 nested parentheses after `x = import(`, then 20,000 lines of `import;`
+  (160 KB), checked with `submilli-tsc check` (found by the SAF-003 review,
+  2026-11-04).
+- Observed: 37.4 G instructions on the base `8db4aeb3` and on SAF-003 alike, against
+  0.37 G with `impord;` in place of `import;`: `for_each_dynamic_import_or_require_call`
+  (`ast/utilities/modules.rs`) descends from the root to each `import` or `require`
+  word of the text, through every open level. SAF-003 skips the walk once a parse met
+  its limit (D-070); below the limit it stays.
+- Pin behavior: the same walk (`ast/utilities.go` `ForEachDynamicImportOrRequireCall`);
+  read, not run.
+- Owner: SAF-004 (AST utilities), with a work budget of the program charged per node
+  the walk visits if the walk must stay as Go's.
+

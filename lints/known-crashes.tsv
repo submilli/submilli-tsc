@@ -4,11 +4,6 @@
 # The digest pins the shape's input (scripts/crash-corpus.py digest).
 # shape	outcome	digest	evidence
 class-chain	memory	8f34696f8f5f6db8	resident memory above 2048 MiB
-deep-array-literal-4000	slow	606c1b4df6834bf5	above the slow line
-deep-array-literal-8000	slow	9503b91aa5400d49	above the slow line
-deep-arrays	slow	0f09e4147ca53ba0	above the slow line
-deep-arrows	slow	02d53bd6766de3cd	above the slow line
-deep-conditional-types	slow	cd40a359c803bda7	above the slow line
 logical-chain-20000	slow	f658480d4ac83ba2	above the slow line
 narrowing-chain	slow	e39c430a62fc11eb	above the slow line
 plus-chain	slow	4bcbdf416d0f0e7b	above the slow line

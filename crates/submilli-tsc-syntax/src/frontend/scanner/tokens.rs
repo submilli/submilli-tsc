@@ -7,8 +7,11 @@ use crate::frontend::prelude::*;
 use crate::frontend::scanner::IdentifierVariant;
 use crate::frontend::scanner::Scanner;
 use crate::frontend::scanner::rune_to_char;
+use crate::frontend::scanner::state::{text_index, text_position};
 use crate::frontend::scanner::utf8_decode_last_rune_in_string;
 use crate::frontend::scanner::utf8_decode_rune_in_string;
+use submilli_tsc_core::failure::InternalError;
+use submilli_tsc_core::hashing::KeyedHashMap;
 
 impl<'a> Scanner<'a> {
     /// Go `s.errorAt` passed as the `reportError` callback of
@@ -24,11 +27,19 @@ impl<'a> Scanner<'a> {
                     on_error(diagnostic, pos, length, Vec::new());
                 }
             };
-        scan_conflict_marker_trivia(text, self.scanner_state.pos as usize, Some(&mut report)) as i32
+        let end = scan_conflict_marker_trivia(
+            text,
+            text_index(self.scanner_state.pos),
+            Some(&mut report),
+        );
+        text_position(end)
     }
 
     // Go: scanner/scanner.go:477 Scan
     pub fn scan(&mut self) -> SyntaxKind {
+        if self.stopped() {
+            return self.stop_at_end();
+        }
         self.scanner_state.full_start_pos = self.scanner_state.pos;
         self.scanner_state.token_flags = TokenFlags::NONE;
         // PORT: label for `continue` through the `'sw` block.
@@ -42,7 +53,7 @@ impl<'a> Scanner<'a> {
             'sw: {
                 match u8::try_from(ch).ok() {
                     Some(b'\t' | 0x0B | 0x0C | b' ') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         if self.skip_trivia {
                             // PORT: skips the rest of the run here instead of
                             // one byte per `'scan` pass; the result is the same.
@@ -54,35 +65,35 @@ impl<'a> Scanner<'a> {
                             if !is_white_space_single_line(rune_to_char(ch)) {
                                 break;
                             }
-                            self.scanner_state.pos += size;
+                            self.advance(size);
                         }
                         self.scanner_state.token = SyntaxKind::WhitespaceTrivia;
                     }
                     Some(b'\n' | b'\r') => {
                         self.scanner_state.token_flags |= TokenFlags::PRECEDING_LINE_BREAK;
                         if self.skip_trivia {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scan_ascii_while(|b| b == b' ' || (b'\t'..=b'\r').contains(&b));
                             continue 'scan;
                         }
                         if ch == i32::from(b'\r') && self.char_at(1) == i32::from(b'\n') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                         }
                         self.scanner_state.token = SyntaxKind::NewLineTrivia;
                     }
                     Some(b'!') => {
                         if self.char_at(1) == i32::from(b'=') {
                             if self.char_at(2) == i32::from(b'=') {
-                                self.scanner_state.pos += 3;
+                                self.advance(3);
                                 self.scanner_state.token = SyntaxKind::ExclamationEqualsEqualsToken;
                             } else {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 self.scanner_state.token = SyntaxKind::ExclamationEqualsToken;
                             }
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::ExclamationToken;
                         }
                     }
@@ -97,10 +108,10 @@ impl<'a> Scanner<'a> {
                     }
                     Some(b'%') => {
                         if self.char_at(1) == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::PercentEqualsToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::PercentToken;
                         }
                     }
@@ -108,44 +119,44 @@ impl<'a> Scanner<'a> {
                         let next = self.char_at(1);
                         if next == i32::from(b'&') {
                             if self.char_at(2) == i32::from(b'=') {
-                                self.scanner_state.pos += 3;
+                                self.advance(3);
                                 self.scanner_state.token =
                                     SyntaxKind::AmpersandAmpersandEqualsToken;
                             } else {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 self.scanner_state.token = SyntaxKind::AmpersandAmpersandToken;
                             }
                         } else if next == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::AmpersandEqualsToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::AmpersandToken;
                         }
                     }
                     Some(b'(') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::OpenParenToken;
                     }
                     Some(b')') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::CloseParenToken;
                     }
                     Some(b'*') => {
                         let next = self.char_at(1);
                         if next == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::AsteriskEqualsToken;
                         } else if next == i32::from(b'*') {
                             if self.char_at(2) == i32::from(b'=') {
-                                self.scanner_state.pos += 3;
+                                self.advance(3);
                                 self.scanner_state.token = SyntaxKind::AsteriskAsteriskEqualsToken;
                             } else {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 self.scanner_state.token = SyntaxKind::AsteriskAsteriskToken;
                             }
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             if self.scanner_state.skip_js_doc_leading_asterisks != 0
                                 && !self
                                     .scanner_state
@@ -166,30 +177,30 @@ impl<'a> Scanner<'a> {
                     Some(b'+') => {
                         let next = self.char_at(1);
                         if next == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::PlusEqualsToken;
                         } else if next == i32::from(b'+') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::PlusPlusToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::PlusToken;
                         }
                     }
                     Some(b',') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::CommaToken;
                     }
                     Some(b'-') => {
                         let next = self.char_at(1);
                         if next == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::MinusEqualsToken;
                         } else if next == i32::from(b'-') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::MinusMinusToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::MinusToken;
                         }
                     }
@@ -198,22 +209,22 @@ impl<'a> Scanner<'a> {
                         if is_digit(rune_to_char(next)) {
                             self.scanner_state.token = self.scan_number();
                         } else if next == i32::from(b'.') && self.char_at(2) == i32::from(b'.') {
-                            self.scanner_state.pos += 3;
+                            self.advance(3);
                             self.scanner_state.token = SyntaxKind::DotDotDotToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::DotToken;
                         }
                     }
                     Some(b'/') => {
                         // Single-line comment
                         if self.char_at(1) == i32::from(b'/') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
 
                             // PORT: fast path for an ASCII comment; the loop
                             // below gives the same result byte by byte.
                             if let Some(len) = self.ascii_line_comment_len() {
-                                self.scanner_state.pos += len;
+                                self.advance(len);
                             }
                             loop {
                                 self.scan_ascii_while(|b| b != b'\n' && b != b'\r');
@@ -221,7 +232,7 @@ impl<'a> Scanner<'a> {
                                 if size == 0 || is_line_break(rune_to_char(ch1)) {
                                     break;
                                 }
-                                self.scanner_state.pos += size;
+                                self.advance(size);
                             }
 
                             self.process_comment_directive(
@@ -238,7 +249,7 @@ impl<'a> Scanner<'a> {
                         }
                         // Multi-line comment
                         if self.char_at(1) == i32::from(b'*') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             let is_js_doc = self.char() == i32::from(b'*')
                                 && self.char_at(1) != i32::from(b'/');
 
@@ -252,7 +263,7 @@ impl<'a> Scanner<'a> {
                                     self.scanner_state.token_flags |=
                                         TokenFlags::PRECEDING_LINE_BREAK;
                                 }
-                                self.scanner_state.pos = close + 2;
+                                self.scanner_state.pos = close.saturating_add(2);
                                 comment_closed = true;
                             }
                             while !comment_closed {
@@ -263,12 +274,12 @@ impl<'a> Scanner<'a> {
                                 }
 
                                 if ch1 == i32::from(b'*') && self.char_at(1) == i32::from(b'/') {
-                                    self.scanner_state.pos += 2;
+                                    self.advance(2);
                                     comment_closed = true;
                                     break;
                                 }
 
-                                self.scanner_state.pos += size;
+                                self.advance(size);
 
                                 if is_line_break(rune_to_char(ch1)) {
                                     last_line_start = self.scanner_state.pos;
@@ -307,10 +318,10 @@ impl<'a> Scanner<'a> {
                             return self.scanner_state.token;
                         }
                         if self.char_at(1) == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::SlashEqualsToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::SlashToken;
                         }
                     }
@@ -320,7 +331,7 @@ impl<'a> Scanner<'a> {
                                 || self.char_at(1) == i32::from(b'x')
                             {
                                 let start = self.scanner_state.pos;
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 let mut digits = self.scan_hex_digits(1, true, true);
                                 if digits.is_empty() {
                                     self.error(diag::Hexadecimal_digit_expected);
@@ -330,15 +341,14 @@ impl<'a> Scanner<'a> {
                                     self.scanner_state.token_value = cached_value;
                                 } else {
                                     let (start, end) =
-                                        (start as usize, self.scanner_state.pos as usize);
-                                    let raw_text = &self.text[start..end];
-                                    let value =
-                                        if raw_text.starts_with("0x") && &raw_text[2..] == digits {
-                                            // Go `s.tokenValue = rawText` shares the text.
-                                            self.text_token_value(start, end)
-                                        } else {
-                                            self.names.stored_text(&format!("0x{digits}"))
-                                        };
+                                        (text_index(start), text_index(self.scanner_state.pos));
+                                    let raw_text = self.text_slice(start, end);
+                                    let value = if raw_text.strip_prefix("0x") == Some(digits) {
+                                        // Go `s.tokenValue = rawText` shares the text.
+                                        self.text_token_value(start, end)
+                                    } else {
+                                        self.names.stored_text(&format!("0x{digits}"))
+                                    };
                                     self.scanner_state.token_value = value;
                                     self.hex_number_cache.insert(digits, value);
                                 }
@@ -349,7 +359,7 @@ impl<'a> Scanner<'a> {
                             if self.char_at(1) == i32::from(b'B')
                                 || self.char_at(1) == i32::from(b'b')
                             {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 let mut digits = self.scan_binary_or_octal_digits(2);
                                 if digits.is_empty() {
                                     self.error(diag::Binary_digit_expected);
@@ -363,7 +373,7 @@ impl<'a> Scanner<'a> {
                             if self.char_at(1) == i32::from(b'O')
                                 || self.char_at(1) == i32::from(b'o')
                             {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 let mut digits = self.scan_binary_or_octal_digits(8);
                                 if digits.is_empty() {
                                     self.error(diag::Octal_digit_expected);
@@ -379,18 +389,18 @@ impl<'a> Scanner<'a> {
                         self.scanner_state.token = self.scan_number();
                     }
                     Some(b':') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::ColonToken;
                     }
                     Some(b';') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::SemicolonToken;
                     }
                     Some(b'<') => {
                         if self.char_at(1) == i32::from(b'<')
                             && is_conflict_marker_trivia(
-                                &self.text,
-                                self.scanner_state.pos as usize,
+                                self.text,
+                                text_index(self.scanner_state.pos),
                             )
                         {
                             self.scanner_state.pos = self.scan_conflict_marker_trivia_at_pos();
@@ -403,25 +413,25 @@ impl<'a> Scanner<'a> {
                         }
                         if self.char_at(1) == i32::from(b'<') {
                             if self.char_at(2) == i32::from(b'=') {
-                                self.scanner_state.pos += 3;
+                                self.advance(3);
                                 self.scanner_state.token = SyntaxKind::LessThanLessThanEqualsToken;
                             } else {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 self.scanner_state.token = SyntaxKind::LessThanLessThanToken;
                             }
                         } else if self.char_at(1) == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::LessThanEqualsToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::LessThanToken;
                         }
                     }
                     Some(b'=') => {
                         if self.char_at(1) == i32::from(b'=')
                             && is_conflict_marker_trivia(
-                                &self.text,
-                                self.scanner_state.pos as usize,
+                                self.text,
+                                text_index(self.scanner_state.pos),
                             )
                         {
                             self.scanner_state.pos = self.scan_conflict_marker_trivia_at_pos();
@@ -434,25 +444,25 @@ impl<'a> Scanner<'a> {
                         }
                         if self.char_at(1) == i32::from(b'=') {
                             if self.char_at(2) == i32::from(b'=') {
-                                self.scanner_state.pos += 3;
+                                self.advance(3);
                                 self.scanner_state.token = SyntaxKind::EqualsEqualsEqualsToken;
                             } else {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 self.scanner_state.token = SyntaxKind::EqualsEqualsToken;
                             }
                         } else if self.char_at(1) == i32::from(b'>') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::EqualsGreaterThanToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::EqualsToken;
                         }
                     }
                     Some(b'>') => {
                         if self.char_at(1) == i32::from(b'>')
                             && is_conflict_marker_trivia(
-                                &self.text,
-                                self.scanner_state.pos as usize,
+                                self.text,
+                                text_index(self.scanner_state.pos),
                             )
                         {
                             self.scanner_state.pos = self.scan_conflict_marker_trivia_at_pos();
@@ -463,54 +473,54 @@ impl<'a> Scanner<'a> {
                                 return self.scanner_state.token;
                             }
                         }
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::GreaterThanToken;
                     }
                     Some(b'?') => {
                         if self.char_at(1) == i32::from(b'.')
                             && !is_digit(rune_to_char(self.char_at(2)))
                         {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::QuestionDotToken;
                         } else if self.char_at(1) == i32::from(b'?') {
                             if self.char_at(2) == i32::from(b'=') {
-                                self.scanner_state.pos += 3;
+                                self.advance(3);
                                 self.scanner_state.token = SyntaxKind::QuestionQuestionEqualsToken;
                             } else {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 self.scanner_state.token = SyntaxKind::QuestionQuestionToken;
                             }
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::QuestionToken;
                         }
                     }
                     Some(b'[') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::OpenBracketToken;
                     }
                     Some(b']') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::CloseBracketToken;
                     }
                     Some(b'^') => {
                         if self.char_at(1) == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::CaretEqualsToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::CaretToken;
                         }
                     }
                     Some(b'{') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::OpenBraceToken;
                     }
                     Some(b'|') => {
                         if self.char_at(1) == i32::from(b'|')
                             && is_conflict_marker_trivia(
-                                &self.text,
-                                self.scanner_state.pos as usize,
+                                self.text,
+                                text_index(self.scanner_state.pos),
                             )
                         {
                             self.scanner_state.pos = self.scan_conflict_marker_trivia_at_pos();
@@ -523,30 +533,30 @@ impl<'a> Scanner<'a> {
                         }
                         if self.char_at(1) == i32::from(b'|') {
                             if self.char_at(2) == i32::from(b'=') {
-                                self.scanner_state.pos += 3;
+                                self.advance(3);
                                 self.scanner_state.token = SyntaxKind::BarBarEqualsToken;
                             } else {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 self.scanner_state.token = SyntaxKind::BarBarToken;
                             }
                         } else if self.char_at(1) == i32::from(b'=') {
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::BarEqualsToken;
                         } else {
-                            self.scanner_state.pos += 1;
+                            self.advance(1);
                             self.scanner_state.token = SyntaxKind::BarToken;
                         }
                     }
                     Some(b'}') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::CloseBraceToken;
                     }
                     Some(b'~') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::TildeToken;
                     }
                     Some(b'@') => {
-                        self.scanner_state.pos += 1;
+                        self.advance(1);
                         self.scanner_state.token = SyntaxKind::AtToken;
                     }
                     Some(b'\\') => {
@@ -560,10 +570,10 @@ impl<'a> Scanner<'a> {
                     Some(b'#') => {
                         if self.char_at(1) == i32::from(b'!') {
                             if self.scanner_state.pos == 0 {
-                                self.scanner_state.pos += 2;
+                                self.advance(2);
                                 let (mut ch, mut size) = self.char_and_size();
                                 while size > 0 && !is_line_break(rune_to_char(ch)) {
-                                    self.scanner_state.pos += size;
+                                    self.advance(size);
                                     (ch, size) = self.char_and_size();
                                 }
                                 continue 'scan;
@@ -574,14 +584,14 @@ impl<'a> Scanner<'a> {
                                 2,
                                 Vec::new(),
                             );
-                            self.scanner_state.pos += 2;
+                            self.advance(2);
                             self.scanner_state.token = SyntaxKind::Unknown;
                             break 'sw;
                         }
                         if !self.scan_identifier(1, IdentifierVariant::STANDARD) {
                             self.error_at(
                                 diag::Invalid_character,
-                                self.scanner_state.pos - 1,
+                                self.scanner_state.pos.saturating_sub(1),
                                 1,
                                 Vec::new(),
                             );
@@ -608,12 +618,12 @@ impl<'a> Scanner<'a> {
                         let (mut ch, mut size) = self.char_and_size();
                         if ch == RUNE_ERROR {
                             self.error_at(diag::File_appears_to_be_binary, 0, 0, Vec::new());
-                            self.scanner_state.pos = self.text.len() as i32;
+                            self.scanner_state.pos = text_position(self.text.len());
                             self.scanner_state.token = SyntaxKind::NonTextFileMarkerTrivia;
                             break 'sw;
                         }
                         if is_white_space_single_line(rune_to_char(ch)) {
-                            self.scanner_state.pos += size;
+                            self.advance(size);
 
                             // If we get here and it's not 0x0085 (nextLine), then we're handling non-ASCII whitespace.
                             // Handle skipTrivia like we do in the space case above.
@@ -626,14 +636,14 @@ impl<'a> Scanner<'a> {
                                 if !is_white_space_single_line(rune_to_char(ch)) {
                                     break;
                                 }
-                                self.scanner_state.pos += size;
+                                self.advance(size);
                             }
                             self.scanner_state.token = SyntaxKind::WhitespaceTrivia;
                             return self.scanner_state.token;
                         }
                         if is_line_break(rune_to_char(ch)) {
                             self.scanner_state.token_flags |= TokenFlags::PRECEDING_LINE_BREAK;
-                            self.scanner_state.pos += size;
+                            self.advance(size);
                             continue 'scan;
                         }
                         self.scan_invalid_character();
@@ -646,41 +656,47 @@ impl<'a> Scanner<'a> {
 
     // Go: scanner/scanner.go:968 processCommentDirective
     pub(crate) fn process_comment_directive(&mut self, start: i32, end: i32, multiline: bool) {
-        let text = self.text.as_bytes();
-        let start_u = start as usize;
-        let end_u = end as usize;
+        // The comment's bytes: `start..end` is a comment the scan just read.
+        let comment = self
+            .text
+            .as_bytes()
+            .get(text_index(start)..text_index(end))
+            .unwrap_or_default();
+        let skip = |from: usize, skipped: fn(u8) -> bool| {
+            comment
+                .get(from..)
+                .and_then(|rest| rest.iter().position(|&b| !skipped(b)))
+                .map_or(comment.len().max(from), |run| from.saturating_add(run))
+        };
         // Skip starting slashes and whitespace
-        let mut pos = start_u;
+        let mut pos = 0;
         if multiline {
             // Skip whitespace
-            while pos < end_u && (text[pos] == b' ' || text[pos] == b'\t') {
-                pos += 1;
-            }
+            pos = skip(pos, |b| b == b' ' || b == b'\t');
             // Skip combinations of / and *
-            while pos < end_u && (text[pos] == b'/' || text[pos] == b'*') {
-                pos += 1;
-            }
+            pos = skip(pos, |b| b == b'/' || b == b'*');
         } else {
             // Skip opening //
-            pos += 2;
+            pos = pos.saturating_add(2);
             // Skip another / if present
-            while pos < end_u && text[pos] == b'/' {
-                pos += 1;
-            }
+            pos = skip(pos, |b| b == b'/');
         }
         // Skip whitespace
-        while pos < end_u && (text[pos] == b' ' || text[pos] == b'\t') {
-            pos += 1;
-        }
+        pos = skip(pos, |b| b == b' ' || b == b'\t');
         // Directive must start with '@'
-        if !(pos < end_u && text[pos] == b'@') {
+        if comment.get(pos) != Some(&b'@') {
             return;
         }
-        pos += 1;
+        // Go reads `text[pos:]` to the end of the text, past the comment.
+        let after = self
+            .text
+            .as_bytes()
+            .get(text_index(start).saturating_add(pos).saturating_add(1)..)
+            .unwrap_or_default();
         let kind;
-        if text[pos..].starts_with(b"ts-expect-error") {
+        if after.starts_with(b"ts-expect-error") {
             kind = CommentDirectiveKind::EXPECT_ERROR;
-        } else if text[pos..].starts_with(b"ts-ignore") {
+        } else if after.starts_with(b"ts-ignore") {
             kind = CommentDirectiveKind::IGNORE;
         } else {
             return;
@@ -692,13 +708,13 @@ impl<'a> Scanner<'a> {
             loc: TextRange::new(start, end),
             kind,
         });
-        self.scanner_state.comment_directives_len = len + 1;
+        self.scanner_state.comment_directives_len = self.comment_directives.len();
     }
 
     // Go: scanner/scanner.go:1009 ReScanLessThanToken
     pub fn re_scan_less_than_token(&mut self) -> SyntaxKind {
         if self.scanner_state.token == SyntaxKind::LessThanLessThanToken {
-            self.scanner_state.pos = self.scanner_state.token_start + 1;
+            self.scanner_state.pos = self.scanner_state.token_start.saturating_add(1);
             self.scanner_state.token = SyntaxKind::LessThanToken;
         }
         self.scanner_state.token
@@ -714,26 +730,26 @@ impl<'a> Scanner<'a> {
 
     // Go: scanner/scanner.go:1024 reScanGreaterThanTokenInner
     pub(crate) fn re_scan_greater_than_token_inner(&mut self) {
-        self.scanner_state.pos = self.scanner_state.token_start + 1;
+        self.scanner_state.pos = self.scanner_state.token_start.saturating_add(1);
         if self.char() == i32::from(b'>') {
             if self.char_at(1) == i32::from(b'>') {
                 if self.char_at(2) == i32::from(b'=') {
-                    self.scanner_state.pos += 3;
+                    self.advance(3);
                     self.scanner_state.token =
                         SyntaxKind::GreaterThanGreaterThanGreaterThanEqualsToken;
                 } else {
-                    self.scanner_state.pos += 2;
+                    self.advance(2);
                     self.scanner_state.token = SyntaxKind::GreaterThanGreaterThanGreaterThanToken;
                 }
             } else if self.char_at(1) == i32::from(b'=') {
-                self.scanner_state.pos += 2;
+                self.advance(2);
                 self.scanner_state.token = SyntaxKind::GreaterThanGreaterThanEqualsToken;
             } else {
-                self.scanner_state.pos += 1;
+                self.advance(1);
                 self.scanner_state.token = SyntaxKind::GreaterThanGreaterThanToken;
             }
         } else if self.char() == i32::from(b'=') {
-            self.scanner_state.pos += 1;
+            self.advance(1);
             self.scanner_state.token = SyntaxKind::GreaterThanEqualsToken;
         }
     }
@@ -748,9 +764,13 @@ impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:1054 ReScanAsteriskEqualsToken
     pub fn re_scan_asterisk_equals_token(&mut self) -> SyntaxKind {
         if self.scanner_state.token != SyntaxKind::AsteriskEqualsToken {
-            panic!("'ReScanAsteriskEqualsToken' should only be called on a '*='");
+            // Go panics: the caller checked the token.
+            let _ = self.names.budget().fail(InternalError::new(
+                "'ReScanAsteriskEqualsToken' should only be called on a '*='",
+            ));
+            return self.scanner_state.token;
         }
-        self.scanner_state.pos = self.scanner_state.token_start + 1;
+        self.scanner_state.pos = self.scanner_state.token_start.saturating_add(1);
         self.scanner_state.token = SyntaxKind::EqualsToken;
         self.scanner_state.token
     }
@@ -763,7 +783,7 @@ impl<'a> Scanner<'a> {
             || self.scanner_state.token == SyntaxKind::SlashEqualsToken
         {
             // Quickly get to the end of regex such that we know the flags
-            let start_of_reg_exp_body = self.scanner_state.token_start + 1;
+            let start_of_reg_exp_body = self.scanner_state.token_start.saturating_add(1);
             let mut p = start_of_reg_exp_body;
             let mut in_escape = false;
             let mut named_capture_groups = false;
@@ -783,11 +803,12 @@ impl<'a> Scanner<'a> {
                 loop {
                     // If we reach the end of a file, or hit a newline, then this is an unterminated
                     // regex. Report error and return what we have so far.
-                    if p >= end {
+                    // `end` is at most the text's length.
+                    let byte_at = |at: i32| text.get(text_index(at)).copied();
+                    let Some(ch) = byte_at(p).filter(|_| p < end) else {
                         self.scanner_state.token_flags |= TokenFlags::UNTERMINATED;
                         break;
-                    }
-                    let ch = text[p as usize];
+                    };
                     if is_line_break(char::from(ch)) {
                         self.scanner_state.token_flags |= TokenFlags::UNTERMINATED;
                         break;
@@ -807,16 +828,17 @@ impl<'a> Scanner<'a> {
                         in_character_class = false;
                     } else if !in_character_class
                         && ch == b'('
-                        && p + 1 < end
-                        && text[(p + 1) as usize] == b'?'
-                        && p + 2 < end
-                        && text[(p + 2) as usize] == b'<'
-                        && (p + 3 >= end
-                            || (text[(p + 3) as usize] != b'=' && text[(p + 3) as usize] != b'!'))
+                        && p.saturating_add(1) < end
+                        && byte_at(p.saturating_add(1)) == Some(b'?')
+                        && p.saturating_add(2) < end
+                        && byte_at(p.saturating_add(2)) == Some(b'<')
+                        && (p.saturating_add(3) >= end
+                            || (byte_at(p.saturating_add(3)) != Some(b'=')
+                                && byte_at(p.saturating_add(3)) != Some(b'!')))
                     {
                         named_capture_groups = true;
                     }
-                    p += 1;
+                    p = p.saturating_add(1);
                 }
             }
 
@@ -830,21 +852,23 @@ impl<'a> Scanner<'a> {
                 // invalid anyways, we take nested square brackets into consideration for the best guess.
                 p = start_of_reg_exp_body;
                 in_escape = false;
-                let mut character_class_depth = 0;
+                let mut character_class_depth: i32 = 0;
                 let mut in_decimal_quantifier = false;
-                let mut group_depth = 0;
+                let mut group_depth: i32 = 0;
                 {
                     let text = self.text.as_bytes();
-                    while p < end_of_reg_exp_body {
-                        let ch = text[p as usize];
+                    // The body is within the text.
+                    while p < end_of_reg_exp_body
+                        && let Some(&ch) = text.get(text_index(p))
+                    {
                         if in_escape {
                             in_escape = false;
                         } else if ch == b'\\' {
                             in_escape = true;
                         } else if ch == b'[' {
-                            character_class_depth += 1;
+                            character_class_depth = character_class_depth.saturating_add(1);
                         } else if ch == b']' && character_class_depth != 0 {
-                            character_class_depth -= 1;
+                            character_class_depth = character_class_depth.saturating_sub(1);
                         } else if character_class_depth == 0 {
                             if ch == b'{' {
                                 in_decimal_quantifier = true;
@@ -852,23 +876,23 @@ impl<'a> Scanner<'a> {
                                 in_decimal_quantifier = false;
                             } else if !in_decimal_quantifier {
                                 if ch == b'(' {
-                                    group_depth += 1;
+                                    group_depth = group_depth.saturating_add(1);
                                 } else if ch == b')' && group_depth != 0 {
-                                    group_depth -= 1;
+                                    group_depth = group_depth.saturating_sub(1);
                                 } else if ch == b')' || ch == b']' || ch == b'}' {
                                     // We encountered an unbalanced bracket outside a character class. Treat this position as the end of regex.
                                     break;
                                 }
                             }
                         }
-                        p += 1;
+                        p = p.saturating_add(1);
                     }
                 }
                 // Whitespaces and semicolons at the end are not likely to be part of the regex
                 while p > start_of_reg_exp_body {
-                    let (ch, size) = utf8_decode_last_rune_in_string(&self.text, p as usize);
+                    let (ch, size) = utf8_decode_last_rune_in_string(self.text, text_index(p));
                     if is_white_space_like(rune_to_char(ch)) || ch == i32::from(b';') {
-                        p -= size;
+                        p = p.saturating_sub(size);
                     } else {
                         break;
                     }
@@ -876,15 +900,15 @@ impl<'a> Scanner<'a> {
                 self.error_at(
                     diag::Unterminated_regular_expression_literal,
                     self.scanner_state.token_start,
-                    p - self.scanner_state.token_start,
+                    p.saturating_sub(self.scanner_state.token_start),
                     Vec::new(),
                 );
             } else {
                 // Consume the slash character
-                p += 1;
+                p = p.saturating_add(1);
                 let mut reg_exp_flags = RegularExpressionFlags::NONE;
                 while p < self.end {
-                    let (ch, size) = utf8_decode_rune_in_string(&self.text, p as usize);
+                    let (ch, size) = utf8_decode_rune_in_string(self.text, text_index(p));
                     if ch == RUNE_ERROR || !is_identifier_part(rune_to_char(ch)) {
                         break;
                     }
@@ -921,7 +945,7 @@ impl<'a> Scanner<'a> {
                             }
                         }
                     }
-                    p += size;
+                    p = p.saturating_add(size);
                 }
                 if should_report_errors {
                     self.scanner_state.pos = start_of_reg_exp_body;
@@ -929,6 +953,7 @@ impl<'a> Scanner<'a> {
                     let save_token_pos = self.scanner_state.token_start;
                     let save_token_flags = self.scanner_state.token_flags;
                     self.end = end_of_reg_exp_body;
+                    let keys = self.names.keys().clone();
                     let mut parser = RegExpParser {
                         scanner: &mut *self,
                         end: end_of_reg_exp_body,
@@ -942,11 +967,12 @@ impl<'a> Scanner<'a> {
                         named_capture_groups,
                         may_contain_strings: false,
                         number_of_capturing_groups: 0,
-                        group_specifiers: FxHashMap::default(),
+                        group_specifiers: KeyedHashMap::with_hasher(keys),
                         group_name_references: Vec::new(),
                         decimal_escapes: Vec::new(),
                         named_capturing_groups: Vec::new(),
                         pending_low_surrogate: 0,
+                        nesting: 0,
                     };
                     parser.run();
                     self.end = save_end;
@@ -960,8 +986,8 @@ impl<'a> Scanner<'a> {
 
             self.scanner_state.pos = p;
             let value = self.text_token_value(
-                self.scanner_state.token_start as usize,
-                self.scanner_state.pos as usize,
+                text_index(self.scanner_state.token_start),
+                text_index(self.scanner_state.pos),
             );
             self.scanner_state.token_value = value;
             self.scanner_state.token = SyntaxKind::RegularExpressionLiteral;
@@ -971,6 +997,14 @@ impl<'a> Scanner<'a> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -1009,7 +1043,7 @@ impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:1228 ReScanHashToken
     pub fn re_scan_hash_token(&mut self) -> SyntaxKind {
         if self.scanner_state.token == SyntaxKind::PrivateIdentifier {
-            self.scanner_state.pos = self.scanner_state.token_start + 1;
+            self.scanner_state.pos = self.scanner_state.token_start.saturating_add(1);
             self.scanner_state.token = SyntaxKind::HashToken;
         }
         self.scanner_state.token
@@ -1018,9 +1052,13 @@ impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:1236 ReScanQuestionToken
     pub fn re_scan_question_token(&mut self) -> SyntaxKind {
         if self.scanner_state.token != SyntaxKind::QuestionQuestionToken {
-            panic!("'reScanQuestionToken' should only be called on a '??'");
+            // Go panics: the caller checked the token.
+            let _ = self.names.budget().fail(InternalError::new(
+                "'reScanQuestionToken' should only be called on a '??'",
+            ));
+            return self.scanner_state.token;
         }
-        self.scanner_state.pos = self.scanner_state.token_start + 1;
+        self.scanner_state.pos = self.scanner_state.token_start.saturating_add(1);
         self.scanner_state.token = SyntaxKind::QuestionToken;
         self.scanner_state.token
     }
@@ -1028,15 +1066,18 @@ impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:1356 ScanJSDocCommentTextToken
     /** In addition to the usual JSDoc ast.Kinds, can also return ast.KindJSDocCommentTextToken */
     pub fn scan_js_doc_comment_text_token(&mut self, in_backticks: bool) -> SyntaxKind {
+        if self.stopped() {
+            return self.stop_at_end();
+        }
         self.scanner_state.full_start_pos = self.scanner_state.pos;
         self.scanner_state.token_flags = TokenFlags::NONE;
-        if self.scanner_state.pos >= self.text.len() as i32 {
+        if text_index(self.scanner_state.pos) >= self.text.len() {
             self.scanner_state.token = SyntaxKind::EndOfFile;
             return self.scanner_state.token;
         }
         self.scanner_state.token_start = self.scanner_state.pos;
         let (mut ch, mut size) = self.char_and_size();
-        while self.scanner_state.pos < self.text.len() as i32
+        while text_index(self.scanner_state.pos) < self.text.len()
             && !is_line_break(rune_to_char(ch))
             && ch != '`' as i32
         {
@@ -1046,13 +1087,13 @@ impl<'a> Scanner<'a> {
                 } else if ch == '@' as i32 && self.scanner_state.pos >= 0 {
                     // @ doesn't start a new tag inside ``, and elsewhere, only after whitespace and before identifier
                     let (previous, _) = utf8_decode_last_rune_in_string(
-                        &self.text,
-                        self.scanner_state.pos as usize,
+                        self.text,
+                        text_index(self.scanner_state.pos),
                     );
                     if is_white_space_single_line(rune_to_char(previous)) {
                         let (next, _) = utf8_decode_rune_in_string(
                             &self.text,
-                            (self.scanner_state.pos + size) as usize,
+                            text_index(self.scanner_state.pos.saturating_add(size)),
                         );
                         if is_identifier_start(rune_to_char(next)) {
                             break;
@@ -1060,15 +1101,15 @@ impl<'a> Scanner<'a> {
                     }
                 }
             }
-            self.scanner_state.pos += size;
+            self.advance(size);
             (ch, size) = self.char_and_size();
         }
         if self.scanner_state.pos == self.scanner_state.token_start {
             return self.scan_js_doc_token();
         }
         self.scanner_state.token_value = self.text_token_value(
-            self.scanner_state.token_start as usize,
-            self.scanner_state.pos as usize,
+            text_index(self.scanner_state.token_start),
+            text_index(self.scanner_state.pos),
         );
         self.scanner_state.token = SyntaxKind::JsDocCommentTextToken;
         self.scanner_state.token
@@ -1079,19 +1120,22 @@ impl<'a> Scanner<'a> {
     // and return true if a JSDoc tag can follow. Identifier starts indicate a tag name.
     // Whitespace, newlines, and EOF are also accepted to support incomplete tags for code completion.
     pub fn can_follow_js_doc_at(&self) -> bool {
-        if self.scanner_state.pos >= self.text.len() as i32 {
+        if text_index(self.scanner_state.pos) >= self.text.len() {
             return true;
         }
-        let (ch, _) = utf8_decode_rune_in_string(&self.text, self.scanner_state.pos as usize);
+        let (ch, _) = utf8_decode_rune_in_string(self.text, text_index(self.scanner_state.pos));
         let ch = rune_to_char(ch);
         is_identifier_start(ch) || is_white_space_single_line(ch) || is_line_break(ch)
     }
 
     // Go: scanner/scanner.go:1400 ScanJSDocToken
     pub fn scan_js_doc_token(&mut self) -> SyntaxKind {
+        if self.stopped() {
+            return self.stop_at_end();
+        }
         self.scanner_state.full_start_pos = self.scanner_state.pos;
         self.scanner_state.token_flags = TokenFlags::NONE;
-        if self.scanner_state.pos >= self.text.len() as i32 {
+        if text_index(self.scanner_state.pos) >= self.text.len() {
             self.scanner_state.token = SyntaxKind::EndOfFile;
             return self.scanner_state.token;
         }
@@ -1099,12 +1143,12 @@ impl<'a> Scanner<'a> {
         self.scanner_state.token_start = self.scanner_state.pos;
         let (ch, size) = self.char_and_size();
         let ch = rune_to_char(ch);
-        self.scanner_state.pos += size;
+        self.advance(size);
         match ch {
             '\t' | '\u{000B}' | '\u{000C}' | ' ' => {
                 let (mut ch2, mut size2) = self.char_and_size();
                 while size2 > 0 && is_white_space_single_line(rune_to_char(ch2)) {
-                    self.scanner_state.pos += size2;
+                    self.advance(size2);
                     (ch2, size2) = self.char_and_size();
                 }
                 self.scanner_state.token = SyntaxKind::WhitespaceTrivia;
@@ -1116,7 +1160,7 @@ impl<'a> Scanner<'a> {
             }
             '\r' | '\n' => {
                 if ch == '\r' && self.char() == '\n' as i32 {
-                    self.scanner_state.pos += 1;
+                    self.advance(1);
                 }
                 // Go: `case '\r'` falls through to `case '\n'`.
                 self.scanner_state.token_flags |= TokenFlags::PRECEDING_LINE_BREAK;
@@ -1187,7 +1231,7 @@ impl<'a> Scanner<'a> {
             self.scanner_state.token = get_identifier_token(self.scanner_state.token_value);
             return self.scanner_state.token;
         }
-        self.scanner_state.pos = self.scanner_state.token_start + size;
+        self.scanner_state.pos = self.scanner_state.token_start.saturating_add(size);
         self.scanner_state.token = SyntaxKind::Unknown;
         self.scanner_state.token
     }

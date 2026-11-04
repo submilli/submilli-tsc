@@ -301,13 +301,17 @@ impl<'a> Parser<'a> {
         if self.parse_optional(SyntaxKind::DotToken) {
             let implicit_modifiers = self.new_implicit_export_modifiers();
             let inner_pos = self.node_pos();
-            body = self.parse_module_or_namespace_declaration(
-                inner_pos,
-                JsdocScannerInfo::default(), /*jsdoc*/
-                implicit_modifiers,
-                true, /*nested*/
-                keyword,
-            );
+            // One guarded level of the parser's recursion (D-070): a dotted
+            // name nests a declaration per name.
+            body = self.nested(|p| {
+                p.parse_module_or_namespace_declaration(
+                    inner_pos,
+                    JsdocScannerInfo::default(), /*jsdoc*/
+                    implicit_modifiers,
+                    true, /*nested*/
+                    keyword,
+                )
+            });
         } else {
             body = self.parse_module_block();
         }

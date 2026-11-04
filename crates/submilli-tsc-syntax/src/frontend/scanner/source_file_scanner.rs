@@ -18,9 +18,8 @@ pub fn get_scanner_for_source_file<'a>(
     pos: i32,
 ) -> Scanner<'a> {
     let mut s = new_scanner(names);
-    s.text = text;
+    s.set_text(text);
     s.scanner_state.pos = pos;
-    s.end = s.text.len() as i32;
     s.scan();
     s
 }

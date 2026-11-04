@@ -18,7 +18,10 @@ impl<'a> Parser<'a> {
         let mut list: SmallVec<[Node; 16]> = SmallVec::new();
         while !self.is_list_terminator(kind) {
             if self.is_list_element(kind, false /*inErrorRecovery*/) {
-                let elt = parse_element(self, list.len() as i32);
+                // At most one element per token, and a text is at most
+                // `i32::MAX` bytes.
+                let index = i32::try_from(list.len()).unwrap_or(i32::MAX);
+                let elt = parse_element(self, index);
                 list.push(elt);
                 continue;
             }
@@ -162,7 +165,7 @@ impl<'a> Parser<'a> {
     pub fn is_in_some_parsing_context(&mut self) -> bool {
         // We should be in at least one parsing context, be it SourceElements while parsing
         // a SourceFile, or JSDocComment when lazily parsing JSDoc.
-        go_assert!(self.parsing_contexts != 0, "Missing parsing context");
+        self.ensure(self.parsing_contexts != 0, "Missing parsing context");
         for kind in ParsingContext::ALL {
             if self.parsing_contexts & (1 << (kind as i32)) != 0
                 && (self.is_list_element(kind, true /*inErrorRecovery*/)
@@ -290,7 +293,6 @@ impl<'a> Parser<'a> {
                     args![],
                 );
             }
-            PC::Count => panic!("Unhandled case in parsingContextErrors"),
         }
     }
 
@@ -403,7 +405,6 @@ impl<'a> Parser<'a> {
                 token_is_identifier_or_keyword(self.token)
             }
             PC::JsDocComment => true,
-            PC::Count => panic!("Unhandled case in isListElement"),
         }
     }
 
@@ -486,9 +487,11 @@ impl<'a> Parser<'a> {
             self.next_token_js_doc();
             return true;
         }
-        if !is_keyword_or_punctuation(kind) {
-            panic!("Invalid JSDoc kind: expected keyword or punctuation");
-        }
+        // Go panics: the callers pass a token kind.
+        self.ensure(
+            is_keyword_or_punctuation(kind),
+            "Invalid JSDoc kind: expected keyword or punctuation",
+        );
         self.parse_error_at_current_token(diag::X_0_expected, args![token_to_string(kind)]);
         false
     }
@@ -517,7 +520,7 @@ impl<'a> Parser<'a> {
                 diag::The_parser_expected_to_find_a_1_to_match_the_0_token_here,
                 args![token_to_string(open_kind), token_to_string(close_kind)],
             );
-            self.diagnostics.borrow_mut().diagnostics[last_error].add_related_info(Some(related));
+            self.diagnostics.add_related_info(last_error, related);
         }
     }
 
@@ -606,9 +609,11 @@ impl<'a> Parser<'a> {
     pub fn parse_expected_token_js_doc(&mut self, kind: SyntaxKind) -> Node {
         let mut optional = self.parse_optional_token_js_doc(kind);
         if optional.is_nil() {
-            if !is_keyword_or_punctuation(kind) {
-                panic!("expected keyword or punctuation");
-            }
+            // Go panics: the callers pass a token kind.
+            self.ensure(
+                is_keyword_or_punctuation(kind),
+                "expected keyword or punctuation",
+            );
             self.parse_error_at_current_token(diag::X_0_expected, args![token_to_string(kind)]);
             let pos = self.node_pos();
             let missing = self.factory.new_token(kind);

@@ -29,7 +29,10 @@
 //! `submilli-public`); they are the product's, and the issues that record
 //! the typed AST and check `submilli` mode charge them (D-069). Each area
 //! issue adds the depth and work limits of its own recursions, with
-//! maxima measured at its sites.
+//! maxima measured at its sites: SAF-003 the parser's nesting
+//! (`ParserNesting`), the regular-expression scanner's (`RegExpNesting`) and
+//! the size of a scanned text (`SourceTextBytes`), which `pin` mode charges
+//! too (D-070).
 
 #![deny(
     clippy::unwrap_used,
@@ -51,7 +54,7 @@
 
 use std::cell::{Cell, OnceCell};
 
-use crate::failure::{Fatal, InternalError, LimitExceeded, LimitReason};
+use crate::failure::{Fatal, InternalError, LimitExceeded, LimitReason, Span};
 
 /// The limit constants. A value may be tightened, never loosened, relative
 /// to the runtime's.
@@ -71,6 +74,18 @@ pub mod limits {
     /// Distinct names of one program: the sequence numbers of
     /// `core::names` are 31 bits, and 0 is the empty name.
     pub const MAX_NAMES: u64 = (1 << 31) - 1;
+    /// Guarded recursion levels of the parser: every cycle of the
+    /// grammar's recursion (statements, expressions, types, binding
+    /// patterns, JSDoc names and tags) enters at least one, so the bound
+    /// caps the parser's stack (D-070).
+    pub const MAX_PARSER_NESTING: u64 = 4096;
+    /// Nesting of groups and of class sets in one regular expression,
+    /// which the scanner's regular-expression check walks recursively
+    /// (D-070).
+    pub const MAX_REGEXP_NESTING: u64 = 256;
+    /// Bytes of one text the scanner reads: its positions are `i32`, as
+    /// the pin's Go `int` positions are in this port (D-070).
+    pub const MAX_SOURCE_TEXT_BYTES: u64 = (1 << 31) - 1;
 }
 
 /// A cap on a measured size or depth.
@@ -80,18 +95,24 @@ pub enum Bound {
     TypeNodes,
     TypeDepth,
     NameCount,
+    ParserNesting,
+    RegExpNesting,
+    SourceTextBytes,
 }
 
 impl Bound {
-    pub const ALL: [Bound; 4] = [
+    pub const ALL: [Bound; 7] = [
         Bound::SyntaxHeight,
         Bound::TypeNodes,
         Bound::TypeDepth,
         Bound::NameCount,
+        Bound::ParserNesting,
+        Bound::RegExpNesting,
+        Bound::SourceTextBytes,
     ];
 
     /// The constant's name: the runtime's, or this compiler's for
-    /// `NameCount`.
+    /// `NameCount` and the scanner and parser bounds.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -99,6 +120,9 @@ impl Bound {
             Bound::TypeNodes => "MAX_TYPE_NODES",
             Bound::TypeDepth => "MAX_TYPE_DEPTH",
             Bound::NameCount => "MAX_NAMES",
+            Bound::ParserNesting => "MAX_PARSER_NESTING",
+            Bound::RegExpNesting => "MAX_REGEXP_NESTING",
+            Bound::SourceTextBytes => "MAX_SOURCE_TEXT_BYTES",
         }
     }
 
@@ -110,6 +134,9 @@ impl Bound {
             Bound::TypeNodes => limits::MAX_TYPE_NODES,
             Bound::TypeDepth => limits::MAX_TYPE_DEPTH,
             Bound::NameCount => limits::MAX_NAMES,
+            Bound::ParserNesting => limits::MAX_PARSER_NESTING,
+            Bound::RegExpNesting => limits::MAX_REGEXP_NESTING,
+            Bound::SourceTextBytes => limits::MAX_SOURCE_TEXT_BYTES,
         }
     }
 
@@ -124,6 +151,15 @@ impl Bound {
             Bound::TypeDepth => format!("type nesting exceeds the compiler limit of {max} levels"),
             Bound::NameCount => {
                 format!("the program has more than the compiler limit of {max} distinct names")
+            }
+            Bound::ParserNesting => {
+                format!("syntax nests deeper than the parser's limit of {max} levels")
+            }
+            Bound::RegExpNesting => format!(
+                "regular expression nesting exceeds the compiler limit of {max} groups and classes"
+            ),
+            Bound::SourceTextBytes => {
+                format!("source text is larger than the compiler limit of {max} bytes")
             }
         }
     }
@@ -152,6 +188,19 @@ impl Bound {
                  is a name; split the program into smaller ones, or compute fewer distinct \
                  template literal and string types",
             ],
+            Bound::ParserNesting => &[
+                "split deeply nested expressions, types, statements or patterns into \
+                 intermediate declarations; write a long `else if` or `?:` chain as a \
+                 `switch` or early returns",
+                "parenthesize the `<` comparisons and `<<` shifts of a long list, sequence \
+                 or chain, `(a < b),` or `(F << 1) |`: each bare `<` or `<<` is tried as type \
+                 arguments that hold what follows",
+            ],
+            Bound::RegExpNesting => &[
+                "split the regular expression into several, or build it with `new RegExp` from \
+                 smaller patterns",
+            ],
+            Bound::SourceTextBytes => &["split the source into smaller files"],
         };
         help.iter().map(|line| (*line).to_string()).collect()
     }
@@ -217,6 +266,9 @@ pub struct Limits {
     type_nodes: u64,
     type_depth: u64,
     names: u64,
+    parser_nesting: u64,
+    regexp_nesting: u64,
+    source_text_bytes: u64,
     type_work: u64,
 }
 
@@ -233,6 +285,9 @@ impl Limits {
         type_nodes: Bound::TypeNodes.maximum(),
         type_depth: Bound::TypeDepth.maximum(),
         names: Bound::NameCount.maximum(),
+        parser_nesting: Bound::ParserNesting.maximum(),
+        regexp_nesting: Bound::RegExpNesting.maximum(),
+        source_text_bytes: Bound::SourceTextBytes.maximum(),
         type_work: Counter::TypeWork.maximum(),
     };
 
@@ -260,6 +315,9 @@ impl Limits {
             Bound::TypeNodes => self.type_nodes,
             Bound::TypeDepth => self.type_depth,
             Bound::NameCount => self.names,
+            Bound::ParserNesting => self.parser_nesting,
+            Bound::RegExpNesting => self.regexp_nesting,
+            Bound::SourceTextBytes => self.source_text_bytes,
         }
     }
 
@@ -276,6 +334,9 @@ impl Limits {
             Bound::TypeNodes => &mut self.type_nodes,
             Bound::TypeDepth => &mut self.type_depth,
             Bound::NameCount => &mut self.names,
+            Bound::ParserNesting => &mut self.parser_nesting,
+            Bound::RegExpNesting => &mut self.regexp_nesting,
+            Bound::SourceTextBytes => &mut self.source_text_bytes,
         }
     }
 
@@ -323,6 +384,28 @@ impl Budget {
         let max = self.limits.bound(bound);
         if value > max {
             return Err(self.latch(LimitExceeded::new(LimitReason::Bound { bound, max }).into()));
+        }
+        Ok(())
+    }
+
+    /// [`Budget::check`], with the limit, if it latches, located at the
+    /// `span` that `locate` gives: the place in the source where the
+    /// measure passed the bound.
+    ///
+    /// # Errors
+    ///
+    /// The latched failure, or the bound's limit, which latches.
+    pub fn check_at(
+        &self,
+        bound: Bound,
+        value: u64,
+        locate: impl FnOnce() -> Span,
+    ) -> Result<(), Fatal> {
+        self.checkpoint()?;
+        let max = self.limits.bound(bound);
+        if value > max {
+            let limit = LimitExceeded::new(LimitReason::Bound { bound, max }).with_span(locate());
+            return Err(self.latch(limit.into()));
         }
         Ok(())
     }

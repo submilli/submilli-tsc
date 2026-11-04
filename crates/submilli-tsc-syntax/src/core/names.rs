@@ -345,6 +345,13 @@ impl Names {
         Self::new(KeyedState::for_tests(), Rc::default())
     }
 
+    /// The program's hash keys, for the other maps whose keys a source
+    /// chooses (`submilli_tsc_core::hashing`).
+    #[must_use]
+    pub fn keys(&self) -> &KeyedState {
+        &self.keys
+    }
+
     /// The key of the program's symbol tables.
     #[must_use]
     pub fn table_key(&self) -> TableKey {

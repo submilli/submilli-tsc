@@ -7,6 +7,12 @@ impl<'a> Parser<'a> {
 
     // Go: parser/parser.go:2659 parseType
     pub fn parse_type(&mut self) -> Node {
+        self.nested(Self::parse_type_level)
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_type_level(&mut self) -> Node {
         let save_context_flags = self.context_flags;
         self.set_context_flags(NodeFlags::TYPE_EXCLUDES_FLAGS, false);
         let mut type_node;
@@ -109,12 +115,22 @@ impl<'a> Parser<'a> {
         match operator {
             SyntaxKind::BarToken => self.factory.new_union_type_node(types),
             SyntaxKind::AmpersandToken => self.factory.new_intersection_type_node(types),
-            _ => panic!("Unhandled case in createUnionOrIntersectionType"),
+            // Go panics: the callers pass `|` or `&`.
+            _ => {
+                self.fail("Unhandled case in createUnionOrIntersectionType");
+                self.factory.new_union_type_node(types)
+            }
         }
     }
 
     // Go: parser/parser.go:2725 parseTypeOperatorOrHigher
     pub fn parse_type_operator_or_higher(&mut self) -> Node {
+        self.nested(Self::parse_type_operator_or_higher_level)
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_type_operator_or_higher_level(&mut self) -> Node {
         let operator = self.token;
         match operator {
             SyntaxKind::KeyOfKeyword | SyntaxKind::UniqueKeyword | SyntaxKind::ReadonlyKeyword => {
@@ -317,10 +333,10 @@ impl<'a> Parser<'a> {
 }
 
 // PORT: Go reads `p.diagnostics` directly. The parser and the scanner share
-// the diagnostics through `Rc<RefCell<ParseDiagnostics>>` (contract 4.5).
+// the diagnostics through `Rc<ParseDiagnostics>` (contract 4.5).
 // These two helpers are the only places in this file that touch that store.
 fn diagnostics_len(p: &Parser<'_>) -> usize {
-    p.diagnostics.borrow().diagnostics.len()
+    p.diagnostics.len()
 }
 
 // PORT: Go repeats this block in parseImportType and parseImportAttributes:
@@ -336,17 +352,14 @@ fn diagnostics_len(p: &Parser<'_>) -> usize {
 // Both copies call this helper. Go changes the diagnostic through its pointer;
 // Rust changes the stored diagnostic in place.
 fn add_related_brace_info_to_last_diagnostic(p: &Parser<'_>, open_brace_position: i32) {
-    let mut sink = p.diagnostics.borrow_mut();
-    if let Some(last_diagnostic) = sink.diagnostics.last_mut() {
-        if last_diagnostic.code == diag::X_0_expected.code() as i32 {
-            let related = new_diagnostic(
-                Node::NIL,
-                TextRange::new(open_brace_position, open_brace_position),
-                diag::The_parser_expected_to_find_a_1_to_match_the_0_token_here,
-                args!["{", "}"],
-            );
-            last_diagnostic.add_related_info(Some(related));
-        }
+    if p.diagnostics.last_code() == Some(diag::X_0_expected.code().cast_signed()) {
+        let related = new_diagnostic(
+            Node::NIL,
+            TextRange::new(open_brace_position, open_brace_position),
+            diag::The_parser_expected_to_find_a_1_to_match_the_0_token_here,
+            args!["{", "}"],
+        );
+        p.diagnostics.add_related_info_to_last(related);
     }
 }
 
@@ -1458,7 +1471,16 @@ impl<'a> Parser<'a> {
         }
         // PORT: Go slices the token text by byte offsets; the offsets fall on
         // ASCII delimiters (a backtick, `${`, `}`), so they are char boundaries.
-        token_text[1..token_text.len() - end_length as usize].to_string()
+        let end = token_text
+            .len()
+            .saturating_sub(usize::try_from(end_length).unwrap_or(0));
+        match token_text.get(1..end) {
+            Some(raw) => raw.to_string(),
+            None => {
+                self.fail("a template token is shorter than its delimiters");
+                String::new()
+            }
+        }
     }
 
     // Go: parser/parser.go:3761 parseTemplateTypeSpans
@@ -1563,9 +1585,9 @@ impl<'a> Parser<'a> {
         let jsdoc = self.jsdoc_scanner_info();
         let modifiers = self.parse_modifiers_for_constructor_type();
         let is_constructor_type = self.parse_optional(SyntaxKind::NewKeyword);
-        debug_assert!(
+        self.ensure(
             modifiers.is_nil() || is_constructor_type,
-            "Per isStartOfFunctionOrConstructorType, a function type cannot have modifiers."
+            "Per isStartOfFunctionOrConstructorType, a function type cannot have modifiers.",
         );
         let type_parameters = self.parse_type_parameters();
         let parameters = self.parse_parameters(ParseFlags::TYPE);

@@ -9,6 +9,7 @@
 //! without a file, so it is here, next to the parser code that uses it.
 
 use crate::frontend::prelude::*;
+use crate::frontend::scanner::state::text_index;
 
 // ── parser/utilities.go ────────────────────────────────────────────────
 
@@ -20,13 +21,10 @@ use crate::frontend::prelude::*;
 #[inline]
 pub(crate) fn parsed_kind_and_flags(ast: &Ast, node: Node) -> (SyntaxKind, NodeFlags) {
     match crate::ast::unpublished_store_header(ast, node) {
-        Some(header) => {
-            debug_assert_eq!(
-                (header.kind, header.flags),
-                (node.kind(ast), node.flags(ast))
-            );
-            (header.kind, header.flags)
-        }
+        // The header of the node's own slot: the test
+        // `parsed_kind_and_flags_reads_the_node` checks it on every node of
+        // a parse.
+        Some(header) => (header.kind, header.flags),
         None => (node.kind(ast), node.flags(ast)),
     }
 }
@@ -70,12 +68,18 @@ pub fn get_js_doc_comment_ranges(
     let bytes = text.as_bytes();
     comment_ranges.retain(|comment| {
         let comment_start = comment.pos();
-        let comment_len = comment.end() - comment_start;
+        let comment_len = comment.end().saturating_sub(comment_start);
+        // A comment of at least 4 bytes in the text.
+        let byte = |offset: i32| {
+            bytes
+                .get(text_index(comment_start.saturating_add(offset)))
+                .copied()
+        };
         !(comment.end() > node.end(ast)
             || comment_len < 4
-            || bytes[(comment_start + 1) as usize] != b'*'
-            || bytes[(comment_start + 2) as usize] != b'*'
-            || bytes[(comment_start + 3) as usize] == b'/')
+            || byte(1) != Some(b'*')
+            || byte(2) != Some(b'*')
+            || byte(3) == Some(b'/'))
     });
     comment_ranges
 }
@@ -90,8 +94,7 @@ pub fn is_keyword_or_punctuation(token: SyntaxKind) -> bool {
 // `is_js_doc_like_text` (the Go printer function of the same name, with other
 // parameters). Parser files call this one as `super::utilities::is_js_doc_like_text`.
 pub(super) fn is_js_doc_like_text(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() >= 4 && bytes[1] == b'*' && bytes[2] == b'*' && bytes[3] != b'/'
+    matches!(text.as_bytes(), [_, b'*', b'*', fourth, ..] if *fourth != b'/')
 }
 
 // ── ast/parseoptions.go ────────────────────────────────────────────────
@@ -218,15 +221,24 @@ fn get_import_meta_if_necessary(ast: &Ast, source_file: Node) -> Node {
 }
 
 // Go: ast/parseoptions.go:108 findChildNode
+// PORT: Go visits the tree recursively with `ForEachChild`. A tree is as
+// deep as the longest chain of the source (`a + a + ...`, `a.b.c...`), which
+// the parser builds in loops, so its depth is not bounded by the parser's
+// nesting (D-070). This visits the same nodes in the same preorder with a
+// stack of pending nodes, the first match ending the walk.
 fn find_child_node(ast: &Ast, root: Node, check: fn(&Ast, Node) -> bool) -> Node {
-    fn visit(ast: &Ast, node: Node, check: fn(&Ast, Node) -> bool, result: &mut Node) -> bool {
+    let mut pending = vec![root];
+    let mut children = Vec::new();
+    while let Some(node) = pending.pop() {
         if check(ast, node) {
-            *result = node;
-            return true;
+            return node;
         }
-        node.for_each_child(ast, |child| visit(ast, child, check, result))
+        children.clear();
+        node.for_each_child(ast, |child| {
+            children.push(child);
+            false
+        });
+        pending.extend(children.iter().rev());
     }
-    let mut result = Node::NIL;
-    visit(ast, root, check, &mut result);
-    result
+    Node::NIL
 }

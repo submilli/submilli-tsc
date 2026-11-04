@@ -12,6 +12,24 @@
 //! `Option<&'static Message>`. Go `nodeSliceArena` allocations are plain
 //! slices passed to `new_node_list` / `new_modifier_list`.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
 pub(crate) mod classes;
 pub(crate) mod declarations;
 pub(crate) mod expressions;
@@ -28,6 +46,17 @@ pub(crate) mod state;
 pub(crate) mod statements;
 pub(crate) mod types;
 pub mod utilities;
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod limits_tests;
 
 pub use classes::*;
 pub use declarations::*;

@@ -328,9 +328,10 @@ impl<'a> Parser<'a> {
         // token), so the token decides with no read.
         let name_is_type = self.token == SyntaxKind::TypeKeyword;
         let (mut name, mut name_ok) = self.parse_module_export_name(disallow_keywords);
-        debug_assert_eq!(
-            name_is_type,
-            name.kind(self.ast) == SyntaxKind::Identifier && name.text(self.ast) == "type"
+        self.ensure(
+            name_is_type
+                == (name.kind(self.ast) == SyntaxKind::Identifier && name.text(self.ast) == "type"),
+            "an export name is `type` exactly when its token is",
         );
         if name_is_type {
             // If the first token of an import specifier is 'type', there are a lot of possibilities,

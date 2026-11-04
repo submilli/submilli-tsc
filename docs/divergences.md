@@ -361,6 +361,15 @@ namespace depth 128, `COMPILER_STACK_BYTES` 16 MiB. Added by this plan: a
 parser nesting limit and work budgets for the two cubic inputs found in the
 2026-10-24 research (nested array literals, long optional chains).
 
+The scanner and parser bounds (SAF-003, D-070) hold in both modes, since they
+bound the stack of the shared parse; no pin corpus case comes near them (at most
+104 parser levels and 3 regular-expression levels): `MAX_PARSER_NESTING` 4,096
+parser levels, `MAX_REGEXP_NESTING` 256 groups and class sets, and
+`MAX_SOURCE_TEXT_BYTES` `i32::MAX` bytes of one text. Past one the program ends in
+one `STC0002` (`CompilerFailure::Limit`, located at the token: stage Parse, or Infer
+for a JSDoc comment the check reads lazily). Tests: `frontend::parser::limits_tests` and the crash corpus shapes
+`deep-*`, `exponent-chain`.
+
 ## 15. Kept on purpose
 
 | ID | Behavior | Why |

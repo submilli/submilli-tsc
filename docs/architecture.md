@@ -351,6 +351,25 @@ A program's fatal failures and its limits are SAF-002's (D-069):
   latched failure gives one `ProgramFailure` and nothing else. The command line
   checks through it.
 
+The scanner and the parser are bounded and free of panics (SAF-003, D-070):
+
+- Every cycle of the parser's recursion passes `Parser::nested`, which counts a
+  level against `Bound::ParserNesting` (4,096, chosen for the runtime's 16 MiB
+  stack); the regular-expression scanner's groups and class sets count against
+  `Bound::RegExpNesting` (256), and `Scanner::set_text` checks
+  `Bound::SourceTextBytes` (positions are `i32`). A recursion added to the parser
+  enters a `nested` level; a walk over a tree the parser builds in a loop (member,
+  binary and `T[]` chains) is a loop, since the nesting bound does not cover it.
+- Once a program's budget holds a failure, every scan gives the end of the text
+  (`Scanner::stopped`), so a parse ends at once after a limit, in a speculation
+  too.
+- A Go panic or `debug.Assert` and a broken port invariant latch an
+  `InternalError` (`Parser::fail`, `Parser::ensure`) and the parse goes on with a
+  neutral value. Scanner positions advance with saturating steps, convert with
+  `text_index` and `text_position`, and slice with `get`.
+- The parse's diagnostics are an `Rc<ParseDiagnostics>` shared with the scanner's
+  error callback, its vector in a `Cell` that each method takes and puts back.
+
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
 cost of each step is in D-050 and in the work items of ARC-010 and ARC-003.

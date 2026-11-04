@@ -47,6 +47,17 @@ impl<'a> Parser<'a> {
         &mut self,
         allow_return_type_in_arrow_function: bool,
     ) -> Node {
+        self.nested(|p| {
+            p.parse_assignment_expression_or_higher_level(allow_return_type_in_arrow_function)
+        })
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_assignment_expression_or_higher_level(
+        &mut self,
+        allow_return_type_in_arrow_function: bool,
+    ) -> Node {
         //  AssignmentExpression[in,yield]:
         //      1) ConditionalExpression[?in,?yield]
         //      2) LeftHandSideExpression = AssignmentExpression[?in,?yield]
@@ -120,7 +131,10 @@ impl<'a> Parser<'a> {
         // any other token that is not an assignment operator the Go test is
         // false, so the test of the token goes first and skips the read of
         // the node kind (a store access here) for most expressions.
-        debug_assert_eq!(self.token, self.scanner.token());
+        self.ensure(
+            self.token == self.scanner.token(),
+            "the parser's token is the scanner's",
+        );
         if (self.token == SyntaxKind::GreaterThanToken || is_assignment_operator(self.token))
             && is_left_hand_side_expression(self.ast, expr)
             && is_assignment_operator(self.re_scan_greater_than_token())
@@ -316,7 +330,10 @@ impl<'a> Parser<'a> {
             // It is definitely not an arrow function
             Tristate::False
         } else {
-            debug_assert!(first == SyntaxKind::LessThanToken);
+            self.ensure(
+                first == SyntaxKind::LessThanToken,
+                "first == KindLessThanToken",
+            );
             // If we have "<" not followed by an identifier,
             // then this definitely is not an arrow function.
             if !self.is_identifier() && self.token != SyntaxKind::ConstKeyword {
@@ -343,10 +360,8 @@ impl<'a> Parser<'a> {
                 | SyntaxKind::AsyncKeyword
                 | SyntaxKind::EqualsGreaterThanToken
         ) {
-            debug_assert_eq!(
-                self.is_parenthesized_arrow_function_expression(),
-                Tristate::False
-            );
+            // `is_parenthesized_arrow_function_expression` gives False at
+            // once at any other token.
             return Node::NIL;
         }
         self.try_parse_parenthesized_arrow_function_expression_at_start(
@@ -666,9 +681,9 @@ impl<'a> Parser<'a> {
         jsdoc: JsdocScannerInfo,
         async_modifier: ModifierList,
     ) -> Node {
-        debug_assert!(
+        self.ensure(
             self.token == SyntaxKind::EqualsGreaterThanToken,
-            "parseSimpleArrowFunctionExpression should only have been called if we had a =>"
+            "parseSimpleArrowFunctionExpression should only have been called if we had a =>",
         );
         let parameter = self.factory.new_parameter_declaration(
             ModifierList::NIL, /*modifiers*/
@@ -766,6 +781,17 @@ impl<'a> Parser<'a> {
 
     // Go: parser.go:4642 parseBinaryExpressionRest
     pub fn parse_binary_expression_rest(
+        &mut self,
+        precedence: OperatorPrecedence,
+        left_operand: Node,
+        pos: i32,
+    ) -> Node {
+        self.nested(|p| p.parse_binary_expression_rest_level(precedence, left_operand, pos))
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_binary_expression_rest_level(
         &mut self,
         precedence: OperatorPrecedence,
         mut left_operand: Node,
@@ -920,7 +946,10 @@ impl<'a> Parser<'a> {
                     args![],
                 );
             } else {
-                debug_assert!(is_keyword_or_punctuation(unary_operator));
+                self.ensure(
+                    is_keyword_or_punctuation(unary_operator),
+                    "a unary operator is a keyword or punctuation",
+                );
                 self.parse_error_at(
                     pos,
                     end,
@@ -974,6 +1003,12 @@ impl<'a> Parser<'a> {
 
     // Go: parser.go:5119 parseSimpleUnaryExpression
     pub fn parse_simple_unary_expression(&mut self) -> Node {
+        self.nested(Self::parse_simple_unary_expression_level)
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_simple_unary_expression_level(&mut self) -> Node {
         match { self.token } {
             SyntaxKind::PlusToken
             | SyntaxKind::MinusToken
@@ -1477,9 +1512,11 @@ impl<'a> Parser<'a> {
         if expression_kind == SyntaxKind::ExpressionWithTypeArguments {
             let type_arguments = expression.type_argument_list(self.ast);
             if type_arguments.is_some() {
+                // Positions of the text: the list follows its `<` and is
+                // closed by a `>`.
                 let loc = TextRange::new(
-                    type_arguments.pos(self.ast) - 1,
-                    skip_trivia(self.source_text, type_arguments.end(self.ast)) + 1,
+                    type_arguments.pos(self.ast).saturating_sub(1),
+                    skip_trivia(self.source_text, type_arguments.end(self.ast)).saturating_add(1),
                 );
                 self.parse_error_at_range(
                     loc,
@@ -1602,7 +1639,10 @@ impl<'a> Parser<'a> {
                 }
                 let inner = expression;
                 let argument_list = self.parse_argument_list();
-                debug_assert_eq!(flags, expression.flags(self.ast));
+                self.ensure(
+                    flags == expression.flags(self.ast),
+                    "the flags read before the arguments are the callee's",
+                );
                 let is_optional_chain = question_dot_token.is_some()
                     || self.try_reparse_optional_chain_of(expression, kind, flags);
                 let node = self.factory.new_call_expression(
@@ -1622,13 +1662,14 @@ impl<'a> Parser<'a> {
                 // call, so `finish_node` (overrideParentInImmediateChildren)
                 // already set their parents to it, and the Go writes keep
                 // them. Each write is a store access here, so it is skipped.
-                debug_assert!(
+                self.ensure(
                     inner.parent(self.ast) == expression
                         && (type_arguments.is_nil()
                             || type_arguments
                                 .nodes(self.ast)
                                 .iter()
-                                .all(|a| a.parent(self.ast) == expression))
+                                .all(|a| a.parent(self.ast) == expression)),
+                    "finish_node set the parents that Go's unparse would",
                 );
                 continue;
             }
@@ -1725,17 +1766,23 @@ impl<'a> Parser<'a> {
 
 // Go: parser.go:4503 typeHasArrowFunctionBlockingParseError
 // If true, we should abort parsing an error function.
+// PORT: Go recurses into the return type of a function type and into a
+// parenthesized type, each in tail position; this loops instead, so no
+// walk of the tree depends on the parser's nesting bound (D-070).
 pub fn type_has_arrow_function_blocking_parse_error(ast: &Ast, node: Node) -> bool {
-    match node.kind(ast) {
-        SyntaxKind::TypeReference => node_is_missing(ast, node.type_name(ast)),
-        SyntaxKind::FunctionType | SyntaxKind::ConstructorType => {
-            is_missing_node_list(ast, node.parameter_list(ast))
-                || type_has_arrow_function_blocking_parse_error(ast, node.type_(ast))
+    let mut node = node;
+    loop {
+        match node.kind(ast) {
+            SyntaxKind::TypeReference => return node_is_missing(ast, node.type_name(ast)),
+            SyntaxKind::FunctionType | SyntaxKind::ConstructorType => {
+                if is_missing_node_list(ast, node.parameter_list(ast)) {
+                    return true;
+                }
+                node = node.type_(ast);
+            }
+            SyntaxKind::ParenthesizedType => node = node.type_(ast),
+            _ => return false,
         }
-        SyntaxKind::ParenthesizedType => {
-            type_has_arrow_function_blocking_parse_error(ast, node.type_(ast))
-        }
-        _ => false,
     }
 }
 
@@ -1793,6 +1840,12 @@ impl<'a> Parser<'a> {
     // literal case is one arm with a kind check. Go `break` out of the switch
     // leaves the match and reaches the final identifier parse.
     pub fn parse_primary_expression(&mut self) -> Node {
+        self.nested(Self::parse_primary_expression_level)
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_primary_expression_level(&mut self) -> Node {
         match self.token {
             SyntaxKind::NoSubstitutionTemplateLiteral
             | SyntaxKind::NumericLiteral
@@ -2198,7 +2251,11 @@ impl<'a> Parser<'a> {
             SyntaxKind::NoSubstitutionTemplateLiteral => self
                 .factory
                 .new_no_substitution_template_literal(text, token_flags),
-            _ => panic!("Unhandled case in parseLiteralExpression"),
+            // Go panics: the callers are at a literal token.
+            _ => {
+                self.fail("Unhandled case in parseLiteralExpression");
+                self.factory.new_string_literal(text, token_flags)
+            }
         };
         self.next_token();
         self.finish_node(result, pos)

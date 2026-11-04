@@ -97,7 +97,7 @@ pub(crate) static TEXT_TO_KEYWORD: &[(&str, SyntaxKind)] = &[
 ];
 
 /// Go `textToToken` punctuation entries. Go copies `textToKeyword` into the
-/// same map; `text_to_token` checks both tables.
+/// same map; `string_to_token` and `TOKEN_TO_TEXT` read both tables.
 pub(crate) static TEXT_TO_PUNCTUATION: &[(&str, SyntaxKind)] = &[
     ("{", SyntaxKind::OpenBraceToken),
     ("}", SyntaxKind::CloseBraceToken),
@@ -294,46 +294,20 @@ pub(crate) fn text_to_keyword(text: &str) -> SyntaxKind {
     }
 }
 
-/// Go `kind, ok := textToToken[text]`.
-pub(crate) fn text_to_token(text: &str) -> Option<SyntaxKind> {
-    static MAP: std::sync::OnceLock<FxHashMap<&'static str, SyntaxKind>> =
-        std::sync::OnceLock::new();
-    MAP.get_or_init(|| {
-        let mut m: FxHashMap<&'static str, SyntaxKind> =
-            TEXT_TO_PUNCTUATION.iter().copied().collect();
-        // Go: maps.Copy(m, textToKeyword)
-        m.extend(TEXT_TO_KEYWORD.iter().copied());
-        m
-    })
-    .get(text)
-    .copied()
+/// Whether `b` continues an ASCII identifier: a letter, a digit, `_` or
+/// `$`. Bytes >= 0x80 are false, so a scan stops there like
+/// `scan_ascii_while`.
+#[inline(always)]
+pub(in crate::frontend) const fn is_ascii_ident_part(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// The bytes that continue an ASCII identifier: letters, digits, `_`, `$`.
-/// Bytes >= 0x80 are false, so a scan stops there like `scan_ascii_while`.
-pub(in crate::frontend) static ASCII_IDENT_PART: [bool; 256] = {
-    let mut table = [false; 256];
-    let mut i = 0;
-    while i < 128 {
-        let b = i as u8;
-        table[i] = b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
-        i += 1;
-    }
-    table
-};
-
-/// The bytes that start an ASCII identifier on Go's fast path: letters, `_`,
-/// `$`.
-pub(in crate::frontend) static ASCII_IDENT_START: [bool; 256] = {
-    let mut table = [false; 256];
-    let mut i = 0;
-    while i < 128 {
-        let b = i as u8;
-        table[i] = b.is_ascii_alphabetic() || b == b'_' || b == b'$';
-        i += 1;
-    }
-    table
-};
+/// Whether `b` starts an ASCII identifier on Go's fast path: a letter, `_`
+/// or `$`.
+#[inline(always)]
+pub(in crate::frontend) const fn is_ascii_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+}
 
 /// The bytes that `Scanner::scan_ascii_identifier` reads in one window.
 pub(in crate::frontend) const IDENT_WINDOW: usize = 16;
@@ -351,14 +325,17 @@ pub(in crate::frontend) fn window_identifier_token(
 ) -> SyntaxKind {
     // Go: `len(str) >= 2 && len(str) <= 12 && str[0] >= 'a' && str[0] <= 'z'`,
     // then `textToKeyword[str]`.
-    if !(2..=12).contains(&len) || !window[0].is_ascii_lowercase() {
+    if !(2..=12).contains(&len) || !window.first().is_some_and(u8::is_ascii_lowercase) {
         return SyntaxKind::Identifier;
     }
-    let (lo_mask, hi_mask) = KEYWORD_WORD_MASKS[len];
-    let word = u128::from_le_bytes(*window);
-    let lo = word as u64 & lo_mask;
-    let hi = (word >> 64) as u64 & hi_mask;
-    let slot = &KEYWORD_SLOTS[keyword_slot(lo)];
+    let Some(&(lo_mask, hi_mask)) = KEYWORD_WORD_MASKS.get(len) else {
+        return SyntaxKind::Identifier;
+    };
+    let (lo, hi) = window_words(window);
+    let (lo, hi) = (lo & lo_mask, hi & hi_mask);
+    let Some(slot) = KEYWORD_SLOTS.get(keyword_slot(lo)) else {
+        return SyntaxKind::Identifier;
+    };
     // A name has no zero byte, so equal padded words mean an equal text.
     if slot.lo == lo && slot.hi == hi {
         slot.kind
@@ -385,29 +362,97 @@ const KEYWORD_SLOT_BITS: u32 = 8;
 /// so a new keyword that shares a slot stops the compile (search again).
 const KEYWORD_SLOT_MUL: u64 = 0x686a_c588_6dd9_fa39;
 
-/// The `KEYWORD_SLOTS` index of the padded first word `lo` of a text.
+/// The `KEYWORD_SLOTS` index of the padded first word `lo` of a text: its
+/// top `KEYWORD_SLOT_BITS` bits after the multiply, which is its top byte.
 #[inline(always)]
 const fn keyword_slot(lo: u64) -> usize {
-    (lo.wrapping_mul(KEYWORD_SLOT_MUL) >> (64 - KEYWORD_SLOT_BITS)) as usize
+    let [.., top] = lo.wrapping_mul(KEYWORD_SLOT_MUL).to_le_bytes();
+    top as usize
 }
 
-/// The two padded words of `text` (`KeywordSlot`), at most 16 bytes.
-const fn keyword_words(text: &[u8]) -> (u64, u64) {
-    let (mut lo, mut hi) = (0u64, 0u64);
-    let mut i = 0;
-    while i < text.len() {
-        if i < 8 {
-            lo |= (text[i] as u64) << (8 * i);
-        } else {
-            hi |= (text[i] as u64) << (8 * (i - 8));
-        }
-        i += 1;
-    }
-    (lo, hi)
+// `keyword_slot` takes the top byte: the slots are indexed by 8 bits.
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
+const _: () = assert!(KEYWORD_SLOT_BITS == 8);
+
+/// The two little-endian words of a window: bytes 0 to 7 and 8 to 15.
+#[inline(always)]
+const fn window_words(window: &[u8; IDENT_WINDOW]) -> (u64, u64) {
+    let [
+        a0,
+        a1,
+        a2,
+        a3,
+        a4,
+        a5,
+        a6,
+        a7,
+        b0,
+        b1,
+        b2,
+        b3,
+        b4,
+        b5,
+        b6,
+        b7,
+    ] = *window;
+    (
+        u64::from_le_bytes([a0, a1, a2, a3, a4, a5, a6, a7]),
+        u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]),
+    )
 }
+
+/// The two padded words of `text` (`KeywordSlot`): its first 16 bytes,
+/// zero-padded.
+const fn keyword_words(text: &[u8]) -> (u64, u64) {
+    let mut window = [0u8; IDENT_WINDOW];
+    let mut from = text;
+    let mut to: &mut [u8] = &mut window;
+    while let ([byte, rest_from @ ..], [slot, rest_to @ ..]) = (from, to) {
+        *slot = *byte;
+        from = rest_from;
+        to = rest_to;
+    }
+    window_words(&window)
+}
+
+/// Whether `window_identifier_token` can look `text` up: 2 to 12 bytes that
+/// start with a lowercase letter.
+const fn is_window_keyword(text: &[u8]) -> bool {
+    match text {
+        [first, ..] => text.len() >= 2 && text.len() <= 12 && first.is_ascii_lowercase(),
+        [] => false,
+    }
+}
+
+/// Whether each keyword can be looked up and has its own `KEYWORD_SLOTS`
+/// slot, which the build of the table relies on.
+const fn keyword_slots_are_distinct() -> bool {
+    let mut seen = [false; 1 << KEYWORD_SLOT_BITS];
+    let mut keywords = TEXT_TO_KEYWORD;
+    while let [(text, _), rest @ ..] = keywords {
+        if !is_window_keyword(text.as_bytes()) {
+            return false;
+        }
+        let (lo, _) = keyword_words(text.as_bytes());
+        let Some((_, [taken, ..])) = seen.split_at_mut_checked(keyword_slot(lo)) else {
+            return false;
+        };
+        if *taken {
+            return false;
+        }
+        *taken = true;
+        keywords = rest;
+    }
+    true
+}
+
+// A new keyword that shares a slot with another stops the compile: search
+// `KEYWORD_SLOT_MUL` again.
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
+const _: () = assert!(keyword_slots_are_distinct());
 
 /// Go `textToKeyword` as a table with one slot per keyword
-/// (`keyword_slot`).
+/// (`keyword_slot`; `keyword_slots_are_distinct`).
 static KEYWORD_SLOTS: [KeywordSlot; 1 << KEYWORD_SLOT_BITS] = {
     let empty = KeywordSlot {
         lo: 0,
@@ -415,41 +460,52 @@ static KEYWORD_SLOTS: [KeywordSlot; 1 << KEYWORD_SLOT_BITS] = {
         kind: SyntaxKind::Identifier,
     };
     let mut slots = [empty; 1 << KEYWORD_SLOT_BITS];
-    let mut i = 0;
-    while i < TEXT_TO_KEYWORD.len() {
-        let (text, kind) = TEXT_TO_KEYWORD[i];
-        let bytes = text.as_bytes();
-        // `window_identifier_token` looks up names of 2 to 12 bytes that
-        // start with a lowercase letter.
-        assert!(bytes.len() >= 2 && bytes.len() <= 12 && bytes[0].is_ascii_lowercase());
-        let (lo, hi) = keyword_words(bytes);
-        let slot = keyword_slot(lo);
-        assert!(
-            slots[slot].lo == 0,
-            "two keywords share a KEYWORD_SLOTS slot"
-        );
-        slots[slot] = KeywordSlot { lo, hi, kind };
-        i += 1;
+    let mut keywords = TEXT_TO_KEYWORD;
+    while let [(text, kind), rest @ ..] = keywords {
+        let (lo, hi) = keyword_words(text.as_bytes());
+        if let Some((_, [slot, ..])) = slots.split_at_mut_checked(keyword_slot(lo)) {
+            *slot = KeywordSlot {
+                lo,
+                hi,
+                kind: *kind,
+            };
+        }
+        keywords = rest;
     }
     slots
 };
 
+/// The mask of the low `bytes` bytes of a word: all of it from 8 bytes on.
+const fn low_bytes_mask(bytes: u32) -> u64 {
+    match u64::MAX.checked_shr(64u32.saturating_sub(bytes.saturating_mul(8))) {
+        Some(mask) => mask,
+        None => 0,
+    }
+}
+
 /// The masks that keep the first `len` bytes of the two window words, by
 /// `len` (0 to 16).
 static KEYWORD_WORD_MASKS: [(u64, u64); IDENT_WINDOW + 1] = {
-    let mut masks = [(0u64, 0u64); IDENT_WINDOW + 1];
-    let mut len = 1;
-    while len <= IDENT_WINDOW {
-        masks[len] = if len < 8 {
-            ((1u64 << (8 * len)) - 1, 0)
-        } else if len == 8 {
-            (u64::MAX, 0)
-        } else if len < 16 {
-            (u64::MAX, (1u64 << (8 * (len - 8))) - 1)
-        } else {
-            (u64::MAX, u64::MAX)
-        };
-        len += 1;
+    const fn masks(len: u32) -> (u64, u64) {
+        (low_bytes_mask(len), low_bytes_mask(len.saturating_sub(8)))
     }
-    masks
+    [
+        masks(0),
+        masks(1),
+        masks(2),
+        masks(3),
+        masks(4),
+        masks(5),
+        masks(6),
+        masks(7),
+        masks(8),
+        masks(9),
+        masks(10),
+        masks(11),
+        masks(12),
+        masks(13),
+        masks(14),
+        masks(15),
+        masks(16),
+    ]
 };

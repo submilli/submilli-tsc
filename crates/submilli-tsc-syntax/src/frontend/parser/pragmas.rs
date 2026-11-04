@@ -1,12 +1,16 @@
 //! Comment pragmas of a file.
 
 use crate::frontend::prelude::*;
+use crate::frontend::scanner::state::{text_index, text_position};
 
 // Go: parser/parser.go:6461 getCommentPragmas
 pub fn get_comment_pragmas(f: &NodeFactory, source_text: &str) -> Vec<Pragma> {
     let mut pragmas = Vec::new();
     for comment_range in get_leading_comment_ranges(f, source_text, 0) {
-        let comment = &source_text[comment_range.pos() as usize..comment_range.end() as usize];
+        // A comment range of the text, so on char boundaries.
+        let comment = source_text
+            .get(text_index(comment_range.pos())..text_index(comment_range.end()))
+            .unwrap_or_default();
         pragmas.extend(extract_pragmas(comment_range, comment));
     }
     pragmas
@@ -35,15 +39,15 @@ pub fn extract_pragmas(comment_range: CommentRange, text: &str) -> Vec<Pragma> {
         let mut pos: i32 = 2;
         let triple_slash = match_(text, pos, "/");
         if triple_slash {
-            pos += 1;
+            pos = pos.saturating_add(1);
         }
         pos = skip_blanks(text, pos);
         if triple_slash && match_(text, pos, "<") {
-            let tag_name = extract_name(text, pos + 1);
+            let tag_name = extract_name(text, pos.saturating_add(1));
             if tag_name != "reference" {
                 return Vec::new();
             }
-            pos += 10;
+            pos = pos.saturating_add(10);
             let mut args: IndexMap<String, PragmaArgument> = IndexMap::new();
             loop {
                 pos = skip_blanks(text, pos);
@@ -54,32 +58,31 @@ pub fn extract_pragmas(comment_range: CommentRange, text: &str) -> Vec<Pragma> {
                 if arg_name.is_empty() {
                     break;
                 }
-                pos = skip_blanks(text, pos + arg_name.len() as i32);
+                pos = skip_blanks(text, pos.saturating_add(text_position(arg_name.len())));
                 if !match_(text, pos, "=") {
                     break;
                 }
-                pos = skip_blanks(text, pos + 1);
+                pos = skip_blanks(text, pos.saturating_add(1));
                 let Some(value) = extract_quoted_string(text, pos) else {
                     break;
                 };
-                let value_len = value.len() as i32;
+                let value_len = text_position(value.len());
+                // Offsets in the comment, which is within the text.
+                let value_pos = comment_range.pos().saturating_add(pos).saturating_add(1);
                 args.insert(
                     arg_name.clone(),
                     PragmaArgument {
                         name: arg_name,
                         value: value.to_string(),
-                        range: TextRange::new(
-                            comment_range.pos() + pos + 1,
-                            comment_range.pos() + pos + 1 + value_len,
-                        ),
+                        range: TextRange::new(value_pos, value_pos.saturating_add(value_len)),
                     },
                 );
-                pos += value_len + 2;
+                pos = pos.saturating_add(value_len).saturating_add(2);
             }
             return vec![new_pragma(comment_range, "reference".to_string(), args)];
         }
         if match_(text, pos, "@") {
-            pos += 1;
+            pos = pos.saturating_add(1);
             let pragma_name = extract_name(text, pos);
             if !(pragma_name == "ts-check" || pragma_name == "ts-nocheck") {
                 return Vec::new();
@@ -90,54 +93,53 @@ pub fn extract_pragmas(comment_range: CommentRange, text: &str) -> Vec<Pragma> {
     Vec::new()
 }
 
+// PORT: the scans below keep `pos` within the comment text: each step moves
+// past bytes it read. A position past the end reads as the end, where Go's
+// `text[pos:]` would panic.
+
+/// The bytes of `text` from `pos`.
+fn bytes_from(text: &str, pos: i32) -> &[u8] {
+    text.as_bytes().get(text_index(pos)..).unwrap_or_default()
+}
+
+/// `pos` moved past the leading bytes of `text[pos:]` that `skipped` holds
+/// for.
+fn skip_while(text: &str, pos: i32, skipped: impl Fn(u8) -> bool) -> i32 {
+    let rest = bytes_from(text, pos);
+    let run = rest.iter().position(|&b| !skipped(b)).unwrap_or(rest.len());
+    pos.saturating_add(text_position(run))
+}
+
 // Go: parser/parser.go:6573 match
 fn match_(text: &str, pos: i32, s: &str) -> bool {
-    text.as_bytes()[pos as usize..].starts_with(s.as_bytes())
+    bytes_from(text, pos).starts_with(s.as_bytes())
 }
 
 // Go: parser/parser.go:6577 skipBlanks
-fn skip_blanks(text: &str, mut pos: i32) -> i32 {
-    let bytes = text.as_bytes();
-    while (pos as usize) < bytes.len()
-        && (bytes[pos as usize] == b' ' || bytes[pos as usize] == b'\t')
-    {
-        pos += 1;
-    }
-    pos
+fn skip_blanks(text: &str, pos: i32) -> i32 {
+    skip_while(text, pos, |b| b == b' ' || b == b'\t')
 }
 
 // Go: parser/parser.go:6613 extractName
-fn extract_name(text: &str, mut pos: i32) -> String {
-    let bytes = text.as_bytes();
-    let start = pos;
-    while (pos as usize) < bytes.len()
-        && (bytes[pos as usize].is_ascii_alphabetic() || bytes[pos as usize] == b'-')
-    {
-        pos += 1;
-    }
-    text[start as usize..pos as usize].to_ascii_lowercase()
+fn extract_name(text: &str, pos: i32) -> String {
+    let end = skip_while(text, pos, |b| b.is_ascii_alphabetic() || b == b'-');
+    // ASCII letters and `-`, so the range is on char boundaries.
+    text.get(text_index(pos)..text_index(end))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
 }
 
 // Go: parser/parser.go:6621 extractQuotedString
 // PORT: Go `(string, bool)` is `Option<&str>`.
-fn extract_quoted_string(text: &str, mut pos: i32) -> Option<&str> {
-    let bytes = text.as_bytes();
-    if pos as usize == bytes.len() {
-        return None;
-    }
-    let quote = bytes[pos as usize];
+fn extract_quoted_string(text: &str, pos: i32) -> Option<&str> {
+    let &quote = bytes_from(text, pos).first()?;
     if quote != b'\'' && quote != b'"' {
         return None;
     }
-    pos += 1;
-    let start = pos;
-    while (pos as usize) < bytes.len() && bytes[pos as usize] != quote {
-        pos += 1;
-    }
-    if pos as usize == bytes.len() {
-        return None;
-    }
-    Some(&text[start as usize..pos as usize])
+    let start = pos.saturating_add(1);
+    let len = memchr::memchr(quote, bytes_from(text, start))?;
+    // Between two ASCII quotes, so on char boundaries.
+    text.get(text_index(start)..text_index(start).saturating_add(len))
 }
 
 impl<'a> Parser<'a> {
@@ -215,7 +217,8 @@ impl<'a> Parser<'a> {
                         });
                     }
                 }
-                _ => panic!("Unhandled pragma kind: {}", pragma.name),
+                // `extract_pragmas` makes only the kinds above; Go panics.
+                _ => self.fail(format!("Unhandled pragma kind: {}", pragma.name)),
             }
         }
     }

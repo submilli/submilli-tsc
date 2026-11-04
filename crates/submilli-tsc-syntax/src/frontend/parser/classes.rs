@@ -1,6 +1,7 @@
 //! Classes and class members, heritage clauses, accessors and function bodies.
 
 use crate::frontend::prelude::*;
+use submilli_tsc_core::failure::InternalError;
 
 impl<'a> Parser<'a> {
     // Go: parser/parser.go:1739 parseClassDeclaration
@@ -190,26 +191,53 @@ impl<'a> Parser<'a> {
 }
 
 // Go: parser/parser.go:1862 isValidHeritageTypeReferenceExpression
+// PORT: Go recurses down the expression of each property access. A member
+// chain parses in a loop, so it is as long as the source, not bounded by
+// the parser's nesting (D-070); the same tests run in a loop here.
 pub fn is_valid_heritage_type_reference_expression(ast: &Ast, node: Node) -> bool {
-    if is_identifier(ast, node) {
-        return node_is_present(ast, node);
+    let mut node = node;
+    loop {
+        if is_identifier(ast, node) {
+            return node_is_present(ast, node);
+        }
+        if !(is_property_access_expression(ast, node)
+            && !is_optional_chain(ast, node)
+            && node_is_present(ast, node.name(ast)))
+        {
+            return false;
+        }
+        node = node.expression(ast);
     }
-    is_property_access_expression(ast, node)
-        && !is_optional_chain(ast, node)
-        && node_is_present(ast, node.name(ast))
-        && is_valid_heritage_type_reference_expression(ast, node.expression(ast))
 }
 
 impl<'a> Parser<'a> {
     // Go: parser/parser.go:1872 convertEntityNameExpressionToEntityName
+    // PORT: Go recurses down the expression of each property access and
+    // makes the qualified names on the way back. A member chain is as long
+    // as the source (see `is_valid_heritage_type_reference_expression`, which
+    // the caller checked), so this walks it in a loop and then makes the
+    // names from the innermost out, in Go's order.
     pub fn convert_entity_name_expression_to_entity_name(&mut self, node: Node) -> Node {
-        if is_identifier(self.ast, node) {
-            return node;
+        let mut accesses = Vec::new();
+        let mut left = node;
+        while is_property_access_expression(self.ast, left) {
+            accesses.push(left);
+            left = left.expression(self.ast);
         }
-        let left = self.convert_entity_name_expression_to_entity_name(node.expression(self.ast));
-        let right = node.name(self.ast);
-        let result = self.factory.new_qualified_name(left, right);
-        self.finish_node_with_end(result, node.pos(self.ast), node.end(self.ast))
+        if !is_identifier(self.ast, left) {
+            // The caller checked the chain; Go would read the expression
+            // of whatever node this is.
+            let _ = self.ast.budget().fail(InternalError::new(
+                "convert_entity_name_expression_to_entity_name: a heritage name that is not \
+                 an identifier or a property access",
+            ));
+        }
+        for access in accesses.into_iter().rev() {
+            let right = access.name(self.ast);
+            let result = self.factory.new_qualified_name(left, right);
+            left = self.finish_node_with_end(result, access.pos(self.ast), access.end(self.ast));
+        }
+        left
     }
 
     // Go: parser/parser.go:1884 parseExpressionWithTypeArguments
@@ -316,7 +344,10 @@ impl<'a> Parser<'a> {
             );
         }
         // 'isClassMemberStart' should have hinted not to attempt parsing.
-        panic!("Should not have attempted to parse class member declaration.");
+        // Go panics.
+        self.fail("Should not have attempted to parse class member declaration.");
+        let missing = self.factory.new_missing_declaration(modifiers);
+        self.finish_node(missing, pos)
     }
 
     // Go: parser/parser.go:1949 parseClassStaticBlockDeclaration
@@ -627,7 +658,7 @@ impl<'a> Parser<'a> {
         // The user alternatively might have misspelled or forgotten to add a space after a common keyword.
         let mut suggestion = get_spelling_suggestion_for_strings(
             expression_text,
-            viable_keyword_suggestions().iter().cloned(),
+            viable_keyword_suggestions().map(str::to_string),
         );
         if suggestion.is_empty() {
             suggestion = get_space_suggestion(expression_text);
@@ -657,11 +688,11 @@ impl<'a> Parser<'a> {
 
 // Go: parser/parser.go:2113 getSpaceSuggestion
 pub fn get_space_suggestion(expression_text: &str) -> String {
-    for keyword in viable_keyword_suggestions().iter() {
-        if expression_text.len() > keyword.len() + 2
-            && expression_text.starts_with(keyword.as_str())
+    for keyword in viable_keyword_suggestions() {
+        if expression_text.len() > keyword.len().saturating_add(2)
+            && let Some(rest) = expression_text.strip_prefix(keyword)
         {
-            return format!("{} {}", keyword, &expression_text[keyword.len()..]);
+            return format!("{keyword} {rest}");
         }
     }
     String::new()

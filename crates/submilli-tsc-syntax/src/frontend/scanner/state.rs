@@ -3,7 +3,10 @@
 
 use crate::core::Names;
 use crate::frontend::prelude::*;
+use submilli_tsc_core::budget::Bound;
+use submilli_tsc_core::failure::InternalError;
 use submilli_tsc_core::flag_set;
+use submilli_tsc_core::hashing::KeyedHashMap;
 use submilli_tsc_core::int_enum;
 
 // Go: scanner/scanner.go:21 identifierVariant (ts#63996)
@@ -93,17 +96,20 @@ pub struct Scanner<'a> {
 
     // PORT: maps a token value to its interned `jsnum` string, so a hit
     // needs no second intern lookup.
-    pub(crate) number_cache: FxHashMap<&'a str, &'a str>,
+    // Keyed (D-069, I-016): the keys of these caches are texts of the
+    // source, which can choose colliding ones; nothing walks them.
+    pub(crate) number_cache: KeyedHashMap<&'a str, &'a str>,
     // PORT: values (and `hex_number_cache` keys) are texts of `names`, like
     // Go strings, so a cache hit needs no allocation or clone. The
     // `hex_digit_cache` key is looked up by `&str` and owned only on a miss.
-    pub(crate) hex_number_cache: FxHashMap<&'a str, &'a str>,
-    pub(crate) hex_digit_cache: FxHashMap<Box<str>, &'a str>,
+    pub(crate) hex_number_cache: KeyedHashMap<&'a str, &'a str>,
+    pub(crate) hex_digit_cache: KeyedHashMap<Box<str>, &'a str>,
 
     pub(crate) comment_directives: Vec<CommentDirective>,
 
     /// True when the caller of `set_text` found no `UNIT_MARKER` in
-    /// the text (`set_text_has_no_unit_marker`). Every slice of such a
+    /// the text (`scan_text_for_unit_markers`, kept by `set_prefix_text` and
+    /// `restore_text`). Every slice of such a
     /// text is its own value form, so a string token value needs no
     /// `value_form` scan. `set_text` makes it false.
     pub(crate) text_has_no_unit_marker: bool,
@@ -121,9 +127,9 @@ pub(crate) fn default_scanner(names: &Names) -> Scanner<'_> {
         on_error: None,
         skip_trivia: true,
         scanner_state: ScannerState::default(),
-        number_cache: FxHashMap::default(),
-        hex_number_cache: FxHashMap::default(),
-        hex_digit_cache: FxHashMap::default(),
+        number_cache: KeyedHashMap::with_hasher(names.keys().clone()),
+        hex_number_cache: KeyedHashMap::with_hasher(names.keys().clone()),
+        hex_digit_cache: KeyedHashMap::with_hasher(names.keys().clone()),
         comment_directives: Vec::new(),
         text_has_no_unit_marker: false,
     }
@@ -137,20 +143,16 @@ pub fn new_scanner(names: &Names) -> Scanner<'_> {
 impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:237 Reset
     pub fn reset(&mut self) {
-        let number_cache = cleared(std::mem::take(&mut self.number_cache));
-        let hex_number_cache = cleared(std::mem::take(&mut self.hex_number_cache));
-        let hex_digit_cache = cleared(std::mem::take(&mut self.hex_digit_cache));
-        *self = default_scanner(self.names);
-        self.number_cache = number_cache;
-        self.hex_number_cache = hex_number_cache;
-        self.hex_digit_cache = hex_digit_cache;
+        let mut fresh = default_scanner(self.names);
+        // Go `cleared`: the caches keep their capacity.
+        std::mem::swap(&mut fresh.number_cache, &mut self.number_cache);
+        std::mem::swap(&mut fresh.hex_number_cache, &mut self.hex_number_cache);
+        std::mem::swap(&mut fresh.hex_digit_cache, &mut self.hex_digit_cache);
+        fresh.number_cache.clear();
+        fresh.hex_number_cache.clear();
+        fresh.hex_digit_cache.clear();
+        *self = fresh;
     }
-}
-
-// Go: scanner/scanner.go:247 cleared
-pub(crate) fn cleared<K, V>(mut m: FxHashMap<K, V>) -> FxHashMap<K, V> {
-    m.clear();
-    m
 }
 
 impl<'a> Scanner<'a> {
@@ -188,7 +190,7 @@ impl<'a> Scanner<'a> {
     // PORT: a slice of the text (`'a`), like the Go substring, so a caller
     // can keep it after the next scan.
     pub fn token_text(&self) -> &'a str {
-        &self.text[self.scanner_state.token_start as usize..self.scanner_state.pos as usize]
+        self.text_between(self.scanner_state.token_start, self.scanner_state.pos)
     }
 
     // Go: scanner/scanner.go:280 TokenValue
@@ -200,7 +202,44 @@ impl<'a> Scanner<'a> {
     /// no interning: like a Go substring, it shares the text.
     #[inline]
     pub(crate) fn text_token_value(&self, start: usize, end: usize) -> &'a str {
-        &self.text[start..end]
+        self.text_slice(start, end)
+    }
+
+    /// Go `s.text[start:end]`. The scans keep their positions on char
+    /// boundaries within the text, so the slice exists; a range that does
+    /// not is a broken invariant (Go would panic), latched as an internal
+    /// error, and reads as "".
+    #[inline]
+    pub(crate) fn text_slice(&self, start: usize, end: usize) -> &'a str {
+        match self.text.get(start..end) {
+            Some(text) => text,
+            None => self.text_slice_failed(start, end),
+        }
+    }
+
+    /// `text_slice` with the positions of the scan.
+    #[inline]
+    pub(crate) fn text_between(&self, start: i32, end: i32) -> &'a str {
+        self.text_slice(text_index(start), text_index(end))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn text_slice_failed(&self, start: usize, end: usize) -> &'a str {
+        let _ = self.names.budget().fail(InternalError::new(format!(
+            "scanner: text range {start}..{end} is not in its text of {} bytes",
+            self.text.len()
+        )));
+        ""
+    }
+
+    /// Go `s.pos += n`. A text is at most `i32::MAX` bytes (`set_text`)
+    /// and a scan moves at most past its end by a few bytes, so the sum
+    /// never saturates in a scan; if it did, the position would stay past
+    /// the end, where every read gives the end of the text.
+    #[inline]
+    pub(crate) fn advance(&mut self, n: i32) {
+        self.scanner_state.pos = self.scanner_state.pos.saturating_add(n);
     }
 
     /// Go `s.tokenValue = value`.
@@ -216,7 +255,11 @@ impl<'a> Scanner<'a> {
 
     // Go: scanner/scanner.go:288 CommentDirectives
     pub fn comment_directives(&self) -> &[CommentDirective] {
-        &self.comment_directives[..self.scanner_state.comment_directives_len]
+        // The length is one the `Vec` had: `process_comment_directive` sets
+        // it after a push, and a rewind restores an earlier one.
+        self.comment_directives
+            .get(..self.scanner_state.comment_directives_len)
+            .unwrap_or_default()
     }
 
     // Go: scanner/scanner.go:292 Mark
@@ -231,9 +274,16 @@ impl<'a> Scanner<'a> {
 
     // Go: scanner/scanner.go:300 ResetPos
     pub fn reset_pos(&mut self, pos: i32) {
-        if pos < 0 {
-            panic!("Cannot reset token state to negative position");
-        }
+        // Go panics: a caller passed no position. The scan goes on at the
+        // end of the text.
+        let pos = if pos < 0 {
+            let _ = self.names.budget().fail(InternalError::new(
+                "Cannot reset token state to negative position",
+            ));
+            self.end
+        } else {
+            pos
+        };
         self.scanner_state.pos = pos;
         self.scanner_state.full_start_pos = pos;
         self.scanner_state.token_start = pos;
@@ -249,11 +299,13 @@ impl<'a> Scanner<'a> {
 
     // Go: scanner/scanner.go:316 SetSkipJSDocLeadingAsterisks
     pub fn set_skip_js_doc_leading_asterisks(&mut self, skip: bool) {
-        if skip {
-            self.scanner_state.skip_js_doc_leading_asterisks += 1;
+        // A count of nested JSDoc type scans, far from either end of `i32`.
+        let count = &mut self.scanner_state.skip_js_doc_leading_asterisks;
+        *count = if skip {
+            count.saturating_add(1)
         } else {
-            self.scanner_state.skip_js_doc_leading_asterisks += -1;
-        }
+            count.saturating_sub(1)
+        };
     }
 
     // Go: scanner/scanner.go:324 SetSkipTrivia
@@ -316,13 +368,17 @@ impl<'a> Scanner<'a> {
     // PORT: Go takes `commentText string` (a slice of `s.text`). This takes the
     // slice bounds so the text can be read while the flags change.
     pub(crate) fn scan_js_doc_comment_for_tags(&mut self, comment_start: i32, comment_end: i32) {
-        let mut comment_text: &str = &self.text[comment_start as usize..comment_end as usize];
+        let mut comment_text: &str = self.text_between(comment_start, comment_end);
         loop {
             // Go `strings.IndexByte`: memchr does the same vectorized byte scan.
-            let Some(i) = memchr::memchr(b'@', comment_text.as_bytes()) else {
+            // An ASCII `@` is a char of its own, so the rest after it is a
+            // `str`.
+            let Some((_, rest)) = memchr::memchr(b'@', comment_text.as_bytes())
+                .and_then(|i| comment_text.split_at_checked(i.saturating_add(1)))
+            else {
                 return;
             };
-            comment_text = &comment_text[i + 1..];
+            comment_text = rest;
             let flags = &mut self.scanner_state.token_flags;
             if !flags.intersects(TokenFlags::PRECEDING_JS_DOC_WITH_DEPRECATED)
                 && has_js_doc_tag(comment_text, &["deprecated"])
@@ -354,10 +410,9 @@ pub(crate) fn has_js_doc_tag(text: &str, tags: &[&str]) -> bool {
         if !text.starts_with(tag) {
             continue;
         }
-        if text.len() == tag.len() {
+        let Some(&ch) = text.as_bytes().get(tag.len()) else {
             return true;
-        }
-        let ch = text.as_bytes()[tag.len()];
+        };
         if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' || ch == b'}' || ch == b'*' {
             return true;
         }
@@ -367,21 +422,89 @@ pub(crate) fn has_js_doc_tag(text: &str, tags: &[&str]) -> bool {
 
 impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:396 SetText
+    // PORT: positions are `i32`, so a text longer than `i32::MAX` bytes
+    // (Go's `int` holds it) is past the `SourceTextBytes` limit (D-070),
+    // which latches; the scanner then reads an empty text, as it does after
+    // any failure (`stopped`).
     pub fn set_text(&mut self, text: &'a str) {
+        let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let admitted = self
+            .names
+            .budget()
+            .check(Bound::SourceTextBytes, len)
+            .is_ok();
+        let (text, end) = match i32::try_from(text.len()) {
+            Ok(end) if admitted => (text, end),
+            _ => ("", 0),
+        };
         self.text = text;
-        self.end = self.text.len() as i32;
+        self.end = end;
         self.scanner_state = ScannerState::default();
         self.text_has_no_unit_marker = false;
     }
 
-    /// Tells the scanner that the text of the last `set_text` holds no
-    /// `UNIT_MARKER` (`contains_unit_marker`), so its string
-    /// token values are slices of the text with no `value_form` scan.
+    /// Scans the text of the last `set_text` once for `UNIT_MARKER`
+    /// (`contains_unit_marker`); without one, its string token values are
+    /// slices of the text with no `value_form` scan.
     // PERF: parsefast2. Go uses the slice as is. The parser checks its
     // whole text once; other scanners keep the scan of each value.
-    pub fn set_text_has_no_unit_marker(&mut self, value: bool) {
-        debug_assert!(!value || !crate::scanner_util::contains_unit_marker(self.text));
-        self.text_has_no_unit_marker = value;
+    pub fn scan_text_for_unit_markers(&mut self) {
+        self.text_has_no_unit_marker = !crate::scanner_util::contains_unit_marker(self.text);
+    }
+
+    /// `set_text` of `text`, which keeps what `scan_text_for_unit_markers`
+    /// found when `text` is a prefix of the current text in memory (the
+    /// same start, no more bytes): a prefix of a text without markers has
+    /// none. The JSDoc parse scans such a cut of the file.
+    pub fn set_prefix_text(&mut self, text: &'a str) {
+        let is_prefix =
+            std::ptr::eq(text.as_ptr(), self.text.as_ptr()) && text.len() <= self.text.len();
+        let keep = is_prefix && self.text_has_no_unit_marker;
+        self.set_text(text);
+        self.text_has_no_unit_marker = keep;
+    }
+
+    /// The text and what is known of its unit markers, for
+    /// `restore_text`.
+    #[must_use]
+    pub fn text_state(&self) -> ScannerText<'a> {
+        ScannerText {
+            text: self.text,
+            has_no_unit_marker: self.text_has_no_unit_marker,
+        }
+    }
+
+    /// `set_text` of a text that `text_state` gave, with what was known of
+    /// its unit markers.
+    pub fn restore_text(&mut self, saved: ScannerText<'a>) {
+        self.set_text(saved.text);
+        self.text_has_no_unit_marker = saved.has_no_unit_marker;
+    }
+
+    /// True once the program's budget holds a failure, a limit or an
+    /// internal error (D-070). Not in Go. From then on a scan gives only the
+    /// end of the text (`stop_at_end`), so a parse that met the failure, a
+    /// limit of its nesting for one, finishes at once, also where a
+    /// speculation rewinds to an earlier token; the program boundary
+    /// publishes nothing of it.
+    #[inline]
+    pub(crate) fn stopped(&self) -> bool {
+        self.names.budget().failure().is_some()
+    }
+
+    /// The end-of-file token at the end of the text: what a scan gives once
+    /// the scanner is `stopped`.
+    #[cold]
+    pub(crate) fn stop_at_end(&mut self) -> SyntaxKind {
+        let end = self.end;
+        let state = &mut self.scanner_state;
+        state.pos = end;
+        state.full_start_pos = end;
+        state.token_start = end;
+        state.token = SyntaxKind::EndOfFile;
+        state.token_value = "";
+        state.token_flags = TokenFlags::NONE;
+        SyntaxKind::EndOfFile
     }
 
     // Go: scanner/scanner.go:402 SetOnError
@@ -416,7 +539,7 @@ impl<'a> Scanner<'a> {
     #[inline]
     pub(crate) fn char(&self) -> i32 {
         if self.scanner_state.pos < self.end
-            && let Some(&b) = self.text.as_bytes().get(self.scanner_state.pos as usize)
+            && let Some(&b) = self.text.as_bytes().get(text_index(self.scanner_state.pos))
         {
             return i32::from(b);
         }
@@ -427,9 +550,9 @@ impl<'a> Scanner<'a> {
     // NOTE: this returns a rune, but only decodes the byte at the offset.
     #[inline]
     pub(crate) fn char_at(&self, offset: i32) -> i32 {
-        let i = self.scanner_state.pos + offset;
+        let i = self.scanner_state.pos.saturating_add(offset);
         if i < self.end
-            && let Some(&b) = self.text.as_bytes().get(i as usize)
+            && let Some(&b) = self.text.as_bytes().get(text_index(i))
         {
             return i32::from(b);
         }
@@ -441,37 +564,52 @@ impl<'a> Scanner<'a> {
         // Fast path: a single ASCII byte. The vast majority of source bytes are
         // ASCII; handling them here avoids constructing a string slice header and
         // calling the non-inlined utf8.DecodeRuneInString on every byte.
-        if self.scanner_state.pos < self.end {
-            let b = self.text.as_bytes()[self.scanner_state.pos as usize];
-            if i32::from(b) < RUNE_SELF {
-                return (i32::from(b), 1);
-            }
+        let pos = text_index(self.scanner_state.pos);
+        if self.scanner_state.pos < self.end
+            && let Some(&b) = self.text.as_bytes().get(pos)
+            && i32::from(b) < RUNE_SELF
+        {
+            return (i32::from(b), 1);
         }
-        utf8_decode_rune_in_string(&self.text, self.scanner_state.pos as usize)
+        utf8_decode_rune_in_string(self.text, pos)
     }
 
     /// The position of the first `*/` at or after `pos`, and the position
     /// after the last line break before it, when the text up to it is
     /// ASCII. `None` sends the multi-line comment scan to its byte loop.
     pub(super) fn ascii_comment_end(&self) -> Option<(i32, Option<i32>)> {
-        let start = self.scanner_state.pos as usize;
-        let bytes = &self.text.as_bytes()[start..self.end as usize];
+        let bytes = self.rest_bytes();
         let close = memchr::memmem::find(bytes, b"*/")?;
-        let body = &bytes[..close];
+        let body = bytes.get(..close)?;
         if !body.is_ascii() {
             return None;
         }
-        let line_start = memchr::memrchr2(b'\n', b'\r', body).map(|i| (start + i + 1) as i32);
-        Some(((start + close) as i32, line_start))
+        let pos = self.scanner_state.pos;
+        // Offsets within the text, which is at most `i32::MAX` bytes.
+        let line_start = memchr::memrchr2(b'\n', b'\r', body)
+            .map(|i| pos.saturating_add(text_position(i)).saturating_add(1));
+        Some((pos.saturating_add(text_position(close)), line_start))
+    }
+
+    /// The bytes from the position to the end of the text: empty at or
+    /// past the end.
+    #[inline]
+    fn rest_bytes(&self) -> &'a [u8] {
+        self.text
+            .as_bytes()
+            .get(text_index(self.scanner_state.pos)..text_index(self.end))
+            .unwrap_or_default()
     }
 
     /// The length of the single-line comment body at `pos`, up to the next
     /// `\n` or `\r` or the end, when that body is ASCII. `None` sends the
     /// single-line comment scan to its byte loop.
     pub(super) fn ascii_line_comment_len(&self) -> Option<i32> {
-        let rest = &self.text.as_bytes()[self.scanner_state.pos as usize..self.end as usize];
-        let body = &rest[..memchr::memchr2(b'\n', b'\r', rest).unwrap_or(rest.len())];
-        body.is_ascii().then_some(body.len() as i32)
+        let rest = self.rest_bytes();
+        let body = rest
+            .get(..memchr::memchr2(b'\n', b'\r', rest).unwrap_or(rest.len()))
+            .unwrap_or(rest);
+        body.is_ascii().then_some(text_position(body.len()))
     }
 
     // Go: scanner/scanner.go:464 scanASCIIWhile
@@ -479,15 +617,36 @@ impl<'a> Scanner<'a> {
     // pred returns true. It stops at end-of-text, the first non-ASCII byte, or the
     // first byte where pred is false.
     pub(crate) fn scan_ascii_while(&mut self, pred: impl Fn(u8) -> bool) {
-        let text = &self.text.as_bytes()[self.scanner_state.pos as usize..self.end as usize];
-        let mut i = 0usize;
-        while i < text.len() {
-            let b = text[i];
-            if i32::from(b) >= RUNE_SELF || !pred(b) {
-                break;
-            }
-            i += 1;
-        }
-        self.scanner_state.pos += i as i32;
+        let text = self.rest_bytes();
+        let run = text
+            .iter()
+            .position(|&b| i32::from(b) >= RUNE_SELF || !pred(b))
+            .unwrap_or(text.len());
+        self.advance(text_position(run));
     }
+}
+
+/// A position of the scan as an index into its text. Positions are never
+/// negative in a scan; Go's -1 (no position) maps past every text, where
+/// `get` finds nothing.
+#[inline]
+#[must_use]
+pub(crate) fn text_index(pos: i32) -> usize {
+    usize::try_from(pos).unwrap_or(usize::MAX)
+}
+
+/// A length or an offset within a scanned text as a position. A text is at
+/// most `i32::MAX` bytes (`set_text`), so this does not saturate on one.
+#[inline]
+#[must_use]
+pub(crate) fn text_position(len: usize) -> i32 {
+    i32::try_from(len).unwrap_or(i32::MAX)
+}
+
+/// The text of a scanner and whether it is known to hold no unit marker:
+/// what `Scanner::restore_text` restores.
+#[derive(Clone, Copy, Debug)]
+pub struct ScannerText<'a> {
+    text: &'a str,
+    has_no_unit_marker: bool,
 }

@@ -9,6 +9,7 @@
 //! `utf8.DecodeRuneInString` also at a non-boundary position.
 
 use crate::frontend::prelude::*;
+use crate::frontend::scanner::state::text_position;
 
 // ---------------------------------------------------------------------------
 // Go `unicode/utf8` helpers.
@@ -29,27 +30,31 @@ pub const RUNE_SELF: i32 = 0x80;
 // (only in values, never in source text) as `(RuneError, 7)`.
 pub fn utf8_decode_rune_in_string(text: &str, pos: usize) -> (i32, i32) {
     let bytes = text.as_bytes();
-    if pos >= bytes.len() {
+    let (Some(&b), Some(rest)) = (bytes.get(pos), bytes.get(pos..)) else {
         return (RUNE_ERROR, 0);
-    }
-    let b = bytes[pos];
+    };
     if i32::from(b) < RUNE_SELF {
         return (i32::from(b), 1);
     }
     if b == UNIT_MARKER_LEAD {
         return unit_rune(unit_at(text, pos));
     }
-    decode_rune_in_bytes(&bytes[pos..])
+    decode_rune_in_bytes(rest)
 }
 
 /// Go `utf8.DecodeLastRuneInString(text[:end])`.
 // PORT: a unit of the port form decodes as in `utf8_decode_rune_in_string`.
+// PORT: an `end` past the text reads as the end of the text, where Go would
+// panic on the slice.
 pub fn utf8_decode_last_rune_in_string(text: &str, end: usize) -> (i32, i32) {
     let bytes = text.as_bytes();
-    if end == 0 {
+    let end = end.min(bytes.len());
+    let Some(last) = end.checked_sub(1) else {
         return (RUNE_ERROR, 0);
-    }
-    let b = bytes[end - 1];
+    };
+    let Some(&b) = bytes.get(last) else {
+        return (RUNE_ERROR, 0);
+    };
     if i32::from(b) < RUNE_SELF {
         return (i32::from(b), 1);
     }
@@ -57,13 +62,13 @@ pub fn utf8_decode_last_rune_in_string(text: &str, end: usize) -> (i32, i32) {
         return unit_rune(unit_before(text, end));
     }
     let lim = end.saturating_sub(4);
-    let mut start = end - 1;
-    while start > lim && bytes[start] & 0xC0 == 0x80 {
-        start -= 1;
+    let mut start = last;
+    while start > lim && bytes.get(start).is_some_and(|&b| b & 0xC0 == 0x80) {
+        start = start.saturating_sub(1);
     }
     // Decode only inside text[:end].
-    let (r, size) = decode_rune_in_bytes(&bytes[start..end]);
-    if start + size as usize != end {
+    let (r, size) = decode_rune_in_bytes(bytes.get(start..end).unwrap_or_default());
+    if start.checked_add(usize::try_from(size).unwrap_or(0)) != Some(end) {
         return (RUNE_ERROR, 1);
     }
     (r, size)
@@ -75,22 +80,22 @@ const UNIT_MARKER_LEAD: u8 = 0xEF;
 /// The Go rune of a port form unit and its size in the text (see
 /// `utf8_decode_rune_in_string`).
 fn unit_rune((unit, size): (TextUnit, usize)) -> (i32, i32) {
+    let size = text_position(size);
     match unit {
-        TextUnit::Char(ch) => (ch as i32, size as i32),
-        TextUnit::Surrogate(_) | TextUnit::InvalidByte(_) => (RUNE_ERROR, size as i32),
+        TextUnit::Char(ch) => (char_to_rune(ch), size),
+        TextUnit::Surrogate(_) | TextUnit::InvalidByte(_) => (RUNE_ERROR, size),
     }
 }
 
 /// Go `utf8.DecodeRune(b)` on a byte slice.
 fn decode_rune_in_bytes(bytes: &[u8]) -> (i32, i32) {
-    if bytes.is_empty() {
+    let Some(&b) = bytes.first() else {
         return (RUNE_ERROR, 0);
-    }
-    let b = bytes[0];
+    };
     if i32::from(b) < RUNE_SELF {
         return (i32::from(b), 1);
     }
-    let width = if b & 0xE0 == 0xC0 {
+    let width: usize = if b & 0xE0 == 0xC0 {
         2
     } else if b & 0xF0 == 0xE0 {
         3
@@ -99,16 +104,24 @@ fn decode_rune_in_bytes(bytes: &[u8]) -> (i32, i32) {
     } else {
         return (RUNE_ERROR, 1);
     };
-    if width > bytes.len() {
+    let Some(sequence) = bytes.get(..width) else {
         return (RUNE_ERROR, 1);
-    }
-    match std::str::from_utf8(&bytes[..width])
+    };
+    match std::str::from_utf8(sequence)
         .ok()
         .and_then(|s| s.chars().next())
     {
-        Some(ch) => (ch as i32, width as i32),
+        Some(ch) => (char_to_rune(ch), text_position(width)),
         None => (RUNE_ERROR, 1),
     }
+}
+
+/// A `char` as a Go rune. A Unicode scalar value is at most U+10FFFF, so
+/// it fits.
+#[inline]
+#[must_use]
+pub(crate) fn char_to_rune(ch: char) -> i32 {
+    i32::try_from(u32::from(ch)).unwrap_or(RUNE_ERROR)
 }
 
 /// Go `utf8.DecodeRuneInString(s)`.

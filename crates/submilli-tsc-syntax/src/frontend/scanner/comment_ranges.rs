@@ -1,10 +1,7 @@
 //! Iteration over the comment ranges of a text (Go `scanner.go`).
 
-use std::sync::LazyLock;
-
-use memchr::memmem;
-
 use crate::frontend::prelude::*;
+use crate::frontend::scanner::state::{text_index, text_position};
 use crate::scanner_util::{is_shebang_trivia, scan_shebang_trivia};
 
 use crate::frontend::scanner::{rune_to_char, utf8_decode_rune_in_string};
@@ -20,11 +17,24 @@ pub fn get_trailing_comment_ranges(f: &NodeFactory, text: &str, pos: i32) -> Vec
     iterate_comment_ranges(f, text, pos, true)
 }
 
-// Finds the "*/" that ends a block comment. PORT: Go uses strings.Index.
-// One shared searcher gives the same first byte offset without the searcher
-// setup that str::find and memmem::find do on each call.
-static BLOCK_COMMENT_END: LazyLock<memmem::Finder<'static>> =
-    LazyLock::new(|| memmem::Finder::new("*/"));
+/// The offset of the first "*/" in `bytes`, which ends a block comment.
+// PORT: Go uses strings.Index. This finds each `*` with memchr and tests the
+// byte after it, which gives the same first offset with no searcher to set
+// up (a shared one would be a process global).
+fn block_comment_end(bytes: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = bytes
+        .get(from..)
+        .and_then(|rest| memchr::memchr(b'*', rest))
+    {
+        let star = from.saturating_add(i);
+        if bytes.get(star.saturating_add(1)) == Some(&b'/') {
+            return Some(star);
+        }
+        from = star.saturating_add(1);
+    }
+    None
+}
 
 // Go: scanner/scanner.go:2814 iterateCommentRanges (the iter.Seq body).
 // PORT: Go returns an iter.Seq. This calls `yield_` for each range and stops when it returns false.
@@ -38,7 +48,9 @@ pub fn for_each_comment_range(
     mut yield_: impl FnMut(CommentRange) -> bool,
 ) {
     let bytes = text.as_bytes();
-    let len = bytes.len() as i32;
+    // Positions are `i32`; a longer text reads to `i32::MAX`.
+    let len = text_position(bytes.len());
+    let byte_at = |at: i32| bytes.get(text_index(at)).copied();
     let mut pos = pos;
     let mut pending_pos = 0;
     let mut pending_end = 0;
@@ -48,19 +60,22 @@ pub fn for_each_comment_range(
     let mut collecting = trailing;
     if pos == 0 {
         collecting = true;
-        if is_shebang_trivia(text, pos as usize) {
-            pos = scan_shebang_trivia(text, pos as usize) as i32;
+        if is_shebang_trivia(text) {
+            pos = text_position(scan_shebang_trivia(text));
         }
     }
     'scan: while pos >= 0 && pos < len {
-        let (ch, size) = utf8_decode_rune_in_string(text, pos as usize);
+        let (ch, size) = utf8_decode_rune_in_string(text, text_index(pos));
         match ch {
             // PORT: Go `case '\r': ...; fallthrough` into `case '\n'`.
             0x0D | 0x0A => {
-                if ch == 0x0D && pos + 1 < len && bytes[(pos + 1) as usize] == b'\n' {
-                    pos += 1;
+                if ch == 0x0D
+                    && pos.saturating_add(1) < len
+                    && byte_at(pos.saturating_add(1)) == Some(b'\n')
+                {
+                    pos = pos.saturating_add(1);
                 }
-                pos += 1;
+                pos = pos.saturating_add(1);
                 if trailing {
                     break 'scan;
                 }
@@ -71,12 +86,12 @@ pub fn for_each_comment_range(
                 continue;
             }
             0x09 | 0x0B | 0x0C | 0x20 => {
-                pos += 1;
+                pos = pos.saturating_add(1);
                 continue;
             }
             0x2F => {
-                let next_char = if pos + 1 < len {
-                    bytes[(pos + 1) as usize]
+                let next_char = if pos.saturating_add(1) < len {
+                    byte_at(pos.saturating_add(1)).unwrap_or(0)
                 } else {
                     0
                 };
@@ -88,18 +103,19 @@ pub fn for_each_comment_range(
                         SyntaxKind::MultiLineCommentTrivia
                     };
                     let start_pos = pos;
-                    pos += 2;
+                    pos = pos.saturating_add(2);
                     if next_char == b'/' {
                         while pos < len {
-                            let (c, s) = utf8_decode_rune_in_string(text, pos as usize);
+                            let (c, s) = utf8_decode_rune_in_string(text, text_index(pos));
                             if is_line_break(rune_to_char(c)) {
                                 has_trailing_new_line = true;
                                 break;
                             }
-                            pos += s;
+                            pos = pos.saturating_add(s);
                         }
-                    } else if let Some(i) = BLOCK_COMMENT_END.find(&bytes[pos as usize..]) {
-                        pos += i as i32 + 2;
+                    } else if let Some(i) = bytes.get(text_index(pos)..).and_then(block_comment_end)
+                    {
+                        pos = pos.saturating_add(text_position(i)).saturating_add(2);
                     } else {
                         pos = len;
                     }
@@ -129,7 +145,7 @@ pub fn for_each_comment_range(
                     if has_pending_comment_range && is_line_break(rune_to_char(ch)) {
                         pending_has_trailing_new_line = true;
                     }
-                    pos += size;
+                    pos = pos.saturating_add(size);
                     continue;
                 }
                 break 'scan;

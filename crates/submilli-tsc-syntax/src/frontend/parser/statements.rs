@@ -5,6 +5,12 @@ use crate::frontend::prelude::*;
 impl<'a> Parser<'a> {
     // Go: parser.go:1063 parseStatement
     pub fn parse_statement(&mut self) -> Node {
+        self.nested(Self::parse_statement_level)
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_statement_level(&mut self) -> Node {
         match self.token {
             SyntaxKind::SemicolonToken => return self.parse_empty_statement(),
             SyntaxKind::OpenBraceToken => {
@@ -203,7 +209,10 @@ impl<'a> Parser<'a> {
             let missing = self.factory.new_missing_declaration(modifiers);
             return self.finish_node(missing, pos);
         }
-        panic!("Unhandled case in parseDeclarationWorker");
+        // Go panics: `is_start_of_declaration` led here.
+        self.fail("Unhandled case in parseDeclarationWorker");
+        let missing = self.factory.new_missing_declaration(modifiers);
+        self.finish_node(missing, pos)
     }
 
     // Go: parser.go:1197 isLetDeclaration
@@ -720,7 +729,8 @@ impl<'a> Parser<'a> {
                     self.next_token();
                 }
             }
-            _ => panic!("Unhandled case in parseVariableDeclarationList"),
+            // Go panics: the callers are at one of the keywords above.
+            _ => self.fail("Unhandled case in parseVariableDeclarationList"),
         }
         self.next_token();
         // The user may have written the following:
@@ -811,6 +821,15 @@ impl<'a> Parser<'a> {
 
     // Go: parser/parser.go:1638 parseIdentifierOrPatternWithDiagnostic
     pub fn parse_identifier_or_pattern_with_diagnostic(
+        &mut self,
+        private_identifier_diagnostic_message: Option<&'static Message>,
+    ) -> Node {
+        self.nested(|p| p.parse_identifier_or_pattern_level(private_identifier_diagnostic_message))
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn parse_identifier_or_pattern_level(
         &mut self,
         private_identifier_diagnostic_message: Option<&'static Message>,
     ) -> Node {

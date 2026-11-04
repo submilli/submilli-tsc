@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 
 use crate::frontend::scanner::source_file_scanner::get_scanner_for_source_file;
+use crate::frontend::scanner::state::{text_index, text_position};
 use crate::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -53,15 +54,18 @@ fn unicode_is(table: &[(u32, u32, u32)], ch: u32) -> bool {
     let mut low = 0usize;
     let mut high = table.len();
     while low < high {
-        let middle = low + (high - low) / 2;
-        let (lo, hi, stride) = table[middle];
+        let middle = low.midpoint(high);
+        let Some(&(lo, hi, stride)) = table.get(middle) else {
+            return false;
+        };
         if lo <= ch && ch <= hi {
-            return stride == 1 || (ch - lo) % stride == 0;
+            // The generated strides are not zero.
+            return stride == 1 || ch.saturating_sub(lo).checked_rem(stride) == Some(0);
         }
         if ch < lo {
             high = middle;
         } else {
-            low = middle + 1;
+            low = middle.saturating_add(1);
         }
     }
     false
@@ -201,7 +205,11 @@ pub fn strip_quotes(name: &str) -> String {
     let (first_char, _) = decode_rune_at(name, 0);
     let (last_char, _) = decode_last_rune_before(name, name.len());
     if first_char == last_char && (first_char == '\'' || first_char == '"' || first_char == '`') {
-        return name[1..name.len() - 1].to_string();
+        // The quotes are ASCII, so the inner range is on char boundaries.
+        return name
+            .get(1..name.len().saturating_sub(1))
+            .unwrap_or(name)
+            .to_string();
     }
     name.to_string()
 }
@@ -291,7 +299,12 @@ fn special_casing_mapping(r: char) -> Option<(CaseMapping, CaseMapping)> {
         && lo <= code
     {
         let (lower, upper) = if lower == UPPER_LOWER {
-            (lo + ((code - lo) | 1), lo + ((code - lo) & !1))
+            // `lo <= code`, both chars.
+            let offset = code.saturating_sub(lo);
+            (
+                lo.saturating_add(offset | 1),
+                lo.saturating_add(offset & !1),
+            )
         } else {
             (
                 code.wrapping_add_signed(lower),
@@ -307,7 +320,7 @@ fn special_casing_mapping(r: char) -> Option<(CaseMapping, CaseMapping)> {
     let index = SPECIAL_CASE_MAPPINGS
         .binary_search_by_key(&code, |entry| entry.0)
         .ok()?;
-    let (_, lower, upper) = SPECIAL_CASE_MAPPINGS[index];
+    let &(_, lower, upper) = SPECIAL_CASE_MAPPINGS.get(index)?;
     Some((CaseMapping::Str(lower), CaseMapping::Str(upper)))
 }
 
@@ -324,8 +337,8 @@ pub fn to_lower_js(str: &str) -> String {
     let mut cased_before = false;
     let mut i = 0usize;
     while i < str.len() {
-        let (code, size) = decode_js_string_rune(&str[i..]);
-        i += size as usize;
+        let (code, size) = decode_js_string_rune(str.get(i..).unwrap_or_default());
+        i = i.saturating_add(rune_size(size));
         // PORT: a non-surrogate rune from `decode_js_string_rune` is always a
         // valid `char`; the Go body works on `rune` directly.
         let r = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
@@ -359,21 +372,21 @@ pub fn to_upper_js(str: &str) -> String {
     let mut builder = String::with_capacity(str.len());
     let mut i = 0usize;
     while i < str.len() {
-        let (code, size) = decode_js_string_rune(&str[i..]);
-        let size = size as usize;
+        let (code, size) = decode_js_string_rune(str.get(i..).unwrap_or_default());
+        let size = rune_size(size);
         // PORT: a non-surrogate rune is always a valid `char` (see to_lower_js).
         let r = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
         if is_surrogate(code) {
             // A lone surrogate has no case mapping; preserve it verbatim, matching
             // String.prototype.toUpperCase.
-            builder.push_str(&str[i..i + size]);
+            builder.push_str(str.get(i..i.saturating_add(size)).unwrap_or_default());
         } else if let Some((_lower, upper)) = special_casing_mapping(r) {
             upper.push_to(&mut builder);
         } else {
             // PORT: keeps the U+FDD0 escape (see UNIT_MARKER).
             push_js_string_rune(&mut builder, code);
         }
-        i += size;
+        i = i.saturating_add(size);
     }
 
     builder
@@ -422,8 +435,8 @@ fn is_final_sigma_context(cased_before: bool, str: &str, after_offset: usize) ->
 fn has_sigma_cased_after(str: &str, start: usize) -> bool {
     let mut i = start;
     while i < str.len() {
-        let (code, size) = decode_js_string_rune(&str[i..]);
-        i += size as usize;
+        let (code, size) = decode_js_string_rune(str.get(i..).unwrap_or_default());
+        i = i.saturating_add(rune_size(size));
         // PORT: a lone surrogate becomes U+FFFD, which is neither case
         // ignorable nor cased, the same as the surrogate rune in Go.
         let r = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
@@ -433,6 +446,12 @@ fn has_sigma_cased_after(str: &str, start: usize) -> bool {
         return is_sigma_cased(r);
     }
     false
+}
+
+/// The size of a unit that `decode_js_string_rune` read from a nonempty
+/// text: at least one byte, so a walk over a text moves on.
+fn rune_size(size: i32) -> usize {
+    usize::try_from(size).unwrap_or(0).max(1)
 }
 
 // Go: stringutil/js_case.go:151 isSigmaCased
@@ -454,32 +473,35 @@ fn is_unicode_case_ignorable(r: char) -> bool {
 // is inlined.
 pub fn compute_ecma_line_starts(text: &str) -> Vec<i32> {
     let bytes = text.as_bytes();
-    let mut result = Vec::with_capacity(memchr::memchr_iter(b'\n', bytes).count() + 1);
+    let mut result =
+        Vec::with_capacity(memchr::memchr_iter(b'\n', bytes).count().saturating_add(1));
     let mut line_start = 0usize;
     // The `\n` of a `\r\n` pair, which the `\r` already counted.
     let mut skip_lf_at = usize::MAX;
     // Line breaks are `\n`, `\r`, U+2028 (E2 80 A8) and U+2029 (E2 80 A9).
     // 0xE2 is never a UTF-8 continuation byte, so each hit starts a char.
+    // Offsets of hits in the text, which positions (`i32`) index.
     for i in memchr::memchr3_iter(b'\n', b'\r', 0xE2, bytes) {
-        let next = match bytes[i] {
-            b'\n' if i == skip_lf_at => continue,
-            b'\n' => i + 1,
-            b'\r' if bytes.get(i + 1) == Some(&b'\n') => {
-                skip_lf_at = i + 1;
-                i + 2
+        let after = |n: usize| i.saturating_add(n);
+        let next = match bytes.get(i) {
+            Some(b'\n') if i == skip_lf_at => continue,
+            Some(b'\n') => after(1),
+            Some(b'\r') if bytes.get(after(1)) == Some(&b'\n') => {
+                skip_lf_at = after(1);
+                after(2)
             }
-            b'\r' => i + 1,
-            _ if bytes.get(i + 1) == Some(&0x80)
-                && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
+            Some(b'\r') => after(1),
+            _ if bytes.get(after(1)) == Some(&0x80)
+                && matches!(bytes.get(after(2)), Some(0xA8 | 0xA9)) =>
             {
-                i + 3
+                after(3)
             }
             _ => continue,
         };
-        result.push(line_start as i32);
+        result.push(text_position(line_start));
         line_start = next;
     }
-    result.push(line_start as i32);
+    result.push(text_position(line_start));
     result
 }
 
@@ -494,16 +516,17 @@ pub fn utf16_len(s: &str) -> i32 {
     for (i, &b) in s.as_bytes().iter().enumerate() {
         if b >= 0x80 {
             // Found non-ASCII; count the ASCII prefix, then decode the rest.
-            let mut n = i as i32;
-            let rest = &s[i..];
+            let mut n = text_position(i);
+            // A non-ASCII byte after ASCII ones starts a char.
+            let rest = s.get(i..).unwrap_or_default();
             let mut chars = rest.char_indices();
             while let Some((j, r)) = chars.next() {
                 if r != UNIT_MARKER {
-                    n += r.len_utf16() as i32;
+                    n = n.saturating_add(text_position(r.len_utf16()));
                     continue;
                 }
                 let (unit, size) = unit_at(rest, j);
-                n += unit.utf16_len_of_bytes() as i32;
+                n = n.saturating_add(text_position(unit.utf16_len_of_bytes()));
                 if size > r.len_utf8() {
                     // Skip the second char of the unit.
                     chars.next();
@@ -512,7 +535,7 @@ pub fn utf16_len(s: &str) -> i32 {
             return n;
         }
     }
-    s.len() as i32
+    text_position(s.len())
 }
 
 /// Go `core.UTF16Len(s[start:end])`. Go slices bytes, so the range can cut a
@@ -530,32 +553,36 @@ pub fn utf16_len(s: &str) -> i32 {
 // one compare at an ASCII byte, `is_ascii` checks a word at a time, and for
 // ASCII the result is the byte length.
 pub fn utf16_len_of_range(s: &str, start: usize, end: usize) -> i32 {
+    // `unit_cut_at` gives the unit around an offset, which starts at or
+    // before it.
     let past = end.saturating_sub(s.len());
-    let end = end - past;
+    let end = end.saturating_sub(past);
     let mut n = past;
     let mut head = start;
     if let Some((at, unit, size)) = unit_cut_at(s, start) {
-        let (k, g) = (start - at, unit.byte_len());
-        if end < at + size {
+        let (k, g) = (start.saturating_sub(at), unit.byte_len());
+        if end < at.saturating_add(size) {
             // The range is inside the unit, after its first Go byte: each
             // Go byte is one RuneError.
-            return (n + (end - at).min(g).saturating_sub(k.min(g))) as i32;
+            let cut = end.saturating_sub(at).min(g).saturating_sub(k.min(g));
+            return text_position(n.saturating_add(cut));
         }
-        n += g.saturating_sub(k);
-        head = at + size;
+        n = n.saturating_add(g.saturating_sub(k));
+        head = at.saturating_add(size);
     }
     let mut tail = end;
     if let Some((at, unit, _)) = unit_cut_at(s, end) {
-        let (k, g) = (end - at, unit.byte_len());
-        n += if k < g { k } else { unit.utf16_len_of_bytes() };
+        let (k, g) = (end.saturating_sub(at), unit.byte_len());
+        n = n.saturating_add(if k < g { k } else { unit.utf16_len_of_bytes() });
         tail = at;
     }
-    let whole = &s[head..tail];
-    let n = n as i32;
+    // Both ends are unit boundaries now.
+    let whole = s.get(head..tail).unwrap_or_default();
+    let n = text_position(n);
     if whole.is_ascii() {
-        n + whole.len() as i32
+        n.saturating_add(text_position(whole.len()))
     } else {
-        n + utf16_len(whole)
+        n.saturating_add(utf16_len(whole))
     }
 }
 
@@ -602,17 +629,21 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
     max_candidates: i32,
 ) -> T {
     let rune_name: Vec<char> = runes_of_bytes(name);
-    let maximum_length_difference = 2i64.max((rune_name.len() as f64 * 0.34) as i64);
-    let mut best_distance = (rune_name.len() as f64 * 0.4).floor() + 0.9; // If the best result is worse than this, don't bother.
+    let name_len = length_value(rune_name.len());
+    // PORT: Go `max(2, int(len * 0.34))`. A length difference `d` is at
+    // most that exactly when `d <= 2` or `d <= len * 0.34` (`int` truncates
+    // a positive value), which needs no float to int conversion.
+    let length_difference_limit = name_len * 0.34;
+    let mut best_distance = (name_len * 0.4).floor() + 0.9; // If the best result is worse than this, don't bother.
     let mut best_candidate = T::default();
     let mut has_best = false;
-    let mut checked_candidates = 0;
+    let mut checked_candidates: i32 = 0;
     // PERF: one rune buffer and one Levenshtein buffer pair for the whole
     // call, as Go's `levenshteinBuffersPool`, not 3 `Vec`s per candidate.
     let mut candidate_runes: Vec<char> = Vec::new();
     let mut buffers = LevenshteinBuffers::default();
     for candidate in candidates {
-        checked_candidates += 1;
+        checked_candidates = checked_candidates.saturating_add(1);
         if max_candidates > 0 && checked_candidates > max_candidates {
             return T::default();
         }
@@ -620,9 +651,11 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
         let candidate_name: &str = candidate_name.as_ref();
         // PORT: Go compares the candidate byte length with the name rune count.
         let candidate_len = byte_len(candidate_name);
-        let max_len = candidate_len.max(rune_name.len()) as i64;
-        let min_len = candidate_len.min(rune_name.len()) as i64;
-        if !candidate_name.is_empty() && max_len - min_len <= maximum_length_difference {
+        let length_difference = candidate_len.abs_diff(rune_name.len());
+        if !candidate_name.is_empty()
+            && (length_difference <= 2
+                || length_value(length_difference) <= length_difference_limit)
+        {
             if candidate_name == name {
                 continue;
             }
@@ -642,7 +675,8 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
             if distance < 0.0 {
                 continue;
             }
-            debug_assert!(distance <= best_distance); // Else `levenshteinWithMax` should return undefined
+            // Go asserts `distance <= bestDistance`: `levenshtein_with_max`
+            // gives -1 for a distance above its maximum, so it holds.
             if distance < best_distance {
                 best_distance = distance;
                 best_candidate = candidate;
@@ -682,13 +716,23 @@ struct LevenshteinBuffers {
 }
 
 // Go: core/core.go:650 levenshteinWithMax
+// PORT: Go fills the columns before `minJ`, computes the band `minJ..=maxJ`
+// and fills the rest; every column of a row is written, left to right. This
+// walks the columns in the same order and tests each against the band:
+// with `minJ = max(ceil(i - max), 1)` and `maxJ = min(floor(max + i),
+// len(s2))`, an integer `j` is in the band exactly when `i - max <= j <= max
+// + i` (`j < ceil(x)` is `j < x`, `j > floor(y)` is `j > y`), which needs no
+// float to int conversion. A length past `u32` gives no distance (-1).
 fn levenshtein_with_max(
     buffers: &mut LevenshteinBuffers,
     s1: &[char],
     s2: &[char],
     max_value: f64,
 ) -> f64 {
-    let buffer_size = s2.len() + 1;
+    let buffer_size = s2.len().saturating_add(1);
+    if u32::try_from(s1.len().max(buffer_size)).is_err() {
+        return -1.0;
+    }
     // Each row writes every slot of `current`, so old values are never read.
     buffers.previous.resize(buffer_size, 0.0);
     buffers.current.resize(buffer_size, 0.0);
@@ -697,39 +741,44 @@ fn levenshtein_with_max(
 
     let big = max_value + 0.01;
     for (i, slot) in previous.iter_mut().enumerate() {
-        *slot = i as f64;
+        *slot = length_value(i);
     }
-    for i in 1..=s1.len() {
-        let c1 = s1[i - 1];
+    for (row, &c1) in s1.iter().enumerate() {
+        let i = length_value(row.saturating_add(1));
         let c1_lower = unicode_to_lower(c1);
-        let min_j = ((i as f64 - max_value).ceil() as i64).max(1) as usize;
-        let max_j = ((max_value + i as f64).floor() as i64).min(s2.len() as i64);
-        let mut col_min = i as f64;
-        current[0] = col_min;
-        for slot in current.iter_mut().take(min_j).skip(1) {
-            *slot = big;
-        }
-        let mut j = min_j as i64;
-        while j <= max_j {
-            let ju = j as usize;
-            let substitution_distance = if c1_lower == unicode_to_lower(s2[ju - 1]) {
-                previous[ju - 1] + 0.1
+        let (band_start, band_end) = (i - max_value, max_value + i);
+        let mut col_min = i;
+        let Some((first, rest)) = current.split_first_mut() else {
+            return -1.0;
+        };
+        *first = col_min;
+        // `left` is `current[j - 1]`, which this row wrote just before.
+        let mut left = col_min;
+        for (column, (slot, &c2)) in rest.iter_mut().zip(s2).enumerate() {
+            let j = length_value(column.saturating_add(1));
+            let dist = if j < band_start || j > band_end {
+                big
             } else {
-                previous[ju - 1] + 2.0
+                let (Some(&diagonal), Some(&above)) =
+                    (previous.get(column), previous.get(column.saturating_add(1)))
+                else {
+                    return -1.0;
+                };
+                let substitution_distance = if c1_lower == unicode_to_lower(c2) {
+                    diagonal + 0.1
+                } else {
+                    diagonal + 2.0
+                };
+                let dist = if c1 == c2 {
+                    diagonal
+                } else {
+                    (above + 1.0).min((left + 1.0).min(substitution_distance))
+                };
+                col_min = col_min.min(dist);
+                dist
             };
-            let dist = if c1 == s2[ju - 1] {
-                previous[ju - 1]
-            } else {
-                (previous[ju] + 1.0).min((current[ju - 1] + 1.0).min(substitution_distance))
-            };
-            current[ju] = dist;
-            col_min = col_min.min(dist);
-            j += 1;
-        }
-        let mut j = (max_j + 1).max(0) as usize;
-        while j <= s2.len() {
-            current[j] = big;
-            j += 1;
+            *slot = dist;
+            left = dist;
         }
         if col_min > max_value {
             // Give up -- everything in this column is > max and it can't get better in future columns.
@@ -737,20 +786,29 @@ fn levenshtein_with_max(
         }
         std::mem::swap(&mut previous, &mut current);
     }
-    let res = previous[s2.len()];
+    let res = previous.last().copied().unwrap_or(-1.0);
     if res > max_value {
         return -1.0;
     }
     res
 }
 
+/// A length as a float: exact for one that fits in `u32`, which the
+/// callers check.
+fn length_value(len: usize) -> f64 {
+    f64::from(u32::try_from(len).unwrap_or(u32::MAX))
+}
+
 // Go: core/core.go:829 Deduplicate
 pub fn deduplicate<T: PartialEq + Clone>(slice: Vec<T>) -> Vec<T> {
     if slice.len() > 1 {
-        for i in 0..slice.len() {
-            if slice[..i].contains(&slice[i]) {
-                let mut result: Vec<T> = slice[..i].to_vec();
-                for value in &slice[i + 1..] {
+        for (i, value) in slice.iter().enumerate() {
+            let Some((before, after)) = slice.split_at_checked(i) else {
+                break;
+            };
+            if before.contains(value) {
+                let mut result: Vec<T> = before.to_vec();
+                for value in after.iter().skip(1) {
                     if !result.contains(value) {
                         result.push(value.clone());
                     }
@@ -945,8 +1003,10 @@ fn text_to_keyword(text: &str) -> SyntaxKind {
 
 // Go: scanner/scanner.go:2213 GetIdentifierToken
 pub fn get_identifier_token(str: &str) -> SyntaxKind {
-    let bytes = str.as_bytes();
-    if str.len() >= 2 && str.len() <= 12 && bytes[0] >= b'a' && bytes[0] <= b'z' {
+    if str.len() >= 2
+        && str.len() <= 12
+        && str.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+    {
         let keyword = text_to_keyword(str);
         if keyword != SyntaxKind::Unknown {
             return keyword;
@@ -986,16 +1046,30 @@ pub fn is_identifier_part_ex(ch: char, language_variant: LanguageVariant) -> boo
 // PORT: returns `&'static str` (Go string from the `tokenToText` table);
 // empty for kinds without fixed text.
 pub fn token_to_string(token: SyntaxKind) -> &'static str {
-    static TOKEN_TO_TEXT: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    let table = TOKEN_TO_TEXT.get_or_init(|| {
-        let mut result = vec![""; SyntaxKind::COUNT as usize];
-        for &(text, kind) in TEXT_TO_PUNCTUATION.iter().chain(TEXT_TO_KEYWORD.iter()) {
-            result[kind as u16 as usize] = text;
-        }
-        result
-    });
-    table[token as u16 as usize]
+    TOKEN_TO_TEXT
+        .get(token as u16 as usize)
+        .copied()
+        .unwrap_or_default()
 }
+
+/// Go `tokenToText`: the text of each punctuation and keyword kind, a
+/// keyword's winning over a punctuation of the same kind as in Go's map
+/// build.
+static TOKEN_TO_TEXT: [&str; SyntaxKind::COUNT as usize] = {
+    let mut table = [""; SyntaxKind::COUNT as usize];
+    let mut sources = [TEXT_TO_PUNCTUATION, TEXT_TO_KEYWORD].as_slice();
+    while let [entries, rest_sources @ ..] = sources {
+        let mut entries = *entries;
+        while let [(text, kind), rest @ ..] = entries {
+            if let Some((_, [slot, ..])) = table.split_at_mut_checked(*kind as u16 as usize) {
+                *slot = text;
+            }
+            entries = rest;
+        }
+        sources = rest_sources;
+    }
+    table
+};
 
 // Go: scanner/scanner.go:2266 StringToToken
 pub fn string_to_token(s: &str) -> SyntaxKind {
@@ -1011,7 +1085,9 @@ const MAX_ASCII_CHARACTER: u8 = 127;
 #[allow(dead_code)]
 fn could_start_trivia(text: &str, pos: usize) -> bool {
     // Keep in sync with skipTrivia
-    let ch = text.as_bytes()[pos];
+    let Some(&ch) = text.as_bytes().get(pos) else {
+        return false;
+    };
     match ch {
         // Characters that could start normal trivia
         b'\r' | b'\n' | b'\t' | 0x0B | 0x0C | b' ' | b'/'
@@ -1037,6 +1113,8 @@ pub fn skip_trivia(text: &str, pos: i32) -> i32 {
 }
 
 // Go: scanner/scanner.go:2310 SkipTriviaEx
+// PORT: `pos` is not synthesized here, so not negative; each step moves past
+// bytes it read, so it stays within the text, which positions (`i32`) index.
 pub fn skip_trivia_ex(text: &str, pos: i32, options: Option<&SkipTriviaOptions>) -> i32 {
     if position_is_synthesized(pos) {
         return pos;
@@ -1046,54 +1124,59 @@ pub fn skip_trivia_ex(text: &str, pos: i32, options: Option<&SkipTriviaOptions>)
 
     let bytes = text.as_bytes();
     let text_len = bytes.len();
-    let mut pos = pos as usize;
+    let byte_at = |at: usize| bytes.get(at).copied();
+    let mut pos = text_index(pos);
     let mut can_consume_star = false;
     // Keep in sync with couldStartTrivia
     loop {
         if pos >= text_len {
-            return pos as i32;
+            return text_position(pos);
         }
         let (ch, size) = decode_rune_at(text, pos);
+        let next = pos.saturating_add(1);
         match ch {
             '\r' | '\n' => {
-                if ch == '\r' && pos + 1 < text_len && bytes[pos + 1] == b'\n' {
-                    pos += 1;
+                if ch == '\r' && next < text_len && byte_at(next) == Some(b'\n') {
+                    pos = next;
                 }
-                pos += 1;
+                pos = pos.saturating_add(1);
                 if options.stop_after_line_break {
-                    return pos as i32;
+                    return text_position(pos);
                 }
                 can_consume_star = options.in_js_doc;
                 continue;
             }
             '\t' | '\u{000B}' | '\u{000C}' | ' ' => {
-                pos += 1;
+                pos = next;
                 continue;
             }
             '/' => {
-                if !options.stop_at_comments && pos + 1 < text_len {
-                    if bytes[pos + 1] == b'/' {
-                        pos += 2;
+                if !options.stop_at_comments && next < text_len {
+                    if byte_at(next) == Some(b'/') {
+                        pos = pos.saturating_add(2);
                         while pos < text_len {
                             let (ch, size) = decode_rune_at(text, pos);
                             if is_line_break(ch) {
                                 break;
                             }
-                            pos += size;
+                            pos = pos.saturating_add(size);
                         }
                         can_consume_star = false;
                         continue;
                     }
-                    if bytes[pos + 1] == b'*' {
-                        pos += 2;
+                    if byte_at(next) == Some(b'*') {
+                        pos = pos.saturating_add(2);
                         while pos < text_len {
-                            if bytes[pos] == b'*' && (pos + 1 < text_len) && bytes[pos + 1] == b'/'
+                            let after = pos.saturating_add(1);
+                            if byte_at(pos) == Some(b'*')
+                                && after < text_len
+                                && byte_at(after) == Some(b'/')
                             {
-                                pos += 2;
+                                pos = pos.saturating_add(2);
                                 break;
                             }
                             let (_, size) = decode_rune_at(text, pos);
-                            pos += size;
+                            pos = pos.saturating_add(size);
                         }
                         can_consume_star = false;
                         continue;
@@ -1108,27 +1191,27 @@ pub fn skip_trivia_ex(text: &str, pos: i32, options: Option<&SkipTriviaOptions>)
                 }
             }
             '#' => {
-                if pos == 0 && is_shebang_trivia(text, pos) {
-                    pos = scan_shebang_trivia(text, pos);
+                if pos == 0 && is_shebang_trivia(text) {
+                    pos = scan_shebang_trivia(text);
                     can_consume_star = false;
                     continue;
                 }
             }
             '*' => {
                 if can_consume_star {
-                    pos += 1;
+                    pos = next;
                     can_consume_star = false;
                     continue;
                 }
             }
             _ => {
-                if (ch as u32) > u32::from(MAX_ASCII_CHARACTER) && is_white_space_like(ch) {
-                    pos += size;
+                if u32::from(ch) > u32::from(MAX_ASCII_CHARACTER) && is_white_space_like(ch) {
+                    pos = pos.saturating_add(size);
                     continue;
                 }
             }
         }
-        return pos as i32;
+        return text_position(pos);
     }
 }
 
@@ -1143,28 +1226,32 @@ pub(crate) fn is_conflict_marker_trivia(text: &str, pos: usize) -> bool {
     // Fast reject: a conflict marker is the same byte repeated seven times. If the
     // second byte differs (the overwhelmingly common case for `<`, `>`, `=`, `|`
     // tokens), it cannot be a marker, so skip the line-start check entirely.
-    if pos + 1 >= bytes.len() || bytes[pos + 1] != bytes[pos] {
+    let (Some(&ch), Some(&second)) = (bytes.get(pos), bytes.get(pos.saturating_add(1))) else {
+        return false;
+    };
+    if second != ch {
         return false;
     }
 
     // Conflict markers must be at the start of a line.
-    let mut at_line_start = pos == 0 || is_line_break(char::from(bytes[pos - 1]));
+    let mut at_line_start = match pos.checked_sub(1) {
+        None => true,
+        Some(before) => bytes
+            .get(before)
+            .is_some_and(|&b| is_line_break(char::from(b))),
+    };
     if !at_line_start && pos >= 2 {
-        let (prev, _) = decode_last_rune_before(text, pos - 2);
+        let (prev, _) = decode_last_rune_before(text, pos.saturating_sub(2));
         at_line_start = is_line_break(prev);
     }
-    if at_line_start {
-        let ch = bytes[pos];
-
-        if (pos + MERGE_CONFLICT_MARKER_LENGTH) < bytes.len() {
-            for i in 0..MERGE_CONFLICT_MARKER_LENGTH {
-                if bytes[pos + i] != ch {
-                    return false;
-                }
-            }
-
-            return ch == b'=' || bytes[pos + MERGE_CONFLICT_MARKER_LENGTH] == b' ';
+    if at_line_start
+        && let Some(marker) = bytes.get(pos..pos.saturating_add(MERGE_CONFLICT_MARKER_LENGTH))
+        && let Some(&after) = bytes.get(pos.saturating_add(MERGE_CONFLICT_MARKER_LENGTH))
+    {
+        if marker.iter().any(|&b| b != ch) {
+            return false;
         }
+        return ch == b'=' || after == b' ';
     }
 
     false
@@ -1181,8 +1268,8 @@ pub(crate) fn scan_conflict_marker_trivia(
     if let Some(report_error) = report_error {
         report_error(
             diag::Merge_conflict_marker_encountered,
-            pos as i32,
-            MERGE_CONFLICT_MARKER_LENGTH as i32,
+            text_position(pos),
+            text_position(MERGE_CONFLICT_MARKER_LENGTH),
         );
     }
     let mut pos = pos;
@@ -1191,19 +1278,18 @@ pub(crate) fn scan_conflict_marker_trivia(
 
     if ch == '<' || ch == '>' {
         while pos < length && !is_line_break(ch) {
-            pos += size;
+            pos = pos.saturating_add(size);
             (ch, size) = decode_rune_at(text, pos);
         }
     } else {
-        assert!(
-            ch == '|' || ch == '=',
-            "Assertion failed: ch must be either '|' or '='"
-        );
+        // Go asserts `ch == '|' || ch == '='`: the callers scan a marker
+        // that `is_conflict_marker_trivia` found at one of `<|=>`. Any
+        // other start would also make progress: the byte at `pos` is `ch`'s
+        // first, so the loop moves past it.
         // Consume everything from the start of a ||||||| or ======= marker to the start
         // of the next ======= or >>>>>>> marker.
         let bytes = text.as_bytes();
-        while pos < length {
-            let current_char = bytes[pos];
+        while let Some(&current_char) = bytes.get(pos).filter(|_| pos < length) {
             if (current_char == b'=' || current_char == b'>')
                 && char::from(current_char) != ch
                 && is_conflict_marker_trivia(text, pos)
@@ -1211,7 +1297,7 @@ pub(crate) fn scan_conflict_marker_trivia(
                 break;
             }
 
-            pos += 1;
+            pos = pos.saturating_add(1);
         }
     }
 
@@ -1219,39 +1305,35 @@ pub(crate) fn scan_conflict_marker_trivia(
 }
 
 // Go: scanner/scanner.go:2474 isShebangTrivia
-pub(crate) fn is_shebang_trivia(text: &str, pos: usize) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() < 2 {
-        return false;
-    }
-    assert!(
-        pos == 0,
-        "Shebangs check must only be done at the start of the file"
-    );
-    bytes[0] == b'#' && bytes[1] == b'!'
+// PORT: Go takes `pos` and asserts that it is 0; this checks the start of
+// the text, so no other position can be passed.
+pub(crate) fn is_shebang_trivia(text: &str) -> bool {
+    text.as_bytes().starts_with(b"#!")
 }
 
 // Go: scanner/scanner.go:2484 scanShebangTrivia
-pub(crate) fn scan_shebang_trivia(text: &str, pos: usize) -> usize {
-    let mut pos = pos + 2;
+// PORT: at the start of the text (see `is_shebang_trivia`).
+pub(crate) fn scan_shebang_trivia(text: &str) -> usize {
+    let mut pos: usize = 2;
     while pos < text.len() {
         let (ch, size) = decode_rune_at(text, pos);
         if is_line_break(ch) {
             break;
         }
-        pos += size;
+        pos = pos.saturating_add(size);
     }
     pos
 }
 
 // Go: scanner/scanner.go:2496 GetShebang
 pub fn get_shebang(text: &str) -> String {
-    if !is_shebang_trivia(text, 0) {
+    if !is_shebang_trivia(text) {
         return String::new();
     }
 
-    let end = scan_shebang_trivia(text, 0);
-    text[..end].to_string()
+    // A line break or the end of the text ends the scan, a char boundary.
+    let end = scan_shebang_trivia(text);
+    text.get(..end).unwrap_or_default().to_string()
 }
 
 // Go: scanner/scanner.go:2515 ScanTokenAtPosition
@@ -1319,7 +1401,7 @@ fn get_error_range_for_arrow_function(ast: &Ast, source_file: Node, node: Node) 
             // The arrow function spans multiple lines, make the error span be the first line, inclusive.
             return TextRange::new(
                 pos,
-                get_ecma_end_line_position(ast, source_file, start_line) + 1,
+                get_ecma_end_line_position(ast, source_file, start_line).saturating_add(1),
             );
         }
     }
@@ -1335,7 +1417,7 @@ pub fn get_error_range_for_node(ast: &Ast, source_file: Node, node: Node) -> Tex
     match node.kind(ast) {
         SyntaxKind::SourceFile => {
             let pos = skip_trivia(&source_file_text(ast, source_file), 0);
-            if pos as usize == source_file_text(ast, source_file).len() {
+            if text_index(pos) == source_file_text(ast, source_file).len() {
                 return TextRange::new(0, 0);
             }
             return get_range_of_token_at_position(ast, source_file, pos);
@@ -1416,21 +1498,27 @@ pub fn get_error_range_for_node(ast: &Ast, source_file: Node, node: Node) -> Tex
 }
 
 // Go: scanner/scanner.go:2655 ComputeLineOfPosition
+// PORT: a line map has at most one start per byte of a text, which positions
+// (`i32`) index, so the indices stay in `0..len` and the steps do not
+// saturate.
 pub fn compute_line_of_position(line_starts: &[i32], pos: i32) -> i32 {
     let mut low: i32 = 0;
-    let mut high: i32 = line_starts.len() as i32 - 1;
+    let mut high: i32 = text_position(line_starts.len()).saturating_sub(1);
     while low <= high {
-        let middle = low + ((high - low) >> 1);
-        let value = line_starts[middle as usize];
+        // `low + (high - low) >> 1` for `0 <= low <= high`.
+        let middle = low.midpoint(high);
+        let Some(&value) = line_starts.get(text_index(middle)) else {
+            break;
+        };
         if value < pos {
-            low = middle + 1;
+            low = middle.saturating_add(1);
         } else if value > pos {
-            high = middle - 1;
+            high = middle.saturating_sub(1);
         } else {
             return middle;
         }
     }
-    low - 1
+    low.saturating_sub(1)
 }
 
 // Go: scanner/scanner.go:2672 GetECMALineStarts
@@ -1657,11 +1745,14 @@ fn normalize_js_doc_type_source_text(text: &str) -> String {
         if i > 0 {
             result.push_str(new_line);
         }
-        let mut line_end = text.len();
-        if i + 1 < line_starts.len() {
-            line_end = line_starts[i + 1] as usize;
-        }
-        let line = text[line_start as usize..line_end].trim_end_matches(is_line_break);
+        // The line map of the text: its starts are char boundaries in it.
+        let line_end = line_starts
+            .get(i.saturating_add(1))
+            .map_or(text.len(), |&next| text_index(next));
+        let line = text
+            .get(text_index(line_start)..line_end)
+            .unwrap_or_default()
+            .trim_end_matches(is_line_break);
         result.push_str(strip_leading_js_doc_comment(line));
     }
     result
@@ -1693,7 +1784,7 @@ pub fn get_text_of_node_from_source_text(
     // PORT: a node of a JSDoc comment that ends the file inside a char can
     // start or end inside that char (parser `jsdoc_text_cut`). Go slices the
     // bytes there; `cut_slice` keeps the cut bytes as Go does.
-    let mut text = cut_slice(source_text, pos as usize, node.end(ast) as usize);
+    let mut text = cut_slice(source_text, text_index(pos), text_index(node.end(ast)));
     if is_js_doc_type_expression_or_child(ast, node) {
         text = Cow::Owned(normalize_js_doc_type_source_text(&text));
     }
@@ -1749,7 +1840,7 @@ pub fn is_identifier_text(name: &str, language_variant: LanguageVariant) -> bool
         if !is_identifier_part_ex(ch, language_variant) {
             return false;
         }
-        i += size;
+        i = i.saturating_add(size);
     }
     true
 }

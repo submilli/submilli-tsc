@@ -294,6 +294,15 @@ def shapes():
         "deep-type-literals": single(nest("type T = ", "{ a: ", "number", " }", ";\n", 20_000)),
         "deep-conditional-types": single(nest("type T<X> = ", "X extends 0 ? ", "1", " : 0", ";\n", 20_000)),
         "utf16-lone-surrogate": single(UTF16_LONE_SURROGATE),
+        # SAF-003's other bounds (D-070): the regular-expression nesting the
+        # checker's grammar check scans, a JSDoc type the parser reads at once
+        # (a `@see` tag), and the binary operator the parser nests on.
+        "deep-regex-groups": single("const r = /" + "(" * 100_000 + "a" + ")" * 100_000 + "/;\n"),
+        "deep-jsdoc-types": single(nest("/** @see x\n * @type {", "{a: ", "number", "}", "} */\nlet x;\n", 20_000)),
+        "exponent-chain": single(chain("x = a", " ** a", 20_000, ";\n")),
+        # Words that the module-reference walk visits after a parse that met
+        # the nesting limit (SAF-003 review): the walk is skipped there.
+        "import-words-after-limit": single("x = import(" + "(" * 5_000 + "a;\n" + "import;\n" * 200_000),
         # Proves the run checked its input: it must end `ok` with TS2322.
         CANARY: single('const x: number = "s";\n'),
     }

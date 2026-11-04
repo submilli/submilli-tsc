@@ -16,6 +16,11 @@
 //! `switch ch` over ASCII cases.
 
 use crate::frontend::prelude::*;
+use crate::frontend::scanner::runes::char_to_rune;
+use crate::frontend::scanner::state::{text_index, text_position};
+use submilli_tsc_core::budget::Bound;
+use submilli_tsc_core::failure::InternalError;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedHashSet, KeyedState};
 use submilli_tsc_core::{flag_set, int_enum};
 
 use super::unicode_properties::*;
@@ -94,19 +99,23 @@ pub struct RegExpParser<'a, 't> {
     // The number of all (named and unnamed) capturing groups defined in the regex.
     pub number_of_capturing_groups: i32,
     // All named capturing groups defined in the regex.
-    pub group_specifiers: FxHashMap<String, bool>,
+    // Keyed (D-069, I-016): group names are texts of the source.
+    pub group_specifiers: KeyedHashMap<String, bool>,
     // All references to named capturing groups in the regex.
     pub group_name_references: Vec<GroupNameReference>,
     // All numeric backreferences within the regex.
     pub decimal_escapes: Vec<DecimalEscapeValue>,
     // A stack of scopes for named capturing groups. See scanGroupName.
-    pub named_capturing_groups: Vec<FxHashMap<String, bool>>,
+    pub named_capturing_groups: Vec<KeyedHashMap<String, bool>>,
 
     // pendingLowSurrogate holds the low surrogate to emit on the next
     // scanSourceCharacter call when Corsa has to split a non-BMP rune into
     // UTF-16 surrogate code units in non-unicode mode. Strada did not need
     // this bookkeeping because its source text was already indexed as UTF-16.
     pub pending_low_surrogate: i32,
+    /// Not in Go: the groups and class sets the scan is in
+    /// (`RegExpParser::nested`, `Bound::RegExpNesting`, D-070).
+    pub nesting: u32,
 }
 
 // PORT: Go builds `regExpParser` with a struct literal in
@@ -121,6 +130,7 @@ pub fn new_reg_exp_parser<'a, 't>(
     annex_b: bool,
     named_capture_groups: bool,
 ) -> RegExpParser<'a, 't> {
+    let keys = scanner.names.keys().clone();
     RegExpParser {
         scanner,
         end,
@@ -132,11 +142,12 @@ pub fn new_reg_exp_parser<'a, 't>(
         named_capture_groups,
         may_contain_strings: false,
         number_of_capturing_groups: 0,
-        group_specifiers: FxHashMap::default(),
+        group_specifiers: KeyedHashMap::with_hasher(keys),
         group_name_references: Vec::new(),
         decimal_escapes: Vec::new(),
         named_capturing_groups: Vec::new(),
         pending_low_surrogate: 0,
+        nesting: 0,
     }
 }
 
@@ -155,7 +166,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
 
     // Go: scanner/regexp.go:117 incPos
     fn inc_pos(&mut self, n: i32) {
-        self.scanner.scanner_state.pos += n;
+        self.scanner.advance(n);
     }
 
     // Go: scanner/regexp.go:121 char
@@ -165,7 +176,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
 
     // Go: scanner/regexp.go:125 charAt
     fn char_at(&self, pos: i32) -> i32 {
-        self.scanner.char_at(pos - self.pos())
+        self.scanner.char_at(pos.saturating_sub(self.pos()))
     }
 
     // Go: scanner/regexp.go:129 error
@@ -186,14 +197,83 @@ impl<'a, 't> RegExpParser<'a, 't> {
 
     /// Go `p.text()[start:end]` as Go string bytes.
     // PORT: helper for Go string slicing into a byte string value.
+    // The callers keep `start <= end <= p.end`, inside the text, so the
+    // range exists; one that does not is a broken invariant (Go would
+    // panic), latched, and reads as empty.
     fn pattern_bytes(&self, start: i32, end: i32) -> Vec<u8> {
-        self.text().as_bytes()[start as usize..end as usize].to_vec()
+        match self
+            .text()
+            .as_bytes()
+            .get(text_index(start)..text_index(end))
+        {
+            Some(bytes) => bytes.to_vec(),
+            None => {
+                self.fail("regular expression: a pattern range outside the text");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Go `p.text()[start:p.pos()]` as a string: the scans keep their
+    /// positions on char boundaries.
+    fn text_since(&self, start: i32) -> &str {
+        self.scanner.text_between(start, self.pos())
     }
 
     /// Go `utf8.DecodeRuneInString(p.text()[p.pos():])`.
     // PORT: helper for the repeated Go expression.
     fn decode_rune_at_pos(&self) -> (i32, i32) {
-        utf8_decode_rune_in_string(self.text(), self.pos() as usize)
+        utf8_decode_rune_in_string(self.text(), text_index(self.pos()))
+    }
+
+    /// Go `debug.Assert(p.pos() > 0 && p.text()[p.pos()-1] == byte)`, which
+    /// panics: a scan of an escape, a group name or a class starts after the
+    /// byte that opens it. A false one latches an internal error.
+    fn ensure_after(&self, byte: u8) {
+        let previous = text_index(self.pos())
+            .checked_sub(1)
+            .and_then(|i| self.text().as_bytes().get(i));
+        if previous != Some(&byte) {
+            self.fail("regular expression: a scan that does not start after its opening byte");
+        }
+    }
+
+    /// The program's hash keys, for the maps of group names.
+    fn keys(&self) -> KeyedState {
+        self.scanner.names.keys().clone()
+    }
+
+    /// Latches `message` as an internal error of the program (Go panics).
+    #[cold]
+    fn fail(&self, message: &'static str) {
+        let _ = self
+            .scanner
+            .names
+            .budget()
+            .fail(InternalError::new(message));
+    }
+
+    /// Scans one group or class set nested in the pattern with `scan`
+    /// (D-070). Not in Go, whose goroutine stack grows to 1 GB: the scan of
+    /// a group or class set recurses into its contents, so
+    /// `Bound::RegExpNesting` caps the depth. A level past the bound latches
+    /// the limit, and the scan goes to the end of the pattern, so `scan` and
+    /// every level still open finish there.
+    fn nested(&mut self, scan: impl FnOnce(&mut Self)) {
+        let outer = self.nesting;
+        let level = outer.saturating_add(1);
+        if self
+            .scanner
+            .names
+            .budget()
+            .check(Bound::RegExpNesting, u64::from(level))
+            .is_err()
+        {
+            self.scanner.scanner_state.pos = self.end;
+        }
+        self.nesting = level;
+        scan(self);
+        self.nesting = outer;
     }
 }
 
@@ -225,7 +305,10 @@ pub fn compare_decimal_strings(a: &str, b: &str) -> i32 {
 // `scan_disjunction`, a recursion over the source: inlined there it took
 // nested groups down 13.1% (ARC-004).
 #[inline(never)]
-fn add_alternative_names(names: &mut FxHashSet<String>, alternative: FxHashMap<String, bool>) {
+fn add_alternative_names(
+    names: &mut KeyedHashSet<String>,
+    alternative: KeyedHashMap<String, bool>,
+) {
     names.extend(alternative.into_keys());
 }
 
@@ -240,14 +323,19 @@ impl<'a, 't> RegExpParser<'a, 't> {
         // This ensures a name defined inside a nested group (e.g. `(?:(?<a>x))`) is
         // still visible to a duplicate check for a sibling group later in the same
         // enclosing alternative (e.g. `(?:(?<a>x))(?<a>z)`).
-        let mut disjunction_names: FxHashSet<String> = FxHashSet::default();
+        let mut disjunction_names = KeyedHashSet::with_hasher(self.keys());
         loop {
-            self.named_capturing_groups.push(FxHashMap::default());
+            self.named_capturing_groups
+                .push(KeyedHashMap::with_hasher(self.keys()));
             self.scan_alternative(is_in_group);
-            let alternative_names = self
-                .named_capturing_groups
-                .pop()
-                .expect("scan_disjunction pushed a scope");
+            // `scan_alternative` pops each scope it pushes.
+            let alternative_names = match self.named_capturing_groups.pop() {
+                Some(names) => names,
+                None => {
+                    self.fail("scan_disjunction: the scope it pushed is gone");
+                    KeyedHashMap::with_hasher(self.keys())
+                }
+            };
             add_alternative_names(&mut disjunction_names, alternative_names);
             if self.char() != '|' as i32 {
                 break;
@@ -344,7 +432,8 @@ impl<'a, 't> RegExpParser<'a, 't> {
                                     _ => {
                                         self.scan_group_name(false /*isReference*/);
                                         self.scan_expected_char('>' as i32);
-                                        self.number_of_capturing_groups += 1;
+                                        self.number_of_capturing_groups =
+                                            self.number_of_capturing_groups.saturating_add(1);
                                         is_previous_term_quantifiable = true;
                                     }
                                 }
@@ -356,8 +445,8 @@ impl<'a, 't> RegExpParser<'a, 't> {
                                 if self.char() == '-' as i32 {
                                     self.inc_pos(1);
                                     self.scan_pattern_modifiers(set_flags);
-                                    if self.pos() == flags_start + 1 {
-                                        let len = self.pos() - flags_start;
+                                    if self.pos() == flags_start.saturating_add(1) {
+                                        let len = self.pos().saturating_sub(flags_start);
                                         self.error(
                                             diag::Subpattern_flags_must_be_present_when_there_is_a_minus_sign,
                                             flags_start,
@@ -371,10 +460,11 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             }
                         }
                     } else {
-                        self.number_of_capturing_groups += 1;
+                        self.number_of_capturing_groups =
+                            self.number_of_capturing_groups.saturating_add(1);
                         is_previous_term_quantifiable = true;
                     }
-                    self.scan_disjunction(true /*isInGroup*/);
+                    self.nested(|p| p.scan_disjunction(true /*isInGroup*/));
                     self.scan_expected_char(')' as i32);
                 }
                 Some('{' | '*' | '+' | '?') => {
@@ -417,7 +507,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                                     && (self.any_unicode_mode_or_non_annex_b
                                         || self.char() == '}' as i32)
                                 {
-                                    let len = self.pos() - digits_start;
+                                    let len = self.pos().saturating_sub(digits_start);
                                     self.error(
                                         diag::Numbers_out_of_order_in_quantifier,
                                         digits_start,
@@ -455,7 +545,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         self.inc_pos(1);
                     }
                     if !is_previous_term_quantifiable {
-                        let len = self.pos() - start;
+                        let len = self.pos().saturating_sub(start);
                         self.error(
                             diag::There_is_nothing_available_for_repetition,
                             start,
@@ -472,7 +562,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 Some('[') => {
                     self.inc_pos(1);
                     if self.unicode_sets_mode {
-                        self.scan_class_set_expression();
+                        self.nested(Self::scan_class_set_expression);
                     } else {
                         self.scan_class_ranges();
                         self.pending_low_surrogate = 0;
@@ -554,7 +644,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
     //	| CharacterEscape
     //	| 'k<' RegExpIdentifierName '>'
     fn scan_atom_escape(&mut self) {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'\\');
+        self.ensure_after(b'\\');
         let ch = self.char();
         if ch == 'k' as i32 {
             self.inc_pos(1);
@@ -563,7 +653,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 self.scan_group_name(true /*isReference*/);
                 self.scan_expected_char('>' as i32);
             } else if self.any_unicode_mode_or_non_annex_b || self.named_capture_groups {
-                let pos = self.pos() - 2;
+                let pos = self.pos().saturating_sub(2);
                 self.error(
                     diag::X_k_must_be_followed_by_a_capturing_group_name_enclosed_in_angle_brackets,
                     pos,
@@ -577,7 +667,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
         // Unicode Sets mode.
         if ch == 'q' as i32 && self.unicode_sets_mode {
             self.inc_pos(1);
-            let pos = self.pos() - 2;
+            let pos = self.pos().saturating_sub(2);
             self.error(
                 diag::X_q_is_only_available_inside_character_class,
                 pos,
@@ -589,16 +679,18 @@ impl<'a, 't> RegExpParser<'a, 't> {
         if !self.scan_character_class_escape() && !self.scan_decimal_escape() {
             // Regex literals cannot contain line breaks here, so a character escape must consume something.
             // PORT: Go calls this inside `debug.Assert`, which always runs
-            // the call. The call stays outside `debug_assert!`.
+            // the call. The call stays outside the check.
             let escape = self.scan_character_escape(true /*atomEscape*/);
-            debug_assert!(!escape.is_empty());
+            if escape.is_empty() {
+                self.fail("scan_atom_escape: a character escape that consumed nothing");
+            }
         }
     }
 
     // Go: scanner/regexp.go:434 scanDecimalEscape
     // DecimalEscape ::= [1-9] [0-9]*
     fn scan_decimal_escape(&mut self) -> bool {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'\\');
+        self.ensure_after(b'\\');
         let ch = self.char();
         if ch >= '1' as i32 && ch <= '9' as i32 {
             let start = self.pos();
@@ -635,10 +727,10 @@ impl<'a, 't> RegExpParser<'a, 't> {
     //	| '^' | '$' | '/' | '\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
     //	| [~AnyUnicodeMode] (any other non-identifier characters)
     fn scan_character_escape(&mut self, atom_escape: bool) -> Vec<u8> {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'\\');
+        self.ensure_after(b'\\');
         let mut ch = self.char();
         if ch == -1 {
-            let pos = self.pos() - 1;
+            let pos = self.pos().saturating_sub(1);
             self.error(diag::Undetermined_character_escape, pos, 1, vec![]);
             return b"\\".to_vec();
         }
@@ -651,7 +743,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     return rune_to_bytes(ch & 0x1f);
                 }
                 if self.any_unicode_mode_or_non_annex_b {
-                    let pos = self.pos() - 2;
+                    let pos = self.pos().saturating_sub(2);
                     self.error(
                         diag::X_c_must_be_followed_by_an_ASCII_letter,
                         pos,
@@ -691,7 +783,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
 
     // Go: scanner/regexp.go:500 scanGroupName
     fn scan_group_name(&mut self, is_reference: bool) {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'<');
+        self.ensure_after(b'<');
         self.scanner.scanner_state.token_start = self.pos();
         let scanned = self
             .scanner
@@ -709,7 +801,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 name,
             });
         } else if self.named_capturing_groups_contains(self.scanner.token_value()) {
-            let len = self.pos() - token_start;
+            let len = self.pos().saturating_sub(token_start);
             self.error(
                 diag::Named_capturing_groups_with_the_same_name_must_be_mutually_exclusive_to_each_other,
                 token_start,
@@ -744,7 +836,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
     // Go: scanner/regexp.go:538 scanClassRanges
     // ClassRanges ::= '^'? (ClassAtom ('-' ClassAtom)?)*
     fn scan_class_ranges(&mut self) {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'[');
+        self.ensure_after(b'[');
         self.pending_low_surrogate = 0;
         if self.char() == '^' as i32 {
             self.inc_pos(1);
@@ -763,7 +855,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     return;
                 }
                 if min_character.is_empty() && self.any_unicode_mode_or_non_annex_b {
-                    let len = self.pos() - 1 - min_start;
+                    let len = self.pos().saturating_sub(1).saturating_sub(min_start);
                     self.error(
                         diag::A_character_class_range_must_not_be_bounded_by_another_character_class,
                         min_start,
@@ -774,7 +866,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 let max_start = self.pos();
                 let max_character = self.scan_class_atom();
                 if max_character.is_empty() && self.any_unicode_mode_or_non_annex_b {
-                    let len = self.pos() - max_start;
+                    let len = self.pos().saturating_sub(max_start);
                     self.error(
                         diag::A_character_class_range_must_not_be_bounded_by_another_character_class,
                         max_start,
@@ -792,7 +884,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     && max_character.len() == max_size
                     && min_character_value > max_character_value
                 {
-                    let len = self.pos() - min_start;
+                    let len = self.pos().saturating_sub(min_start);
                     self.error(
                         diag::Range_out_of_order_in_character_class,
                         min_start,
@@ -821,7 +913,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
     // ClassSubtraction ::= ClassSetOperand ('--' ClassSetOperand)+
     // ClassSetRange ::= ClassSetCharacter '-' ClassSetCharacter
     fn scan_class_set_expression(&mut self) {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'[');
+        self.ensure_after(b'[');
         let mut is_character_complement = false;
         if self.char() == '^' as i32 {
             self.inc_pos(1);
@@ -835,8 +927,8 @@ impl<'a, 't> RegExpParser<'a, 't> {
         let mut start = self.pos();
         let mut operand: Vec<u8> = Vec::new();
         let mut two_chars: Vec<u8> = Vec::new();
-        if self.pos() + 1 < self.end {
-            two_chars = self.pattern_bytes(self.pos(), self.pos() + 2);
+        if self.pos().saturating_add(1) < self.end {
+            two_chars = self.pattern_bytes(self.pos(), self.pos().saturating_add(2));
         }
         match two_chars.as_slice() {
             b"--" | b"&&" => {
@@ -850,9 +942,11 @@ impl<'a, 't> RegExpParser<'a, 't> {
         }
         match rune(self.char()) {
             Some('-') => {
-                if self.pos() + 1 < self.end && self.char_at(self.pos() + 1) == '-' as i32 {
+                if self.pos().saturating_add(1) < self.end
+                    && self.char_at(self.pos().saturating_add(1)) == '-' as i32
+                {
                     if is_character_complement && self.may_contain_strings {
-                        let len = self.pos() - start;
+                        let len = self.pos().saturating_sub(start);
                         self.error(
                             diag::Anything_that_would_possibly_match_more_than_a_single_character_is_invalid_inside_a_negated_character_class,
                             start,
@@ -868,10 +962,12 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 }
             }
             Some('&') => {
-                if self.pos() + 1 < self.end && self.char_at(self.pos() + 1) == '&' as i32 {
+                if self.pos().saturating_add(1) < self.end
+                    && self.char_at(self.pos().saturating_add(1)) == '&' as i32
+                {
                     self.scan_class_set_sub_expression(ClassSetExpressionType::CLASS_INTERSECTION);
                     if is_character_complement && self.may_contain_strings {
-                        let len = self.pos() - start;
+                        let len = self.pos().saturating_sub(start);
                         self.error(
                             diag::Anything_that_would_possibly_match_more_than_a_single_character_is_invalid_inside_a_negated_character_class,
                             start,
@@ -887,7 +983,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
             }
             _ => {
                 if is_character_complement && self.may_contain_strings {
-                    let len = self.pos() - start;
+                    let len = self.pos().saturating_sub(start);
                     self.error(
                         diag::Anything_that_would_possibly_match_more_than_a_single_character_is_invalid_inside_a_negated_character_class,
                         start,
@@ -911,19 +1007,19 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     }
                     if ch == '-' as i32 {
                         self.inc_pos(1);
-                        let pos = self.pos() - 2;
+                        let pos = self.pos().saturating_sub(2);
                         self.error(
                             diag::Operators_must_not_be_mixed_within_a_character_class_Wrap_it_in_a_nested_class_instead,
                             pos,
                             2,
                             vec![],
                         );
-                        start = self.pos() - 2;
+                        start = self.pos().saturating_sub(2);
                         operand = self.pattern_bytes(start, self.pos());
                         continue;
                     } else {
                         if operand.is_empty() {
-                            let len = self.pos() - 1 - start;
+                            let len = self.pos().saturating_sub(1).saturating_sub(start);
                             self.error(
                                 diag::A_character_class_range_must_not_be_bounded_by_another_character_class,
                                 start,
@@ -934,7 +1030,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         let second_start = self.pos();
                         let second_operand = self.scan_class_set_operand();
                         if is_character_complement && self.may_contain_strings {
-                            let len = self.pos() - second_start;
+                            let len = self.pos().saturating_sub(second_start);
                             self.error(
                                 diag::Anything_that_would_possibly_match_more_than_a_single_character_is_invalid_inside_a_negated_character_class,
                                 second_start,
@@ -945,7 +1041,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         expression_may_contain_strings =
                             expression_may_contain_strings || self.may_contain_strings;
                         if second_operand.is_empty() {
-                            let len = self.pos() - second_start;
+                            let len = self.pos().saturating_sub(second_start);
                             self.error(
                                 diag::A_character_class_range_must_not_be_bounded_by_another_character_class,
                                 second_start,
@@ -961,7 +1057,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                                 && second_operand.len() == max_size
                                 && min_character_value > max_character_value
                             {
-                                let len = self.pos() - start;
+                                let len = self.pos().saturating_sub(start);
                                 self.error(
                                     diag::Range_out_of_order_in_character_class,
                                     start,
@@ -973,10 +1069,12 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     }
                 }
                 Some('&') => {
-                    if self.pos() + 1 < self.end && self.char_at(self.pos() + 1) == '&' as i32 {
+                    if self.pos().saturating_add(1) < self.end
+                        && self.char_at(self.pos().saturating_add(1)) == '&' as i32
+                    {
                         start = self.pos();
                         self.inc_pos(2);
-                        let pos = self.pos() - 2;
+                        let pos = self.pos().saturating_sub(2);
                         self.error(
                             diag::Operators_must_not_be_mixed_within_a_character_class_Wrap_it_in_a_nested_class_instead,
                             pos,
@@ -1004,8 +1102,8 @@ impl<'a, 't> RegExpParser<'a, 't> {
             }
             start = self.pos();
             two_chars = Vec::new();
-            if self.pos() + 1 < self.end {
-                two_chars = self.pattern_bytes(self.pos(), self.pos() + 2);
+            if self.pos().saturating_add(1) < self.end {
+                two_chars = self.pattern_bytes(self.pos(), self.pos().saturating_add(2));
             }
             match two_chars.as_slice() {
                 b"--" | b"&&" => {
@@ -1022,7 +1120,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 _ => {
                     operand = self.scan_class_set_operand();
                     if is_character_complement && self.may_contain_strings {
-                        let len = self.pos() - start;
+                        let len = self.pos().saturating_sub(start);
                         self.error(
                             diag::Anything_that_would_possibly_match_more_than_a_single_character_is_invalid_inside_a_negated_character_class,
                             start,
@@ -1052,7 +1150,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     if self.char() == '-' as i32 {
                         self.inc_pos(1);
                         if expression_type != ClassSetExpressionType::CLASS_SUBTRACTION {
-                            let pos = self.pos() - 2;
+                            let pos = self.pos().saturating_sub(2);
                             self.error(
                                 diag::Operators_must_not_be_mixed_within_a_character_class_Wrap_it_in_a_nested_class_instead,
                                 pos,
@@ -1061,7 +1159,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             );
                         }
                     } else {
-                        let pos = self.pos() - 1;
+                        let pos = self.pos().saturating_sub(1);
                         self.error(
                             diag::Operators_must_not_be_mixed_within_a_character_class_Wrap_it_in_a_nested_class_instead,
                             pos,
@@ -1075,7 +1173,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     if self.char() == '&' as i32 {
                         self.inc_pos(1);
                         if expression_type != ClassSetExpressionType::CLASS_INTERSECTION {
-                            let pos = self.pos() - 2;
+                            let pos = self.pos().saturating_sub(2);
                             self.error(
                                 diag::Operators_must_not_be_mixed_within_a_character_class_Wrap_it_in_a_nested_class_instead,
                                 pos,
@@ -1094,7 +1192,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             self.inc_pos(1);
                         }
                     } else {
-                        let pos = self.pos() - 1;
+                        let pos = self.pos().saturating_sub(1);
                         self.error(
                             diag::Unexpected_0_Did_you_mean_to_escape_it_with_backslash,
                             pos,
@@ -1142,7 +1240,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
         match rune(self.char()) {
             Some('[') => {
                 self.inc_pos(1);
-                self.scan_class_set_expression();
+                self.nested(Self::scan_class_set_expression);
                 self.scan_expected_char(']' as i32);
                 Vec::new()
             }
@@ -1158,7 +1256,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         self.scan_expected_char('}' as i32);
                         return Vec::new();
                     } else {
-                        let pos = self.pos() - 2;
+                        let pos = self.pos().saturating_sub(2);
                         self.error(
                             diag::X_q_must_be_followed_by_string_alternatives_enclosed_in_braces,
                             pos,
@@ -1179,8 +1277,8 @@ impl<'a, 't> RegExpParser<'a, 't> {
     // Go: scanner/regexp.go:809 scanClassStringDisjunctionContents
     // ClassStringDisjunctionContents ::= ClassSetCharacter* ('|' ClassSetCharacter*)*
     fn scan_class_string_disjunction_contents(&mut self) {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'{');
-        let mut character_count = 0;
+        self.ensure_after(b'{');
+        let mut character_count: i32 = 0;
         while self.pos() < self.end {
             let ch = self.char();
             match rune(ch) {
@@ -1199,7 +1297,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 }
                 _ => {
                     self.scan_class_set_character();
-                    character_count += 1;
+                    character_count = character_count.saturating_add(1);
                 }
             }
         }
@@ -1231,7 +1329,9 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     return self.scan_character_escape(false /*atomEscape*/);
                 }
             }
-        } else if self.pos() + 1 < self.end && ch == self.char_at(self.pos() + 1) {
+        } else if self.pos().saturating_add(1) < self.end
+            && ch == self.char_at(self.pos().saturating_add(1))
+        {
             match rune(ch) {
                 Some(
                     '&' | '!' | '#' | '%' | '*' | '+' | ',' | '.' | ':' | ';' | '<' | '=' | '>'
@@ -1245,7 +1345,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         vec![],
                     );
                     self.inc_pos(2);
-                    return self.pattern_bytes(self.pos() - 2, self.pos());
+                    return self.pattern_bytes(self.pos().saturating_sub(2), self.pos());
                 }
                 _ => {}
             }
@@ -1310,9 +1410,9 @@ impl<'a, 't> RegExpParser<'a, 't> {
     //	| 'd' | 'D' | 's' | 'S' | 'w' | 'W'
     //	| [+AnyUnicodeMode] ('P' | 'p') '{' UnicodePropertyValueExpression '}'
     fn scan_character_class_escape(&mut self) -> bool {
-        debug_assert!(self.pos() > 0 && self.text().as_bytes()[self.pos() as usize - 1] == b'\\');
+        self.ensure_after(b'\\');
         let mut is_character_complement = false;
-        let start = self.pos() - 1;
+        let start = self.pos().saturating_sub(1);
         let ch = self.char();
         match rune(ch) {
             Some('d' | 'D' | 's' | 'S' | 'w' | 'W') => {
@@ -1335,7 +1435,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             let pos = self.pos();
                             self.error(diag::Expected_a_Unicode_property_name, pos, 0, vec![]);
                         } else if property_name.is_empty() {
-                            let len = self.pos() - property_name_or_value_start;
+                            let len = self.pos().saturating_sub(property_name_or_value_start);
                             self.error(
                                 diag::Unknown_Unicode_property_name,
                                 property_name_or_value_start,
@@ -1365,7 +1465,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             let values = values_of_non_binary_unicode_properties(property_name);
                             if let Some(values) = values {
                                 if !values.contains(&property_value.as_str()) {
-                                    let len = self.pos() - property_value_start;
+                                    let len = self.pos().saturating_sub(property_value_start);
                                     self.error(
                                         diag::Unknown_Unicode_property_value,
                                         property_value_start,
@@ -1389,7 +1489,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             }
                         }
                     } else {
-                        let len = self.pos() - property_name_or_value_start;
+                        let len = self.pos().saturating_sub(property_name_or_value_start);
                         if self.pos() == property_name_or_value_start {
                             let pos = self.pos();
                             self.error(
@@ -1444,7 +1544,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     }
                     self.scan_expected_char('}' as i32);
                     if !self.any_unicode_mode {
-                        let len = self.pos() - start;
+                        let len = self.pos().saturating_sub(start);
                         self.error(
                             diag::Unicode_property_value_expressions_are_only_available_when_the_Unicode_u_flag_or_the_Unicode_Sets_v_flag_is_set,
                             start,
@@ -1453,7 +1553,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         );
                     }
                 } else if self.any_unicode_mode_or_non_annex_b {
-                    let pos = self.pos() - 2;
+                    let pos = self.pos().saturating_sub(2);
                     self.error(
                         diag::X_0_must_be_followed_by_a_Unicode_property_value_expression_enclosed_in_braces,
                         pos,
@@ -1517,7 +1617,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
             self.inc_pos(1);
         }
         // Word characters are ASCII, so this slice is on char boundaries.
-        self.text()[start as usize..self.pos() as usize].to_string()
+        self.text_since(start).to_string()
     }
 
     // Go: scanner/regexp.go:1016 scanSourceCharacter
@@ -1542,14 +1642,20 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 // `scanner_util::UNIT_MARKER`) that holds the Go byte.
                 if size > 3 {
                     if let (TextUnit::InvalidByte(byte), unit_size) =
-                        unit_at(self.text(), self.pos() as usize)
+                        unit_at(self.text(), text_index(self.pos()))
                     {
-                        self.inc_pos(unit_size as i32);
+                        self.inc_pos(text_position(unit_size));
                         return rune_to_bytes(i32::from(byte));
                     }
                 }
+                // The byte at the position, before the scan moves past it.
+                let byte = self
+                    .text()
+                    .as_bytes()
+                    .get(text_index(self.pos()))
+                    .copied()
+                    .unwrap_or_default();
                 self.inc_pos(1);
-                let byte = self.text().as_bytes()[self.pos() as usize - 1];
                 return rune_to_bytes(i32::from(byte));
             }
             // Go: utf16.RuneLen(ch) == 2
@@ -1592,7 +1698,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
         while self.pos() < self.end && rune(self.char()).is_some_and(is_digit) {
             self.inc_pos(1);
         }
-        let value = self.text()[start as usize..self.pos() as usize].to_string();
+        let value = self.text_since(start).to_string();
         self.scanner.set_token_value(&value);
     }
 
@@ -1615,22 +1721,22 @@ impl<'a, 't> RegExpParser<'a, 't> {
                 self.error(
                     diag::There_is_no_capturing_group_named_0_in_this_regular_expression,
                     reference.pos,
-                    reference.end - reference.pos,
+                    reference.end.saturating_sub(reference.pos),
                     args![reference.name],
                 );
                 if !self.group_specifiers.is_empty() {
                     // PORT: Go iterates the map keys in random order. The
                     // result does not depend on order: ties are broken by
-                    // `strings.Compare`.
-                    let suggestion = get_spelling_suggestion_for_strings(
-                        &reference.name,
-                        self.group_specifiers.keys().cloned(),
-                    );
+                    // `strings.Compare`. The names go in sorted, so no output
+                    // can depend on the map's keys.
+                    let mut names: Vec<String> = self.group_specifiers.keys().cloned().collect();
+                    names.sort_unstable();
+                    let suggestion = get_spelling_suggestion_for_strings(&reference.name, names);
                     if !suggestion.is_empty() {
                         self.error(
                             diag::Did_you_mean_0,
                             reference.pos,
-                            reference.end - reference.pos,
+                            reference.end.saturating_sub(reference.pos),
                             args![suggestion],
                         );
                     }
@@ -1648,14 +1754,14 @@ impl<'a, 't> RegExpParser<'a, 't> {
                     self.error(
                         diag::This_backreference_refers_to_a_group_that_does_not_exist_There_are_only_0_capturing_groups_in_this_regular_expression,
                         escape.pos,
-                        escape.end - escape.pos,
+                        escape.end.saturating_sub(escape.pos),
                         args![n],
                     );
                 } else {
                     self.error(
                         diag::This_backreference_refers_to_a_group_that_does_not_exist_There_are_no_capturing_groups_in_this_regular_expression,
                         escape.pos,
-                        escape.end - escape.pos,
+                        escape.end.saturating_sub(escape.pos),
                         vec![],
                     );
                 }
@@ -1686,15 +1792,23 @@ fn decode_rune_in_bytes(s: &[u8]) -> (i32, i32) {
     if s.is_empty() {
         return (RUNE_ERROR, 0);
     }
-    let head = &s[..s.len().min(4)];
-    let valid = match std::str::from_utf8(head) {
+    let valid = valid_utf8_prefix(s, 4);
+    match valid.chars().next() {
+        Some(ch) => (char_to_rune(ch), text_position(ch.len_utf8())),
+        None => (RUNE_ERROR, 1),
+    }
+}
+
+/// The longest valid UTF-8 prefix of the first `max` bytes of `s`.
+fn valid_utf8_prefix(s: &[u8], max: usize) -> &str {
+    let head = s.get(..s.len().min(max)).unwrap_or(s);
+    match std::str::from_utf8(head) {
         Ok(text) => text,
         // The prefix up to `valid_up_to` is valid UTF-8.
-        Err(err) => std::str::from_utf8(&head[..err.valid_up_to()]).unwrap_or(""),
-    };
-    match valid.chars().next() {
-        Some(ch) => (ch as i32, ch.len_utf8() as i32),
-        None => (RUNE_ERROR, 1),
+        Err(err) => head
+            .get(..err.valid_up_to())
+            .and_then(|valid| std::str::from_utf8(valid).ok())
+            .unwrap_or_default(),
     }
 }
 
@@ -1703,8 +1817,9 @@ fn code_point_to_surrogate_pair_i32(ch: i32) -> (i32, i32) {
     if !(0x10000..=0x10FFFF).contains(&ch) {
         return (RUNE_ERROR, RUNE_ERROR);
     }
-    let r = ch - 0x10000;
-    (0xD800 + ((r >> 10) & 0x3FF), 0xDC00 + (r & 0x3FF))
+    // In range: `r` is below 2^20, so each half is at most 0x3FF.
+    let r = ch.wrapping_sub(0x10000);
+    (0xD800 | ((r >> 10) & 0x3FF), 0xDC00 | (r & 0x3FF))
 }
 
 // Go: stringutil/util.go:323 EncodeJSStringRune
@@ -1731,13 +1846,12 @@ fn decode_js_string_rune_bytes(s: &[u8]) -> (i32, usize) {
     if ch != RUNE_ERROR && size > 0 {
         // A unit is at most 7 bytes, and Go reads the WTF-8 bytes of a
         // surrogate from 3 invalid byte units.
-        let head = &s[..s.len().min(21)];
-        let valid = match std::str::from_utf8(head) {
-            Ok(text) => text,
-            Err(err) => std::str::from_utf8(&head[..err.valid_up_to()]).unwrap_or_default(),
-        };
+        let valid = valid_utf8_prefix(s, 21);
         let (code, size) = crate::scanner_util::decode_js_string_rune(valid);
-        return (code as i32, size as usize);
+        return (
+            i32::try_from(code).unwrap_or(RUNE_ERROR),
+            usize::try_from(size).unwrap_or(0),
+        );
     }
-    (ch, size as usize)
+    (ch, usize::try_from(size).unwrap_or(0))
 }

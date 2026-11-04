@@ -403,6 +403,12 @@ impl<'a> Parser<'a> {
 
     // Go: parser/parser.go:6239 isStartOfType
     pub fn is_start_of_type(&mut self, in_start_of_parameter: bool) -> bool {
+        self.nested(|p| p.is_start_of_type_level(in_start_of_parameter))
+    }
+
+    /// The body of this Go function, one guarded level of the parser's
+    /// recursion in (`Parser::nested`, D-070).
+    fn is_start_of_type_level(&mut self, in_start_of_parameter: bool) -> bool {
         match self.token {
             SyntaxKind::AnyKeyword
             | SyntaxKind::UnknownKeyword
