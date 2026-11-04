@@ -14,7 +14,7 @@ Usage: scripts/conformance.sh [check|run|compare]
   compare  compare the results of the last run with the floor
 
 Environment:
-  TS_GO_REPO        tsc/ directory of the pinned TypeScript checkout
+  TS_PIN_DIR        tsc/ directory of the pinned TypeScript checkout
                     (default ~/git/refs/typescript/tsc; scripts/fetch-references.sh)
   CONFORMANCE_JOBS  child processes at once (default: online cores)
   CONFORMANCE_OUT   output directory (default target/conformance): results.tsv,
@@ -25,7 +25,7 @@ USAGE
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
-export TS_GO_REPO=${TS_GO_REPO:-$HOME/git/refs/typescript/tsc}
+export TS_PIN_DIR=${TS_PIN_DIR:-$HOME/git/refs/typescript/tsc}
 # Absolute: cargo runs the test binary from the crate directory.
 out=${CONFORMANCE_OUT:-$PWD/target/conformance}
 [[ $out == /* ]] || out=$PWD/$out
@@ -40,7 +40,7 @@ run() {
   # read as lost passes.
   env -u COMPILER_RUNNER_FILTER -u COMPILER_RUNNER_SHARD \
     COMPILER_RUNNER_JOBS="$jobs" COMPILER_RUNNER_TMP="$out/tmp" COMPILER_RUNNER_RESULTS="$results" \
-    cargo test --release --locked -p submilli-tsc --test go_baselines -- compiler_runner::test_local \
+    cargo test --release --locked -p submilli-tsc-conformance --test baselines -- compiler_runner::test_local \
     >"$out/run.log" 2>&1
   local status=$?
   echo "corpus: $((SECONDS - started)) s"

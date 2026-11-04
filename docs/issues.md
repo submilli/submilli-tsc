@@ -4,10 +4,11 @@ Defects found outside the current issue's scope. Each entry: ID, minimal
 repro, observed behavior, the pin's behavior, owning issue. The issue that
 fixes an entry removes it in the same change. IDs are never reused.
 
-## I-002 — Clippy does not lint the `go_baselines` test target
+## I-002 — Clippy does not lint the `baselines` test target
 
-- Repro: `cargo clippy --locked -p submilli-tsc --test go_baselines -- -D warnings`
-  (2026-10-28, `655a2331`).
+- Repro: `cargo clippy --locked -p submilli-tsc-conformance --test baselines -- -D warnings`
+  (2026-10-28, `655a2331`; the target was `-p submilli-tsc --test go_baselines`
+  until ARC-007 moved it to the harness crate and renamed it).
 - Observed: 87 errors in the harness: 41 in `units_platform/tspath.rs`, the
   rest in other `units_platform` files, `project_lsp`, `tsctests`,
   `tsoptions`, `support/iovfs.rs`, `units_emit/ls_tests.rs`,

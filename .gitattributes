@@ -4,6 +4,6 @@
 # diagnostics in them stay the pin's, and the Rust sources stay as the index
 # holds them (LF).
 *.rs text eol=lf
-crates/submilli-tsc/libs/*.d.ts text eol=lf
+crates/submilli-tsc-core/libs/*.d.ts text eol=lf
 # Bash stops at a CRLF line (`$'\r': command not found`). Git Bash runs these scripts on Windows.
 *.sh text eol=lf

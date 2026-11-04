@@ -1,0 +1,428 @@
+//! Go panics and unported-code hits: `PanicValue`, `go_panic`, `unported!`
+//! and the unported registry. The syntax crate's `core` re-exports them, so
+//! its files and the crates above reach them at `crate::core::`.
+
+/// Unported hits of every thread, by Go name.
+static UNPORTED_NAMES: std::sync::Mutex<std::collections::BTreeMap<&'static str, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Records one hit of unported Go code. The runner reports every name.
+/// A run with any hit is not a match.
+pub fn record_unported(go_name: &'static str) {
+    let mut names = UNPORTED_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *names.entry(go_name).or_default() += 1;
+}
+
+/// All unported names hit so far on any thread, with hit counts.
+#[must_use]
+pub fn unported_report() -> Vec<(&'static str, u64)> {
+    let names = UNPORTED_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    names.iter().map(|(k, v)| (*k, *v)).collect()
+}
+
+/// Marks unported Go code. It records the hit, then panics so the gap is
+/// loud. Use only where a port is missing, never as a fallback.
+#[macro_export]
+macro_rules! unported {
+    ($go_name:expr) => {{
+        $crate::panic_value::record_unported($go_name);
+        panic!("unported Go code: {}", $go_name)
+    }};
+}
+
+/// The panic payload of `go_panic`.
+pub struct PanicValue {
+    /// The Go panic value as the Go runtime prints it (port form). It is
+    /// also the Go `%v` of the value that `recover()` returns.
+    pub message: String,
+    /// The Go type of a value whose type is a named string type, such as
+    /// `lsproto.DocumentUri` (`go_panic_typed`). The runtime prints it as
+    /// `<type>("<message>")`. `None` for a plain string or an error.
+    pub go_type: Option<&'static str>,
+    /// A Go `recover()` raised the value again with `panic(r)`
+    /// (`go_repanic`). The runtime adds ` [recovered, repanicked]`.
+    pub repanicked: bool,
+    /// The values (`PanicValue::value_text`) of the earlier panics that were
+    /// recovered while this one started: it came from the deferred
+    /// function that recovered them (Go `_panic.link`), oldest first. The
+    /// runtime prints a line `panic: <value> [recovered]` for each, before
+    /// the line of this panic (Go `printpanics`).
+    pub recovered_before: Vec<String>,
+    /// The fault address of the SIGSEGV that the Go runtime turned into
+    /// this panic, or of an earlier one that its goroutine still holds:
+    /// Go clears it only when a recovery completes (`go_after_recover`).
+    /// The runtime prints it in the signal line (`print_go_panic`).
+    /// `go_nil_dereference_at` sets it.
+    pub fault_address: Option<u64>,
+    /// The port site, for the stderr report.
+    pub location: &'static std::panic::Location<'static>,
+}
+
+impl PanicValue {
+    /// The value as Go `printpanicval` prints it: a typed value is
+    /// `<type>("<message>")`, and each newline in the message is followed
+    /// by a tab (Go `printindented`).
+    #[must_use]
+    pub fn value_text(&self) -> String {
+        let message = self.message.replace('\n', "\n\t");
+        match self.go_type {
+            Some(go_type) => format!("{go_type}(\"{message}\")"),
+            None => message,
+        }
+    }
+}
+
+/// Go `panic(message)` at a site where the pinned Go panics on the same
+/// input. It is not a port gap, so the run ends as the Go runtime ends it:
+/// guards that keep a run going after a port gap pass it on
+/// (`resume_go_panic`). The bins of the command line (DEL-004 deleted them)
+/// wrote the output so far, printed it with `print_go_panic` and exited
+/// `EXIT_GO_PANIC`. Other panics stay port gaps.
+#[track_caller]
+pub fn go_panic(message: String) -> ! {
+    std::panic::panic_any(PanicValue {
+        message,
+        go_type: None,
+        repanicked: false,
+        recovered_before: Vec::new(),
+        fault_address: None,
+        location: std::panic::Location::caller(),
+    })
+}
+
+/// `go_panic` with a value of the named Go string type `go_type`, for
+/// example `panic("overlay not found: " + uri)` where `uri` is a
+/// `lsproto.DocumentUri`. `recover()` gives the same text, but the runtime
+/// prints `panic: <go_type>("<message>")`.
+#[track_caller]
+pub fn go_panic_typed(go_type: &'static str, message: String) -> ! {
+    std::panic::panic_any(PanicValue {
+        message,
+        go_type: Some(go_type),
+        repanicked: false,
+        recovered_before: Vec::new(),
+        fault_address: None,
+        location: std::panic::Location::caller(),
+    })
+}
+
+/// Go `if r := recover(); r != nil { ...; panic(r) }`: raises a caught
+/// panic again. A `go_panic` value is marked, so the runtime line gets
+/// ` [recovered, repanicked]`. Any other payload continues as it is.
+pub fn go_repanic(mut payload: Box<dyn std::any::Any + Send>) -> ! {
+    if let Some(panic) = payload.downcast_mut::<PanicValue>() {
+        panic.repanicked = true;
+    }
+    std::panic::resume_unwind(payload)
+}
+
+/// Runs `f` as the rest of a Go deferred function after its `recover()`
+/// took the panic `recovered` (`go_recover`), for a body that can panic
+/// again (the panic answer of an IPC request). A Go panic in `f` keeps the
+/// recovered value first in its chain (`PanicValue::recovered_before`), so
+/// the runtime prints `panic: <recovered> [recovered]` before its own line,
+/// as Go `printpanics` does. The recovery has not completed, so the
+/// goroutine still holds the signal of a recovered nil dereference: a
+/// panic in `f` without its own keeps that fault address (Go
+/// runtime/panic.go:1355 clears `gp.sig` only at the end of a recovery).
+/// Any other payload continues as it is.
+pub fn go_after_recover<R>(recovered: &(dyn std::any::Any + Send), f: impl FnOnce() -> R) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(mut payload) => {
+            if let Some(panic) = payload.downcast_mut::<PanicValue>() {
+                let value = if let Some(earlier) = recovered.downcast_ref::<PanicValue>() {
+                    earlier.value_text()
+                } else if let Some(text) = recovered.downcast_ref::<&str>() {
+                    text.replace('\n', "\n\t")
+                } else if let Some(text) = recovered.downcast_ref::<String>() {
+                    text.replace('\n', "\n\t")
+                } else {
+                    String::new()
+                };
+                panic.recovered_before.insert(0, value);
+                if panic.fault_address.is_none() {
+                    panic.fault_address = recovered
+                        .downcast_ref::<PanicValue>()
+                        .and_then(|earlier| earlier.fault_address);
+                }
+            }
+            std::panic::resume_unwind(payload)
+        }
+    }
+}
+
+// PORT: Go `sync.WaitGroup.Go` and `core.parallelWorkGroup` tasks
+// (`go_wait_group_task`, `go_wait_group_goroutine`, `go_work_group_task`),
+// the thread start with Go's retry (`GoThread`, `retry_on_eagain`) and its
+// fatal error (`go_fatal_newosproc`) went with the threads (DEL-006): one
+// compilation runs on the caller's thread (D-005).
+
+thread_local! {
+    /// How many `go_recover` calls this thread is inside.
+    static GO_RECOVER_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Go `defer func() { if r := recover(); r != nil { ... } }()` around `f`,
+/// for a recover that answers the panic and goes on (the IPC request
+/// handlers). Returns the payload of a panic in `f`. The Go runtime prints
+/// nothing for a recovered panic, so the bins' panic hooks stay quiet while
+/// `in_go_recover` is true.
+// PORT: Go's request recovers (ipc/conn_async.go:206-223,
+// ipc/conn_sync.go:119-136, api/session.go:1148-1153) put
+// `panic: <value>\n<stack>` in the error response and write nothing to
+// stderr. In `tsgo` a plain Rust panic in `f` (a port gap that is not
+// `unported!`) is quiet too: its message is in the error response.
+pub fn go_recover<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    GO_RECOVER_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    GO_RECOVER_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    result
+}
+
+/// True inside `go_recover` on this thread.
+#[must_use]
+pub fn in_go_recover() -> bool {
+    GO_RECOVER_DEPTH.with(|depth| depth.get() > 0)
+}
+
+/// `go_panic` with the Go runtime text for a nil pointer dereference, at a
+/// site where the pinned Go dereferences nil on the same input. It is cold
+/// and out of line, so the nil check at a hot site is one compare.
+/// PORT: Go also prints a signal line with the fault address of the site.
+/// Use `go_nil_dereference_at` where that address is known; here the line
+/// is left out.
+#[cold]
+#[inline(never)]
+#[track_caller]
+pub fn go_nil_dereference() -> ! {
+    go_panic(NIL_DEREFERENCE.to_string())
+}
+
+/// `go_nil_dereference` at a site where the pinned Go faults at `address`
+/// (`code=0x1 addr=<address>` in its signal line, Linux amd64). The
+/// address is the first load that Go's compiled code makes through the nil
+/// pointer: a field offset, and for a string field maybe its length word.
+/// Take it from the pinned Go's own output, and check it again at a pin
+/// bump.
+#[cold]
+#[inline(never)]
+#[track_caller]
+pub fn go_nil_dereference_at(address: u64) -> ! {
+    std::panic::panic_any(PanicValue {
+        message: NIL_DEREFERENCE.to_string(),
+        go_type: None,
+        repanicked: false,
+        recovered_before: Vec::new(),
+        fault_address: Some(address),
+        location: std::panic::Location::caller(),
+    })
+}
+
+/// The Go `runtime.Error` text of a nil pointer dereference.
+const NIL_DEREFERENCE: &str = "runtime error: invalid memory address or nil pointer dereference";
+
+/// The Go runtime exit code after a panic that nothing recovers.
+pub const EXIT_GO_PANIC: i32 = 2;
+
+/// Continues a caught `go_panic`. Returns any other payload.
+pub fn resume_go_panic(payload: Box<dyn std::any::Any + Send>) -> Box<dyn std::any::Any + Send> {
+    if payload.is::<PanicValue>() {
+        std::panic::resume_unwind(payload);
+    }
+    payload
+}
+
+/// Prints a caught `go_panic` to stderr and returns true. The first lines
+/// are the Go runtime ones (Go `printpanics`): `panic: <value> [recovered]`
+/// for each earlier panic in `recovered_before`, each next line after a
+/// tab, then `panic: <value>` (`PanicValue::value_text`), which ends with
+/// ` [recovered, repanicked]` for a value raised again after a recover.
+/// With a `fault_address`, the signal line of Go `dopanic_m` follows
+/// (`go_signal_line`). The port site takes the place of the goroutine
+/// trace. False for any other payload.
+pub fn print_go_panic(payload: &(dyn std::any::Any + Send)) -> bool {
+    let Some(panic) = payload.downcast_ref::<PanicValue>() else {
+        return false;
+    };
+    let signal = panic.fault_address.map(go_signal_line).unwrap_or_default();
+    let text = format!(
+        "{}\n{signal}\n\t{}:{}\n",
+        go_panic_lines(panic),
+        panic.location.file(),
+        panic.location.line()
+    );
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(&crate::gostring::go_string_bytes(&text));
+    true
+}
+
+/// The port's text for Go `debug.Stack()` after a `recover()` of `r`: the
+/// port site of a Go panic, which takes the place of the goroutine trace as
+/// in `print_go_panic` (`\t<file>:<line>` and a newline). For any other
+/// payload, the Rust backtrace when `RUST_BACKTRACE` enables it
+/// (`gostd::backtrace::text`), else "".
+// PORT: a Rust backtrace names each function by its crate
+// (`submilli_tsc_checker::...`, `submilli_tsc_syntax::...`; ARC-007), not
+// `submilli_tsc::...`.
+pub fn go_recovered_stack(r: &(dyn std::any::Any + Send)) -> String {
+    if let Some(panic) = r.downcast_ref::<PanicValue>() {
+        return format!("\t{}:{}\n", panic.location.file(), panic.location.line());
+    }
+    let backtrace = std::backtrace::Backtrace::capture();
+    if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+        crate::gostd::backtrace::text(&backtrace)
+    } else {
+        String::new()
+    }
+}
+
+// Go: runtime/panic.go:1581 dopanic_m (go1.27.1), Linux: the line for a
+// panic of a SIGSEGV (`gp.sig`), with its newline. `code=0x1` is
+// SEGV_MAPERR, the code of a nil page access.
+// PORT: Go prints the address of the faulting instruction of its own
+// binary as `pc` (0xc5efe9 in tsgo-oracle-fed0bf24149f); the port has no
+// such instruction and prints 0x0. Go on other systems prints other
+// signal names and codes; the port prints the Linux line everywhere.
+fn go_signal_line(fault_address: u64) -> String {
+    format!("[signal SIGSEGV: segmentation violation code=0x1 addr={fault_address:#x} pc=0x0]\n")
+}
+
+/// The `printpanics` lines of `panic`, without the last newline.
+fn go_panic_lines(panic: &PanicValue) -> String {
+    let suffix = if panic.repanicked {
+        " [recovered, repanicked]"
+    } else {
+        ""
+    };
+    let mut lines: Vec<String> = panic
+        .recovered_before
+        .iter()
+        .map(|value| format!("panic: {value} [recovered]"))
+        .collect();
+    lines.push(format!("panic: {}{suffix}", panic.value_text()));
+    lines.join("\n\t")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The payload of `f`'s panic.
+    fn panic_of(f: impl FnOnce()) -> Box<dyn std::any::Any + Send> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("no panic")
+    }
+
+    /// The `printpanics` lines of a `PanicValue` payload after Go's
+    /// `WaitGroup.Go` raised it again.
+    fn repanicked_lines(mut payload: Box<dyn std::any::Any + Send>) -> String {
+        let panic = payload.downcast_mut::<PanicValue>().expect("a PanicValue");
+        panic.repanicked = true;
+        go_panic_lines(panic)
+    }
+
+    // Go `printpanics` (go1.27.1 runtime/panic.go:734) for a panic in the
+    // deferred function that recovered another one, raised again by
+    // `WaitGroup.Go`. The texts are Go's stderr for ipc `AsyncConn` with a
+    // handler that panics and a panic answer that panics (followups39
+    // `go test -overlay`), with a handler value of one and of two lines.
+    #[test]
+    fn go_after_recover_prints_the_recovered_panic_first() {
+        let write_panic = || {
+            go_panic("write panic".to_string());
+        };
+        let payload = panic_of(|| go_after_recover(&"handler panic", write_panic));
+        assert_eq!(
+            repanicked_lines(payload),
+            "panic: handler panic [recovered]\n\tpanic: write panic [recovered, repanicked]"
+        );
+        let handler = panic_of(|| go_panic("handler\npanic".to_string()));
+        let payload = panic_of(|| go_after_recover(handler.as_ref(), write_panic));
+        assert_eq!(
+            repanicked_lines(payload),
+            "panic: handler\n\tpanic [recovered]\n\tpanic: write panic [recovered, repanicked]"
+        );
+        // No panic, and a plain Rust panic, pass through as they are.
+        assert_eq!(go_after_recover(&"handler panic", || 7), 7);
+        let payload = panic_of(|| go_after_recover(&"handler panic", || panic!("write panic")));
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"write panic"));
+    }
+
+    // Go stderr (go1.27.1, linux/amd64) of a nil dereference that a
+    // deferred function recovers, then a panic in that function
+    // (gopanicout1 gort `recover-panic-other` and
+    // `recover-then-deref-again`), up to the goroutine trace, without the
+    // `pc`: the recovery has not completed, so the signal line stays, with
+    // the fault address of the last nil dereference.
+    #[test]
+    fn go_after_recover_keeps_the_signal_of_the_recovered_nil_dereference() {
+        let lines = |payload: Box<dyn std::any::Any + Send>| {
+            let panic = payload.downcast_ref::<PanicValue>().expect("a PanicValue");
+            let signal = panic.fault_address.map(go_signal_line).unwrap_or_default();
+            format!("{}\n{signal}", go_panic_lines(panic))
+        };
+        let nil = panic_of(|| go_nil_dereference_at(0x68));
+        let payload =
+            panic_of(|| go_after_recover(nil.as_ref(), || go_panic("write panic".into())));
+        assert_eq!(
+            lines(payload),
+            "panic: runtime error: invalid memory address or nil pointer dereference [recovered]\n\
+             \tpanic: write panic\n\
+             [signal SIGSEGV: segmentation violation code=0x1 addr=0x68 pc=0x0]\n"
+        );
+        let payload = panic_of(|| go_after_recover(&"first", || go_nil_dereference_at(0x18)));
+        assert_eq!(
+            lines(payload),
+            "panic: first [recovered]\n\
+             \tpanic: runtime error: invalid memory address or nil pointer dereference\n\
+             [signal SIGSEGV: segmentation violation code=0x1 addr=0x18 pc=0x0]\n"
+        );
+        // A panic without a signal, after a recovered one without a signal.
+        let payload = panic_of(|| go_after_recover(&"first", || go_panic("second".into())));
+        assert_eq!(
+            lines(payload),
+            "panic: first [recovered]\n\tpanic: second\n"
+        );
+    }
+
+    // A plain Rust panic is a Go string panic: Go `printpanicval` puts a
+    // tab after each newline of a recovered string too. The Rust payload is
+    // a `&str` for `panic!("text")` and a `String` for a formatted one.
+    #[test]
+    fn go_after_recover_prints_a_rust_panic_text_as_a_go_string() {
+        let write_panic = || {
+            go_panic("write panic".to_string());
+        };
+        let lines =
+            "panic: handler\n\tpanic [recovered]\n\tpanic: write panic [recovered, repanicked]";
+        let payload = panic_of(|| go_after_recover(&"handler\npanic", write_panic));
+        assert_eq!(repanicked_lines(payload), lines);
+        let handler = panic_of(|| std::panic::panic_any("handler\npanic".to_string()));
+        let payload = panic_of(|| go_after_recover(handler.as_ref(), write_panic));
+        assert_eq!(repanicked_lines(payload), lines);
+    }
+
+    // Go `printpanics` prints the oldest panic first. The text is Go's
+    // stderr (go1.27.1, followups41) for a deferred function that recovers
+    // "first" and calls a function whose deferred function recovers
+    // "second" and panics again.
+    #[test]
+    fn go_after_recover_keeps_the_oldest_recovered_panic_first() {
+        let payload = panic_of(|| {
+            go_after_recover(&"first", || {
+                go_after_recover(&"second", || {
+                    go_panic("write panic".to_string());
+                })
+            })
+        });
+        let panic = payload.downcast_ref::<PanicValue>().expect("a PanicValue");
+        assert_eq!(
+            go_panic_lines(panic),
+            "panic: first [recovered]\n\tpanic: second [recovered]\n\tpanic: write panic"
+        );
+    }
+}

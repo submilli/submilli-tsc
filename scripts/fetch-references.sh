@@ -10,7 +10,7 @@ Usage: scripts/fetch-references.sh
 Ensures $REFS_DIR/typescript (default ~/git/refs/typescript) is a checkout of
 microsoft/TypeScript at the pin 3e9236361fa9 (TypeScript 7.1.0-beta), whose
 tsc/ directory holds the Go source (tsc/internal) and the corpus and
-baselines (tsc/testdata). scripts/check.sh reads it through TS_GO_REPO.
+baselines (tsc/testdata). scripts/check.sh reads it through TS_PIN_DIR.
 
 The runtime checkouts (~/git/submilli-public, ~/git/submilli for spec.md) are
 not fetched here; INT-001 pins the submilli-public commit the facade builds

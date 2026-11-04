@@ -1,0 +1,483 @@
+crates/submilli-tsc/src/ast/node.rs:2558: pub fn source_file_info(ast: &Ast, file: Node) -> &crate::program::SourceFileInfo {
+crates/submilli-tsc/src/ast/node.rs:2568: read: impl FnOnce(&crate::program::SourceFileInfo) -> R,
+crates/submilli-tsc/src/ast/node.rs:5725: None if info.has_lazy_js_doc => {
+crates/submilli-tsc/src/ast/node.rs:5726: crate::program::resolve_lazy_js_doc(ast, file, info, self)
+crates/submilli-tsc/src/ast/node.rs:5727: }
+crates/submilli-tsc/src/ast/node.rs:5765: crate::program::cached_lazy_js_doc(ast, self).unwrap_or(NodeSlice::NIL)
+crates/submilli-tsc/src/ast/node.rs:5774: fn cached_js_doc<'a>(
+crates/submilli-tsc/src/ast/node.rs:5775: info: &'a crate::program::SourceFileInfo,
+crates/submilli-tsc/src/ast/node.rs:5776: host: Node,
+crates/submilli-tsc/src/ast/node.rs:5777: ) -> Option<NodeSlice<'a>> {
+crates/submilli-tsc/src/ast/node.rs:6282: let dir =
+crates/submilli-tsc/src/ast/node.rs:6283: std::env::temp_dir().join(format!("submilli_tsc_child_chains_{}", std::process::id()));
+crates/submilli-tsc/src/ast/node.rs:6284: std::fs::create_dir_all(&dir).unwrap();
+crates/submilli-tsc/src/ast/node.rs:6285: std::fs::write(dir.join("a.ts"), SOURCE).unwrap();
+crates/submilli-tsc/src/ast/node.rs:6286: std::fs::write(
+crates/submilli-tsc/src/ast/node.rs:6287: dir.join("tsconfig.json"),
+crates/submilli-tsc/src/ast/node.rs:6288: r#"{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["a.ts"] }"#,
+crates/submilli-tsc/src/ast/node.rs:6289: )
+crates/submilli-tsc/src/ast/node.rs:6290: .unwrap();
+crates/submilli-tsc/src/ast/node.rs:6291: let config = dir.join("tsconfig.json");
+crates/submilli-tsc/src/ast/node.rs:6292: let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
+crates/submilli-tsc/src/ast/node.rs:6293: &config.to_string_lossy(),
+crates/submilli-tsc/src/ast/node.rs:6294: ))
+crates/submilli-tsc/src/ast/node.rs:6295: .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
+crates/submilli-tsc/src/ast/node.rs:6296: let _ = std::fs::remove_dir_all(&dir);
+crates/submilli-tsc/src/ast/node.rs:6297: let ast = program.ast();
+crates/submilli-tsc/src/ast/node.rs:6298: let root = crate::program::source_files(&program)
+crates/submilli-tsc/src/ast/node.rs:6299: .into_iter()
+crates/submilli-tsc/src/ast/node.rs:6300: .find(|&file| source_file_info(ast, file).file_name.ends_with("/a.ts"))
+crates/submilli-tsc/src/ast/node.rs:6301: .expect("a.ts is not in the program");
+crates/submilli-tsc/src/ast/store.rs:1447: pub(crate) fn set_program_files(&self, files: ProgramFiles) -> Result<(), ProgramFiles> {
+crates/submilli-tsc/src/ast/store.rs:1461: pub(crate) fn file_slot(&self, path: &str) -> Option<usize> {
+crates/submilli-tsc/src/ast/store.rs:6185: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/store.rs:6309: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/store.rs:6384: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/store.rs:6475: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/store.rs:6493: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/store.rs:6763: let loaded_files = crate::program::loaded_files_of_built_stores(ast);
+crates/submilli-tsc/src/ast/store.rs:6772: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/store.rs:6774: }
+crates/submilli-tsc/src/ast/store.rs:6801: let program = program_of("const x = 1;\n");
+crates/submilli-tsc/src/ast/store.rs:6802: let ast = program.ast();
+crates/submilli-tsc/src/ast/store.rs:6803: let root = root_of(&program);
+crates/submilli-tsc/src/ast/store.rs:6883: crate::program::publish_built_stores(&ast);
+crates/submilli-tsc/src/ast/store.rs:6916: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/synthetic.rs:1121: #[cfg(test)]
+crates/submilli-tsc/src/ast/synthetic.rs:1122: pub(crate) fn data_chunk_of(ast: &Ast, n: Node) -> std::rc::Weak<[OnceCell<crate::astdata::Node>]> {
+crates/submilli-tsc/src/ast/utilities/kinds.rs:1308: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/ast/utilities/positions.rs:146: pub(crate) fn node_at(
+crates/submilli-tsc/src/binder/declarations.rs:141: // Go `ast.IsObjectLiteralMethod(node)` with the kind known.
+crates/submilli-tsc/src/binder/declarations.rs:142: let excludes = if kind == SyntaxKind::MethodDeclaration
+crates/submilli-tsc/src/binder/declarations.rs:143: && node.parent(self.ast).kind(self.ast) == SyntaxKind::ObjectLiteralExpression
+crates/submilli-tsc/src/binder/declarations.rs:144: {
+crates/submilli-tsc/src/binder/declarations.rs:145: SymbolFlags::VALUE
+crates/submilli-tsc/src/binder/declarations.rs:146: } else {
+crates/submilli-tsc/src/binder/declarations.rs:147: SymbolFlags::METHOD_EXCLUDES
+crates/submilli-tsc/src/binder/declarations.rs:148: };
+crates/submilli-tsc/src/binder/state.rs:805: let dir =
+crates/submilli-tsc/src/binder/state.rs:806: std::env::temp_dir().join(format!("submilli_tsc_bindonce2_{}", std::process::id()));
+crates/submilli-tsc/src/checker/display/builder_types.rs:5: use crate::flags_macros::go_flags;
+crates/submilli-tsc/src/checker/display/node_copy.rs:653: impl<'a, 'c> ExistingNodeTreeVisitor<'a, 'c> {
+crates/submilli-tsc/src/checker/display/node_copy.rs:1400: impl<'a, 'c> ExistingNodeTreeVisitor<'a, 'c> {
+crates/submilli-tsc/src/checker/expressions/property_access.rs:1329: crate::program::publish_built_stores(ast);
+crates/submilli-tsc/src/checker/inference/state.rs:581: pub(crate) fn is_deeply_nested_inference_top(
+crates/submilli-tsc/src/checker/types/members.rs:358: pub(crate) fn drop_augment_filter_of(&mut self, t: TypeId) {
+crates/submilli-tsc/src/checker/types/model.rs:363: crate::flags_macros::go_enum!(IndexKind, i32 {
+crates/submilli-tsc/src/compiler_root.rs:1: //! Crate root of `submilli_tsc_compiler`: the port above `submilli_tsc_util` (binder,
+crates/submilli-tsc/src/compiler_root.rs:2: //! checker, parser, printer, ...). `submilli_tsc`
+crates/submilli-tsc/src/compiler_root.rs:3: //! re-exports it and holds the binaries and the tests.
+crates/submilli-tsc/src/compiler_root.rs:4: //! Its files stay in `crates/submilli-tsc/src` and keep their module paths.
+crates/submilli-tsc/src/compiler_root.rs:5: //! `submilli_tsc` re-exports each module at its old path, so `crate::` paths in
+crates/submilli-tsc/src/compiler_root.rs:6: //! these files and `submilli_tsc::` paths outside do not change.
+crates/submilli-tsc/src/compiler_root.rs:19: pub use submilli_tsc_util::astdata;
+crates/submilli-tsc/src/compiler_root.rs:20: pub mod baseline;
+crates/submilli-tsc/src/compiler_root.rs:21: pub mod binder;
+crates/submilli-tsc/src/compiler_root.rs:22: pub mod checker;
+crates/submilli-tsc/src/compiler_root.rs:24: pub use submilli_tsc_util::diag;
+crates/submilli-tsc/src/compiler_root.rs:25: pub use submilli_tsc_util::diagnostics;
+crates/submilli-tsc/src/compiler_root.rs:26: pub mod evaluator;
+crates/submilli-tsc/src/compiler_root.rs:28: /// `go_enum!` and `go_flags!` (`#[macro_export]` in submilli_tsc_util).
+crates/submilli-tsc/src/compiler_root.rs:29: mod flags_macros {
+crates/submilli-tsc/src/compiler_root.rs:30: pub(crate) use submilli_tsc_util::{go_enum, go_flags};
+crates/submilli-tsc/src/compiler_root.rs:31: }
+crates/submilli-tsc/src/compiler_root.rs:33: pub use submilli_tsc_util::jsnum;
+crates/submilli-tsc/src/compiler_root.rs:34: pub mod modulespecifiers;
+crates/submilli-tsc/src/compiler_root.rs:35: pub mod options;
+crates/submilli-tsc/src/compiler_root.rs:38: pub mod program;
+crates/submilli-tsc/src/compiler_root.rs:39: pub mod pseudochecker;
+crates/submilli-tsc/src/compiler_root.rs:41: // Macros that submilli_tsc_util exports. `crate::go_assert` and `crate::unported`
+crates/submilli-tsc/src/compiler_root.rs:42: // keep working.
+crates/submilli-tsc/src/compiler_root.rs:43: pub use submilli_tsc_util::{go_assert, unported};
+crates/submilli-tsc/src/compiler_root.rs:45: pub use submilli_tsc_util::gostd;
+crates/submilli-tsc/src/core.rs:1335: pub(crate) struct ProgramSymbolIds {
+crates/submilli-tsc/src/core.rs:1467: #[cfg(test)]
+crates/submilli-tsc/src/core.rs:1468: pub(crate) fn id_counters_of_arena(&self) -> std::rc::Weak<ProgramSymbolIds> {
+crates/submilli-tsc/src/core.rs:1474: #[cfg(test)]
+crates/submilli-tsc/src/core.rs:1475: pub(crate) fn declaration_list_of_arena(&self, symbol: SymbolId) -> std::rc::Weak<Vec<Node>> {
+crates/submilli-tsc/src/core.rs:1483: #[cfg(test)]
+crates/submilli-tsc/src/core.rs:1485: pub(crate) fn id_counters(&self) -> (u64, u64) {
+crates/submilli-tsc/src/core.rs:3015: // Go panics and unported hits: `panic_value.rs` in submilli_tsc_util.
+crates/submilli-tsc/src/core.rs:3016: pub use submilli_tsc_util::core::*;
+crates/submilli-tsc/src/core.rs:3042: pub info: crate::program::SourceFileInfo,
+crates/submilli-tsc/src/core.rs:3055: pub(crate) const VERSION: &str = "7.1.0-beta";
+crates/submilli-tsc/src/core/names.rs:64: pub(crate) fn id(&self) -> u32 {
+crates/submilli-tsc/src/core/names.rs:71: pub(crate) fn from_id(id: u32) -> Name {
+crates/submilli-tsc/src/core/names.rs:604: let dir =
+crates/submilli-tsc/src/core/names.rs:605: std::env::temp_dir().join(format!("submilli_tsc_names_{}_{tag}", std::process::id()));
+crates/submilli-tsc/src/core/names.rs:667: let before = names.next.get();
+crates/submilli-tsc/src/core/names.rs:673: let added = names.next.get() - before;
+crates/submilli-tsc/src/core/names.rs:697: }
+crates/submilli-tsc/src/diagnostics/mod.rs:37: _ => crate::core::go_panic("Unhandled diagnostic category".to_string()),
+crates/submilli-tsc/src/diagnostics/text.rs:11: use crate::scanner_util::{contains_go_string_marker, go_to_valid_utf8};
+crates/submilli-tsc/src/diagnostics/text.rs:38: crate::core::go_panic(format!("Unknown diagnostic message: {key}"));
+crates/submilli-tsc/src/diagnostics/text.rs:90: crate::core::go_panic("Invalid formatting placeholder".to_string());
+crates/submilli-tsc/src/flags.rs:1: //! The flag and enum constants of the checker, the binder and the AST, as
+crates/submilli-tsc/src/flags.rs:2: //! `go_flags!` and `go_enum!` types. Their readers own what each flag means.
+crates/submilli-tsc/src/flags.rs:10: use crate::flags_macros::{go_enum, go_flags};
+crates/submilli-tsc/src/flags_macros.rs:6: //! Both are `#[macro_export]` in `submilli_tsc_util`. `submilli_tsc` files import
+crates/submilli-tsc/src/flags_macros.rs:7: //! them from `crate::flags_macros` (an inline module in its `lib.rs`).
+crates/submilli-tsc/src/frontend/bundled.rs:10: //!   packages are this build. `crates/submilli-tsc/scripts/copy-libs.sh` writes
+crates/submilli-tsc/src/frontend/bundled/embed.rs:6: //! lib texts come from `crates/submilli-tsc/libs`, a copy of the pinned
+crates/submilli-tsc/src/frontend/bundled/embed.rs:204: // PORT: one `EMBEDDED_CONTENTS` entry, from `crates/submilli-tsc/libs`: the
+crates/submilli-tsc/src/frontend/bundled/embed.rs:205: // path and the text. The include path
+crates/submilli-tsc/src/frontend/bundled/embed.rs:206: // is relative to this file: this file builds in `submilli_tsc_util`, whose
+crates/submilli-tsc/src/frontend/bundled/embed.rs:207: // manifest dir is not `crates/submilli-tsc`.
+crates/submilli-tsc/src/frontend/bundled/embed.rs:208: // `crates/submilli-tsc/scripts/copy-libs.sh` copies the same set for a noembed
+crates/submilli-tsc/src/frontend/compiler/include_processor.rs:420: // This file builds in the submilli_tsc_compiler crate
+crates/submilli-tsc/src/frontend/compiler/include_processor.rs:421: // (crates/submilli-tsc/parts/compiler), whose files stay in
+crates/submilli-tsc/src/frontend/compiler/include_processor.rs:422: // crates/submilli-tsc/src.
+crates/submilli-tsc/src/frontend/compiler/include_processor.rs:423: let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src"));
+crates/submilli-tsc/src/frontend/compiler/include_processor.rs:425: visit(src, src, &mut found);
+crates/submilli-tsc/src/frontend/compiler/mod.rs:21: #[cfg(test)]
+crates/submilli-tsc/src/frontend/compiler/mod.rs:22: pub(crate) mod test_config;
+crates/submilli-tsc/src/frontend/compiler/test_config.rs:21: pub(crate) fn input_of(config_file: &str) -> ProgramInput {
+crates/submilli-tsc/src/frontend/json.rs:374: if self.options.port_form || !crate::scanner_util::contains_go_string_marker(&s) {
+crates/submilli-tsc/src/frontend/json.rs:393: crate::scanner_util::go_string_from_utf8(s.into_owned())
+crates/submilli-tsc/src/frontend/json.rs:2774: use crate::scanner_util::{fuse_surrogate_bytes, go_string_from_bytes};
+crates/submilli-tsc/src/frontend/json_indexmap.rs:1: //! JSON impls for `IndexMap` that must live in `submilli_tsc_util`, the crate of
+crates/submilli-tsc/src/frontend/json_indexmap.rs:39: /// A map key type of a crate above `submilli_tsc_util` whose `IndexMap<K, V>` has
+crates/submilli-tsc/src/frontend/mod.rs:1: //! Go frontend port: scanner, parser, tspath, vfs, module resolution and the
+crates/submilli-tsc/src/frontend/mod.rs:2: //! program loader.
+crates/submilli-tsc/src/frontend/mod.rs:3: //!
+crates/submilli-tsc/src/frontend/mod.rs:4: //! The modules that come from `submilli_tsc_util` below are declared in
+crates/submilli-tsc/src/frontend/mod.rs:5: //! `src/util_root.rs`.
+crates/submilli-tsc/src/frontend/mod.rs:7: pub use submilli_tsc_util::frontend::bundled;
+crates/submilli-tsc/src/frontend/mod.rs:8: pub mod compiler;
+crates/submilli-tsc/src/frontend/mod.rs:10: pub mod diagnosticwriter;
+crates/submilli-tsc/src/frontend/mod.rs:11: pub use submilli_tsc_util::frontend::json;
+crates/submilli-tsc/src/frontend/mod.rs:12: pub mod module;
+crates/submilli-tsc/src/frontend/mod.rs:13: pub use submilli_tsc_util::frontend::{nativepath, osutil, syscall};
+crates/submilli-tsc/src/frontend/mod.rs:14: pub mod packagejson;
+crates/submilli-tsc/src/frontend/mod.rs:18: pub use submilli_tsc_util::frontend::semver;
+crates/submilli-tsc/src/frontend/mod.rs:19: pub use submilli_tsc_util::frontend::tspath;
+crates/submilli-tsc/src/frontend/mod.rs:20: pub use submilli_tsc_util::frontend::vfs;
+crates/submilli-tsc/src/frontend/mod.rs:21: // Language-service support files. Not glob-exported in the frontend prelude.
+crates/submilli-tsc/src/frontend/mod.rs:22: pub use submilli_tsc_util::frontend::core_bfs;
+crates/submilli-tsc/src/frontend/mod.rs:23: pub use submilli_tsc_util::frontend::core_binarysearch;
+crates/submilli-tsc/src/frontend/mod.rs:24: pub use submilli_tsc_util::frontend::core_nodemodules;
+crates/submilli-tsc/src/frontend/mod.rs:25: pub mod core_textchange;
+crates/submilli-tsc/src/frontend/mod.rs:26: pub use submilli_tsc_util::frontend::json_ext;
+crates/submilli-tsc/src/frontend/mod.rs:27: pub use submilli_tsc_util::frontend::stringutil_compare;
+crates/submilli-tsc/src/frontend/mod.rs:28: pub(crate) mod ast_factory;
+crates/submilli-tsc/src/frontend/module/entrypoints.rs:15: use crate::flags_macros::go_enum;
+crates/submilli-tsc/src/frontend/module/types.rs:207: crate::flags_macros::go_flags!(NodeResolutionFeatures, i32 {
+crates/submilli-tsc/src/frontend/module/types.rs:273: crate::flags_macros::go_flags!(Extensions, i32 {
+crates/submilli-tsc/src/frontend/parser/state.rs:1022: pub(crate) fn debug_check_store_parents(ast: &Ast, parent: Node) {
+crates/submilli-tsc/src/frontend/parser/state.rs:1037: pub(crate) fn set_parent_in_children_generic(ast: &Ast, node: Node, parent: Node) {
+crates/submilli-tsc/src/frontend/parser/types.rs:322: pub(crate) fn diagnostics_len(p: &Parser<'_>) -> usize {
+crates/submilli-tsc/src/frontend/parser/utilities.rs:35: // PORT: the same function from Go checker/utilities.go is already public in
+crates/submilli-tsc/src/frontend/parser/utilities.rs:36: // `checker/utilities/syntax.rs` (`token_is_identifier_or_keyword`) with the same
+crates/submilli-tsc/src/frontend/parser/utilities.rs:37: // body. A second public copy would make the prelude glob ambiguous, so the
+crates/submilli-tsc/src/frontend/parser/utilities.rs:38: // parser uses that. Go `tokenIsIdentifierOrKeywordOrGreaterThan`
+crates/submilli-tsc/src/frontend/prelude.rs:1: //! Glob import for frontend port files: `use crate::frontend::prelude::*;`.
+crates/submilli-tsc/src/frontend/prelude.rs:2: //! It adds the frontend modules to the crate prelude. Names that exist in
+crates/submilli-tsc/src/frontend/prelude.rs:3: //! both are picked explicitly below.
+crates/submilli-tsc/src/frontend/prelude.rs:7: pub use crate::frontend::compiler::*;
+crates/submilli-tsc/src/frontend/prelude.rs:10: pub use crate::frontend::module::*;
+crates/submilli-tsc/src/frontend/prelude.rs:11: pub use crate::frontend::packagejson::*;
+crates/submilli-tsc/src/frontend/prelude.rs:20: // Go `internal/symlinks` is ported in modulespecifiers.
+crates/submilli-tsc/src/frontend/prelude.rs:21: pub use crate::frontend::compiler::source_file_may_be_emitted;
+crates/submilli-tsc/src/frontend/prelude.rs:22: pub use crate::frontend::module::types;
+crates/submilli-tsc/src/frontend/prelude.rs:25: pub use crate::modulespecifiers::symlinks::{KnownDirectoryLink, KnownSymlinks};
+crates/submilli-tsc/src/frontend/prelude.rs:26: pub use crate::modulespecifiers::util::get_package_name_from_directory;
+crates/submilli-tsc/src/frontend/prelude.rs:27: pub use crate::program::{get_default_resolution_mode_for_file, get_mode_for_usage_location};
+crates/submilli-tsc/src/frontend/scanner/keywords.rs:314: pub(crate) static ASCII_IDENT_PART: [bool; 256] = {
+crates/submilli-tsc/src/frontend/scanner/keywords.rs:327: pub(crate) static ASCII_IDENT_START: [bool; 256] = {
+crates/submilli-tsc/src/frontend/scanner/keywords.rs:339: pub(crate) const IDENT_WINDOW: usize = 16;
+crates/submilli-tsc/src/frontend/scanner/keywords.rs:348: pub(crate) fn window_identifier_token(window: &[u8; IDENT_WINDOW], len: usize) -> SyntaxKind {
+crates/submilli-tsc/src/frontend/scanner/regexp.rs:18: use crate::flags_macros::{go_enum, go_flags};
+crates/submilli-tsc/src/frontend/scanner/state.rs:5: use crate::flags_macros::go_enum;
+crates/submilli-tsc/src/frontend/scanner/state.rs:6: use crate::flags_macros::go_flags;
+crates/submilli-tsc/src/frontend/scanner/state.rs:456: pub(crate) fn ascii_comment_end(&self) -> Option<(i32, Option<i32>)> {
+crates/submilli-tsc/src/frontend/scanner/state.rs:471: pub(crate) fn ascii_line_comment_len(&self) -> Option<i32> {
+crates/submilli-tsc/src/frontend/util_prelude.rs:1: //! `crate::frontend::prelude` of `submilli_tsc_util`: the util part of the
+crates/submilli-tsc/src/frontend/util_prelude.rs:2: //! `submilli_tsc` frontend prelude. Util files import it as
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:73: /// `*requestFileSystem`. This crate (`submilli_tsc_util`) cannot name those
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:327: crate::core::go_panic(format!(
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:496: crate::scanner_util::go_string_from_utf8(decode_utf16(&s[2..], false)),
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:502: crate::scanner_util::go_string_from_utf8(decode_utf16(&s[2..], true)),
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:513: (crate::scanner_util::go_string_from_bytes(s), true)
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:540: if crate::scanner_util::contains_go_string_marker(name)
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:541: && std::str::from_utf8(&crate::scanner_util::go_string_bytes(name)).is_err()
+crates/submilli-tsc/src/frontend/vfs/mod_impl.rs:666: use crate::scanner_util::{GoUnit, go_string_bytes, go_unit_at};
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:32: match crate::scanner_util::go_string_bytes(path) {
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:43: Ok(text) => crate::scanner_util::go_string_from_utf8(text),
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:44: Err(err) => crate::scanner_util::go_value_from_bytes(err.as_bytes()).into_owned(),
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:59: match crate::scanner_util::go_string_bytes(path) {
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:69: crate::scanner_util::go_string_from_utf8(s.into().to_string_lossy().into_owned())
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:540: file.write_all(&crate::scanner_util::go_string_bytes(content))
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:707: .any(|e| crate::scanner_util::contains_go_string_marker(&e.name))
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:710: crate::scanner_util::go_string_bytes(&a.name)
+crates/submilli-tsc/src/frontend/vfs/osvfs.rs:711: .cmp(&crate::scanner_util::go_string_bytes(&b.name)) as i32
+crates/submilli-tsc/src/frontend/vfs/vfsmatch_tests.rs:3: //! `tests/go_baselines/units_platform/vfsmatch.rs`.
+crates/submilli-tsc/src/gostd/debug.rs:15: use crate::core::go_panic;
+crates/submilli-tsc/src/gostd/debug.rs:91: match payload.downcast::<crate::core::PanicValue>() {
+crates/submilli-tsc/src/gostd/debug.rs:161: .downcast::<crate::core::PanicValue>()
+crates/submilli-tsc/src/gostd/strconv.rs:6: //! (`strconv_isprint.rs`, `crates/submilli-tsc/scripts/gen-unicode/gen.sh`), so the
+crates/submilli-tsc/src/gostd/strconv.rs:30: if crate::scanner_util::contains_go_string_marker(s) {
+crates/submilli-tsc/src/gostd/strconv.rs:32: &crate::scanner_util::go_string_bytes(s),
+crates/submilli-tsc/src/gostd/strconv.rs:358: use crate::scanner_util::go_string_from_bytes;
+crates/submilli-tsc/src/gostd/strconv_isprint.rs:4: //! Code generated by `crates/submilli-tsc/scripts/gen-unicode/gen.sh`
+crates/submilli-tsc/src/gostd/unicode_tables.rs:5: //! Code generated by `crates/submilli-tsc/scripts/gen-unicode/gen.sh`
+crates/submilli-tsc/src/gostring.rs:1: //! Go string helpers of `scanner_util.rs` (UTF-16 surrogates, the Go
+crates/submilli-tsc/src/gostring.rs:2: //! string marker, `GoUnit`, Go byte offsets and compares). They live in
+crates/submilli-tsc/src/gostring.rs:3: //! `submilli_tsc_util` as the module `scanner_util`, so util files keep their
+crates/submilli-tsc/src/gostring.rs:4: //! `crate::scanner_util::` paths. `submilli_tsc`'s `scanner_util.rs`
+crates/submilli-tsc/src/gostring.rs:5: //! re-exports them.
+crates/submilli-tsc/src/lib.rs:1: //! Faithful Rust port of the pinned typescript-go binder and checker.
+crates/submilli-tsc/src/lib.rs:2: //! `docs/architecture.md` describes it; this fork's rules are `AGENTS.md`
+crates/submilli-tsc/src/lib.rs:3: //! and `docs/refactor-rules.md`.
+crates/submilli-tsc/src/lib.rs:5: //! Two parts of `src` build as their own crates (`parts/`): `submilli_tsc_util`
+crates/submilli-tsc/src/lib.rs:6: //! (`src/util_root.rs`) and `submilli_tsc_compiler`
+crates/submilli-tsc/src/lib.rs:7: //! (`src/compiler_root.rs`). Their root files declare their modules; this
+crates/submilli-tsc/src/lib.rs:8: //! crate re-exports them at the same paths and holds no module of its own.
+crates/submilli-tsc/src/lib.rs:9: //! It is the package of the binaries, the integration tests and the
+crates/submilli-tsc/src/lib.rs:10: //! `go_baselines` harness (DEL-001 deleted the language service, the command
+crates/submilli-tsc/src/lib.rs:11: //! line entries of `--lsp` and `--api`, and the API server that lived here).
+crates/submilli-tsc/src/lib.rs:23: // Each module of the port keeps its path.
+crates/submilli-tsc/src/lib.rs:24: pub use submilli_tsc_compiler::{
+crates/submilli-tsc/src/lib.rs:25: ast, astdata, baseline, binder, checker, core, diag, diagnostics, evaluator, flags, frontend,
+crates/submilli-tsc/src/lib.rs:26: gostd, jsnum, modulespecifiers, options, prelude, printer, program, pseudochecker,
+crates/submilli-tsc/src/lib.rs:27: scanner_util,
+crates/submilli-tsc/src/lib.rs:28: };
+crates/submilli-tsc/src/lib.rs:29: /// `go_enum!` and `go_flags!` (`#[macro_export]` in submilli_tsc_util).
+crates/submilli-tsc/src/lib.rs:30: mod flags_macros {
+crates/submilli-tsc/src/lib.rs:31: pub(crate) use submilli_tsc_util::{go_enum, go_flags};
+crates/submilli-tsc/src/lib.rs:32: }
+crates/submilli-tsc/src/lib.rs:33: // Macros that submilli_tsc_util exports. `crate::go_assert` and `crate::unported`
+crates/submilli-tsc/src/lib.rs:34: // keep working.
+crates/submilli-tsc/src/lib.rs:35: pub use submilli_tsc_util::{go_assert, unported};
+crates/submilli-tsc/src/lib.rs:36: // Macros that submilli_tsc_compiler exports (`#[macro_export]`), at their
+crates/submilli-tsc/src/lib.rs:37: // `submilli_tsc::` paths from before crate split step 2.
+crates/submilli-tsc/src/lib.rs:38: pub use submilli_tsc_compiler::args;
+crates/submilli-tsc/src/modulespecifiers/symlinks.rs:243: // of this file are in tests/go_baselines/units_platform/symlinks.rs).
+crates/submilli-tsc/src/modulespecifiers/types.rs:44: // gives that access.
+crates/submilli-tsc/src/modulespecifiers/types.rs:52: impl<'a> CheckerShape for Checker<'a> {
+crates/submilli-tsc/src/modulespecifiers/types.rs:65: fn regex_pattern_cache(&self) -> &super::util::RegexPatternCache {
+crates/submilli-tsc/src/modulespecifiers/util.rs:568: fn cached(cache: &RegexPatternCache) -> usize {
+crates/submilli-tsc/src/modulespecifiers/util.rs:569: cache.patterns.borrow().len()
+crates/submilli-tsc/src/modulespecifiers/util.rs:570: }
+crates/submilli-tsc/src/modulespecifiers/util.rs:580: assert_eq!(cached(&cache), 1);
+crates/submilli-tsc/src/modulespecifiers/util.rs:587: assert_eq!(cached(&cache), 2);
+crates/submilli-tsc/src/modulespecifiers/util.rs:590: assert_eq!(cached(&cache), 3);
+crates/submilli-tsc/src/modulespecifiers/util.rs:602: assert_eq!(cached(&cache), 1001);
+crates/submilli-tsc/src/modulespecifiers/util.rs:604: assert_eq!(cached(&cache), 1001, "a kept pattern clears nothing");
+crates/submilli-tsc/src/modulespecifiers/util.rs:606: assert_eq!(cached(&cache), 1);
+crates/submilli-tsc/src/modulespecifiers/util.rs:607: }
+crates/submilli-tsc/src/modulespecifiers/util.rs:625: assert_eq!(cached(&c.regex_pattern_cache), 0);
+crates/submilli-tsc/src/modulespecifiers/util.rs:644: assert_eq!(cached(&c.regex_pattern_cache), 1);
+crates/submilli-tsc/src/modulespecifiers/util.rs:663: assert_eq!(cached(&c.regex_pattern_cache), 2);
+crates/submilli-tsc/src/modulespecifiers/util.rs:673: assert_eq!(cached(&c.regex_pattern_cache), 1);
+crates/submilli-tsc/src/modulespecifiers/util.rs:676: assert_eq!(cached(&c.regex_pattern_cache), 0);
+crates/submilli-tsc/src/panic_value.rs:2: //! and the unported registry. They live in `submilli_tsc_util` as the module
+crates/submilli-tsc/src/panic_value.rs:3: //! `core`, so util files keep their `crate::core::` paths and
+crates/submilli-tsc/src/panic_value.rs:4: //! `$crate::core::record_unported` resolves. `submilli_tsc`'s `core.rs`
+crates/submilli-tsc/src/panic_value.rs:5: //! re-exports them.
+crates/submilli-tsc/src/panic_value.rs:34: $crate::core::record_unported($go_name);
+crates/submilli-tsc/src/panic_value.rs:242: /// The file of a port site (`Location::file`) as panic text prints it:
+crates/submilli-tsc/src/panic_value.rs:243: /// without its `<dir>/..` pairs. The roots of the `parts/` crates are
+crates/submilli-tsc/src/panic_value.rs:244: /// `../../src/<crate>_root.rs`, so their sites are
+crates/submilli-tsc/src/panic_value.rs:245: /// `crates/submilli-tsc/parts/compiler/../../src/...`. This gives
+crates/submilli-tsc/src/panic_value.rs:246: /// `crates/submilli-tsc/src/...`, the text from before the crate split. A `.`
+crates/submilli-tsc/src/panic_value.rs:247: /// segment does not pair with a `..` (`./../x` is `../x`, not `x`).
+crates/submilli-tsc/src/panic_value.rs:248: #[must_use]
+crates/submilli-tsc/src/panic_value.rs:249: pub fn go_site_file(file: &str) -> std::borrow::Cow<'_, str> {
+crates/submilli-tsc/src/panic_value.rs:250: if !file.contains("..") {
+crates/submilli-tsc/src/panic_value.rs:251: return std::borrow::Cow::Borrowed(file);
+crates/submilli-tsc/src/panic_value.rs:252: }
+crates/submilli-tsc/src/panic_value.rs:253: fn name(piece: &str) -> &str {
+crates/submilli-tsc/src/panic_value.rs:254: piece.trim_end_matches(['/', '\\'])
+crates/submilli-tsc/src/panic_value.rs:255: }
+crates/submilli-tsc/src/panic_value.rs:256: // Each piece is a path segment with the separator after it.
+crates/submilli-tsc/src/panic_value.rs:257: let mut pieces: Vec<&str> = Vec::new();
+crates/submilli-tsc/src/panic_value.rs:258: for piece in file.split_inclusive(['/', '\\']) {
+crates/submilli-tsc/src/panic_value.rs:259: let parent = pieces.last().map(|last| name(last));
+crates/submilli-tsc/src/panic_value.rs:260: if name(piece) == ".." && parent.is_some_and(|parent| !matches!(parent, "" | "." | "..")) {
+crates/submilli-tsc/src/panic_value.rs:261: pieces.pop();
+crates/submilli-tsc/src/panic_value.rs:262: } else {
+crates/submilli-tsc/src/panic_value.rs:263: pieces.push(piece);
+crates/submilli-tsc/src/panic_value.rs:264: }
+crates/submilli-tsc/src/panic_value.rs:265: }
+crates/submilli-tsc/src/panic_value.rs:266: std::borrow::Cow::Owned(pieces.concat())
+crates/submilli-tsc/src/panic_value.rs:267: }
+crates/submilli-tsc/src/panic_value.rs:285: go_site_file(panic.location.file()),
+crates/submilli-tsc/src/panic_value.rs:289: let _ = std::io::stderr().write_all(&crate::scanner_util::go_string_bytes(&text));
+crates/submilli-tsc/src/panic_value.rs:298: // PORT: a Rust backtrace names each function by its crate. Since crate
+crates/submilli-tsc/src/panic_value.rs:299: // split step 2, the functions of submilli_tsc_compiler files are `submilli_tsc_compiler::...`,
+crates/submilli-tsc/src/panic_value.rs:300: // not `submilli_tsc::...`.
+crates/submilli-tsc/src/panic_value.rs:303: return format!(
+crates/submilli-tsc/src/panic_value.rs:304: "\t{}:{}\n",
+crates/submilli-tsc/src/panic_value.rs:305: go_site_file(panic.location.file()),
+crates/submilli-tsc/src/panic_value.rs:306: panic.location.line()
+crates/submilli-tsc/src/panic_value.rs:307: );
+crates/submilli-tsc/src/panic_value.rs:359: }
+crates/submilli-tsc/src/panic_value.rs:361: // The parts/ crates' sites print as before the crate split.
+crates/submilli-tsc/src/panic_value.rs:362: #[test]
+crates/submilli-tsc/src/panic_value.rs:363: fn go_site_file_drops_dir_dot_dot_pairs() {
+crates/submilli-tsc/src/panic_value.rs:364: assert_eq!(
+crates/submilli-tsc/src/panic_value.rs:365: go_site_file("crates/submilli-tsc/parts/compiler/../../src/checker/checker.rs"),
+crates/submilli-tsc/src/panic_value.rs:366: "crates/submilli-tsc/src/checker/checker.rs"
+crates/submilli-tsc/src/panic_value.rs:367: );
+crates/submilli-tsc/src/panic_value.rs:368: assert_eq!(
+crates/submilli-tsc/src/panic_value.rs:369: go_site_file(r"crates\submilli-tsc\parts\util\..\..\src\panic_value.rs"),
+crates/submilli-tsc/src/panic_value.rs:370: r"crates\submilli-tsc\src\panic_value.rs"
+crates/submilli-tsc/src/panic_value.rs:371: );
+crates/submilli-tsc/src/panic_value.rs:372: assert_eq!(go_site_file("../x/src/a.rs"), "../x/src/a.rs");
+crates/submilli-tsc/src/panic_value.rs:373: assert_eq!(go_site_file("./../x/a.rs"), "./../x/a.rs");
+crates/submilli-tsc/src/panic_value.rs:374: assert_eq!(go_site_file("a/./../x/a.rs"), "a/./../x/a.rs");
+crates/submilli-tsc/src/prelude.rs:1: //! Glob import for every port file: `use crate::prelude::*;`.
+crates/submilli-tsc/src/prelude.rs:8: pub use crate::binder::*;
+crates/submilli-tsc/src/prelude.rs:9: pub use crate::checker::*;
+crates/submilli-tsc/src/prelude.rs:11: pub use crate::diag;
+crates/submilli-tsc/src/prelude.rs:12: pub use crate::evaluator::*;
+crates/submilli-tsc/src/prelude.rs:14: pub use crate::go_assert;
+crates/submilli-tsc/src/prelude.rs:17: pub use crate::program::*;
+crates/submilli-tsc/src/prelude.rs:18: pub use crate::pseudochecker;
+crates/submilli-tsc/src/prelude.rs:20: pub use crate::unported;
+crates/submilli-tsc/src/prelude.rs:29: pub use crate::checker::{TypeMapperKind, types};
+crates/submilli-tsc/src/printer/emit_context.rs:7: use crate::flags_macros::go_enum;
+crates/submilli-tsc/src/printer/emit_context.rs:35: pub(crate) factory: NodeFactory<'a>,
+crates/submilli-tsc/src/printer/lists.rs:3: use crate::flags_macros::go_enum;
+crates/submilli-tsc/src/printer/lists.rs:4: use crate::flags_macros::go_flags;
+crates/submilli-tsc/src/printer/lists.rs:11: pub(crate) fn get_leading_comment_ranges(&self, text: &str, pos: i32) -> Vec<CommentRange> {
+crates/submilli-tsc/src/printer/lists.rs:23: pub(crate) fn for_each_leading_comment_range(
+crates/submilli-tsc/src/printer/lists.rs:39: pub(crate) fn for_each_trailing_comment_range(
+crates/submilli-tsc/src/printer/lists.rs:56: pub(crate) fn writer_mut(&self) -> std::cell::RefMut<'_, dyn EmitTextWriter> {
+crates/submilli-tsc/src/printer/state.rs:23: use crate::flags_macros::go_enum;
+crates/submilli-tsc/src/printer/types.rs:6: use crate::flags_macros::{go_enum, go_flags};
+crates/submilli-tsc/src/printer/utilities.rs:7: use crate::flags_macros::go_flags;
+crates/submilli-tsc/src/program.rs:1: //! Go `compiler` package (Program, checker pool, diagnostics pipeline) plus
+crates/submilli-tsc/src/program.rs:2: //! the parser-side `ast.SourceFile` fields that the checker reads.
+crates/submilli-tsc/src/program.rs:5: //! frontend loader (`frontend::compiler`, `publish`). This file has the Go
+crates/submilli-tsc/src/program.rs:6: //! `Program` methods as free functions with the program first, the Go checker
+crates/submilli-tsc/src/program.rs:7: //! pool of one checker and the tsc diagnostics pipeline and non-pretty
+crates/submilli-tsc/src/program.rs:8: //! formatter. One compilation runs on one thread, the caller's (D-005): the
+crates/submilli-tsc/src/program.rs:9: //! load, the bind and the check.
+crates/submilli-tsc/src/program.rs:18: use crate::frontend::parser::ExternalModuleIndicatorOptions;
+crates/submilli-tsc/src/program.rs:21: use std::borrow::Cow;
+crates/submilli-tsc/src/program.rs:26: mod publish;
+crates/submilli-tsc/src/program.rs:27: pub(crate) use publish::{cached_lazy_js_doc, publish_program};
+crates/submilli-tsc/src/program.rs:79: }
+crates/submilli-tsc/src/program.rs:386: /// Lazy JSDoc of `node` in `file`, whose info is `info` (Go
+crates/submilli-tsc/src/program.rs:387: /// `SourceFile.resolveJSDoc`). It needs no program: like Go's
+crates/submilli-tsc/src/program.rs:395: publish::resolve_lazy_js_doc(ast, file, info, node)
+crates/submilli-tsc/src/program.rs:462: #[cfg(test)]
+crates/submilli-tsc/src/program.rs:463: pub(crate) use publish::{loaded_files_of_built_stores, publish_built_stores};
+crates/submilli-tsc/src/program/publish.rs:8: use crate::ast::store::{
+crates/submilli-tsc/src/program/publish.rs:9: file_store_file_name, file_store_parser_flags, publish_file_stores, unpublished_file_ids,
+crates/submilli-tsc/src/program/publish.rs:37: pub(super) fn fill_include_diagnostics(program: &Program) {
+crates/submilli-tsc/src/program/publish.rs:53: pub(super) fn get_include_processor_diagnostics(program: &Program, file: Node) -> Vec<Diagnostic> {
+crates/submilli-tsc/src/program/publish.rs:87: /// and the JSDoc nodes belong to the `Ast`.
+crates/submilli-tsc/src/program/publish.rs:92: pub(super) fn resolve_lazy_js_doc<'a>(
+crates/submilli-tsc/src/program/publish.rs:131: fn loaded_files_of_unpublished_stores(
+crates/submilli-tsc/src/program/publish.rs:162: #[cfg(test)]
+crates/submilli-tsc/src/program/publish.rs:163: pub(crate) fn loaded_files_of_built_stores(ast: &Ast) -> Vec<LoadedFile> {
+crates/submilli-tsc/src/program/publish.rs:168: #[cfg(test)]
+crates/submilli-tsc/src/program/publish.rs:169: pub(crate) fn publish_built_stores(ast: &Ast) {
+crates/submilli-tsc/src/program/publish.rs:175: fn current_directory() -> Result<String, String> {
+crates/submilli-tsc/src/program/publish.rs:182: fn program_options_of(input: ProgramInput, cwd: &str) -> ProgramOptions {
+crates/submilli-tsc/src/program/publish.rs:703: let keeping: Rc<dyn crate::frontend::compiler::CompilerHost> =
+crates/submilli-tsc/src/program/publish.rs:704: Rc::new(ParseKeepingHost {
+crates/submilli-tsc/src/program/publish.rs:750: let keeping: Rc<dyn crate::frontend::compiler::CompilerHost> =
+crates/submilli-tsc/src/program/publish.rs:751: Rc::new(ParseKeepingHost {
+crates/submilli-tsc/src/program/publish.rs:801: let program = crate::program::load_input(
+crates/submilli-tsc/src/program/publish.rs:802: crate::frontend::compiler::test_config::input_of(&config),
+crates/submilli-tsc/src/program/publish.rs:803: )
+crates/submilli-tsc/src/program/publish.rs:861: fn write_project(name: &str, files: &[(&str, &str)]) -> String {
+crates/submilli-tsc/src/program/publish.rs:960: let built = || program.include_diagnostics.get().is_some();
+crates/submilli-tsc/src/pseudochecker/types.rs:7: use crate::flags_macros::go_enum;
+crates/submilli-tsc/src/scanner_util.rs:234: // Go string helpers: `gostring.rs` in submilli_tsc_util.
+crates/submilli-tsc/src/scanner_util.rs:235: pub use submilli_tsc_util::scanner_util::*;
+crates/submilli-tsc/src/scanner_util.rs:262: // crates/submilli-tsc/scripts/gen-js-case-tables.py writes it.
+crates/submilli-tsc/src/scanner_util.rs:4435: /// are not in a run. go_baselines `test_js_casing` tests the casing.
+crates/submilli-tsc/src/scanner_util/js_case_tables.rs:1: //! Code generated by `crates/submilli-tsc/scripts/gen-js-case-tables.py` from
+crates/submilli-tsc/src/scanner_util/scanner_test.rs:6: //! scanner_test.go tests are in `tests/go_baselines/units_emit/scanner_parser.rs`.
+crates/submilli-tsc/src/util_prelude.rs:1: //! `crate::prelude` of `submilli_tsc_util`: the names of the `submilli_tsc` prelude
+crates/submilli-tsc/src/util_prelude.rs:2: //! that util files use. Util files import it as `use crate::prelude::*;`.
+crates/submilli-tsc/src/util_prelude.rs:5: pub use crate::core::*;
+crates/submilli-tsc/src/util_prelude.rs:8: pub use crate::scanner_util::*;
+crates/submilli-tsc/src/util_root.rs:1: //! Crate root of `submilli_tsc_util`: the bottom part of the compiler (Go std
+crates/submilli-tsc/src/util_root.rs:2: //! pieces, `tspath`, `vfs`, `json`, `diag`,
+crates/submilli-tsc/src/util_root.rs:3: //! and the syntax model `astdata`, the message catalog `diagnostics` and
+crates/submilli-tsc/src/util_root.rs:4: //! `jsnum`, which were the crates `ts_ast`, `ts_core`, `ts_diagnostics` and
+crates/submilli-tsc/src/util_root.rs:5: //! `ts_jsnum`).
+crates/submilli-tsc/src/util_root.rs:6: //! Its files stay in `crates/submilli-tsc/src` and keep their module paths.
+crates/submilli-tsc/src/util_root.rs:7: //! `submilli_tsc` re-exports each module at its old path, so `crate::` paths in
+crates/submilli-tsc/src/util_root.rs:8: //! these files and `submilli_tsc::` paths outside do not change.
+crates/submilli-tsc/src/util_root.rs:10: //! Two shim modules keep the old paths of the items that moved here:
+crates/submilli-tsc/src/util_root.rs:11: //! `core` (`panic_value.rs`: `PanicValue`, `go_panic`, `unported!`) and
+crates/submilli-tsc/src/util_root.rs:12: //! `scanner_util` (`gostring.rs`: the Go string helpers). The upper
+crates/submilli-tsc/src/util_root.rs:13: //! `core.rs` and `scanner_util.rs` re-export them.
+crates/submilli-tsc/src/util_root.rs:26: #[path = "panic_value.rs"]
+crates/submilli-tsc/src/util_root.rs:27: pub mod core;
+crates/submilli-tsc/src/util_root.rs:33: #[path = "util_prelude.rs"]
+crates/submilli-tsc/src/util_root.rs:35: #[path = "gostring.rs"]
+crates/submilli-tsc/src/util_root.rs:36: pub mod scanner_util;
+crates/submilli-tsc/src/util_root.rs:38: /// The util part of `crate::frontend`. `submilli_tsc`'s `frontend/mod.rs`
+crates/submilli-tsc/src/util_root.rs:39: /// re-exports each module.
+crates/submilli-tsc/src/util_root.rs:40: pub mod frontend {
+crates/submilli-tsc/src/util_root.rs:41: pub mod bundled;
+crates/submilli-tsc/src/util_root.rs:42: pub mod core_bfs;
+crates/submilli-tsc/src/util_root.rs:43: pub mod core_binarysearch;
+crates/submilli-tsc/src/util_root.rs:44: pub mod core_nodemodules;
+crates/submilli-tsc/src/util_root.rs:45: pub mod json;
+crates/submilli-tsc/src/util_root.rs:46: pub mod json_ext;
+crates/submilli-tsc/src/util_root.rs:47: pub mod json_indexmap;
+crates/submilli-tsc/src/util_root.rs:48: pub mod nativepath;
+crates/submilli-tsc/src/util_root.rs:49: pub mod osutil;
+crates/submilli-tsc/src/util_root.rs:50: #[path = "util_prelude.rs"]
+crates/submilli-tsc/src/util_root.rs:51: pub mod prelude;
+crates/submilli-tsc/src/util_root.rs:52: pub mod semver;
+crates/submilli-tsc/src/util_root.rs:53: pub mod stringutil_compare;
+crates/submilli-tsc/src/util_root.rs:54: pub mod syscall;
+crates/submilli-tsc/src/util_root.rs:55: pub mod tspath;
+crates/submilli-tsc/src/util_root.rs:56: pub mod vfs;
+crates/submilli-tsc/src/util_root.rs:57: }
+crates/submilli-tsc/tests/go_baselines/compiler_runner/harness.rs:16: use submilli_tsc::baseline::type_symbol::TestFile;
+crates/submilli-tsc/tests/go_baselines/compiler_runner/mod.rs:28: //! - `go_regex.rs`: the Go regular expressions as plain matchers.
+crates/submilli-tsc/tests/go_baselines/compiler_runner/mod.rs:32: //! Run: `cargo test --release -p submilli-tsc --test go_baselines --
+crates/submilli-tsc/tests/go_baselines/compiler_runner/mod.rs:42: mod go_regex;
+crates/submilli-tsc/tests/go_baselines/compiler_runner/runner.rs:14: use submilli_tsc::baseline::type_symbol::TestFile;
+crates/submilli-tsc/tests/go_baselines/compiler_runner/runner.rs:18: use super::go_regex;
+crates/submilli-tsc/tests/go_baselines/compiler_runner/runner.rs:88: go_regex::has_ts_or_tsx_suffix,
+crates/submilli-tsc/tests/go_baselines/compiler_runner/runner.rs:353: || go_regex::contains_reference_path(&last_unit.content)
+crates/submilli-tsc/tests/go_baselines/compiler_runner/test_case_parser.rs:7: use super::go_regex;
+crates/submilli-tsc/tests/go_baselines/compiler_runner/test_case_parser.rs:103: let lines = go_regex::split_line_delimiter(code);
+crates/submilli-tsc/tests/go_baselines/compiler_runner/test_case_parser.rs:125: if let Some((name, value)) = go_regex::match_option_line(line) {
+crates/submilli-tsc/tests/go_baselines/compiler_runner/test_case_parser.rs:264: for (name, value) in go_regex::find_all_options(content) {
+crates/submilli-tsc/tests/go_baselines/compiler_runner/test_case_parser.rs:277: let Some((target, link)) = go_regex::match_link_line(line) else {
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:5: //! `submilli_tsc::baseline::type_symbol`.
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:15: use submilli_tsc::baseline::type_symbol::{TestFile, generate_baseline, new_type_writer_walker};
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:16: use submilli_tsc::baseline::util::{is_default_library_file, remove_test_path_prefixes};
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:23: use super::go_regex;
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:51: let path = go_regex::replace_test_path_characters(name);
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:53: let path = go_regex::replace_dot_dot_slash(&path);
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:86: let baseline_path = go_regex::replace_ts_extension(baseline_path, ".errors.txt");
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:261: location = go_regex::replace_diagnostics_location_pattern(&location);
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:295: let top_diagnostics = go_regex::replace_diagnostics_location_prefix(&top_diagnostics);
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:347: let lines = go_regex::split_line_delimiter(&input_file.content);
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:385: output_lines.push_str(&go_regex::replace_non_whitespace(slice(
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:394: output_lines.push_str(&"~".repeat(go_regex::go_rune_count(slice(
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:477: let baseline_path = go_regex::replace_ts_extension(baseline_path, ".trace.json");
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:622: full_walker: &mut submilli_tsc::baseline::type_symbol::TypeWriterWalker<'_, '_>,
+crates/submilli-tsc/tests/go_baselines/compiler_runner/tsbaseline.rs:632: let output_file_name = go_regex::replace_ts_extension(baseline_path, full_extension);
+crates/submilli-tsc/tests/go_baselines/main.rs:7: //! Run: `cargo test --release -p submilli-tsc --test go_baselines`.
+crates/submilli-tsc/tests/go_baselines/main.rs:9: //! checkout (`TS_GO_REPO`, see `support::baseline`).
+crates/submilli-tsc/tests/go_baselines/support/baseline.rs:6: //! - `TS_GO_REPO`: the Go checkout (default `$HOME/` + `DEFAULT_GO_REPO`), in either
+crates/submilli-tsc/tests/go_baselines/support/baseline.rs:37: pub const DEFAULT_GO_REPO: &str = "git/refs/typescript/tsc";
+crates/submilli-tsc/tests/go_baselines/support/baseline.rs:40: pub const GO_REPO_ENV: &str = "TS_GO_REPO";
+crates/submilli-tsc/tests/go_baselines/support/baseline.rs:65: /// The Go checkout: `TS_GO_REPO`, or `DEFAULT_GO_REPO` under `$HOME`.
+crates/submilli-tsc/tests/go_baselines/support/baseline.rs:67: match std::env::var_os(GO_REPO_ENV) {
+crates/submilli-tsc/tests/go_baselines/support/baseline.rs:69: _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(DEFAULT_GO_REPO),
+crates/submilli-tsc/tests/go_baselines/support/subtests.rs:69: // (env TS_GO_REPO).
+crates/submilli-tsc/tests/multi_program.rs:35: #[path = "go_baselines/support/directives.rs"]
+crates/submilli-tsc/tests/multi_program.rs:45: #[path = "go_baselines/support/test_project.rs"]
+crates/submilli-tsc/tests/multi_program/typesyms.rs:32: use submilli_tsc::baseline::type_symbol::{TestFile, generate_baseline, new_type_writer_walker};
+crates/submilli-tsc/tests/soak.rs:4: //! `cargo test --release -p submilli-tsc --test soak`.
+crates/submilli-tsc/tests/soak.rs:28: //! its process to itself, and its allocator has a cost that `go_baselines` should
+crates/submilli-tsc/tests/soak.rs:29: //! not pay. So it includes the harness files of `go_baselines` by path.
+crates/submilli-tsc/tests/soak.rs:31: // As `go_baselines`. With no test harness, its `#[test]`s and what they alone
+crates/submilli-tsc/tests/soak.rs:41: #[path = "go_baselines/compiler_runner"]
+crates/submilli-tsc/tests/soak.rs:44: pub mod go_regex;
+crates/submilli-tsc/tests/soak.rs:50: #[path = "go_baselines/support/mod.rs"]

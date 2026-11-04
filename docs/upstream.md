@@ -11,7 +11,7 @@ The checker reproduces the Go code of
 - Reference checkout: `~/git/refs/typescript`, made and kept at the pin by
   `scripts/fetch-references.sh`. It is read-only data: `tsc/internal` is the Go source that settles
   semantic questions, and `tsc/testdata` holds the corpus and the expected baselines that the
-  ported compiler runner compares against (`TS_GO_REPO`, default `~/git/refs/typescript/tsc`).
+  ported compiler runner compares against (`TS_PIN_DIR`, default `~/git/refs/typescript/tsc`).
   Nothing in this repository builds or runs it.
 
 ## Fork point
@@ -42,5 +42,6 @@ checkout lists the Go changes), and fix or drop the shortcut when the condition 
 DEL-005 deleted the hand-proved memos that had entries here (identmatch1, the distribution memo,
 `member_mask` with the `is_weak_type` bits, `UnionCalls`); their Go code runs again.
 
-- `crates/submilli-tsc/src/flags.rs` holds Go's integer flag and enum consts, kept in step by hand.
+- The `flags.rs` of `crates/submilli-tsc-{core,syntax,binder,checker}` hold Go's integer flag and
+  enum consts, kept in step by hand (ARC-007 split the one file by the crate that reads each type).
   Compare it with `internal/{ast,binder,checker,core}` at the new pin.

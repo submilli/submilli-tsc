@@ -1,0 +1,25 @@
+# The checker, with type display and the checker pool (src/lib.rs says what
+# it holds).
+[package]
+name = "submilli-tsc-checker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+submilli-tsc-core = { path = "../submilli-tsc-core" }
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
+submilli-tsc-binder = { path = "../submilli-tsc-binder" }
+submilli-tsc-program = { path = "../submilli-tsc-program" }
+rustc-hash = "=2.1.2"
+memchr = "=2.8.2"
+smallvec = "=1.15.1"
+xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
+
+[dev-dependencies]
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
+submilli-tsc-program = { path = "../submilli-tsc-program", features = ["test-support"] }
+
+[lints]
+workspace = true

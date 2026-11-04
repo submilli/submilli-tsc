@@ -31,7 +31,7 @@ ARC-006 merged the Go line-range files into modules by subject; each module's
 names its source when the module does not. Within a module, items keep Go's
 order.
 
-| Path under `src/` | Owns |
+| Path under a crate's `src/` | Owns |
 |---|---|
 | `checker/state.rs`, `globals.rs`, `reporting.rs` | `Checker` and its keys, setup and globals, diagnostic collections |
 | `checker/symbols/` | Tables and merging, name lookup, aliases, exports and late binding, external modules, references, the symbol at a location |
@@ -57,12 +57,58 @@ modules hold the same private name. The module names repeat across directories
 older modules of `checker`, `ast`, `printer` and `frontend` stay `pub mod`.
 
 A private item that a move put out of its users' reach became `pub(crate)`
-(47 items, `docs/research/module-layout/promotions.tsv`). ARC-007 narrows these
-when each crate has its own surface.
+(47 items, `docs/research/module-layout/promotions.tsv`). ARC-007 gave each the
+narrowest visibility that compiles in its crate
+(`docs/research/crate-split/narrowed.tsv`): one is private again, 15 are
+`pub(super)` or `pub(in crate::frontend)`, and 31 stay `pub(crate)`, because
+their users reach them through the crate's prelude, which is outside their module.
 
-The packages are `submilli-tsc`, `submilli-tsc-compiler` and `submilli-tsc-util`
-(`crates/submilli-tsc`, with `parts/compiler` and `parts/util`); ARC-007 splits
-them along the spine.
+## Crates
+
+ARC-007 split the compiler along its dependency spine (D-063). Each crate is a
+directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
+
+| Package | Holds | Depends on |
+|---|---|---|
+| `submilli-tsc-core` | The syntax model (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options and the option kinds of `flags` (`options`, `flags`), `jsnum`, the Go strings (`gostring`), the panic emulation (`panic_value`), `gostd`, and the path and file system layer (`frontend`: `tspath`, `vfs`, `json`, `bundled` with the embedded `libs/`) | nothing of the compiler |
+| `submilli-tsc-syntax` | The node store and `Ast` (`ast`, with the parser-set fields of a file in `ast::file_info`), the handles, symbols and flow data (`core`), the scanner and the parser (`frontend::{scanner, parser}`), the printer (`printer`), the scanner's text helpers (`scanner_util`), the flags of syntax and symbols | core |
+| `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
+| `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
+| `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
+| `submilli-tsc` | The facade: the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split (INT-001 adds the API) | all of the above |
+| `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
+
+What each crate cannot see decided where its shared parts went: a type that a
+lower crate reads moved down to its owner (`SourceFileInfo` and the lazy JSDoc
+parse to `ast::file_info`, each flag type to the lowest crate that reads it),
+and the program crate reaches the checker only through
+`modulespecifiers::CheckerShape`, which the checker crate implements.
+
+**Paths.** A module keeps its path in every crate. Each crate imports the
+modules of the crates below that it uses at its root (`use
+submilli_tsc_syntax::{ast, core, ..}`), privately, so `crate::ast::Node` means the same in every crate. A module
+that several crates extend re-exports the lower one's and adds its own items:
+`flags`, `frontend` and `prelude` in each crate, `program` in the checker crate
+(over the program crate's), `core` and `scanner_util` in the syntax crate (over
+the core crate's `panic_value` and `gostring`). The facade re-exports the top of
+each at the old paths, and its `prelude` and `frontend::prelude` are the
+preludes of the whole compiler, which the harness uses.
+
+**Tests.** A crate's unit tests use only that crate and those below. A test that
+needs a program or a checker is in the lowest crate that has one
+(`crates/submilli-tsc-program/src/program/{store,binder}_tests.rs`,
+`crates/submilli-tsc-checker/src/program/{names,publish,modulespecifiers}_tests.rs`);
+a test that reads private state of its module stays there and publishes a parse
+with `ast::publish_parse` instead of loading a program. Fixtures that tests of a
+crate above use are behind that crate's `test-support` feature, which only
+`[dev-dependencies]` turn on.
+
+**Code generation.** A call into a lower crate inlines only when the callee is
+`#[inline]` or generic. The node-list iterator (`NodeSliceIter`, `IntoIterator
+for NodeSlice`) is `#[inline]` for that, and two attributes and one
+out-of-line helper keep the binder's and parser's recursion frames at the
+base's, which the crates' own codegen units moved (`bind_each_child`,
+`parse_name_of_parameter`, `Binder::method_excludes`; D-064).
 
 ## Ownership model
 
@@ -113,9 +159,10 @@ reason nothing stored in `Program` borrows its `Ast`. While a program loads,
 load returns, and a `Program` reads `self.ast`. A `Program` is not `Send`: the
 whole of a compilation stays on its thread.
 
-`Program` is in `frontend::compiler` and names `crate::program` and
-`crate::modulespecifiers::host`, the two modules that read it, so the three go in
-one crate at the split, or the shared types move (ARC-007).
+`Program` is in `frontend::compiler` of the program crate, with `program` and
+`modulespecifiers::host`, the two modules that read it. The checker pool and the
+diagnostics pipeline, which make and read a checker, are the checker crate's
+`program` (ARC-007).
 
 The Go `Program` methods that read a node are free functions in `program.rs`,
 with the program first (`get_resolved_module(program, file, name, mode)`), where

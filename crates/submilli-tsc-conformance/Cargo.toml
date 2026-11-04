@@ -1,0 +1,39 @@
+# The dev conformance harness: the Rust port of the pinned typescript-go
+# baseline tests (the corpus runner, the unit suites and the project checks),
+# the soak test and the multi-program tests, with the baseline writers they
+# share (src/lib.rs). Nothing of it ships.
+[package]
+name = "submilli-tsc-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+submilli-tsc = { path = "../submilli-tsc" }
+
+[lints]
+workspace = true
+
+# The baseline tests. `test = false` keeps them out of `cargo test
+# --workspace`; run them with `--test baselines`. They need the pinned
+# TypeScript checkout (`TS_PIN_DIR`, see `tests/baselines/support/baseline.rs`).
+[[test]]
+name = "baselines"
+path = "tests/baselines/main.rs"
+test = false
+
+# ARC-005: compiles corpus configurations in one process and watches memory.
+# It runs in the `soak` stage of `scripts/check.sh`, alone in its process.
+[[test]]
+name = "soak"
+path = "tests/soak.rs"
+test = false
+harness = false
+
+[dev-dependencies]
+# `tests/program_drop.rs` and `tests/soak.rs` count the live heap; a counting
+# allocator needs `unsafe`, which this workspace forbids, so they take dhat's.
+dhat = "=0.3.3"
+rustc-hash = "=2.1.2"
+indexmap = "=2.14.0"

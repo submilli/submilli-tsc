@@ -13,7 +13,7 @@ Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 
   [microsoft/TypeScript](https://github.com/microsoft/TypeScript) and
   [microsoft/typescript-go](https://github.com/microsoft/typescript-go). We changed it: it is
   rewritten in Rust. [docs/upstream.md](docs/upstream.md) records the upstream revision.
-- The lib files (`crates/submilli-tsc/libs`) are copied from TypeScript without change.
+- The lib files (`crates/submilli-tsc-core/libs`) are copied from TypeScript without change.
 
 - The AST schema (`tools/ts_ast_codegen/spec`) is copied from TypeScript, with edits for the Rust
   code generator ([PROVENANCE.md](tools/ts_ast_codegen/spec/PROVENANCE.md)).
@@ -25,7 +25,7 @@ of TypeScript: [licenses/TypeScript-NOTICE.txt](licenses/TypeScript-NOTICE.txt).
 
 Copyright (c) 2009 The Go Authors. Licensed under the BSD 3-Clause License.
 
-`crates/submilli-tsc/src/gostd` ports parts of the Go standard library that the compiler uses.
+`crates/submilli-tsc-core/src/gostd` ports parts of the Go standard library that the compiler uses.
 
 License: [licenses/Go-LICENSE.txt](licenses/Go-LICENSE.txt).
 
@@ -33,8 +33,8 @@ License: [licenses/Go-LICENSE.txt](licenses/Go-LICENSE.txt).
 
 Copyright (c) Unicode, Inc. Licensed under the Unicode License v3.
 
-The tables in `crates/submilli-tsc/src/gostd/unicode_tables.rs` and
-`crates/submilli-tsc/src/gostd/strconv_isprint.rs` come from Unicode data, through the Go packages
+The tables in `crates/submilli-tsc-core/src/gostd/unicode_tables.rs` and
+`crates/submilli-tsc-core/src/gostd/strconv_isprint.rs` come from Unicode data, through the Go packages
 above.
 
 License: [licenses/Unicode-LICENSE.txt](licenses/Unicode-LICENSE.txt).

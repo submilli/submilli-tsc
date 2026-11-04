@@ -359,28 +359,50 @@ checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 name = "submilli-tsc"
 version = "7.0.0-dev"
 dependencies = [
- "dhat",
  "indexmap",
  "rustc-hash 2.1.2",
- "submilli-tsc-compiler",
- "submilli-tsc-util",
+ "submilli-tsc-binder",
+ "submilli-tsc-checker",
+ "submilli-tsc-core",
+ "submilli-tsc-program",
+ "submilli-tsc-syntax",
 ]
 
 [[package]]
-name = "submilli-tsc-compiler"
+name = "submilli-tsc-binder"
 version = "7.0.0-dev"
 dependencies = [
- "hashbrown",
- "indexmap",
- "memchr",
- "rustc-hash 2.1.2",
- "smallvec",
- "submilli-tsc-util",
+ "submilli-tsc-core",
+ "submilli-tsc-syntax",
  "xxhash-rust",
 ]
 
 [[package]]
-name = "submilli-tsc-util"
+name = "submilli-tsc-checker"
+version = "7.0.0-dev"
+dependencies = [
+ "memchr",
+ "rustc-hash 2.1.2",
+ "smallvec",
+ "submilli-tsc-binder",
+ "submilli-tsc-core",
+ "submilli-tsc-program",
+ "submilli-tsc-syntax",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "submilli-tsc-conformance"
+version = "7.0.0-dev"
+dependencies = [
+ "dhat",
+ "indexmap",
+ "rustc-hash 2.1.2",
+ "submilli-tsc",
+]
+
+[[package]]
+name = "submilli-tsc-core"
 version = "7.0.0-dev"
 dependencies = [
  "indexmap",
@@ -391,6 +413,31 @@ dependencies = [
  "rustc-hash 2.1.2",
  "rustix",
  "ryu-js",
+]
+
+[[package]]
+name = "submilli-tsc-program"
+version = "7.0.0-dev"
+dependencies = [
+ "hashbrown",
+ "memchr",
+ "rustc-hash 2.1.2",
+ "submilli-tsc-binder",
+ "submilli-tsc-core",
+ "submilli-tsc-syntax",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "submilli-tsc-syntax"
+version = "7.0.0-dev"
+dependencies = [
+ "indexmap",
+ "memchr",
+ "rustc-hash 2.1.2",
+ "smallvec",
+ "submilli-tsc-core",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -1,0 +1,35 @@
+//! `submilli_tsc_core`, the bottom of the compiler's crates: the syntax model
+//! (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options
+//! and the flag types that options and the crates above share (`options`,
+//! `flags`), numbers and Go strings (`jsnum`, `gostring`), the panic
+//! emulation (`panic_value`), the Go standard library pieces (`gostd`) and the
+//! file system and path layer (`frontend`: `tspath`, `vfs`, `json`, `bundled`,
+//! ...). It knows nothing of nodes, symbols or programs.
+//!
+//! A module that the crates above extend keeps its path there: the syntax
+//! crate's `core` re-exports `panic_value`, its `scanner_util` re-exports
+//! `gostring`, and each crate's `flags`, `frontend` and `prelude` re-export
+//! this crate's (`docs/architecture.md`, "Crates").
+
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_variables,
+    unused_mut,
+    clippy::pedantic,
+    clippy::all,
+    non_snake_case
+)]
+
+pub mod astdata;
+pub mod diag;
+pub mod diagnostics;
+pub mod flags;
+mod flags_macros;
+pub mod frontend;
+pub mod gostd;
+pub mod gostring;
+pub mod jsnum;
+pub mod options;
+pub mod panic_value;
+pub mod prelude;

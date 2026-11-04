@@ -1,8 +1,12 @@
 [workspace]
 members = [
+    "crates/submilli-tsc-core",
+    "crates/submilli-tsc-syntax",
+    "crates/submilli-tsc-binder",
+    "crates/submilli-tsc-program",
+    "crates/submilli-tsc-checker",
     "crates/submilli-tsc",
-    "crates/submilli-tsc/parts/compiler",
-    "crates/submilli-tsc/parts/util",
+    "crates/submilli-tsc-conformance",
     "tools/ts_ast_codegen",
     "tools/ts_diagnostics_codegen",
 ]
@@ -21,3 +25,4 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 redundant_clone = "warn"
+

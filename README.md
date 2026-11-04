@@ -53,8 +53,10 @@ The corpus floor (D-003) is the fork point's result for every configuration and 
 corpus and `scripts/conformance-compare.py` fails on a lost pass or a new failure that
 [conformance/exclusions.tsv](conformance/exclusions.tsv) does not list for a deleted feature.
 
-`crates/submilli-tsc` is the compiler, with parts crates in `crates/submilli-tsc/parts`.
-`tools/ts_ast_codegen` generates `crates/submilli-tsc/src/astdata`, and
+The compiler is a stack of crates (`docs/architecture.md`, "Crates"): `crates/submilli-tsc-core`,
+`-syntax`, `-binder`, `-program` and `-checker`, the facade `crates/submilli-tsc` with the command
+line, and the dev conformance harness `crates/submilli-tsc-conformance`.
+`tools/ts_ast_codegen` generates `crates/submilli-tsc-core/src/astdata`, and
 `tools/ts_diagnostics_codegen` generates the diagnostic catalog from the Go source.
 
 ## License

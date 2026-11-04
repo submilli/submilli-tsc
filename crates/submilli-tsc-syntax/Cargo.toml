@@ -1,0 +1,23 @@
+# The syntax tree, scanner, parser and printer (src/lib.rs says what it holds).
+[package]
+name = "submilli-tsc-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+submilli-tsc-core = { path = "../submilli-tsc-core" }
+rustc-hash = "=2.1.2"
+indexmap = "=2.14.0"
+memchr = "=2.8.2"
+smallvec = "=1.15.1"
+xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
+
+[features]
+# Test fixtures that the tests of the crates above use (`publish_built_stores`,
+# `data_chunk_of`, the symbol id counters). Only `[dev-dependencies]` turn it on.
+test-support = []
+
+[lints]
+workspace = true
