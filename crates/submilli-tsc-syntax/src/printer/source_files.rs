@@ -1,6 +1,6 @@
 //! The entry points (`emit`, `write`) and source file directives.
 
-use crate::gostd::debug::kind_string;
+use crate::debug::kind_string;
 use crate::prelude::*;
 use crate::printer::semicolon_writer::get_trailing_semicolon_deferring_writer;
 

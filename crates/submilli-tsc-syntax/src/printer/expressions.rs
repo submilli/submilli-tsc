@@ -1,6 +1,6 @@
 //! Emits expressions.
 
-use crate::gostd::debug::kind_string;
+use crate::debug::kind_string;
 use crate::prelude::*;
 
 // PORT: Go uses local `printerState`, `tokenEmitFlags`, `ListFormat`,

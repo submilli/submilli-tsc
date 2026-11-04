@@ -956,7 +956,7 @@ fn test_position_map_multiple_non_ascii() {
 
 // Go: ast/positionmap_test.go:123 TestPositionMapLoneSurrogateSentinel
 // PORT: `encode_js_string_rune` writes the port form of the lone surrogate
-// (see `scanner_util::GO_STRING_MARKER`), so `text.len()` is its port length.
+// (see `scanner_util::UNIT_MARKER`), so `text.len()` is its port length.
 #[test]
 fn test_position_map_lone_surrogate_sentinel() {
     let text = "a".to_string() + &encode_js_string_rune(0xD800) + "b";

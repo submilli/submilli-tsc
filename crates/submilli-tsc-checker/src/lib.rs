@@ -25,6 +25,6 @@ pub mod prelude;
 pub mod program;
 pub mod pseudochecker;
 
-use submilli_tsc_core::{astdata, diagnostics, gostd, jsnum};
+use submilli_tsc_core::{astdata, debug, diagnostics, gostd, jsnum};
 use submilli_tsc_program::{frontend, modulespecifiers};
 use submilli_tsc_syntax::{ast, core, printer, scanner_util};

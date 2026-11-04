@@ -1,4 +1,4 @@
-//! The flag and enum types of the checker, as `go_flags!` and `go_enum!`
+//! The flag and enum types of the checker, as `flag_set!` and `int_enum!`
 //! types. Their readers own what each flag means. It re-exports the binder
 //! crate's `flags`, so `crate::flags::` names all of them.
 
@@ -9,9 +9,9 @@
 // source at this pin (multi-line const expressions).
 
 pub use submilli_tsc_binder::flags::*;
-use submilli_tsc_core::{go_enum, go_flags};
+use submilli_tsc_core::{flag_set, int_enum};
 
-go_flags!(CheckMode, u32 {
+flag_set!(CheckMode, u32 {
     NORMAL = 0; // CheckModeNormal
     CONTEXTUAL = 1; // CheckModeContextual
     INFERENTIAL = 2; // CheckModeInferential
@@ -23,7 +23,7 @@ go_flags!(CheckMode, u32 {
     FORCE_TUPLE = 0x80; // CheckModeForceTuple
 });
 
-go_enum!(TypeSystemPropertyName, i32 {
+int_enum!(TypeSystemPropertyName, i32 {
     TYPE = 0; // TypeSystemPropertyNameType
     RESOLVED_BASE_CONSTRUCTOR_TYPE = 1; // TypeSystemPropertyNameResolvedBaseConstructorType
     DECLARED_TYPE = 2; // TypeSystemPropertyNameDeclaredType
@@ -36,14 +36,14 @@ go_enum!(TypeSystemPropertyName, i32 {
     ALIAS_TARGET = 9; // TypeSystemPropertyNameAliasTarget
 });
 
-go_enum!(WideningKind, i32 {
+int_enum!(WideningKind, i32 {
     NORMAL = 0; // WideningKindNormal
     FUNCTION_RETURN = 1; // WideningKindFunctionReturn
     GENERATOR_NEXT = 2; // WideningKindGeneratorNext
     GENERATOR_YIELD = 3; // WideningKindGeneratorYield
 });
 
-go_enum!(CachedTypeKind, i32 {
+int_enum!(CachedTypeKind, i32 {
     LITERAL_UNION_BASE_TYPE = 0; // CachedTypeKindLiteralUnionBaseType
     INDEX_TYPE = 1; // CachedTypeKindIndexType
     STRING_INDEX_TYPE = 2; // CachedTypeKindStringIndexType
@@ -63,14 +63,14 @@ go_enum!(CachedTypeKind, i32 {
     SYNTHETIC_TYPE = 17; // CachedTypeKindSyntheticType
 });
 
-go_flags!(InferenceFlags, u32 {
+flag_set!(InferenceFlags, u32 {
     NONE = 0; // InferenceFlagsNone
     NO_DEFAULT = 1; // InferenceFlagsNoDefault
     SKIPPED_GENERIC_FUNCTION = 4; // InferenceFlagsSkippedGenericFunction
     NO_CONSTRAINT_CHECKS = 8; // InferenceFlagsNoConstraintChecks
 });
 
-go_flags!(InferencePriority, i32 {
+flag_set!(InferencePriority, i32 {
     NONE = 0; // InferencePriorityNone
     NAKED_TYPE_VARIABLE = 1; // InferencePriorityNakedTypeVariable
     SPECULATIVE_TUPLE = 2; // InferencePrioritySpeculativeTuple
@@ -88,7 +88,7 @@ go_flags!(InferencePriority, i32 {
     PRIORITY_IMPLIES_COMBINATION = 416; // InferencePriorityPriorityImpliesCombination
 });
 
-go_flags!(DeclarationMeaning, u32 {
+flag_set!(DeclarationMeaning, u32 {
     GET_ACCESSOR = 1; // DeclarationMeaningGetAccessor
     SET_ACCESSOR = 2; // DeclarationMeaningSetAccessor
     PROPERTY_ASSIGNMENT = 4; // DeclarationMeaningPropertyAssignment
@@ -98,14 +98,14 @@ go_flags!(DeclarationMeaning, u32 {
     PROPERTY_ASSIGNMENT_OR_METHOD = 0xc; // DeclarationMeaningPropertyAssignmentOrMethod
 });
 
-go_enum!(DeclarationSpaces, i32 {
+int_enum!(DeclarationSpaces, i32 {
     NONE = 0; // DeclarationSpacesNone
     EXPORT_VALUE = 1; // DeclarationSpacesExportValue
     EXPORT_TYPE = 2; // DeclarationSpacesExportType
     EXPORT_NAMESPACE = 4; // DeclarationSpacesExportNamespace
 });
 
-go_enum!(IntrinsicTypeKind, i32 {
+int_enum!(IntrinsicTypeKind, i32 {
     UNKNOWN = 0; // IntrinsicTypeKindUnknown
     UPPERCASE = 1; // IntrinsicTypeKindUppercase
     LOWERCASE = 2; // IntrinsicTypeKindLowercase
@@ -114,20 +114,20 @@ go_enum!(IntrinsicTypeKind, i32 {
     NO_INFER = 5; // IntrinsicTypeKindNoInfer
 });
 
-go_flags!(MappedTypeModifiers, u32 {
+flag_set!(MappedTypeModifiers, u32 {
     INCLUDE_READONLY = 1; // MappedTypeModifiersIncludeReadonly
     EXCLUDE_READONLY = 2; // MappedTypeModifiersExcludeReadonly
     INCLUDE_OPTIONAL = 4; // MappedTypeModifiersIncludeOptional
     EXCLUDE_OPTIONAL = 8; // MappedTypeModifiersExcludeOptional
 });
 
-go_enum!(MappedTypeNameTypeKind, i32 {
+int_enum!(MappedTypeNameTypeKind, i32 {
     NONE = 0; // MappedTypeNameTypeKindNone
     FILTERING = 1; // MappedTypeNameTypeKindFiltering
     REMAPPING = 2; // MappedTypeNameTypeKindRemapping
 });
 
-go_enum!(ReferenceHint, i32 {
+int_enum!(ReferenceHint, i32 {
     IDENTIFIER = 1; // ReferenceHintIdentifier
     PROPERTY = 2; // ReferenceHintProperty
     EXPORT_ASSIGNMENT = 3; // ReferenceHintExportAssignment
@@ -135,7 +135,7 @@ go_enum!(ReferenceHint, i32 {
     EXPORT_SPECIFIER = 6; // ReferenceHintExportSpecifier
 });
 
-go_flags!(TypeFacts, u32 {
+flag_set!(TypeFacts, u32 {
     NONE = 0; // TypeFactsNone
     TYPEOF_EQ_STRING = 1; // TypeFactsTypeofEQString
     TYPEOF_EQ_NUMBER = 2; // TypeFactsTypeofEQNumber
@@ -214,7 +214,7 @@ go_flags!(TypeFacts, u32 {
     AND_FACTS_MASK = 0x7ffdfbf; // TypeFactsAndFactsMask
 });
 
-go_flags!(IterationUse, u32 {
+flag_set!(IterationUse, u32 {
     ALLOWS_SYNC_ITERABLES_FLAG = 1; // IterationUseAllowsSyncIterablesFlag
     ALLOWS_ASYNC_ITERABLES_FLAG = 2; // IterationUseAllowsAsyncIterablesFlag
     ALLOWS_STRING_INPUT_FLAG = 4; // IterationUseAllowsStringInputFlag
@@ -235,48 +235,48 @@ go_flags!(IterationUse, u32 {
     CACHE_FLAGS = 0xb; // IterationUseCacheFlags
 });
 
-go_enum!(IterationTypeKind, i32 {
+int_enum!(IterationTypeKind, i32 {
     YIELD = 0; // IterationTypeKindYield
     RETURN = 1; // IterationTypeKindReturn
     NEXT = 2; // IterationTypeKindNext
 });
 
-go_flags!(UnusedKind, i32 {
+flag_set!(UnusedKind, i32 {
     LOCAL = 0; // UnusedKindLocal
     PARAMETER = 1; // UnusedKindParameter
 });
 
-go_flags!(PredicateSemantics, u32 {
+flag_set!(PredicateSemantics, u32 {
     NONE = 0; // PredicateSemanticsNone
     ALWAYS = 1; // PredicateSemanticsAlways
     NEVER = 2; // PredicateSemanticsNever
     SOMETIMES = 3; // PredicateSemanticsSometimes
 });
 
-go_enum!(UnionReduction, i32 {
+int_enum!(UnionReduction, i32 {
     NONE = 0; // UnionReductionNone
     LITERAL = 1; // UnionReductionLiteral
     SUBTYPE = 2; // UnionReductionSubtype
 });
 
-go_flags!(IntersectionFlags, u32 {
+flag_set!(IntersectionFlags, u32 {
     NONE = 0; // IntersectionFlagsNone
     NO_SUPERTYPE_REDUCTION = 1; // IntersectionFlagsNoSupertypeReduction
     NO_CONSTRAINT_REDUCTION = 2; // IntersectionFlagsNoConstraintReduction
 });
 
-go_enum!(SignatureKind, i32 {
+int_enum!(SignatureKind, i32 {
     CALL = 0; // SignatureKindCall
     CONSTRUCT = 1; // SignatureKindConstruct
 });
 
-go_enum!(MemberOverrideStatus, i32 {
+int_enum!(MemberOverrideStatus, i32 {
     NONE = 0; // MemberOverrideStatusNone
     NEEDS_OVERRIDE = 1; // MemberOverrideStatusNeedsOverride
     HAS_INVALID_OVERRIDE = 2; // MemberOverrideStatusHasInvalidOverride
 });
 
-go_flags!(ContextFlags, u32 {
+flag_set!(ContextFlags, u32 {
     NONE = 0; // ContextFlagsNone
     SIGNATURE = 1; // ContextFlagsSignature
     NO_CONSTRAINTS = 2; // ContextFlagsNoConstraints
@@ -284,7 +284,7 @@ go_flags!(ContextFlags, u32 {
     SKIP_BINDING_PATTERNS = 8; // ContextFlagsSkipBindingPatterns
 });
 
-go_flags!(TypeFormatFlags, u32 {
+flag_set!(TypeFormatFlags, u32 {
     NONE = 0; // TypeFormatFlagsNone
     NO_TRUNCATION = 1; // TypeFormatFlagsNoTruncation
     WRITE_ARRAY_AS_GENERIC_TYPE = 2; // TypeFormatFlagsWriteArrayAsGenericType
@@ -312,7 +312,7 @@ go_flags!(TypeFormatFlags, u32 {
     IN_TYPE_ALIAS = 0x800000; // TypeFormatFlagsInTypeAlias
 });
 
-go_flags!(SymbolFormatFlags, u32 {
+flag_set!(SymbolFormatFlags, u32 {
     NONE = 0; // SymbolFormatFlagsNone
     WRITE_TYPE_PARAMETERS_OR_ARGUMENTS = 1; // SymbolFormatFlagsWriteTypeParametersOrArguments
     USE_ONLY_EXTERNAL_ALIASING = 2; // SymbolFormatFlagsUseOnlyExternalAliasing
@@ -322,12 +322,12 @@ go_flags!(SymbolFormatFlags, u32 {
     DO_NOT_INCLUDE_SYMBOL_CHAIN = 0x20; // SymbolFormatFlagsDoNotIncludeSymbolChain
 });
 
-go_enum!(MembersOrExportsResolutionKind, i64 {
+int_enum!(MembersOrExportsResolutionKind, i64 {
     RESOLVED_EXPORTS = 0; // MembersOrExportsResolutionKindResolvedExports
     RESOLVED_MEMBERS = 1; // MembersOrExportsResolutionKindResolvedMembers
 });
 
-go_flags!(VarianceFlags, u32 {
+flag_set!(VarianceFlags, u32 {
     INVARIANT = 0; // VarianceFlagsInvariant
     COVARIANT = 1; // VarianceFlagsCovariant
     CONTRAVARIANT = 2; // VarianceFlagsContravariant
@@ -339,7 +339,7 @@ go_flags!(VarianceFlags, u32 {
     ALLOWS_STRUCTURAL_FALLBACK = 0x18; // VarianceFlagsAllowsStructuralFallback
 });
 
-go_flags!(AccessFlags, u32 {
+flag_set!(AccessFlags, u32 {
     NONE = 0; // AccessFlagsNone
     INCLUDE_UNDEFINED = 1; // AccessFlagsIncludeUndefined
     NO_INDEX_SIGNATURES = 2; // AccessFlagsNoIndexSignatures
@@ -353,7 +353,7 @@ go_flags!(AccessFlags, u32 {
     PERSISTENT = 1; // AccessFlagsPersistent
 });
 
-go_flags!(NodeCheckFlags, u32 {
+flag_set!(NodeCheckFlags, u32 {
     NONE = 0; // NodeCheckFlagsNone
     TYPE_CHECKED = 1; // NodeCheckFlagsTypeChecked
     CONTEXT_CHECKED = 0x40; // NodeCheckFlagsContextChecked
@@ -364,7 +364,7 @@ go_flags!(NodeCheckFlags, u32 {
     INITIALIZER_IS_UNDEFINED_COMPUTED = 0x2000000; // NodeCheckFlagsInitializerIsUndefinedComputed
 });
 
-go_flags!(TypeFlags, u32 {
+flag_set!(TypeFlags, u32 {
     NONE = 0; // TypeFlagsNone
     ANY = 1; // TypeFlagsAny
     UNKNOWN = 2; // TypeFlagsUnknown
@@ -440,7 +440,7 @@ go_flags!(TypeFlags, u32 {
     NOT_PRIMITIVE_UNION = 0x11140013; // TypeFlagsNotPrimitiveUnion
 });
 
-go_flags!(ObjectFlags, u32 {
+flag_set!(ObjectFlags, u32 {
     NONE = 0; // ObjectFlagsNone
     CLASS = 1; // ObjectFlagsClass
     INTERFACE = 2; // ObjectFlagsInterface
@@ -489,7 +489,7 @@ go_flags!(ObjectFlags, u32 {
     IS_CONSTRAINED_TYPE_VARIABLE = 0x8000000; // ObjectFlagsIsConstrainedTypeVariable
 });
 
-go_flags!(ElementFlags, u32 {
+flag_set!(ElementFlags, u32 {
     NONE = 0; // ElementFlagsNone
     REQUIRED = 1; // ElementFlagsRequired
     OPTIONAL = 2; // ElementFlagsOptional
@@ -501,14 +501,14 @@ go_flags!(ElementFlags, u32 {
     NON_REST = 0xb; // ElementFlagsNonRest
 });
 
-go_flags!(IndexFlags, u32 {
+flag_set!(IndexFlags, u32 {
     NONE = 0; // IndexFlagsNone
     STRINGS_ONLY = 1; // IndexFlagsStringsOnly
     NO_INDEX_SIGNATURES = 2; // IndexFlagsNoIndexSignatures
     NO_REDUCIBLE_CHECK = 4; // IndexFlagsNoReducibleCheck
 });
 
-go_flags!(SignatureFlags, u32 {
+flag_set!(SignatureFlags, u32 {
     NONE = 0; // SignatureFlagsNone
     HAS_REST_PARAMETER = 1; // SignatureFlagsHasRestParameter
     HAS_LITERAL_TYPES = 2; // SignatureFlagsHasLiteralTypes
@@ -522,21 +522,21 @@ go_flags!(SignatureFlags, u32 {
     CALL_CHAIN_FLAGS = 0x30; // SignatureFlagsCallChainFlags
 });
 
-go_enum!(TypePredicateKind, i32 {
+int_enum!(TypePredicateKind, i32 {
     THIS = 0; // TypePredicateKindThis
     IDENTIFIER = 1; // TypePredicateKindIdentifier
     ASSERTS_THIS = 2; // TypePredicateKindAssertsThis
     ASSERTS_IDENTIFIER = 3; // TypePredicateKindAssertsIdentifier
 });
 
-go_enum!(Ternary, i8 {
+int_enum!(Ternary, i8 {
     FALSE = 0; // TernaryFalse
     UNKNOWN = 1; // TernaryUnknown
     MAYBE = 3; // TernaryMaybe
     TRUE = -1; // TernaryTrue
 });
 
-go_flags!(SignatureCheckMode, u32 {
+flag_set!(SignatureCheckMode, u32 {
     NONE = 0; // SignatureCheckModeNone
     BIVARIANT_CALLBACK = 1; // SignatureCheckModeBivariantCallback
     STRICT_CALLBACK = 2; // SignatureCheckModeStrictCallback
@@ -546,32 +546,32 @@ go_flags!(SignatureCheckMode, u32 {
     CALLBACK = 3; // SignatureCheckModeCallback
 });
 
-go_flags!(MinArgumentCountFlags, u32 {
+flag_set!(MinArgumentCountFlags, u32 {
     NONE = 0; // MinArgumentCountFlagsNone
     VOID_IS_NON_OPTIONAL = 2; // MinArgumentCountFlagsVoidIsNonOptional
 });
 
-go_flags!(IntersectionState, u32 {
+flag_set!(IntersectionState, u32 {
     NONE = 0; // IntersectionStateNone
     SOURCE = 1; // IntersectionStateSource
     TARGET = 2; // IntersectionStateTarget
 });
 
-go_flags!(RecursionFlags, u32 {
+flag_set!(RecursionFlags, u32 {
     NONE = 0; // RecursionFlagsNone
     SOURCE = 1; // RecursionFlagsSource
     TARGET = 2; // RecursionFlagsTarget
     BOTH = 3; // RecursionFlagsBoth
 });
 
-go_flags!(ExpandingFlags, u8 {
+flag_set!(ExpandingFlags, u8 {
     NONE = 0; // ExpandingFlagsNone
     SOURCE = 1; // ExpandingFlagsSource
     TARGET = 2; // ExpandingFlagsTarget
     BOTH = 3; // ExpandingFlagsBoth
 });
 
-go_flags!(RelationComparisonResult, u32 {
+flag_set!(RelationComparisonResult, u32 {
     NONE = 0; // RelationComparisonResultNone
     SUCCEEDED = 1; // RelationComparisonResultSucceeded
     FAILED = 2; // RelationComparisonResultFailed
@@ -582,20 +582,20 @@ go_flags!(RelationComparisonResult, u32 {
     OVERFLOW = 0x20; // RelationComparisonResultOverflow
 });
 
-go_enum!(TypeMapperKind, i32 {
+int_enum!(TypeMapperKind, i32 {
     UNKNOWN = 0; // TypeMapperKindUnknown
     SIMPLE = 1; // TypeMapperKindSimple
     ARRAY = 2; // TypeMapperKindArray
     MERGED = 3; // TypeMapperKindMerged
 });
 
-go_enum!(AssignmentKind, i32 {
+int_enum!(AssignmentKind, i32 {
     NONE = 0; // AssignmentKindNone
     DEFINITE = 1; // AssignmentKindDefinite
     COMPOUND = 2; // AssignmentKindCompound
 });
 
-go_enum!(PropertyNameNodeKind, i64 {
+int_enum!(PropertyNameNodeKind, i64 {
     IDENTIFIER = 0; // PropertyNameNodeKindIdentifier
     NUMERIC_LITERAL = 1; // PropertyNameNodeKindNumericLiteral
     STRING_LITERAL = 2; // PropertyNameNodeKindStringLiteral

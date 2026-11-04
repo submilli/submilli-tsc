@@ -378,7 +378,7 @@ impl<'a> Binder<'a> {
 // PORT: Go puts `ast.GetSymbolId(containingClassSymbol)`, a lazy global id,
 // in the name. Here the number is the key of the class node
 // (`private_name_key`), so the binder and the checker give the class the
-// same names, and `go_symbol_name` puts the Go id back where Go shows
+// same names, and `symbol_name_with_class_id` puts the Go id back where Go shows
 // `symbol.Name`: the API and the node builder
 // (`create_access_from_symbol_chain`). The binder notes the class
 // (`FileBindData::private_name_classes`), and `program::bind_all` gives it
@@ -463,15 +463,19 @@ pub fn get_symbol_name_for_private_identifier_of_symbol(
 /// Only a symbol that a private identifier declares, in a class whose key
 /// the name holds, has such a name; a name that source text spells stays.
 #[must_use]
-pub fn go_symbol_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> String {
-    go_private_name(ast, symbols, symbol)
+pub fn symbol_name_with_class_id(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> String {
+    private_name_with_class_id(ast, symbols, symbol)
         .unwrap_or_else(|| ast.names.text(&symbols.sym(symbol).name).to_string())
 }
 
-/// `go_symbol_name` for a private identifier name only: None when the name
+/// `symbol_name_with_class_id` for a private identifier name only: None when the name
 /// of `symbol` holds no class key, so the caller keeps the name it has.
 #[must_use]
-pub fn go_private_name(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> Option<String> {
+pub fn private_name_with_class_id(
+    ast: &Ast,
+    symbols: &SymbolArena,
+    symbol: SymbolId,
+) -> Option<String> {
     let s = symbols.sym(symbol);
     if !s.name.is_internal() {
         return None;

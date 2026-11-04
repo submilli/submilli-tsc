@@ -80,12 +80,12 @@ pub const PROPERTY_LIKE_PARSE_CALLBACK_PARAMETER: PropertyLikeParse = 1 << 2;
 /// Go `s[i:]` on a byte offset.
 // PORT: Go strings are bytes, so `s[i:]` can split a UTF-8 sequence. Rust
 // `&str` slicing panics there. `s` is whitespace, which has no port form unit
-// (see `scanner_util::GO_STRING_MARKER`), so the split bytes become invalid
+// (see `scanner_util::UNIT_MARKER`), so the split bytes become invalid
 // byte units, the Go bytes: a new text. Otherwise it is a slice of `s`.
 fn byte_suffix(s: &str, i: usize) -> Cow<'_, str> {
     match s.get(i..) {
         Some(t) => Cow::Borrowed(t),
-        None => Cow::Owned(crate::scanner_util::go_string_from_bytes(
+        None => Cow::Owned(crate::scanner_util::port_form_from_bytes(
             s.as_bytes()[i..].to_vec(),
         )),
     }
@@ -119,7 +119,7 @@ fn trim_part_end(part: &mut Cow<'_, str>, f: fn(char) -> bool) {
 // PORT: Go cuts 2 bytes. Before a `*/` they are 2 ASCII bytes. An
 // unterminated comment runs to the end of the file and can end in any char,
 // so the cut can split a char or a unit of the port form (see
-// `scanner_util::GO_STRING_MARKER`). Go keeps the bytes of that char before
+// `scanner_util::UNIT_MARKER`). Go keeps the bytes of that char before
 // the cut, and its scanner reads each one as a RuneError of size 1. Then the
 // offset is the start of the split char.
 // PERF: this runs for every JSDoc comment. A closed comment ends in `*/`,
@@ -134,15 +134,15 @@ fn jsdoc_text_cut(text: &str, end: usize) -> (usize, Vec<u8>) {
     let mut cut = end;
     let mut drop = 2;
     loop {
-        let (unit, size) = crate::scanner_util::go_unit_before(text, cut);
+        let (unit, size) = crate::scanner_util::unit_before(text, cut);
         cut -= size;
-        let len = unit.go_len();
+        let len = unit.byte_len();
         if len == drop {
             return (cut, Vec::new());
         }
         if len > drop {
             let mut kept = Vec::new();
-            unit.push_go_bytes(&mut kept);
+            unit.push_bytes(&mut kept);
             kept.truncate(len - drop);
             return (cut, kept);
         }
@@ -368,7 +368,7 @@ impl<'a> Parser<'a> {
         let save_parsing_contexts = self.parsing_contexts;
         let save_scanner_state = self.scanner.mark();
         // Not in Go (parsefast2): `set_text` clears it.
-        let save_text_has_no_go_string_marker = self.scanner.text_has_no_go_string_marker;
+        let save_text_has_no_unit_marker = self.scanner.text_has_no_unit_marker;
         // Go: jsdoc.go:153 Mark saves the `commentDirectives` slice header,
         // SetText (jsdoc.go:164, scanner.go:400) starts a nil slice, so the
         // JSDoc scan appends to a new array, and Rewind (jsdoc.go:181) gives
@@ -401,7 +401,7 @@ impl<'a> Parser<'a> {
             self.jsdoc_tail_first = cut as i32 + INVALID_BYTE_UNIT_LEN;
             let text = || {
                 let mut text = save_source_text[..cut].to_string();
-                text.push_str(&crate::scanner_util::go_string_from_bytes(kept));
+                text.push_str(&crate::scanner_util::port_form_from_bytes(kept));
                 text
             };
             // Only an unterminated comment, which ends the file, has a tail,
@@ -412,7 +412,7 @@ impl<'a> Parser<'a> {
         // A cut of the text with no kept tail is a prefix of the text; a
         // tail holds invalid byte units, which are markers.
         self.scanner
-            .set_text_has_no_go_string_marker(cut_has_no_tail && save_text_has_no_go_string_marker);
+            .set_text_has_no_unit_marker(cut_has_no_tail && save_text_has_no_unit_marker);
         // +3 for leading `/**`
         self.scanner.reset_pos(start + 3);
         self.set_context_flags(NodeFlags::JS_DOC, true);
@@ -429,7 +429,7 @@ impl<'a> Parser<'a> {
         self.source_text = save_source_text;
         self.scanner.set_text(self.source_text);
         self.scanner
-            .set_text_has_no_go_string_marker(save_text_has_no_go_string_marker);
+            .set_text_has_no_unit_marker(save_text_has_no_unit_marker);
         self.parsing_contexts = save_parsing_contexts;
         self.context_flags = save_context_flags;
         self.scanner.comment_directives = save_comment_directives;
@@ -2188,7 +2188,7 @@ mod tests {
     use crate::frontend::parser::{ParsedSourceFile, SourceFileParseOptions, parse_source_file};
     use crate::frontend::prelude::*;
     use crate::frontend::tspath::Path;
-    use crate::scanner_util::go_string_from_bytes;
+    use crate::scanner_util::port_form_from_bytes;
     use std::cell::Cell;
 
     thread_local! {
@@ -2340,7 +2340,7 @@ mod tests {
         assert_eq!(jsdoc_text_cut(text, text.len()), (4, vec![0xE6]));
         // The invalid byte FF and `y` (1 Go byte each, 8 port bytes): the cut
         // is at the unit, with nothing kept.
-        let text = go_string_from_bytes(b"/** \xFFy".to_vec());
+        let text = port_form_from_bytes(b"/** \xFFy".to_vec());
         let (cut, kept) = jsdoc_text_cut(&text, text.len());
         assert_eq!((cut, kept.capacity()), (4, 0));
     }

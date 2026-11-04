@@ -1,4 +1,4 @@
-//! Go: `internal/debug/debug_test.go`, run on `submilli_tsc::gostd::debug`.
+//! Go: `internal/debug/debug_test.go`, run on `submilli_tsc::debug`.
 //!
 //! PORT: Go `debug.Assert(cond, msg...)` is the `go_assert!` macro, and a Go
 //! panic value is the `PanicValue` payload's message. Go `FailBadSyntaxKind`
@@ -11,8 +11,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use submilli_tsc::astdata::SyntaxKind;
 use submilli_tsc::core::PanicValue;
+use submilli_tsc::debug;
 use submilli_tsc::go_assert;
-use submilli_tsc::gostd::debug;
 
 // Go: internal/testutil/testutil.go:14 AssertPanics
 fn assert_panics(f: impl FnOnce(), expected: &str) {

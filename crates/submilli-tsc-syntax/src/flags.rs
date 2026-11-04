@@ -1,5 +1,5 @@
 //! The flag and enum types of the AST, the scanner, the parser and the
-//! symbol and flow data that the binder fills, as `go_flags!` and `go_enum!`
+//! symbol and flow data that the binder fills, as `flag_set!` and `int_enum!`
 //! types. Their readers own what each flag means. It re-exports the core
 //! crate's `flags`, so `crate::flags::` names both.
 
@@ -10,9 +10,9 @@
 // source at this pin (multi-line const expressions).
 
 pub use submilli_tsc_core::flags::*;
-use submilli_tsc_core::{go_enum, go_flags};
+use submilli_tsc_core::{flag_set, int_enum};
 
-go_flags!(CheckFlags, u32 {
+flag_set!(CheckFlags, u32 {
     NONE = 0; // CheckFlagsNone
     INSTANTIATED = 1; // CheckFlagsInstantiated
     SYNTHETIC_PROPERTY = 2; // CheckFlagsSyntheticProperty
@@ -46,7 +46,7 @@ go_flags!(CheckFlags, u32 {
     PARTIAL = 0x30; // CheckFlagsPartial
 });
 
-go_flags!(FlowFlags, u32 {
+flag_set!(FlowFlags, u32 {
     UNREACHABLE = 1; // FlowFlagsUnreachable
     START = 2; // FlowFlagsStart
     BRANCH_LABEL = 4; // FlowFlagsBranchLabel
@@ -64,7 +64,7 @@ go_flags!(FlowFlags, u32 {
     CONDITION = 0x60; // FlowFlagsCondition
 });
 
-go_flags!(FunctionFlags, u32 {
+flag_set!(FunctionFlags, u32 {
     NORMAL = 0; // FunctionFlagsNormal
     GENERATOR = 1; // FunctionFlagsGenerator
     ASYNC = 2; // FunctionFlagsAsync
@@ -72,7 +72,7 @@ go_flags!(FunctionFlags, u32 {
     ASYNC_GENERATOR = 3; // FunctionFlagsAsyncGenerator
 });
 
-go_flags!(ModifierFlags, u32 {
+flag_set!(ModifierFlags, u32 {
     NONE = 0; // ModifierFlagsNone
     PUBLIC = 1; // ModifierFlagsPublic
     PRIVATE = 2; // ModifierFlagsPrivate
@@ -113,7 +113,7 @@ go_flags!(ModifierFlags, u32 {
     MODIFIER = 0x17fff; // ModifierFlagsModifier
 });
 
-go_flags!(NodeFlags, u32 {
+flag_set!(NodeFlags, u32 {
     NONE = 0; // NodeFlagsNone
     LET = 1; // NodeFlagsLet
     CONST = 2; // NodeFlagsConst
@@ -155,7 +155,7 @@ go_flags!(NodeFlags, u32 {
     NESTED_NAMESPACE = 0x20; // NodeFlagsNestedNamespace
 });
 
-go_flags!(SubtreeFacts, u32 {
+flag_set!(SubtreeFacts, u32 {
     SUBTREE_CONTAINS_TYPE_SCRIPT = 1; // SubtreeContainsTypeScript
     SUBTREE_CONTAINS_USING = 8; // SubtreeContainsUsing
     SUBTREE_CONTAINS_CLASS_STATIC_BLOCKS = 0x10; // SubtreeContainsClassStaticBlocks
@@ -182,7 +182,7 @@ go_flags!(SubtreeFacts, u32 {
     NONE = 0; // SubtreeFactsNone
 });
 
-go_flags!(SymbolFlags, u32 {
+flag_set!(SymbolFlags, u32 {
     NONE = 0; // SymbolFlagsNone
     FUNCTION_SCOPED_VARIABLE = 1; // SymbolFlagsFunctionScopedVariable
     BLOCK_SCOPED_VARIABLE = 2; // SymbolFlagsBlockScopedVariable
@@ -250,7 +250,7 @@ go_flags!(SymbolFlags, u32 {
     LATE_BINDING_CONTAINER = 0x1870; // SymbolFlagsLateBindingContainer
 });
 
-go_flags!(TokenFlags, i32 {
+flag_set!(TokenFlags, i32 {
     NONE = 0; // TokenFlagsNone
     PRECEDING_LINE_BREAK = 1; // TokenFlagsPrecedingLineBreak
     PRECEDING_JS_DOC_COMMENT = 2; // TokenFlagsPrecedingJSDocComment
@@ -280,7 +280,7 @@ go_flags!(TokenFlags, i32 {
     IS_INVALID = 26656; // TokenFlagsIsInvalid
 });
 
-go_flags!(OuterExpressionKinds, u16 {
+flag_set!(OuterExpressionKinds, u16 {
     OEK_PARENTHESES = 1; // OEKParentheses
     OEK_TYPE_ASSERTIONS = 2; // OEKTypeAssertions
     OEK_NON_NULL_ASSERTIONS = 4; // OEKNonNullAssertions
@@ -291,18 +291,18 @@ go_flags!(OuterExpressionKinds, u16 {
     OEK_COMMA = 0x100; // OEKComma
 });
 
-go_enum!(FindAncestorResult, i32 {
+int_enum!(FindAncestorResult, i32 {
     FIND_ANCESTOR_FALSE = 0; // FindAncestorFalse
     FIND_ANCESTOR_TRUE = 1; // FindAncestorTrue
     FIND_ANCESTOR_QUIT = 2; // FindAncestorQuit
 });
 
-go_enum!(JSDeclarationKind, i64 {
+int_enum!(JSDeclarationKind, i64 {
     NONE = 0; // JSDeclarationKindNone
     PROPERTY = 4; // JSDeclarationKindProperty
 });
 
-go_flags!(SemanticMeaning, i32 {
+flag_set!(SemanticMeaning, i32 {
     NONE = 0; // SemanticMeaningNone
     VALUE = 1; // SemanticMeaningValue
     TYPE = 2; // SemanticMeaningType
@@ -310,26 +310,26 @@ go_flags!(SemanticMeaning, i32 {
     ALL = 7; // SemanticMeaningAll
 });
 
-go_enum!(ModuleInstanceState, i32 {
+int_enum!(ModuleInstanceState, i32 {
     UNKNOWN = 0; // ModuleInstanceStateUnknown
     NON_INSTANTIATED = 1; // ModuleInstanceStateNonInstantiated
     INSTANTIATED = 2; // ModuleInstanceStateInstantiated
     CONST_ENUM_ONLY = 3; // ModuleInstanceStateConstEnumOnly
 });
 
-go_enum!(AccessKind, i32 {
+int_enum!(AccessKind, i32 {
     READ = 0; // AccessKindRead
     WRITE = 1; // AccessKindWrite
     READ_WRITE = 2; // AccessKindReadWrite
 });
 
-go_enum!(CommentDirectiveKind, i32 {
+int_enum!(CommentDirectiveKind, i32 {
     UNKNOWN = 0; // CommentDirectiveKindUnknown
     EXPECT_ERROR = 1; // CommentDirectiveKindExpectError
     IGNORE = 2; // CommentDirectiveKindIgnore
 });
 
-go_enum!(OperatorPrecedence, i64 {
+int_enum!(OperatorPrecedence, i64 {
     COMMA = 0; // OperatorPrecedenceComma
     SPREAD = 1; // OperatorPrecedenceSpread
     YIELD = 2; // OperatorPrecedenceYield
@@ -360,13 +360,13 @@ go_enum!(OperatorPrecedence, i64 {
     INVALID = -1; // OperatorPrecedenceInvalid
 });
 
-go_flags!(OperatorPrecedenceFlags, i64 {
+flag_set!(OperatorPrecedenceFlags, i64 {
     NONE = 0; // OperatorPrecedenceFlagsNone
     NEW_WITHOUT_ARGUMENTS = 1; // OperatorPrecedenceFlagsNewWithoutArguments
     OPTIONAL_CHAIN = 2; // OperatorPrecedenceFlagsOptionalChain
 });
 
-go_enum!(TypePrecedence, i32 {
+int_enum!(TypePrecedence, i32 {
     CONDITIONAL = 0; // TypePrecedenceConditional
     JS_DOC = 1; // TypePrecedenceJSDoc
     FUNCTION = 2; // TypePrecedenceFunction
@@ -379,7 +379,7 @@ go_enum!(TypePrecedence, i32 {
     HIGHEST = 7; // TypePrecedenceHighest
 });
 
-go_flags!(ParseFlags, u32 {
+flag_set!(ParseFlags, u32 {
     NONE = 0; // ParseFlagsNone
     YIELD = 1; // ParseFlagsYield
     AWAIT = 2; // ParseFlagsAwait

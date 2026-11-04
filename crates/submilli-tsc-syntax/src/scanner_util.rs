@@ -89,7 +89,7 @@ fn unicode_to_upper(ch: char) -> char {
 }
 
 /// Go `strings.EqualFold(a, b)` on the runes of two strings. Go reads each
-/// invalid byte as U+FFFD (see `go_runes`).
+/// invalid byte as U+FFFD (see `runes_of_bytes`).
 // PORT: approximates Go simple case folding with single-char lower/upper maps.
 fn equal_fold(a: &[char], b: &[char]) -> bool {
     let mut left = a.iter().copied();
@@ -232,7 +232,7 @@ pub fn unquote_string(str: &str) -> String {
 }
 
 // The Go string helpers of the core crate.
-pub use submilli_tsc_core::gostring::*;
+pub use submilli_tsc_core::byte_text::*;
 
 // ---------------------------------------------------------------------------
 // stringutil/identifier.go
@@ -340,7 +340,7 @@ pub fn to_lower_js(str: &str) -> String {
                 lower.push_to(&mut builder);
             }
         } else {
-            // PORT: keeps the U+FDD0 escape (see GO_STRING_MARKER).
+            // PORT: keeps the U+FDD0 escape (see UNIT_MARKER).
             push_js_string_rune(&mut builder, code);
         }
         if !is_unicode_case_ignorable(r) {
@@ -370,7 +370,7 @@ pub fn to_upper_js(str: &str) -> String {
         } else if let Some((_lower, upper)) = special_casing_mapping(r) {
             upper.push_to(&mut builder);
         } else {
-            // PORT: keeps the U+FDD0 escape (see GO_STRING_MARKER).
+            // PORT: keeps the U+FDD0 escape (see UNIT_MARKER).
             push_js_string_rune(&mut builder, code);
         }
         i += size;
@@ -487,7 +487,7 @@ pub fn compute_ecma_line_starts(text: &str) -> Vec<i32> {
 // UTF16Len returns the number of UTF-16 code units needed to
 // represent the given UTF-8 encoded string.
 // PORT: `s` is the port form of a Go string. Each unit counts as its Go bytes
-// do (see `GoUnit::go_utf16_len`).
+// do (see `TextUnit::utf16_len_of_bytes`).
 pub fn utf16_len(s: &str) -> i32 {
     // Fast path: scan for non-ASCII bytes. For ASCII-only strings,
     // each byte is one UTF-16 code unit, so we can return len(s) directly.
@@ -498,12 +498,12 @@ pub fn utf16_len(s: &str) -> i32 {
             let rest = &s[i..];
             let mut chars = rest.char_indices();
             while let Some((j, r)) = chars.next() {
-                if r != GO_STRING_MARKER {
+                if r != UNIT_MARKER {
                     n += r.len_utf16() as i32;
                     continue;
                 }
-                let (unit, size) = go_unit_at(rest, j);
-                n += unit.go_utf16_len() as i32;
+                let (unit, size) = unit_at(rest, j);
+                n += unit.utf16_len_of_bytes() as i32;
                 if size > r.len_utf8() {
                     // Skip the second char of the unit.
                     chars.next();
@@ -521,12 +521,12 @@ pub fn utf16_len(s: &str) -> i32 {
 /// `utf16_len` counts them. So a range inside one char counts
 /// `end - start`. `start` must be at most `end` and `s.len()`; a byte past
 /// the end of `s` also counts 1.
-// PORT: `s` is the port form (see `GO_STRING_MARKER`). An edge `k` bytes
+// PORT: `s` is the port form (see `UNIT_MARKER`). An edge `k` bytes
 // into a unit of `g` Go bytes is Go offset `min(k, g)` in the unit, as
-// `go_byte_offset` maps it. So a cut start counts the `g - k` Go bytes
+// `text_byte_offset` maps it. So a cut start counts the `g - k` Go bytes
 // that are left, and a cut end counts `k` bytes, or the whole unit when
 // `k >= g`.
-// PERF: source map ranges are mostly ASCII. `go_unit_cut_at` returns after
+// PERF: source map ranges are mostly ASCII. `unit_cut_at` returns after
 // one compare at an ASCII byte, `is_ascii` checks a word at a time, and for
 // ASCII the result is the byte length.
 pub fn utf16_len_of_range(s: &str, start: usize, end: usize) -> i32 {
@@ -534,8 +534,8 @@ pub fn utf16_len_of_range(s: &str, start: usize, end: usize) -> i32 {
     let end = end - past;
     let mut n = past;
     let mut head = start;
-    if let Some((at, unit, size)) = go_unit_cut_at(s, start) {
-        let (k, g) = (start - at, unit.go_len());
+    if let Some((at, unit, size)) = unit_cut_at(s, start) {
+        let (k, g) = (start - at, unit.byte_len());
         if end < at + size {
             // The range is inside the unit, after its first Go byte: each
             // Go byte is one RuneError.
@@ -545,9 +545,9 @@ pub fn utf16_len_of_range(s: &str, start: usize, end: usize) -> i32 {
         head = at + size;
     }
     let mut tail = end;
-    if let Some((at, unit, _)) = go_unit_cut_at(s, end) {
-        let (k, g) = (end - at, unit.go_len());
-        n += if k < g { k } else { unit.go_utf16_len() };
+    if let Some((at, unit, _)) = unit_cut_at(s, end) {
+        let (k, g) = (end - at, unit.byte_len());
+        n += if k < g { k } else { unit.utf16_len_of_bytes() };
         tail = at;
     }
     let whole = &s[head..tail];
@@ -564,8 +564,8 @@ pub fn utf16_len_of_range(s: &str, start: usize, end: usize) -> i32 {
 // closest to `name`, or `T::default()` (Go zero value) when none is close
 // enough.
 // PORT: Go `iter.Seq[T]` -> `IntoIterator`; `getName(T)` -> `FnMut(&T)`.
-// Names are port forms (see `GO_STRING_MARKER`). Go counts their bytes
-// (`go_len`) and runes (`go_runes`, where each invalid byte is U+FFFD).
+// Names are port forms (see `UNIT_MARKER`). Go counts their bytes
+// (`byte_len`) and runes (`runes_of_bytes`, where each invalid byte is U+FFFD).
 // PERF: `get_name` returns any string type (`S`), so a caller whose names are
 // already stored (such as `&'static str`) makes no `String` per candidate.
 pub fn get_spelling_suggestion<T: Clone + Default, S: AsRef<str>>(
@@ -601,7 +601,7 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
     mut compare: impl FnMut(&T, &T) -> i32,
     max_candidates: i32,
 ) -> T {
-    let rune_name: Vec<char> = go_runes(name);
+    let rune_name: Vec<char> = runes_of_bytes(name);
     let maximum_length_difference = 2i64.max((rune_name.len() as f64 * 0.34) as i64);
     let mut best_distance = (rune_name.len() as f64 * 0.4).floor() + 0.9; // If the best result is worse than this, don't bother.
     let mut best_candidate = T::default();
@@ -619,7 +619,7 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
         let candidate_name = get_name(&candidate);
         let candidate_name: &str = candidate_name.as_ref();
         // PORT: Go compares the candidate byte length with the name rune count.
-        let candidate_len = go_len(candidate_name);
+        let candidate_len = byte_len(candidate_name);
         let max_len = candidate_len.max(rune_name.len()) as i64;
         let min_len = candidate_len.min(rune_name.len()) as i64;
         if !candidate_name.is_empty() && max_len - min_len <= maximum_length_difference {
@@ -627,8 +627,8 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
                 continue;
             }
             candidate_runes.clear();
-            if contains_go_string_marker(candidate_name) {
-                candidate_runes.extend(go_runes(candidate_name));
+            if contains_unit_marker(candidate_name) {
+                candidate_runes.extend(runes_of_bytes(candidate_name));
             } else {
                 candidate_runes.extend(candidate_name.chars());
             }
@@ -657,7 +657,7 @@ fn get_spelling_suggestion_unexported<T: Clone + Default, S: AsRef<str>>(
 }
 
 // Go: core/core.go:635 GetSpellingSuggestionForStrings
-// PORT: Go `strings.Compare` compares the Go bytes (`compare_go_strings`).
+// PORT: Go `strings.Compare` compares the Go bytes (`compare_by_bytes`).
 // The port form of an invalid byte sorts by its marker bytes, so `str`
 // order can break a tie the other way.
 pub fn get_spelling_suggestion_for_strings(
@@ -668,7 +668,7 @@ pub fn get_spelling_suggestion_for_strings(
         name,
         candidates,
         |s| s.clone(),
-        |a, b| compare_go_strings(a, b) as i32,
+        |a, b| compare_by_bytes(a, b) as i32,
     )
 }
 
@@ -1500,11 +1500,11 @@ pub fn get_ecma_line_and_utf16_character_of_position(
 
 /// The Go panic of `text[i:pos]` (the slice in Go
 /// `GetECMALineAndUTF16CharacterOfPosition`) for a Go int `go_pos` (a Go
-/// byte offset, see `go_byte_offset`) past the end of `text`.
+/// byte offset, see `text_byte_offset`) past the end of `text`.
 pub fn panic_past_text(text: &str, go_pos: i64) -> ! {
-    let go_len = go_len(text);
+    let byte_len = byte_len(text);
     crate::core::go_panic(format!(
-        "runtime error: slice bounds out of range [:{go_pos}] with length {go_len}"
+        "runtime error: slice bounds out of range [:{go_pos}] with length {byte_len}"
     ))
 }
 
@@ -1540,7 +1540,7 @@ fn ecma_utf16_character_of_line_position(
     }
     let end = pos as usize;
     if end > text.len() {
-        panic_past_text(text, i64::from(go_byte_offset(text, pos)));
+        panic_past_text(text, i64::from(text_byte_offset(text, pos)));
     }
     let mut boundary = end;
     while !text.is_char_boundary(boundary) {
@@ -1692,8 +1692,8 @@ pub fn get_text_of_node_from_source_text(
     }
     // PORT: a node of a JSDoc comment that ends the file inside a char can
     // start or end inside that char (parser `jsdoc_text_cut`). Go slices the
-    // bytes there; `go_cut_slice` keeps the cut bytes as Go does.
-    let mut text = go_cut_slice(source_text, pos as usize, node.end(ast) as usize);
+    // bytes there; `cut_slice` keeps the cut bytes as Go does.
+    let mut text = cut_slice(source_text, pos as usize, node.end(ast) as usize);
     if is_js_doc_type_expression_or_child(ast, node) {
         text = Cow::Owned(normalize_js_doc_type_source_text(&text));
     }
@@ -3670,20 +3670,20 @@ mod scanner_test;
 #[cfg(test)]
 mod tests {
     use super::{
-        GoUnit, combine_surrogate_pairs, compare_go_strings, compute_ecma_line_starts,
-        contains_go_string_marker, decode_js_string_rune, encode_js_string_rune,
-        fuse_surrogate_bytes, go_byte_offset, go_has_suffix, go_len, go_map_runes, go_runes,
-        go_slice, go_string_bytes, go_string_from_bytes, go_string_from_utf8, go_to_valid_utf8,
-        go_unit_at, go_unit_before, go_unit_cut_at, go_value, go_value_from_bytes, is_line_break,
-        port_byte_offset, utf16_len, utf16_len_of_range,
-    };
-    use super::{
         LevenshteinBuffers, get_spelling_suggestion_for_strings,
         get_spelling_suggestion_with_max_candidate_count, levenshtein_with_max, unicode_to_lower,
     };
+    use super::{
+        TextUnit, byte_len, byte_slice, bytes_to_valid_utf8, combine_surrogate_pairs,
+        compare_by_bytes, compute_ecma_line_starts, contains_unit_marker, decode_js_string_rune,
+        encode_js_string_rune, fuse_surrogate_bytes, has_byte_suffix, is_line_break,
+        map_runes_of_bytes, port_byte_offset, port_form_from_bytes, port_form_from_utf8,
+        runes_of_bytes, text_byte_offset, text_bytes, unit_at, unit_before, unit_cut_at, utf16_len,
+        utf16_len_of_range, value_form, value_form_from_bytes,
+    };
 
     /// Go (WTF-8) bytes of a rune, as Go `EncodeJSStringRune` writes it.
-    fn go_bytes(ch: u32) -> Vec<u8> {
+    fn wtf8_bytes(ch: u32) -> Vec<u8> {
         if (0xD800..0xE000).contains(&ch) {
             return vec![
                 0xED,
@@ -3694,7 +3694,7 @@ mod tests {
         char::from_u32(ch).unwrap().to_string().into_bytes()
     }
 
-    // Runes near the lone surrogate escape form (see GO_STRING_MARKER).
+    // Runes near the lone surrogate escape form (see UNIT_MARKER).
     const RUNES: [u32; 10] = [
         0x61, 0xD800, 0xDBFF, 0xDC00, 0xDFFF, 0xFDD0, 0xFFFD, 0x10F800, 0x10FFFF, 0x1F600,
     ];
@@ -3728,9 +3728,9 @@ mod tests {
         for pair in values.windows(2) {
             let (a, ra) = &pair[0];
             let (b, rb) = &pair[1];
-            let ga: Vec<u8> = ra.iter().flat_map(|&r| go_bytes(r)).collect();
-            let gb: Vec<u8> = rb.iter().flat_map(|&r| go_bytes(r)).collect();
-            assert_eq!(compare_go_strings(a, b), ga.cmp(&gb), "{a:?} {b:?}");
+            let ga: Vec<u8> = ra.iter().flat_map(|&r| wtf8_bytes(r)).collect();
+            let gb: Vec<u8> = rb.iter().flat_map(|&r| wtf8_bytes(r)).collect();
+            assert_eq!(compare_by_bytes(a, b), ga.cmp(&gb), "{a:?} {b:?}");
         }
     }
 
@@ -3738,15 +3738,15 @@ mod tests {
     /// `contains` first) give the same answer, also when the lead byte 0xEF
     /// starts a char that is not the marker.
     #[test]
-    fn go_string_marker_found_in_long_and_short_text() {
+    fn unit_marker_found_in_long_and_short_text() {
         let lone = encode_js_string_rune(0xD800);
         for len in [0, 1, 254, 255, 256, 257, 300, 4096] {
             let plain = "a".repeat(len) + "\u{F000}";
-            assert!(!contains_go_string_marker(&plain), "{len}");
-            assert_eq!(go_value(&plain), plain, "{len}");
+            assert!(!contains_unit_marker(&plain), "{len}");
+            assert_eq!(value_form(&plain), plain, "{len}");
             let marked = plain.clone() + &lone;
-            assert!(contains_go_string_marker(&marked), "{len}");
-            assert!(contains_go_string_marker(&(lone.clone() + &plain)), "{len}");
+            assert!(contains_unit_marker(&marked), "{len}");
+            assert!(contains_unit_marker(&(lone.clone() + &plain)), "{len}");
         }
     }
 
@@ -3760,7 +3760,7 @@ mod tests {
     }
 
     /// Pieces of Go source bytes near the port form escapes (see
-    /// GO_STRING_MARKER): chars that look like units, invalid bytes, a
+    /// UNIT_MARKER): chars that look like units, invalid bytes, a
     /// truncated sequence and the WTF-8 bytes of a surrogate.
     const GO_PIECES: [&[u8]; 16] = [
         b"a",
@@ -3783,14 +3783,14 @@ mod tests {
 
     /// Go `core.UTF16Len` on Go bytes: each byte that is not valid UTF-8 is
     /// one RuneError, one UTF-16 unit.
-    fn go_utf16_len(bytes: &[u8]) -> i32 {
+    fn utf16_len_of_bytes(bytes: &[u8]) -> i32 {
         bytes
             .utf8_chunks()
             .map(|chunk| chunk.valid().encode_utf16().count() + chunk.invalid().len())
             .sum::<usize>() as i32
     }
 
-    fn random_go_bytes(seed: &mut u64) -> Vec<u8> {
+    fn random_byte_string(seed: &mut u64) -> Vec<u8> {
         *seed ^= *seed << 13;
         *seed ^= *seed >> 7;
         *seed ^= *seed << 17;
@@ -3806,59 +3806,62 @@ mod tests {
     // Every Go byte string has one port form that gives the same bytes back,
     // counts the same UTF-16 units and offsets, and sorts as Go.
     #[test]
-    fn go_string_port_form_is_injective() {
+    fn port_form_is_injective() {
         let mut seed = 0x51_7CC1_B727_220Au64;
         let mut values: Vec<(Vec<u8>, String)> = Vec::new();
         for _ in 0..4_000 {
-            let bytes = random_go_bytes(&mut seed);
-            let text = go_string_from_bytes(bytes.clone());
-            assert_eq!(&*go_string_bytes(&text), &bytes[..], "{text:?}");
-            assert_eq!(utf16_len(&text), go_utf16_len(&bytes), "{text:?}");
-            assert_eq!(go_byte_offset(&text, text.len() as i32), bytes.len() as i32);
+            let bytes = random_byte_string(&mut seed);
+            let text = port_form_from_bytes(bytes.clone());
+            assert_eq!(&*text_bytes(&text), &bytes[..], "{text:?}");
+            assert_eq!(utf16_len(&text), utf16_len_of_bytes(&bytes), "{text:?}");
+            assert_eq!(
+                text_byte_offset(&text, text.len() as i32),
+                bytes.len() as i32
+            );
             // Walk the units forward, check offsets and the backward read.
             let mut boundaries = vec![0usize];
             let mut i = 0;
             while i < text.len() {
-                let (unit, size) = go_unit_at(&text, i);
+                let (unit, size) = unit_at(&text, i);
                 i += size;
-                assert_eq!(go_unit_before(&text, i), (unit, size), "{text:?} at {i}");
+                assert_eq!(unit_before(&text, i), (unit, size), "{text:?} at {i}");
                 boundaries.push(i);
             }
             for &at in &boundaries {
-                let go = go_byte_offset(&text, at as i32);
+                let go = text_byte_offset(&text, at as i32);
                 assert_eq!(port_byte_offset(&text, go), at as i32, "{text:?} at {at}");
-                assert_eq!(&*go_string_bytes(&text[..at]), &bytes[..go as usize]);
+                assert_eq!(&*text_bytes(&text[..at]), &bytes[..go as usize]);
             }
             // An offset `k` bytes into a unit of `g` Go bytes is Go offset
             // `min(k, g)` in the unit, and each Go offset maps back.
             for pos in 0..=text.len() {
                 let unit_start = *boundaries.iter().rfind(|&&b| b <= pos).unwrap();
-                let base = go_byte_offset(&text, unit_start as i32) as usize;
-                let cut = go_unit_cut_at(&text, pos);
+                let base = text_byte_offset(&text, unit_start as i32) as usize;
+                let cut = unit_cut_at(&text, pos);
                 let go = if unit_start == pos {
                     assert_eq!(cut, None, "{text:?} at {pos}");
                     base
                 } else {
-                    let (unit, size) = go_unit_at(&text, unit_start);
+                    let (unit, size) = unit_at(&text, unit_start);
                     assert_eq!(cut, Some((unit_start, unit, size)), "{text:?} at {pos}");
-                    base + (pos - unit_start).min(unit.go_len())
+                    base + (pos - unit_start).min(unit.byte_len())
                 };
                 assert_eq!(
-                    go_byte_offset(&text, pos as i32),
+                    text_byte_offset(&text, pos as i32),
                     go as i32,
                     "{text:?} at {pos}"
                 );
             }
             for go in 0..=bytes.len() as i32 {
                 let pos = port_byte_offset(&text, go);
-                assert_eq!(go_byte_offset(&text, pos), go, "{text:?} at Go {go}");
+                assert_eq!(text_byte_offset(&text, pos), go, "{text:?} at Go {go}");
             }
             values.push((bytes, text));
         }
         for pair in values.windows(2) {
             let (ga, a) = &pair[0];
             let (gb, b) = &pair[1];
-            assert_eq!(compare_go_strings(a, b), ga.cmp(gb), "{a:?} {b:?}");
+            assert_eq!(compare_by_bytes(a, b), ga.cmp(gb), "{a:?} {b:?}");
             assert_eq!(a == b, ga == gb, "{a:?} {b:?}");
         }
     }
@@ -3894,7 +3897,7 @@ mod tests {
         for s in [line, text] {
             for start in 0..=s.len() {
                 for end in start..=s.len() {
-                    let go = go_utf16_len(&s.as_bytes()[start..end]);
+                    let go = utf16_len_of_bytes(&s.as_bytes()[start..end]);
                     assert_eq!(
                         utf16_len_of_range(s, start, end),
                         go,
@@ -3904,7 +3907,7 @@ mod tests {
             }
         }
         // Port forms with marker units: a range edge in a unit is Go offset
-        // `go_byte_offset` there. The texts are the srcmap1 p3 repros
+        // `text_byte_offset` there. The texts are the srcmap1 p3 repros
         // (`switch` with an invalid byte, a WTF-8 surrogate or U+FDD0 where
         // the printer writes a token) and random Go bytes.
         let mut texts: Vec<Vec<u8>> = vec![
@@ -3916,14 +3919,14 @@ mod tests {
                 .to_vec(),
         ];
         let mut seed = 0x2B99_D1E0_5A73_C4F1u64;
-        texts.extend((0..1_000).map(|_| random_go_bytes(&mut seed)));
+        texts.extend((0..1_000).map(|_| random_byte_string(&mut seed)));
         for bytes in texts {
-            let s = go_string_from_bytes(bytes.clone());
+            let s = port_form_from_bytes(bytes.clone());
             for start in 0..=s.len() {
-                let go_start = go_byte_offset(&s, start as i32) as usize;
+                let go_start = text_byte_offset(&s, start as i32) as usize;
                 for end in start..=s.len() + 1 {
-                    let go_end = go_byte_offset(&s, end as i32) as usize;
-                    let go = go_utf16_len(&bytes[go_start..go_end.min(bytes.len())])
+                    let go_end = text_byte_offset(&s, end as i32) as usize;
+                    let go = utf16_len_of_bytes(&bytes[go_start..go_end.min(bytes.len())])
                         + go_end.saturating_sub(bytes.len()) as i32;
                     assert_eq!(
                         utf16_len_of_range(&s, start, end),
@@ -3936,10 +3939,10 @@ mod tests {
         // The p3 repro split, as the printer cache counts it: `[6:7]` then
         // `[7:]` against Go `[6:7]` then `[7:]` (srcmap1 skeptic: Go source
         // column 13 on l1, tsgo 17).
-        let s = go_string_from_bytes(b"switch\xAC (e) {".to_vec());
+        let s = port_form_from_bytes(b"switch\xAC (e) {".to_vec());
         assert_eq!(
             utf16_len_of_range(&s, 0, 7) + utf16_len_of_range(&s, 7, s.len()),
-            go_utf16_len(b"switch\xAC (e) {")
+            utf16_len_of_bytes(b"switch\xAC (e) {")
         );
     }
 
@@ -3948,9 +3951,9 @@ mod tests {
     // and `decode_js_string_rune` reads both as the surrogate, as Go.
     #[test]
     fn surrogate_bytes_fuse_into_one_unit() {
-        let source = go_string_from_bytes(b"a\xED\xA0\x80\xED\xB0\x80\xEDb".to_vec());
-        let (unit, _) = go_unit_at(&source, 1);
-        assert_eq!(unit, GoUnit::InvalidByte(0xED));
+        let source = port_form_from_bytes(b"a\xED\xA0\x80\xED\xB0\x80\xEDb".to_vec());
+        let (unit, _) = unit_at(&source, 1);
+        assert_eq!(unit, TextUnit::InvalidByte(0xED));
         assert_eq!(decode_js_string_rune(&source[1..]).0, 0xD800);
         let value = fuse_surrogate_bytes(&source);
         let escaped = format!(
@@ -3960,7 +3963,7 @@ mod tests {
             &source[source.len() - 8..source.len() - 1]
         );
         assert_eq!(value, escaped);
-        assert_eq!(go_string_bytes(&value), go_string_bytes(&source));
+        assert_eq!(text_bytes(&value), text_bytes(&source));
         assert_eq!(
             combine_surrogate_pairs(&value),
             format!("a\u{10000}{}b", &source[source.len() - 8..source.len() - 1])
@@ -3975,55 +3978,58 @@ mod tests {
     // keeps real U+FFFD and U+FDD0 chars.
     #[test]
     fn to_valid_utf8_replaces_runs() {
-        let text = go_string_from_bytes(
+        let text = port_form_from_bytes(
             "a\u{FFFD}\u{FDD0}"
                 .bytes()
                 .chain(*b"\xFF\xED\xA0\x80b\x80")
                 .collect(),
         );
         assert_eq!(
-            go_to_valid_utf8(&text),
+            bytes_to_valid_utf8(&text),
             "a\u{FFFD}\u{FDD0}\u{FDD0}\u{FFFD}b\u{FFFD}"
         );
         let fused = fuse_surrogate_bytes(&text);
-        assert_eq!(go_to_valid_utf8(&fused), go_to_valid_utf8(&text));
+        assert_eq!(bytes_to_valid_utf8(&fused), bytes_to_valid_utf8(&text));
     }
 
     // Go `strings.Map` passes each invalid byte as U+FFFD and writes the
     // result. A real U+FDD0 keeps its port form.
     #[test]
     fn map_runes_maps_invalid_bytes() {
-        let text = go_string_from_bytes("A\u{FDD0}".bytes().chain(*b"\x80\xED\xA0\x80").collect());
+        let text = port_form_from_bytes("A\u{FDD0}".bytes().chain(*b"\x80\xED\xA0\x80").collect());
         let lower = |ch: char| ch.to_ascii_lowercase();
         assert_eq!(
-            go_map_runes(&text, lower),
+            map_runes_of_bytes(&text, lower),
             "a\u{FDD0}\u{FDD0}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"
         );
         let fused = fuse_surrogate_bytes(&text);
-        assert_eq!(go_map_runes(&fused, lower), go_map_runes(&text, lower));
+        assert_eq!(
+            map_runes_of_bytes(&fused, lower),
+            map_runes_of_bytes(&text, lower)
+        );
     }
 
     // Go joins, searches and slices the bytes of strings. The Go byte helpers
     // do the same on port forms, and joins give the one value form.
     #[test]
-    fn go_byte_helpers_follow_go_bytes() {
-        let value = |bytes: &[u8]| go_value_from_bytes(bytes).into_owned();
+    fn byte_helpers_follow_text_bytes() {
+        let value = |bytes: &[u8]| value_form_from_bytes(bytes).into_owned();
         // A join of invalid bytes can be a valid char or a lone surrogate.
         let joined = format!("{}{}", value(b"\xC3"), value(b"\xA9"));
-        assert_eq!(go_value(&joined), "\u{E9}");
+        assert_eq!(value_form(&joined), "\u{E9}");
         let joined = format!("{}{}", value(b"\xED"), value(b"\xA0\x80"));
-        assert_eq!(go_value(&joined), encode_js_string_rune(0xD800));
+        assert_eq!(value_form(&joined), encode_js_string_rune(0xD800));
         // A search never matches inside a unit, and can match inside a char.
         let a80 = value(b"a\x80");
-        assert!(!go_has_suffix(&a80, "\u{10F780}"));
-        assert!(go_has_suffix(&a80, &value(b"\x80")));
-        assert!(go_has_suffix("\u{E9}", &value(b"\xA9")));
-        assert_eq!(go_slice("\u{E9}", 0, 1), value(b"\xC3"));
+        assert!(!has_byte_suffix(&a80, "\u{10F780}"));
+        assert!(has_byte_suffix(&a80, &value(b"\x80")));
+        assert!(has_byte_suffix("\u{E9}", &value(b"\xA9")));
+        assert_eq!(byte_slice("\u{E9}", 0, 1), value(b"\xC3"));
         // Go `len` and `[]rune`.
         let fdd0 = value("\u{FDD0}".as_bytes());
-        assert_eq!((go_len(&a80), go_len(&fdd0)), (2, 3));
-        assert_eq!(go_runes(&a80), ['a', '\u{FFFD}']);
-        assert_eq!(go_runes(&fdd0), ['\u{FDD0}']);
+        assert_eq!((byte_len(&a80), byte_len(&fdd0)), (2, 3));
+        assert_eq!(runes_of_bytes(&a80), ['a', '\u{FFFD}']);
+        assert_eq!(runes_of_bytes(&fdd0), ['\u{FDD0}']);
     }
 
     // Go's internal symbol name prefix is the byte 0xFE. Its port form is
@@ -4032,17 +4038,17 @@ mod tests {
     #[test]
     fn internal_symbol_name_prefix_is_byte_fe() {
         let prefix = crate::ast::INTERNAL_SYMBOL_NAME_PREFIX;
-        assert_eq!(go_string_from_bytes(b"\xFE".to_vec()), prefix);
+        assert_eq!(port_form_from_bytes(b"\xFE".to_vec()), prefix);
         assert_eq!(
-            go_unit_at(prefix, 0),
-            (GoUnit::InvalidByte(0xFE), prefix.len())
+            unit_at(prefix, 0),
+            (TextUnit::InvalidByte(0xFE), prefix.len())
         );
-        assert_eq!(go_runes("\u{FFFE}"), ['\u{FFFE}']);
+        assert_eq!(runes_of_bytes("\u{FFFE}"), ['\u{FFFE}']);
         // Go replaces each byte 0xFE, and a U+FDD0 unit before a real
         // U+10F7FE char holds no such byte.
         let escape = crate::ast::escape_all_internal_symbol_names;
         assert_eq!(escape(&format!("{prefix}type{prefix}")), "__type__");
-        let fdd0_then_char = go_string_from_utf8("\u{FDD0}\u{10F7FE}".to_string());
+        let fdd0_then_char = port_form_from_utf8("\u{FDD0}\u{10F7FE}".to_string());
         assert_eq!(escape(&fdd0_then_char), fdd0_then_char);
     }
 
@@ -4125,7 +4131,11 @@ mod tests {
     /// `strings.Compare`: a new rune slice and new Levenshtein buffers for
     /// each candidate. Only for valid UTF-8, where Go's `len` is `str::len`
     /// and `[]rune` is `chars`.
-    fn go_get_spelling_suggestion(name: &str, candidates: &[&str], max_candidates: i32) -> String {
+    fn reference_spelling_suggestion(
+        name: &str,
+        candidates: &[&str],
+        max_candidates: i32,
+    ) -> String {
         let rune_name: Vec<char> = name.chars().collect();
         let maximum_length_difference = 2.max((rune_name.len() as f64 * 0.34) as usize);
         let mut best_distance = (rune_name.len() as f64 * 0.4).floor() + 0.9;
@@ -4143,11 +4153,12 @@ mod tests {
                 if candidate_name == name {
                     continue;
                 }
-                if candidate_name.len() < 3 && !go_equal_fold(candidate_name, name) {
+                if candidate_name.len() < 3 && !reference_equal_fold(candidate_name, name) {
                     continue;
                 }
                 let candidate_runes: Vec<char> = candidate_name.chars().collect();
-                let distance = go_levenshtein_with_max(&rune_name, &candidate_runes, best_distance);
+                let distance =
+                    reference_levenshtein_with_max(&rune_name, &candidate_runes, best_distance);
                 if distance < 0.0 {
                     continue;
                 }
@@ -4166,7 +4177,7 @@ mod tests {
 
     /// Go `strings.EqualFold` for the words of the test (no rune with a
     /// special fold).
-    fn go_equal_fold(a: &str, b: &str) -> bool {
+    fn reference_equal_fold(a: &str, b: &str) -> bool {
         a.chars().count() == b.chars().count()
             && a.chars()
                 .zip(b.chars())
@@ -4174,7 +4185,7 @@ mod tests {
     }
 
     /// Go core.go:650 levenshteinWithMax as written, on new buffers.
-    fn go_levenshtein_with_max(s1: &[char], s2: &[char], max_value: f64) -> f64 {
+    fn reference_levenshtein_with_max(s1: &[char], s2: &[char], max_value: f64) -> f64 {
         let mut previous = vec![0.0; s2.len() + 1];
         let mut current = vec![0.0; s2.len() + 1];
         let big = max_value + 0.01;
@@ -4276,7 +4287,7 @@ mod tests {
                 // 5 stops at the 6th candidate (Go returns the zero value);
                 // 20 checks them all, as 0 does.
                 for max_candidates in [0, 5, 20] {
-                    let go = go_get_spelling_suggestion(name, candidates, max_candidates);
+                    let go = reference_spelling_suggestion(name, candidates, max_candidates);
                     let owned = candidates.iter().map(|c| c.to_string());
                     let port = if max_candidates == 0 {
                         get_spelling_suggestion_for_strings(name, owned)
@@ -4301,7 +4312,7 @@ mod tests {
 
     /// A candidate with a Go string marker (an invalid byte, a lone
     /// surrogate's bytes or a real U+FDD0) is measured on its Go runes
-    /// (`go_runes`: one U+FFFD per invalid byte), not on the chars of its
+    /// (`runes_of_bytes`: one U+FFFD per invalid byte), not on the chars of its
     /// port form, and ties sort by Go bytes. The answers come from Go
     /// core.go:590 getSpellingSuggestion at pin N, run on the same Go
     /// strings (`GetSpellingSuggestion` with `strings.Compare`, from the Go
@@ -4309,7 +4320,7 @@ mod tests {
     /// spelling_marker_test.go` run with `go test -overlay`).
     #[test]
     fn spelling_suggestion_reads_go_runes_of_marked_candidates() {
-        let port = |bytes: &[u8]| go_string_from_bytes(bytes.to_vec());
+        let port = |bytes: &[u8]| port_form_from_bytes(bytes.to_vec());
         // (name, candidates, Go answer), all as Go bytes.
         let cases: [(&[u8], &[&[u8]], &[u8]); 9] = [
             // ab U+FFFD cd: equal runes, distance 0. On the port chars
@@ -4365,7 +4376,7 @@ mod tests {
     }
 
     /// In a string value, the 3 bytes of a lone surrogate are one fused unit
-    /// (`GoUnit::Surrogate`, `go_value_from_bytes`), not 3 invalid byte units
+    /// (`TextUnit::Surrogate`, `value_form_from_bytes`), not 3 invalid byte units
     /// as in source text. Go reads the 3 bytes as 3 runes U+FFFD, counts 3
     /// bytes in `len` and compares them as bytes (80 < ED < FF). The answers
     /// come from Go core.go:635 GetSpellingSuggestionForStrings at pin N, run
@@ -4373,11 +4384,11 @@ mod tests {
     /// followups11/go/spelling_fused_test.go`, run with `go test -overlay`).
     #[test]
     fn spelling_suggestion_reads_fused_surrogate_units() {
-        let value = |bytes: &[u8]| go_value_from_bytes(bytes).into_owned();
+        let value = |bytes: &[u8]| value_form_from_bytes(bytes).into_owned();
         // The value form of "ab" U+D800 "cd" has a fused unit at byte 2.
         assert_eq!(
-            go_unit_at(&value(b"ab\xed\xa0\x80cd"), 2).0,
-            GoUnit::Surrogate(0xD800)
+            unit_at(&value(b"ab\xed\xa0\x80cd"), 2).0,
+            TextUnit::Surrogate(0xD800)
         );
         let fffd3 = "ab\u{FFFD}\u{FFFD}\u{FFFD}cd".as_bytes();
         // (name, candidates, Go answer), all as Go bytes.

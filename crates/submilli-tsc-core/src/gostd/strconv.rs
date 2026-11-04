@@ -8,7 +8,7 @@
 //!
 //! PORT: Go strings may hold invalid UTF-8, which `Quote` writes as `\x..`.
 //! A port string holds such bytes (and lone surrogates) in the port form
-//! (`scanner_util::GO_STRING_MARKER`). The quote functions quote a string
+//! (`scanner_util::UNIT_MARKER`). The quote functions quote a string
 //! with marker units from its Go bytes, as Go does (`quote_bytes`).
 
 use crate::prelude::*;
@@ -27,9 +27,9 @@ const RUNE_SELF: u32 = 0x80;
 // quoted from its Go bytes, so a raw byte is `\x..` as in Go (not the
 // escapes of the marker chars).
 fn quote_with(s: &str, quote: u8, ascii_only: bool, graphic_only: bool) -> String {
-    if crate::gostring::contains_go_string_marker(s) {
+    if crate::byte_text::contains_unit_marker(s) {
         return quote_bytes_with(
-            &crate::gostring::go_string_bytes(s),
+            &crate::byte_text::text_bytes(s),
             quote,
             ascii_only,
             graphic_only,
@@ -194,39 +194,12 @@ pub fn quote_to_ascii(s: &str) -> String {
     quote_with(s, b'"', true, false)
 }
 
-// Go: strconv/quote.go:148 QuoteToGraphic
-/// QuoteToGraphic returns a double-quoted Go string literal representing s.
-/// The returned string leaves Unicode graphic characters, as defined by
-/// [IsGraphic], unchanged and uses Go escape sequences (\t, \n, \xFF, Ā)
-/// for non-graphic characters.
-pub fn quote_to_graphic(s: &str) -> String {
-    quote_with(s, b'"', false, true)
-}
-
 // Go: strconv/quote.go:163 QuoteRune
 /// QuoteRune returns a single-quoted Go character literal representing the
 /// rune. The returned string uses Go escape sequences (\t, \n, \xFF, Ā)
 /// for control characters and non-printable characters as defined by [IsPrint].
 pub fn quote_rune(r: char) -> String {
     quote_rune_with(r, b'\'', false, false)
-}
-
-// Go: strconv/quote.go:179 QuoteRuneToASCII
-/// QuoteRuneToASCII returns a single-quoted Go character literal representing
-/// the rune. The returned string uses Go escape sequences (\t, \n, \xFF,
-/// Ā) for non-ASCII characters and non-printable characters as defined
-/// by [IsPrint].
-pub fn quote_rune_to_ascii(r: char) -> String {
-    quote_rune_with(r, b'\'', true, false)
-}
-
-// Go: strconv/quote.go:195 QuoteRuneToGraphic
-/// QuoteRuneToGraphic returns a single-quoted Go character literal representing
-/// the rune. If the rune is not a Unicode graphic character,
-/// as defined by [IsGraphic], the returned string will use a Go escape sequence
-/// (\t, \n, \xFF, Ā).
-pub fn quote_rune_to_graphic(r: char) -> String {
-    quote_rune_with(r, b'\'', false, true)
 }
 
 // Go: strconv/quote.go:495 bsearch
@@ -349,14 +322,14 @@ mod tests {
 
     // Go `%q` of a string with raw bytes writes each byte that is not
     // valid UTF-8 as `\x..` (strconv/quote.go:42). The port form holds
-    // such bytes as marker units (`go_string_from_bytes`, as an OS argument
+    // such bytes as marker units (`port_form_from_bytes`, as an OS argument
     // gets them), and a real U+FDD0 as two markers. Texts from Go N:
     // `--lsp -clientProcessId=$'\xff\xfe'` gives `invalid value "\xff\xfe"`
     // (followups24 skeptic).
     #[test]
     fn quote_writes_the_go_bytes_of_marker_units() {
-        use crate::gostring::go_string_from_bytes;
-        let quoted = |bytes: &[u8]| quote(&go_string_from_bytes(bytes.to_vec()));
+        use crate::byte_text::port_form_from_bytes;
+        let quoted = |bytes: &[u8]| quote(&port_form_from_bytes(bytes.to_vec()));
         assert_eq!(quoted(b"\xff\xfe"), r#""\xff\xfe""#);
         assert_eq!(quoted(b"a\xffb\n"), r#""a\xffb\n""#);
         assert_eq!(
@@ -370,7 +343,7 @@ mod tests {
             "\"\\xe2\\x82A\u{1F600}\""
         );
         assert_eq!(
-            quote_to_ascii(&go_string_from_bytes(
+            quote_to_ascii(&port_form_from_bytes(
                 [b"\xff".as_slice(), "é".as_bytes()].concat()
             )),
             r#""\xff\u00e9""#

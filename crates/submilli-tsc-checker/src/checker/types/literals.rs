@@ -159,14 +159,14 @@ impl<'a> Checker<'a> {
     }
 
     // PORT: perf, no Go function. True when the string literal type `t` has
-    // a value with no `scanner_util::GO_STRING_MARKER`, so the value is its own
-    // Go bytes and needs no `go_string_bytes`. Computed once per type.
+    // a value with no `scanner_util::UNIT_MARKER`, so the value is its own
+    // Go bytes and needs no `text_bytes`. Computed once per type.
     pub fn string_literal_go_plain(&self, t: TypeId) -> bool {
         let literal = self.ty(t).as_literal_type();
         *literal
             .go_plain
             .get_or_init(|| match literal.value.as_ref() {
-                Some(LiteralValue::String(s)) => !crate::scanner_util::contains_go_string_marker(s),
+                Some(LiteralValue::String(s)) => !crate::scanner_util::contains_unit_marker(s),
                 _ => false,
             })
     }

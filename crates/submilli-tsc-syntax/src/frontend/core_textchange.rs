@@ -3,7 +3,7 @@
 //! `TextChange`, and applying changes to a text.
 
 use crate::frontend::prelude::*;
-use crate::scanner_util::{go_byte_offset, go_string_bytes, go_string_from_bytes};
+use crate::scanner_util::{port_form_from_bytes, text_byte_offset, text_bytes};
 use std::borrow::Cow;
 
 // Go: core/textchange.go:5 TextChange
@@ -40,19 +40,19 @@ impl TextChange {
 // Go: core/textchange.go:14 ApplyBulkEdits
 // PORT: Go slices and joins the bytes of Go strings. Here `text` and each
 // new text are port forms and the edit positions are port offsets (see
-// `scanner_util::GO_STRING_MARKER`). The join is made from their Go bytes,
-// at the Go offsets of the positions (`go_byte_offset`), and the result is
-// the port form of the joined bytes (`go_string_from_bytes`), as a file read
+// `scanner_util::UNIT_MARKER`). The join is made from their Go bytes,
+// at the Go offsets of the positions (`text_byte_offset`), and the result is
+// the port form of the joined bytes (`port_form_from_bytes`), as a file read
 // gives it. So a position inside a char keeps the cut bytes, as Go does
 // (Go then reports TS1490 for such source text), and never panics.
 #[must_use]
 pub fn apply_bulk_edits(text: &str, edits: &[TextChange]) -> String {
-    let go_text = go_string_bytes(text);
+    let go_text = text_bytes(text);
     // Text without a marker has port offsets equal to Go offsets.
     let has_marker = matches!(go_text, Cow::Owned(_));
     let go_offset = |pos: i32| -> usize {
         if has_marker {
-            go_byte_offset(text, pos) as usize
+            text_byte_offset(text, pos) as usize
         } else {
             pos as usize
         }
@@ -64,19 +64,19 @@ pub fn apply_bulk_edits(text: &str, edits: &[TextChange]) -> String {
         if start != last_end {
             b.extend_from_slice(&go_text[last_end..start]);
         }
-        b.extend_from_slice(&go_string_bytes(&e.new_text));
+        b.extend_from_slice(&text_bytes(&e.new_text));
 
         last_end = go_offset(e.text_range.end());
     }
     b.extend_from_slice(&go_text[last_end..]);
 
-    go_string_from_bytes(b)
+    port_form_from_bytes(b)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scanner_util::go_string_from_bytes;
+    use crate::scanner_util::port_form_from_bytes;
 
     fn change(pos: i32, end: i32, new_text: &str) -> TextChange {
         TextChange {
@@ -94,12 +94,12 @@ mod tests {
         let text = "const \u{e9} = 1;\n";
         assert_eq!(
             change(7, 7, "x").apply_to(text),
-            go_string_from_bytes(b"const \xC3x\xA9 = 1;\n".to_vec())
+            port_form_from_bytes(b"const \xC3x\xA9 = 1;\n".to_vec())
         );
         // A cut char that the new text completes is valid again.
         assert_eq!(change(7, 7, "").apply_to(text), text);
         // Port form: an invalid byte (7 port bytes) and a real U+FDD0 (6).
-        let text = go_string_from_bytes(b"a\xACb\xEF\xB7\x90c".to_vec());
+        let text = port_form_from_bytes(b"a\xACb\xEF\xB7\x90c".to_vec());
         let cases: [(i32, i32, &str, &[u8]); 5] = [
             // After the invalid byte unit (port 1..8).
             (8, 8, "x", b"a\xACxb\xEF\xB7\x90c"),
@@ -114,13 +114,13 @@ mod tests {
         for (pos, end, new_text, go) in cases {
             assert_eq!(
                 change(pos, end, new_text).apply_to(&text),
-                go_string_from_bytes(go.to_vec()),
+                port_form_from_bytes(go.to_vec()),
                 "[{pos}:{end}] {new_text:?}"
             );
         }
         assert_eq!(
             apply_bulk_edits(&text, &[change(1, 8, "y"), change(10, 10, "x")]),
-            go_string_from_bytes(b"ayb\xEFx\xB7\x90c".to_vec())
+            port_form_from_bytes(b"ayb\xEFx\xB7\x90c".to_vec())
         );
     }
 }

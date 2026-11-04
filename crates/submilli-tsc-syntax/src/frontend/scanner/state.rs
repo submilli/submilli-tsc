@@ -3,17 +3,17 @@
 
 use crate::core::Names;
 use crate::frontend::prelude::*;
-use submilli_tsc_core::go_enum;
-use submilli_tsc_core::go_flags;
+use submilli_tsc_core::flag_set;
+use submilli_tsc_core::int_enum;
 
 // Go: scanner/scanner.go:21 identifierVariant (ts#63996)
-go_enum!(IdentifierVariant, i32 {
+int_enum!(IdentifierVariant, i32 {
     STANDARD = 0; // identifierVariantStandard
     JSX = 1; // identifierVariantJSX
     REG_EXP_GROUP_NAME = 2; // identifierVariantRegExpGroupName
 });
 
-go_flags!(EscapeSequenceScanningFlags, i32 {
+flag_set!(EscapeSequenceScanningFlags, i32 {
     STRING = 1 << 0; // EscapeSequenceScanningFlagsString
     REPORT_ERRORS = 1 << 1; // EscapeSequenceScanningFlagsReportErrors
     REGULAR_EXPRESSION = 1 << 2; // EscapeSequenceScanningFlagsRegularExpression
@@ -102,11 +102,11 @@ pub struct Scanner<'a> {
 
     pub(crate) comment_directives: Vec<CommentDirective>,
 
-    /// True when the caller of `set_text` found no `GO_STRING_MARKER` in
-    /// the text (`set_text_has_no_go_string_marker`). Every slice of such a
+    /// True when the caller of `set_text` found no `UNIT_MARKER` in
+    /// the text (`set_text_has_no_unit_marker`). Every slice of such a
     /// text is its own value form, so a string token value needs no
-    /// `go_value` scan. `set_text` makes it false.
-    pub(crate) text_has_no_go_string_marker: bool,
+    /// `value_form` scan. `set_text` makes it false.
+    pub(crate) text_has_no_unit_marker: bool,
 }
 
 // Go: scanner/scanner.go:225 defaultScanner
@@ -125,7 +125,7 @@ pub(crate) fn default_scanner(names: &Names) -> Scanner<'_> {
         hex_number_cache: FxHashMap::default(),
         hex_digit_cache: FxHashMap::default(),
         comment_directives: Vec::new(),
-        text_has_no_go_string_marker: false,
+        text_has_no_unit_marker: false,
     }
 }
 
@@ -371,17 +371,17 @@ impl<'a> Scanner<'a> {
         self.text = text;
         self.end = self.text.len() as i32;
         self.scanner_state = ScannerState::default();
-        self.text_has_no_go_string_marker = false;
+        self.text_has_no_unit_marker = false;
     }
 
     /// Tells the scanner that the text of the last `set_text` holds no
-    /// `GO_STRING_MARKER` (`contains_go_string_marker`), so its string
-    /// token values are slices of the text with no `go_value` scan.
+    /// `UNIT_MARKER` (`contains_unit_marker`), so its string
+    /// token values are slices of the text with no `value_form` scan.
     // PERF: parsefast2. Go uses the slice as is. The parser checks its
     // whole text once; other scanners keep the scan of each value.
-    pub fn set_text_has_no_go_string_marker(&mut self, value: bool) {
-        debug_assert!(!value || !crate::scanner_util::contains_go_string_marker(self.text));
-        self.text_has_no_go_string_marker = value;
+    pub fn set_text_has_no_unit_marker(&mut self, value: bool) {
+        debug_assert!(!value || !crate::scanner_util::contains_unit_marker(self.text));
+        self.text_has_no_unit_marker = value;
     }
 
     // Go: scanner/scanner.go:402 SetOnError

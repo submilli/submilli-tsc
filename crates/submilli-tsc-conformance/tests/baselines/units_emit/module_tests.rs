@@ -1706,7 +1706,7 @@ fn test_static_resolver() {
         "/repo",
         true,
     )
-    .unwrap_or_else(|err| panic!("unexpected error: {}", err.error()));
+    .unwrap_or_else(|err| panic!("unexpected error: {err}"));
     let resolver = new_static_resolver(fallback, Rc::new(resolutions));
 
     struct Test {
@@ -1757,7 +1757,7 @@ fn test_static_resolver() {
         let (result, _, err) =
             resolver.resolve_module_name(test.name, test.containing_file, test.mode);
         if let Some(err) = err {
-            panic!("unexpected error: {}", err.error());
+            panic!("unexpected error: {err}");
         }
         if test.resolved_file_name.is_empty() {
             assert!(

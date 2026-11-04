@@ -90,7 +90,7 @@ fn pair(
 ) {
     std::fs::create_dir_all(out).unwrap_or_else(|e| panic!("create {}: {e}", out.display()));
     let new_text = read(new_text_file);
-    let changed_name = go_file_name(changed);
+    let changed_name = absolute_file_name(changed);
 
     // 1. An unrelated program first, so A and B are not in the first publish.
     if let Some(first) = first {
@@ -179,7 +179,7 @@ fn file_id(p: &Program, file_name: &str) -> usize {
 }
 
 /// The Go file name of `path`: absolute and normalized, like the program's.
-fn go_file_name(path: &str) -> String {
+fn absolute_file_name(path: &str) -> String {
     let cwd = std::env::current_dir().expect("no current directory");
     resolve_path(&normalize_path(&cwd.to_string_lossy()), &[path])
 }

@@ -257,28 +257,8 @@ pub fn print_go_panic(payload: &(dyn std::any::Any + Send)) -> bool {
         panic.location.line()
     );
     use std::io::Write;
-    let _ = std::io::stderr().write_all(&crate::gostring::go_string_bytes(&text));
+    let _ = std::io::stderr().write_all(&crate::byte_text::text_bytes(&text));
     true
-}
-
-/// The port's text for Go `debug.Stack()` after a `recover()` of `r`: the
-/// port site of a Go panic, which takes the place of the goroutine trace as
-/// in `print_go_panic` (`\t<file>:<line>` and a newline). For any other
-/// payload, the Rust backtrace when `RUST_BACKTRACE` enables it
-/// (`gostd::backtrace::text`), else "".
-// PORT: a Rust backtrace names each function by its crate
-// (`submilli_tsc_checker::...`, `submilli_tsc_syntax::...`; ARC-007), not
-// `submilli_tsc::...`.
-pub fn go_recovered_stack(r: &(dyn std::any::Any + Send)) -> String {
-    if let Some(panic) = r.downcast_ref::<PanicValue>() {
-        return format!("\t{}:{}\n", panic.location.file(), panic.location.line());
-    }
-    let backtrace = std::backtrace::Backtrace::capture();
-    if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
-        crate::gostd::backtrace::text(&backtrace)
-    } else {
-        String::new()
-    }
 }
 
 // Go: runtime/panic.go:1581 dopanic_m (go1.27.1), Linux: the line for a

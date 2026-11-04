@@ -11,22 +11,16 @@
 //!
 //! `sort_func`, `sort_stable_func`, `sort_slice` and `stable_sort_by` have
 //! one copy of each algorithm for all element types (`by_index`). Hot sites
-//! call `sort_func_hot`, `sort_stable_func_hot` and `stable_sort_by_hot`,
-//! which have one copy per element and comparator type.
+//! call `sort_func_hot` and `sort_stable_func_hot`, which have one copy per
+//! element and comparator type.
 //!
 //! Also the capacity that Go `append` gives a full slice
-//! (`go_byte_slice_grow`, `go_ptr_slice_grow`) for ports whose result depends
-//! on it.
+//! (`byte_append_capacity`, `pointer_append_capacity`) for ports whose result
+//! depends on it.
 
 use crate::prelude::*;
 
 pub use by_index::{sort_func, sort_slice, sort_stable_func, stable_sort_by};
-
-/// `stable_sort_by` for hot sites: Rust's stable `x.sort_by(cmp)`, with a
-/// copy per element and comparator type.
-pub fn stable_sort_by_hot<T, F: FnMut(&T, &T) -> std::cmp::Ordering>(x: &mut [T], cmp: F) {
-    x.sort_by(cmp);
-}
 
 /// `sort_func`, `sort_stable_func`, `sort_slice` and `stable_sort_by` with
 /// one copy of each algorithm for all element types. Each sorts the indexes
@@ -1520,7 +1514,7 @@ fn round_up_size(size: usize, noscan: bool) -> usize {
 // Go: runtime/slice.go growslice for a `[]byte` (noscan)
 /// The capacity of a full Go `[]byte` with capacity `old_cap` after an
 /// `append` that needs `new_len` bytes.
-pub fn go_byte_slice_grow(old_cap: usize, new_len: usize) -> usize {
+pub fn byte_append_capacity(old_cap: usize, new_len: usize) -> usize {
     round_up_size(next_slice_cap(new_len, old_cap), true)
 }
 
@@ -1529,7 +1523,7 @@ pub fn go_byte_slice_grow(old_cap: usize, new_len: usize) -> usize {
 /// The capacity of a full Go `[]*T` with capacity `old_cap` after an
 /// `append` that needs `new_len` elements: 1, 2, 4, 8, 16, 32, 64, 143, 287,
 /// 607, 1023, ... when it grows by one each time.
-pub fn go_ptr_slice_grow(old_cap: usize, new_len: usize) -> usize {
+pub fn pointer_append_capacity(old_cap: usize, new_len: usize) -> usize {
     round_up_size(next_slice_cap(new_len, old_cap) * 8, false) / 8
 }
 
@@ -1540,11 +1534,11 @@ mod tests {
     /// The capacities of a `[]*T` that grows by one append at a time, as Go
     /// go1.27.1 prints them (`cap` after each growth).
     #[test]
-    fn go_ptr_slice_grow_ladder() {
+    fn pointer_append_capacity_ladder() {
         let mut ladder = vec![];
         let mut cap = 0;
         while cap < 48128 {
-            cap = go_ptr_slice_grow(cap, cap + 1);
+            cap = pointer_append_capacity(cap, cap + 1);
             ladder.push(cap);
         }
         let go = [

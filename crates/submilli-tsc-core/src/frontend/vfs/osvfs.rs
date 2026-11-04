@@ -21,27 +21,27 @@ use std::time::SystemTime;
 
 // PORT: a Go path is a Go string, so it can hold any bytes, and Go passes
 // those bytes to the OS unchanged. A port string is the port form of a Go
-// string (see `scanner_util::GO_STRING_MARKER`). `os_path` gives the OS the
-// Go bytes, and `go_string_from_os` turns OS bytes (file names, link
+// string (see `scanner_util::UNIT_MARKER`). `os_path` gives the OS the
+// Go bytes, and `value_form_from_os` turns OS bytes (file names, link
 // targets, the working directory, arguments) into the port form. Every OS
 // call in the port goes through them.
 
 /// The OS path of the port form path `path`: its Go bytes.
 #[cfg(unix)]
 pub fn os_path(path: &str) -> Cow<'_, OsPath> {
-    match crate::gostring::go_string_bytes(path) {
+    match crate::byte_text::text_bytes(path) {
         Cow::Borrowed(bytes) => Cow::Borrowed(OsPath::new(OsStr::from_bytes(bytes))),
         Cow::Owned(bytes) => Cow::Owned(PathBuf::from(OsString::from_vec(bytes))),
     }
 }
 
 /// The value form of the OS string `s` (see `os_path` and
-/// `scanner_util::go_value_from_bytes`).
+/// `scanner_util::value_form_from_bytes`).
 #[cfg(unix)]
-pub fn go_string_from_os(s: impl Into<OsString>) -> String {
+pub fn value_form_from_os(s: impl Into<OsString>) -> String {
     match String::from_utf8(s.into().into_vec()) {
-        Ok(text) => crate::gostring::go_string_from_utf8(text),
-        Err(err) => crate::gostring::go_value_from_bytes(err.as_bytes()).into_owned(),
+        Ok(text) => crate::byte_text::port_form_from_utf8(text),
+        Err(err) => crate::byte_text::value_form_from_bytes(err.as_bytes()).into_owned(),
     }
 }
 
@@ -56,7 +56,7 @@ pub fn go_string_from_os(s: impl Into<OsString>) -> String {
 // `from_wide` (`std::os::windows::ffi`). Not run on such a target.
 #[cfg(not(unix))]
 pub fn os_path(path: &str) -> Cow<'_, OsPath> {
-    match crate::gostring::go_string_bytes(path) {
+    match crate::byte_text::text_bytes(path) {
         Cow::Borrowed(_) => Cow::Borrowed(OsPath::new(path)),
         Cow::Owned(bytes) => {
             Cow::Owned(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
@@ -65,14 +65,17 @@ pub fn os_path(path: &str) -> Cow<'_, OsPath> {
 }
 
 #[cfg(not(unix))]
-pub fn go_string_from_os(s: impl Into<OsString>) -> String {
-    crate::gostring::go_string_from_utf8(s.into().to_string_lossy().into_owned())
+pub fn value_form_from_os(s: impl Into<OsString>) -> String {
+    crate::byte_text::port_form_from_utf8(s.into().to_string_lossy().into_owned())
 }
 
 /// The process arguments after the program name, in the port form (Go
 /// `os.Args[1:]`, see `os_path`).
 pub fn os_args() -> Vec<String> {
-    std::env::args_os().skip(1).map(go_string_from_os).collect()
+    std::env::args_os()
+        .skip(1)
+        .map(value_form_from_os)
+        .collect()
 }
 
 /// The current directory in the port form (Go `os.Getwd`, see `os_path`).
@@ -102,11 +105,11 @@ pub fn os_current_dir() -> io::Result<String> {
                 && d.dev() == dot.dev()
                 && d.ino() == dot.ino()
             {
-                return Ok(go_string_from_os(dir));
+                return Ok(value_form_from_os(dir));
             }
         }
     }
-    std::env::current_dir().map(go_string_from_os)
+    std::env::current_dir().map(value_form_from_os)
 }
 
 /// Go `err.Error()` of an `os_current_dir` error: "getwd: <errno text>"
@@ -535,9 +538,9 @@ impl OsFs {
             .map_err(|err| FsError::path("open", path, err))?;
 
         // PORT: Go writes the string bytes unchanged. `content` is the port
-        // form of the Go string (see `scanner_util::GO_STRING_MARKER`), so
+        // form of the Go string (see `scanner_util::UNIT_MARKER`), so
         // write its Go bytes.
-        file.write_all(&crate::gostring::go_string_bytes(content))
+        file.write_all(&crate::byte_text::text_bytes(content))
             .map_err(|err| FsError::path("write", path, err))?;
 
         Ok(())
@@ -700,15 +703,14 @@ fn os_read_dir(dirname: &str) -> io::Result<Vec<DirEntry>> {
     // Go sorts by the name bytes.
     // Go: os/dir.go:122 ReadDir: slices.SortFunc(dirs, bytealg.CompareString on the names)
     // PERF (cfgwalk1): names without a marker are their Go bytes (see
-    // `scanner_util::GO_STRING_MARKER`). The names of a directory differ,
+    // `scanner_util::UNIT_MARKER`). The names of a directory differ,
     // so any sort gives Go's order.
     if entries
         .iter()
-        .any(|e| crate::gostring::contains_go_string_marker(&e.name))
+        .any(|e| crate::byte_text::contains_unit_marker(&e.name))
     {
         crate::gostd::slices::sort_func(&mut entries, |a, b| {
-            crate::gostring::go_string_bytes(&a.name)
-                .cmp(&crate::gostring::go_string_bytes(&b.name)) as i32
+            crate::byte_text::text_bytes(&a.name).cmp(&crate::byte_text::text_bytes(&b.name)) as i32
         });
     } else {
         crate::gostd::slices::stable_sort_by(&mut entries, |a, b| {
@@ -771,7 +773,7 @@ fn read_dir_entries_typed(
             FileType::Unknown => FileMode::IRREGULAR,
         };
         entries.push(DirEntry {
-            name: go_string_from_os(OsStr::from_bytes(name)),
+            name: value_form_from_os(OsStr::from_bytes(name)),
             typ,
             info: DirEntryInfo::Lstat(Rc::clone(dir)),
         });
@@ -800,7 +802,7 @@ fn read_dir_entries(dirname: &str, dir: &Rc<str>) -> io::Result<Vec<DirEntry>> {
             special_file_mode(file_type)
         };
         entries.push(DirEntry {
-            name: go_string_from_os(entry.file_name()),
+            name: value_form_from_os(entry.file_name()),
             typ,
             info: DirEntryInfo::Lstat(Rc::clone(dir)),
         });
@@ -993,7 +995,7 @@ fn filepath_abs(path: &str) -> Result<String, FsError> {
     let path = if path.is_empty() { "." } else { path };
     let full_path = std::path::absolute(os_path(path))
         .map_err(|err| FsError::path("GetFullPathName", path, err))?;
-    Ok(filepath_clean(&go_string_from_os(full_path)))
+    Ok(filepath_clean(&value_form_from_os(full_path)))
 }
 
 // Go: path/filepath/path.go Clean (unix)

@@ -4,6 +4,36 @@
 
 use crate::frontend::prelude::*;
 
+/// The error of a resolver that fails a module name (Go `error` from
+/// `Resolver.ResolveModuleName`): an API resolver whose callback fails
+/// (ts#64299). The default resolver never fails. The program keeps the first
+/// one (`Program::module_resolution_error`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleResolutionError {
+    message: String,
+}
+
+impl ModuleResolutionError {
+    pub fn new(message: impl Into<String>) -> ModuleResolutionError {
+        ModuleResolutionError {
+            message: message.into(),
+        }
+    }
+
+    /// Go `err.Error()`.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for ModuleResolutionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ModuleResolutionError {}
+
 // Go: module/types.go:14 ResolutionHost
 // PORT: Go interface. `FS()` returns a borrowed trait object; the host
 // keeps the shared `Rc<dyn Fs>`.
@@ -27,7 +57,7 @@ pub trait Resolver {
     ) -> (
         Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
-        Option<crate::gostd::GoError>,
+        Option<ModuleResolutionError>,
     );
     fn resolve_module_name_from_directory(
         &self,
@@ -37,7 +67,7 @@ pub trait Resolver {
     ) -> (
         Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
-        Option<crate::gostd::GoError>,
+        Option<ModuleResolutionError>,
     );
     fn resolve_type_reference_directive(
         &self,
@@ -79,7 +109,7 @@ impl Resolver for DefaultResolver {
     ) -> (
         Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
-        Option<crate::gostd::GoError>,
+        Option<ModuleResolutionError>,
     ) {
         let (result, trace, err) = DefaultResolver::resolve_module_name(
             self,
@@ -98,7 +128,7 @@ impl Resolver for DefaultResolver {
     ) -> (
         Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
-        Option<crate::gostd::GoError>,
+        Option<ModuleResolutionError>,
     ) {
         let (result, trace, err) = DefaultResolver::resolve_module_name_from_directory(
             self,
@@ -204,7 +234,7 @@ impl PartialEq for dyn ModeAwareKey + '_ {
 impl Eq for dyn ModeAwareKey + '_ {}
 
 // Go: module/types.go:29 NodeResolutionFeatures
-submilli_tsc_core::go_flags!(NodeResolutionFeatures, i32 {
+submilli_tsc_core::flag_set!(NodeResolutionFeatures, i32 {
     IMPORTS = 1 << 0; // NodeResolutionFeaturesImports
     SELF_NAME = 1 << 1; // NodeResolutionFeaturesSelfName
     EXPORTS = 1 << 2; // NodeResolutionFeaturesExports
@@ -270,7 +300,7 @@ impl ResolvedTypeReferenceDirective {
 // Go: module/types.go:93 extensions
 // PORT: Go unexported `extensions`. Other files of the package use it, so
 // it is `pub`.
-submilli_tsc_core::go_flags!(Extensions, i32 {
+submilli_tsc_core::flag_set!(Extensions, i32 {
     TYPE_SCRIPT = 1 << 0; // extensionsTypeScript
     JAVA_SCRIPT = 1 << 1; // extensionsJavaScript
     DECLARATION = 1 << 2; // extensionsDeclaration

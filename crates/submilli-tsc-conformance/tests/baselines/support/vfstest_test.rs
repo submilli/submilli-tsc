@@ -18,7 +18,7 @@ use crate::support::iovfs::{
     fs_sub,
 };
 use crate::support::vfstest::{
-    FstestMapFs, MapFile, MapFs, convert_map_fs, from_map, go_quote, symlink,
+    FstestMapFs, MapFile, MapFs, convert_map_fs, from_map, quote_path, symlink,
 };
 
 // ---------------------------------------------------------------------------
@@ -205,21 +205,21 @@ impl FsTester<'_> {
             if name == "." || name == ".." || name.is_empty() {
                 self.errors.push(format!(
                     "{dir}: ReadDir: child has invalid name: {}",
-                    go_quote(name)
+                    quote_path(name)
                 ));
                 continue;
             }
             if name.contains('/') {
                 self.errors.push(format!(
                     "{dir}: ReadDir: child name contains slash: {}",
-                    go_quote(name)
+                    quote_path(name)
                 ));
                 continue;
             }
             if name.contains('\\') {
                 self.errors.push(format!(
                     "{dir}: ReadDir: child name contains backslash: {}",
-                    go_quote(name)
+                    quote_path(name)
                 ));
                 continue;
             }

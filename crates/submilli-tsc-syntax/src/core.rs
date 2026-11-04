@@ -3017,7 +3017,7 @@ pub use submilli_tsc_core::panic_value::*;
 
 /// Runs `f` and returns the text of the Go panic that it raises. Fails the
 /// test when `f` does not panic or raises a plain Rust panic. Tests of the
-/// Go `debug.*` sites (`gostd::debug`) use it. Not `cfg(test)`: the api
+/// Go `debug.*` sites (`debug`) use it. Not `cfg(test)`: the api
 /// tests in submilli_tsc use it too, and `cfg(test)` is per crate.
 #[doc(hidden)]
 pub fn go_panic_text(f: impl FnOnce()) -> String {

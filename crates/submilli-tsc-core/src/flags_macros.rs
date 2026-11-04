@@ -1,13 +1,13 @@
 //! Newtype macros for Go integer flag and enum types.
 //!
-//! `go_flags!` makes a bit set. `go_enum!` makes a plain Go enum. Both keep
+//! `flag_set!` makes a bit set. `int_enum!` makes a plain Go enum. Both keep
 //! the Go numeric values, so tables and switches port one to one.
 //!
 //! Both are `#[macro_export]`: files of this crate import them as
-//! `crate::go_flags`, and the crates above as `submilli_tsc_core::go_flags`.
+//! `crate::flag_set`, and the crates above as `submilli_tsc_core::flag_set`.
 
 #[macro_export]
-macro_rules! go_flags {
+macro_rules! flag_set {
     ($name:ident, $repr:ty { $($(#[$meta:meta])* $konst:ident = $value:expr;)* }) => {
         #[derive(Clone, Copy, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(pub $repr);
@@ -92,7 +92,7 @@ macro_rules! go_flags {
 }
 
 #[macro_export]
-macro_rules! go_enum {
+macro_rules! int_enum {
     ($name:ident, $repr:ty { $($(#[$meta:meta])* $konst:ident = $value:expr;)* }) => {
         #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(pub $repr);

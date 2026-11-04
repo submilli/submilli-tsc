@@ -426,7 +426,7 @@ impl<'a> Checker<'a> {
         if !self.finalize_boundary(b, &bound) {
             return Node::NIL;
         }
-        b.borrow().ctx.borrow_mut().approximate_length += go_node_text_len(self.ast, existing);
+        b.borrow().ctx.borrow_mut().approximate_length += node_text_byte_len(self.ast, existing);
         transformed
     }
 
@@ -1534,11 +1534,11 @@ impl<'a, 'c> ExistingNodeTreeVisitorHooks for ExistingNodeTreeVisitor<'a, 'c> {
 }
 
 /// Go `node.End() - node.Pos()`: the number of Go bytes of the node's text.
-// PORT: source text is a port form (see `scanner_util::GO_STRING_MARKER`),
+// PORT: source text is a port form (see `scanner_util::UNIT_MARKER`),
 // whose offsets differ from Go byte offsets after a unit. Node positions are
 // unit boundaries, so the Go length of the text between them is the Go
 // difference.
-fn go_node_text_len(ast: &Ast, node: Node) -> i32 {
+fn node_text_byte_len(ast: &Ast, node: Node) -> i32 {
     let loc = node.loc(ast);
     let port_len = loc.end() - loc.pos();
     if loc.pos() < 0 {
@@ -1549,7 +1549,7 @@ fn go_node_text_len(ast: &Ast, node: Node) -> i32 {
         return port_len;
     }
     match source_file_text(ast, file).get(loc.pos() as usize..loc.end() as usize) {
-        Some(text) => go_len(text) as i32,
+        Some(text) => byte_len(text) as i32,
         None => port_len,
     }
 }

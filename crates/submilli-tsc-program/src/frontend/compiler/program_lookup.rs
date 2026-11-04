@@ -493,7 +493,7 @@ impl Program {
 
     // Go: program.go:673 (*Program).ModuleResolutionError (ts#64299)
     // PORT: a nil Go `error` is `None`.
-    pub fn module_resolution_error(&self) -> Option<crate::gostd::GoError> {
+    pub fn module_resolution_error(&self) -> Option<ModuleResolutionError> {
         self.module_resolution_error.clone()
     }
 

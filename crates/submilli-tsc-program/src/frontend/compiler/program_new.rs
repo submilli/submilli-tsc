@@ -4,7 +4,6 @@
 //! `crate::program` holds the free functions that read it.
 
 use crate::frontend::prelude::*;
-use crate::gostd::GoError;
 use std::cell::OnceCell;
 
 /// What a program compiles (Go `tsoptions.ParsedCommandLine` without the
@@ -193,7 +192,7 @@ pub struct Program {
     pub opts: ProgramConfig,
     pub hosts: ProgramHosts,
     // ts#64299, ts#64519
-    pub module_resolution_error: Option<GoError>,
+    pub module_resolution_error: Option<ModuleResolutionError>,
     pub processed_files: ProcessedFiles,
     // Go never sets this field in `NewProgram`; it keeps the zero value.
     pub uses_uri_style_node_core_modules: Tristate,

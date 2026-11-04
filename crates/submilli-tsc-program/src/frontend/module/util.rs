@@ -132,12 +132,12 @@ pub fn get_package_name_from_types_package_name(mangled_name: &str) -> String {
 // Go: module/util.go:96 ComparePatternKeys
 #[must_use]
 // PORT: lengths and offsets are Go byte counts of the port forms (see
-// `scanner_util::GO_STRING_MARKER`).
+// `scanner_util::UNIT_MARKER`).
 pub fn compare_pattern_keys(a: &str, b: &str) -> i32 {
     let a_pattern_index = a.find('*');
     let b_pattern_index = b.find('*');
-    let base_len_a = a_pattern_index.map_or(go_len(a), |i| go_len(&a[..i]) + 1);
-    let base_len_b = b_pattern_index.map_or(go_len(b), |i| go_len(&b[..i]) + 1);
+    let base_len_a = a_pattern_index.map_or(byte_len(a), |i| byte_len(&a[..i]) + 1);
+    let base_len_b = b_pattern_index.map_or(byte_len(b), |i| byte_len(&b[..i]) + 1);
 
     if base_len_a > base_len_b {
         return -1;
@@ -151,10 +151,10 @@ pub fn compare_pattern_keys(a: &str, b: &str) -> i32 {
     if b_pattern_index.is_none() {
         return -1;
     }
-    if go_len(a) > go_len(b) {
+    if byte_len(a) > byte_len(b) {
         return -1;
     }
-    if go_len(b) > go_len(a) {
+    if byte_len(b) > byte_len(a) {
         return 1;
     }
     0

@@ -462,7 +462,7 @@ impl<'a> Checker<'a> {
                 let reused = self.reuse_node(b, source);
                 f.new_literal_type_node(reused)
             }
-            _ => crate::gostd::debug::assert_never(
+            _ => crate::debug::assert_never(
                 &t.kind.0.to_string(),
                 Some("Unhandled pseudotype kind in pseudotype node construction"),
             ),
@@ -1070,9 +1070,7 @@ impl<'a> Checker<'a> {
             PseudoTypeKind::OBJECT_LITERAL
             | PseudoTypeKind::SINGLE_CALL_SIGNATURE
             | PseudoTypeKind::TUPLE => TypeId::NIL, // no simple mapping to a type, since these are structural types
-            _ => crate::gostd::debug::fail(
-                "Unhandled pseudochecker.PseudoTypeKind in pseudoTypeToType",
-            ),
+            _ => crate::debug::fail("Unhandled pseudochecker.PseudoTypeKind in pseudoTypeToType"),
         }
     }
 }

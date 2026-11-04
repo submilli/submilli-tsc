@@ -782,7 +782,7 @@ pub struct Checker<'a> {
     pub enum_number_index_info: IndexInfoId,
     pub any_base_type_index_info: IndexInfoId,
     pub pattern_ambient_modules: Vec<PatternAmbientModule>,
-    /// PORT: the Go bytes (`go_string_bytes`) of the prefix and suffix of each
+    /// PORT: the Go bytes (`text_bytes`) of the prefix and suffix of each
     /// `pattern_ambient_modules` entry, in the same order. Written with the list
     /// (`initialize_checker` and `merge_pattern_ambient_modules`), so a
     /// pattern test does not convert them again.

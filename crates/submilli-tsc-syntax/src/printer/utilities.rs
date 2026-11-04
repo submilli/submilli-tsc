@@ -6,10 +6,10 @@ use crate::prelude::*;
 
 use crate::printer::emit_context::EmitContext;
 use crate::printer::text_writer::get_default_indent_size;
-use submilli_tsc_core::go_flags;
+use submilli_tsc_core::flag_set;
 
 // Go: printer/utilities.go:18 getLiteralTextFlags
-go_flags!(GetLiteralTextFlags, i32 {
+flag_set!(GetLiteralTextFlags, i32 {
     NONE = 0; // getLiteralTextFlagsNone
     NEVER_ASCII_ESCAPE = 1 << 0; // getLiteralTextFlagsNeverAsciiEscape
     TERMINATE_UNTERMINATED_LITERALS = 1 << 2; // getLiteralTextFlagsTerminateUnterminatedLiterals
@@ -63,7 +63,7 @@ fn encode_utf16_escape_sequence(b: &mut String, char_code: u32) {
 // but augmented for a few select characters (e.g. lineSeparator, paragraphSeparator, nextLine)
 // Note that this doesn't actually wrap the input in double quotes.
 // PORT: `s` is the port form of the Go string (see
-// `scanner_util::GO_STRING_MARKER`). `decode_go_js_string_rune` reads one
+// `scanner_util::UNIT_MARKER`). `decode_js_string_rune_with_byte_len` reads one
 // unit and also gives its Go size, so the invalid byte check is Go's. A lone
 // surrogate unit prints as `\uD800` like Go. Text that this worker copies
 // keeps the port form, and the file write writes its Go bytes. `ch` is the
@@ -120,10 +120,10 @@ fn escape_string_worker_from(
         // marker is not ASCII, so marked units still go through the decoder.
         let (code, mut size, go_size) = if bytes[i] < 0x80 {
             let fast = (u32::from(bytes[i]), 1, 1);
-            debug_assert_eq!(fast, decode_go_js_string_rune(&s[i..]));
+            debug_assert_eq!(fast, decode_js_string_rune_with_byte_len(&s[i..]));
             fast
         } else {
-            decode_go_js_string_rune(&s[i..])
+            decode_js_string_rune_with_byte_len(&s[i..])
         };
         let invalid_byte = code == char::REPLACEMENT_CHARACTER as u32 && go_size == 1;
         let ch = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
@@ -919,11 +919,11 @@ fn is_ascii_word_character(ch: char) -> bool {
 
 // Go: printer/utilities.go:682 makeIdentifierFromModuleName
 // PORT: Go reads the bytes of the Go string. `module_name` is a port form
-// (see `scanner_util::GO_STRING_MARKER`), so this reads its Go bytes. Each
+// (see `scanner_util::UNIT_MARKER`), so this reads its Go bytes. Each
 // byte that is not ASCII becomes '_', so the kept bytes are ASCII.
 pub(crate) fn make_identifier_from_module_name(module_name: &str) -> String {
     let module_name = crate::frontend::tspath::get_base_file_name(module_name);
-    let bytes = go_string_bytes(&module_name);
+    let bytes = text_bytes(&module_name);
     let push_ascii = |builder: &mut String, kept: &[u8]| {
         builder.extend(kept.iter().map(|&b| char::from(b)));
     };
@@ -1121,35 +1121,35 @@ pub fn is_recognized_triple_slash_comment(text: &str, comment_range: CommentRang
 }
 
 // Go: printer/utilities.go:852 isJSDocLikeText
-// PORT: Go `comment.Len()` counts Go bytes (`comment_go_len_at_least`).
+// PORT: Go `comment.Len()` counts Go bytes (`comment_byte_len_at_least`).
 // The bytes at `pos+2` and `pos+3` follow the ASCII `/*`: a byte there is
 // ASCII in the port form exactly when it is in Go, so the compares agree.
 pub(crate) fn is_js_doc_like_text(text: &str, comment: CommentRange) -> bool {
     let bytes = text.as_bytes();
     comment.kind == SyntaxKind::MultiLineCommentTrivia
-        && comment_go_len_at_least(text, comment, 5)
+        && comment_byte_len_at_least(text, comment, 5)
         && bytes[(comment.pos() + 2) as usize] == b'*'
         && bytes[(comment.pos() + 3) as usize] != b'/'
 }
 
 // Go: printer/utilities.go:859 IsPinnedComment
-// PORT: Go `comment.Len() > 5` counts Go bytes (`comment_go_len_at_least`).
+// PORT: Go `comment.Len() > 5` counts Go bytes (`comment_byte_len_at_least`).
 pub fn is_pinned_comment(text: &str, comment: CommentRange) -> bool {
     comment.kind == SyntaxKind::MultiLineCommentTrivia
-        && comment_go_len_at_least(text, comment, 6)
+        && comment_byte_len_at_least(text, comment, 6)
         && text.as_bytes()[(comment.pos() + 2) as usize] == b'!'
 }
 
 /// Reports whether Go `comment.Len()`, the Go bytes of the comment, is at
 /// least `n`.
-// PORT: a marker unit (see `scanner_util::GO_STRING_MARKER`) has more port
+// PORT: a marker unit (see `scanner_util::UNIT_MARKER`) has more port
 // bytes than Go bytes, at most 7 for 1. A port length below `n` or at least
 // `7 * n` decides it; only a short comment counts its Go bytes.
-fn comment_go_len_at_least(text: &str, comment: CommentRange, n: i32) -> bool {
+fn comment_byte_len_at_least(text: &str, comment: CommentRange, n: i32) -> bool {
     let len = comment.len();
     len >= n
         && (len >= 7 * n
-            || crate::scanner_util::go_len(&text[comment.pos() as usize..comment.end() as usize])
+            || crate::scanner_util::byte_len(&text[comment.pos() as usize..comment.end() as usize])
                 >= n as usize)
 }
 
@@ -1266,7 +1266,7 @@ mod tests {
     #[test]
     fn comment_checks_count_go_bytes() {
         let comment = |go: &[u8]| {
-            let text = crate::scanner_util::go_string_from_bytes(go.to_vec());
+            let text = crate::scanner_util::port_form_from_bytes(go.to_vec());
             let range = CommentRange {
                 text_range: TextRange::new(0, text.len() as i32),
                 kind: SyntaxKind::MultiLineCommentTrivia,

@@ -20,9 +20,9 @@ impl<V: UnmarshalerFrom + Default> UnmarshalerFrom for IndexMap<String, V> {
             return Ok(());
         }
         if token.kind() != b'{' {
-            return Err(JsonError {
-                message: "cannot unmarshal non-object JSON value into Map".to_string(),
-            });
+            return Err(JsonError::new(
+                "cannot unmarshal non-object JSON value into Map",
+            ));
         }
         while dec.peek_kind() != b'}' {
             let mut key = String::new();

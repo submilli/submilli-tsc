@@ -58,7 +58,7 @@ use submilli_tsc::frontend::vfs::os_current_dir;
 use submilli_tsc::frontend::vfs::osvfs::osvfs_fs;
 use submilli_tsc::prelude::{CompilerOptions, Diagnostic, Tristate};
 use submilli_tsc::program::{self, CheckerPool, Program};
-use submilli_tsc::scanner_util::go_string_bytes;
+use submilli_tsc::scanner_util::text_bytes;
 
 const CHECK_LIBRARY: &str = "lib.esnext.full.d.ts";
 
@@ -233,9 +233,9 @@ fn run_check(check: &Check) -> Result<Report, String> {
             write_format_diagnostics_to(ast, &writer, &diagnostics, &format_options);
             drop(writer);
             let text = buffer.take();
-            // The writer keeps the port form (`scanner_util::GO_STRING_MARKER`).
+            // The writer keeps the port form (`scanner_util::UNIT_MARKER`).
             match String::from_utf8(text) {
-                Ok(text) => go_string_bytes(&text).into_owned(),
+                Ok(text) => text_bytes(&text).into_owned(),
                 Err(err) => err.into_bytes(),
             }
         }
@@ -355,7 +355,7 @@ fn flattened_chain(diagnostic: &Diagnostic) -> Vec<String> {
 /// Appends `text` (port form) as a JSON string. Bytes that are not UTF-8
 /// become U+FFFD.
 fn push_json_string(out: &mut String, text: &str) {
-    let bytes = go_string_bytes(text);
+    let bytes = text_bytes(text);
     let text = String::from_utf8_lossy(&bytes);
     out.push('"');
     for c in text.chars() {

@@ -293,13 +293,10 @@ pub struct FilesParser {
 // files import each other, these links make an `Rc` cycle that is never
 // freed. Every task that has links is in `task_data_by_path` (only those
 // tasks load), so taking their links out lets the whole graph go
-// (`ParseTaskLinks`). On the dispatch thread of the LSP server that free
-// waits until the answer is sent (`gostd::local::drop_later`).
+// (`ParseTaskLinks`).
 impl Drop for FilesParser {
     fn drop(&mut self) {
-        crate::gostd::local::drop_later(Box::new(ParseTaskLinks(std::mem::take(
-            &mut self.task_data_by_path,
-        ))));
+        drop(ParseTaskLinks(std::mem::take(&mut self.task_data_by_path)));
     }
 }
 

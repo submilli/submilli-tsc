@@ -68,7 +68,7 @@ pub(crate) mod repo {
     // microsoft/TypeScript layout). The port uses the pinned Go checkout
     // (env TS_PIN_DIR).
     pub(crate) fn root_path() -> PathBuf {
-        crate::support::baseline::go_repo()
+        crate::support::baseline::pin_dir()
     }
 
     // Go: repo/paths.go:50 TestDataPath

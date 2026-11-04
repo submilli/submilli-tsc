@@ -159,9 +159,9 @@ fn compare_strings_case_insensitive(a: &str, b: &str) -> i32 {
 
 // Go: stringutil/compare.go:63 CompareStringsCaseSensitive
 // PORT: Go compares bytes; the strings are port forms (see
-// `scanner_util::compare_go_bytes`).
+// `scanner_util::compare_text_bytes`).
 fn compare_strings_case_sensitive(a: &str, b: &str) -> i32 {
-    compare_go_bytes(a, b) as i32
+    compare_text_bytes(a, b) as i32
 }
 
 // Go: stringutil/compare.go:67 GetStringComparer
@@ -1065,22 +1065,22 @@ pub fn get_canonical_file_name(file_name: &str, use_case_sensitive_file_names: b
 // one is (a case-insensitive match for) a prefix of the other.
 // PORT: Go returns `path, false` when path does not start with prefix; this
 // returns `None`. `path` and `prefix` are port forms (see
-// `scanner_util::GO_STRING_MARKER`): the test and the cut use the Go bytes,
-// and the remainder is in the value form (`go_slice`).
+// `scanner_util::UNIT_MARKER`): the test and the cut use the Go bytes,
+// and the remainder is in the value form (`byte_slice`).
 pub fn trim_file_path_prefix<'a>(
     path: &'a str,
     prefix: &str,
     use_case_sensitive_file_names: bool,
 ) -> Option<Cow<'a, str>> {
     if use_case_sensitive_file_names {
-        if !go_has_prefix(path, prefix) {
+        if !has_byte_prefix(path, prefix) {
             return None;
         }
-        return Some(go_slice(path, go_len(prefix), go_len(path)));
+        return Some(byte_slice(path, byte_len(prefix), byte_len(path)));
     }
     let canonical_prefix =
         get_canonical_file_name(prefix, false /*useCaseSensitiveFileNames*/);
-    if !go_has_prefix(
+    if !has_byte_prefix(
         &get_canonical_file_name(path, false /*useCaseSensitiveFileNames*/),
         &canonical_prefix,
     ) {
@@ -1088,7 +1088,7 @@ pub fn trim_file_path_prefix<'a>(
     }
     Some(trim_rune_count(
         path,
-        go_rune_count_in_string(&canonical_prefix),
+        rune_count_in_string(&canonical_prefix),
     ))
 }
 
@@ -1098,25 +1098,25 @@ pub fn trim_file_path_prefix<'a>(
 // PORT: Go decodes the bytes of `s`, so a byte that is not valid UTF-8 is one
 // rune. This decodes the Go bytes of the port form the same way.
 fn trim_rune_count(s: &str, rune_count: usize) -> Cow<'_, str> {
-    let bytes = go_string_bytes(s);
+    let bytes = text_bytes(s);
     let mut i = 0;
     for _ in 0..rune_count {
         if i >= bytes.len() {
             break;
         }
-        i += go_decode_rune_bytes(&bytes[i..]).1;
+        i += utf8_decode_rune_bytes(&bytes[i..]).1;
     }
-    go_slice(s, i, bytes.len())
+    byte_slice(s, i, bytes.len())
 }
 
 // PORT: Go `utf8.RuneCountInString` on the Go bytes of the port form `s`:
 // each byte that is not valid UTF-8 is one rune.
-fn go_rune_count_in_string(s: &str) -> usize {
-    let bytes = go_string_bytes(s);
+fn rune_count_in_string(s: &str) -> usize {
+    let bytes = text_bytes(s);
     let mut i = 0;
     let mut count = 0;
     while i < bytes.len() {
-        i += go_decode_rune_bytes(&bytes[i..]).1;
+        i += utf8_decode_rune_bytes(&bytes[i..]).1;
         count += 1;
     }
     count
@@ -1133,9 +1133,9 @@ fn go_rune_count_in_string(s: &str) -> usize {
 // Rest special characters are either already in lower case format or
 // they have corresponding upper case character so they dont need special handling
 // PORT: the Go `unsafe.String` fast path is a plain ASCII lowercase copy.
-// `file_name` is a port form (see `scanner_util::GO_STRING_MARKER`). Go
+// `file_name` is a port form (see `scanner_util::UNIT_MARKER`). Go
 // `strings.Map` writes each byte that is not valid UTF-8 as U+FFFD, and
-// `go_map_runes` does the same.
+// `map_runes_of_bytes` does the same.
 pub fn to_file_name_lower_case(file_name: &str) -> String {
     const I_WITH_DOT: char = '\u{0130}';
 
@@ -1157,7 +1157,7 @@ pub fn to_file_name_lower_case(file_name: &str) -> String {
         return file_name.to_ascii_lowercase();
     }
 
-    go_map_runes(file_name, |r| {
+    map_runes_of_bytes(file_name, |r| {
         if r == I_WITH_DOT {
             r
         } else {
@@ -2050,9 +2050,9 @@ fn get_common_parents_worker(
                         entry.0 = g[..last_common_index + 1].to_vec();
                         entry.1.push(g[last_common_index + 1..].to_vec());
                     }
-                    // PORT: Go sorts by bytes (see `compare_go_bytes`).
+                    // PORT: Go sorts by bytes (see `compare_text_bytes`).
                     crate::gostd::slices::stable_sort_by(&mut ordered_groups, |a, b| {
-                        compare_go_bytes(a.as_str(), b.as_str())
+                        compare_text_bytes(a.as_str(), b.as_str())
                     });
                     let mut result = Vec::with_capacity(new_groups.len());
                     for key in &ordered_groups {
@@ -2221,7 +2221,7 @@ mod directory_path_tests {
 
     /// Go's `GetDirectoryPath` (tspath/path.go:251) as Go writes it: copy,
     /// then a second string.
-    fn go_get_directory_path(path: &str) -> String {
+    fn reference_get_directory_path(path: &str) -> String {
         let path = path.replace('\\', "/");
         let root_length = get_root_length(&path);
         if root_length == path.len() {
@@ -2264,7 +2264,7 @@ mod directory_path_tests {
                 let path = format!("{root}{name}");
                 assert_eq!(
                     get_directory_path(&path),
-                    go_get_directory_path(&path),
+                    reference_get_directory_path(&path),
                     "{path:?}"
                 );
             }

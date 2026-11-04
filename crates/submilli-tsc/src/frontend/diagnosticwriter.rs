@@ -28,7 +28,7 @@ pub type Writer = Rc<RefCell<dyn std::io::Write>>;
 
 /// Writes `text` to `w`. Go ignores the `fmt.Fprint` error, so this does too.
 // PORT: `text` is the port form of a Go string (see
-// `scanner_util::GO_STRING_MARKER`), and a writer keeps that form.
+// `scanner_util::UNIT_MARKER`), and a writer keeps that form.
 // Moved from `execute/tsc/compile.rs` (DEL-004).
 pub fn write_str(w: &Writer, text: &str) {
     let _ = w.borrow_mut().write_all(text.as_bytes());
@@ -378,7 +378,7 @@ fn write_code_snippet(
     // Go `start+length` is a Go int. `length` is the wrapped int32 length
     // of a bad range from a `.tsbuildinfo` (`Len`), so the sum can pass the
     // int32 range: then Go panics in `text[lineMap[line]:pos]`.
-    // PORT: `start` and `length` are port offsets (see `go_byte_offset`).
+    // PORT: `start` and `length` are port offsets (see `text_byte_offset`).
     // When their sum stays in the int32 range, so does Go's, and both are
     // the end of the range. Else Go's sum is taken on the Go offsets of the
     // ends: `start` is in the text (the first call above did not panic), so
@@ -389,8 +389,8 @@ fn write_code_snippet(
         Err(_) => {
             let text = source_file.text(ast);
             let end = start.wrapping_add(length);
-            let go_start = crate::scanner_util::go_byte_offset(&text, start);
-            let go_end = crate::scanner_util::go_byte_offset(&text, end);
+            let go_start = crate::scanner_util::text_byte_offset(&text, start);
+            let go_end = crate::scanner_util::text_byte_offset(&text, end);
             let go_sum = i64::from(go_start) + i64::from(go_end.wrapping_sub(go_start));
             if go_sum == i64::from(go_end) {
                 get_ecma_line_and_utf16_character_of_file_position(ast, source_file, end)
@@ -421,7 +421,7 @@ fn write_code_snippet(
         if has_more_than_five_lines && first_line + 1 < i && i < last_line - 1 {
             write_str(writer, indent);
             write_str(writer, GUTTER_STYLE_SEQUENCE);
-            write_str(writer, &go_pad(ELLIPSIS, gutter_width, false));
+            write_str(writer, &pad_runes(ELLIPSIS, gutter_width, false));
             write_str(writer, RESET_ESCAPE_SEQUENCE);
             write_str(writer, GUTTER_SEPARATOR);
             write_str(writer, &format_opts.new_line);
@@ -446,7 +446,10 @@ fn write_code_snippet(
         // Output the gutter and the actual contents of the line.
         write_str(writer, indent);
         write_str(writer, GUTTER_STYLE_SEQUENCE);
-        write_str(writer, &go_pad(&(i + 1).to_string(), gutter_width, false));
+        write_str(
+            writer,
+            &pad_runes(&(i + 1).to_string(), gutter_width, false),
+        );
         write_str(writer, RESET_ESCAPE_SEQUENCE);
         write_str(writer, GUTTER_SEPARATOR);
         write_str(writer, &line_content);
@@ -455,7 +458,7 @@ fn write_code_snippet(
         // Output the gutter and the error span for the line using tildes.
         write_str(writer, indent);
         write_str(writer, GUTTER_STYLE_SEQUENCE);
-        write_str(writer, &go_pad("", gutter_width, false));
+        write_str(writer, &pad_runes("", gutter_width, false));
         write_str(writer, RESET_ESCAPE_SEQUENCE);
         write_str(writer, GUTTER_SEPARATOR);
         write_str(writer, squiggle_color);
@@ -470,17 +473,17 @@ fn write_code_snippet(
 
             // Fill with spaces until the first character,
             // then squiggle the remainder of the line.
-            write_str(writer, &go_repeat(" ", first_line_char));
+            write_str(writer, &repeat_text(" ", first_line_char));
             write_str(
                 writer,
-                &go_repeat("~", last_char_for_line - first_line_char),
+                &repeat_text("~", last_char_for_line - first_line_char),
             );
         } else if i == last_line {
             // Squiggle until the final character.
-            write_str(writer, &go_repeat("~", last_line_char));
+            write_str(writer, &repeat_text("~", last_line_char));
         } else {
             // Squiggle the entire line.
-            write_str(writer, &go_repeat("~", utf16_len(&line_content)));
+            write_str(writer, &repeat_text("~", utf16_len(&line_content)));
         }
 
         write_str(writer, RESET_ESCAPE_SEQUENCE);
@@ -690,12 +693,12 @@ fn get_error_summary<'d>(ast: &Ast, diags: &'d [Diagnostic]) -> ErrorSummary<'d>
     // !!!
     // Need an ordered map here, but sorting for consistency.
     // Go: diagnosticwriter/diagnosticwriter.go:488 slices.SortedFunc(maps.Keys(errorsByFile), ...)
-    // PORT: Go compares the bytes of the names (see `compare_go_bytes`). Go
+    // PORT: Go compares the bytes of the names (see `compare_text_bytes`). Go
     // sorts the keys in map order, so the entries of one content-mapped file
     // (same name) come in any order. Here the sort starts from diagnostic
     // order.
     crate::gostd::slices::sort_func(&mut sorted_files, |a, b| {
-        compare_go_bytes(a.file_name(ast), b.file_name(ast)) as i32
+        compare_text_bytes(a.file_name(ast), b.file_name(ast)) as i32
     });
 
     ErrorSummary {
@@ -729,7 +732,7 @@ fn write_tabular_errors_display(
     let left_padding_goal = left_column_heading_length.max(length_of_biggest_error_count);
     let header_padding = (length_of_biggest_error_count - left_column_heading_length).max(0);
 
-    write_str(output, &go_repeat(" ", header_padding));
+    write_str(output, &repeat_text(" ", header_padding));
     write_str(output, &header_row);
     write_str(output, &format_opts.new_line);
 
@@ -741,7 +744,7 @@ fn write_tabular_errors_display(
             output,
             &format!(
                 "{}  ",
-                go_pad(&error_count.to_string(), left_padding_goal, false)
+                pad_runes(&error_count.to_string(), left_padding_goal, false)
             ),
         );
         write_str(
@@ -857,7 +860,7 @@ pub fn format_diagnostics_status_and_time(
 
 /// Go `fmt.Sprintf("%*s", width, s)`, or `"%-*s"` when `left` is true. Go
 /// pads to `width` runes, and a negative width pads on the right.
-fn go_pad(s: &str, width: i32, left: bool) -> String {
+fn pad_runes(s: &str, width: i32, left: bool) -> String {
     let left = left || width < 0;
     let width = width.unsigned_abs() as usize;
     if left {
@@ -872,7 +875,7 @@ fn go_pad(s: &str, width: i32, left: bool) -> String {
 // PORT: the Go panic ends the run with Go's exit code 2 (`core::go_panic`),
 // not the port crash code 70. `--pretty` reaches it in Go too
 // (diagnosticwriter.go:335), when a squiggle ends before it starts.
-fn go_repeat(s: &str, count: i32) -> String {
+fn repeat_text(s: &str, count: i32) -> String {
     match usize::try_from(count) {
         Ok(count) => s.repeat(count),
         Err(_) => crate::core::go_panic("strings: negative Repeat count".to_string()),
@@ -886,9 +889,9 @@ mod tests {
     /// Go ends the run with exit code 2. It is a Go panic, not a port gap
     /// (exit 70).
     #[test]
-    fn go_repeat_with_a_negative_count_is_a_go_panic() {
-        assert_eq!(super::go_repeat("~", 2), "~~");
-        let payload = std::panic::catch_unwind(|| super::go_repeat("~", -1))
+    fn repeat_text_with_a_negative_count_is_a_go_panic() {
+        assert_eq!(super::repeat_text("~", 2), "~~");
+        let payload = std::panic::catch_unwind(|| super::repeat_text("~", -1))
             .expect_err("a negative count panics");
         let panic = payload
             .downcast_ref::<crate::core::PanicValue>()

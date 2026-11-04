@@ -6,11 +6,11 @@
 //! char but `\n`.
 //!
 //! PORT: the texts are port form strings (see
-//! `submilli_tsc::scanner_util::GO_STRING_MARKER`). The patterns only match
+//! `submilli_tsc::scanner_util::UNIT_MARKER`). The patterns only match
 //! ASCII, so a port form unit never matches inside. `replace_non_whitespace`
 //! reads the units, because RE2 replaces each rune.
 
-use submilli_tsc::scanner_util::{GoUnit, go_unit_at};
+use submilli_tsc::scanner_util::{TextUnit, unit_at};
 
 /// RE2 `\s`.
 fn is_space(b: u8) -> bool {
@@ -243,10 +243,10 @@ pub fn replace_non_whitespace(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0usize;
     while i < s.len() {
-        let (unit, size) = go_unit_at(s, i);
+        let (unit, size) = unit_at(s, i);
         match unit {
-            GoUnit::Char(ch) if ch.is_ascii() && is_space(ch as u8) => out.push(ch),
-            GoUnit::Surrogate(_) => out.push_str("   "),
+            TextUnit::Char(ch) if ch.is_ascii() && is_space(ch as u8) => out.push(ch),
+            TextUnit::Surrogate(_) => out.push_str("   "),
             _ => out.push(' '),
         }
         i += size;
@@ -255,13 +255,13 @@ pub fn replace_non_whitespace(s: &str) -> String {
 }
 
 /// Go `utf8.RuneCountInString(s)` of the Go bytes of the port form `s`.
-pub fn go_rune_count(s: &str) -> usize {
+pub fn count_runes(s: &str) -> usize {
     let mut count = 0usize;
     let mut i = 0usize;
     while i < s.len() {
-        let (unit, size) = go_unit_at(s, i);
+        let (unit, size) = unit_at(s, i);
         count += match unit {
-            GoUnit::Surrogate(_) => 3,
+            TextUnit::Surrogate(_) => 3,
             _ => 1,
         };
         i += size;

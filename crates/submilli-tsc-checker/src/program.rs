@@ -485,7 +485,7 @@ pub fn sort_and_deduplicate_diagnostics(
 
 /// The Go path of each diagnostic of a list (`get_diagnostic_path`), read
 /// once per file, as an index into the distinct paths, and the rank of each
-/// distinct path in Go byte order (`compare_go_bytes`; paths with the same
+/// distinct path in Go byte order (`compare_text_bytes`; paths with the same
 /// Go bytes have the same rank). For `sort_and_deduplicate_diagnostics`.
 struct DiagnosticPaths<'a> {
     /// Per diagnostic: its path, as an index into `names` and `ranks`.
@@ -522,13 +522,13 @@ impl<'a> DiagnosticPaths<'a> {
             .collect();
         let mut sorted: Vec<u32> = (0..names.len() as u32).collect();
         crate::gostd::slices::stable_sort_by(&mut sorted, |&a, &b| {
-            compare_go_bytes(names[a as usize], names[b as usize])
+            compare_text_bytes(names[a as usize], names[b as usize])
         });
         let mut ranks = vec![0; names.len()];
         let mut rank = 0;
         for (i, &index) in sorted.iter().enumerate() {
             if i > 0
-                && compare_go_bytes(names[sorted[i - 1] as usize], names[index as usize]).is_ne()
+                && compare_text_bytes(names[sorted[i - 1] as usize], names[index as usize]).is_ne()
             {
                 rank += 1;
             }

@@ -21,16 +21,16 @@ impl Pattern {
 
     // Go: core/pattern.go:22 Matches
     // PORT: Go compares bytes. `text` and `candidate` are port forms, so
-    // this compares their Go bytes (see `scanner_util::GO_STRING_MARKER`).
+    // this compares their Go bytes (see `scanner_util::UNIT_MARKER`).
     // `star_index` is the port offset of the star.
     pub fn matches(&self, candidate: &str) -> bool {
         if self.star_index == -1 {
             return self.text == candidate;
         }
         let star = self.star_index as usize;
-        go_len(candidate) + 1 >= go_len(&self.text)
-            && go_has_prefix(candidate, &self.text[..star])
-            && go_has_suffix(candidate, &self.text[star + 1..])
+        byte_len(candidate) + 1 >= byte_len(&self.text)
+            && has_byte_prefix(candidate, &self.text[..star])
+            && has_byte_suffix(candidate, &self.text[star + 1..])
     }
 
     // Go: core/pattern.go:31 MatchedText
@@ -43,17 +43,17 @@ impl Pattern {
             return Cow::Borrowed("");
         }
         let star = self.star_index as usize;
-        let prefix = go_len(&self.text[..star]);
-        let suffix = go_len(&self.text[star + 1..]);
-        go_slice(candidate, prefix, go_len(candidate) - suffix)
+        let prefix = byte_len(&self.text[..star]);
+        let suffix = byte_len(&self.text[star + 1..]);
+        byte_slice(candidate, prefix, byte_len(candidate) - suffix)
     }
 
     /// Go `StarIndex`: the Go byte offset of the star, or -1.
-    fn go_star_index(&self) -> i32 {
+    fn byte_star_index(&self) -> i32 {
         if self.star_index == -1 {
             return -1;
         }
-        go_len(&self.text[..self.star_index as usize]) as i32
+        byte_len(&self.text[..self.star_index as usize]) as i32
     }
 }
 
@@ -79,7 +79,7 @@ pub fn find_best_pattern_match(values: &[Pattern], candidate: &str) -> Pattern {
     let mut best_pattern = Pattern::default();
     let mut longest_match_prefix_length: i32 = -1;
     for pattern in values {
-        let star_index = pattern.go_star_index();
+        let star_index = pattern.byte_star_index();
         if (star_index == -1 || star_index > longest_match_prefix_length)
             && pattern.matches(candidate)
         {

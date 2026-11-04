@@ -4,7 +4,7 @@
 //!
 //! PORT: the lines borrow the input text (`&str`) instead of copying Go
 //! strings. The inputs are port form strings (see
-//! `submilli_tsc::scanner_util::GO_STRING_MARKER`); `\r` and `\n` never occur
+//! `submilli_tsc::scanner_util::UNIT_MARKER`); `\r` and `\n` never occur
 //! inside a port form unit, so line splits match the Go bytes.
 
 use std::collections::HashMap;

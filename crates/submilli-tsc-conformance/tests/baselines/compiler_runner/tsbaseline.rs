@@ -395,7 +395,7 @@ fn iterate_error_baseline(
                     let squiggle_end = (squiggle_start as i64)
                         .max((squiggle_start as i64 + length).min(line.len() as i64))
                         as usize;
-                    output_lines.push_str(&"~".repeat(patterns::go_rune_count(slice(
+                    output_lines.push_str(&"~".repeat(patterns::count_runes(slice(
                         line,
                         squiggle_start,
                         squiggle_end,

@@ -5,7 +5,7 @@
 //! auto-generated name info and emit helpers.
 
 use crate::prelude::*;
-use submilli_tsc_core::go_enum;
+use submilli_tsc_core::int_enum;
 
 use super::factory::NodeFactory;
 use super::helpers::EmitHelper;
@@ -798,7 +798,7 @@ pub(crate) const HAS_COMMENT_RANGE: EmitNodeFlags = 1 << 0;
 pub(crate) const HAS_SOURCE_MAP_RANGE: EmitNodeFlags = 1 << 1;
 
 // Go: printer/emitcontext.go:507 SnippetKind
-go_enum!(SnippetKind, i32 {
+int_enum!(SnippetKind, i32 {
     TAB_STOP = 0; // SnippetKindTabStop
 });
 

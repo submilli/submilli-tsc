@@ -248,7 +248,7 @@ fn dynamic_uri_path_segment_needs_encoding(segment: &str) -> bool {
 pub fn encode_dynamic_uri_no_path(suffix: &str) -> String {
     format!(
         "{DYNAMIC_URI_NO_PATH_ESCAPE_PREFIX}{}~",
-        hex_encode(&go_string_bytes(suffix))
+        hex_encode(&text_bytes(suffix))
     )
 }
 
@@ -273,16 +273,16 @@ pub fn force_encode_dynamic_uri_path_segment(segment: &str, preserve_extension: 
     };
     format!(
         "{DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX}{}~{extension}",
-        hex_encode(&go_string_bytes(segment))
+        hex_encode(&text_bytes(segment))
     )
 }
 
 // Go: tspath/dynamic.go:224 forceEncodeDynamicURIPathSegmentWithSuffix
 fn force_encode_dynamic_uri_path_segment_with_suffix(segment: &str, suffix: &str) -> String {
     let (segment, extension) = split_dynamic_uri_file_extension(segment);
-    let mut payload = go_string_bytes(segment).into_owned();
+    let mut payload = text_bytes(segment).into_owned();
     payload.push(0);
-    payload.extend_from_slice(&go_string_bytes(suffix));
+    payload.extend_from_slice(&text_bytes(suffix));
     format!(
         "{DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX}{}~{extension}",
         hex_encode(&payload)

@@ -3,7 +3,7 @@
 //! A resolver over a table of entries given in advance.
 
 use crate::frontend::prelude::*;
-use crate::gostd::{GoError, errors, strconv};
+use crate::gostd::strconv;
 
 // Go: module/staticresolver.go:11 StaticResolutionEntry
 // PORT: Go `*core.ResolutionMode` and `*ResolvedModule` are `Option`.
@@ -33,13 +33,40 @@ pub struct StaticResolutions {
     use_case_sensitive_file_names: bool,
 }
 
+/// Why `new_static_resolutions` refuses its entries (the Go errors of
+/// `NewStaticResolutions`; `Display` gives their texts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StaticResolutionsError {
+    /// An entry has an empty module name.
+    EmptyModuleName,
+    /// Two entries have the same module name, directory and mode.
+    Duplicate { module_name: String },
+}
+
+impl std::fmt::Display for StaticResolutionsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // Go: module/staticresolver.go:47
+            StaticResolutionsError::EmptyModuleName => f.write_str("module name is empty"),
+            // Go: module/staticresolver.go:59
+            StaticResolutionsError::Duplicate { module_name } => write!(
+                f,
+                "duplicate static module resolution for {}",
+                strconv::quote(module_name)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StaticResolutionsError {}
+
 // Go: module/staticresolver.go:33 NewStaticResolutions
 pub fn new_static_resolutions(
     entries: &[StaticResolutionEntry],
     fallback_to_resolver: bool,
     current_directory: &str,
     use_case_sensitive_file_names: bool,
-) -> Result<StaticResolutions, GoError> {
+) -> Result<StaticResolutions, StaticResolutionsError> {
     let mut resolutions = StaticResolutions {
         fallback_to_resolver,
         entries: FxHashMap::with_capacity_and_hasher(entries.len(), Default::default()),
@@ -48,7 +75,7 @@ pub fn new_static_resolutions(
     };
     for entry in entries {
         if entry.module_name.is_empty() {
-            return Err(errors::new("module name is empty"));
+            return Err(StaticResolutionsError::EmptyModuleName);
         }
         let mut key = StaticResolutionKey {
             module_name: entry.module_name.clone(),
@@ -67,13 +94,9 @@ pub fn new_static_resolutions(
             key.has_mode = true;
         }
         if resolutions.entries.contains_key(&key) {
-            return Err(errors::errorf(
-                format!(
-                    "duplicate static module resolution for {}",
-                    strconv::quote(&entry.module_name)
-                ),
-                Vec::new(),
-            ));
+            return Err(StaticResolutionsError::Duplicate {
+                module_name: entry.module_name.clone(),
+            });
         }
         resolutions.entries.insert(key, entry.result.clone());
     }
@@ -159,7 +182,7 @@ impl StaticResolver {
     ) -> (
         Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
-        Option<GoError>,
+        Option<ModuleResolutionError>,
     ) {
         if let Some(result) =
             self.resolutions
@@ -185,7 +208,7 @@ impl Resolver for StaticResolver {
     ) -> (
         Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
-        Option<GoError>,
+        Option<ModuleResolutionError>,
     ) {
         self.resolve_module_name_worker(
             module_name,
@@ -204,7 +227,7 @@ impl Resolver for StaticResolver {
     ) -> (
         Option<Rc<ResolvedModule>>,
         Vec<DiagAndArgs>,
-        Option<GoError>,
+        Option<ModuleResolutionError>,
     ) {
         if let Some(result) =
             self.resolutions
@@ -266,5 +289,37 @@ impl Resolver for StaticResolver {
     ) -> Option<ResolvedModule> {
         self.fallback
             .resolve_package_directory(module_name, containing_file, resolution_mode)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(module_name: &str) -> StaticResolutionEntry {
+        StaticResolutionEntry {
+            module_name: module_name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn error_text(entries: &[StaticResolutionEntry]) -> Option<String> {
+        new_static_resolutions(entries, false, "/", true)
+            .err()
+            .map(|err| err.to_string())
+    }
+
+    // The texts of Go's two errors (staticresolver.go:47 and :59, `%q`).
+    #[test]
+    fn refused_entries_have_go_texts() {
+        assert_eq!(
+            error_text(&[entry("")]).as_deref(),
+            Some("module name is empty")
+        );
+        assert_eq!(
+            error_text(&[entry("a\"\u{1}"), entry("a\"\u{1}")]).as_deref(),
+            Some(r#"duplicate static module resolution for "a\"\x01""#)
+        );
+        assert_eq!(error_text(&[entry("a"), entry("b")]), None);
     }
 }

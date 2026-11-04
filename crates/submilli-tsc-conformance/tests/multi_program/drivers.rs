@@ -22,7 +22,7 @@ use submilli_tsc::frontend::compiler::{ProgramOptions, new_cached_fs_compiler_ho
 use submilli_tsc::frontend::tspath::normalize_path;
 use submilli_tsc::frontend::vfs::{os_current_dir, osvfs_fs};
 use submilli_tsc::program::{CheckerPool, Program};
-use submilli_tsc::scanner_util::go_string_bytes;
+use submilli_tsc::scanner_util::text_bytes;
 
 const DRIVER_ENV: &str = "MULTI_PROGRAM_DRIVER";
 const ARGS_ENV: &str = "MULTI_PROGRAM_ARGS";
@@ -118,7 +118,7 @@ pub fn child_entry() {
         (EXIT_FAILED, String::new())
     };
     let stdout_file = std::path::PathBuf::from(stdout_file);
-    std::fs::write(&stdout_file, go_string_bytes(&stdout))
+    std::fs::write(&stdout_file, text_bytes(&stdout))
         .unwrap_or_else(|err| panic!("write {}: {err}", stdout_file.display()));
     let _ = std::io::stderr().flush();
     std::process::exit(code);

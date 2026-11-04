@@ -171,7 +171,7 @@ struct Component {
     /// for Literal: the exact string to match
     literal: String,
     /// PERF (cfgwalk1): the Go bytes of `literal` (see
-    /// `scanner_util::GO_STRING_MARKER`), made once at compile time.
+    /// `scanner_util::UNIT_MARKER`), made once at compile time.
     literal_bytes: Vec<u8>,
     /// for Wildcard: parsed wildcard pattern
     segments: Vec<Segment>,
@@ -284,7 +284,7 @@ fn parse_component(s: &str, is_include: bool) -> Component {
         return Component {
             kind: ComponentKind::Literal,
             literal: s.to_string(),
-            literal_bytes: go_string_bytes(s).into_owned(),
+            literal_bytes: text_bytes(s).into_owned(),
             segments: Vec::new(),
             skip_package_folders: false,
         };
@@ -313,7 +313,7 @@ fn parse_segments(s: &str) -> Vec<Segment> {
                 result.push(Segment {
                     kind: SegmentKind::Literal,
                     literal: s[start..i].to_string(),
-                    literal_bytes: go_string_bytes(&s[start..i]).into_owned(),
+                    literal_bytes: text_bytes(&s[start..i]).into_owned(),
                 });
             }
             if b[i] == b'*' {
@@ -336,7 +336,7 @@ fn parse_segments(s: &str) -> Vec<Segment> {
         result.push(Segment {
             kind: SegmentKind::Literal,
             literal: s[start..].to_string(),
-            literal_bytes: go_string_bytes(&s[start..]).into_owned(),
+            literal_bytes: text_bytes(&s[start..]).into_owned(),
         });
     }
     result
@@ -407,8 +407,8 @@ impl GlobPattern {
                     }
                     // PORT: Go compares bytes. The names are port forms, so
                     // this compares their Go bytes (see
-                    // `scanner_util::GO_STRING_MARKER`).
-                    if !self.strings_equal(&comp.literal_bytes, &go_string_bytes(path_part)) {
+                    // `scanner_util::UNIT_MARKER`).
+                    if !self.strings_equal(&comp.literal_bytes, &text_bytes(path_part)) {
                         return false;
                     }
                 }
@@ -416,7 +416,7 @@ impl GlobPattern {
                     if comp.skip_package_folders && is_package_folder(path_part) {
                         return false;
                     }
-                    if !self.match_wildcard(&comp.segments, &go_string_bytes(path_part)) {
+                    if !self.match_wildcard(&comp.segments, &text_bytes(path_part)) {
                         return false;
                     }
                 }
@@ -569,7 +569,7 @@ fn prefix_parts(prefix: &str) -> Vec<(&str, Cow<'_, [u8]>)> {
     let mut parts = Vec::new();
     let mut offset = 0;
     while let Some((part, next_offset)) = next_path_part_single(prefix, offset) {
-        parts.push((part, go_string_bytes(part)));
+        parts.push((part, text_bytes(part)));
         offset = next_offset;
     }
     parts
@@ -665,7 +665,7 @@ impl GlobPattern {
     // Go: vfs/vfsmatch/vfsmatch.go:370 (*globPattern).matchWildcard
     /// Matches a path component against wildcard segments.
     // PORT: `s` is the Go bytes of the component, and each literal segment
-    // is compared by its Go bytes (see `scanner_util::GO_STRING_MARKER`).
+    // is compared by its Go bytes (see `scanner_util::UNIT_MARKER`).
     fn match_wildcard(&self, segs: &[Segment], s: &[u8]) -> bool {
         // Include patterns: wildcards at start cannot match hidden files
         if !self.is_exclude
@@ -1016,7 +1016,7 @@ impl GlobMatcher {
         prefix: &str,
         suffix: &str,
     ) -> Option<usize> {
-        let suffix_bytes = go_string_bytes(suffix);
+        let suffix_bytes = text_bytes(suffix);
         let matches = |p: &GlobPattern, st: Option<PrefixStates>| match st {
             Some(st) => p.match_suffix(st, suffix, &suffix_bytes, false),
             None => p.matches_parts(prefix, suffix),
@@ -1048,7 +1048,7 @@ impl GlobMatcher {
         prefix: &str,
         suffix: &str,
     ) -> bool {
-        let suffix_bytes = go_string_bytes(suffix);
+        let suffix_bytes = text_bytes(suffix);
         for (exclude, st) in self.excludes.iter().zip(&states.excludes) {
             let excluded = match st {
                 Some(st) => exclude.match_suffix(*st, suffix, &suffix_bytes, false),

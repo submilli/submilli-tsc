@@ -17,8 +17,6 @@
 
 use crate::prelude::*;
 
-use crate::gostd::errors::{self, GoError};
-
 use self::syntax::{EmptyOp, Rune};
 
 // Go: regexp/regexp.go:79 Regexp
@@ -91,15 +89,15 @@ impl Regexp {
 /// package implements it without the expense of backtracking.
 // PORT: Go `Compile` and `compile` have the same snake name, so the
 // exported one gets the `_exported` suffix.
-pub fn compile_exported(expr: &str) -> Result<Regexp, GoError> {
+pub fn compile_exported(expr: &str) -> Result<Regexp, syntax::Error> {
     compile(expr, syntax::PERL, false)
 }
 
 // Go: regexp/regexp.go:166 compile
-fn compile(expr: &str, mode: syntax::Flags, longest: bool) -> Result<Regexp, GoError> {
+fn compile(expr: &str, mode: syntax::Flags, longest: bool) -> Result<Regexp, syntax::Error> {
     let (mut nodes, re) = match syntax::parse_exported(expr, mode) {
         Ok(tree) => tree,
-        Err(err) => return Err(errors::from_value(err)),
+        Err(err) => return Err(err),
     };
     // PORT: Go also records MaxCap and CapNames here; MatchString does not
     // use them.

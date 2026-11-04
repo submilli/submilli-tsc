@@ -20,15 +20,15 @@
 //! line, never the whole file.
 //!
 //! PORT: the generated text is a port form string (see
-//! `submilli_tsc::scanner_util::GO_STRING_MARKER`). It is compared and written
-//! as its Go bytes (`go_string_bytes`), like the Go string.
+//! `submilli_tsc::scanner_util::UNIT_MARKER`). It is compared and written
+//! as its Go bytes (`text_bytes`), like the Go string.
 
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use submilli_tsc::scanner_util::{go_string_bytes, go_string_from_bytes};
+use submilli_tsc::scanner_util::{port_form_from_bytes, text_bytes};
 
 use super::patience;
 
@@ -63,7 +63,7 @@ pub struct Options {
 pub const NO_CONTENT: &str = "<no content>";
 
 /// The Go checkout: `TS_PIN_DIR`, or `DEFAULT_PIN_DIR` under `$HOME`.
-pub fn go_repo() -> PathBuf {
+pub fn pin_dir() -> PathBuf {
     match std::env::var_os(PIN_DIR_ENV) {
         Some(repo) if !repo.is_empty() => PathBuf::from(repo),
         _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(DEFAULT_PIN_DIR),
@@ -83,7 +83,7 @@ pub fn go_repo() -> PathBuf {
 pub fn is_merged_layout() -> bool {
     static MERGED: OnceLock<bool> = OnceLock::new();
     *MERGED.get_or_init(|| {
-        std::fs::read_to_string(go_repo().join("go.mod")).is_ok_and(|go_mod| {
+        std::fs::read_to_string(pin_dir().join("go.mod")).is_ok_and(|go_mod| {
             go_mod
                 .lines()
                 .any(|line| line.trim() == "module github.com/microsoft/TypeScript/tsc")
@@ -93,7 +93,7 @@ pub fn is_merged_layout() -> bool {
 
 // Go: internal/repo TestDataPath
 pub fn test_data_path() -> PathBuf {
-    go_repo().join("testdata")
+    pin_dir().join("testdata")
 }
 
 // Go: testutil/baseline/baseline.go:84 referenceRoot
@@ -104,7 +104,7 @@ pub fn reference_root() -> PathBuf {
 // Go: testutil/baseline/baseline.go:249 submoduleReferenceRoot
 // (typescript-go layout only)
 pub fn submodule_reference_root() -> PathBuf {
-    go_repo()
+    pin_dir()
         .join("_submodules")
         .join("TypeScript")
         .join("tests")
@@ -264,7 +264,7 @@ fn read_file_name_set(path: &Path) -> HashSet<String> {
 
     match std::fs::read(path) {
         Ok(content) => {
-            let content = go_string_from_bytes(content);
+            let content = port_form_from_bytes(content);
             for line in content.split('\n') {
                 // Go `strings.TrimSpace` trims Unicode white space, as `str::trim` does.
                 let line = line.trim();
@@ -283,7 +283,7 @@ fn read_file_name_set(path: &Path) -> HashSet<String> {
 // Go: testutil/baseline/baseline.go:126 readFileOrNoContent
 fn read_file_or_no_content(file_name: &Path) -> String {
     match std::fs::read(file_name) {
-        Ok(content) => go_string_from_bytes(content),
+        Ok(content) => port_form_from_bytes(content),
         Err(_) => NO_CONTENT.to_string(),
     }
 }
@@ -314,7 +314,7 @@ fn get_baseline_diff(
     fixup_old: Option<&(dyn Fn(&str) -> String + Send + Sync)>,
     fixup_new: Option<&(dyn Fn(&str) -> String + Send + Sync)>,
 ) -> String {
-    let normalize = |s: &str| go_string_from_bytes(go_string_bytes(s).into_owned());
+    let normalize = |s: &str| port_form_from_bytes(text_bytes(s).into_owned());
     let mut expected = normalize(expected);
     let mut actual = normalize(actual);
     if let Some(fixup_old) = fixup_old {
@@ -482,7 +482,7 @@ fn write_comparison(
         }
     }
 
-    let actual = go_string_bytes(actual_content);
+    let actual = text_bytes(actual_content);
     let (mut expected, found_expected) = match std::fs::read(reference) {
         Ok(content) => (content, true),
         Err(_) => (NO_CONTENT.as_bytes().to_vec(), false),

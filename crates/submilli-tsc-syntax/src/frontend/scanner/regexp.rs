@@ -9,14 +9,14 @@
 //! `decode_rune_in_bytes` helpers do the Go byte math on them. Lone
 //! surrogates use the valid-UTF-8 port form from
 //! `scanner_util::encode_js_string_rune` (see
-//! `scanner_util::GO_STRING_MARKER`) instead of Go's WTF-8 bytes.
+//! `scanner_util::UNIT_MARKER`) instead of Go's WTF-8 bytes.
 //!
 //! Go `rune` values from `Scanner.char()` and `Scanner.charAt()` are `i32`
 //! (a raw byte, or -1 at the end). `match rune(ch)` stands in for a Go
 //! `switch ch` over ASCII cases.
 
 use crate::frontend::prelude::*;
-use submilli_tsc_core::{go_enum, go_flags};
+use submilli_tsc_core::{flag_set, int_enum};
 
 use super::unicode_properties::*;
 use crate::frontend::scanner::{
@@ -24,7 +24,7 @@ use crate::frontend::scanner::{
     utf8_decode_rune_in_string,
 };
 
-go_flags!(RegularExpressionFlags, i32 {
+flag_set!(RegularExpressionFlags, i32 {
     NONE = 0; // regularExpressionFlagsNone
     HAS_INDICES = 1 << 0; // d
     GLOBAL = 1 << 1; // g
@@ -54,7 +54,7 @@ pub fn char_code_to_reg_exp_flag(ch: i32) -> Option<RegularExpressionFlags> {
     }
 }
 
-go_enum!(ClassSetExpressionType, i32 {
+int_enum!(ClassSetExpressionType, i32 {
     UNKNOWN = 0; // classSetExpressionTypeUnknown
     CLASS_UNION = 1; // classSetExpressionTypeClassUnion
     CLASS_INTERSECTION = 2; // classSetExpressionTypeClassIntersection
@@ -186,7 +186,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
 
     /// Go `p.text()[start:end]` as Go string bytes.
     // PORT: helper for Go string slicing into a byte string value.
-    fn text_bytes(&self, start: i32, end: i32) -> Vec<u8> {
+    fn pattern_bytes(&self, start: i32, end: i32) -> Vec<u8> {
         self.text().as_bytes()[start as usize..end as usize].to_vec()
     }
 
@@ -836,7 +836,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
         let mut operand: Vec<u8> = Vec::new();
         let mut two_chars: Vec<u8> = Vec::new();
         if self.pos() + 1 < self.end {
-            two_chars = self.text_bytes(self.pos(), self.pos() + 2);
+            two_chars = self.pattern_bytes(self.pos(), self.pos() + 2);
         }
         match two_chars.as_slice() {
             b"--" | b"&&" => {
@@ -919,7 +919,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             vec![],
                         );
                         start = self.pos() - 2;
-                        operand = self.text_bytes(start, self.pos());
+                        operand = self.pattern_bytes(start, self.pos());
                         continue;
                     } else {
                         if operand.is_empty() {
@@ -993,7 +993,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                             );
                             self.inc_pos(1);
                         }
-                        operand = self.text_bytes(start, self.pos());
+                        operand = self.pattern_bytes(start, self.pos());
                         continue;
                     }
                 }
@@ -1005,7 +1005,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
             start = self.pos();
             two_chars = Vec::new();
             if self.pos() + 1 < self.end {
-                two_chars = self.text_bytes(self.pos(), self.pos() + 2);
+                two_chars = self.pattern_bytes(self.pos(), self.pos() + 2);
             }
             match two_chars.as_slice() {
                 b"--" | b"&&" => {
@@ -1017,7 +1017,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         vec![],
                     );
                     self.inc_pos(2);
-                    operand = self.text_bytes(start, self.pos());
+                    operand = self.pattern_bytes(start, self.pos());
                 }
                 _ => {
                     operand = self.scan_class_set_operand();
@@ -1245,7 +1245,7 @@ impl<'a, 't> RegExpParser<'a, 't> {
                         vec![],
                     );
                     self.inc_pos(2);
-                    return self.text_bytes(self.pos() - 2, self.pos());
+                    return self.pattern_bytes(self.pos() - 2, self.pos());
                 }
                 _ => {}
             }
@@ -1539,10 +1539,10 @@ impl<'a, 't> RegExpParser<'a, 't> {
             if ch == RUNE_ERROR || size == 0 {
                 // Not a valid rune; consume one raw byte.
                 // PORT: an invalid byte is one unit of the port form (see
-                // `scanner_util::GO_STRING_MARKER`) that holds the Go byte.
+                // `scanner_util::UNIT_MARKER`) that holds the Go byte.
                 if size > 3 {
-                    if let (GoUnit::InvalidByte(byte), unit_size) =
-                        go_unit_at(self.text(), self.pos() as usize)
+                    if let (TextUnit::InvalidByte(byte), unit_size) =
+                        unit_at(self.text(), self.pos() as usize)
                     {
                         self.inc_pos(unit_size as i32);
                         return rune_to_bytes(i32::from(byte));
@@ -1709,7 +1709,7 @@ fn code_point_to_surrogate_pair_i32(ch: i32) -> (i32, i32) {
 
 // Go: stringutil/util.go:323 EncodeJSStringRune
 // PORT: byte form of `scanner_util::encode_js_string_rune`. A lone surrogate
-// becomes the same port form unit (see `scanner_util::GO_STRING_MARKER`), so
+// becomes the same port form unit (see `scanner_util::UNIT_MARKER`), so
 // these bytes match what `scan_escape_sequence` returns. Other runes are their
 // UTF-8 bytes. A lone U+FDD0 decodes as itself, so it needs no escape here.
 fn encode_js_string_rune_bytes(ch: i32) -> Vec<u8> {
@@ -1723,7 +1723,7 @@ fn encode_js_string_rune_bytes(ch: i32) -> Vec<u8> {
 
 // Go: stringutil/util.go:334 DecodeJSStringRune
 // PORT: byte form of `scanner_util::decode_js_string_rune`. It reads one
-// port form unit (see `scanner_util::GO_STRING_MARKER`) from the valid
+// port form unit (see `scanner_util::UNIT_MARKER`) from the valid
 // UTF-8 prefix, and keeps the Go `utf8.DecodeRuneInString` results for
 // invalid bytes.
 fn decode_js_string_rune_bytes(s: &[u8]) -> (i32, usize) {

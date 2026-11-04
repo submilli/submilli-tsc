@@ -26,4 +26,4 @@ pub mod prelude;
 pub mod printer;
 pub mod scanner_util;
 
-use submilli_tsc_core::{astdata, diagnostics, gostd, jsnum, options};
+use submilli_tsc_core::{astdata, debug, diagnostics, gostd, jsnum, options};

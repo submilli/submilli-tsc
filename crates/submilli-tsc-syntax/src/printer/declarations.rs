@@ -1,6 +1,6 @@
 //! Emits declarations, imports, exports and clauses.
 
-use crate::gostd::debug::kind_string;
+use crate::debug::kind_string;
 use crate::prelude::*;
 
 // PORT: every Go `*ast.X` parameter is a `Node`. Go `node.AsX()` conversions

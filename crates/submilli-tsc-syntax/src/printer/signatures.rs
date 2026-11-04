@@ -1,6 +1,6 @@
 //! Emits parameters, signatures, members and modifiers.
 
-use crate::gostd::debug::kind_string;
+use crate::debug::kind_string;
 use crate::prelude::*;
 
 //

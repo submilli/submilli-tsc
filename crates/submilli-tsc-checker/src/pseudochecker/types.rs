@@ -4,7 +4,7 @@
 
 use crate::prelude::*;
 
-use submilli_tsc_core::go_enum;
+use submilli_tsc_core::int_enum;
 
 // `PseudoType`s are skeletons of types - partially interpreted expressions and type nodes
 // composed to represent how you *should* construct a type out of them. They can be trivially
@@ -18,7 +18,7 @@ use submilli_tsc_core::go_enum;
 // done any use-site checks until we're ready to map the `PseudoType` into a `Node`, and can cache
 // `PseudoType`s across multiple target positions.
 
-go_enum!(PseudoTypeKind, i16 {
+int_enum!(PseudoTypeKind, i16 {
     DIRECT = 0; // PseudoTypeKindDirect
     INFERRED = 1; // PseudoTypeKindInferred
     NO_RESULT = 2; // PseudoTypeKindNoResult
@@ -426,7 +426,7 @@ impl PseudoType {
     }
 }
 
-go_enum!(PseudoObjectElementKind, i8 {
+int_enum!(PseudoObjectElementKind, i8 {
     METHOD = 0; // PseudoObjectElementKindMethod
     PROPERTY_ASSIGNMENT = 1; // PseudoObjectElementKindPropertyAssignment
     SET_ACCESSOR = 2; // PseudoObjectElementKindSetAccessor

@@ -21,16 +21,16 @@ pub fn executable() -> io::Result<String> {
 
 /// Go os_other.go (`//go:build !android`).
 mod os_other {
-    use crate::frontend::vfs::osvfs::go_string_from_os;
+    use crate::frontend::vfs::osvfs::value_form_from_os;
     use std::io;
 
     // Go: os_other.go:7 args
     pub fn args() -> Vec<String> {
-        std::env::args_os().map(go_string_from_os).collect()
+        std::env::args_os().map(value_form_from_os).collect()
     }
 
     // Go: os_other.go:11 executable
     pub fn executable() -> io::Result<String> {
-        std::env::current_exe().map(go_string_from_os)
+        std::env::current_exe().map(value_form_from_os)
     }
 }

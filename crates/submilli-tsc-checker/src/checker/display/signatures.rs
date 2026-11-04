@@ -636,7 +636,7 @@ impl<'a> Checker<'a> {
             attributes.push(f.new_import_attribute(name, value));
             nb_add_approximate_length(
                 b,
-                (go_len("resolution-mode") + go_len(resolution_mode) + 6) as i32,
+                (byte_len("resolution-mode") + byte_len(resolution_mode) + 6) as i32,
             ); // `"resolution-mode": "value"`
         }
         for property in properties {
@@ -659,7 +659,7 @@ impl<'a> Checker<'a> {
             }
             let value_node = self.nb_new_string_literal(b, &value);
             attributes.push(f.new_import_attribute(name_node, value_node));
-            nb_add_approximate_length(b, (go_len(&name) + go_len(&value) + 4) as i32); // `name: "value"`
+            nb_add_approximate_length(b, (byte_len(&name) + byte_len(&value) + 4) as i32); // `name: "value"`
         }
         if attributes.is_empty() {
             return Node::NIL;
@@ -1272,7 +1272,7 @@ impl<'a> Checker<'a> {
             parameter_type_node,
             Node::NIL, // initializer
         );
-        let name_len = go_len(self.ast.names.text(&self.sym(parameter_symbol).name)) as i32;
+        let name_len = byte_len(self.ast.names.text(&self.sym(parameter_symbol).name)) as i32;
         nb_add_approximate_length(b, name_len + 3);
         parameter_node
     }
@@ -2063,7 +2063,7 @@ impl<'a> Checker<'a> {
         {
             b.borrow().ctx.borrow_mut().encountered_error = true;
         }
-        nb_add_approximate_length(b, go_len(&name) as i32 + 4);
+        nb_add_approximate_length(b, byte_len(&name) as i32 + 4);
         let mut modifiers = ModifierList::NIL;
         if is_readonly {
             nb_add_approximate_length(b, 9);

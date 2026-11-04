@@ -3,7 +3,7 @@
 //! and `CopyOnWriteSet` types that `NodeBuilderContext` uses.
 
 use crate::prelude::*;
-use submilli_tsc_core::go_flags;
+use submilli_tsc_core::flag_set;
 
 // Go: nodebuilder/types.go:9 SymbolTracker
 // TODO: previously all symboltracker methods were optional, but now they're required.
@@ -56,7 +56,7 @@ pub trait SymbolTracker {
 
 // Go: nodebuilder/types.go:26 Flags
 // NOTE: If modifying this enum, must modify `TypeFormatFlags` too!
-go_flags!(NodeBuilderFlags, u32 {
+flag_set!(NodeBuilderFlags, u32 {
     NONE = 0;
     // Options
     NO_TRUNCATION = 1 << 0;
@@ -97,7 +97,7 @@ go_flags!(NodeBuilderFlags, u32 {
 });
 
 // Go: nodebuilder/types.go:70 InternalFlags
-go_flags!(InternalNodeBuilderFlags, i32 {
+flag_set!(InternalNodeBuilderFlags, i32 {
     NONE = 0;
     WRITE_COMPUTED_PROPS = 1 << 0;
     NO_SYNTACTIC_PRINTER = 1 << 1;

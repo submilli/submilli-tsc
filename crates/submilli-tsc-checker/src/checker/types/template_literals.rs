@@ -120,7 +120,7 @@ impl<'a> Checker<'a> {
                     // Go: `textLength += sb.Len()`, the Go bytes of the segment
                     // before `CombineSurrogatePairs`.
                     let sb_start = ends.last().copied().unwrap_or(0);
-                    *text_length += go_len(&buf[sb_start..]);
+                    *text_length += byte_len(&buf[sb_start..]);
                     end_template_text(buf, ends);
                     buf.push_str(&texts[i + 1]);
                 } else {
@@ -131,7 +131,7 @@ impl<'a> Checker<'a> {
                 // count is only needed when the port form is over the limit.
                 let sb_start = ends.last().copied().unwrap_or(0);
                 if (*text_length + (buf.len() - sb_start) > MAX_TEMPLATE_LITERAL_TYPE_LENGTH
-                    && *text_length + go_len(&buf[sb_start..]) > MAX_TEMPLATE_LITERAL_TYPE_LENGTH)
+                    && *text_length + byte_len(&buf[sb_start..]) > MAX_TEMPLATE_LITERAL_TYPE_LENGTH)
                     || new_types.len() > MAX_TEMPLATE_LITERAL_TYPE_SPANS
                 {
                     *too_large = true;
@@ -161,16 +161,16 @@ impl<'a> Checker<'a> {
             }
             return self.string_type;
         }
-        // PORT: Go joins the texts by bytes. `go_value` gives the port form
-        // of the joined Go bytes (see `scanner_util::GO_STRING_MARKER`).
+        // PORT: Go joins the texts by bytes. `value_form` gives the port form
+        // of the joined Go bytes (see `scanner_util::UNIT_MARKER`).
         if new_types.is_empty() {
-            // PERF (tcsplit1): without a marker, `go_value` and
+            // PERF (tcsplit1): without a marker, `value_form` and
             // `combine_surrogate_pairs_cow` return `buf` as is, so one scan
             // is enough and `buf` moves into the type.
-            if !crate::scanner_util::contains_go_string_marker(&buf) {
+            if !crate::scanner_util::contains_unit_marker(&buf) {
                 return self.get_string_literal_type_owned(buf);
             }
-            let value = go_value(&buf);
+            let value = value_form(&buf);
             let s = combine_surrogate_pairs_cow(&value);
             return self.get_string_literal_type(&s);
         }
@@ -359,12 +359,12 @@ impl<'a> Checker<'a> {
 }
 
 /// Ends the current text of `get_template_literal_type`: the tail of `buf`
-/// after the last end in `ends`. Applies `go_value` and then
+/// after the last end in `ends`. Applies `value_form` and then
 /// `combine_surrogate_pairs` to it in place (a copy only when it has a
 /// sentinel) and records its end.
 fn end_template_text(buf: &mut String, ends: &mut SmallVec<[usize; 5]>) {
     let start = ends.last().copied().unwrap_or(0);
-    let value = go_value(&buf[start..]);
+    let value = value_form(&buf[start..]);
     let changed = match combine_surrogate_pairs_cow(&value) {
         Cow::Owned(combined) => Some(combined),
         Cow::Borrowed(_) => None,

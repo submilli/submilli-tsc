@@ -770,14 +770,15 @@ impl<'a> Checker<'a> {
         // Go: nodebuilderimpl.go:2630 len(ast.SymbolName(propertySymbol)).
         // PORT: the name of every private identifier symbol of a class holds
         // the key of its class, where Go's holds the class's symbol id
-        // (`go_private_name`), so its Go length comes from the Go name.
+        // (`private_name_with_class_id`), so its Go length comes from the Go name.
         let name = symbol_name_str(self.ast, &self.symbols, property_symbol);
         let name_length = if name.starts_with(INTERNAL_SYMBOL_NAME_PREFIX)
-            && let Some(go_name) = go_private_name(self.ast, &self.symbols, property_symbol)
+            && let Some(go_name) =
+                private_name_with_class_id(self.ast, &self.symbols, property_symbol)
         {
-            go_len(&go_name)
+            byte_len(&go_name)
         } else {
-            go_len(name)
+            byte_len(name)
         } as i32;
         nb_ctx_mut(b, |c| c.approximate_length += name_length + 1);
 
@@ -1115,12 +1116,12 @@ impl<'a> Checker<'a> {
                 }
                 // PORT: a private name holds the key of its class, where Go's
                 // `propertySymbol.Name()` holds the class's symbol id, which
-                // TS4094 prints (`go_symbol_name`).
+                // TS4094 prints (`symbol_name_with_class_id`).
                 if self
                     .get_declaration_modifier_flags_from_symbol(property_symbol)
                     .intersects(ModifierFlags::PRIVATE | ModifierFlags::PROTECTED)
                 {
-                    let name = go_symbol_name(self.ast, &self.symbols, property_symbol);
+                    let name = symbol_name_with_class_id(self.ast, &self.symbols, property_symbol);
                     tracker_report_private_in_base_of_class_expression(self, b, &name);
                 }
                 if self.is_private_identifier_symbol(property_symbol) {
@@ -1135,7 +1136,7 @@ impl<'a> Checker<'a> {
                         ) {
                         symbol_name(self.ast, &self.symbols, property_symbol)
                     } else {
-                        go_symbol_name(self.ast, &self.symbols, property_symbol)
+                        symbol_name_with_class_id(self.ast, &self.symbols, property_symbol)
                     };
                     tracker_report_private_in_base_of_class_expression(self, b, &name);
                 }

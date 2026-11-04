@@ -1,6 +1,6 @@
 //! Emits type nodes and binding patterns.
 
-use crate::gostd::debug::kind_string;
+use crate::debug::kind_string;
 use crate::prelude::*;
 
 impl<'a> Printer<'a> {

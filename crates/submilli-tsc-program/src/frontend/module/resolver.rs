@@ -14,7 +14,6 @@
 //!   hold them as `Rc`.
 
 use crate::frontend::prelude::*;
-use crate::gostd::GoError;
 use std::borrow::Cow;
 
 /// Go `if r.tracer != nil { r.tracer.write(diag, args...) }`.
@@ -518,7 +517,11 @@ impl DefaultResolver {
         module_name: &str,
         containing_file: &str,
         resolution_mode: ResolutionMode,
-    ) -> (Rc<ResolvedModule>, Vec<DiagAndArgs>, Option<GoError>) {
+    ) -> (
+        Rc<ResolvedModule>,
+        Vec<DiagAndArgs>,
+        Option<ModuleResolutionError>,
+    ) {
         let (result, trace) = self.resolve_module_name_worker(
             module_name,
             containing_file,
@@ -535,7 +538,11 @@ impl DefaultResolver {
         module_name: &str,
         containing_directory: &str,
         resolution_mode: ResolutionMode,
-    ) -> (Rc<ResolvedModule>, Vec<DiagAndArgs>, Option<GoError>) {
+    ) -> (
+        Rc<ResolvedModule>,
+        Vec<DiagAndArgs>,
+        Option<ModuleResolutionError>,
+    ) {
         let (result, trace) = self.resolve_module_name_worker(
             module_name,
             containing_directory,
@@ -1277,8 +1284,8 @@ impl ResolutionState<'_> {
         crate::gostd::slices::sort_func(&mut expanding_keys, |a, b| compare_pattern_keys(a, b));
 
         // PORT: Go matches and slices bytes. The names are port forms, so
-        // this works on their Go bytes (see `scanner_util::GO_STRING_MARKER`).
-        let module_name_len = go_len(module_name);
+        // this works on their Go bytes (see `scanner_util::UNIT_MARKER`).
+        let module_name_len = byte_len(module_name);
         for potential_target in expanding_keys {
             if self
                 .features
@@ -1287,11 +1294,11 @@ impl ResolutionState<'_> {
             {
                 let target = &lookup_table[potential_target];
                 let star = potential_target.find('*').unwrap();
-                let star_pos = go_len(&potential_target[..star]);
-                let subpath = go_slice(
+                let star_pos = byte_len(&potential_target[..star]);
+                let subpath = byte_slice(
                     module_name,
                     star_pos,
-                    module_name_len - (go_len(potential_target) - 1 - star_pos),
+                    module_name_len - (byte_len(potential_target) - 1 - star_pos),
                 );
                 return self.load_module_from_target_export_or_import(
                     extensions,
@@ -1304,10 +1311,11 @@ impl ResolutionState<'_> {
                     potential_target,
                 );
             } else if potential_target.ends_with('*')
-                && go_has_prefix(module_name, &potential_target[..potential_target.len() - 1])
+                && has_byte_prefix(module_name, &potential_target[..potential_target.len() - 1])
             {
                 let target = &lookup_table[potential_target];
-                let subpath = go_slice(module_name, go_len(potential_target) - 1, module_name_len);
+                let subpath =
+                    byte_slice(module_name, byte_len(potential_target) - 1, module_name_len);
                 return self.load_module_from_target_export_or_import(
                     extensions,
                     module_name,
@@ -1318,9 +1326,9 @@ impl ResolutionState<'_> {
                     true,
                     potential_target,
                 );
-            } else if go_has_prefix(module_name, potential_target) {
+            } else if has_byte_prefix(module_name, potential_target) {
                 let target = &lookup_table[potential_target];
-                let subpath = go_slice(module_name, go_len(potential_target), module_name_len);
+                let subpath = byte_slice(module_name, byte_len(potential_target), module_name_len);
                 return self.load_module_from_target_export_or_import(
                     extensions,
                     module_name,

@@ -666,7 +666,7 @@ impl<'a> NodeFactory<'a> {
             }
             kind => panic!(
                 "Unexpected outer expression kind: {}",
-                crate::gostd::debug::kind_string(kind)
+                crate::debug::kind_string(kind)
             ),
         }
     }

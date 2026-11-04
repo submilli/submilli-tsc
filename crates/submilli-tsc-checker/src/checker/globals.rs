@@ -426,8 +426,8 @@ impl<'a> Checker<'a> {
                 self.pattern_ambient_module_go_bytes
                     .extend(modules.iter().map(|m| {
                         (
-                            go_string_bytes(&m.pattern_prefix).into_owned(),
-                            go_string_bytes(&m.pattern_suffix).into_owned(),
+                            text_bytes(&m.pattern_prefix).into_owned(),
+                            text_bytes(&m.pattern_suffix).into_owned(),
                         )
                     }));
             }
@@ -621,8 +621,8 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|m| {
                 (
-                    go_string_bytes(&m.pattern_prefix).into_owned(),
-                    go_string_bytes(&m.pattern_suffix).into_owned(),
+                    text_bytes(&m.pattern_prefix).into_owned(),
+                    text_bytes(&m.pattern_suffix).into_owned(),
                 )
             })
             .collect();

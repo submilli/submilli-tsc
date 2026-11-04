@@ -2,9 +2,9 @@
 //! `testing/fstest.MapFS` that it wraps.
 //!
 //! PORT: strings. Paths are port form strings (see
-//! `submilli_tsc::scanner_util::GO_STRING_MARKER`). File data is the Go bytes:
+//! `submilli_tsc::scanner_util::UNIT_MARKER`). File data is the Go bytes:
 //! text given to `write_file`, `append_file` and the `From` impls of
-//! `MapFile` is converted with `go_string_bytes`. The `iovfs` view reads
+//! `MapFile` is converted with `text_bytes`. The `iovfs` view reads
 //! through the production `vfs::Common`, which decodes BOMs and returns the
 //! port form, as Go `vfs/internal` does.
 //!
@@ -25,12 +25,12 @@ use submilli_tsc::frontend::tspath::{
 };
 use submilli_tsc::frontend::vfs::{FileInfo, FileMode, Fs, FsError, io_fs_valid_path};
 use submilli_tsc::scanner_util::{
-    GoUnit, compare_go_strings, go_string_bytes, go_string_from_bytes, go_unit_at,
+    TextUnit, compare_by_bytes, port_form_from_bytes, text_bytes, unit_at,
 };
 
 use crate::support::iovfs::{
     self, IoFile, IoFileInfo, IoVfs, OpenFor, OpenFs, RealpathFs, WritableFs, fs_error_text,
-    go_path_base, go_path_dir, go_path_join, path_error,
+    path_error, slash_path_base, slash_path_dir, slash_path_join,
 };
 
 // Go: vfstest.go:22 MapFS
@@ -113,7 +113,7 @@ pub struct MapFile {
 impl From<&str> for MapFile {
     fn from(text: &str) -> MapFile {
         MapFile {
-            data: go_string_bytes(text).into_owned(),
+            data: text_bytes(text).into_owned(),
             ..MapFile::default()
         }
     }
@@ -218,15 +218,15 @@ pub fn convert_map_fs(
         let canonical = m.get_canonical_path(path);
         if let Some(other) = canonical_paths.get(&canonical) {
             // Ensure consistent panic messages
-            let (path, other) = if compare_go_strings(path, other) == Ordering::Greater {
+            let (path, other) = if compare_by_bytes(path, other) == Ordering::Greater {
                 (other.as_str(), path.as_str())
             } else {
                 (path.as_str(), other.as_str())
             };
             panic!(
                 "duplicate path: {} and {} have the same canonical path",
-                go_quote(path),
-                go_quote(other)
+                quote_path(path),
+                quote_path(other)
             );
         }
         canonical_paths.insert(canonical, path.clone());
@@ -249,7 +249,7 @@ pub fn convert_map_fs(
         {
             panic!(
                 "failed to create intermediate directories for {}: {}",
-                go_quote(p),
+                quote_path(p),
                 fs_error_text(&err)
             );
         }
@@ -268,14 +268,14 @@ pub fn compare_paths_by_parts(a: &str, b: &str) -> Ordering {
     loop {
         match (a.split_once('/'), b.split_once('/')) {
             (Some((a_start, a_end)), Some((b_start, b_end))) => {
-                let r = compare_go_strings(a_start, b_start);
+                let r = compare_by_bytes(a_start, b_start);
                 if r != Ordering::Equal {
                     return r;
                 }
                 a = a_end;
                 b = b_end;
             }
-            _ => return compare_go_strings(a, b),
+            _ => return compare_by_bytes(a, b),
         }
     }
 }
@@ -283,7 +283,7 @@ pub fn compare_paths_by_parts(a: &str, b: &str) -> Ordering {
 // Go: vfstest.go:237 Symlink
 pub fn symlink(target: &str) -> MapFile {
     MapFile {
-        data: go_string_bytes(target).into_owned(),
+        data: text_bytes(target).into_owned(),
         mode: FileMode::SYMLINK,
         mod_time: None,
     }
@@ -309,8 +309,8 @@ impl FollowError {
             FollowError::NotExist => FsError::NotExist,
             FollowError::Broken { from, to } => FsError::Other(format!(
                 "broken symlink {} -> {}",
-                go_quote(&from),
-                go_quote(&to)
+                quote_path(&from),
+                quote_path(&to)
             )),
         }
     }
@@ -443,7 +443,7 @@ impl Inner {
         assert!(!(realpath.is_empty() || canonical.is_empty()), "empty path");
 
         let symlink_target = if file.mode.intersects(FileMode::SYMLINK) {
-            Some(self.get_canonical_path(&go_string_from_bytes(file.data.clone())))
+            Some(self.get_canonical_path(&port_form_from_bytes(file.data.clone())))
         } else {
             None
         };
@@ -472,7 +472,7 @@ impl Inner {
             if !other.file.mode.is_dir() {
                 return Err(FsError::Other(format!(
                     "mkdir {}: path exists but is not a directory",
-                    go_quote(p)
+                    quote_path(p)
                 )));
             }
             return Ok(());
@@ -495,7 +495,7 @@ impl Inner {
                     if !other.file.mode.is_dir() {
                         return Err(FsError::Other(format!(
                             "mkdir {}: path exists but is not a directory",
-                            go_quote(&other_path)
+                            quote_path(&other_path)
                         )));
                     }
                     if canonical != other_path {
@@ -535,7 +535,7 @@ impl Inner {
                 Err(err) => {
                     return Err(FsError::Other(format!(
                         "write {}: {}",
-                        go_quote(path),
+                        quote_path(path),
                         fs_error_text(&err.into_fs_error())
                     )));
                 }
@@ -543,7 +543,7 @@ impl Inner {
                     if !parent_file.file.mode.is_dir() {
                         return Err(FsError::Other(format!(
                             "write {}: parent path exists but is not a directory",
-                            go_quote(path)
+                            quote_path(path)
                         )));
                     }
                 }
@@ -559,14 +559,14 @@ impl Inner {
                 if !file.file.mode.is_regular() {
                     return Err(FsError::Other(format!(
                         "write {}: path exists but is not a regular file",
-                        go_quote(path)
+                        quote_path(path)
                     )));
                 }
             }
         }
 
         let file = MapFile {
-            data: go_string_bytes(data).into_owned(),
+            data: text_bytes(data).into_owned(),
             mod_time: Some(self.clock.now()),
             mode: without_umask(perm),
         };
@@ -584,7 +584,7 @@ impl Inner {
                 Err(err) => {
                     return Err(FsError::Other(format!(
                         "append {}: {}",
-                        go_quote(path),
+                        quote_path(path),
                         fs_error_text(&err.into_fs_error())
                     )));
                 }
@@ -592,7 +592,7 @@ impl Inner {
                     if !parent_file.file.mode.is_dir() {
                         return Err(FsError::Other(format!(
                             "append {}: parent path exists but is not a directory",
-                            go_quote(path)
+                            quote_path(path)
                         )));
                     }
                 }
@@ -609,7 +609,7 @@ impl Inner {
                 if !file.file.mode.is_regular() {
                     return Err(FsError::Other(format!(
                         "append {}: path exists but is not a regular file",
-                        go_quote(path)
+                        quote_path(path)
                     )));
                 }
                 existing = file.file.data.clone();
@@ -618,7 +618,7 @@ impl Inner {
         }
 
         let mut combined = existing;
-        combined.extend_from_slice(&go_string_bytes(data));
+        combined.extend_from_slice(&text_bytes(data));
 
         let mut mode = existing_mode;
         if mode == FileMode(0) {
@@ -679,13 +679,13 @@ impl MapFs {
         let mut windows = false;
 
         let mut check_path = |p: &str| {
-            assert!(is_rooted_disk_path(p), "non-rooted path {}", go_quote(p));
+            assert!(is_rooted_disk_path(p), "non-rooted path {}", quote_path(p));
 
             let normal = normalize_path(p);
             assert!(
                 remove_trailing_directory_separator(&normal) == p,
                 "non-normalized path {}",
-                go_quote(p)
+                quote_path(p)
             );
 
             if p.starts_with('/') {
@@ -710,11 +710,11 @@ impl MapFs {
             file.mod_time = Some(clock.now());
 
             if file.mode.intersects(FileMode::SYMLINK) {
-                let target = go_string_from_bytes(file.data.clone());
+                let target = port_form_from_bytes(file.data.clone());
                 check_path(&target);
 
                 let target = target.strip_prefix('/').unwrap_or(&target);
-                file.data = go_string_bytes(target).into_owned();
+                file.data = text_bytes(target).into_owned();
             }
 
             let p = p.strip_prefix('/').map(str::to_string).unwrap_or(p);
@@ -759,7 +759,7 @@ impl MapFs {
                 let Some(info) = convert_info(Some(file)) else {
                     // PORT: Go takes the synthesized dir branch and fails a
                     // type assertion; a file without sys cannot be in the map.
-                    panic!("unexpected synthesized dir: {}", go_quote(name));
+                    panic!("unexpected synthesized dir: {}", quote_path(name));
                 };
                 Ok(IoFile {
                     info,
@@ -775,7 +775,7 @@ impl MapFs {
                     assert!(
                         name == ".",
                         "unexpected synthesized dir: {}",
-                        go_quote(name)
+                        quote_path(name)
                     );
                     let raw = map_file_info(&elem, file);
                     IoFileInfo {
@@ -793,7 +793,7 @@ impl MapFs {
                             convert_info(file).unwrap_or_else(|| {
                                 panic!(
                                     "unexpected synthesized dir: {}",
-                                    go_quote(&go_path_base(&elem))
+                                    quote_path(&slash_path_base(&elem))
                                 )
                             })
                         })
@@ -832,7 +832,7 @@ impl MapFs {
             path,
             canonical,
             MapFile {
-                data: go_string_bytes(target).into_owned(),
+                data: text_bytes(target).into_owned(),
                 mode: FileMode::SYMLINK,
                 mod_time: None,
             },
@@ -885,7 +885,7 @@ impl MapFs {
         {
             return Some(format!(
                 "/{}",
-                go_string_from_bytes(file_info.file.data.clone())
+                port_form_from_bytes(file_info.file.data.clone())
             ));
         }
         None
@@ -1064,7 +1064,7 @@ fn map_file_info(name: &str, file: Option<&FsEntry>) -> IoFileInfo {
     match file {
         Some(file) => IoFileInfo {
             info: FileInfo {
-                name: go_path_base(name),
+                name: slash_path_base(name),
                 size: file.file.data.len() as i64,
                 mode: file.file.mode,
                 mod_time: file.file.mod_time,
@@ -1073,7 +1073,7 @@ fn map_file_info(name: &str, file: Option<&FsEntry>) -> IoFileInfo {
         },
         None => IoFileInfo {
             info: FileInfo {
-                name: go_path_base(name),
+                name: slash_path_base(name),
                 size: 0,
                 mode: FileMode::DIR | FileMode(0o555),
                 mod_time: None,
@@ -1105,7 +1105,7 @@ fn fstest_open<'a>(
     {
         // Ordinary file
         return Ok(Opened::File {
-            elem: go_path_base(name),
+            elem: slash_path_base(name),
             file,
         });
     }
@@ -1181,7 +1181,7 @@ fn fstest_open<'a>(
     for name in need {
         list.push((name, None));
     }
-    list.sort_by(|a, b| compare_go_strings(&a.0, &b.0));
+    list.sort_by(|a, b| compare_by_bytes(&a.0, &b.0));
 
     Ok(Opened::Dir {
         elem,
@@ -1196,13 +1196,13 @@ fn fstest_resolve_symlinks(fsys: &BTreeMap<String, FsEntry>, name: &str) -> (Str
     if let Some(file) = fsys.get(name)
         && file.file.mode.type_() == FileMode::SYMLINK
     {
-        let target = go_string_from_bytes(file.file.data.clone());
+        let target = port_form_from_bytes(file.file.data.clone());
         if target.starts_with('/') {
             return (String::new(), false);
         }
         return fstest_resolve_symlinks(
             fsys,
-            &go_path_join(&[go_path_dir(name).as_str(), target.as_str()]),
+            &slash_path_join(&[slash_path_dir(name).as_str(), target.as_str()]),
         );
     }
 
@@ -1223,11 +1223,11 @@ fn fstest_resolve_symlinks(fsys: &BTreeMap<String, FsEntry>, name: &str) -> (Str
         if let Some(file) = fsys.get(dir)
             && file.file.mode.type_() == FileMode::SYMLINK
         {
-            let target = go_string_from_bytes(file.file.data.clone());
+            let target = port_form_from_bytes(file.file.data.clone());
             if target.starts_with('/') {
                 return (String::new(), false);
             }
-            let joined = go_path_join(&[go_path_dir(dir).as_str(), target.as_str()]);
+            let joined = slash_path_join(&[slash_path_dir(dir).as_str(), target.as_str()]);
             return fstest_resolve_symlinks(fsys, &format!("{}{}", joined, &name[i..]));
         }
         i += "/".len();
@@ -1242,14 +1242,14 @@ fn fstest_resolve_symlinks(fsys: &BTreeMap<String, FsEntry>, name: &str) -> (Str
 /// Go `fmt.Sprintf("%q", s)` (`strconv.Quote`) of the port form `s`.
 // PORT: a char is escaped when it is an ASCII control char or a Unicode
 // control char (Go `unicode.IsPrint` also escapes some other chars).
-pub fn go_quote(s: &str) -> String {
+pub fn quote_path(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     let mut i = 0usize;
     while i < s.len() {
-        let (unit, size) = go_unit_at(s, i);
+        let (unit, size) = unit_at(s, i);
         match unit {
-            GoUnit::Char(c) => match c {
+            TextUnit::Char(c) => match c {
                 '"' => out.push_str("\\\""),
                 '\\' => out.push_str("\\\\"),
                 '\u{7}' => out.push_str("\\a"),
@@ -1271,9 +1271,9 @@ pub fn go_quote(s: &str) -> String {
                 }
                 c => out.push(c),
             },
-            GoUnit::InvalidByte(_) | GoUnit::Surrogate(_) => {
+            TextUnit::InvalidByte(_) | TextUnit::Surrogate(_) => {
                 let mut bytes = Vec::new();
-                unit.push_go_bytes(&mut bytes);
+                unit.push_bytes(&mut bytes);
                 for b in bytes {
                     out.push_str(&format!("\\x{b:02x}"));
                 }

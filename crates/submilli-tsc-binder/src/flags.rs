@@ -1,4 +1,4 @@
-//! The flag types of the binder, as `go_flags!` types. It re-exports the
+//! The flag types of the binder, as `flag_set!` types. It re-exports the
 //! syntax crate's `flags`, so `crate::flags::` names both.
 
 // The Go integer flag and enum consts of microsoft/TypeScript 673a5f17d713
@@ -7,10 +7,10 @@
 // a generator that FND-001 deleted made the first copy; it cannot parse the Go
 // source at this pin (multi-line const expressions).
 
-use submilli_tsc_core::go_flags;
+use submilli_tsc_core::flag_set;
 pub use submilli_tsc_syntax::flags::*;
 
-go_flags!(ContainerFlags, i32 {
+flag_set!(ContainerFlags, i32 {
     NONE = 0; // ContainerFlagsNone
     IS_CONTAINER = 1; // ContainerFlagsIsContainer
     IS_BLOCK_SCOPED_CONTAINER = 2; // ContainerFlagsIsBlockScopedContainer

@@ -3,14 +3,14 @@
 //! scenario files.
 //!
 //! PORT: the texts are port form strings (see
-//! `submilli_tsc::scanner_util::GO_STRING_MARKER`). Go slices the lines by
+//! `submilli_tsc::scanner_util::UNIT_MARKER`). Go slices the lines by
 //! bytes, which can cut a multi-byte whitespace char. `dedent` slices the Go
 //! bytes and converts the result back to the port form, so the result is
 //! the same Go string.
 
 use std::fmt::Display;
 
-use submilli_tsc::scanner_util::{go_string_bytes, go_string_from_bytes, is_white_space_like};
+use submilli_tsc::scanner_util::{is_white_space_like, port_form_from_bytes, text_bytes};
 
 // Go: testutil/stringtestutil/stringtestutil.go:9 Dedent
 /// Removes blank lines at the start and end, converts tabs in the
@@ -58,9 +58,9 @@ pub fn dedent(text: &str) -> String {
         lines
             .iter()
             .map(|line| {
-                let bytes = go_string_bytes(line);
+                let bytes = text_bytes(line);
                 if bytes.len() > indentation {
-                    go_string_from_bytes(bytes[indentation..].to_vec())
+                    port_form_from_bytes(bytes[indentation..].to_vec())
                 } else {
                     String::new()
                 }
@@ -117,7 +117,7 @@ pub fn guess_indentation(lines: &[&str]) -> usize {
 // PORT: Go checks the argument type against the verb and appends
 // `%!(EXTRA type=value)` for unused arguments. `Display` has no Go type name,
 // so unused arguments and other verbs, flags or widths panic.
-pub fn go_sprintf(format: &str, args: &[&dyn Display]) -> String {
+pub fn sprintf(format: &str, args: &[&dyn Display]) -> String {
     let mut out = String::with_capacity(format.len());
     let mut next_arg = 0usize;
     let mut chars = format.chars();
@@ -139,12 +139,12 @@ pub fn go_sprintf(format: &str, args: &[&dyn Display]) -> String {
                     out.push_str("(MISSING)");
                 }
             }
-            Some(other) => panic!("go_sprintf: unsupported verb %{other} in {format:?}"),
+            Some(other) => panic!("sprintf: unsupported verb %{other} in {format:?}"),
         }
     }
     assert!(
         next_arg >= args.len(),
-        "go_sprintf: {} unused arguments for {format:?}",
+        "sprintf: {} unused arguments for {format:?}",
         args.len() - next_arg
     );
     out
@@ -179,15 +179,15 @@ mod tests {
     }
 
     #[test]
-    fn go_sprintf_verbs() {
+    fn sprintf_verbs() {
         assert_eq!(
-            go_sprintf(
+            sprintf(
                 "{\"a\": \"%s\", \"b\": %d, \"c\": %t, \"d\": %v}%%",
                 &[&"x", &12, &true, &"y"]
             ),
             "{\"a\": \"x\", \"b\": 12, \"c\": true, \"d\": y}%"
         );
-        assert_eq!(go_sprintf("%s %d", &[&"a"]), "a %!d(MISSING)");
-        assert_eq!(go_sprintf("100%", &[]), "100%!(NOVERB)");
+        assert_eq!(sprintf("%s %d", &[&"a"]), "a %!d(MISSING)");
+        assert_eq!(sprintf("100%", &[]), "100%!(NOVERB)");
     }
 }

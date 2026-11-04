@@ -70,7 +70,7 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 
 | Package | Holds | Depends on |
 |---|---|---|
-| `submilli-tsc-core` | The syntax model (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options and the option kinds of `flags` (`options`, `flags`), `jsnum`, the Go strings (`gostring`), the panic emulation (`panic_value`), `gostd`, and the path and file system layer (`frontend`: `tspath`, `vfs`, `json`, `bundled` with the embedded `libs/`) | nothing of the compiler |
+| `submilli-tsc-core` | The syntax model (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options and the option kinds of `flags` (`options`, `flags`), `jsnum`, the text of byte strings (`byte_text`), the panic emulation (`panic_value`, with the pin's `debug` checks), `gostd` (Go standard library behavior that std lacks, D-065), and the path and file system layer (`frontend`: `tspath`, `vfs`, `json`, `bundled` with the embedded `libs/`) | nothing of the compiler |
 | `submilli-tsc-syntax` | The node store and `Ast` (`ast`, with the parser-set fields of a file in `ast::file_info`), the handles, symbols and flow data (`core`), the scanner and the parser (`frontend::{scanner, parser}`), the printer (`printer`), the scanner's text helpers (`scanner_util`), the flags of syntax and symbols | core |
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
@@ -90,7 +90,7 @@ submilli_tsc_syntax::{ast, core, ..}`), privately, so `crate::ast::Node` means t
 that several crates extend re-exports the lower one's and adds its own items:
 `flags`, `frontend` and `prelude` in each crate, `program` in the checker crate
 (over the program crate's), `core` and `scanner_util` in the syntax crate (over
-the core crate's `panic_value` and `gostring`). The facade re-exports the top of
+the core crate's `panic_value` and `byte_text`). The facade re-exports the top of
 each at the old paths, and its `prelude` and `frontend::prelude` are the
 preludes of the whole compiler, which the harness uses.
 
@@ -288,7 +288,7 @@ in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 
 | State | Today | Owner | Issue |
 |---|---|---|---|
-| Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES`, `gostd::local` | Deleted with R-17 and R-18 | SAF-002, ARC-008 |
+| Go runtime emulation | `GO_RECOVER_DEPTH`, `UNPORTED_NAMES` | Deleted with R-17 | SAF-002 |
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog and its keys, regular expression aliases, finders of constants | Stay: constants, no program data | The inventory lists them |
 | Facts of the process | The case rule of the OS, whether `/proc/self/fd` exists, the directory of the executable with `noembed` | Stay: each read once from the OS, no program data | The inventory lists them |
 
@@ -328,9 +328,9 @@ then does state move, one owner at a time.
 | 5 | ARC-011 | The interner and lib names | Measured on the change: `docs/work-items/ARC-011.md` | Ownership, `perf` |
 | 6 | ARC-005 | Remaining leaks and statics; the soak test | Measured on the change: `docs/work-items/ARC-005.md` | Ownership, `perf` |
 
-ARC-008 and SAF-002 own the last Go emulation cells, so the end state "no
+SAF-002 owns the last Go emulation cells, so the end state "no
 `thread_local!` in compiler code" is checked at SAF-002; each earlier row accepts
-on its own cells.
+on its own cells, ARC-008 last (D-065).
 
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
@@ -385,6 +385,16 @@ section.
   (`TypeFlagsAny` to `TypeFlags::ANY`). `a&b != 0` is `a.intersects(b)`.
 - `ast.KindFoo` is `SyntaxKind::Foo`; `JSDoc...` is spelled `JsDoc...`.
 - Diagnostics keep Go's names: `diag::Type_0_is_not_assignable_to_type_1`.
+- A function, macro or type is not named for Go (`go_*`, `Go*`) but for its
+  role (D-065): a Go string's bytes are `text_bytes` and `byte_len`
+  (`byte_text`), a Go type name in a JSON error is a `reflect_type_name`, a
+  reference implementation in a test is `reference_*`, and `go_flags!` and
+  `go_enum!` are `flag_set!` and `int_enum!`. Only the panic emulation keeps
+  its Go names (`go_panic`, `go_assert!`, `go_recover`, `go_nil_dereference`,
+  ...) until SAF-002 and the SAF area issues remove it. Go's standard library
+  is std, a typed error (`ModuleResolutionError`, `StaticResolutionsError`,
+  `regexp::syntax::Error`) or, where std gives another result, `gostd`, whose
+  module comment says why for each part.
 - Go `checker` functions that touch checker data are `impl Checker` methods;
   the rest are free functions. `ast` and `binder` functions that take a symbol
   take `symbols: &SymbolArena` first.
@@ -399,7 +409,7 @@ section.
 | `*Type`, `*Signature`, `*IndexInfo`, `*TypePredicate`, `*TypeMapper`, `*InferenceContext` | `TypeId`, `SignatureId`, `IndexInfoId`, `TypePredicateId`, `MapperId`, `InferenceContextId` |
 | `*InferenceInfo` | `usize` into `inference_contexts[ctx].inferences`, with the context id |
 | `*diagnostics.Message` | `&'static Message` |
-| `int` | `i32` (`int64` is `i64`; a value that can pass 2^31 stays `i64`, such as `Parser::identifier_count`) |
+| `int` | `i32` (`int64` is `i64`; a value that can pass 2^31 stays `i64`, such as `Parser::identifier_count`). A position is a byte offset of the port form (`byte_text`); where the pin writes its own byte offset, `text_byte_offset` converts it, with checked arithmetic |
 | `func(*ast.Node) bool` parameter | `impl FnMut(Node) -> bool`, or `fn(&Ast, Node) -> bool` for a Go function value |
 | `func(*Type) bool` parameter | `&mut dyn FnMut(&mut Checker, TypeId) -> bool` |
 | `map[K]V` | `FxHashMap<K, V>`; `IndexMap` where Go's iteration order reaches output |

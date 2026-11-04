@@ -107,24 +107,24 @@ impl Pattern {
 
     // Go: core/pattern.go:22 Matches
     // PORT: Go compares bytes. `text` and `candidate` are port forms, so
-    // this compares their Go bytes (see `scanner_util::GO_STRING_MARKER`).
+    // this compares their Go bytes (see `scanner_util::UNIT_MARKER`).
     // `star_index` is the port offset of the star.
     pub fn matches(&self, candidate: &str) -> bool {
         if self.star_index == -1 {
             return self.text == candidate;
         }
         let star = self.star_index as usize;
-        go_len(candidate) + 1 >= go_len(&self.text)
-            && go_has_prefix(candidate, &self.text[..star])
-            && go_has_suffix(candidate, &self.text[star + 1..])
+        byte_len(candidate) + 1 >= byte_len(&self.text)
+            && has_byte_prefix(candidate, &self.text[..star])
+            && has_byte_suffix(candidate, &self.text[star + 1..])
     }
 
     /// Go `StarIndex`: the Go byte offset of the star, or -1.
-    fn go_star_index(&self) -> isize {
+    fn byte_star_index(&self) -> isize {
         if self.star_index == -1 {
             return -1;
         }
-        go_len(&self.text[..self.star_index as usize]) as isize
+        byte_len(&self.text[..self.star_index as usize]) as isize
     }
 }
 
@@ -149,7 +149,7 @@ pub fn find_best_pattern_match(values: &[Pattern], candidate: &str) -> Pattern {
     let mut best_pattern = Pattern::default();
     let mut longest_match_prefix_length: isize = -1;
     for pattern in values {
-        let star_index = pattern.go_star_index();
+        let star_index = pattern.byte_star_index();
         if (star_index == -1 || star_index > longest_match_prefix_length)
             && pattern.matches(candidate)
         {
@@ -224,9 +224,9 @@ pub fn compare_booleans(a: bool, b: bool) -> i32 {
 
 // Go: stringutil/compare.go:74 HasPrefix
 // PORT: compares the Go bytes of the port forms (see
-// `scanner_util::GO_STRING_MARKER`).
+// `scanner_util::UNIT_MARKER`).
 pub fn has_prefix(s: &str, prefix: &str, case_sensitive: bool) -> bool {
-    let (s, prefix) = (go_string_bytes(s), go_string_bytes(prefix));
+    let (s, prefix) = (text_bytes(s), text_bytes(prefix));
     if case_sensitive {
         return s.starts_with(&prefix);
     }
@@ -239,7 +239,7 @@ pub fn has_prefix(s: &str, prefix: &str, case_sensitive: bool) -> bool {
 // Go: stringutil/compare.go:84 HasSuffix
 // PORT: see `has_prefix`.
 pub fn has_suffix(s: &str, suffix: &str, case_sensitive: bool) -> bool {
-    let (s, suffix) = (go_string_bytes(s), go_string_bytes(suffix));
+    let (s, suffix) = (text_bytes(s), text_bytes(suffix));
     if case_sensitive {
         return s.ends_with(&suffix);
     }
@@ -258,7 +258,7 @@ pub fn has_prefix_and_suffix_without_overlap(
     suffix: &str,
     case_sensitive: bool,
 ) -> bool {
-    if go_len(prefix) + go_len(suffix) > go_len(s) {
+    if byte_len(prefix) + byte_len(suffix) > byte_len(s) {
         return false;
     }
     has_prefix(s, prefix, case_sensitive) && has_suffix(s, suffix, case_sensitive)

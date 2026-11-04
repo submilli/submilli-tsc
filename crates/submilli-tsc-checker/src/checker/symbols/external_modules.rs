@@ -532,7 +532,7 @@ impl<'a> Checker<'a> {
             // PERF: the Go bytes of the module name are made once per call,
             // not three times per pattern (midway tests every import that
             // its paths do not resolve against many patterns).
-            let module_reference_bytes = go_string_bytes(module_reference);
+            let module_reference_bytes = text_bytes(module_reference);
             let mut candidates: Vec<PatternAmbientModule> = Vec::new();
             debug_assert_eq!(
                 self.pattern_ambient_module_go_bytes.len(),
@@ -1200,13 +1200,13 @@ mod core_helpers {
         let mut best_pattern = None;
         let mut longest_match_prefix_length: isize = -1;
         // PORT: Go compares bytes. The texts are port forms, so this
-        // compares their Go bytes (see `scanner_util::GO_STRING_MARKER`).
-        let candidate = go_string_bytes(candidate);
+        // compares their Go bytes (see `scanner_util::UNIT_MARKER`).
+        let candidate = text_bytes(candidate);
         for value in values {
-            let star_index = go_len(&value.pattern_prefix) as isize;
+            let star_index = byte_len(&value.pattern_prefix) as isize;
             let matches = pattern_matches_go_bytes(
-                &go_string_bytes(&value.pattern_prefix),
-                &go_string_bytes(&value.pattern_suffix),
+                &text_bytes(&value.pattern_prefix),
+                &text_bytes(&value.pattern_suffix),
                 &candidate,
             );
             if star_index > longest_match_prefix_length && matches {
@@ -1314,7 +1314,7 @@ mod pattern_match_tests {
     /// with invalid byte units, where a byte suffix can match inside a char.
     #[test]
     fn pattern_matches_as_go_on_go_bytes() {
-        let invalid = |bytes: &[u8]| go_string_from_bytes(bytes.to_vec());
+        let invalid = |bytes: &[u8]| port_form_from_bytes(bytes.to_vec());
         let patterns = [
             ("", ".svg"),
             ("virtual:", ""),
@@ -1344,9 +1344,9 @@ mod pattern_match_tests {
         for (prefix, suffix) in &patterns {
             for candidate in &candidates {
                 let (c, p, s) = (
-                    go_string_bytes(candidate),
-                    go_string_bytes(prefix),
-                    go_string_bytes(suffix),
+                    text_bytes(candidate),
+                    text_bytes(prefix),
+                    text_bytes(suffix),
                 );
                 want.push(c.len() >= p.len() + s.len() && c.starts_with(&p) && c.ends_with(&s));
                 got.push(pattern_matches_go_bytes(&p, &s, &c));

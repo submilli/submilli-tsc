@@ -4,7 +4,6 @@
 //! PORT: Go's `opts.Tracing` events went with tracing (DEL-004).
 
 use crate::frontend::prelude::*;
-use crate::gostd::{GoError, errors};
 use std::borrow::Cow;
 use std::cell::Cell;
 
@@ -50,7 +49,7 @@ pub struct FileLoader<'a> {
 
     // ts#64299. PORT: Go `moduleResolutionErrorOnce` plus the error is an
     // `Option` that keeps the first error.
-    pub module_resolution_error: RefCell<Option<GoError>>,
+    pub module_resolution_error: RefCell<Option<ModuleResolutionError>>,
 
     /// The first parse that a host gave from another `Ast`: its `Err` of the
     /// load. File ids restart in each `Ast`, so its nodes must not be read.
@@ -178,7 +177,7 @@ pub fn process_all_program_files(
     opts: ProgramConfig,
     hosts: ProgramHosts,
     factories: ProgramFactories,
-) -> Result<(ProcessedFiles, Option<GoError>), String> {
+) -> Result<(ProcessedFiles, Option<ModuleResolutionError>), String> {
     let ProgramHosts { host } = hosts;
     let compiler_options = opts.config.compiler_options().clone();
     // PERF (buildprog1): the root names are read from the config, as Go
@@ -940,7 +939,7 @@ impl<'a> FileLoader<'a> {
 
     /// Go `p.moduleResolutionErrorOnce.Do(func() { p.moduleResolutionError = err })`
     /// (ts#64299): keeps the first error.
-    fn note_module_resolution_error(&self, err: GoError) {
+    fn note_module_resolution_error(&self, err: ModuleResolutionError) {
         let mut module_resolution_error = self.module_resolution_error.borrow_mut();
         if module_resolution_error.is_none() {
             *module_resolution_error = Some(err);
@@ -1516,9 +1515,13 @@ mod tests {
         ) -> (
             Option<Rc<ResolvedModule>>,
             Vec<DiagAndArgs>,
-            Option<GoError>,
+            Option<ModuleResolutionError>,
         ) {
-            (None, Vec::new(), Some(errors::new("resolver failed")))
+            (
+                None,
+                Vec::new(),
+                Some(ModuleResolutionError::new("resolver failed")),
+            )
         }
         fn resolve_module_name_from_directory(
             &self,
@@ -1528,7 +1531,7 @@ mod tests {
         ) -> (
             Option<Rc<ResolvedModule>>,
             Vec<DiagAndArgs>,
-            Option<GoError>,
+            Option<ModuleResolutionError>,
         ) {
             let (resolved, trace, err) = self.0.resolve_module_name_from_directory(
                 module_name,

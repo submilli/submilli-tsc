@@ -81,7 +81,7 @@ impl Symbol {
 }
 
 // PORT: Go uses the byte 0xFE, which is invalid UTF-8. A Rust `String` holds
-// it in the port form of Go strings (see `scanner_util::GO_STRING_MARKER`):
+// it in the port form of Go strings (see `scanner_util::UNIT_MARKER`):
 // U+FDD0 + U+10F7FE, the invalid byte unit for 0xFE. Source text with the
 // byte 0xFE has the same port form, so it names the same internal symbols as
 // in Go, and a real U+FFFE char stays an ordinary char. Go byte checks such as
@@ -136,14 +136,14 @@ pub fn symbol_name_str<'a>(ast: &'a Ast, symbols: &SymbolArena, symbol: SymbolId
 // followed by a real U+10F7FE char, so this reads the units.
 #[must_use]
 pub fn escape_all_internal_symbol_names(name: &str) -> String {
-    if !contains_go_string_marker(name) {
+    if !contains_unit_marker(name) {
         return name.to_string();
     }
     let mut out = String::with_capacity(name.len());
     let mut i = 0usize;
     while i < name.len() {
-        let (unit, size) = go_unit_at(name, i);
-        if unit == GoUnit::InvalidByte(0xFE) {
+        let (unit, size) = unit_at(name, i);
+        if unit == TextUnit::InvalidByte(0xFE) {
             out.push_str("__");
         } else {
             out.push_str(&name[i..i + size]);
@@ -428,13 +428,13 @@ pub fn is_nil_message(message: &'static crate::diagnostics::Message) -> bool {
 pub fn format_message(message: &'static crate::diagnostics::Message, args: &[String]) -> String {
     // Replace invalid UTF-8 with Unicode replacement character
     // PORT: each arg is the port form of a Go string (see
-    // `scanner_util::GO_STRING_MARKER`), so only an arg with a marker can
+    // `scanner_util::UNIT_MARKER`), so only an arg with a marker can
     // hold invalid bytes.
     let valid: Vec<String>;
-    let args = if args.iter().any(|arg| contains_go_string_marker(arg)) {
+    let args = if args.iter().any(|arg| contains_unit_marker(arg)) {
         valid = args
             .iter()
-            .map(|arg| go_to_valid_utf8(arg).into_owned())
+            .map(|arg| bytes_to_valid_utf8(arg).into_owned())
             .collect();
         &valid[..]
     } else {
@@ -882,7 +882,7 @@ fn compare_message_chain_size(c1: &[Diagnostic], c2: &[Diagnostic]) -> i32 {
 // Go: ast/diagnostic.go:452 compareMessageChainContent
 fn compare_message_chain_content(c1: &[Diagnostic], c2: &[Diagnostic]) -> i32 {
     for i in 0..c1.len() {
-        let mut c = ordering_to_int(compare_go_bytes_slices(
+        let mut c = ordering_to_int(compare_text_bytes_slices(
             c1[i].message_args(),
             c2[i].message_args(),
         ));
@@ -938,8 +938,8 @@ fn compare_diagnostics_by<'p, P: Fn(&Diagnostic) -> &'p str>(
         return 0;
     }
     // PORT: Go compares the bytes of the strings, which are port forms here
-    // (see `scanner_util::compare_go_bytes`).
-    let c = ordering_to_int(compare_go_bytes(path(d1), path(d2)));
+    // (see `scanner_util::compare_text_bytes`).
+    let c = ordering_to_int(compare_text_bytes(path(d1), path(d2)));
     if c != 0 {
         return c;
     }
@@ -995,7 +995,7 @@ fn compare_diagnostics_after_path_by<'p, P: Fn(&Diagnostic) -> &'p str>(
     if c != 0 {
         return c;
     }
-    c = ordering_to_int(compare_go_bytes_slices(
+    c = ordering_to_int(compare_text_bytes_slices(
         d1.message_args(),
         d2.message_args(),
     ));
@@ -1297,7 +1297,7 @@ pub fn type_node_precedence_of_kind(ast: &Ast, n: Node, kind: SyntaxKind) -> Typ
         // Go `%v` of a Kind is `Kind.String()`.
         kind => panic!(
             "unhandled TypeNode: {}",
-            crate::gostd::debug::kind_string(kind)
+            crate::debug::kind_string(kind)
         ),
     }
 }
@@ -1581,7 +1581,7 @@ pub struct PositionMap {
 
 /// PORT: the port size of the only Go rune that is more than one unit of the
 /// port form: a WTF-8 lone surrogate in source text, which is 3 invalid byte
-/// units of 7 bytes (see `scanner_util::GO_STRING_MARKER`). Every other
+/// units of 7 bytes (see `scanner_util::UNIT_MARKER`). Every other
 /// rune is at most one unit of at most 7 bytes. Go reads its 3 bytes as one
 /// rune (`DecodeJSStringRune`), and a position k bytes into it is the end of
 /// its k-th unit here.
@@ -1598,8 +1598,8 @@ pub struct PositionMapEntry {
 // Go: ast/positionmap.go:40 ComputePositionMap
 // ComputePositionMap builds a PositionMap for the given text.
 // PORT: `text` is the port form of the Go text (see
-// `scanner_util::GO_STRING_MARKER`), and the "UTF-8" offsets are offsets in
-// it. `decode_go_js_string_rune` reads one Go `DecodeJSStringRune` rune and
+// `scanner_util::UNIT_MARKER`), and the "UTF-8" offsets are offsets in
+// it. `decode_js_string_rune_with_byte_len` reads one Go `DecodeJSStringRune` rune and
 // gives its size in the port form, so each entry holds a port offset and the
 // UTF-16 length of the Go rune. An invalid byte and a WTF-8 lone surrogate
 // are each one UTF-16 unit, as in Go. A WTF-8 lone surrogate is 3 units
@@ -1615,7 +1615,7 @@ pub fn compute_position_map(text: &str) -> PositionMap {
             i += 1;
             continue;
         }
-        let (r, size, _) = decode_go_js_string_rune(&text[i..]);
+        let (r, size, _) = decode_js_string_rune_with_byte_len(&text[i..]);
         let utf16_size: i32 = if r >= 0x10000 { 2 } else { 1 };
         if size as i32 > SPLIT_RUNE_UNIT_LEN {
             pm.split_runes.push(i as i32);

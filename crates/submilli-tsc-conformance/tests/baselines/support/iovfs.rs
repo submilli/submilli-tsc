@@ -22,9 +22,9 @@ use submilli_tsc::frontend::vfs::{
     Common, DirEntry, Entries, FileInfo, FileMode, Fs, FsError, IoFs, file_info_to_dir_entry,
     io_fs_valid_path, root_length, split_path,
 };
-use submilli_tsc::scanner_util::compare_go_strings;
+use submilli_tsc::scanner_util::compare_by_bytes;
 
-use crate::support::vfstest::go_quote;
+use crate::support::vfstest::quote_path;
 
 // ---------------------------------------------------------------------------
 // Go standard library: io/fs
@@ -123,7 +123,7 @@ pub fn fs_read_dir(fsys: &dyn OpenFs, name: &str) -> Result<Vec<DirEntry>, FsErr
         .into_iter()
         .map(|entry| file_info_to_dir_entry(entry.info))
         .collect();
-    list.sort_by(|a, b| compare_go_strings(a.name(), b.name()));
+    list.sort_by(|a, b| compare_by_bytes(a.name(), b.name()));
     Ok(list)
 }
 
@@ -165,7 +165,7 @@ impl SubFs {
         if !io_fs_valid_path(name) {
             return Err(path_error(op, name, FsError::Invalid));
         }
-        Ok(go_path_join(&[self.dir.as_str(), name]))
+        Ok(slash_path_join(&[self.dir.as_str(), name]))
     }
 
     // Go: io/fs/sub.go subFS.shorten
@@ -255,7 +255,7 @@ pub fn is_not_exist(err: &FsError) -> bool {
 // Go: path/path.go Clean
 // PORT: `/`-only on every host. The `frontend::vfs` `filepath_clean` is
 // the host `filepath.Clean`, which writes `\` on Windows.
-pub fn go_path_clean(path: &str) -> String {
+pub fn slash_path_clean(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();
     }
@@ -307,7 +307,7 @@ pub fn go_path_clean(path: &str) -> String {
 }
 
 // Go: path/path.go Join
-pub fn go_path_join(elem: &[&str]) -> String {
+pub fn slash_path_join(elem: &[&str]) -> String {
     let size: usize = elem.iter().map(|e| e.len()).sum();
     if size == 0 {
         return String::new();
@@ -321,21 +321,21 @@ pub fn go_path_join(elem: &[&str]) -> String {
             buf.push_str(e);
         }
     }
-    go_path_clean(&buf)
+    slash_path_clean(&buf)
 }
 
 // Go: path/path.go Dir
-pub fn go_path_dir(path: &str) -> String {
+pub fn slash_path_dir(path: &str) -> String {
     // Go: path.Split
     let dir = match path.rfind('/') {
         Some(i) => &path[..=i],
         None => "",
     };
-    go_path_clean(dir)
+    slash_path_clean(dir)
 }
 
 // Go: path/path.go Base
-pub fn go_path_base(path: &str) -> String {
+pub fn slash_path_base(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();
     }
@@ -400,7 +400,7 @@ fn root_for(root: &str) -> Option<Box<dyn IoFs>> {
             }
             panic!(
                 "vfs: failed to create sub file system for {}: {}",
-                go_quote(p),
+                quote_path(p),
                 fs_error_text(&err)
             );
         }

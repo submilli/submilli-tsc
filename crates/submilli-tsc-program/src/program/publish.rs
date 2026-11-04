@@ -246,10 +246,10 @@ fn trace_from_sys() -> TraceFn {
     Rc::new(|msg: &'static Message, args: Vec<String>| {
         let text = format_message(msg, &args);
         // PORT: `text` is in the port form (see
-        // `scanner_util::GO_STRING_MARKER`); stdout gets its Go bytes.
+        // `scanner_util::UNIT_MARKER`); stdout gets its Go bytes.
         let _ = std::io::Write::write_all(
             &mut std::io::stdout().lock(),
-            &go_string_bytes(&format!("{text}\n")),
+            &text_bytes(&format!("{text}\n")),
         );
     })
 }

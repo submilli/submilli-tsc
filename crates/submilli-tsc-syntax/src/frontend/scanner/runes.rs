@@ -23,7 +23,7 @@ pub const RUNE_SELF: i32 = 0x80;
 /// end and `(RuneError, 1)` for an invalid sequence (for example `pos` inside
 /// a multi-byte character).
 // PORT: `text` is the port form of the Go text (see
-// `scanner_util::GO_STRING_MARKER`). A unit decodes as one rune with its
+// `scanner_util::UNIT_MARKER`). A unit decodes as one rune with its
 // size in `text`: a real U+FDD0 as `(0xFDD0, 6)`, an invalid byte as
 // `(RuneError, 7)` where Go gives `(RuneError, 1)`, and a lone surrogate
 // (only in values, never in source text) as `(RuneError, 7)`.
@@ -36,8 +36,8 @@ pub fn utf8_decode_rune_in_string(text: &str, pos: usize) -> (i32, i32) {
     if i32::from(b) < RUNE_SELF {
         return (i32::from(b), 1);
     }
-    if b == GO_STRING_MARKER_LEAD {
-        return go_unit_rune(go_unit_at(text, pos));
+    if b == UNIT_MARKER_LEAD {
+        return unit_rune(unit_at(text, pos));
     }
     decode_rune_in_bytes(&bytes[pos..])
 }
@@ -54,7 +54,7 @@ pub fn utf8_decode_last_rune_in_string(text: &str, end: usize) -> (i32, i32) {
         return (i32::from(b), 1);
     }
     if text.is_char_boundary(end) {
-        return go_unit_rune(go_unit_before(text, end));
+        return unit_rune(unit_before(text, end));
     }
     let lim = end.saturating_sub(4);
     let mut start = end - 1;
@@ -69,15 +69,15 @@ pub fn utf8_decode_last_rune_in_string(text: &str, end: usize) -> (i32, i32) {
     (r, size)
 }
 
-/// First UTF-8 byte of `GO_STRING_MARKER` (U+FDD0 is EF B7 90).
-const GO_STRING_MARKER_LEAD: u8 = 0xEF;
+/// First UTF-8 byte of `UNIT_MARKER` (U+FDD0 is EF B7 90).
+const UNIT_MARKER_LEAD: u8 = 0xEF;
 
 /// The Go rune of a port form unit and its size in the text (see
 /// `utf8_decode_rune_in_string`).
-fn go_unit_rune((unit, size): (GoUnit, usize)) -> (i32, i32) {
+fn unit_rune((unit, size): (TextUnit, usize)) -> (i32, i32) {
     match unit {
-        GoUnit::Char(ch) => (ch as i32, size as i32),
-        GoUnit::Surrogate(_) | GoUnit::InvalidByte(_) => (RUNE_ERROR, size as i32),
+        TextUnit::Char(ch) => (ch as i32, size as i32),
+        TextUnit::Surrogate(_) | TextUnit::InvalidByte(_) => (RUNE_ERROR, size as i32),
     }
 }
 

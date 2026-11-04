@@ -221,9 +221,6 @@ fn try_get_module_specifier_from_declaration_worker(ast: &Ast, node: Node) -> No
             }
             Node::NIL
         }
-        _ => crate::gostd::debug::assert_never(
-            &crate::gostd::debug::kind_string(node.kind(ast)),
-            None,
-        ),
+        _ => crate::debug::assert_never(&crate::debug::kind_string(node.kind(ast)), None),
     }
 }

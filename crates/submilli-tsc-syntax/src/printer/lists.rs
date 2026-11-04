@@ -1,8 +1,8 @@
 //! Emits lists of nodes, and the node and token enter and exit hooks.
 
 use crate::prelude::*;
-use submilli_tsc_core::go_enum;
-use submilli_tsc_core::go_flags;
+use submilli_tsc_core::flag_set;
+use submilli_tsc_core::int_enum;
 
 // Go: scanner/scanner.go:2799 GetLeadingCommentRanges
 
@@ -583,14 +583,14 @@ pub(crate) fn format_synthesized_comment(comment: &SynthesizedComment) -> String
 }
 
 // Go: printer/printer.go:5757 commentSeparator
-go_enum!(CommentSeparator, u32 {
+int_enum!(CommentSeparator, u32 {
     NONE = 0; // commentSeparatorNone
     BEFORE = 1; // commentSeparatorBefore
     AFTER = 2; // commentSeparatorAfter
 });
 
 // Go: printer/printer.go:6201 tokenEmitFlags
-go_flags!(TokenEmitFlags, u32 {
+flag_set!(TokenEmitFlags, u32 {
     NO_COMMENTS = 1 << 0; // tefNoComments
     INDENT_LEADING_COMMENTS = 1 << 1; // tefIndentLeadingComments
     NO_SOURCE_MAPS = 1 << 2; // tefNoSourceMaps
@@ -599,7 +599,7 @@ go_flags!(TokenEmitFlags, u32 {
 });
 
 // Go: printer/printer.go:6223 ListFormat
-go_flags!(ListFormat, i32 {
+flag_set!(ListFormat, i32 {
     NONE = 0; // LFNone
 
     // Line separators

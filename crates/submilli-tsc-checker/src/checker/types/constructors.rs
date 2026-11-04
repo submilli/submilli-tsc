@@ -449,7 +449,7 @@ impl<'a> Checker<'a> {
         let types = SharedList::from(types);
         let go_plain = !texts
             .iter()
-            .any(|text| crate::scanner_util::contains_go_string_marker(text));
+            .any(|text| crate::scanner_util::contains_unit_marker(text));
         self.new_type_with(TypeFlags::TEMPLATE_LITERAL, ObjectFlags::NONE, move || {
             TypeData::TemplateLiteral(TemplateLiteralType {
                 constrained: ConstrainedType::default(),

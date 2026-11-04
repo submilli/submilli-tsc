@@ -229,8 +229,8 @@ impl ResolutionState<'_> {
                 .flatten()
                 .unwrap_or_default();
             for subst in &substitutions {
-                // PORT: Go joins the bytes (see `scanner_util::go_value`).
-                let path = go_value_owned(subst.replacen('*', &matched_star, 1));
+                // PORT: Go joins the bytes (see `scanner_util::value_form`).
+                let path = value_form_owned(subst.replacen('*', &matched_star, 1));
                 let candidate = resolve_path_for_module(
                     containing_directory,
                     &path,
@@ -1051,7 +1051,7 @@ impl ResolutionState<'_> {
             let (contents, _) = self.resolver.host.fs().read_file(&package_json_path);
             // PORT: Go `packagejson.Parse` returns zero `Fields` and an error for an invalid file.
             // `contents` is the port form of the Go text; Go parses its bytes.
-            let parsed = crate::frontend::packagejson::parse(&go_string_bytes(&contents));
+            let parsed = crate::frontend::packagejson::parse(&text_bytes(&contents));
             let parseable = parsed.is_ok();
             let package_json_content = parsed.unwrap_or_default();
             trace_write!(self, diag::Found_package_json_at_0, package_json_path);
@@ -1141,8 +1141,8 @@ impl ResolutionState<'_> {
             &package_directory[..node_modules_index + "/node_modules".len()]
         );
         let mut names: Vec<String> = peer_dependencies.value.keys().cloned().collect();
-        // PORT: Go sorts by the bytes of the names (see `compare_go_bytes`).
-        crate::gostd::slices::stable_sort_by(&mut names, |a, b| compare_go_bytes(a, b));
+        // PORT: Go sorts by the bytes of the names (see `compare_text_bytes`).
+        crate::gostd::slices::stable_sort_by(&mut names, |a, b| compare_text_bytes(a, b));
         let mut builder = String::new();
         for name in &names {
             // Go N': `nodeModules.ResolveDirectory(pathForDynamicResolution(nodeModules, name,
@@ -1377,7 +1377,7 @@ fn last_path_component(path: &str) -> &str {
 
 // Go: module/resolver.go:2288 matchesPatternWithTrailer
 // PORT: compares the Go bytes of the port forms (see
-// `scanner_util::GO_STRING_MARKER`).
+// `scanner_util::UNIT_MARKER`).
 pub fn matches_pattern_with_trailer(target: &str, name: &str) -> bool {
     if target.ends_with('*') {
         return false;
@@ -1385,7 +1385,7 @@ pub fn matches_pattern_with_trailer(target: &str, name: &str) -> bool {
     let Some((before, after)) = target.split_once('*') else {
         return false;
     };
-    go_has_prefix(name, before) && go_has_suffix(name, after)
+    has_byte_prefix(name, before) && has_byte_suffix(name, after)
 }
 
 // Go: module/resolver.go:2063 extensionIsOk
@@ -1431,7 +1431,7 @@ pub fn get_automatic_type_directive_names(
                 if host.fs().file_exists(&package_json_path) {
                     let (contents, _) = host.fs().read_file(&package_json_path);
                     let package_json_content =
-                        crate::frontend::packagejson::parse(&go_string_bytes(&contents))
+                        crate::frontend::packagejson::parse(&text_bytes(&contents))
                             .unwrap_or_default();
                     // `types-publisher` sometimes creates packages with `"typings": null` for packages that don't provide their own types.
                     // See `createNotNeededPackageJSON` in the types-publisher` repo.

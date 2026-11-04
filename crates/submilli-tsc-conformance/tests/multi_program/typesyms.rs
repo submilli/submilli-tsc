@@ -31,7 +31,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use submilli_tsc::frontend::vfs::os_path;
 use submilli_tsc::prelude::*;
-use submilli_tsc::scanner_util::go_string_bytes;
+use submilli_tsc::scanner_util::text_bytes;
 use submilli_tsc_conformance::baseline::type_symbol::{
     TestFile, generate_baseline, new_type_writer_walker,
 };
@@ -74,9 +74,9 @@ pub fn main(args: &[String], _stdout: &mut String) -> i32 {
 }
 
 /// Writes the Go bytes of the port form `text` to stderr (see
-/// `scanner_util::GO_STRING_MARKER`).
+/// `scanner_util::UNIT_MARKER`).
 fn eprint_go(text: &str) {
-    let _ = std::io::stderr().write_all(&go_string_bytes(text));
+    let _ = std::io::stderr().write_all(&text_bytes(text));
 }
 
 /// Keeps unported panics quiet (they are counted) and prints other panics.
@@ -274,7 +274,7 @@ fn run(project: &str, out_dir: &str) -> i32 {
             // bytes.
             std::fs::write(
                 os_path(&format!("{out_dir}/{}{ext}", unit.name)),
-                go_string_bytes(&text),
+                text_bytes(&text),
             )
             .expect("write baseline");
         }
@@ -288,11 +288,8 @@ fn run(project: &str, out_dir: &str) -> i32 {
     list.push_str("hadErrorBaseline ");
     list.push_str(if had_error_baseline { "true" } else { "false" });
     list.push('\n');
-    std::fs::write(
-        os_path(&format!("{out_dir}/files.txt")),
-        go_string_bytes(&list),
-    )
-    .expect("write files.txt");
+    std::fs::write(os_path(&format!("{out_dir}/files.txt")), text_bytes(&list))
+        .expect("write files.txt");
 
     let unported = unported_report();
     let mut stderr = std::io::stderr().lock();

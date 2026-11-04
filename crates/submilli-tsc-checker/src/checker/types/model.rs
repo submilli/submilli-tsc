@@ -360,7 +360,7 @@ impl<T: Copy> ExactSizeIterator for SharedListIter<T> {}
 // Go: checker/types.go:37 IndexKind
 // PORT: `flags.rs` was generated at an older pin, so this enum (ts#64264) is
 // declared here.
-submilli_tsc_core::go_enum!(IndexKind, i32 {
+submilli_tsc_core::int_enum!(IndexKind, i32 {
     STRING = 0; // IndexKindString
     NUMBER = 1; // IndexKindNumber
 });
@@ -848,7 +848,7 @@ const _: () = assert!(std::mem::size_of::<TypeData>() == std::mem::size_of::<Typ
 fn type_cast_panic(have: &TypeData, want: &str) -> ! {
     crate::core::go_panic(format!(
         "interface conversion: checker.TypeData is *checker.{}, not *checker.{want}",
-        have.go_struct_name()
+        have.pin_struct_name()
     ))
 }
 
@@ -1489,7 +1489,7 @@ pub enum TypeData {
 
 impl TypeData {
     /// The name of the Go struct of this data (`*checker.<name>`).
-    fn go_struct_name(&self) -> &'static str {
+    fn pin_struct_name(&self) -> &'static str {
         match self {
             TypeData::Intrinsic(_) => "IntrinsicType",
             TypeData::Literal(_) => "LiteralType",
@@ -1732,7 +1732,7 @@ pub struct LiteralType {
     // value never changes, so the name does not either.
     pub property_name: std::cell::OnceCell<Name>,
     // PORT: perf, no Go field. For a string literal, true when the value has
-    // no `scanner_util::GO_STRING_MARKER`, so its port form is its Go bytes
+    // no `scanner_util::UNIT_MARKER`, so its port form is its Go bytes
     // (see `Checker::string_literal_go_plain`). Set on first use.
     pub go_plain: std::cell::OnceCell<bool>,
 }
@@ -2396,7 +2396,7 @@ pub struct TemplateLiteralType {
     pub texts: Rc<[String]>,       // Always one element longer than types
     pub types: SharedList<TypeId>, // Always at least one element
     // PORT: perf, no Go field. True when no text has a
-    // `scanner_util::GO_STRING_MARKER`, so each text's port form is its Go
+    // `scanner_util::UNIT_MARKER`, so each text's port form is its Go
     // bytes. Set by `new_template_literal_type`; false (the default) means
     // "convert first".
     pub go_plain: bool,
@@ -2655,7 +2655,7 @@ impl IndexInfo {
  * Ternary.Unknown is used as the result of a variance check that depends on itself. We make
  * a distinction because we don't want to cache circular variance check results.
  */
-// PORT: `Ternary` itself is generated in `crate::flags` (a `go_enum!`).
+// PORT: `Ternary` itself is generated in `crate::flags` (a `int_enum!`).
 // These operators give Go's `x & y` and `x | y` on the underlying int8.
 impl std::ops::BitAnd for Ternary {
     type Output = Self;

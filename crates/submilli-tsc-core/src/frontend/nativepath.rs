@@ -9,7 +9,7 @@
 use crate::frontend::vfs::FsError;
 #[cfg(not(windows))]
 use crate::frontend::vfs::osvfs::filepath_clean;
-use crate::frontend::vfs::osvfs::{go_string_from_os, os_path};
+use crate::frontend::vfs::osvfs::{os_path, value_form_from_os};
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
@@ -59,7 +59,7 @@ pub fn realpath(path: &str) -> Result<String, FsError> {
     // `std::fs::read_link` does the same internally.
     let target = ignoring_eintr(|| std::fs::read_link(&proc_path))
         .map_err(|err| FsError::path("readlink", path, err))?;
-    Ok(go_string_from_os(target))
+    Ok(value_form_from_os(target))
 }
 
 // Go: realpath_other.go:7 Realpath
@@ -171,7 +171,7 @@ fn eval_symlinks(path: &str) -> Result<String, FsError> {
         }
 
         let link = std::fs::read_link(os_path(&dest))
-            .map(go_string_from_os)
+            .map(value_form_from_os)
             .map_err(|err| FsError::path("readlink", &dest, err))?;
 
         path = format!("{link}{}", &path[end..]);
@@ -206,7 +206,7 @@ fn eval_symlinks(path: &str) -> Result<String, FsError> {
 #[cfg(windows)]
 pub fn realpath(path: &str) -> Result<String, FsError> {
     let s = std::fs::canonicalize(os_path(path))
-        .map(go_string_from_os)
+        .map(value_form_from_os)
         .map_err(|err| FsError::path("CreateFile", path, err))?;
     if s.len() > 4 && s.starts_with(r"\\?\") {
         let s = &s[4..];
@@ -294,7 +294,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("submilli_tsc_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        eval_symlinks(&go_string_from_os(dir)).unwrap()
+        eval_symlinks(&value_form_from_os(dir)).unwrap()
     }
 
     /// The layout of issue #50 under `root`: the npm workspace `Work/Mono`
@@ -434,7 +434,7 @@ mod tests {
         let alias = tmp.join("alias.d.ts");
         std::fs::write(&real_path, "export * from './lib';\n").unwrap();
         std::fs::hard_link(&real_path, &alias).unwrap();
-        let alias = go_string_from_os(alias.into_os_string());
+        let alias = value_form_from_os(alias.into_os_string());
 
         let want = eval_symlinks(&alias).unwrap();
 

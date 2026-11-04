@@ -326,9 +326,9 @@ pub(crate) fn index_of(endings: &[ModuleSpecifierEnding], value: ModuleSpecifier
 }
 
 // Go: modulespecifiers/util.go:260 replaceFirstStar
-// PORT: Go joins the bytes (see `scanner_util::go_value`).
+// PORT: Go joins the bytes (see `scanner_util::value_form`).
 pub(crate) fn replace_first_star(s: &str, replacement: &str) -> String {
-    go_value_owned(s.replacen('*', replacement, 1))
+    value_form_owned(s.replacen('*', replacement, 1))
 }
 
 // Go: modulespecifiers/util.go:264 NodeModulePathParts

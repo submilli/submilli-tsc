@@ -4,14 +4,14 @@
 //! `emitresolver.go`, `emithost.go` and `sourcefilemetadataprovider.go`.
 
 use crate::prelude::*;
-use submilli_tsc_core::{go_enum, go_flags};
+use submilli_tsc_core::{flag_set, int_enum};
 
 // ──────────────────────────────────────────────────────────────────────
 // emitflags.go
 // ──────────────────────────────────────────────────────────────────────
 
 // Go: printer/emitflags.go:3 EmitFlags
-go_flags!(EmitFlags, u32 {
+flag_set!(EmitFlags, u32 {
     NONE = 0; // EFNone
     SINGLE_LINE = 1 << 0; // The contents of this node should be emitted on a single line.
     MULTI_LINE = 1 << 1; // The contents of this node should be emitted on multiple lines.
@@ -48,7 +48,7 @@ go_flags!(EmitFlags, u32 {
 // ──────────────────────────────────────────────────────────────────────
 
 // Go: printer/generatedidentifierflags.go:3 GeneratedIdentifierFlags
-go_flags!(GeneratedIdentifierFlags, i32 {
+flag_set!(GeneratedIdentifierFlags, i32 {
     // Kind
     NONE = 0; // Not automatically generated.
     AUTO = 1; // Automatically generated identifier.
@@ -174,7 +174,7 @@ pub trait EmitTextWriter {
 // ──────────────────────────────────────────────────────────────────────
 
 // Go: printer/emitresolver.go:10 SymbolAccessibility
-go_enum!(SymbolAccessibility, i32 {
+int_enum!(SymbolAccessibility, i32 {
     ACCESSIBLE = 0; // SymbolAccessibilityAccessible
     NOT_ACCESSIBLE = 1; // SymbolAccessibilityNotAccessible
     CANNOT_BE_NAMED = 2; // SymbolAccessibilityCannotBeNamed

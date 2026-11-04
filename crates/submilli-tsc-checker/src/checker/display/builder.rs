@@ -1145,7 +1145,7 @@ impl<'a> Checker<'a> {
             );
             let lit =
                 f.new_literal_type_node(self.nb_new_string_literal(b, &specifier_result.specifier));
-            nb_add_length(b, go_len(&specifier_result.specifier) + 10); // specifier + import("")
+            nb_add_length(b, byte_len(&specifier_result.specifier) + 10); // specifier + import("")
             if non_root_parts.is_nil() || is_entity_name(self.ast, non_root_parts) {
                 // !!! TODO: smuggle type arguments out
                 // const lastId = isIdentifier(nonRootParts) ? nonRootParts : nonRootParts.right;
@@ -1223,7 +1223,7 @@ impl<'a> Checker<'a> {
                 c.flags = c.flags | NodeBuilderFlags::IN_INITIAL_ENTITY_NAME;
             }
             symbol_name = self.get_name_of_symbol_as_written(b, symbol);
-            nb_add_length(b, go_len(&symbol_name) + 1);
+            nb_add_length(b, byte_len(&symbol_name) + 1);
             let b = b.borrow();
             let mut c = b.ctx.borrow_mut();
             c.flags = NodeBuilderFlags(c.flags.0 ^ NodeBuilderFlags::IN_INITIAL_ENTITY_NAME.0);
@@ -1264,12 +1264,13 @@ impl<'a> Checker<'a> {
                     }
                     // PORT: a private name holds the key of its class, where
                     // Go's holds the class's symbol id, which Go prints here
-                    // (`go_private_name`). Only when an export matched: with
+                    // (`private_name_with_class_id`). Only when an export matched: with
                     // no match Go's `symbolName` stays empty and Go takes
                     // `getNameOfSymbolAsWritten` below
                     // (nodebuilderimpl.go:796-815).
                     if !symbol_name.is_empty()
-                        && let Some(go_name) = go_private_name(self.ast, &self.symbols, symbol)
+                        && let Some(go_name) =
+                            private_name_with_class_id(self.ast, &self.symbols, symbol)
                     {
                         symbol_name = go_name;
                     }
@@ -1308,7 +1309,7 @@ impl<'a> Checker<'a> {
             }
             symbol_name = self.get_name_of_symbol_as_written(b, symbol);
         }
-        nb_add_length(b, go_len(&symbol_name) + 1);
+        nb_add_length(b, byte_len(&symbol_name) + 1);
 
         if !nb_flags(b).intersects(NodeBuilderFlags::FORBID_INDEXED_ACCESS_SYMBOL_REFERENCES)
             && parent.is_some()
@@ -1428,14 +1429,14 @@ impl<'a> Checker<'a> {
         {
             let specifier_result =
                 self.get_specifier_for_module_symbol(b, symbol, ResolutionMode::NONE);
-            nb_add_length(b, 2 + go_len(&specifier_result.specifier));
+            nb_add_length(b, 2 + byte_len(&specifier_result.specifier));
             return self.nb_new_string_literal(b, &specifier_result.specifier);
         }
 
         if index == 0 || can_use_property_access(&symbol_name) {
             let identifier = self.nb_new_identifier(b, &symbol_name, symbol);
             e.add_emit_flags(identifier, EmitFlags::NO_ASCII_ESCAPING);
-            nb_add_length(b, 1 + go_len(&symbol_name));
+            nb_add_length(b, 1 + byte_len(&symbol_name));
             if index > 0 {
                 let left = self.create_expression_from_symbol_chain(b, chain, index - 1);
                 let result =
@@ -1455,17 +1456,17 @@ impl<'a> Checker<'a> {
             && !self.sym(symbol).flags.intersects(SymbolFlags::ENUM_MEMBER)
         {
             let literal_text = unquote_string(&symbol_name);
-            nb_add_length(b, go_len(&literal_text) + 2);
+            nb_add_length(b, byte_len(&literal_text) + 2);
             expression =
                 self.nb_new_string_literal_ex(b, &literal_text, symbol_name.starts_with('\''));
         } else if crate::jsnum::from_string(&symbol_name).to_string() == symbol_name {
             // TODO: the follwing in strada would assert if the number is negative, but no such assertion exists here
             // Moreover, what's even guaranteeing the name *isn't* -1 here anyway? Needs double-checking.
-            nb_add_length(b, go_len(&symbol_name));
+            nb_add_length(b, byte_len(&symbol_name));
             expression = f.new_numeric_literal(symbol_name.clone(), TokenFlags::NONE);
         }
         if expression.is_nil() {
-            nb_add_length(b, go_len(&symbol_name));
+            nb_add_length(b, byte_len(&symbol_name));
             expression = self.nb_new_identifier(b, &symbol_name, symbol);
             e.add_emit_flags(expression, EmitFlags::NO_ASCII_ESCAPING);
         }

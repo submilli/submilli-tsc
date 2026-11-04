@@ -1,7 +1,7 @@
 //! Whether a namespace is instantiated (`get_module_instance_state`), with the
 //! walk's explicit ancestor stack.
 
-use crate::gostd::slices::go_ptr_slice_grow;
+use crate::gostd::slices::pointer_append_capacity;
 use crate::prelude::*;
 
 // GetModuleInstanceState is used during binding as well as in transformations and tests, and therefore may be invoked
@@ -81,7 +81,7 @@ impl ModuleInstanceWalk {
         let new_cap = if len == 0 && std::mem::take(stack_store) {
             4
         } else {
-            go_ptr_slice_grow(cap as usize, len as usize + 1)
+            pointer_append_capacity(cap as usize, len as usize + 1)
         };
         let new_start = self.slots.len();
         let old = start as usize..(start + len) as usize;

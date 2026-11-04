@@ -426,7 +426,7 @@ fn get_option_value(directive: &'static Directive, value: &str, cwd: &str) -> Va
     match directive.kind {
         Kind::String => Value::String(value.to_string()),
         Kind::FilePath => Value::String(get_normalized_absolute_path(value, cwd)),
-        Kind::Number => match go_atoi(value) {
+        Kind::Number => match atoi(value) {
             Some(num) => Value::Int(num),
             None => fatal(format!(
                 "Value for option '{}' must be a number, got: {value}",
@@ -484,7 +484,7 @@ fn get_option_value(directive: &'static Directive, value: &str, cwd: &str) -> Va
 
 /// Go `strconv.Atoi`: an optional sign and decimal digits that fit a
 /// 64-bit int.
-fn go_atoi(value: &str) -> Option<i64> {
+fn atoi(value: &str) -> Option<i64> {
     let digits = value
         .strip_prefix('+')
         .or_else(|| value.strip_prefix('-'))

@@ -13,7 +13,7 @@ use crate::support::baseline;
 
 // Go: repo/paths.go:50 TypeScriptSubmodulePath
 pub fn type_script_submodule_path() -> PathBuf {
-    baseline::go_repo().join("_submodules").join("TypeScript")
+    baseline::pin_dir().join("_submodules").join("TypeScript")
 }
 
 // Go: repo/paths.go:82 SkipIfNoTypeScriptSubmodule

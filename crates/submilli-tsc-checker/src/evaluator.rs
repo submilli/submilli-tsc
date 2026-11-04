@@ -200,11 +200,13 @@ fn evaluate_expression(
                 if right_is_num {
                     right_str = right_num.to_string();
                 }
-                // PORT: Go joins the bytes; `go_value_owned` gives the port
+                // PORT: Go joins the bytes; `value_form_owned` gives the port
                 // form of the joined Go string (see
-                // `scanner_util::GO_STRING_MARKER`).
+                // `scanner_util::UNIT_MARKER`).
                 return new_result(
-                    Some(LiteralValue::String(go_value_owned(left_str + &right_str))),
+                    Some(LiteralValue::String(value_form_owned(
+                        left_str + &right_str,
+                    ))),
                     is_syntactically_string,
                     resolved_other_files,
                     has_external_references,
@@ -274,7 +276,7 @@ fn evaluate_template_expression(
     }
     // PORT: see the `+` case in `evaluate`.
     new_result(
-        Some(LiteralValue::String(go_value_owned(sb))),
+        Some(LiteralValue::String(value_form_owned(sb))),
         true,
         resolved_other_files,
         has_external_references,

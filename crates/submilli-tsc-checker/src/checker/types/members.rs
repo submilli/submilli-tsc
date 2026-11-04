@@ -727,7 +727,7 @@ type T9 = string;
     /// Go `getPropertyOfTypeEx(t, name, false, false)` for a type whose
     /// apparent type is an object type, with the two lookups of
     /// checker.go:19326-19341 always made.
-    fn go_property_of_type(c: &mut Checker, t: TypeId, name: &Name) -> SymbolId {
+    fn property_of_object_type(c: &mut Checker, t: TypeId, name: &Name) -> SymbolId {
         let own = c.get_property_of_type_ex(t, name, true, false);
         if own.is_some() {
             return own;
@@ -825,7 +825,7 @@ type T9 = string;
             let apparent = c.get_reduced_apparent_type(t);
             assert!(c.ty(apparent).flags.intersects(TypeFlags::OBJECT));
             for name in &names {
-                let want = go_property_of_type(c, t, name);
+                let want = property_of_object_type(c, t, name);
                 let got = c.get_property_of_type_ex(t, name, false, false);
                 assert_eq!(got, want, "{:?} on type {t:?}", c.ast.names.text(&name));
             }

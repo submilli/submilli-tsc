@@ -1156,7 +1156,7 @@ mod tests {
 
     /// Go `getControlFlowContainer` (checker.go:11675) as written: a walk of
     /// `node.Parent` and its parents with no memo.
-    fn go_control_flow_container(ast: &Ast, node: Node) -> Node {
+    fn unmemoized_control_flow_container(ast: &Ast, node: Node) -> Node {
         let mut n = node.parent(ast);
         while n.is_some() {
             if is_function_like(ast, n)
@@ -1255,7 +1255,7 @@ module.exports.k = k;
         }
         let expected: Vec<Node> = nodes
             .iter()
-            .map(|&n| go_control_flow_container(ast, n))
+            .map(|&n| unmemoized_control_flow_container(ast, n))
             .collect();
         let total = nodes.len();
         let (wrong, kept) =
@@ -1330,8 +1330,8 @@ module.exports.k = k;
         let parents_local = |file| frozen_store_facts(ast, file).map(|facts| facts.parents_local);
         assert_eq!(parents_local(a), Some(false));
         assert_eq!(parents_local(c), Some(true));
-        assert_eq!(go_control_flow_container(ast, x_a), block_a);
-        assert_eq!(go_control_flow_container(ast, x_c), block_c);
+        assert_eq!(unmemoized_control_flow_container(ast, x_a), block_a);
+        assert_eq!(unmemoized_control_flow_container(ast, x_c), block_c);
 
         assert!(!keeps_control_flow_container(ast, x_a));
         assert!(keeps_control_flow_container(ast, x_c));

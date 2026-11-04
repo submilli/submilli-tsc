@@ -414,9 +414,9 @@ impl<'a> Checker<'a> {
                 if left.is_some() {
                     // PORT: a private name holds the key of its class, where
                     // Go's `left.Name()` holds the class's symbol id, which
-                    // Go prints here (`go_symbol_name`).
+                    // Go prints here (`symbol_name_with_class_id`).
                     let left_value_declaration = self.sym(left).value_declaration;
-                    let left_name = go_symbol_name(self.ast, &self.symbols, left);
+                    let left_name = symbol_name_with_class_id(self.ast, &self.symbols, left);
                     // PORT: Go calls `c.error` (which adds the diagnostic) and then
                     // mutates the returned `*ast.Diagnostic` with `AddRelatedInfo`.
                     // Diagnostics are owned values here, so the related info is

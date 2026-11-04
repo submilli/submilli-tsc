@@ -40,7 +40,7 @@ fn json_file_parses_no_type_arguments_in_an_expression() {
 
 // Go: scanner/scanner_test.go:13 TestScanStringPreservesLoneSurrogates
 // PORT: Go strings hold lone surrogates as WTF-8 bytes. The port keeps them
-// in its Go string form (`scanner_util::GO_STRING_MARKER`), which
+// in its Go string form (`scanner_util::UNIT_MARKER`), which
 // `encode_js_string_rune` also writes.
 #[test]
 fn test_scan_string_preserves_lone_surrogates() {
@@ -393,7 +393,7 @@ fn test_text_of_js_doc_node_that_ends_inside_a_char() {
     assert_eq!((literal.pos(ast), literal.end(ast)), (21, 23));
     assert_eq!(
         get_text_of_node_from_source_text(ast, source_text, literal, false),
-        go_string_from_bytes(b"\"\xE6".to_vec())
+        port_form_from_bytes(b"\"\xE6".to_vec())
     );
 }
 

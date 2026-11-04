@@ -13,11 +13,11 @@ impl<'a> Checker<'a> {
     ) -> bool {
         // Two template literal types with differences in their starting or ending text spans are definitely unrelated.
         // PORT: Go slices strings by byte, so this compares the Go bytes of
-        // the port forms (see `scanner_util::GO_STRING_MARKER`).
-        let source_start = go_bytes_of(&source.texts[0], source.go_plain);
-        let target_start = go_bytes_of(&target.texts[0], target.go_plain);
-        let source_end = go_bytes_of(&source.texts[source.texts.len() - 1], source.go_plain);
-        let target_end = go_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain);
+        // the port forms (see `scanner_util::UNIT_MARKER`).
+        let source_start = text_bytes_of(&source.texts[0], source.go_plain);
+        let target_start = text_bytes_of(&target.texts[0], target.go_plain);
+        let source_end = text_bytes_of(&source.texts[source.texts.len() - 1], source.go_plain);
+        let target_end = text_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain);
         let start_len = source_start.len().min(target_start.len());
         let end_len = source_end.len().min(target_end.len());
         source_start[..start_len] != target_start[..start_len]
@@ -36,7 +36,7 @@ impl<'a> Checker<'a> {
         target: TypeId,
     ) -> bool {
         let target = self.ty(target).as_template_literal_type();
-        let value = go_bytes_of(
+        let value = text_bytes_of(
             self.get_string_literal_value_ref(source),
             self.string_literal_go_plain(source),
         );
@@ -44,8 +44,8 @@ impl<'a> Checker<'a> {
             &value,
             &value,
             true,
-            &go_bytes_of(&target.texts[0], target.go_plain),
-            &go_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain),
+            &text_bytes_of(&target.texts[0], target.go_plain),
+            &text_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain),
         )
     }
 
@@ -70,11 +70,11 @@ impl<'a> Checker<'a> {
             return false;
         }
         !literal_part_ends_match(
-            &go_bytes_of(&source.texts[0], source.go_plain),
-            &go_bytes_of(&source.texts[source.texts.len() - 1], source.go_plain),
+            &text_bytes_of(&source.texts[0], source.go_plain),
+            &text_bytes_of(&source.texts[source.texts.len() - 1], source.go_plain),
             source.texts.len() == 1,
-            &go_bytes_of(&target.texts[0], target.go_plain),
-            &go_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain),
+            &text_bytes_of(&target.texts[0], target.go_plain),
+            &text_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain),
         )
     }
 
@@ -90,7 +90,7 @@ impl<'a> Checker<'a> {
         ends: &TemplateLiteralEnds,
         out: &mut SmallVec<[TypeId; 4]>,
     ) {
-        let value = go_bytes_of(
+        let value = text_bytes_of(
             self.get_string_literal_value_ref(source),
             self.string_literal_go_plain(source),
         );
@@ -161,7 +161,7 @@ impl<'a> Checker<'a> {
             // (`go_plain`), they are their own Go bytes and are not converted.
             let source_plain = self.string_literal_go_plain(source);
             let mut spans = LiteralPartMatches::new();
-            let source_bytes = [go_bytes_of(
+            let source_bytes = [text_bytes_of(
                 self.get_string_literal_value_ref(source),
                 source_plain,
             )];
@@ -170,7 +170,7 @@ impl<'a> Checker<'a> {
             } else {
                 match_literal_parts_to_template_literal(
                     &source_bytes,
-                    &go_string_bytes_list(&target.texts),
+                    &text_bytes_list(&target.texts),
                     &mut spans,
                 )
             };
@@ -178,8 +178,8 @@ impl<'a> Checker<'a> {
             for m in &spans {
                 // A string literal is one text part, so every match is inside it.
                 debug_assert!(m.seg == 0 && m.s == 0);
-                let text = combine_surrogate_pairs(&go_value_from_bytes(
-                    &go_bytes_of(self.get_string_literal_value_ref(source), source_plain)
+                let text = combine_surrogate_pairs(&value_form_from_bytes(
+                    &text_bytes_of(self.get_string_literal_value_ref(source), source_plain)
                         [m.pos..m.p],
                 ));
                 result.push(self.get_string_literal_type(&text));
@@ -250,9 +250,9 @@ impl<'a> Checker<'a> {
     // matching first, then the types are made in Go `addMatch` order. The
     // matching makes no types, so the order of type creation is the same.
     // Go matches and slices the bytes of the texts. The texts are port forms
-    // (see `scanner_util::GO_STRING_MARKER`), so this works on their Go
+    // (see `scanner_util::UNIT_MARKER`), so this works on their Go
     // bytes, and each match is the value form of its bytes
-    // (`go_value_from_bytes`). A text without a marker is its own bytes.
+    // (`value_form_from_bytes`). A text without a marker is its own bytes.
     //
     // PORT: perf. `source_plain` is the source's `go_plain`: with it and the
     // target's, the texts are their own Go bytes and are not converted.
@@ -269,7 +269,7 @@ impl<'a> Checker<'a> {
                 .map(|text| Cow::Borrowed(text.as_bytes()))
                 .collect()
         } else {
-            go_string_bytes_list(source_texts)
+            text_bytes_list(source_texts)
         };
         let mut spans = LiteralPartMatches::new();
         let matched = if target.go_plain {
@@ -277,7 +277,7 @@ impl<'a> Checker<'a> {
         } else {
             match_literal_parts_to_template_literal(
                 &source_bytes,
-                &go_string_bytes_list(&target.texts),
+                &text_bytes_list(&target.texts),
                 &mut spans,
             )
         };
@@ -286,14 +286,14 @@ impl<'a> Checker<'a> {
             // Go reads `getSourceText(s)`. That text is a prefix of
             // `sourceTexts[s]` and `p` is inside it, so the slices are equal.
             let match_type = if m.s == m.seg {
-                self.get_string_literal_type(&combine_surrogate_pairs(&go_value_from_bytes(
+                self.get_string_literal_type(&combine_surrogate_pairs(&value_form_from_bytes(
                     &source_bytes[m.s][m.pos..m.p],
                 )))
             } else {
                 let mut match_texts: Vec<String> = Vec::with_capacity(m.s - m.seg + 1);
-                match_texts.push(go_value_from_bytes(&source_bytes[m.seg][m.pos..]).into_owned());
+                match_texts.push(value_form_from_bytes(&source_bytes[m.seg][m.pos..]).into_owned());
                 match_texts.extend(source_texts[m.seg + 1..m.s].iter().cloned());
-                match_texts.push(go_value_from_bytes(&source_bytes[m.s][..m.p]).into_owned());
+                match_texts.push(value_form_from_bytes(&source_bytes[m.s][..m.p]).into_owned());
                 self.get_template_literal_type(&match_texts, &source_types[m.seg..m.s])
             };
             result.push(match_type);
@@ -436,19 +436,19 @@ type LiteralPartMatches = SmallVec<[LiteralPartMatch; 4]>;
 /// The placeholder types that `infer_types_from_template_literal_type` infers.
 pub type TemplateLiteralInferences = SmallVec<[TypeId; 4]>;
 
-/// The Go bytes of each port form text (see `scanner_util::GO_STRING_MARKER`).
+/// The Go bytes of each port form text (see `scanner_util::UNIT_MARKER`).
 /// A text without a marker is borrowed.
-fn go_string_bytes_list(texts: &[String]) -> SmallVec<[Cow<'_, [u8]>; 4]> {
-    texts.iter().map(|text| go_string_bytes(text)).collect()
+fn text_bytes_list(texts: &[String]) -> SmallVec<[Cow<'_, [u8]>; 4]> {
+    texts.iter().map(|text| text_bytes(text)).collect()
 }
 
 /// PERF: the Go bytes of a port form text whose `go_plain` flag is known.
 /// A plain text is its own Go bytes, so it is not scanned.
-fn go_bytes_of(text: &str, plain: bool) -> Cow<'_, [u8]> {
+fn text_bytes_of(text: &str, plain: bool) -> Cow<'_, [u8]> {
     if plain {
         Cow::Borrowed(text.as_bytes())
     } else {
-        go_string_bytes(text)
+        text_bytes(text)
     }
 }
 
@@ -478,8 +478,8 @@ impl TemplateLiteralEnds {
                     return None;
                 }
                 let target = c.ty(template).as_template_literal_type();
-                let start = go_bytes_of(&target.texts[0], target.go_plain);
-                let end = go_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain);
+                let start = text_bytes_of(&target.texts[0], target.go_plain);
+                let end = text_bytes_of(&target.texts[target.texts.len() - 1], target.go_plain);
                 let offset = bytes.len();
                 bytes.extend_from_slice(&start);
                 bytes.extend_from_slice(&end);
@@ -598,7 +598,7 @@ fn match_literal_parts_to_template_literal<S: AsRef<[u8]>, T: AsRef<[u8]>>(
             // helper (the inverse of CombineSurrogatePairs) and decode by code
             // unit here; the CombineSurrogatePairs call in addMatch already
             // recombines captured halves back into canonical form.
-            let (_, size) = go_decode_js_string_rune_bytes(&source_text[pos..]);
+            let (_, size) = decode_js_string_rune_in_bytes(&source_text[pos..]);
             let (s0, p0) = (seg, pos + size);
             add_match(&mut seg, &mut pos, s0, p0);
         } else if seg < last_source_index {

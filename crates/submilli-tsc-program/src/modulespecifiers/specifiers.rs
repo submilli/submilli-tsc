@@ -1556,14 +1556,14 @@ fn try_get_module_name_from_paths(
                 for c in &candidates {
                     let value = &c.value;
                     // PORT: Go byte lengths and slices (see
-                    // `scanner_util::GO_STRING_MARKER`).
-                    if go_len(value) >= go_len(prefix) + go_len(suffix)
+                    // `scanner_util::UNIT_MARKER`).
+                    if byte_len(value) >= byte_len(prefix) + byte_len(suffix)
                         && deps::has_prefix(value, prefix, case_sensitive) // TODO: possible strada bug: these are not case-switched in strada
                         && deps::has_suffix(value, suffix, case_sensitive)
                         && validate_ending(c, relative_to_base_url, file_name, compiler_options, host)
                     {
                         let matched_star =
-                            go_slice(value, go_len(prefix), go_len(value) - go_len(suffix));
+                            byte_slice(value, byte_len(prefix), byte_len(value) - byte_len(suffix));
                         if !tspath::path_is_relative(&matched_star) {
                             return replace_first_star(key, &matched_star);
                         }
@@ -1786,13 +1786,13 @@ fn try_get_module_name_from_exports_or_imports(
                     let (leading_slice, trailing_slice) = path_or_pattern
                         .split_once('*')
                         .unwrap_or((path_or_pattern.as_str(), ""));
-                    // PORT: Go slices bytes (see `scanner_util::go_slice`).
+                    // PORT: Go slices bytes (see `scanner_util::byte_slice`).
                     fn star_replacement<'s>(
                         s: &'s str,
                         leading: &str,
                         trailing: &str,
                     ) -> std::borrow::Cow<'s, str> {
-                        go_slice(s, go_len(leading), go_len(s) - go_len(trailing))
+                        byte_slice(s, byte_len(leading), byte_len(s) - byte_len(trailing))
                     }
                     if can_try_ts_extension
                         && deps::has_prefix_and_suffix_without_overlap(

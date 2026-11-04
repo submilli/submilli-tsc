@@ -2,7 +2,6 @@
 //! source files.
 
 use crate::frontend::prelude::*;
-use crate::gostd::GoError;
 
 /// Go `compiler.CompilerHost`.
 // PORT: Go `FS()` returns the `vfs.FS` interface. This returns a shared

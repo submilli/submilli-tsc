@@ -16,7 +16,7 @@ use std::borrow::Cow;
 // PORT: on overflow Go returns the largest value for `bit_size` (and an
 // error the scanner drops). This keeps that value. An empty or invalid input
 // returns 0, as Go does.
-fn go_parse_int(s: &str, base: u32, bit_size: u32) -> i64 {
+fn parse_int_ignoring_error(s: &str, base: u32, bit_size: u32) -> i64 {
     let max: i64 = if bit_size >= 64 {
         i64::MAX
     } else {
@@ -261,9 +261,9 @@ impl<'a> Scanner<'a> {
     // Go: scanner/scanner.go:1585 scanString
     // PORT: returns the token value. A plain string is a slice of the source
     // text (see `text_token_value`), so it needs no copy or intern. The
-    // source text is in the port form (see `scanner_util::GO_STRING_MARKER`),
+    // source text is in the port form (see `scanner_util::UNIT_MARKER`),
     // and the value is in the value form (`string_token_value`,
-    // `scanner_util::go_value`): Go joins the bytes of the parts around an
+    // `scanner_util::value_form`): Go joins the bytes of the parts around an
     // escape, so the invalid bytes before and after a line continuation can
     // form one char.
     pub(crate) fn scan_string(&mut self) -> &'a str {
@@ -324,18 +324,18 @@ impl<'a> Scanner<'a> {
             }
             self.scanner_state.pos += 1;
         }
-        self.names.stored_text(&go_value(&sb))
+        self.names.stored_text(&value_form(&sb))
     }
 
     /// The string value `text[from..to]`: the source slice in the value form,
     /// with the bytes of each WTF-8 surrogate fused into one unit (see
-    /// `scanner_util::go_value`).
+    /// `scanner_util::value_form`).
     // PORT: Go uses the slice as is. It holds the same Go bytes.
     fn string_token_value(&self, from: usize, to: usize) -> &'a str {
-        if self.text_has_no_go_string_marker {
+        if self.text_has_no_unit_marker {
             return self.text_token_value(from, to);
         }
-        match go_value(&self.text[from..to]) {
+        match value_form(&self.text[from..to]) {
             Cow::Borrowed(_) => self.text_token_value(from, to),
             Cow::Owned(value) => self.names.stored_text(&value),
         }
@@ -414,7 +414,7 @@ impl<'a> Scanner<'a> {
                 self.string_token_value(start as usize, value_end as usize);
         } else {
             sb.push_str(&self.text[start as usize..value_end as usize]);
-            self.set_token_value(&go_value(&sb));
+            self.set_token_value(&value_form(&sb));
         }
         token
     }
@@ -432,7 +432,7 @@ impl<'a> Scanner<'a> {
     // PORT: Go returns strings that can hold a CESU-8 lone surrogate
     // (`EncodeJSStringRune`). A Rust `String` cannot; `push_js_string_rune`
     // writes a valid-UTF-8 escape form instead (see
-    // `scanner_util::GO_STRING_MARKER`).
+    // `scanner_util::UNIT_MARKER`).
     // PERF: appends the Go return value to `out` (the caller's builder) so a
     // common escape such as `\n` does not allocate a `String`.
     pub(crate) fn scan_escape_sequence_into(
@@ -474,7 +474,7 @@ impl<'a> Scanner<'a> {
                 // '\47'
                 self.scanner_state.token_flags |= TokenFlags::CONTAINS_INVALID_ESCAPE;
                 if flags.intersects(EscapeSequenceScanningFlags::REPORT_INVALID_ESCAPE_ERRORS) {
-                    let code = go_parse_int(
+                    let code = parse_int_ignoring_error(
                         &self.text[(start + 1) as usize..self.scanner_state.pos as usize],
                         8,
                         32,
@@ -621,7 +621,7 @@ impl<'a> Scanner<'a> {
                     self.scanner_state.pos += 1;
                 }
                 self.scanner_state.token_flags |= TokenFlags::HEX_ESCAPE;
-                let escaped_value = go_parse_int(
+                let escaped_value = parse_int_ignoring_error(
                     &self.text[(start + 2) as usize..self.scanner_state.pos as usize],
                     16,
                     32,
@@ -664,7 +664,7 @@ impl<'a> Scanner<'a> {
                     );
                 }
                 // PORT: writes the port form of the rune (see
-                // `scanner_util::GO_STRING_MARKER`). An invalid source byte
+                // `scanner_util::UNIT_MARKER`). An invalid source byte
                 // decodes as RuneError, and Go returns "�" too.
                 push_js_string_rune(out, c as u32);
             }
@@ -692,7 +692,7 @@ impl<'a> Scanner<'a> {
             }
             return -1;
         }
-        let hex_value = go_parse_int(&hex_digits, 16, 32);
+        let hex_value = parse_int_ignoring_error(&hex_digits, 16, 32);
         if extended {
             let mut is_invalid_extended_escape = false;
             if hex_value > 0x10FFFF {
@@ -804,7 +804,7 @@ impl<'a> Scanner<'a> {
                         end: start,
                     };
                 } else {
-                    let val = go_parse_int(&digits, 8, 64);
+                    let val = parse_int_ignoring_error(&digits, 8, 64);
                     self.set_token_value(&val.to_string());
                     self.scanner_state.token_flags |= TokenFlags::OCTAL;
                     let with_minus = self.scanner_state.token == SyntaxKind::MinusToken;

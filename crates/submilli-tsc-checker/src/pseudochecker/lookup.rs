@@ -11,7 +11,7 @@ use super::types::*;
 // `symbols: &SymbolArena` (the checker's arena) as its first parameter. See
 // the note on `PseudoChecker` in mod.rs.
 // PORT: Go `debug.FailBadSyntaxKind` panics; so does the port
-// (`gostd::debug::fail_bad_syntax_kind`). Go returns
+// (`debug::fail_bad_syntax_kind`). Go returns
 // `nil` after it, which is unreachable, so the Rust return type is
 // `Rc<PseudoType>` without `Option`, and Go `expr != nil` checks are always
 // true.
@@ -39,7 +39,7 @@ impl<'a> PseudoChecker<'a> {
             | SyntaxKind::JsDocSignature => {
                 self.create_return_from_signature(symbols, signature_node)
             }
-            _ => crate::gostd::debug::fail_bad_syntax_kind(
+            _ => crate::debug::fail_bad_syntax_kind(
                 signature_node.kind(self.ast),
                 Some("Node needs to be an inferrable node"),
             ),
@@ -74,7 +74,7 @@ impl<'a> PseudoChecker<'a> {
             SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
                 self.type_from_property_assignment(symbols, node)
             }
-            _ => crate::gostd::debug::fail_bad_syntax_kind(
+            _ => crate::debug::fail_bad_syntax_kind(
                 node.kind(self.ast),
                 Some("node needs to be an inferrable node"),
             ),
@@ -641,7 +641,7 @@ impl<'a> PseudoChecker<'a> {
                 pseudo_type_number(),
             );
         }
-        crate::gostd::debug::fail_bad_syntax_kind(inner.kind(self.ast), None)
+        crate::debug::fail_bad_syntax_kind(inner.kind(self.ast), None)
     }
 
     // Go: pseudochecker/lookup.go:510 typeFromTypeAssertion

@@ -111,8 +111,8 @@ impl<'a> Checker<'a> {
         } else {
             // The first 63 bits of the name's Go bytes, after every
             // declared symbol (see `SymbolSortKey::order`).
-            let order = NO_DECLARATION_ORDER
-                | (go_bytes_prefix(self.ast.names.text(&sym.name)) >> 25) as u64;
+            let order =
+                NO_DECLARATION_ORDER | (bytes_prefix(self.ast.names.text(&sym.name)) >> 25) as u64;
             (Node::NIL, 0, 0, order)
         };
         SymbolSortKey {
@@ -257,7 +257,7 @@ pub(crate) struct SymbolSortKey {
     ///   `file_index` difference for different files, `pos` difference in
     ///   one file;
     /// - no declaration: `NO_DECLARATION_ORDER` and the first 63 bits of
-    ///   the name's Go bytes (`go_bytes_prefix`). The full comparator puts a
+    ///   the name's Go bytes (`bytes_prefix`). The full comparator puts a
     ///   symbol with a declaration first, which these orders, at 2^63 and
     ///   above, do too. Two symbols without a declaration compare by name
     ///   (Go `strings.Compare`), and different prefixes have its sign;
@@ -277,7 +277,7 @@ pub(crate) struct SymbolSortKey {
 
 /// `SymbolSortKey::order` when the packed order does not apply. A
 /// declaration order is below 2^63, and a name order is below this
-/// (`go_bytes_prefix` never gives all one bits).
+/// (`bytes_prefix` never gives all one bits).
 pub(crate) const NO_SORT_ORDER: u64 = u64::MAX;
 
 /// The bit of `SymbolSortKey::order` that marks a symbol without a
@@ -286,9 +286,9 @@ const NO_DECLARATION_ORDER: u64 = 1 << 63;
 
 // PORT: Go `strings.Compare` (byte order, returns -1/0/1). It compares the
 // Go bytes, so lone surrogates and the internal symbol name prefix sort as in
-// Go (see `compare_go_strings`).
+// Go (see `compare_by_bytes`).
 fn compare_strings(a: &str, b: &str) -> i32 {
-    match crate::scanner_util::compare_go_strings(a, b) {
+    match crate::scanner_util::compare_by_bytes(a, b) {
         std::cmp::Ordering::Less => -1,
         std::cmp::Ordering::Equal => 0,
         std::cmp::Ordering::Greater => 1,
@@ -684,7 +684,7 @@ impl<'a> Checker<'a> {
 // - sort flags: `getSortOrderFlags`, a `u32`.
 // - unnamed: 1 when `getTypeNameSymbol` is nil (Go puts nil names last).
 // - value, for a named type: the first 11 Go bytes of the name
-//   (`go_bytes_prefix`). For an unnamed type, by the arm that it takes in
+//   (`bytes_prefix`). For an unnamed type, by the arm that it takes in
 //   `compare_types`:
 //   - any, unknown, string and the other types that only the id tells
 //     apart: the type id (Go's last step);
@@ -707,11 +707,11 @@ impl<'a> Checker<'a> {
 /// The first 11 Go bytes of `s` as an 88-bit big-endian number, in an
 /// order that never contradicts Go `strings.Compare`. ASCII bytes are their
 /// own Go bytes, and every non-ASCII unit has Go bytes of 0x80 or more (see
-/// `compare_go_strings`). So the prefix keeps the leading ASCII bytes,
+/// `compare_by_bytes`). So the prefix keeps the leading ASCII bytes,
 /// writes 0x80 at the first non-ASCII byte and zeros after it, and pads a
 /// short string with zeros. Equal prefixes say nothing.
 #[inline]
-fn go_bytes_prefix(s: &str) -> u128 {
+fn bytes_prefix(s: &str) -> u128 {
     let b = s.as_bytes();
     let n = b.len().min(11);
     let mut buf = [0u8; 16];
@@ -794,7 +794,7 @@ impl<'a> Checker<'a> {
         let flags = u128::from(get_sort_order_flags(ty) as u32) << 96;
         let s = type_name_symbol(ty);
         if s.is_some() {
-            return flags | go_bytes_prefix(self.ast.names.text(&self.sym(s).name)) << 7;
+            return flags | bytes_prefix(self.ast.names.text(&self.sym(s).name)) << 7;
         }
         let f = ty.flags;
         // The branches of `compare_types`, in its order.
@@ -831,14 +831,14 @@ impl<'a> Checker<'a> {
         {
             u128::from(self.symbol_sort_rank(ty.symbol))
         } else if f.intersects(TypeFlags::STRING_LITERAL) {
-            go_bytes_prefix(literal_string_value(ty)) << 7
+            bytes_prefix(literal_string_value(ty)) << 7
         } else if f.intersects(TypeFlags::NUMBER_LITERAL) {
             u128::from(number_sort_value(literal_number_value(ty)))
         } else if f.intersects(TypeFlags::BOOLEAN_LITERAL) {
             u128::from(literal_bool_value(ty))
         } else if f.intersects(TypeFlags::TEMPLATE_LITERAL) {
             match ty.as_template_literal_type().texts.first() {
-                Some(text) => go_bytes_prefix(text) << 7,
+                Some(text) => bytes_prefix(text) << 7,
                 None => 0,
             }
         } else {
@@ -1280,7 +1280,7 @@ impl<'a> Checker<'a> {
 pub(crate) mod union_sort_tests {
     use super::*;
     use crate::gostd::slices::{binary_search_func, sort_stable_func};
-    use crate::scanner_util::go_string_from_bytes;
+    use crate::scanner_util::port_form_from_bytes;
     use std::cmp::Ordering;
 
     /// Strings in the port form of Go strings: ASCII, long shared prefixes,
@@ -1319,21 +1319,21 @@ pub(crate) mod union_sort_tests {
             &[0x61, 0xed, 0xbf, 0xbf],
             &[0xff],
         ] {
-            v.push(go_string_from_bytes(bytes.to_vec()));
+            v.push(port_form_from_bytes(bytes.to_vec()));
         }
         v
     }
 
     /// The prefix order never contradicts Go `strings.Compare`.
     #[test]
-    fn go_bytes_prefix_keeps_go_string_order() {
+    fn bytes_prefix_keeps_byte_order() {
         let v = strings();
         let mut decided = 0;
         for a in &v {
             for b in &v {
-                if go_bytes_prefix(a) < go_bytes_prefix(b) {
+                if bytes_prefix(a) < bytes_prefix(b) {
                     decided += 1;
-                    assert_eq!(compare_go_strings(a, b), Ordering::Less, "{a:?} {b:?}");
+                    assert_eq!(compare_by_bytes(a, b), Ordering::Less, "{a:?} {b:?}");
                 }
             }
         }

@@ -264,9 +264,7 @@ fn unmarshal_any(dec: &mut JsonDecoder<'_>, value: &mut JsonAny) -> Result<(), J
             _ => {
                 // An invalid kind: ReadValue reports the syntax error.
                 dec.read_value()?;
-                Err(JsonError {
-                    message: "invalid JSON value".to_string(),
-                })
+                Err(JsonError::new("invalid JSON value"))
             }
         },
         JsonAny::String(s) => s.unmarshal_json_from(dec),
@@ -279,9 +277,9 @@ fn unmarshal_any(dec: &mut JsonDecoder<'_>, value: &mut JsonAny) -> Result<(), J
             // The slice arshaler and `OrderedMap.UnmarshalJSONFrom` both
             // reject a scalar after they consume it.
             dec.skip_value()?;
-            Err(JsonError {
-                message: "cannot unmarshal JSON scalar into existing array or object".to_string(),
-            })
+            Err(JsonError::new(
+                "cannot unmarshal JSON scalar into existing array or object",
+            ))
         }
     }
 }
@@ -823,9 +821,9 @@ fn unmarshal_fields_object<T: Default>(
                 if let Some(seen) = &mut seen
                     && !seen.insert(name.clone())
                 {
-                    return Err(JsonError {
-                        message: format!("duplicate object member name {name:?}"),
-                    });
+                    return Err(JsonError::new(format!(
+                        "duplicate object member name {name:?}"
+                    )));
                 }
                 if !member(target, &name, dec)? {
                     dec.skip_value()?;
@@ -836,9 +834,9 @@ fn unmarshal_fields_object<T: Default>(
         }
         _ => {
             dec.skip_value()?;
-            Err(JsonError {
-                message: format!("cannot unmarshal JSON value into Go {go_type}"),
-            })
+            Err(JsonError::new(format!(
+                "cannot unmarshal JSON value into Go {go_type}"
+            )))
         }
     }
 }

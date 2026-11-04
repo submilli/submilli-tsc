@@ -487,19 +487,19 @@ impl Common {
 // PORT: takes the bytes instead of a Go string that holds them. Go returns
 // the bytes unchanged, so a Go string can hold invalid UTF-8. A Rust String
 // cannot, so the text is the port form of the Go string
-// (`scanner_util::go_string_from_bytes`, see `scanner_util::GO_STRING_MARKER`).
+// (`scanner_util::port_form_from_bytes`, see `scanner_util::UNIT_MARKER`).
 fn decode_bytes(mut s: Vec<u8>) -> (String, bool) {
     if s.len() >= 2 {
         match [s[0], s[1]] {
             [0xFF, 0xFE] => {
                 return (
-                    crate::gostring::go_string_from_utf8(decode_utf16(&s[2..], false)),
+                    crate::byte_text::port_form_from_utf8(decode_utf16(&s[2..], false)),
                     true,
                 );
             }
             [0xFE, 0xFF] => {
                 return (
-                    crate::gostring::go_string_from_utf8(decode_utf16(&s[2..], true)),
+                    crate::byte_text::port_form_from_utf8(decode_utf16(&s[2..], true)),
                     true,
                 );
             }
@@ -510,7 +510,7 @@ fn decode_bytes(mut s: Vec<u8>) -> (String, bool) {
         s.drain(..3);
     }
 
-    (crate::gostring::go_string_from_bytes(s), true)
+    (crate::byte_text::port_form_from_bytes(s), true)
 }
 
 // Go: internal.go:176 decodeUtf16
@@ -534,11 +534,11 @@ fn decode_utf16(s: &[u8], big_endian: bool) -> String {
 
 // Go: io/fs/fs.go ValidPath
 // PORT: Go standard library, used by the `os.DirFS` port. `name` is a port
-// form (see `scanner_util::GO_STRING_MARKER`); its Go bytes are valid UTF-8
+// form (see `scanner_util::UNIT_MARKER`); its Go bytes are valid UTF-8
 // when it has no invalid byte or lone surrogate unit.
 pub fn io_fs_valid_path(name: &str) -> bool {
-    if crate::gostring::contains_go_string_marker(name)
-        && std::str::from_utf8(&crate::gostring::go_string_bytes(name)).is_err()
+    if crate::byte_text::contains_unit_marker(name)
+        && std::str::from_utf8(&crate::byte_text::text_bytes(name)).is_err()
     {
         return false;
     }
@@ -663,14 +663,14 @@ pub fn basename(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gostring::{GoUnit, go_string_bytes, go_unit_at};
+    use crate::byte_text::{TextUnit, text_bytes, unit_at};
 
     /// The units of a port form string.
-    fn units(text: &str) -> Vec<GoUnit> {
+    fn units(text: &str) -> Vec<TextUnit> {
         let mut out = Vec::new();
         let mut i = 0;
         while i < text.len() {
-            let (unit, size) = go_unit_at(text, i);
+            let (unit, size) = unit_at(text, i);
             out.push(unit);
             i += size;
         }
@@ -693,7 +693,7 @@ mod tests {
         let invalid: Vec<u8> = units
             .iter()
             .filter_map(|unit| match unit {
-                GoUnit::InvalidByte(b) => Some(*b),
+                TextUnit::InvalidByte(b) => Some(*b),
                 _ => None,
             })
             .collect();
@@ -701,19 +701,19 @@ mod tests {
             invalid,
             [0x80, 0xE2, 0x82, 0xF0, 0x90, 0x80, 0xFF, 0xED, 0xA0, 0x80]
         );
-        assert!(units.contains(&GoUnit::Char('\u{20AC}')));
-        assert!(units.contains(&GoUnit::Char('\u{EF80}')));
-        assert!(units.contains(&GoUnit::Char('\u{10F7FF}')));
+        assert!(units.contains(&TextUnit::Char('\u{20AC}')));
+        assert!(units.contains(&TextUnit::Char('\u{EF80}')));
+        assert!(units.contains(&TextUnit::Char('\u{10F7FF}')));
         assert_eq!(
             units
                 .iter()
-                .filter(|&&unit| unit == GoUnit::Char('\u{FDD0}'))
+                .filter(|&&unit| unit == TextUnit::Char('\u{FDD0}'))
                 .count(),
             3
         );
-        assert_eq!(&*go_string_bytes(&text), &source[..]);
+        assert_eq!(&*text_bytes(&text), &source[..]);
         assert!(matches!(
-            go_string_bytes("a\u{EF80}\u{EE00}b"),
+            text_bytes("a\u{EF80}\u{EE00}b"),
             std::borrow::Cow::Borrowed(_)
         ));
     }

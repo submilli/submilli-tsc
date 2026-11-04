@@ -7,8 +7,8 @@
 //! default locale, English, is the only one; a Go caller's `locale.Default`
 //! argument has no counterpart here.
 
+use crate::byte_text::{bytes_to_valid_utf8, contains_unit_marker};
 use crate::diagnostics::Message;
-use crate::gostring::{contains_go_string_marker, go_to_valid_utf8};
 
 // Go: diagnostics/diagnostics.go:67 (*Message).Localize
 /// The text of `message` with `args` in its placeholders.
@@ -54,13 +54,13 @@ pub fn format(text: &str, args: &[String]) -> String {
 
     // Replace invalid UTF-8 with Unicode replacement character
     // PORT: each arg is the port form of a Go string (see
-    // `scanner_util::GO_STRING_MARKER`), so only an arg with a marker can
+    // `scanner_util::UNIT_MARKER`), so only an arg with a marker can
     // hold invalid bytes.
     let valid: Vec<String>;
-    let args = if args.iter().any(|arg| contains_go_string_marker(arg)) {
+    let args = if args.iter().any(|arg| contains_unit_marker(arg)) {
         valid = args
             .iter()
-            .map(|arg| go_to_valid_utf8(arg).into_owned())
+            .map(|arg| bytes_to_valid_utf8(arg).into_owned())
             .collect();
         &valid[..]
     } else {
@@ -126,7 +126,7 @@ mod tests {
         assert_eq!(format("{{0}} {x} {} {1", &args), "{a} {x} {} {1");
         assert_eq!(format("{0}", &[]), "{0}");
         // Go `strings.ToValidUTF8`: a run of invalid bytes (port form units,
-        // see `scanner_util::GO_STRING_MARKER`) becomes one U+FFFD, and a
+        // see `scanner_util::UNIT_MARKER`) becomes one U+FFFD, and a
         // real U+FDD0 stays.
         let args = vec![
             "a\u{FDD0}\u{10F7FE}\u{FDD0}\u{10F7FF}b".to_string(),

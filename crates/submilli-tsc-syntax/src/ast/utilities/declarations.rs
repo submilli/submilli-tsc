@@ -2181,7 +2181,7 @@ pub fn import_from_module_specifier(ast: &Ast, node: Node) -> Node {
     if result.is_some() {
         return result;
     }
-    crate::gostd::debug::fail_bad_syntax_kind(node.parent(ast).kind(ast), None)
+    crate::debug::fail_bad_syntax_kind(node.parent(ast).kind(ast), None)
 }
 
 // Go: ast/utilities.go:4283 TryGetImportFromModuleSpecifier

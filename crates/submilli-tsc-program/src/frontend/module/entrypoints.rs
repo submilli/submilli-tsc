@@ -12,7 +12,7 @@
 
 use crate::frontend::prelude::*;
 
-use submilli_tsc_core::go_enum;
+use submilli_tsc_core::int_enum;
 
 /// Go `(*resolved).isResolved` on a possibly nil `*resolved`.
 fn is_resolved(resolved: &Option<Resolved>) -> bool {
@@ -20,7 +20,7 @@ fn is_resolved(resolved: &Option<Resolved>) -> bool {
 }
 
 // Go: module/resolver.go:2127 Ending
-go_enum!(Ending, i32 {
+int_enum!(Ending, i32 {
     // EndingFixed indicates that the module specifier cannot be changed without changing its resolution.
     FIXED = 0; // EndingFixed
     // EndingExtensionChangeable indicates that the module specifier's extension portion was inferred from a

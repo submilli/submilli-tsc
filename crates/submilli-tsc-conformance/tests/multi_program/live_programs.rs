@@ -214,7 +214,7 @@ fn check_on_this_thread(lives: &[Live]) -> Vec<[Box<Checker<'_>>; 2]> {
                 .all(|checker| std::ptr::eq(checker.program, std::ptr::from_ref(&live.program))),
             "a checker has another program"
         );
-        write(&live.dir.join("checker.txt"), &go_string_bytes(&text[0]));
+        write(&live.dir.join("checker.txt"), &text_bytes(&text[0]));
     }
     checkers
 }

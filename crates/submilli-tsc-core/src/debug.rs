@@ -1,7 +1,9 @@
-//! Go `internal/debug`: checks that stay on in release builds. A failed check
-//! is a Go panic (`core::go_panic`), so the bins, the API and the LSP print
-//! "panic: Debug failure. ..." like Go. Use these only at a Go `debug.*` site.
-//! Checks that only the port has stay `debug_assert!`.
+//! The pin's `internal/debug` (a package of typescript-go, not of the Go
+//! standard library): checks that stay on in release builds. A failed check
+//! is a Go panic (`core::go_panic`), so it prints "panic: Debug failure. ..."
+//! like Go. Use these only at a Go `debug.*` site. Checks that only the port
+//! has stay `debug_assert!`. This is part of the panic emulation: SAF-002 and
+//! the SAF issues of each area turn the sites into `Err(InternalError)`.
 //!
 //! Go site to port site:
 //! - `debug.Assert(c)`: `go_assert!(c)`.
@@ -71,12 +73,12 @@ pub fn kind_string(kind: SyntaxKind) -> String {
 macro_rules! go_assert {
     ($cond:expr $(,)?) => {
         if !$cond {
-            $crate::gostd::debug::assert_failed(None)
+            $crate::debug::assert_failed(None)
         }
     };
     ($cond:expr, $($arg:tt)+) => {
         if !$cond {
-            $crate::gostd::debug::assert_failed(Some(format_args!($($arg)+)))
+            $crate::debug::assert_failed(Some(format_args!($($arg)+)))
         }
     };
 }

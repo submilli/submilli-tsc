@@ -15,17 +15,17 @@
 //! PORT: Go methods take typed node pointers (`*ast.TypeParameterDeclaration`,
 //! ...). Here every method takes a `Node` handle. Go `node.AsX().Field` becomes
 //! the matching `Node` accessor. Go `ListFormat`, `WriteKind`,
-//! `tokenEmitFlags` and `EmitFlags` constants use the crate `go_enum!` and
-//! `go_flags!` style (`LFModifiers` -> `ListFormat::MODIFIERS`,
+//! `tokenEmitFlags` and `EmitFlags` constants use the crate `int_enum!` and
+//! `flag_set!` style (`LFModifiers` -> `ListFormat::MODIFIERS`,
 //! `WriteKindKeyword` -> `WriteKind::KEYWORD`, `tefNoComments` ->
 //! `TokenEmitFlags::NO_COMMENTS`).
 
-use crate::gostd::debug::kind_string;
+use crate::debug::kind_string;
 use crate::prelude::*;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefMut;
-use submilli_tsc_core::go_enum;
+use submilli_tsc_core::int_enum;
 
 // Go: printer/printer.go:35 PrinterOptions
 #[derive(Clone, Debug, Default)]
@@ -730,7 +730,7 @@ fn can_use_original_text(ast: &Ast, node: Node, flags: GetLiteralTextFlags) -> b
 //
 
 // Go: printer/printer.go:268 WriteKind
-go_enum!(WriteKind, i32 {
+int_enum!(WriteKind, i32 {
     NONE = 0; // WriteKindNone
     KEYWORD = 1; // WriteKindKeyword
     OPERATOR = 2; // WriteKindOperator

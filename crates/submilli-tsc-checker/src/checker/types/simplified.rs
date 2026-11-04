@@ -504,7 +504,7 @@ impl<'a> Checker<'a> {
 }
 
 // Go: checker/checker.go:143 const(CachedTypeKindSimplifiedConditionalTypeForReading)
-// PORT: the other kinds are in `src/flags.rs` (go_enum! CachedTypeKind). Go adds
+// PORT: the other kinds are in `src/flags.rs` (int_enum! CachedTypeKind). Go adds
 // these 2 at the end of the enum (#64648); bump E lane L3 does not own flags.rs,
 // so they are here with Go's values (after CachedTypeKindDecoratorContextPrivateStatic = 21).
 impl CachedTypeKind {

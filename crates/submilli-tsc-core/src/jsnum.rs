@@ -151,7 +151,7 @@ impl Number {
     /// ECMAScript Number exponentiation operation, as the evaluator folds `**`.
     ///
     /// Go: jsnum/jsnum.go:147 Number.Exponentiate. The result is Go's to the
-    /// bit: Go's `math.Pow` (ported in `go_math`) and not the C library's
+    /// bit: Go's `math.Pow` (ported in `pin_math`) and not the C library's
     /// `pow`, which can differ in the last bit (`10 ** -23`).
     #[must_use]
     pub fn exponentiate(self, exponent: Self) -> Self {
@@ -171,14 +171,14 @@ impl Number {
             && e == e.trunc()
             && !e.is_infinite()
         {
-            let magnitude = e * go_math::log2(b.abs());
-            if magnitude > 53.0 && magnitude <= go_math::log2(f64::MAX) {
+            let magnitude = e * pin_math::log2(b.abs());
+            if magnitude > 53.0 && magnitude <= pin_math::log2(f64::MAX) {
                 // |b| >= 2 here, so the magnitude limit keeps e <= 1024.
-                let exact = BigInt::from(go_math::int64(b)).pow(go_math::int64(e) as u32);
+                let exact = BigInt::from(pin_math::int64(b)).pow(pin_math::int64(e) as u32);
                 return Self(big_float_to_f64(&exact, 256));
             }
         }
-        Self(go_math::pow(b, e))
+        Self(pin_math::pow(b, e))
     }
 
     /// ECMAScript `StringToNumber` conversion.
@@ -537,7 +537,7 @@ fn round_half_even(magnitude: &BigUint, precision: u64) -> (BigUint, u64) {
 /// amd64 with FMA (the oracle's platform), not Go on arm64: there Go's Log
 /// is the pure Go `log.go` and its Exp is `exp_arm64.s`. No other code in
 /// this module depends on the CPU.
-mod go_math {
+mod pin_math {
     const SHIFT: u32 = 52;
     const MASK: u64 = 0x7ff;
     const BIAS: i64 = 1023;
@@ -1060,8 +1060,8 @@ mod tests {
     // Go: math/all_test.go TestPow (Go 1.27). Go checks Pow(10, vf[i]) within
     // a tolerance; these are the exact bits of Go on amd64.
     #[test]
-    fn go_math_pow_matches_go_test_pow() {
-        use super::go_math::pow_with;
+    fn pin_math_pow_matches_go_test_pow() {
+        use super::pin_math::pow_with;
         use std::f64::consts::PI;
         let pow10 = [
             (4.979_011_924_883_673_5, 0x40f7_4323_b8db_f69f),

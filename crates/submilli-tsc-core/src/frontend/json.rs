@@ -32,19 +32,35 @@ use crate::frontend::prelude::*;
 use std::borrow::Cow;
 
 /// Go JSON v2 `*json.SemanticError` / `*jsontext.SyntacticError`.
-/// PORT: one error type with a message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// PORT: one error type with a message. Two errors are equal when their
+/// texts are.
+#[derive(Clone, Debug)]
 pub struct JsonError {
     pub message: String,
+    /// The `SemanticError` whose text `message` is, so that a caller up the
+    /// stack can fill in its Go type or JSON pointer and write the text
+    /// again, as Go fills in the fields of the same error value
+    /// (`SemanticError::of`). `None` for a syntax error and the other texts.
+    pub(crate) semantic: Option<Box<crate::frontend::json_ext::SemanticError>>,
 }
 
 impl JsonError {
-    fn new(message: impl Into<String>) -> JsonError {
+    /// An error with the text `message` and no `SemanticError`.
+    pub fn new(message: impl Into<String>) -> JsonError {
         JsonError {
             message: message.into(),
+            semantic: None,
         }
     }
 }
+
+impl PartialEq for JsonError {
+    fn eq(&self, other: &JsonError) -> bool {
+        self.message == other.message
+    }
+}
+
+impl Eq for JsonError {}
 
 impl std::fmt::Display for JsonError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63,7 +79,7 @@ pub enum JsonOption {
 /// Resolved decoder and encoder flags.
 // PORT: `port_form` is not a Go option. A decoded string is a Go string, so
 // the decoder writes it in the port form (see
-// `scanner_util::GO_STRING_MARKER`): each real U+FDD0 becomes two. With
+// `scanner_util::UNIT_MARKER`): each real U+FDD0 becomes two. With
 // `port_form`, the JSON text already holds port form strings (the port's
 // own build worker protocol, `append_json_quote_port_form`), and each char
 // is kept.
@@ -371,7 +387,7 @@ impl<'a> JsonDecoder<'a> {
             RawToken::False => JsonTokenRef::False,
             RawToken::True => JsonTokenRef::True,
             RawToken::String(s) => JsonTokenRef::String(
-                if self.options.port_form || !crate::gostring::contains_go_string_marker(&s) {
+                if self.options.port_form || !crate::byte_text::contains_unit_marker(&s) {
                     s
                 } else {
                     Cow::Owned(self.string_value(s))
@@ -390,7 +406,7 @@ impl<'a> JsonDecoder<'a> {
         if self.options.port_form {
             return s.into_owned();
         }
-        crate::gostring::go_string_from_utf8(s.into_owned())
+        crate::byte_text::port_form_from_utf8(s.into_owned())
     }
 
     /// `read_token` without the `JsonToken` copies of the text
@@ -699,7 +715,7 @@ impl<'a> JsonDecoder<'a> {
                         out.push(ch);
                         i += n;
                     }
-                    None if !go_full_rune(&b[i..]) => {
+                    None if !full_rune(&b[i..]) => {
                         return Err((i, SyntaxErr::UnexpectedEof));
                     }
                     None if !validate => {
@@ -776,7 +792,7 @@ fn invalid_character(buf: &[u8], pos: usize, at: impl Into<String>) -> SyntaxErr
     let rest = &buf[pos.min(buf.len())..];
     SyntaxErr::InvalidText {
         label: "character",
-        what: rest[..go_decode_rune_len(rest)].to_vec(),
+        what: rest[..decode_rune_len(rest)].to_vec(),
         at: at.into(),
     }
 }
@@ -800,7 +816,7 @@ fn invalid_text_error(label: &str, what: &[u8], at: &str) -> String {
     let mut need_escape = false;
     let mut i = 0;
     while i < what.len() {
-        let n = go_decode_rune_len(&what[i..]);
+        let n = decode_rune_len(&what[i..]);
         match decode_utf8(&what[i..]) {
             Some((c, _)) => {
                 need_escape |= c == '`'
@@ -814,7 +830,7 @@ fn invalid_text_error(label: &str, what: &[u8], at: &str) -> String {
         i += n;
     }
     let quoted = if runes == 1 {
-        go_quote_rune_bytes(what)
+        quote_rune_bytes(what)
     } else if need_escape {
         crate::gostd::strconv::quote_bytes(what)
     } else {
@@ -829,7 +845,7 @@ fn invalid_text_error(label: &str, what: &[u8], at: &str) -> String {
 
 // Go `utf8.DecodeRune(b)` size: 0 for no input, 1 for a byte that does not
 // start a valid rune.
-fn go_decode_rune_len(b: &[u8]) -> usize {
+fn decode_rune_len(b: &[u8]) -> usize {
     if b.is_empty() {
         return 0;
     }
@@ -837,7 +853,7 @@ fn go_decode_rune_len(b: &[u8]) -> usize {
 }
 
 // Go: utf8.FullRune
-fn go_full_rune(b: &[u8]) -> bool {
+fn full_rune(b: &[u8]) -> bool {
     let Some(&c) = b.first() else {
         return false;
     };
@@ -860,7 +876,7 @@ fn go_full_rune(b: &[u8]) -> bool {
 }
 
 // Go: jsonwire/wire.go:62 QuoteRune
-fn go_quote_rune_bytes(b: &[u8]) -> String {
+fn quote_rune_bytes(b: &[u8]) -> String {
     match decode_utf8(b) {
         Some((c, _)) => crate::gostd::strconv::quote_rune(c),
         None if b.is_empty() => crate::gostd::strconv::quote_rune('\u{FFFD}'),
@@ -1101,7 +1117,7 @@ impl JsonDecoder<'_> {
             wrapped: true,
             json_kind: 0,
             json_value: String::new(),
-            go_type: crate::frontend::json_ext::go_type_string(rust_type),
+            go_type: crate::frontend::json_ext::reflect_type_string(rust_type),
             pointer: Some(self.stack_pointer(at)),
             byte_offset: self.skip_ws(self.pos),
             pos: crate::frontend::json_ext::ErrorPos::Before,
@@ -1200,7 +1216,7 @@ impl JsonDecoder<'_> {
             None => self.top_len = before.1,
         }
         match self.buf[start] {
-            b'{' | b'[' | b'}' | b']' => match self.go_consume_value(start, depth + 1) {
+            b'{' | b'[' | b'}' | b']' => match self.consume_value_unbuffered(start, depth + 1) {
                 Err((pos, e, suffix)) => self.syntactic_error(e, pos, 1, &suffix),
                 // Go `pushObject` / `pushArray`.
                 Ok(_) if self.need_object_name() => {
@@ -1220,7 +1236,7 @@ impl JsonDecoder<'_> {
     // stack depth plus one). Gives the end of the value, or Go's error, its
     // offset and pointer suffix.
     // PORT: Go recurses; this keeps its own stack of open containers.
-    fn go_consume_value(&self, start: usize, depth: usize) -> Result<usize, ConsumeError> {
+    fn consume_value_unbuffered(&self, start: usize, depth: usize) -> Result<usize, ConsumeError> {
         struct Open {
             is_object: bool,
             // The pointer token of the member being read (name or index).
@@ -1532,7 +1548,7 @@ impl<V: UnmarshalerFrom + Default + Clone> UnmarshalerFrom for FxHashMap<String,
             // value only with legacy semantics.
             _ => Err(crate::frontend::json_ext::unmarshal_kind_error(
                 tok.kind(),
-                &crate::frontend::json_ext::go_type_name::<Self>(),
+                &crate::frontend::json_ext::reflect_type_name::<Self>(),
             )),
         }
     }
@@ -1549,7 +1565,7 @@ impl MarshalerTo for str {
 /// Go jsonwire `AppendQuote` with the flags of `internal/json` Marshal: it
 /// escapes `"`, `\` and control characters only.
 // PORT: `s` is the port form of a Go string (see
-// `scanner_util::GO_STRING_MARKER`). Go writes U+FFFD for each byte that is
+// `scanner_util::UNIT_MARKER`). Go writes U+FFFD for each byte that is
 // not valid UTF-8: one for an invalid byte unit and three for a lone
 // surrogate unit. Other units keep their port form.
 pub fn append_json_quote(enc: &mut String, s: &str) {
@@ -1578,7 +1594,7 @@ pub fn append_json_quote_port_form_list(enc: &mut String, list: &[impl AsRef<str
 // Go: jsonwire/encode.go:65 AppendQuote: copies runs of bytes that need no escape.
 fn append_json_quote_with(enc: &mut String, s: &str, replace_invalid: bool) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    // GO_STRING_MARKER (U+FDD0) is EF B7 90. 0xEF is always a lead byte.
+    // UNIT_MARKER (U+FDD0) is EF B7 90. 0xEF is always a lead byte.
     const MARKER: &[u8] = "\u{FDD0}".as_bytes();
     let bytes = s.as_bytes();
     enc.reserve(s.len() + 2); // Go: slices.Grow(dst, len(src)+2)
@@ -1633,10 +1649,10 @@ fn append_json_quote_with(enc: &mut String, s: &str, replace_invalid: bool) {
             }
             _ => {
                 // The marker: same unit handling as the old code.
-                let (unit, size) = go_unit_at(s, i);
+                let (unit, size) = unit_at(s, i);
                 match unit {
-                    GoUnit::InvalidByte(_) | GoUnit::Surrogate(_) if replace_invalid => {
-                        for _ in 0..unit.go_len() {
+                    TextUnit::InvalidByte(_) | TextUnit::Surrogate(_) if replace_invalid => {
+                        for _ in 0..unit.byte_len() {
                             enc.push(char::REPLACEMENT_CHARACTER);
                         }
                     }
@@ -2046,7 +2062,7 @@ impl JsonStreamPieces {
     /// Go `slices.Grow(e.Buf, n)`.
     fn reserve(&mut self, n: usize) {
         if n > 0 && self.len + n > self.cap {
-            self.cap = crate::gostd::slices::go_byte_slice_grow(self.cap, self.len + n);
+            self.cap = crate::gostd::slices::byte_append_capacity(self.cap, self.len + n);
         }
     }
 
@@ -2771,7 +2787,7 @@ mod decode_string_tests {
 #[cfg(test)]
 mod quote_tests {
     use super::*;
-    use crate::gostring::{fuse_surrogate_bytes, go_string_from_bytes};
+    use crate::byte_text::{fuse_surrogate_bytes, port_form_from_bytes};
 
     fn reference(enc: &mut String, s: &str, replace_invalid: bool) {
         const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -2792,15 +2808,15 @@ mod quote_tests {
                     enc.push(char::from(HEX[b >> 4]));
                     enc.push(char::from(HEX[b & 0xF]));
                 }
-                GO_STRING_MARKER => {
-                    let (unit, size) = go_unit_at(s, i);
+                UNIT_MARKER => {
+                    let (unit, size) = unit_at(s, i);
                     if size > c.len_utf8() {
                         // Skip the second char of the unit.
                         chars.next();
                     }
                     match unit {
-                        GoUnit::InvalidByte(_) | GoUnit::Surrogate(_) if replace_invalid => {
-                            for _ in 0..unit.go_len() {
+                        TextUnit::InvalidByte(_) | TextUnit::Surrogate(_) if replace_invalid => {
+                            for _ in 0..unit.byte_len() {
                                 enc.push(char::REPLACEMENT_CHARACTER);
                             }
                         }
@@ -2815,7 +2831,7 @@ mod quote_tests {
 
     #[test]
     fn quote_fast_path_matches_reference() {
-        let surrogate = go_string_from_bytes(vec![0xED, 0xA0, 0x80]);
+        let surrogate = port_form_from_bytes(vec![0xED, 0xA0, 0x80]);
         let mut cases: Vec<String> = [
             "",
             "plain ASCII",
@@ -2846,8 +2862,8 @@ mod quote_tests {
             cases.push(c.to_string());
             cases.push(format!("before{c}after"));
         }
-        cases.push(go_string_from_bytes(vec![0xFF]));
-        cases.push(go_string_from_bytes(vec![b'a', 0x80, b'"']));
+        cases.push(port_form_from_bytes(vec![0xFF]));
+        cases.push(port_form_from_bytes(vec![b'a', 0x80, b'"']));
         cases.push(fuse_surrogate_bytes(&surrogate).into_owned());
         cases.push(surrogate);
         let check = |s: &str| {
