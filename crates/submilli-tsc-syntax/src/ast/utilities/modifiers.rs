@@ -52,9 +52,9 @@ pub fn has_syntactic_modifier_in(
     flags: ModifierFlags,
 ) -> bool {
     if let Some(modifier_flags) = frozen_store_modifier_flags(ast, node) {
-        debug_assert_eq!(
-            modifier_flags,
-            node.modifiers_in(ast, d).modifier_flags(ast)
+        ast.debug_ensure(
+            || modifier_flags == node.modifiers_in(ast, d).modifier_flags(ast),
+            "U1 (b) modifier flags column",
         );
         return modifier_flags.intersects(flags);
     }

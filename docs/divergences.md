@@ -370,6 +370,13 @@ one `STC0002` (`CompilerFailure::Limit`, located at the token: stage Parse, or I
 for a JSDoc comment the check reads lazily). Tests: `frontend::parser::limits_tests` and the crash corpus shapes
 `deep-*`, `exponent-chain`.
 
+The syntax tree's bounds (SAF-004, D-071) hold in both modes too, and the
+corpus does not come near them (at most 17 visitor levels and 696 scan steps;
+agent-server 3,890): `MAX_SYNTAX_VISIT_DEPTH` 4,096 levels of one
+`NodeVisitor` visit, and `MAX_DYNAMIC_IMPORT_WALK` 2^24 steps of one file's scan
+for dynamic imports and `require` calls (I-018's quadratic scan). Past one the
+program ends in one `STC0002`, located at the node. Tests: `ast::limits_tests`.
+
 ## 15. Kept on purpose
 
 | ID | Behavior | Why |

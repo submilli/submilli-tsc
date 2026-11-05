@@ -641,18 +641,18 @@ fn test_diagnostics_collection_deduplicates_exact_diagnostics_on_add() {
     let second = new_diagnostic_with_related("first");
     let different = new_diagnostic_with_related("second");
 
-    let got = collection.add(ast, first.clone());
+    let got = collection.add(ast, first.clone()).unwrap();
     assert!(
         equal_diagnostics(ast, got, &first),
         "first add() did not return first"
     );
     let first_address: *const Diagnostic = got;
-    let canonical: *const Diagnostic = collection.add(ast, second);
+    let canonical: *const Diagnostic = collection.add(ast, second).unwrap();
     assert!(
         std::ptr::eq(canonical, first_address),
         "second add() returned {canonical:p}, want canonical {first_address:p}"
     );
-    let got = collection.add(ast, different.clone());
+    let got = collection.add(ast, different.clone()).unwrap();
     assert!(
         equal_diagnostics(ast, got, &different),
         "different add() did not return different"
@@ -721,8 +721,8 @@ fn test_diagnostics_collection_preserves_distinct_ad_hoc_messages() {
     let first = new_ad_hoc_compiler_diagnostic(&FIRST);
     let second = new_ad_hoc_compiler_diagnostic(&SECOND);
 
-    collection.add(ast, first);
-    collection.add(ast, second);
+    collection.add(ast, first).unwrap();
+    collection.add(ast, second).unwrap();
     let collected = collection.get_global_diagnostics(ast);
     assert_eq!(
         collected.len(),
@@ -763,7 +763,7 @@ fn test_diagnostics_collection_gets_diagnostics_for_equivalent_source_file() {
     );
 
     let mut collection = DiagnosticsCollection::default();
-    collection.add(ast, diagnostic.clone());
+    collection.add(ast, diagnostic.clone()).unwrap();
 
     let collected = collection.get_diagnostics_for_file(ast, requested_file);
     assert!(
@@ -814,7 +814,7 @@ fn test_external_diagnostic_identity() {
     for (i, diagnostic) in diagnostics.iter().enumerate() {
         assert!(!equal_diagnostics_no_related_info(ast, &first, diagnostic) || i == 0);
         assert!(compare_diagnostics(ast, &first, diagnostic) != 0 || i == 0);
-        collection.add(ast, diagnostic.clone());
+        collection.add(ast, diagnostic.clone()).unwrap();
     }
     assert_eq!(collection.get_diagnostics(ast).len(), diagnostics.len());
 }

@@ -115,6 +115,10 @@ pub struct NodeVisitor<'a, C = ()> {
     pub emit_context: Option<&'a crate::printer::EmitContext<'a>>,
     /// PORT: state that Go callbacks capture. See the module comment.
     pub ctx: C,
+    /// The visits that are open now (`call_visit`): a callback that visits
+    /// the children of its node recurses through the visitor, so this is
+    /// the depth of the walk, which `Bound::SyntaxVisitDepth` bounds.
+    depth: u64,
 }
 
 /// The plan name for `NodeVisitor`.
@@ -138,6 +142,7 @@ pub fn new_node_visitor<'a, C>(
         hooks,
         emit_context: None,
         ctx,
+        depth: 0,
     }
 }
 
@@ -157,6 +162,7 @@ pub fn new_node_visitor_ref<'a, C>(
         hooks,
         emit_context: None,
         ctx,
+        depth: 0,
     }
 }
 
@@ -170,10 +176,11 @@ pub fn syntax_list_children(ast: &Ast, node: Node) -> Vec<Node> {
             .iter()
             .map(|&id| Node::new(ast, file, id))
             .collect(),
-        _ => panic!(
-            "ast field Children does not exist on node kind {:?}",
-            node.kind(ast)
-        ),
+        // Go's type assertion fails.
+        _ => {
+            ast.fail("ast field Children does not exist on this node kind");
+            Vec::new()
+        }
     })
 }
 
@@ -184,13 +191,41 @@ impl<'a, C> NodeVisitor<'a, C> {
         self.factory.unwrap_or(&self.default_factory)
     }
 
-    /// Calls `v.Visit(node)`. The caller checks that `visit` is set.
+    /// Calls `v.Visit(node)`. The caller checks that `visit` is set; Go calls
+    /// nil and panics, and here `node` stays, with an internal error latched.
+    ///
+    /// Every level of a walk passes here, so the depth of the walk is
+    /// bounded here (`Bound::SyntaxVisitDepth`, D-071): past the bound, and
+    /// once the program's budget holds any failure, `node` stays unvisited.
     pub fn call_visit(&mut self, node: Node) -> Node {
+        let depth = self.depth.saturating_add(1);
+        let ast = self.ast;
+        let span = || crate::ast::node_span(ast, node);
+        if ast
+            .budget()
+            .check_at(
+                submilli_tsc_core::budget::Bound::SyntaxVisitDepth,
+                depth,
+                span,
+            )
+            .is_err()
+        {
+            return node;
+        }
+        self.depth = depth;
+        let visited = self.call_visit_at_depth(node);
+        self.depth = depth.saturating_sub(1);
+        visited
+    }
+
+    /// `call_visit` in the level that it entered.
+    fn call_visit_at_depth(&mut self, node: Node) -> Node {
         if let Some(VisitFn::Ref(visit)) = self.visit {
             return visit(node, self);
         }
         let Some(VisitFn::Rc(visit)) = &self.visit else {
-            panic!("NodeVisitor.Visit is nil");
+            self.ast.fail("NodeVisitor.Visit is nil");
+            return node;
         };
         let visit = visit.clone();
         visit(node, self)
@@ -199,10 +234,11 @@ impl<'a, C> NodeVisitor<'a, C> {
     // Go: ast/visitor.go:35 VisitSourceFile
     pub fn visit_source_file(&mut self, node: Node) -> Node {
         let visited = self.visit_node(node);
-        // PORT: Go `.AsSourceFile()` is a type assertion that panics on nil or another kind.
-        assert!(
+        // PORT: Go `.AsSourceFile()` is a type assertion that panics on nil or
+        // another kind; here that latches an internal error.
+        self.ast.ensure(
             visited.is_some() && visited.kind(self.ast) == SyntaxKind::SourceFile,
-            "VisitSourceFile: the result is not a SourceFile"
+            "VisitSourceFile: the result is not a SourceFile",
         );
         visited
     }
@@ -221,13 +257,19 @@ impl<'a, C> NodeVisitor<'a, C> {
 
         let mut visited = self.call_visit(node);
         if visited.is_some() && visited.kind(self.ast) == SyntaxKind::SyntaxList {
+            // Go panics on the two broken results; here each latches an
+            // internal error and gives nil.
             let nodes = syntax_list_children(self.ast, visited);
-            if nodes.len() != 1 {
-                panic!("Expected only a single node to be written to output");
-            }
-            visited = nodes[0];
+            let [only] = nodes.as_slice() else {
+                self.ast
+                    .fail("Expected only a single node to be written to output");
+                return Node::NIL;
+            };
+            visited = *only;
             if visited.is_some() && visited.kind(self.ast) == SyntaxKind::SyntaxList {
-                panic!("The result of visiting and lifting a Node may not be SyntaxList");
+                self.ast
+                    .fail("The result of visiting and lifting a Node may not be SyntaxList");
+                return Node::NIL;
             }
         }
         visited
@@ -375,7 +417,8 @@ impl<'a, C> NodeVisitor<'a, C> {
 
                 return Some(updated);
             }
-            i += 1;
+            // `i` counts the nodes of `nodes` before `rest`.
+            i = i.saturating_add(1);
         }
 
         None
@@ -401,14 +444,17 @@ impl<'a, C> NodeVisitor<'a, C> {
                 nodes = vec![node];
             }
         }
-        let node = if nodes.len() == 1 {
-            nodes[0]
+        let node = if let [only] = nodes.as_slice() {
+            *only
         } else {
             let list = self.factory().new_node_list(&nodes);
             self.factory().new_block(list, true /*multiLine*/)
         };
         if node.kind(self.ast) == SyntaxKind::SyntaxList {
-            panic!("The result of visiting and lifting a Node may not be SyntaxList");
+            // Go panics: an internal error, and nil.
+            self.ast
+                .fail("The result of visiting and lifting a Node may not be SyntaxList");
+            return Node::NIL;
         }
         node
     }

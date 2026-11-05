@@ -79,7 +79,7 @@ impl NodeHeader {
     #[inline]
     fn stored_parent(file: usize, parent: Node) -> Node {
         if parent.is_some() && parent.file_index() == file {
-            handle(LOCAL_STORE, slot_index(parent) as u32)
+            handle(LOCAL_STORE, slot_word(parent))
         } else {
             parent
         }
@@ -359,12 +359,12 @@ impl SlotChildren {
     /// The `name` field value.
     #[inline]
     fn name(self) -> u32 {
-        self.name_other as u32
+        low_word(self.name_other)
     }
     /// The `other` field value.
     #[inline]
     fn other(self) -> u32 {
-        (self.name_other >> 32) as u32
+        high_word(self.name_other)
     }
 
     /// `name` is the name child id (0 for nil or no field, `None` for
@@ -491,10 +491,12 @@ pub struct NodeRecord {
     up: Cell<u64>,
 }
 
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(std::mem::size_of::<NodeRecord>() == 24);
 
 // The bind ORs only `BINDER_ADDED_FLAGS` into a record's `flags`
 // (`bind_store_records` checks it), so it keeps the record bits.
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(super::node::BINDER_ADDED_FLAGS.0 & NodeRecord::RECORD_BITS == 0);
 
 /// The bit of a `NodeRecord::bind` word that holds an extras index
@@ -538,7 +540,6 @@ impl NodeRecord {
             } else {
                 0
             },
-            NodeFlags::NONE,
             TextRange::undefined(),
             0,
         )
@@ -547,41 +548,32 @@ impl NodeRecord {
     /// The nil slot (`target` nil) or an alias slot.
     #[inline]
     fn target(target: Node) -> Self {
-        Self::new(
-            Self::NO_NODE,
-            NodeFlags::NONE,
-            TextRange::undefined(),
-            target.0,
-        )
+        Self::new(Self::NO_NODE, TextRange::undefined(), target.0)
     }
 
-    /// A slot with word `up` (see `NodeRecord`) and no binder fields.
+    /// A slot with record bits `bits` (`RECORD_BITS`), no Go flags, word `up`
+    /// (see `NodeRecord`) and no binder fields.
     #[inline]
-    fn new(bits: u32, flags: NodeFlags, loc: TextRange, up: u64) -> Self {
-        debug_assert_eq!(bits & !Self::RECORD_BITS, 0);
+    fn new(bits: u32, loc: TextRange, up: u64) -> Self {
         Self {
-            flags: Cell::new(Self::checked_flags(flags) | bits),
+            flags: Cell::new(bits & Self::RECORD_BITS),
             bind: Cell::new(0),
             loc: Self::loc_word(loc),
             up: Cell::new(up),
         }
     }
 
-    /// `flags.0`, which must not use `RECORD_BITS`.
+    /// Whether `flags` keeps out of `RECORD_BITS`, as every Go `NodeFlags`
+    /// value does: a flags write that does not latches an internal error
+    /// (`FileStore::set_slot_flags`, `set_store_node_flags`).
     #[inline]
-    fn checked_flags(flags: NodeFlags) -> u32 {
-        assert_eq!(
-            flags.0 & Self::RECORD_BITS,
-            0,
-            "Go NodeFlags {:#x} in the node record bits",
-            flags.0
-        );
-        flags.0
+    fn fits_record(flags: NodeFlags) -> bool {
+        flags.0 & Self::RECORD_BITS == 0
     }
 
     #[inline]
     fn loc_word(loc: TextRange) -> u64 {
-        u64::from(loc.pos() as u32) | (u64::from(loc.end() as u32) << 32)
+        u64::from(loc.pos().cast_unsigned()) | (u64::from(loc.end().cast_unsigned()) << 32)
     }
 
     /// The record bits (`RECORD_BITS`).
@@ -608,7 +600,10 @@ impl NodeRecord {
 
     #[inline]
     fn loc(&self) -> TextRange {
-        TextRange::new(self.loc as u32 as i32, (self.loc >> 32) as u32 as i32)
+        TextRange::new(
+            low_word(self.loc).cast_signed(),
+            high_word(self.loc).cast_signed(),
+        )
     }
 
     /// The target of the nil slot or an alias slot (`NO_NODE`).
@@ -620,7 +615,7 @@ impl NodeRecord {
     /// The `ParentCode` of a node slot.
     #[inline]
     fn parent_code(&self) -> ParentCode {
-        self.up.get() as u32
+        low_word(self.up.get())
     }
 
     /// The slot index of the parent of a node slot when it is a node of the
@@ -628,7 +623,10 @@ impl NodeRecord {
     #[inline]
     fn local_parent(&self) -> Option<usize> {
         let code = self.parent_code();
-        (code != 0 && code & FOREIGN_PARENT == 0).then(|| code as usize - 1)
+        if code & FOREIGN_PARENT != 0 {
+            return None;
+        }
+        code.checked_sub(1).map(|index| index as usize)
     }
 
     /// True when the parent of a node slot is in another store.
@@ -645,16 +643,18 @@ impl NodeRecord {
         let word = self.flags.get();
         let bits = word & Self::RECORD_BITS;
         let up = self.up.get();
-        let code = up as ParentCode;
+        let code = low_word(up);
         NodeHeader {
             parent: if bits & Self::NO_NODE != 0 {
                 Node(up)
             } else if code & FOREIGN_PARENT != 0 {
                 // No call and no panic, so a reader that does not use the
-                // parent loses this code after inlining.
-                let parent = foreign.get((code & !FOREIGN_PARENT) as usize).copied();
-                debug_assert!(parent.is_some(), "foreign parent {code:#x}");
-                parent.unwrap_or_default()
+                // parent loses this code after inlining. The code is an
+                // entry the store pushed (`FileStore::foreign_parent_code`).
+                foreign
+                    .get((code & !FOREIGN_PARENT) as usize)
+                    .copied()
+                    .unwrap_or_default()
             } else {
                 local_parent_of_code(code, file)
             },
@@ -670,7 +670,7 @@ impl NodeRecord {
     /// before the bind).
     #[inline]
     fn symbol(&self) -> SymbolId {
-        SymbolId((self.up.get() >> 32) as u32)
+        SymbolId(high_word(self.up.get()))
     }
 
     /// AST node records, step 2: the `bind` word (see `NodeRecord`).
@@ -691,11 +691,12 @@ impl NodeRecord {
         self.loc = Self::loc_word(loc);
     }
 
-    /// Writes the Go flags and keeps the record bits.
+    /// Writes the Go flags and keeps the record bits. A writer checks
+    /// `fits_record` first; a bit in `RECORD_BITS` is not written.
     #[inline]
     fn set_flags(&mut self, flags: NodeFlags) {
         let word = self.flags.get_mut();
-        *word = (*word & Self::RECORD_BITS) | Self::checked_flags(flags);
+        *word = (*word & Self::RECORD_BITS) | (flags.0 & !Self::RECORD_BITS);
     }
 
     /// `set_bit(SOURCE_FILE_ROOT, on)` through a shared borrow:
@@ -711,9 +712,10 @@ impl NodeRecord {
         self.flags.set(word);
     }
 
+    /// Sets or clears record bit `bit`, one of `RECORD_BITS`.
     #[inline]
     fn set_bit(&mut self, bit: u32, on: bool) {
-        debug_assert_eq!(bit & !Self::RECORD_BITS, 0);
+        let bit = bit & Self::RECORD_BITS;
         let word = self.flags.get_mut();
         if on {
             *word |= bit;
@@ -730,10 +732,10 @@ impl NodeRecord {
     /// bit: `bind_store_records`
     /// checks each data entry against `BINDER_ADDED_FLAGS` in release
     /// builds too, and those flags have none (const assert after
-    /// `NodeRecord`).
+    /// `NodeRecord`); a record bit in `added` is not written.
     #[inline]
     fn write_bind(&self, symbol: SymbolId, added: NodeFlags, bind: u32) {
-        debug_assert_eq!(added.0 & Self::RECORD_BITS, 0);
+        let added = NodeFlags(added.0 & !Self::RECORD_BITS);
         if symbol.is_some() {
             let up = self.up.get();
             self.up
@@ -750,21 +752,20 @@ impl NodeRecord {
 }
 
 /// The `ParentCode` of `stored`, nil or a `LOCAL_STORE` handle
-/// (`NodeHeader::stored_parent`).
+/// (`NodeHeader::stored_parent`). `None` for a slot past the codes, which
+/// end below `FOREIGN_PARENT`: the writer latches an internal error.
 #[inline]
-fn local_parent_code(stored: Node) -> ParentCode {
-    debug_assert!(stored.is_nil() || stored.file_index() == LOCAL_STORE);
-    let code = stored.0 as u32;
-    assert!(code < FOREIGN_PARENT, "too many slots in a store");
-    code
+fn local_parent_code(stored: Node) -> Option<ParentCode> {
+    let code = low_word(stored.0);
+    (code < FOREIGN_PARENT).then_some(code)
 }
 
 /// Go `node.Parent` of a node slot of store `file` whose parent code
-/// `code` is nil or a slot of the store (not `FOREIGN_PARENT`).
+/// `code` is nil or a slot of the store (not `FOREIGN_PARENT`, which the
+/// callers read in the foreign parents; it reads as nil here).
 #[inline]
 fn local_parent_of_code(code: ParentCode, file: usize) -> Node {
-    debug_assert_eq!(code & FOREIGN_PARENT, 0);
-    if code == 0 {
+    if code == 0 || code & FOREIGN_PARENT != 0 {
         Node::NIL
     } else {
         Node(((file as u64) << 32) | u64::from(code))
@@ -786,6 +787,7 @@ pub struct NodeKids {
     word: u32,
 }
 
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(std::mem::size_of::<NodeKids>() == 16);
 
 impl NodeKids {
@@ -807,14 +809,14 @@ impl NodeKids {
     }
 
     /// The word of a slot of kind `kind` with name `name` (U1 (a)) and
-    /// modifier bits `modifier_bits` (U1 (b)).
+    /// modifier bits `modifier_bits` (U1 (b)). The writers give a name only
+    /// to a name kind (`slot_text_name`) and modifier bits only to a kind
+    /// with a modifier list, which no name kind has.
     #[inline]
     fn word_of(kind: SyntaxKind, name: &Name, modifier_bits: u32) -> u32 {
         if is_name_kind(kind) {
-            debug_assert_eq!(modifier_bits, 0, "U1 (b): modifier bits on a name slot");
             name.id()
         } else {
-            debug_assert_eq!(*name, Name::default(), "U1 (a): a name on a non-name slot");
             modifier_bits
         }
     }
@@ -968,13 +970,13 @@ impl BindCounts {
     #[inline]
     fn add(&mut self, kind: SyntaxKind) {
         // The nil slot, alias slots and identifiers make no flow node
-        // (`flow_node_weight` is 0 for them).
-        self.flow_nodes += flow_node_weight(kind);
+        // (`flow_node_weight` is 0 for them). A capacity hint: it saturates.
+        self.flow_nodes = self.flow_nodes.saturating_add(flow_node_weight(kind));
     }
 
     fn estimate(&self) -> BindEstimate {
         // The unreachable flow node and the source file start node.
-        let flow_nodes = self.flow_nodes + 2;
+        let flow_nodes = self.flow_nodes.saturating_add(2);
         BindEstimate {
             flow_nodes: u32::try_from(flow_nodes).unwrap_or(u32::MAX),
         }
@@ -987,19 +989,28 @@ impl BindCounts {
 // jump table.
 #[inline]
 fn flow_node_weight(kind: SyntaxKind) -> usize {
-    let weight = FLOW_NODE_WEIGHTS[kind as usize];
-    debug_assert_eq!(weight, flow_node_weight_of(kind), "{kind:?}");
-    usize::from(weight)
+    FLOW_NODE_WEIGHTS
+        .get(kind as usize)
+        .map_or(0, |weight| usize::from(*weight))
 }
 
-/// `flow_node_weight` of every kind, by `kind as usize`.
+/// `flow_node_weight` of every kind, by `kind as usize` (the test
+/// `flow_node_weights_match_their_source` reads it against
+/// `flow_node_weight_of`).
 static FLOW_NODE_WEIGHTS: [u8; SyntaxKind::COUNT] = {
     let mut table = [0u8; SyntaxKind::COUNT];
-    let mut i = 0;
-    while i < FLOW_NODE_WEIGHT_KINDS.len() {
-        let kind = FLOW_NODE_WEIGHT_KINDS[i];
-        table[kind as usize] = flow_node_weight_of(kind);
-        i += 1;
+    let mut slots: &mut [u8] = &mut table;
+    let mut index = 0;
+    while let [slot, rest @ ..] = slots {
+        let mut kinds: &[SyntaxKind] = &FLOW_NODE_WEIGHT_KINDS;
+        while let [kind, more @ ..] = kinds {
+            if *kind as usize == index {
+                *slot = flow_node_weight_of(*kind);
+            }
+            kinds = more;
+        }
+        slots = rest;
+        index += 1;
     }
     table
 };
@@ -1090,17 +1101,21 @@ const FIRST_BUILD_CHUNK: usize = 1 << 6;
 /// The chunks of `BuildStores`: enough for every id below `FILE_ID_LIMIT`.
 const BUILD_CHUNKS: usize = 23;
 
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(FILE_ID_LIMIT <= FIRST_BUILD_CHUNK * ((1 << BUILD_CHUNKS) - 1));
 
 /// The chunk of `BuildStores` that holds store `index`, and its entry there.
+/// `None` for an index past every chunk's range of `usize`.
 #[inline]
-fn build_entry(index: usize) -> (usize, usize) {
-    let chunk = (index / FIRST_BUILD_CHUNK + 1).ilog2();
-    let first = (FIRST_BUILD_CHUNK << chunk) - FIRST_BUILD_CHUNK;
-    (
-        usize::try_from(chunk).unwrap_or(BUILD_CHUNKS),
-        index - first,
-    )
+fn build_entry(index: usize) -> Option<(usize, usize)> {
+    let chunk = index
+        .checked_div(FIRST_BUILD_CHUNK)?
+        .checked_add(1)?
+        .checked_ilog2()?;
+    let first = FIRST_BUILD_CHUNK
+        .checked_shl(chunk)?
+        .checked_sub(FIRST_BUILD_CHUNK)?;
+    Some((usize::try_from(chunk).ok()?, index.checked_sub(first)?))
 }
 
 /// The files being parsed: the build state of an `Ast`. Store ids follow parse
@@ -1152,7 +1167,7 @@ impl BuildStores {
     /// Store `index` of the table.
     #[inline]
     fn at(&self, index: usize) -> Option<&RefCell<FileStore>> {
-        let (chunk, entry) = build_entry(index);
+        let (chunk, entry) = build_entry(index)?;
         self.chunks.get(chunk)?.get()?.get(entry)?.get()
     }
 
@@ -1174,18 +1189,20 @@ impl BuildStores {
         if id >= self.file_id_cap() {
             return None;
         }
-        let (chunk, entry) = build_entry(index);
-        let entries = self.chunks.get(chunk)?.get_or_init(|| {
-            (0..FIRST_BUILD_CHUNK << chunk)
-                .map(|_| OnceCell::new())
-                .collect()
-        });
+        let (chunk, entry) = build_entry(index)?;
+        let entries_in_chunk = u32::try_from(chunk)
+            .ok()
+            .and_then(|chunk| FIRST_BUILD_CHUNK.checked_shl(chunk))?;
+        let entries = self
+            .chunks
+            .get(chunk)?
+            .get_or_init(|| (0..entries_in_chunk).map(|_| OnceCell::new()).collect());
         *entries
             .get(entry)?
             .get_or_init(RefCell::default)
             .try_borrow_mut()
             .ok()? = store;
-        self.len.set(index + 1);
+        self.len.set(index.checked_add(1)?);
         Some(id)
     }
 
@@ -1203,7 +1220,8 @@ impl BuildStores {
             .map(|store| std::mem::take(&mut **store))
             .collect();
         self.len.set(0);
-        self.first.set(self.first.get() + len);
+        // `push` keeps `first + len` below `FILE_ID_LIMIT`.
+        self.first.set(self.first.get().saturating_add(len));
         Some(stores)
     }
 }
@@ -1215,7 +1233,12 @@ const LOCAL_STORE: usize = 0x7fff_ffff;
 /// Every real file id is below this; synthetic node and flow ids are above it.
 pub(crate) const FILE_ID_LIMIT: usize = 1 << 28;
 
+/// A file id that names no store: what a parse writes into when
+/// `new_file_store` could make none (its writes latch).
+pub(crate) const NO_STORE_FILE: usize = FILE_ID_LIMIT;
+
 // A real file id is never `LOCAL_STORE`.
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(FILE_ID_LIMIT <= LOCAL_STORE);
 
 /// AST node records, step 3: the entry of one published file (`file_block`),
@@ -1238,6 +1261,7 @@ struct FileBlock {
     file: Box<BlockFile>,
 }
 
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(std::mem::size_of::<FileBlock>() == 64);
 
 /// The rest of a `FileBlock`: the node data, per-file facts and tables, and the
@@ -1278,19 +1302,22 @@ struct BlockFile {
 }
 
 impl FileBlock {
-    /// Go `node.Kind` of slot `index`.
+    /// Go `node.Kind` of slot `index`; `Unknown` past the slots.
     #[inline]
     fn kind(&self, index: usize) -> SyntaxKind {
-        self.kinds[index]
+        self.kinds
+            .get(index)
+            .copied()
+            .unwrap_or(SyntaxKind::Unknown)
     }
 
-    /// The node data of node slot `index`. Panics on the nil slot and alias
-    /// slots.
+    /// The node data of node slot `index`. `None` for the nil slot, alias
+    /// slots and an index past the slots: the reader latches.
     #[inline]
-    fn node_data(&self, index: usize) -> NodeData<'_> {
-        match &self.file.nodes[index] {
-            Some(data) => data.view(),
-            None => shared_name_node(self.kinds[index]),
+    fn node_data(&self, index: usize) -> Option<NodeData<'_>> {
+        match self.file.nodes.get(index)? {
+            Some(data) => Some(data.view()),
+            None => shared_name_node(self.kind(index)),
         }
     }
 }
@@ -1320,6 +1347,16 @@ pub struct Ast {
     /// of a pattern module with attributes (`pattern@<id>`), so ids count from
     /// the start in each program.
     node_id: Cell<u64>,
+    /// The `LoadedFile` of no file, which `loaded_file` gives for an id that
+    /// names no published file after it latches an internal error.
+    no_file: LoadedFile,
+    /// The binder data of no file, which `file_bind_data` gives for a file
+    /// that is not bound after it latches an internal error.
+    no_file_bind: crate::core::FileBindData,
+    /// Every message of `Ast::fail`, also after the first (which the budget
+    /// keeps): a test of a latching read reads them (`take_failures`).
+    #[cfg(any(test, feature = "test-support"))]
+    failures: Cell<Vec<String>>,
 }
 
 /// What a node read of an `Ast` computes once and keeps, by the node or the
@@ -1343,7 +1380,8 @@ pub(crate) struct FileCaches {
     /// Go `SourceFile.declarationMap`.
     pub(crate) declaration_maps: NodeCache<Rc<FxHashMap<String, Vec<Node>>>>,
     /// Go `SourceFile.identifiers` of a parsed file.
-    pub(crate) identifier_sets: NodeCache<Rc<FxHashSet<String>>>,
+    /// Keyed (`Names::keys`): its keys are source text (I-016).
+    pub(crate) identifier_sets: NodeCache<Rc<submilli_tsc_core::hashing::KeyedHashSet<String>>>,
     /// Go `Node.Text()` results that Go builds with string concatenation.
     pub(crate) joined_text: NodeCache<Name>,
     /// Go `node.id`, given at the first request.
@@ -1437,6 +1475,10 @@ impl Ast {
             synthetic: RefCell::new(crate::ast::synthetic::SyntheticArena::new()),
             names: crate::core::Names::new(keys, Rc::new(budget)),
             node_id: Cell::new(0),
+            no_file: LoadedFile::default(),
+            no_file_bind: crate::core::FileBindData::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            failures: Cell::default(),
         }
     }
 
@@ -1457,6 +1499,53 @@ impl Ast {
     #[must_use]
     pub fn budget(&self) -> &submilli_tsc_core::budget::Budget {
         self.names.budget()
+    }
+
+    /// Latches an internal error with `message` (`Budget::fail`): a read or
+    /// write of the syntax tree met a broken invariant, such as a handle
+    /// that names no node, a field read on a kind without the field or a
+    /// list past its end, which the Go code would panic on. The caller goes
+    /// on with a neutral value (nil, empty, zero), and the program boundary
+    /// reports the failure and publishes nothing that the value reached.
+    #[cold]
+    #[inline(never)]
+    pub fn fail(&self, message: impl Into<std::borrow::Cow<'static, str>>) {
+        let message = message.into();
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let mut failures = self.failures.take();
+            failures.push(message.to_string());
+            self.failures.set(failures);
+        }
+        let _ = self
+            .budget()
+            .fail(submilli_tsc_core::failure::InternalError::new(message));
+    }
+
+    /// The binder data of no file (`Ast::no_file_bind`).
+    pub(crate) fn no_file_bind(&self) -> &crate::core::FileBindData {
+        &self.no_file_bind
+    }
+
+    /// `fail(message)` unless `holds`: Go `debug.Assert(holds)`, and the
+    /// port's own release checks of the tree.
+    #[inline]
+    pub fn ensure(&self, holds: bool, message: &'static str) {
+        if !holds {
+            self.fail(message);
+        }
+    }
+
+    /// `ensure(holds(), message)` in a debug build, and nothing in a release
+    /// build: the port's debug checks that a cached or derived value equals
+    /// the reference read it stands for (a node record column against its
+    /// node data, a cursor against Go's descent). `holds` may cost what the
+    /// reference read costs, so a release build does not run it.
+    #[inline]
+    pub fn debug_ensure(&self, holds: impl FnOnce() -> bool, message: &'static str) {
+        if cfg!(debug_assertions) && !holds() {
+            self.fail(message);
+        }
     }
 
     /// The identity of this `Ast` (`Ast::identity`).
@@ -1499,6 +1588,47 @@ impl Ast {
     }
 }
 
+/// The messages of `Ast::fail` since the last call, for a test of latching
+/// reads (the budget keeps only the first).
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn take_failures(ast: &Ast) -> Vec<String> {
+    ast.failures.take()
+}
+
+/// The span of `n` for a located limit: its text range in its file for a
+/// node of a store, and an empty span of the compiler for any other node.
+#[must_use]
+pub fn node_span(ast: &Ast, n: Node) -> submilli_tsc_core::failure::Span {
+    use submilli_tsc_core::failure::{FileId, Span};
+    let file = n.file_index();
+    if n.is_nil() || !has_file_store(ast, file) {
+        return Span {
+            file: FileId::COMPILER,
+            start: 0,
+            end: 0,
+        };
+    }
+    let loc = n.loc(ast);
+    let offset = |position: i32| u32::try_from(position).unwrap_or(0);
+    Span {
+        file: u32::try_from(file).map_or(FileId::COMPILER, FileId),
+        start: offset(loc.pos()),
+        end: offset(loc.end()),
+    }
+}
+
+/// The message of the internal error that `ast` latched, for a test of a
+/// latching read; `None` when it latched none (or a limit).
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn failure_message(ast: &Ast) -> Option<String> {
+    match ast.budget().failure()? {
+        submilli_tsc_core::failure::Fatal::Internal(error) => Some(error.message().to_string()),
+        submilli_tsc_core::failure::Fatal::Limit(_) => None,
+    }
+}
+
 /// `Ast::for_tests`: a production `Ast` draws its keys (`Ast::new`).
 #[cfg(any(test, feature = "test-support"))]
 impl Default for Ast {
@@ -1521,17 +1651,20 @@ fn file_block(ast: &Ast, file: usize) -> Option<&FileBlock> {
 // the slot handle (or nil for slot 0), so `Node::new` needs no load from a
 // per-slot table. A store with alias slots reads the record of the id.
 #[inline]
-fn block_resolve_slot(b: &FileBlock, file: usize, index: usize) -> Node {
+fn block_resolve_slot(ast: &Ast, b: &FileBlock, file: usize, index: usize) -> Node {
     if !b.file.facts.alias_free {
         return record_resolve(file, index, &b.records);
     }
-    // Slot 0 always resolves to nil (its record never changes).
-    let n = if index == NIL_SLOT as usize {
-        Node::NIL
-    } else {
-        handle(file, index as u32)
+    // Slot 0 always resolves to nil (its record never changes). An alias-free
+    // store resolves every other slot to its own handle (`StoreFacts`).
+    let n = match u32::try_from(index) {
+        Ok(NIL_SLOT) | Err(_) => Node::NIL,
+        Ok(index) => handle(file, index),
     };
-    debug_assert_eq!(n, record_resolve(file, index, &b.records));
+    ast.debug_ensure(
+        || n == record_resolve(file, index, &b.records),
+        "an alias-free store resolves a slot to another node",
+    );
     n
 }
 
@@ -1540,10 +1673,32 @@ const fn handle(file: usize, index: u32) -> Node {
     Node(((file as u64) << 32) | (index as u64 + 1))
 }
 
-/// Slot index of a store handle.
+/// The slot word of a store handle: its low half less one, `u32::MAX` for
+/// the nil handle (no slot has it: a store's slots end below
+/// `FOREIGN_PARENT`).
 #[inline]
-fn slot_index(n: Node) -> usize {
-    ((n.0 & 0xffff_ffff) - 1) as usize
+const fn slot_word(n: Node) -> u32 {
+    low_word(n.0).wrapping_sub(1)
+}
+
+/// Slot index of a store handle (`slot_word`).
+#[inline]
+const fn slot_index(n: Node) -> usize {
+    slot_word(n) as usize
+}
+
+/// The low half of `word`.
+#[inline]
+const fn low_word(word: u64) -> u32 {
+    let [b0, b1, b2, b3, _, _, _, _] = word.to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3])
+}
+
+/// The high half of `word`.
+#[inline]
+const fn high_word(word: u64) -> u32 {
+    let [_, _, _, _, b4, b5, b6, b7] = word.to_le_bytes();
+    u32::from_le_bytes([b4, b5, b6, b7])
 }
 
 /// The unpublished store `file` of `ast`, after a block miss (`file_block`).
@@ -1553,49 +1708,68 @@ fn unpublished_store(ast: &Ast, file: usize) -> Option<&RefCell<FileStore>> {
     ast.build.get(file)
 }
 
-/// Runs `f` on unpublished store `file`. Panics when `ast` has no such store.
-fn with_store<R>(ast: &Ast, file: usize, f: impl FnOnce(&FileStore) -> R) -> R {
-    match unpublished_store(ast, file) {
-        Some(store) => f(&store.borrow()),
-        None => panic!("file {file:#x} has no node store"),
-    }
+/// Runs `f` on unpublished store `file`. `None`, with an internal error
+/// latched, when `ast` has no such store or a writer holds it.
+fn try_with_store<R>(ast: &Ast, file: usize, f: impl FnOnce(&FileStore) -> R) -> Option<R> {
+    let Some(store) = unpublished_store(ast, file) else {
+        no_store(ast, file);
+        return None;
+    };
+    let Ok(store) = store.try_borrow() else {
+        ast.fail("a node store read while it is written");
+        return None;
+    };
+    Some(f(&store))
 }
 
-/// Runs `f` on unpublished store `file`, to write it. Panics when `file` is
-/// published or `ast` has no such store.
-fn with_store_mut<R>(ast: &Ast, file: usize, f: impl FnOnce(&mut FileStore) -> R) -> R {
+/// Runs `f` on unpublished store `file`, to write it. `None`, with an
+/// internal error latched, when `file` is published, `ast` has no such
+/// store or another reader holds it.
+fn with_store_mut<R>(ast: &Ast, file: usize, f: impl FnOnce(&mut FileStore) -> R) -> Option<R> {
     // PERF: query Q8. No publish check: a published file has no store here.
-    match unpublished_store(ast, file) {
-        Some(store) => f(&mut store.borrow_mut()),
-        None => no_store_to_write(ast, file),
-    }
+    let Some(store) = unpublished_store(ast, file) else {
+        no_store(ast, file);
+        return None;
+    };
+    let Ok(mut store) = store.try_borrow_mut() else {
+        ast.fail("a node store written while it is read");
+        return None;
+    };
+    Some(f(&mut store))
 }
 
-/// The panic of `with_store_mut`.
+/// Latches the internal error of a store access to `file`, which has no store.
 #[cold]
 #[inline(never)]
-fn no_store_to_write(ast: &Ast, file: usize) -> ! {
-    assert!(
-        !is_published(ast, file),
-        "cannot change the node store of published file {file:#x}"
-    );
-    panic!("file {file:#x} has no node store")
+fn no_store(ast: &Ast, file: usize) {
+    if is_published(ast, file) {
+        ast.fail(format!(
+            "the node store of published file {file:#x} is gone"
+        ));
+    } else {
+        ast.fail(format!("file {file:#x} has no node store"));
+    }
 }
 
 /// Runs `f` on the store and the slot index of the node slot of a store
-/// handle, to write its record. Panics on a frozen store. Data writes go
-/// through `replace_store_node_data`, which keeps the U1, U4 and R2-5 build
-/// entries of the slot.
-fn with_slot_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut FileStore, usize) -> R) -> R {
+/// handle, to write its record. `None`, with an internal error latched, on a
+/// frozen store or a handle that names no node slot. Data writes go through
+/// `replace_store_node_data`, which keeps the U1, U4 and R2-5 build entries
+/// of the slot.
+fn with_slot_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut FileStore, usize) -> R) -> Option<R> {
     with_store_mut(ast, n.file_index(), |s| {
-        assert!(!s.frozen, "cannot mutate a node of a finished file");
         let index = slot_index(n);
-        assert!(
-            s.records[index].is_node(),
-            "store handle does not name a node slot"
-        );
-        f(s, index)
+        if s.frozen {
+            ast.fail("a node of a finished file written");
+            return None;
+        }
+        if !s.records.get(index).is_some_and(NodeRecord::is_node) {
+            ast.fail("a store handle that names no node slot written");
+            return None;
+        }
+        Some(f(s, index))
     })
+    .flatten()
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1604,7 +1778,9 @@ fn with_slot_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut FileStore, usize) ->
 
 /// Makes the store of the next parsed file and returns its file id. Ids
 /// follow parse order. The store owns its astdata nodes (`OwnedAst`).
-pub fn new_file_store(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> usize {
+/// `None`, with an internal error latched, past the last file id
+/// (`FILE_ID_LIMIT`).
+pub fn new_file_store(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> Option<usize> {
     let is_declaration_file = crate::frontend::tspath::is_declaration_file_name(file_name);
     let mut store = FileStore::new(
         ast.names.intern(file_name),
@@ -1612,10 +1788,11 @@ pub fn new_file_store(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> 
         text.into(),
     );
     store.idents = ast.build.idents.take();
-    match ast.build.push(store) {
-        Some(file) => file,
-        None => panic!("too many file ids"),
+    let file = ast.build.push(store);
+    if file.is_none() {
+        ast.fail("too many file ids");
     }
+    file
 }
 
 /// Text bytes per slot that a new store reserves for (`FileStore::new`).
@@ -1639,7 +1816,11 @@ impl FileStore {
         } else {
             SOURCE_TEXT_BYTES_PER_SLOT
         };
-        let slots = text.len() / bytes_per_slot + 1;
+        let slots = text
+            .len()
+            .checked_div(bytes_per_slot)
+            .unwrap_or_default()
+            .saturating_add(1);
         let mut records = Vec::with_capacity(slots);
         records.push(NodeRecord::target(Node::NIL));
         let mut kinds = Vec::with_capacity(slots);
@@ -1663,8 +1844,10 @@ impl FileStore {
     /// The Go `ModifiersToFlags` bits of modifier list field `m` of node data
     /// of this store.
     fn modifier_list_bits(&self, m: crate::astdata::ModifierList) -> u32 {
-        self.owned.lists[m.list.index()]
-            .flags
+        self.owned
+            .lists
+            .get(m.list.index())
+            .and_then(|list| list.flags)
             .map_or(0, |flags| flags.0)
     }
 
@@ -1691,18 +1874,19 @@ impl FileStore {
 
     /// The record, kind, kids and link vectors have one entry per slot.
     #[inline]
-    fn debug_assert_build_columns(&self) {
+    fn has_build_columns(&self) -> bool {
         let slots = self.records.len();
-        debug_assert_eq!(self.kinds.len(), slots);
-        debug_assert_eq!(self.kids.len(), slots);
-        debug_assert_eq!(self.build_links.len(), slots);
-        debug_assert_eq!(self.owned.cell_of.len(), slots);
+        self.kinds.len() == slots
+            && self.kids.len() == slots
+            && self.build_links.len() == slots
+            && self.owned.cell_of.len() == slots
     }
 
     /// R2-5: frees the chain of slot `index` (no chain holds its old
     /// children then) and makes the chain of `index` unknown.
-    fn unlink_children(&mut self, index: usize) {
-        unlink_children(&mut self.build_links, index);
+    #[must_use]
+    fn unlink_children(&mut self, index: usize) -> bool {
+        unlink_children(&mut self.build_links, index)
     }
 
     /// R2-5: appends slot `child` to the chain of slot `parent`, whose last
@@ -1714,64 +1898,97 @@ impl FileStore {
     }
 
     /// Go `node.Parent = parent` on slot `index`, with `stored` the stored
-    /// form of the parent (`NodeHeader::stored_parent`).
+    /// form of the parent (`NodeHeader::stored_parent`). False, with nothing
+    /// written, when the parent codes are used up (`FOREIGN_PARENT`) or the
+    /// slot is past the records; in a debug build also when the stored
+    /// parent does not read back. The writer latches an internal error.
     #[inline]
-    fn set_slot_parent(&mut self, index: usize, stored: Node) {
+    fn set_slot_parent(&mut self, index: usize, stored: Node) -> bool {
+        if index >= self.records.len() {
+            return false;
+        }
         let code = if stored.file_index() == LOCAL_STORE || stored.is_nil() {
             local_parent_code(stored)
         } else {
             self.foreign_parent_code(stored)
         };
-        self.records[index].set_parent_code(code);
-        debug_assert_eq!(
-            self.slot_stored_parent(index),
-            stored,
-            "stored parent of slot {index}"
-        );
+        let (Some(code), Some(record)) = (code, self.records.get_mut(index)) else {
+            return false;
+        };
+        record.set_parent_code(code);
+        !cfg!(debug_assertions) || self.slot_stored_parent(index) == stored
     }
 
     /// The `ParentCode` of `parent`, a parent in another store: a new entry
-    /// of `foreign_parents`.
+    /// of `foreign_parents`. `None` when the codes are used up.
     #[cold]
     #[inline(never)]
-    fn foreign_parent_code(&mut self, parent: Node) -> ParentCode {
-        let index = ParentCode::try_from(self.foreign_parents.len()).expect("foreign parents");
-        assert!(index < FOREIGN_PARENT, "too many foreign parents");
+    fn foreign_parent_code(&mut self, parent: Node) -> Option<ParentCode> {
+        let index = ParentCode::try_from(self.foreign_parents.len())
+            .ok()
+            .filter(|index| *index < FOREIGN_PARENT)?;
         self.foreign_parents.push(parent);
-        FOREIGN_PARENT | index
+        Some(FOREIGN_PARENT | index)
     }
 
     /// The stored parent of node slot `index` (`NodeHeader::stored_parent`):
-    /// nil, a `LOCAL_STORE` handle or a node of another store.
+    /// nil, a `LOCAL_STORE` handle or a node of another store. Nil past the
+    /// records.
     fn slot_stored_parent(&self, index: usize) -> Node {
-        let code = self.records[index].parent_code();
+        let Some(record) = self.records.get(index) else {
+            return Node::NIL;
+        };
+        let code = record.parent_code();
         if code & FOREIGN_PARENT != 0 {
-            self.foreign_parents[(code & !FOREIGN_PARENT) as usize]
-        } else if code == 0 {
-            Node::NIL
+            self.foreign_parents
+                .get((code & !FOREIGN_PARENT) as usize)
+                .copied()
+                .unwrap_or_default()
         } else {
-            handle(LOCAL_STORE, code - 1)
+            match code.checked_sub(1) {
+                None => Node::NIL,
+                Some(slot) => handle(LOCAL_STORE, slot),
+            }
         }
     }
 
     /// Go `node.Loc = loc` on slot `index`.
     #[inline]
     fn set_slot_loc(&mut self, index: usize, loc: TextRange) {
-        self.records[index].set_loc(loc);
+        if let Some(record) = self.records.get_mut(index) {
+            record.set_loc(loc);
+        }
     }
 
-    /// Go `node.Flags = flags` on slot `index`.
+    /// Go `node.Flags = flags` on slot `index`. False, with nothing written,
+    /// for flags in the record bits (`NodeRecord::fits_record`).
     #[inline]
-    fn set_slot_flags(&mut self, index: usize, flags: NodeFlags) {
+    fn set_slot_flags(&mut self, index: usize, flags: NodeFlags) -> bool {
+        if !NodeRecord::fits_record(flags) {
+            return false;
+        }
         self.build_facts.flags(flags);
-        self.records[index].set_flags(flags);
+        if let Some(record) = self.records.get_mut(index) {
+            record.set_flags(flags);
+        }
+        true
     }
 
     /// The header of slot `index` of this store, which has id `file`, as the
-    /// node reads see it.
+    /// node reads see it. `None` past the records.
     #[inline]
-    fn slot_header(&self, file: usize, index: usize) -> NodeHeader {
-        self.records[index].header(self.kinds[index], file, &self.foreign_parents)
+    fn slot_header(&self, file: usize, index: usize) -> Option<NodeHeader> {
+        let record = self.records.get(index)?;
+        Some(record.header(self.kind(index), file, &self.foreign_parents))
+    }
+
+    /// Go `node.Kind` of slot `index`; `Unknown` past the slots.
+    #[inline]
+    fn kind(&self, index: usize) -> SyntaxKind {
+        self.kinds
+            .get(index)
+            .copied()
+            .unwrap_or(SyntaxKind::Unknown)
     }
 
     /// `record_resolve` of slot `index` of this store, which has id `file`.
@@ -1783,7 +2000,9 @@ impl FileStore {
     /// U1 (a) (d): the name of slot `index` (`store_identifier_name`).
     #[inline]
     fn slot_text_name_of(&self, index: usize) -> Name {
-        self.kids[index].text_name(self.kinds[index])
+        self.kids
+            .get(index)
+            .map_or_else(Name::default, |kids| kids.text_name(self.kind(index)))
     }
 }
 
@@ -1883,13 +2102,21 @@ impl IdentKey {
     #[inline]
     fn new(t: &[u8]) -> Self {
         let n = t.len();
-        let (a, b, c) = if n >= 8 {
-            let c = if n >= 16 { le_u64(&t[8..16]) } else { 0 };
-            (le_u64(&t[..8]), le_u64(&t[n - 8..]), c)
-        } else if n >= 4 {
-            (le_u32(&t[..4]) | le_u32(&t[n - 4..]) << 32, 0, 0)
-        } else if n > 0 {
-            let a = u64::from(t[0]) | u64::from(t[n / 2]) << 8 | u64::from(t[n - 1]) << 16;
+        let (a, b, c) = if let (Some(first), Some(last)) =
+            (t.first_chunk::<8>(), t.last_chunk::<8>())
+        {
+            let c = t
+                .get(8..)
+                .and_then(<[u8]>::first_chunk::<8>)
+                .map_or(0, |c| u64::from_le_bytes(*c));
+            (u64::from_le_bytes(*first), u64::from_le_bytes(*last), c)
+        } else if let (Some(first), Some(last)) = (t.first_chunk::<4>(), t.last_chunk::<4>()) {
+            let a =
+                u64::from(u32::from_le_bytes(*first)) | u64::from(u32::from_le_bytes(*last)) << 32;
+            (a, 0, 0)
+        } else if let (Some(first), Some(middle), Some(last)) = (t.first(), t.get(n / 2), t.last())
+        {
+            let a = u64::from(*first) | u64::from(*middle) << 8 | u64::from(*last) << 16;
             (a, 0, 0)
         } else {
             (0, 0, 0)
@@ -1898,7 +2125,9 @@ impl IdentKey {
             a,
             b,
             c,
-            len: u32::try_from(n).expect("identifier length"),
+            // A text is at most `MAX_SOURCE_TEXT_BYTES` long; a longer key
+            // still compares its whole text (`IdentEntry::holds`).
+            len: u32::try_from(n).unwrap_or(u32::MAX),
         }
     }
 
@@ -1908,18 +2137,6 @@ impl IdentKey {
         (self.a ^ self.b.rotate_left(21) ^ self.c.rotate_left(42) ^ u64::from(self.len) << 56)
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
     }
-}
-
-/// The 8 bytes `b` as a little-endian number.
-#[inline]
-fn le_u64(b: &[u8]) -> u64 {
-    u64::from_le_bytes(b.try_into().expect("8 bytes"))
-}
-
-/// The 4 bytes `b` as a little-endian number.
-#[inline]
-fn le_u32(b: &[u8]) -> u64 {
-    u64::from(u32::from_le_bytes(b.try_into().expect("4 bytes")))
 }
 
 /// One `IdentNames` entry (32 bytes): the key of a text, its `Name::id` (0
@@ -2015,7 +2232,7 @@ impl IdentNames {
         key: IdentKey,
         text: &str,
     ) -> Option<(Name, bool)> {
-        let set = self.sets.get_mut((key.set_hash() >> self.shift) as usize)?;
+        let set = self.sets.get_mut(set_index(key, self.shift))?;
         let [first, second] = &mut set.0;
         if first.holds(names, key, text) {
             return Some(first.value());
@@ -2031,8 +2248,10 @@ impl IdentNames {
     /// the whole text: no text compare.
     #[inline]
     fn find_whole(&mut self, key: IdentKey) -> Option<(Name, bool)> {
-        debug_assert!(key.len <= IdentKey::WHOLE);
-        let set = self.sets.get_mut((key.set_hash() >> self.shift) as usize)?;
+        if key.len > IdentKey::WHOLE {
+            return None;
+        }
+        let set = self.sets.get_mut(set_index(key, self.shift))?;
         let [first, second] = &mut set.0;
         if first.holds_key(key) {
             return Some(first.value());
@@ -2050,10 +2269,10 @@ impl IdentNames {
         if id == 0 {
             return;
         }
-        if self.inserts >= 2 * self.sets.len() && self.sets.len() < IDENT_MAX_SETS {
+        if self.inserts >= self.sets.len().saturating_mul(2) && self.sets.len() < IDENT_MAX_SETS {
             self.grow();
         }
-        self.inserts += 1;
+        self.inserts = self.inserts.saturating_add(1);
         let entry = IdentEntry {
             a: key.a,
             b: key.b,
@@ -2061,9 +2280,9 @@ impl IdentNames {
             len_keyword: key.len | if keyword { IDENT_KEYWORD } else { 0 },
             id,
         };
-        let set = &mut self.sets[(key.set_hash() >> self.shift) as usize].0;
-        set[1] = set[0];
-        set[0] = entry;
+        if let Some(set) = self.sets.get_mut(set_index(key, self.shift)) {
+            set.0 = [entry, set.0[0]];
+        }
     }
 
     /// Doubles the sets (the first table: `IDENT_FIRST_SETS`) and puts the
@@ -2071,50 +2290,85 @@ impl IdentNames {
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
-        let len = (2 * self.sets.len()).max(IDENT_FIRST_SETS);
+        let len = self
+            .sets
+            .len()
+            .saturating_mul(2)
+            .max(IDENT_FIRST_SETS)
+            .min(IDENT_MAX_SETS);
         let old = std::mem::replace(&mut self.sets, vec![IdentSet::default(); len]);
-        self.shift = 64 - len.trailing_zeros();
+        // `len` is a power of two from `IDENT_FIRST_SETS` to `IDENT_MAX_SETS`.
+        self.shift = 64u32.saturating_sub(len.trailing_zeros());
         self.inserts = 0;
-        for way in [1, 0] {
-            for set in &old {
-                let entry = set.0[way];
-                if entry.id != 0 {
-                    let new = &mut self.sets[(entry.key().set_hash() >> self.shift) as usize].0;
-                    new[1] = new[0];
-                    new[0] = entry;
-                }
+        // The less recently used entries first, so the more recent ones end
+        // first in their new sets.
+        for entry in old
+            .iter()
+            .map(|set| set.0[1])
+            .chain(old.iter().map(|set| set.0[0]))
+        {
+            if entry.id != 0
+                && let Some(new) = self.sets.get_mut(set_index(entry.key(), self.shift))
+            {
+                new.0 = [entry, new.0[0]];
             }
         }
     }
 }
 
-/// `FileStore::unlink_children` on the link column `links`.
-fn unlink_children(links: &mut [SlotLinks], index: usize) {
-    let mut child = std::mem::replace(&mut links[index].first_child, LINK_NONE);
-    if child == LINK_NONE {
-        return;
-    }
-    while child != LINK_END {
-        let entry = &mut links[child as usize];
-        child = std::mem::replace(&mut entry.next_sibling, LINK_NONE);
-        debug_assert_ne!(child, LINK_NONE, "R2-5 chain without an end");
-    }
+/// The `IdentNames` set of `key` in a table whose `shift` is `shift`: past
+/// the sets (`get` gives `None`) when the table has none.
+#[inline]
+fn set_index(key: IdentKey, shift: u32) -> usize {
+    key.set_hash()
+        .checked_shr(shift)
+        .and_then(|index| usize::try_from(index).ok())
+        .unwrap_or(usize::MAX)
 }
 
-/// `FileStore::link_child` on the link column `links`.
+/// `FileStore::unlink_children` on the link column `links`. False when the
+/// chain does not end (a link past the column, `LINK_NONE` included): the
+/// writer latches an internal error.
+#[must_use]
+fn unlink_children(links: &mut [SlotLinks], index: usize) -> bool {
+    let Some(entry) = links.get_mut(index) else {
+        return false;
+    };
+    let mut child = std::mem::replace(&mut entry.first_child, LINK_NONE);
+    if child == LINK_NONE {
+        return true;
+    }
+    while child != LINK_END {
+        let Some(entry) = links.get_mut(child as usize) else {
+            return false;
+        };
+        child = std::mem::replace(&mut entry.next_sibling, LINK_NONE);
+    }
+    true
+}
+
+/// `FileStore::link_child` on the link column `links`. False, with nothing
+/// written, also for a slot past the column: the chain stays unknown.
 #[inline]
 fn link_child(links: &mut [SlotLinks], parent: usize, last: &mut u32, child: usize) -> bool {
-    if links[child].next_sibling != LINK_NONE {
+    let (Ok(child_word), true) = (u32::try_from(child), parent < links.len()) else {
         return false;
+    };
+    match links.get_mut(child) {
+        Some(entry) if entry.next_sibling == LINK_NONE => entry.next_sibling = LINK_END,
+        _ => return false,
     }
-    links[child].next_sibling = LINK_END;
-    let child = child as u32;
-    if *last == LINK_END {
-        links[parent].first_child = child;
+    let previous = if *last == LINK_END {
+        links.get_mut(parent).map(|entry| &mut entry.first_child)
     } else {
-        links[*last as usize].next_sibling = child;
+        links
+            .get_mut(*last as usize)
+            .map(|entry| &mut entry.next_sibling)
+    };
+    if let Some(previous) = previous {
+        *previous = child_word;
     }
-    *last = child;
+    *last = child_word;
     true
 }
 
@@ -2181,7 +2435,7 @@ impl OwnedAst {
         cell_of.push(NO_CELL);
         // astshrink1: about one list per 6 nodes (the census of astchunks0),
         // so the table of a large file does not grow through many copies.
-        let mut lists = Vec::with_capacity(slots / 6 + 1);
+        let mut lists = Vec::with_capacity((slots / 6).saturating_add(1));
         // Entry `NIL_LIST_INDEX`: the Go `nil` of a required list field.
         lists.push(OwnedList::new(
             nil_list_range(),
@@ -2205,13 +2459,15 @@ impl OwnedAst {
         }
     }
 
-    /// `node` while the parser runs.
+    /// `node` while the parser runs. A cell past the open chunk holds no
+    /// node: `hole_data`'s, as a cell an early seal skipped.
     #[inline]
     fn build_node(&self, cell: usize) -> NodeData<'_> {
-        match self.chunks.get(cell / OWNED_CHUNK) {
-            Some(chunk) => chunk[cell % OWNED_CHUNK].view(),
-            None => self.open[cell % OWNED_CHUNK].view(),
-        }
+        let node = match self.chunks.get(cell / OWNED_CHUNK) {
+            Some(chunk) => chunk.get(cell % OWNED_CHUNK),
+            None => self.open.get(cell % OWNED_CHUNK),
+        };
+        node.map_or(NO_NODE_DATA, BoxedData::view)
     }
 
     /// The node in cell `cell`, held apart from the store borrow. A cell of
@@ -2232,12 +2488,13 @@ impl OwnedAst {
         })
     }
 
-    /// `held`, which seals the open chunk when it has the cell.
-    fn held_mut(&mut self, cell: u32) -> HeldStoreNode {
+    /// `held`, which seals the open chunk when it has the cell. `None` for a
+    /// cell past the chunks.
+    fn held_mut(&mut self, cell: u32) -> Option<HeldStoreNode> {
         if self.flat.is_empty() && cell as usize / OWNED_CHUNK == self.chunks.len() {
             self.seal();
         }
-        self.held(cell).expect("a sealed cell")
+        self.held(cell)
     }
 
     /// Moves the open chunk to the sealed chunks.
@@ -2249,28 +2506,44 @@ impl OwnedAst {
     /// Puts `node` in the next cell and returns that cell.
     // PERF: lsshells M3f. A plain push into the open chunk; M3c tested
     // `Arc::get_mut` (an atomic compare-exchange) per node.
+    /// `None`, with nothing put in, past the cells (`owned_cell`) or after
+    /// the parse (`finish`): the writer latches an internal error.
     #[inline]
-    fn push(&mut self, node: BoxedData) -> u32 {
-        debug_assert!(self.flat.is_empty(), "a node pushed after the parse");
+    fn push(&mut self, node: BoxedData) -> Option<u32> {
+        if !self.flat.is_empty() {
+            return None;
+        }
         if self.open.len() == OWNED_CHUNK {
             self.seal();
         } else if self.open.capacity() == 0 {
             self.open.reserve_exact(OWNED_CHUNK);
         }
+        let cell = owned_cell(self.chunks.len(), self.open.len())?;
         self.open.push(node);
-        owned_cell(self.chunks.len(), self.open.len() - 1)
+        Some(cell)
     }
 
     /// Moves every cell into `flat` (end of the parse). A sealed chunk that
     /// a held read still shares is copied.
     fn finish(&mut self) {
         let chunks = std::mem::take(&mut self.chunks);
-        let mut flat = Vec::with_capacity(chunks.len() * OWNED_CHUNK + self.open.len());
+        let mut flat = Vec::with_capacity(
+            chunks
+                .len()
+                .saturating_mul(OWNED_CHUNK)
+                .saturating_add(self.open.len()),
+        );
         for chunk in chunks {
             let mut cells = Rc::try_unwrap(chunk).unwrap_or_else(|chunk| (*chunk).clone());
             flat.append(&mut cells);
             // An early seal (`held_mut`) leaves the rest of its chunk unused.
-            flat.resize_with(flat.len().next_multiple_of(OWNED_CHUNK), hole_data);
+            // `owned_cell` keeps every cell below `u32::MAX`, so the next
+            // multiple is there.
+            let end = flat
+                .len()
+                .checked_next_multiple_of(OWNED_CHUNK)
+                .unwrap_or(flat.len());
+            flat.resize_with(end, hole_data);
         }
         flat.append(&mut self.open);
         self.open = Vec::new();
@@ -2294,13 +2567,22 @@ impl OwnedAst {
             .collect()
     }
 
-    /// Adds list `list` and returns its handle in store `file`.
-    fn push_list(&mut self, file: usize, list: OwnedList) -> StoreList {
-        let key = u32::try_from(self.lists.len()).expect("too many lists in one store");
+    /// Adds list `list` and returns its handle in store `file`. `None`, with
+    /// nothing added, past the list keys: the writer latches an internal
+    /// error.
+    fn push_list(&mut self, file: usize, list: OwnedList) -> Option<StoreList> {
+        let key = u32::try_from(self.lists.len()).ok()?;
+        let file = u32::try_from(file).ok()?;
+        let sel = list.sel;
         self.lists.push(list);
-        StoreList::of(file, key, &self.lists)
+        Some(StoreList { file, key, sel })
     }
 }
+
+/// The node data that a read of a slot or cell with no node gets after its
+/// reader latched an internal error: a token's, which has no field, so every
+/// field read of it gives the neutral value too.
+pub(crate) const NO_NODE_DATA: NodeData<'static> = NodeData::Token(&crate::astdata::TokenData);
 
 /// The data in a cell that an early seal skipped (`OwnedAst::finish`). No
 /// slot names it. Its data box has no size, so it allocates nothing.
@@ -2308,14 +2590,14 @@ fn hole_data() -> BoxedData {
     BoxedData::Token(Box::new(crate::astdata::TokenData))
 }
 
-/// The cell of node `index` of chunk `chunk` (`OwnedAst::chunks`).
-fn owned_cell(chunk: usize, index: usize) -> u32 {
-    let cell = chunk
+/// The cell of node `index` of chunk `chunk` (`OwnedAst::chunks`). `None`
+/// past the cells: `NO_CELL` is no cell.
+fn owned_cell(chunk: usize, index: usize) -> Option<u32> {
+    chunk
         .checked_mul(OWNED_CHUNK)
-        .and_then(|first| u32::try_from(first + index).ok())
-        .expect("too many owned nodes in one store");
-    assert_ne!(cell, NO_CELL, "too many owned nodes in one store");
-    cell
+        .and_then(|first| first.checked_add(index))
+        .and_then(|cell| u32::try_from(cell).ok())
+        .filter(|cell| *cell != NO_CELL)
 }
 
 /// A list of a store: Go `*NodeList`. The store's list table
@@ -2365,11 +2647,11 @@ impl OwnedList {
         &self.nodes
     }
 
-    /// Go `modifiers.ModifierFlags` of a modifier list. Panics on a node
+    /// Go `modifiers.ModifierFlags` of a modifier list; `None` for a node
     /// list.
     #[must_use]
-    pub fn modifier_flags(&self) -> ModifierFlags {
-        ModifierFlags(self.flags.expect("a modifier list").0)
+    pub fn modifier_flags(&self) -> Option<ModifierFlags> {
+        self.flags.map(|flags| ModifierFlags(flags.0))
     }
 
     /// The address of the list, for Go pointer compares and keys
@@ -2420,25 +2702,22 @@ impl StoreList {
         bits | (len << Self::LEN_SHIFT)
     }
 
-    /// The handle of entry `key` of list table `lists` of store `file`.
-    #[inline]
-    fn of(file: usize, key: u32, lists: &[OwnedList]) -> Self {
-        Self {
-            file: file as u32,
-            key,
-            sel: lists[key as usize].sel,
-        }
-    }
-
     /// The handle of list field `list` of node data of store `file`, whose
-    /// list table is `lists`.
+    /// list table is `lists`. `None` for an entry past the table, which the
+    /// store's node data never names (`OwnedAst::push_list`): the reader
+    /// latches an internal error.
     #[inline]
     pub(crate) fn in_table(
         file: usize,
         lists: &[OwnedList],
         list: &crate::astdata::NodeList,
-    ) -> Self {
-        Self::of(file, list.index() as u32, lists)
+    ) -> Option<Self> {
+        let index = list.index();
+        Some(Self {
+            file: u32::try_from(file).ok()?,
+            key: u32::try_from(index).ok()?,
+            sel: lists.get(index)?.sel,
+        })
     }
 
     /// The store id of the list.
@@ -2477,7 +2756,7 @@ impl StoreList {
     #[cold]
     #[inline(never)]
     fn long_len(self, ast: &Ast) -> usize {
-        with_store_list(ast, self, |l| l.ids().len())
+        with_store_list(ast, self, |l| l.ids().len()).unwrap_or_default()
     }
 
     /// True when the list has no nodes.
@@ -2490,14 +2769,25 @@ impl StoreList {
 
 /// `read` on list `list`: an entry of the table of a published file, or of an
 /// unpublished store (borrowed while `read` runs, so `read` must not change
-/// that store).
+/// that store). `None`, with an internal error latched, when the list is not
+/// in its table.
 #[inline]
-pub fn with_store_list<R>(ast: &Ast, list: StoreList, read: impl FnOnce(&OwnedList) -> R) -> R {
+pub fn with_store_list<R>(
+    ast: &Ast,
+    list: StoreList,
+    read: impl FnOnce(&OwnedList) -> R,
+) -> Option<R> {
     let file = list.file();
-    match file_block(ast, file) {
-        Some(block) => read(&block.file.lists[list.key as usize]),
-        None => with_store(ast, file, |s| read(&s.owned.lists[list.key as usize])),
+    let found = match file_block(ast, file) {
+        Some(block) => block.file.lists.get(list.key as usize).map(read),
+        None => try_with_store(ast, file, |s| {
+            s.owned.lists.get(list.key as usize).map(read)
+        })?,
+    };
+    if found.is_none() {
+        ast.fail("a store list past its table");
     }
+    found
 }
 
 /// List `list` when its file is published, else `None`.
@@ -2510,14 +2800,23 @@ pub(crate) fn published_list(ast: &Ast, list: StoreList) -> Option<&OwnedList> {
 }
 
 /// The `NodeList` handle of list field `l` of the node data of store node `n`.
+/// Nil, with an internal error latched, for a list past its table.
 #[must_use]
 pub fn store_data_list(ast: &Ast, n: Node, l: crate::astdata::NodeList) -> NodeList {
     let file = n.file_index();
     let list = match file_block(ast, file) {
         Some(block) => StoreList::in_table(file, &block.file.lists, &l),
-        None => with_store(ast, file, |s| StoreList::in_table(file, &s.owned.lists, &l)),
+        None => {
+            try_with_store(ast, file, |s| StoreList::in_table(file, &s.owned.lists, &l)).flatten()
+        }
     };
-    NodeList::store(list)
+    match list {
+        Some(list) => NodeList::store(list),
+        None => {
+            ast.fail("a store list past its table");
+            NodeList::NIL
+        }
+    }
 }
 
 /// A new list of unpublished store `file`: `range`, no nodes, and the astdata
@@ -2528,11 +2827,15 @@ pub fn new_store_missing_list(
     ast: &Ast,
     file: usize,
     range: crate::astdata::text::TextRange,
-) -> StoreList {
-    with_store_mut(ast, file, |s| {
+) -> Option<StoreList> {
+    let list = with_store_mut(ast, file, |s| {
         s.owned
             .push_list(file, OwnedList::new(range, Box::default(), true, None))
-    })
+    })?;
+    if list.is_none() {
+        ast.fail("too many lists in one store");
+    }
+    list
 }
 
 /// The node data of a slot of an unpublished store, held apart from the store,
@@ -2550,7 +2853,7 @@ impl HeldStoreNode {
     pub fn data(&self) -> NodeData<'_> {
         match self {
             Self::Shared(node) => *node,
-            Self::Owned { chunk, index } => chunk[*index].view(),
+            Self::Owned { chunk, index } => chunk.get(*index).map_or(NO_NODE_DATA, BoxedData::view),
         }
     }
 }
@@ -2558,88 +2861,115 @@ impl HeldStoreNode {
 /// `read` on the node data of unpublished store node `n`, with the store
 /// borrowed while `read` runs. `read` must not change the store of `n` (a field
 /// read); `held_store_node` gives a node that a reader that makes nodes can
-/// hold. Panics for a node with no store.
+/// hold. For a handle that names no node of an unpublished store, `read` gets
+/// `NO_NODE_DATA` with an internal error latched.
 pub fn with_scoped_store_node<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
     let (file, index) = (n.file_index(), slot_index(n));
-    match unpublished_store(ast, file) {
-        Some(store) => read(store.borrow().slot_ast_node(index)),
-        None => panic!("node {n:?} is not synthetic and has no store"),
+    let store = unpublished_store(ast, file).and_then(|store| store.try_borrow().ok());
+    match store.as_ref().and_then(|store| store.slot_ast_node(index)) {
+        Some(data) => read(data),
+        None => {
+            no_node_read(ast, n);
+            read(NO_NODE_DATA)
+        }
+    }
+}
+
+/// Latches the internal error of a node data read of `n`, which names no
+/// node of the `Ast`.
+#[cold]
+#[inline(never)]
+pub(crate) fn no_node_read(ast: &Ast, n: Node) {
+    if n.is_nil() {
+        ast.fail("nil node dereference");
+    } else {
+        ast.fail(format!("node {n:?} is not synthetic and has no store"));
     }
 }
 
 /// The node data of unpublished store node `n` held apart from its store
 /// (`HeldStoreNode`), so the reader can make and change nodes of that store.
+/// `NO_NODE_DATA`, with an internal error latched, for a handle that names no
+/// node of an unpublished store.
 #[must_use]
 pub fn held_store_node(ast: &Ast, n: Node) -> HeldStoreNode {
     let index = slot_index(n);
     // A held read inside a scoped read of the same store (a shared borrow)
     // cannot seal the open chunk, so it clones the node.
-    match unpublished_store(ast, n.file_index()) {
-        Some(store) => match store.try_borrow_mut() {
+    let held =
+        unpublished_store(ast, n.file_index()).and_then(|store| match store.try_borrow_mut() {
             Ok(mut s) => s.held_slot_node_mut(index),
-            Err(_) => store.borrow().held_slot_node(index),
-        },
-        None => panic!("node {n:?} is not synthetic and has no store"),
-    }
+            Err(_) => store.try_borrow().ok()?.held_slot_node(index),
+        });
+    held.unwrap_or_else(|| {
+        no_node_read(ast, n);
+        HeldStoreNode::Shared(NO_NODE_DATA)
+    })
 }
 
 /// The list field that `sel` finds in the data of unpublished store node `n`:
 /// `None` when the data has no such field, `Some(None)` when the field is Go
-/// `nil`.
+/// `nil`. `None`, with an internal error latched, for a handle that names no
+/// node of an unpublished store.
 #[must_use]
 pub fn scoped_store_list_of(ast: &Ast, n: Node, sel: ListSel) -> Option<Option<StoreList>> {
     let (file, index) = (n.file_index(), slot_index(n));
-    match unpublished_store(ast, file) {
-        Some(store) => store.borrow().pick_list(file, index, sel),
-        None => panic!("node {n:?} is not synthetic and has no store"),
+    let store = unpublished_store(ast, file).and_then(|store| store.try_borrow().ok());
+    let Some(data) = store.as_ref().and_then(|store| store.slot_ast_node(index)) else {
+        no_node_read(ast, n);
+        return None;
+    };
+    let found = sel(data)?;
+    let Some(list) = found else {
+        return Some(None);
+    };
+    let picked = store
+        .as_ref()
+        .and_then(|store| StoreList::in_table(file, &store.owned.lists, list.nodes()));
+    if picked.is_none() {
+        ast.fail("a store list past its table");
     }
+    Some(picked)
 }
 
 impl FileStore {
-    /// The list field that `sel` finds in the data of slot `index` of this
-    /// store, store `file` (`scoped_store_list_of`).
-    #[inline(always)]
-    fn pick_list(&self, file: usize, index: usize, sel: ListSel) -> Option<Option<StoreList>> {
-        sel(self.slot_ast_node(index))
-            .map(|found| found.map(|l| StoreList::in_table(file, &self.owned.lists, l.nodes())))
-    }
-
-    /// The owned cell of slot `index`, `NO_CELL` for none.
+    /// The owned cell of slot `index`, `NO_CELL` for none and past the slots.
     #[inline]
     fn cell_of(&self, index: usize) -> u32 {
-        self.owned.cell_of[index]
+        self.owned.cell_of.get(index).copied().unwrap_or(NO_CELL)
     }
 
-    /// The node data of node slot `index`. Panics on the nil slot and alias
-    /// slots.
+    /// The node data of node slot `index`. `None` for the nil slot, alias
+    /// slots and an index past the slots: the reader latches.
     #[inline(always)]
-    fn slot_ast_node(&self, index: usize) -> NodeData<'_> {
+    fn slot_ast_node(&self, index: usize) -> Option<NodeData<'_>> {
         match self.cell_of(index) {
-            NO_CELL => shared_name_node(self.kinds[index]),
-            cell => self.owned.node(cell),
+            NO_CELL => shared_name_node(self.kind(index)),
+            cell => Some(self.owned.node(cell)),
         }
     }
 
     /// `slot_ast_node`, held apart from the store borrow. A node of the
     /// open chunk is cloned: this borrow is shared (see `held_store_node`).
-    fn held_slot_node(&self, index: usize) -> HeldStoreNode {
+    fn held_slot_node(&self, index: usize) -> Option<HeldStoreNode> {
         match self.cell_of(index) {
-            NO_CELL => HeldStoreNode::Shared(shared_name_node(self.kinds[index])),
-            cell => self
-                .owned
-                .held(cell)
-                .unwrap_or_else(|| HeldStoreNode::Owned {
-                    chunk: Rc::new(vec![self.owned.node(cell).to_boxed()]),
-                    index: 0,
-                }),
+            NO_CELL => shared_name_node(self.kind(index)).map(HeldStoreNode::Shared),
+            cell => Some(
+                self.owned
+                    .held(cell)
+                    .unwrap_or_else(|| HeldStoreNode::Owned {
+                        chunk: Rc::new(vec![self.owned.node(cell).to_boxed()]),
+                        index: 0,
+                    }),
+            ),
         }
     }
 
     /// `held_slot_node` with the store borrowed for a write: a node of the
     /// open chunk seals it.
-    fn held_slot_node_mut(&mut self, index: usize) -> HeldStoreNode {
+    fn held_slot_node_mut(&mut self, index: usize) -> Option<HeldStoreNode> {
         match self.cell_of(index) {
-            NO_CELL => HeldStoreNode::Shared(shared_name_node(self.kinds[index])),
+            NO_CELL => shared_name_node(self.kind(index)).map(HeldStoreNode::Shared),
             cell => self.owned.held_mut(cell),
         }
     }
@@ -2649,20 +2979,23 @@ impl FileStore {
 // Files
 // ──────────────────────────────────────────────────────────────────────
 
-/// The `LoadedFile` of published file `file`. Panics when it is not published.
+/// The `LoadedFile` of published file `file`. When it is not published, the
+/// empty `LoadedFile` of no file, with an internal error latched.
 #[inline]
 #[must_use]
 pub fn loaded_file(ast: &Ast, file: usize) -> &LoadedFile {
     match try_loaded_file(ast, file) {
         Some(loaded_file) => loaded_file,
-        None => not_published(file),
+        None => not_published(ast, file),
     }
 }
 
+/// `loaded_file` of a file that is not published.
 #[cold]
 #[inline(never)]
-fn not_published(file: usize) -> ! {
-    panic!("file {file} is not published")
+fn not_published(ast: &Ast, file: usize) -> &LoadedFile {
+    ast.fail(format!("file {file} is not published"));
+    &ast.no_file
 }
 
 /// `loaded_file`, or `None` for a store still being built, a synthetic id or
@@ -2685,7 +3018,7 @@ pub fn is_published(ast: &Ast, file: usize) -> bool {
 #[must_use]
 pub fn unpublished_file_ids(ast: &Ast) -> std::ops::Range<usize> {
     let first = ast.build.first.get();
-    first..first + ast.build.len.get()
+    first..first.saturating_add(ast.build.len.get())
 }
 
 /// True when file `file` was parsed by the ported parser.
@@ -2713,7 +3046,7 @@ pub fn file_store_file_name(ast: &Ast, file: usize) -> &str {
 pub fn file_store_name(ast: &Ast, file: usize) -> Name {
     match file_block(ast, file) {
         Some(block) => block.file.file_name,
-        None => with_store(ast, file, |s| s.file_name),
+        None => try_with_store(ast, file, |s| s.file_name).unwrap_or_default(),
     }
 }
 
@@ -2722,7 +3055,7 @@ pub fn file_store_name(ast: &Ast, file: usize) -> Name {
 pub fn file_store_text(ast: &Ast, file: usize) -> FileText {
     match file_block(ast, file) {
         Some(block) => block.file.text.clone(),
-        None => with_store(ast, file, |s| s.text.clone()),
+        None => try_with_store(ast, file, |s| s.text.clone()).unwrap_or_default(),
     }
 }
 
@@ -2744,7 +3077,7 @@ pub fn set_file_store_parse_fields(ast: &Ast, file: usize, diagnostics: Rc<[Diag
 /// Go `file.Diagnostics()` (the parse diagnostics) of an unpublished store file.
 #[must_use]
 pub fn file_store_diagnostics(ast: &Ast, file: usize) -> Rc<[Diagnostic]> {
-    with_store(ast, file, |s| Rc::clone(&s.owned.diagnostics))
+    try_with_store(ast, file, |s| Rc::clone(&s.owned.diagnostics)).unwrap_or_default()
 }
 
 /// Go `file.jsdocCache[node]` of a store file whose program is not installed
@@ -2752,7 +3085,7 @@ pub fn file_store_diagnostics(ast: &Ast, file: usize) -> Rc<[Diagnostic]> {
 /// (`NodeSlice::from_file_js_doc`).
 #[must_use]
 pub fn file_store_js_doc(ast: &Ast, file: usize, node: Node) -> Option<NodeSlice<'_>> {
-    with_store(ast, file, |s| s.owned.jsdoc.contains_key(&node))
+    try_with_store(ast, file, |s| s.owned.jsdoc.contains_key(&node))?
         .then(|| NodeSlice::from_file_js_doc(ast, file, node))
 }
 
@@ -2766,8 +3099,8 @@ pub fn with_owned_store_js_doc<R>(
     read: impl FnOnce(&[Node]) -> R,
 ) -> Option<R> {
     let store = unpublished_store(ast, file)?;
-    let store = store.borrow();
-    store.owned.jsdoc.get(&node).map(|jsdocs| read(&jsdocs[..]))
+    let store = store.try_borrow().ok()?;
+    store.owned.jsdoc.get(&node).map(|jsdocs| read(jsdocs))
 }
 
 /// Go `result.SetHasLazyJSDoc(true)` in `finishSourceFile`. The store keeps
@@ -2794,11 +3127,11 @@ pub fn resolve_file_store_js_doc(ast: &Ast, file: usize, node: Node) -> Option<N
     if let Some(jsdocs) = file_store_js_doc(ast, file, node) {
         return Some(jsdocs);
     }
-    let (parse_options, script_kind, text) = with_store(ast, file, |s| {
+    let (parse_options, script_kind, text) = try_with_store(ast, file, |s| {
         s.lazy_js_doc
             .clone()
             .map(|(parse_options, script_kind)| (parse_options, script_kind, s.text.clone()))
-    })?;
+    })??;
     let jsdocs = crate::frontend::parser::parse_js_doc_for_node(
         ast,
         &parse_options,
@@ -2827,6 +3160,16 @@ pub fn freeze_file_store(ast: &Ast, file: usize) {
     with_store_mut(ast, file, |s| s.freeze(&ast.build, &ast.names));
 }
 
+/// Latches an internal error of a store from code that reaches the names of
+/// its `Ast`, not the `Ast` (`Ast::fail`).
+#[cold]
+#[inline(never)]
+fn store_failure(names: &crate::core::Names, message: impl Into<std::borrow::Cow<'static, str>>) {
+    let _ = names
+        .budget()
+        .fail(submilli_tsc_core::failure::InternalError::new(message));
+}
+
 impl FileStore {
     /// `freeze_file_store` for this store.
     fn freeze(&mut self, build: &BuildStores, names: &crate::core::Names) {
@@ -2845,7 +3188,10 @@ impl FileStore {
     fn make_facts(&mut self, names: &crate::core::Names) {
         // `build_facts` is taken, so a second pass would write the facts of
         // an empty store (R202 review).
-        assert!(!self.facts_made, "make_facts ran twice on one store");
+        if self.facts_made {
+            store_failure(names, "make_facts ran twice on one store");
+            return;
+        }
         let built = std::mem::take(&mut self.build_facts);
         // `StoreFacts::add` of every node slot after slot 0.
         let node_records = || self.records.iter().skip(1).filter(|r| r.is_node());
@@ -2864,12 +3210,16 @@ impl FileStore {
                 }),
         };
         #[cfg(debug_assertions)]
-        self.debug_scan_facts(facts, built.counts.estimate());
+        if !self.scanned_facts_equal(facts, built.counts.estimate()) {
+            store_failure(names, "storefast1: store facts kept as slots are made");
+        }
         self.facts = facts;
         self.facts_made = true;
         self.bind_estimate = built.counts.estimate();
         #[cfg(debug_assertions)]
-        self.debug_check_kids(names);
+        if let Err(problem) = self.check_kids(names) {
+            let _ = names.budget().fail(problem);
+        }
         // R2-5: a link written after the slot was made must have gone
         // through `replace_store_node_data` or the parser's parent writes.
         // The chains are checked against Go `ForEachChild` when the binder
@@ -2886,7 +3236,7 @@ impl FileStore {
     /// storefast1, debug builds: `facts` and `estimate` (from `BuildFacts`)
     /// equal the ones of one pass over the records and kinds.
     #[cfg(debug_assertions)]
-    fn debug_scan_facts(&self, facts: StoreFacts, estimate: BindEstimate) {
+    fn scanned_facts_equal(&self, facts: StoreFacts, estimate: BindEstimate) -> bool {
         let mut scanned = StoreFacts::ONLY_NIL_SLOT;
         let mut counts = BindCounts::default();
         for (i, (record, &kind)) in self.records.iter().zip(&self.kinds).enumerate() {
@@ -2895,15 +3245,11 @@ impl FileStore {
                 scanned.add(record, kind);
             }
         }
-        assert_eq!(
-            format!("{facts:?} {estimate:?}"),
-            format!("{scanned:?} {:?}", counts.estimate()),
-            "storefast1: store facts kept as slots are made"
-        );
+        format!("{facts:?} {estimate:?}") == format!("{scanned:?} {:?}", counts.estimate())
     }
 
     /// AST node records, debug builds: checks every record and kids entry
-    /// against the node data of its slot.
+    /// against the node data of its slot, and gives the first difference.
     /// - U4: the child fields are unknown or equal the value
     ///   `store_node_children` makes from the final node data (a child
     ///   written after the slot was made must have gone through
@@ -2916,7 +3262,15 @@ impl FileStore {
     /// - U1 (b): the modifier bits equal the flags of the node's own list.
     /// - The kind fits the node data, and the `NO_NODE` bit agrees with the
     ///   node column.
-    fn debug_check_kids(&self, names: &crate::core::Names) {
+    fn check_kids(
+        &self,
+        names: &crate::core::Names,
+    ) -> Result<(), submilli_tsc_core::failure::InternalError> {
+        let fail = |what: &str, i: usize| {
+            Err(submilli_tsc_core::failure::InternalError::new(format!(
+                "{what} of slot {i} differs from the node data"
+            )))
+        };
         for (i, ((record, kids), &kind)) in self
             .records
             .iter()
@@ -2925,47 +3279,50 @@ impl FileStore {
             .enumerate()
         {
             let keyword = record.has_bit(NodeRecord::TEXT_IS_KEYWORD);
-            let node = record.is_node().then(|| self.slot_ast_node(i));
+            let node = if record.is_node() {
+                self.slot_ast_node(i)
+            } else {
+                None
+            };
             let Some(node) = node else {
-                assert_eq!(kind, SyntaxKind::Unknown, "kind of empty slot {i}");
-                assert_eq!(kids.children(), SlotChildren::UNKNOWN, "kids of slot {i}");
-                assert_eq!(kids.word(), 0, "word of empty slot {i}");
-                assert!(!keyword, "keyword bit on empty slot {i}");
+                if kind != SyntaxKind::Unknown
+                    || kids.children() != SlotChildren::UNKNOWN
+                    || kids.word() != 0
+                    || keyword
+                {
+                    return fail("the kind, kids, word or keyword bit of an empty slot", i);
+                }
                 continue;
             };
-
-            assert!(node.matches_syntax_kind(kind), "kind of slot {i}");
-            let entry = kids.children();
-            if i != NIL_SLOT as usize && entry != SlotChildren::UNKNOWN {
-                assert_eq!(
-                    entry,
-                    super::node::store_node_children(kind, node),
-                    "U4 children of slot {i} differ from the node data"
-                );
+            if !node.matches_syntax_kind(kind) {
+                return fail("the kind", i);
             }
-            assert_eq!(
-                kids.modifier_bits(kind),
-                super::node::store_node_modifier_bits(kind, node, |m| {
-                    self.modifier_list_bits(m)
-                }),
-                "U1 (b) modifier bits of slot {i} differ from the node data"
-            );
+            let entry = kids.children();
+            if i != NIL_SLOT as usize
+                && entry != SlotChildren::UNKNOWN
+                && entry != super::node::store_node_children(kind, node)
+            {
+                return fail("U4 children", i);
+            }
+            let modifier_bits =
+                super::node::store_node_modifier_bits(kind, node, |m| self.modifier_list_bits(m));
+            if kids.modifier_bits(kind) != modifier_bits {
+                return fail("U1 (b) modifier bits", i);
+            }
             if is_name_kind(kind) {
                 let name = kids.text_name(kind);
                 let text = identifier_text(node);
-                assert!(
-                    text.is_empty() || names.text(&name) == text,
-                    "U1 (a) name of slot {i} differs from the node data"
-                );
-                assert_eq!(
-                    keyword,
-                    get_identifier_token(names.text(&name)) != SyntaxKind::Identifier,
-                    "U1 (a) keyword bit of slot {i} differs from the name"
-                );
-            } else {
-                assert!(!keyword, "U1 (a) keyword bit on non-name slot {i}");
+                if !(text.is_empty() || names.text(&name) == text) {
+                    return fail("U1 (a) name", i);
+                }
+                if keyword != (get_identifier_token(names.text(&name)) != SyntaxKind::Identifier) {
+                    return fail("U1 (a) keyword bit", i);
+                }
+            } else if keyword {
+                return fail("U1 (a) keyword bit on a non-name slot", i);
             }
         }
+        Ok(())
     }
 
     /// Marks the store finished and marks its source file roots. Gives the
@@ -3008,10 +3365,11 @@ impl FileStore {
         if !self.facts_made {
             self.make_facts(names);
         }
-        debug_assert_eq!(
-            record_resolve(file, NIL_SLOT as usize, &self.records),
-            Node::NIL
-        );
+        if cfg!(debug_assertions)
+            && record_resolve(file, NIL_SLOT as usize, &self.records) != Node::NIL
+        {
+            store_failure(names, "the nil slot of a store resolves to a node");
+        }
         let nodes = self.owned.into_slots();
         FileBlock {
             kinds: self.kinds.into_boxed_slice(),
@@ -3041,7 +3399,7 @@ impl FileStore {
 pub fn file_store_slot_count(ast: &Ast, file: usize) -> usize {
     file_block(ast, file)
         .map(|b| b.records.len())
-        .unwrap_or_else(|| with_store(ast, file, |s| s.records.len()))
+        .unwrap_or_else(|| try_with_store(ast, file, |s| s.records.len()).unwrap_or_default())
 }
 
 /// The parser `node.Flags` of every slot, indexed by slot index. Nil and
@@ -3059,6 +3417,7 @@ pub fn file_store_parser_flags(ast: &Ast, file: usize) -> Vec<NodeFlags> {
     with_store_mut(ast, file, |s| {
         s.parser_flags.take().unwrap_or_else(|| computed(s))
     })
+    .unwrap_or_default()
 }
 
 /// Publishes the stores of `ast`: `loaded_files[i]` is the `LoadedFile` of id `i`. The
@@ -3128,12 +3487,16 @@ fn mark_source_file_roots(store: &mut FileStore) {
 // word, so the walk reads the columns through iterators, with one bounds
 // check per slot (the parent).
 fn mark_roots(records: &[NodeRecord], kinds: &[SyntaxKind]) -> u32 {
-    assert_eq!(records.len(), kinds.len(), "one kind per record");
     // PORT: the parser makes the SourceFile node last, so the root is the
-    // last SourceFile slot. Any other SourceFile node stays unmarked.
-    let Some(root) = (0..records.len())
+    // last SourceFile slot. Any other SourceFile node stays unmarked. The
+    // columns have one entry per slot (`FileStore::has_build_columns`).
+    let Some((root, root_word)) = records
+        .iter()
+        .zip(kinds)
+        .enumerate()
         .rev()
-        .find(|&i| records[i].is_node() && kinds[i] == SyntaxKind::SourceFile)
+        .find(|(_, (record, kind))| record.is_node() && **kind == SyntaxKind::SourceFile)
+        .and_then(|(root, _)| Some((root, u32::try_from(root).ok()?)))
     else {
         return 0;
     };
@@ -3158,7 +3521,7 @@ fn mark_roots(records: &[NodeRecord], kinds: &[SyntaxKind]) -> u32 {
         };
         record.set_root_bit(is_root);
     }
-    root as u32
+    root_word
 }
 
 /// The state of the slots that `mark_roots` walked: the slot walk of R200,
@@ -3197,29 +3560,38 @@ impl RootWalk {
         let state = &mut self.state;
         let mut cur = start;
         let is_root = loop {
-            if cur > start && records[cur].is_node() {
-                break records[cur].has_bit(NodeRecord::SOURCE_FILE_ROOT);
+            // A slot past the columns ends the walk as a nil parent does.
+            let (Some(record), Some(kind), Some(seen)) =
+                (records.get(cur), kinds.get(cur), state.get_mut(cur))
+            else {
+                break false;
+            };
+            if cur > start && record.is_node() {
+                break record.has_bit(NodeRecord::SOURCE_FILE_ROOT);
             }
-            match state[cur] {
+            match *seen {
                 Self::ROOT => break true,
                 Self::NOT_ROOT | Self::ON_PATH => break false,
                 _ => {}
             }
-            state[cur] = Self::ON_PATH;
+            *seen = Self::ON_PATH;
             self.path.push(cur);
-            if kinds[cur] == SyntaxKind::SourceFile {
+            if *kind == SyntaxKind::SourceFile {
                 break cur == root;
             }
-            let Some(parent) = records[cur].local_parent() else {
+            let Some(parent) = record.local_parent() else {
                 break false;
             };
             cur = parent;
         };
         let result = if is_root { Self::ROOT } else { Self::NOT_ROOT };
-        for i in self.path.drain(..) {
-            state[i] = result;
-            records[i].set_root_bit(is_root);
+        for &i in &self.path {
+            if let (Some(seen), Some(record)) = (state.get_mut(i), records.get(i)) {
+                *seen = result;
+                record.set_root_bit(is_root);
+            }
         }
+        self.path.clear();
         is_root
     }
 }
@@ -3239,26 +3611,38 @@ pub fn resolve_store_id(ast: &Ast, file: usize, id: crate::astdata::NodeId) -> N
     if let Some(b) = file_block(ast, file) {
         return record_resolve(file, index, &b.records);
     }
-    with_store(ast, file, |s| s.slot_resolve(file, index))
+    try_with_store(ast, file, |s| s.slot_resolve(file, index)).unwrap_or_default()
 }
 
-/// Hook for `Node::kind`, `flags`, `parent` and `loc` on a store node.
+/// Hook for `Node::kind`, `flags`, `parent` and `loc` on a store node. `None`,
+/// with an internal error latched, for a handle past the slots of a store
+/// (and, in a debug build, a slot that holds no node).
 #[inline]
 #[must_use]
-pub fn store_header(ast: &Ast, n: Node) -> NodeHeader {
+pub fn store_header(ast: &Ast, n: Node) -> Option<NodeHeader> {
     let (file, index) = (n.file_index(), slot_index(n));
-    if let Some(b) = file_block(ast, file) {
-        let record = &b.records[index];
-        debug_assert!(record.is_node(), "store handle does not name a node slot");
-        return record.header(b.kind(index), file, &b.file.foreign);
+    let header = match file_block(ast, file) {
+        Some(b) => b.records.get(index).map(|record| {
+            ast.debug_ensure(
+                || record.is_node(),
+                "store handle does not name a node slot",
+            );
+            record.header(b.kind(index), file, &b.file.foreign)
+        }),
+        None => try_with_store(ast, file, |s| {
+            let record = s.records.get(index)?;
+            ast.debug_ensure(
+                || record.is_node(),
+                "store handle does not name a node slot",
+            );
+            s.slot_header(file, index)
+        })
+        .flatten(),
+    };
+    if header.is_none() {
+        no_node_read(ast, n);
     }
-    with_store(ast, file, |s| {
-        debug_assert!(
-            s.records[index].is_node(),
-            "store handle does not name a node slot"
-        );
-        s.slot_header(file, index)
-    })
+    header
 }
 
 /// The header of `n` when it is a store node (kind, parser flags, parent,
@@ -3282,7 +3666,12 @@ pub fn try_store_header(ast: &Ast, n: Node) -> Option<NodeHeader> {
 /// `try_store_header` for a node that is not in an unpublished store.
 #[inline(never)]
 fn try_store_header_slow(ast: &Ast, file: usize, index: usize) -> Option<NodeHeader> {
-    file_block(ast, file).map(|b| b.records[index].header(b.kind(index), file, &b.file.foreign))
+    let b = file_block(ast, file)?;
+    Some(
+        b.records
+            .get(index)?
+            .header(b.kind(index), file, &b.file.foreign),
+    )
 }
 
 /// The header of `n` when `n` is a node of an unpublished store: the parse fast
@@ -3295,7 +3684,7 @@ pub fn unpublished_store_header(ast: &Ast, n: Node) -> Option<NodeHeader> {
     }
     let file = n.file_index();
     let store = unpublished_store(ast, file)?;
-    Some(store.borrow().slot_header(file, slot_index(n)))
+    store.try_borrow().ok()?.slot_header(file, slot_index(n))
 }
 
 /// Go `node.Kind` of `n` when `n` is a node of an unpublished store: the kind
@@ -3310,7 +3699,7 @@ pub fn unpublished_store_kind(ast: &Ast, n: Node) -> Option<SyntaxKind> {
         return None;
     }
     let store = unpublished_store(ast, n.file_index())?;
-    Some(store.borrow().kinds[slot_index(n)])
+    store.try_borrow().ok()?.kinds.get(slot_index(n)).copied()
 }
 
 /// Go `node.Flags` of `n` when `n` is a node of an unpublished store: the flags
@@ -3324,7 +3713,7 @@ pub fn unpublished_store_flags(ast: &Ast, n: Node) -> Option<NodeFlags> {
         return None;
     }
     let store = unpublished_store(ast, n.file_index())?;
-    Some(store.borrow().records[slot_index(n)].flags())
+    Some(store.try_borrow().ok()?.records.get(slot_index(n))?.flags())
 }
 
 /// Go `node.Kind` of a published store node. `None` for any other node: nil,
@@ -3371,8 +3760,8 @@ pub(crate) fn set_unpublished_subtree_facts(ast: &Ast, n: Node, facts: SubtreeFa
     let index = slot_index(n);
     if column.len() <= index {
         // `resize` reserves with doubling, so a column grows in amortized
-        // steps.
-        column.resize(index + 1, SubtreeFacts::NONE);
+        // steps. A store's slots end below `FOREIGN_PARENT`.
+        column.resize(index.saturating_add(1), SubtreeFacts::NONE);
     }
     if let Some(slot) = column.get_mut(index) {
         *slot = facts;
@@ -3389,18 +3778,19 @@ fn frozen_record(ast: &Ast, n: Node) -> Option<&NodeRecord> {
     if n.is_nil() {
         return None;
     }
-    file_block(ast, n.file_index()).map(|b| &b.records[slot_index(n)])
+    file_block(ast, n.file_index())?.records.get(slot_index(n))
 }
 
 /// AST node records, step 2: entry `index` of the foreign parents
-/// (`ParentCode`) of published store `file`.
+/// (`ParentCode`) of published store `file`; nil for an entry the store does
+/// not have.
 #[cold]
 #[inline(never)]
 fn frozen_foreign_parent(ast: &Ast, file: usize, index: usize) -> Node {
     file_block(ast, file)
-        .expect("the foreign parents of a published store")
-        .file
-        .foreign[index]
+        .and_then(|b| b.file.foreign.get(index))
+        .copied()
+        .unwrap_or_default()
 }
 
 /// Parser `node.Flags` of a published store node, with the binder bits after
@@ -3416,10 +3806,13 @@ pub fn frozen_store_flags(ast: &Ast, n: Node) -> Option<NodeFlags> {
 #[inline]
 #[must_use]
 pub fn frozen_store_symbol(ast: &Ast, n: Node) -> Option<SymbolId> {
-    frozen_record(ast, n).map(|r| {
-        debug_assert!(r.is_node(), "store handle does not name a node slot");
-        r.symbol()
-    })
+    let record = frozen_record(ast, n)?;
+    // The high half of `up` of a slot with no node is part of its target.
+    ast.debug_ensure(
+        || record.is_node(),
+        "store handle does not name a node slot",
+    );
+    Some(record.symbol())
 }
 
 /// AST node records, step 2: the `bind` word of a published store node
@@ -3427,10 +3820,12 @@ pub fn frozen_store_symbol(ast: &Ast, n: Node) -> Option<SymbolId> {
 #[inline]
 #[must_use]
 pub fn frozen_store_bind_word(ast: &Ast, n: Node) -> Option<u32> {
-    frozen_record(ast, n).map(|r| {
-        debug_assert!(r.is_node(), "store handle does not name a node slot");
-        r.bind_word()
-    })
+    let record = frozen_record(ast, n)?;
+    ast.debug_ensure(
+        || record.is_node(),
+        "store handle does not name a node slot",
+    );
+    Some(record.bind_word())
 }
 
 /// AST node records, step 3: `frozen_store_bind_word(n)` and the `LoadedFile` of
@@ -3443,8 +3838,8 @@ pub fn frozen_store_bind_and_file(ast: &Ast, n: Node) -> Option<(u32, &LoadedFil
         return None;
     }
     let b = file_block(ast, n.file_index())?;
-    let r = &b.records[slot_index(n)];
-    debug_assert!(r.is_node(), "store handle does not name a node slot");
+    let r = b.records.get(slot_index(n))?;
+    ast.debug_ensure(|| r.is_node(), "store handle does not name a node slot");
     Some((r.bind_word(), &b.file.loaded_file))
 }
 
@@ -3480,8 +3875,10 @@ pub fn bind_store_records<'d>(
     file: usize,
     nodes: impl Iterator<Item = (usize, usize, Option<&'d NodeBindData>, FlowNodeId)>,
 ) -> Vec<NodeBindExtra> {
-    let block =
-        file_block(ast, file).unwrap_or_else(|| panic!("file {file} has no published records"));
+    let Some(block) = file_block(ast, file) else {
+        ast.fail(format!("file {file} has no published records"));
+        return Vec::new();
+    };
     let records = &block.records;
     let flow_file = (file as u64) << 32;
     let mut extras: Vec<NodeBindExtra> = Vec::new();
@@ -3493,21 +3890,26 @@ pub fn bind_store_records<'d>(
     let mut last_extra = (FlowNodeId::NIL, 0u32);
     for (index, entry, data, flow) in nodes {
         // A slot with no node has no binder fields.
-        assert_ne!(
-            index, NIL_SLOT as usize,
-            "binder data on the nil slot of file {file}"
-        );
-        let record = &records[index];
-        assert!(
-            flow.is_nil() || flow.0 & !0xffff_ffff == flow_file,
-            "flow node of slot {index} of file {file} is in another file"
-        );
-        let flow_word = flow.0 as u32;
-        assert_eq!(
-            flow_word & BIND_EXTRA,
-            0,
-            "too many flow nodes in file {file}"
-        );
+        let record = match records.get(index) {
+            Some(record) if index != NIL_SLOT as usize => record,
+            _ => {
+                ast.fail(format!(
+                    "binder data on slot {index} of file {file}, no node slot"
+                ));
+                continue;
+            }
+        };
+        if !(flow.is_nil() || flow.0 & !0xffff_ffff == flow_file) {
+            ast.fail(format!(
+                "flow node of slot {index} of file {file} is in another file"
+            ));
+            continue;
+        }
+        let flow_word = low_word(flow.0);
+        if flow_word & BIND_EXTRA != 0 {
+            ast.fail(format!("too many flow nodes in file {file}"));
+            continue;
+        }
         let Some(data) = data else {
             record.write_bind(SymbolId::NIL, NodeFlags::NONE, flow_word);
             continue;
@@ -3516,13 +3918,15 @@ pub fn bind_store_records<'d>(
             // Once per data entry, in release builds too: a flag outside
             // `BINDER_ADDED_FLAGS` could set a record bit (`write_bind`).
             // One mask compare per entry, not per record.
-            assert!(
-                super::node::BINDER_ADDED_FLAGS.contains(data.added_flags),
-                "binder added {:#x}, outside BINDER_ADDED_FLAGS",
-                data.added_flags
-                    .without(super::node::BINDER_ADDED_FLAGS)
-                    .bits()
-            );
+            if !super::node::BINDER_ADDED_FLAGS.contains(data.added_flags) {
+                ast.fail(format!(
+                    "binder added {:#x}, outside BINDER_ADDED_FLAGS",
+                    data.added_flags
+                        .without(super::node::BINDER_ADDED_FLAGS)
+                        .bits()
+                ));
+                continue;
+            }
             let extra = NodeBindExtra::of(data);
             let extra = (extra != NodeBindExtra::NONE).then_some(extra);
             last = (entry, data.symbol, data.added_flags, extra);
@@ -3535,8 +3939,13 @@ pub fn bind_store_records<'d>(
                 if last_extra.1 == 0 || last_extra.0 != flow {
                     extra.flow_node = flow;
                     extras.push(extra);
-                    let index = u32::try_from(extras.len()).expect("binder extras");
-                    assert_eq!(index & BIND_EXTRA, 0, "binder extras");
+                    let Some(index) = u32::try_from(extras.len())
+                        .ok()
+                        .filter(|index| index & BIND_EXTRA == 0)
+                    else {
+                        ast.fail(format!("too many binder extras in file {file}"));
+                        continue;
+                    };
                     last_extra = (flow, BIND_EXTRA | index);
                 }
                 last_extra.1
@@ -3544,10 +3953,12 @@ pub fn bind_store_records<'d>(
         };
         // A symbol goes into `up`, which holds the target of a slot with
         // no node.
-        assert!(
-            symbol.is_nil() || record.is_node(),
-            "binder data on slot {index} of file {file}, not a node"
-        );
+        if !(symbol.is_nil() || record.is_node()) {
+            ast.fail(format!(
+                "binder data on slot {index} of file {file}, not a node"
+            ));
+            continue;
+        }
         record.write_bind(symbol, added, bind);
     }
     extras
@@ -3561,36 +3972,89 @@ pub fn bind_store_records<'d>(
 /// `NodeId::index()` of a node slot.
 // PORT: the bind is the only writer of a published record (see `NodeRecord`).
 #[derive(Clone, Copy, Default)]
-pub struct BindRecords<'a>(&'a [NodeRecord]);
-
-/// The records of published store file `file` for its bind. Panics when
-/// `file` has no published records.
-#[must_use]
-pub fn bind_records(ast: &Ast, file: usize) -> BindRecords<'_> {
-    let block =
-        file_block(ast, file).unwrap_or_else(|| panic!("file {file} has no published records"));
-    BindRecords(&block.records)
+pub struct BindRecords<'a> {
+    records: &'a [NodeRecord],
+    /// The `Ast` whose budget latches a broken invariant of a bind; `None`
+    /// only for the default value, which has no slot.
+    ast: Option<&'a Ast>,
 }
 
-impl BindRecords<'_> {
+/// The records of published store file `file` for its bind. No slot, with an
+/// internal error latched, when `file` has no published records.
+#[must_use]
+pub fn bind_records(ast: &Ast, file: usize) -> BindRecords<'_> {
+    let records = match file_block(ast, file) {
+        Some(block) => &*block.records,
+        None => {
+            ast.fail(format!("file {file} has no published records"));
+            &[]
+        }
+    };
+    BindRecords {
+        records,
+        ast: Some(ast),
+    }
+}
+
+impl<'a> BindRecords<'a> {
     /// The slot count of the file.
     #[must_use]
     pub fn len(self) -> usize {
-        self.0.len()
+        self.records.len()
     }
 
     /// True for a file with no slots (only the default value).
     #[must_use]
     pub fn is_empty(self) -> bool {
-        self.0.is_empty()
+        self.records.is_empty()
+    }
+
+    /// Latches an internal error of the bind (`Ast::fail`).
+    #[cold]
+    #[inline(never)]
+    fn fail(self, message: impl Into<std::borrow::Cow<'static, str>>) {
+        if let Some(ast) = self.ast {
+            ast.fail(message);
+        }
+    }
+
+    /// The record of slot `index`; `None`, with an internal error latched,
+    /// past the slots.
+    #[inline]
+    fn record(self, index: usize) -> Option<&'a NodeRecord> {
+        let record = self.records.get(index);
+        if record.is_none() {
+            self.fail(format!("binder access to slot {index}, past the slots"));
+        }
+        record
+    }
+
+    /// The record of node slot `index`, for a binder write; `None`, with an
+    /// internal error latched, for the nil slot, an alias slot or past the
+    /// slots.
+    #[inline]
+    fn node_record(self, index: usize) -> Option<&'a NodeRecord> {
+        let record = self.record(index)?;
+        if index == NIL_SLOT as usize || !record.is_node() {
+            self.fail(format!("binder data on slot {index}, not a node"));
+            return None;
+        }
+        Some(record)
     }
 
     /// Go `node.Symbol()` of node slot `index` while binding.
     #[inline]
     #[must_use]
     pub fn symbol(self, index: usize) -> SymbolId {
-        let record = &self.0[index];
-        debug_assert!(record.is_node(), "binder read of slot {index}, not a node");
+        let Some(record) = self.record(index) else {
+            return SymbolId::NIL;
+        };
+        if let Some(ast) = self.ast {
+            ast.debug_ensure(
+                || record.is_node(),
+                "binder read of a slot that is not a node",
+            );
+        }
         record.symbol()
     }
 
@@ -3598,10 +4062,11 @@ impl BindRecords<'_> {
     /// Returns true when the slot had no symbol before.
     #[inline]
     pub fn set_symbol(self, index: usize, symbol: SymbolId) -> bool {
-        let record = &self.0[index];
         // A symbol goes into `up`, which holds the target of a slot with
         // no node.
-        assert!(record.is_node(), "binder data on slot {index}, not a node");
+        let Some(record) = self.node_record(index) else {
+            return false;
+        };
         let up = record.up.get();
         record
             .up
@@ -3614,58 +4079,79 @@ impl BindRecords<'_> {
     #[inline]
     #[must_use]
     pub fn flags(self, index: usize) -> NodeFlags {
-        self.0[index].flags()
+        self.record(index)
+            .map_or(NodeFlags::NONE, NodeRecord::flags)
     }
 
     /// Go `node.Flags |= flags` of slot `index`. `flags` must be in
     /// `BINDER_ADDED_FLAGS`, which has no record bit (checked in release
-    /// builds too, as `bind_store_records` does).
+    /// builds too, as `bind_store_records` does): other flags latch an
+    /// internal error and are not written.
     #[inline]
     pub fn add_flags(self, index: usize, flags: NodeFlags) {
-        assert!(
-            super::node::BINDER_ADDED_FLAGS.contains(flags),
-            "binder added {:#x}, outside BINDER_ADDED_FLAGS",
-            flags.without(super::node::BINDER_ADDED_FLAGS).bits()
-        );
-        assert_ne!(index, NIL_SLOT as usize, "binder data on the nil slot");
-        let record = &self.0[index];
-        record.flags.set(record.flags.get() | flags.0);
+        if !super::node::BINDER_ADDED_FLAGS.contains(flags) {
+            self.fail(format!(
+                "binder added {:#x}, outside BINDER_ADDED_FLAGS",
+                flags.without(super::node::BINDER_ADDED_FLAGS).bits()
+            ));
+            return;
+        }
+        if index == NIL_SLOT as usize {
+            self.fail("binder data on the nil slot");
+            return;
+        }
+        if let Some(record) = self.record(index) {
+            record.flags.set(record.flags.get() | flags.0);
+        }
     }
 
     /// Go `node.Flags &^= flags` of slot `index`, for flags in
     /// `BINDER_ADDED_FLAGS` (the record bits stay).
     #[inline]
     pub fn clear_flags(self, index: usize, flags: NodeFlags) {
-        debug_assert!(super::node::BINDER_ADDED_FLAGS.contains(flags));
-        let record = &self.0[index];
-        record
-            .flags
-            .set(record.flags.get() & !(flags.0 & !NodeRecord::RECORD_BITS));
+        if let Some(ast) = self.ast {
+            ast.debug_ensure(
+                || super::node::BINDER_ADDED_FLAGS.contains(flags),
+                "binder cleared flags outside BINDER_ADDED_FLAGS",
+            );
+        }
+        if let Some(record) = self.record(index) {
+            record
+                .flags
+                .set(record.flags.get() & !(flags.0 & !NodeRecord::RECORD_BITS));
+        }
     }
 
     /// The `bind` word of slot `index` (see `NodeRecord`).
     #[inline]
     #[must_use]
     pub fn bind_word(self, index: usize) -> u32 {
-        self.0[index].bind_word()
+        self.record(index).map_or(0, NodeRecord::bind_word)
     }
 
     /// Writes the `bind` word of slot `index`: a flow node of the file (its
     /// low half) or an extras index with `BIND_EXTRA`. Never the nil slot
-    /// (checked in release builds too).
+    /// (checked in release builds too: it latches an internal error).
     #[inline]
     pub fn set_bind_word(self, index: usize, word: u32) {
-        assert_ne!(index, NIL_SLOT as usize, "binder data on the nil slot");
-        self.0[index].bind.set(word);
+        if index == NIL_SLOT as usize {
+            self.fail("binder data on the nil slot");
+            return;
+        }
+        if let Some(record) = self.record(index) {
+            record.bind.set(word);
+        }
     }
 
     /// Moves the symbol of each slot of `slots` (slots that `set_symbol`
     /// gave a symbol) with `f` (`BoundFile::remap`).
     pub fn map_symbols(self, slots: &[u32], f: impl Fn(SymbolId) -> SymbolId) {
         for &index in slots {
-            let record = &self.0[index as usize];
+            let Some(record) = self.record(index as usize) else {
+                continue;
+            };
             let up = record.up.get();
-            let symbol = f(SymbolId((up >> 32) as u32));
+            let symbol = f(SymbolId(high_word(up)));
             record
                 .up
                 .set((up & 0xffff_ffff) | (u64::from(symbol.0) << 32));
@@ -3673,12 +4159,12 @@ impl BindRecords<'_> {
     }
 
     /// The binder fields of slot `index` that are in its record: the
-    /// symbol, Go `node.Flags` and the `bind` word. `None` for the nil slot
-    /// and alias slots. `binder::BoundNodes::compact` reads a live bind back
-    /// with it.
+    /// symbol, Go `node.Flags` and the `bind` word. `None` for the nil slot,
+    /// alias slots and past the slots. `binder::BoundNodes::compact` reads a
+    /// live bind back with it.
     #[must_use]
     pub fn node_fields(self, index: usize) -> Option<(SymbolId, NodeFlags, u32)> {
-        let record = &self.0[index];
+        let record = self.records.get(index)?;
         record
             .is_node()
             .then(|| (record.symbol(), record.flags(), record.bind_word()))
@@ -3690,7 +4176,7 @@ impl BindRecords<'_> {
     /// and only the flags of `parser_flags` (the binder only adds bits to
     /// them). Runs during unwinding, so it does no lookup that can panic.
     pub fn reset(self, parser_flags: &[NodeFlags]) {
-        for (index, record) in self.0.iter().enumerate().skip(1) {
+        for (index, record) in self.records.iter().enumerate().skip(1) {
             if record.is_node() {
                 record.up.set(record.up.get() & 0xffff_ffff);
             }
@@ -3720,7 +4206,7 @@ pub fn frozen_store_loc(ast: &Ast, n: Node) -> Option<TextRange> {
 #[must_use]
 pub fn frozen_store_parent(ast: &Ast, n: Node) -> Option<Node> {
     let r = frozen_record(ast, n)?;
-    debug_assert!(r.is_node(), "store handle does not name a node slot");
+    ast.debug_ensure(|| r.is_node(), "store handle does not name a node slot");
     let code = r.parent_code();
     if code & FOREIGN_PARENT != 0 {
         return None;
@@ -3729,15 +4215,15 @@ pub fn frozen_store_parent(ast: &Ast, n: Node) -> Option<Node> {
 }
 
 /// The node data of a published store node: the inlined fast path of
-/// `published_ast_node`. `None` as for `frozen_store_kind`. Panics on a nil or
-/// alias slot.
+/// `published_ast_node`. `None` as for `frozen_store_kind`, and for a nil or
+/// alias slot, whose read goes on to the slow path, which latches.
 #[inline]
 #[must_use]
 pub fn frozen_store_ast_node(ast: &Ast, n: Node) -> Option<NodeData<'_>> {
     if n.is_nil() {
         return None;
     }
-    file_block(ast, n.file_index()).map(|b| b.node_data(slot_index(n)))
+    file_block(ast, n.file_index())?.node_data(slot_index(n))
 }
 
 /// `frozen_store_ast_node` with the list table of the data
@@ -3749,7 +4235,7 @@ pub fn frozen_store_ast_node_lists(ast: &Ast, n: Node) -> Option<(NodeData<'_>, 
         return None;
     }
     let block = file_block(ast, n.file_index())?;
-    Some((block.node_data(slot_index(n)), &block.file.lists))
+    Some((block.node_data(slot_index(n))?, &block.file.lists))
 }
 
 /// A published store node with its block, read once. Its reads are plain loads
@@ -3762,6 +4248,8 @@ pub struct FrozenNode<'a> {
     block: &'a FileBlock,
     file: usize,
     index: usize,
+    /// Latches a broken invariant of a read of the node.
+    ast: &'a Ast,
 }
 
 impl<'a> FrozenNode<'a> {
@@ -3772,10 +4260,11 @@ impl<'a> FrozenNode<'a> {
         self.block.kind(self.index)
     }
 
-    /// The node data (`frozen_store_ast_node`).
+    /// The node data (`frozen_store_ast_node`): `None` for a nil or alias
+    /// slot, whose read goes on to the slow path, which latches.
     #[inline]
     #[must_use]
-    pub fn data(self) -> NodeData<'a> {
+    pub fn data(self) -> Option<NodeData<'a>> {
         self.block.node_data(self.index)
     }
 
@@ -3793,7 +4282,7 @@ impl<'a> FrozenNode<'a> {
     #[inline]
     #[must_use]
     pub fn ids(self) -> FrozenIds<'a> {
-        block_ids(self.block, self.file)
+        block_ids(self.ast, self.block, self.file)
     }
 
     /// `frozen_store_children` of this node: its children in Go
@@ -3809,6 +4298,7 @@ impl<'a> FrozenNode<'a> {
             file: self.file,
             links,
             next: first,
+            ast: self.ast,
         })
     }
 }
@@ -3826,6 +4316,7 @@ pub fn frozen_store_node(ast: &Ast, n: Node) -> Option<FrozenNode<'_>> {
         block: file_block(ast, file)?,
         file,
         index: slot_index(n),
+        ast,
     })
 }
 
@@ -3925,9 +4416,10 @@ impl<'a> NodeRef<'a> {
     #[inline]
     #[must_use]
     pub fn parent(self, ast: &'a Ast) -> NodeRef<'a> {
-        if let Some(b) = self.block {
-            let r = &b.records[slot_index(self.node)];
-            debug_assert!(r.is_node(), "store handle does not name a node slot");
+        if let Some(b) = self.block
+            && let Some(r) = b.records.get(slot_index(self.node))
+        {
+            ast.debug_ensure(|| r.is_node(), "store handle does not name a node slot");
             let code = r.parent_code();
             if code & FOREIGN_PARENT == 0 {
                 return NodeRef {
@@ -3944,11 +4436,10 @@ impl<'a> NodeRef<'a> {
     #[cold]
     #[inline(never)]
     fn parent_far(self, ast: &'a Ast) -> NodeRef<'a> {
-        let Some(b) = self.block else {
+        let Some(record) = self.record() else {
             return NodeRef::new(ast, self.node.parent(ast));
         };
-        let code = b.records[slot_index(self.node)].parent_code();
-        debug_assert_ne!(code & FOREIGN_PARENT, 0);
+        let code = record.parent_code();
         NodeRef::new(
             ast,
             frozen_foreign_parent(
@@ -3959,12 +4450,18 @@ impl<'a> NodeRef<'a> {
         )
     }
 
+    /// The record of the node, when it has a block and is in its slots.
+    #[inline]
+    fn record(self) -> Option<&'a NodeRecord> {
+        self.block?.records.get(slot_index(self.node))
+    }
+
     /// Go `node.Flags` (`Node::flags`).
     #[inline]
     #[must_use]
     pub fn flags(self, ast: &Ast) -> NodeFlags {
-        match self.block {
-            Some(b) => b.records[slot_index(self.node)].flags(),
+        match self.record() {
+            Some(record) => record.flags(),
             None => node_ref_flags(ast, self.node),
         }
     }
@@ -3974,10 +4471,9 @@ impl<'a> NodeRef<'a> {
     #[inline]
     #[must_use]
     pub fn parser_flags(self, ast: &Ast, mask: NodeFlags) -> NodeFlags {
-        debug_assert!(
-            !mask.intersects(super::node::BINDER_ADDED_FLAGS),
-            "parser_flags mask {:#x} has binder bits",
-            mask.bits()
+        ast.debug_ensure(
+            || !mask.intersects(super::node::BINDER_ADDED_FLAGS),
+            "parser_flags mask has binder bits",
         );
         // checkid1, neutral: a node that is not a published store node
         // reads through `Node::parser_flags`. That is the same read as the
@@ -3996,14 +4492,13 @@ impl<'a> NodeRef<'a> {
     #[inline]
     #[must_use]
     pub fn modifier_flags(self, ast: &Ast) -> ModifierFlags {
-        match self.block {
-            Some(b) => {
-                let index = slot_index(self.node);
-                let flags = ModifierFlags(b.kids[index].modifier_bits(b.kind(index)));
-                debug_assert_eq!(
-                    flags,
-                    self.node.modifier_flags(ast),
-                    "NodeRef modifier flags"
+        let index = slot_index(self.node);
+        match self.block.and_then(|b| Some((b, b.kids.get(index)?))) {
+            Some((b, kids)) => {
+                let flags = ModifierFlags(kids.modifier_bits(b.kind(index)));
+                ast.debug_ensure(
+                    || flags == self.node.modifier_flags(ast),
+                    "NodeRef modifier flags",
                 );
                 flags
             }
@@ -4015,8 +4510,8 @@ impl<'a> NodeRef<'a> {
     #[inline]
     #[must_use]
     pub fn loc(self, ast: &Ast) -> TextRange {
-        match self.block {
-            Some(b) => b.records[slot_index(self.node)].loc(),
+        match self.record() {
+            Some(record) => record.loc(),
             None => node_ref_loc(ast, self.node),
         }
     }
@@ -4027,18 +4522,18 @@ impl<'a> NodeRef<'a> {
     #[must_use]
     pub fn source_file_root(self) -> Option<Node> {
         let b = self.block?;
-        b.records[slot_index(self.node)]
+        self.record()?
             .has_bit(NodeRecord::SOURCE_FILE_ROOT)
             .then(|| b.file.root)
     }
 
     /// The node data (`published_ast_node`), or `None` for a node with no
-    /// block: nil, synthetic, unpublished. The caller then reads the data
-    /// through the `Node` (`with_data!`).
+    /// block (nil, synthetic, unpublished) or no data of its own. The caller
+    /// then reads the data through the `Node` (`with_data!`).
     #[inline]
     #[must_use]
     pub fn data(self) -> Option<NodeData<'a>> {
-        Some(self.block?.node_data(slot_index(self.node)))
+        self.block?.node_data(slot_index(self.node))
     }
 
     /// The column child `which` (`frozen_store_child`), else `None`.
@@ -4054,7 +4549,7 @@ impl<'a> NodeRef<'a> {
     pub fn name(self, ast: &Ast) -> Node {
         match self.column_child(ast, StoreChild::Name) {
             Some(name) => {
-                debug_assert_eq!(name, self.node.name(ast), "NodeRef name column");
+                ast.debug_ensure(|| name == self.node.name(ast), "NodeRef name column");
                 name
             }
             None => node_ref_name(ast, self.node),
@@ -4067,7 +4562,10 @@ impl<'a> NodeRef<'a> {
     pub fn expression(self, ast: &Ast) -> Node {
         match self.column_child(ast, StoreChild::Expression) {
             Some(expression) => {
-                debug_assert_eq!(expression, self.node.expression(ast), "NodeRef expression");
+                ast.debug_ensure(
+                    || expression == self.node.expression(ast),
+                    "NodeRef expression",
+                );
                 expression
             }
             None => node_ref_expression(ast, self.node),
@@ -4080,10 +4578,9 @@ impl<'a> NodeRef<'a> {
     pub fn initializer(self, ast: &Ast) -> Node {
         match self.column_child(ast, StoreChild::Initializer) {
             Some(initializer) => {
-                debug_assert_eq!(
-                    initializer,
-                    self.node.initializer(ast),
-                    "NodeRef initializer"
+                ast.debug_ensure(
+                    || initializer == self.node.initializer(ast),
+                    "NodeRef initializer",
                 );
                 initializer
             }
@@ -4097,7 +4594,7 @@ impl<'a> NodeRef<'a> {
     pub fn type_(self, ast: &Ast) -> Node {
         match self.column_child(ast, StoreChild::Type) {
             Some(type_) => {
-                debug_assert_eq!(type_, self.node.type_(ast), "NodeRef type");
+                ast.debug_ensure(|| type_ == self.node.type_(ast), "NodeRef type");
                 type_
             }
             None => node_ref_type(ast, self.node),
@@ -4110,7 +4607,10 @@ impl<'a> NodeRef<'a> {
     pub fn type_name(self, ast: &Ast) -> Node {
         match self.column_child(ast, StoreChild::TypeName) {
             Some(type_name) => {
-                debug_assert_eq!(type_name, self.node.type_name(ast), "NodeRef type name");
+                ast.debug_ensure(
+                    || type_name == self.node.type_name(ast),
+                    "NodeRef type name",
+                );
                 type_name
             }
             None => node_ref_type_name(ast, self.node),
@@ -4176,9 +4676,10 @@ fn node_ref_type(ast: &Ast, n: Node) -> Node {
 }
 
 /// The data of a name slot that holds no data of its own
-/// (`alloc_store_shared_name_node`). Panics on any other slot with no data.
+/// (`alloc_store_shared_name_node`). `None` for any other slot with no data:
+/// the nil slot and alias slots, whose reader latches.
 #[inline(never)]
-fn shared_name_node(kind: SyntaxKind) -> NodeData<'static> {
+fn shared_name_node(kind: SyntaxKind) -> Option<NodeData<'static>> {
     static IDENTIFIER: crate::astdata::IdentifierData = crate::astdata::IdentifierData {
         text: String::new(),
     };
@@ -4187,9 +4688,9 @@ fn shared_name_node(kind: SyntaxKind) -> NodeData<'static> {
             text: String::new(),
         };
     match kind {
-        SyntaxKind::Identifier => NodeData::Identifier(&IDENTIFIER),
-        SyntaxKind::PrivateIdentifier => NodeData::PrivateIdentifier(&PRIVATE_IDENTIFIER),
-        _ => panic!("store handle does not name a node slot"),
+        SyntaxKind::Identifier => Some(NodeData::Identifier(&IDENTIFIER)),
+        SyntaxKind::PrivateIdentifier => Some(NodeData::PrivateIdentifier(&PRIVATE_IDENTIFIER)),
+        _ => None,
     }
 }
 
@@ -4201,7 +4702,13 @@ pub fn try_resolve_store_id(ast: &Ast, file: usize, id: crate::astdata::NodeId) 
     let index = id.index();
     // PERF: query Q8.
     if let Some(store) = unpublished_store(ast, file) {
-        return Some(store.borrow().slot_resolve(file, index));
+        return Some(match store.try_borrow() {
+            Ok(store) => store.slot_resolve(file, index),
+            Err(_) => {
+                ast.fail("a node store read while it is written");
+                Node::NIL
+            }
+        });
     }
     try_resolve_store_id_slow(ast, file, index)
 }
@@ -4209,7 +4716,7 @@ pub fn try_resolve_store_id(ast: &Ast, file: usize, id: crate::astdata::NodeId) 
 /// `try_resolve_store_id` for a file with no unpublished store.
 #[inline(never)]
 fn try_resolve_store_id_slow(ast: &Ast, file: usize, index: usize) -> Option<Node> {
-    file_block(ast, file).map(|b| block_resolve_slot(b, file, index))
+    file_block(ast, file).map(|b| block_resolve_slot(ast, b, file, index))
 }
 
 /// The text in the data of an Identifier or PrivateIdentifier node. Empty
@@ -4244,7 +4751,9 @@ pub fn store_identifier_name(ast: &Ast, n: Node) -> Option<Name> {
 /// is `b`.
 #[inline]
 fn block_text_name_of(b: &FileBlock, index: usize) -> Name {
-    b.kids[index].text_name(b.kind(index))
+    b.kids
+        .get(index)
+        .map_or_else(Name::default, |kids| kids.text_name(b.kind(index)))
 }
 
 /// `store_identifier_name` for a node that is not published.
@@ -4252,19 +4761,21 @@ fn block_text_name_of(b: &FileBlock, index: usize) -> Name {
 // answer, not only the published ones.
 #[inline(never)]
 fn store_identifier_name_slow(ast: &Ast, file: usize, index: usize) -> Option<Name> {
-    unpublished_store(ast, file).map(|store| store.borrow().slot_text_name_of(index))
+    let store = unpublished_store(ast, file)?;
+    Some(store.try_borrow().ok()?.slot_text_name_of(index))
 }
 
 /// The node for slot `index` of store `file`, whose records are `records`:
 /// the slot itself when it holds a node, else the target in its record
-/// (`NodeRecord::NO_NODE`).
+/// (`NodeRecord::NO_NODE`). Nil past the records.
 #[inline]
 fn record_resolve(file: usize, index: usize, records: &[NodeRecord]) -> Node {
-    let record = &records[index];
-    if record.is_node() {
-        handle(file, index as u32)
-    } else {
-        record.target_node()
+    match records.get(index) {
+        None => Node::NIL,
+        Some(record) if record.is_node() => {
+            u32::try_from(index).map_or(Node::NIL, |slot| handle(file, slot))
+        }
+        Some(record) => record.target_node(),
     }
 }
 
@@ -4274,7 +4785,7 @@ fn record_resolve(file: usize, index: usize, records: &[NodeRecord]) -> Node {
 #[inline]
 #[must_use]
 pub fn frozen_resolve_store_id(ast: &Ast, file: usize, id: crate::astdata::NodeId) -> Option<Node> {
-    file_block(ast, file).map(|b| block_resolve_slot(b, file, id.index()))
+    file_block(ast, file).map(|b| block_resolve_slot(ast, b, file, id.index()))
 }
 
 /// The `StoreFacts` of published store `file`. `None` for any other file.
@@ -4318,7 +4829,8 @@ pub fn frozen_source_file_of_node(ast: &Ast, n: Node) -> Option<Node> {
         return None;
     }
     let b = file_block(ast, n.file_index())?;
-    b.records[slot_index(n)]
+    b.records
+        .get(slot_index(n))?
         .has_bit(NodeRecord::SOURCE_FILE_ROOT)
         .then(|| b.file.root)
 }
@@ -4335,7 +4847,8 @@ pub fn frozen_store_text_name(ast: &Ast, n: Node) -> Option<Name> {
     }
     let index = slot_index(n);
     let b = file_block(ast, n.file_index())?;
-    is_name_kind(b.kind(index)).then(|| Name::from_id(b.kids[index].word()))
+    let kids = b.kids.get(index)?;
+    is_name_kind(b.kind(index)).then(|| Name::from_id(kids.word()))
 }
 
 /// U1 (a): Go `scanner.GetIdentifierToken(node.Text()) != KindIdentifier` of
@@ -4349,7 +4862,8 @@ pub fn frozen_store_text_is_keyword(ast: &Ast, n: Node) -> Option<bool> {
     }
     let index = slot_index(n);
     let b = file_block(ast, n.file_index())?;
-    is_name_kind(b.kind(index)).then(|| b.records[index].has_bit(NodeRecord::TEXT_IS_KEYWORD))
+    let record = b.records.get(index)?;
+    is_name_kind(b.kind(index)).then(|| record.has_bit(NodeRecord::TEXT_IS_KEYWORD))
 }
 
 /// U1 (b): Go `node.ModifierFlags()` (the flags of the node's own modifier
@@ -4364,7 +4878,9 @@ pub fn frozen_store_modifier_flags(ast: &Ast, n: Node) -> Option<ModifierFlags> 
     }
     let index = slot_index(n);
     let b = file_block(ast, n.file_index())?;
-    Some(ModifierFlags(b.kids[index].modifier_bits(b.kind(index))))
+    Some(ModifierFlags(
+        b.kids.get(index)?.modifier_bits(b.kind(index)),
+    ))
 }
 
 /// U4 (CH6, bind A): Go `n.Name()`, `n.Expression()`, `n.PostfixToken()` or
@@ -4413,7 +4929,7 @@ fn column_store_child(ast: &Ast, b: &FileBlock, n: Node, which: StoreChild) -> O
                 // Go `QuestionToken()` of a kind with a postfix token: that
                 // token when it is a `?` token (`question_of_postfix`).
                 (StoreChild::QuestionToken, SlotChildren::TAG_POSTFIX) => {
-                    let postfix = column_child(b, file, id);
+                    let postfix = column_child(ast, b, file, id);
                     let is_question =
                         postfix.is_some() && postfix.kind(ast) == SyntaxKind::QuestionToken;
                     return Some(if is_question { postfix } else { Node::NIL });
@@ -4444,7 +4960,7 @@ fn column_store_child(ast: &Ast, b: &FileBlock, n: Node, which: StoreChild) -> O
             }
         }
     };
-    Some(column_child(b, file, id))
+    Some(column_child(ast, b, file, id))
 }
 
 /// C2: true when `n` is a published store node whose Go `TypeArgumentList()`
@@ -4483,6 +4999,8 @@ pub struct StoreChildren<'a> {
     links: &'a [SlotLinks],
     /// The next child, `LINK_END` at the end.
     next: u32,
+    /// Latches a link past the column, which ends the chain.
+    ast: &'a Ast,
 }
 
 impl Iterator for StoreChildren<'_> {
@@ -4494,7 +5012,12 @@ impl Iterator for StoreChildren<'_> {
             return None;
         }
         let index = self.next;
-        self.next = self.links[index as usize].next_sibling;
+        let Some(link) = self.links.get(index as usize) else {
+            self.ast.fail("an R2-5 child link past the link column");
+            self.next = LINK_END;
+            return None;
+        };
+        self.next = link.next_sibling;
         Some(handle(self.file, index))
     }
 }
@@ -4502,14 +5025,14 @@ impl Iterator for StoreChildren<'_> {
 /// The node of child id `id` of published store `file`, whose block is
 /// `b`, in a `children` entry.
 #[inline]
-fn column_child(b: &FileBlock, file: usize, id: u32) -> Node {
+fn column_child(ast: &Ast, b: &FileBlock, file: usize, id: u32) -> Node {
     // Slot 0 stands for Go nil, as for an optional field that is nil and a
     // kind without the field: it resolves to nil (the record of slot 0
     // never changes).
     if id == NIL_SLOT {
         return Node::NIL;
     }
-    block_resolve_slot(b, file, id as usize)
+    block_resolve_slot(ast, b, file, id as usize)
 }
 
 /// U4 (CH7): what `frozen_find_ancestor` found.
@@ -4540,14 +5063,13 @@ pub fn frozen_find_ancestor(
     let file = n.file_index();
     let b = file_block(ast, file)?;
     let index = slot_index(n);
-    // The columns have one entry per slot. The same length lets LLVM drop
-    // the bounds check of `kinds` in the loop.
-    let kinds = &b.kinds[..b.records.len()];
+    // The columns have one entry per slot (`FileStore::has_build_columns`).
+    let kinds = &b.kinds;
     Some(store_find_ancestor(
         ast,
         file,
         &b.records,
-        |slot| kinds[slot],
+        |slot| kinds.get(slot).copied().unwrap_or(SyntaxKind::Unknown),
         index,
         callback,
     ))
@@ -4565,8 +5087,11 @@ fn store_find_ancestor(
     mut callback: impl FnMut(Node, SyntaxKind) -> bool,
 ) -> AncestorWalk {
     loop {
-        let node = handle(file, index as u32);
-        let record = &records[index];
+        let (Some(record), Ok(slot)) = (records.get(index), u32::try_from(index)) else {
+            ast.fail("an ancestor walk past the slots");
+            return AncestorWalk::Found(Node::NIL);
+        };
+        let node = handle(file, slot);
         if callback(node, kind(index)) {
             return AncestorWalk::Found(node);
         }
@@ -4583,7 +5108,8 @@ fn store_find_ancestor(
                 (code & !FOREIGN_PARENT) as usize,
             ));
         }
-        index = code as usize - 1;
+        // `code` is not 0 here.
+        index = code.saturating_sub(1) as usize;
     }
 }
 
@@ -4599,9 +5125,8 @@ pub fn frozen_store_parent_kind(ast: &Ast, n: Node) -> Option<(Node, SyntaxKind)
     }
     let file = n.file_index();
     let b = file_block(ast, file)?;
-    b.records[slot_index(n)]
-        .local_parent()
-        .map(|index| (handle(file, index as u32), b.kind(index)))
+    let index = b.records.get(slot_index(n))?.local_parent()?;
+    Some((handle(file, u32::try_from(index).ok()?), b.kind(index)))
 }
 
 /// U4 (CH7): true when `n` is a published store node and no node of its store
@@ -4626,10 +5151,11 @@ pub fn frozen_store_lacks_deprecated_tag(ast: &Ast, n: Node) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub enum FrozenIds<'a> {
     /// A store with alias slots: its records (`record_resolve`), and `base`
-    /// as for `Direct`.
+    /// as for `Direct`. `ast` latches an id past the records.
     Records {
         base: u64,
         records: &'a [NodeRecord],
+        ast: &'a Ast,
     },
     /// An alias-free store: id 0 is nil (what slot 0 resolves to), and
     /// any other id is the handle `base | (id + 1)`, `base` = `file << 32`.
@@ -4641,20 +5167,22 @@ impl FrozenIds<'_> {
     #[inline]
     #[must_use]
     pub fn node(self, id: crate::astdata::NodeId) -> Node {
+        // An id is a `u32`, so its index + 1 fits the low half.
+        let handle = |base: u64| Node(base | (id.index() as u64).wrapping_add(1));
         match self {
-            FrozenIds::Records { base, records } => {
-                let record = &records[id.index()];
-                if record.is_node() {
-                    Node(base | (id.index() as u64 + 1))
-                } else {
-                    record.target_node()
+            FrozenIds::Records { base, records, ast } => match records.get(id.index()) {
+                Some(record) if record.is_node() => handle(base),
+                Some(record) => record.target_node(),
+                None => {
+                    ast.fail("a child id past the records of its store");
+                    Node::NIL
                 }
-            }
+            },
             FrozenIds::Direct { base } => {
                 if id.index() == NIL_SLOT as usize {
                     Node::NIL
                 } else {
-                    Node(base | (id.index() as u64 + 1))
+                    handle(base)
                 }
             }
         }
@@ -4666,12 +5194,12 @@ impl FrozenIds<'_> {
 #[inline]
 #[must_use]
 pub fn frozen_store_ids(ast: &Ast, file: usize) -> Option<FrozenIds<'_>> {
-    file_block(ast, file).map(|b| block_ids(b, file))
+    file_block(ast, file).map(|b| block_ids(ast, b, file))
 }
 
 /// The `FrozenIds` of published store `file`, whose block is `b`.
 #[inline]
-fn block_ids(b: &FileBlock, file: usize) -> FrozenIds<'_> {
+fn block_ids<'a>(ast: &'a Ast, b: &'a FileBlock, file: usize) -> FrozenIds<'a> {
     let base = (file as u64) << 32;
     if b.file.facts.alias_free {
         FrozenIds::Direct { base }
@@ -4679,6 +5207,7 @@ fn block_ids(b: &FileBlock, file: usize) -> FrozenIds<'_> {
         FrozenIds::Records {
             base,
             records: &b.records,
+            ast,
         }
     }
 }
@@ -4706,21 +5235,27 @@ fn build_cell(ast: &Ast, n: Node) -> Option<&RefCell<FileStore>> {
 }
 
 /// Runs `f` on the store and the slot index of `n` when `n` is a node slot
-/// of an unpublished store. False when `n` is not such a node (for example a
-/// synthetic or a published node). Panics on a finished store, like
-/// `with_slot_mut`.
+/// of an unpublished store. False when `n` is not a node of such a store (for
+/// example a synthetic or a published node). On a finished store, a held
+/// store or a handle that names no node slot, an internal error latches, as
+/// in `with_slot_mut`, and nothing runs (true: the caller writes nothing
+/// else).
 fn try_with_build_slot(ast: &Ast, n: Node, f: impl FnOnce(&mut FileStore, usize)) -> bool {
     let Some(store) = build_cell(ast, n) else {
         return false;
     };
-    let mut s = store.borrow_mut();
-    assert!(!s.frozen, "cannot mutate a node of a finished file");
+    let Ok(mut s) = store.try_borrow_mut() else {
+        ast.fail("a node store written while it is read");
+        return true;
+    };
     let index = slot_index(n);
-    assert!(
-        s.records[index].is_node(),
-        "store handle does not name a node slot"
-    );
-    f(&mut *s, index);
+    if s.frozen {
+        ast.fail("a node of a finished file written");
+    } else if !s.records.get(index).is_some_and(NodeRecord::is_node) {
+        ast.fail("a store handle that names no node slot written");
+    } else {
+        f(&mut s, index);
+    }
     true
 }
 
@@ -4753,17 +5288,30 @@ pub fn finish_store_node_and_parents(
     let Some(store) = build_cell(ast, n) else {
         return FinishedStoreNode::NotStore;
     };
-    let mut guard = store.borrow_mut();
+    // After a latched failure the node is left as it is: `All` asks the
+    // caller for nothing more.
+    let Ok(mut guard) = store.try_borrow_mut() else {
+        ast.fail("a node store written while it is read");
+        return FinishedStoreNode::All;
+    };
     let s = &mut *guard;
-    assert!(!s.frozen, "cannot mutate a node of a finished file");
+    if s.frozen {
+        ast.fail("a node of a finished file written");
+        return FinishedStoreNode::All;
+    }
     let index = slot_index(n);
     // PERF: storefast1. One record access for the slot check, the loc and the
     // flags. Only a node with child fields reads its node data.
-    let record = &mut s.records[index];
-    assert!(record.is_node(), "store handle does not name a node slot");
-
-    record.set_loc(loc);
+    let Some(record) = s.records.get_mut(index).filter(|record| record.is_node()) else {
+        ast.fail("a store handle that names no node slot written");
+        return FinishedStoreNode::All;
+    };
     let flags = record.flags() | flags;
+    if !NodeRecord::fits_record(flags) {
+        ast.fail("Go NodeFlags in the node record bits");
+        return FinishedStoreNode::All;
+    }
+    record.set_loc(loc);
     record.set_flags(flags);
     s.build_facts.flags(flags);
     // PERF: storefast1. A leaf (Go `ForEachChild` has no case for its
@@ -4771,9 +5319,8 @@ pub fn finish_store_node_and_parents(
     // what `set_slot_child_parents` writes for it, with no walk. Tokens,
     // identifiers and literals are about half of the finished nodes. Go
     // `overrideParentInImmediateChildren` on a leaf is a call that returns.
-    if super::node::has_no_child_fields(s.kinds[index]) {
-        s.unlink_children(index);
-        s.build_links[index].first_child = LINK_END;
+    if super::node::has_no_child_fields(s.kind(index)) {
+        s.start_chain(ast, index);
         return FinishedStoreNode::All;
     }
     if s.set_slot_child_parents(ast, index) {
@@ -4788,7 +5335,19 @@ pub fn finish_store_node_and_parents(
 /// store.
 pub fn try_set_store_node_parent(ast: &Ast, n: Node, parent: Node) -> bool {
     let parent = NodeHeader::stored_parent(n.file_index(), parent);
-    try_with_build_slot(ast, n, |s, index| s.set_slot_parent(index, parent))
+    try_with_build_slot(ast, n, |s, index| {
+        if !s.set_slot_parent(index, parent) {
+            parent_not_written(ast);
+        }
+    })
+}
+
+/// Latches the internal error of a parent write that `set_slot_parent`
+/// refused.
+#[cold]
+#[inline(never)]
+fn parent_not_written(ast: &Ast) {
+    ast.fail("a node parent that the store cannot hold");
 }
 
 /// R2-5: Go `child.Parent = parent` for each child of `parent` in Go
@@ -4813,14 +5372,16 @@ impl StoreChildLinks {
     #[must_use]
     pub fn new(ast: &Ast, parent: Node) -> Self {
         let linking = build_cell(ast, parent).is_some_and(|store| {
-            let mut s = store.borrow_mut();
+            let Ok(mut s) = store.try_borrow_mut() else {
+                ast.fail("a node store written while it is read");
+                return false;
+            };
             let index = slot_index(parent);
-            // Nothing to link in a finished file; a child write panics there.
-            if s.frozen || !s.records[index].is_node() {
+            // Nothing to link in a finished file; a child write latches there.
+            if s.frozen || !s.records.get(index).is_some_and(NodeRecord::is_node) {
                 return false;
             }
-            s.unlink_children(index);
-            s.build_links[index].first_child = LINK_END;
+            s.start_chain(ast, index);
             true
         });
         Self {
@@ -4842,14 +5403,20 @@ impl StoreChildLinks {
         let last = &mut self.last;
         let mut linked = false;
         let written = try_with_build_slot(ast, child, |s, index| {
-            s.set_slot_parent(index, stored);
+            if !s.set_slot_parent(index, stored) {
+                parent_not_written(ast);
+            }
             linked = link && s.link_child(slot_index(parent), last, index);
         });
         if self.linking && !linked {
             // PORT: Go has no such case; only the link column cannot hold it
             // (see `SlotLinks`). The binder then uses Go `ForEachChild`.
             self.linking = false;
-            try_with_build_slot(ast, self.parent, |s, index| s.unlink_children(index));
+            try_with_build_slot(ast, self.parent, |s, index| {
+                if !s.unlink_children(index) {
+                    chain_without_end(ast);
+                }
+            });
         }
         written
     }
@@ -4872,14 +5439,25 @@ pub fn set_parent_in_store_children(ast: &Ast, parent: Node) -> bool {
     let Some(store) = build_cell(ast, parent) else {
         return false;
     };
-    let mut guard = store.borrow_mut();
+    let Ok(mut guard) = store.try_borrow_mut() else {
+        ast.fail("a node store written while it is read");
+        return false;
+    };
     let s = &mut *guard;
     let index = slot_index(parent);
-    // A finished file: the `StoreChildLinks` walk panics on the first write.
-    if s.frozen || !s.records[index].is_node() {
+    // A finished file: the `StoreChildLinks` walk latches on the first write.
+    if s.frozen || !s.records.get(index).is_some_and(NodeRecord::is_node) {
         return false;
     }
     s.set_slot_child_parents(ast, index)
+}
+
+/// Latches the internal error of an R2-5 chain without an end
+/// (`unlink_children`).
+#[cold]
+#[inline(never)]
+fn chain_without_end(ast: &Ast) {
+    ast.fail("an R2-5 chain without an end");
 }
 
 impl FileStore {
@@ -4889,33 +5467,71 @@ impl FileStore {
     /// here; only a port bug can (a list or child id that is not in the store).
     #[inline]
     fn set_slot_child_parents(&mut self, ast: &Ast, index: usize) -> bool {
+        let kind = self.kind(index);
+        let cell = self.cell_of(index);
         let Self {
             records,
-            kinds,
             build_links,
             owned,
             ..
         } = self;
-        let kind = kinds[index];
-        let node = match owned.cell_of[index] {
+        // A slot with no data of its own that is no name slot, or a slot
+        // past the parent codes: the caller's generic walk reads the node.
+        let node = match cell {
             NO_CELL => shared_name_node(kind),
-            cell => owned.node(cell),
+            cell => Some(owned.node(cell)),
         };
         // The `ParentCode` of `parent` in a child of its store
         // (`set_slot_parent` of a `LOCAL_STORE` parent).
-        let code = local_parent_code(handle(LOCAL_STORE, index as u32));
+        let code = u32::try_from(index)
+            .ok()
+            .and_then(|slot| local_parent_code(handle(LOCAL_STORE, slot)));
+        let (Some(node), Some(code)) = (node, code) else {
+            return false;
+        };
         // `StoreChildLinks::new`.
-        unlink_children(build_links, index);
-        build_links[index].first_child = LINK_END;
-        let sink = ParentLinks {
+        start_chain(ast, build_links, index);
+        let mut sink = ParentLinks {
             records,
             links: build_links,
             parent: index,
             code,
             last: LINK_END,
             linking: true,
+            broken: false,
         };
-        !super::node::for_each_store_child_id(ast, kind, node, ListIds(&owned.lists), sink)
+        let stopped = super::node::for_each_store_child_id(
+            ast,
+            kind,
+            node,
+            ListIds {
+                lists: &owned.lists,
+                ast,
+            },
+            &mut sink,
+        );
+        if sink.broken {
+            chain_without_end(ast);
+        }
+        !stopped
+    }
+
+    /// `StoreChildLinks::new` on slot `index`: frees its old chain and marks
+    /// it as a node with no child yet.
+    #[inline]
+    fn start_chain(&mut self, ast: &Ast, index: usize) {
+        start_chain(ast, &mut self.build_links, index);
+    }
+}
+
+/// `FileStore::start_chain` on the link column `links`.
+#[inline]
+fn start_chain(ast: &Ast, links: &mut [SlotLinks], index: usize) {
+    if !unlink_children(links, index) {
+        chain_without_end(ast);
+    }
+    if let Some(entry) = links.get_mut(index) {
+        entry.first_child = LINK_END;
     }
 }
 
@@ -4923,7 +5539,8 @@ impl FileStore {
 /// (`StoreChildLinks::set_parent`) and the next link of the R2-5 chain of
 /// `parent`, whose last child so far is `last`. `code` is the `ParentCode`
 /// of `parent` in its store; `linking` is false once a child could not be
-/// linked (the chain of `parent` is then unknown).
+/// linked (the chain of `parent` is then unknown). `broken` is set when the
+/// chain of `parent` had no end (`unlink_children`).
 struct ParentLinks<'a> {
     records: &'a mut [NodeRecord],
     links: &'a mut [SlotLinks],
@@ -4931,23 +5548,29 @@ struct ParentLinks<'a> {
     code: ParentCode,
     last: u32,
     linking: bool,
+    broken: bool,
 }
 
-impl super::node::StoreChildSink for ParentLinks<'_> {
+impl super::node::StoreChildSink for &mut ParentLinks<'_> {
     // PERF: storefast1. Inlined into each arm of the child walk: no call
     // per child, and the state stays in registers.
     #[inline(always)]
     fn child(&mut self, child: u32) -> bool {
         let child = child as usize;
         // PERF: perfP2 item 2. The record bit, not the node column: the
-        // parent write below reads and writes the same record.
-        if !self.records[child].is_node() {
+        // parent write below reads and writes the same record. A child that
+        // is not a node slot of the store stops the walk.
+        let Some(record) = self
+            .records
+            .get_mut(child)
+            .filter(|record| record.is_node())
+        else {
             return true;
-        }
-        self.records[child].set_parent_code(self.code);
+        };
+        record.set_parent_code(self.code);
         if self.linking && !link_child(self.links, self.parent, &mut self.last, child) {
             self.linking = false;
-            unlink_children(self.links, self.parent);
+            self.broken |= !unlink_children(self.links, self.parent);
         }
         false
     }
@@ -4956,30 +5579,39 @@ impl super::node::StoreChildSink for ParentLinks<'_> {
 /// R3-2, debug builds: the slot index, stored parent and R2-5 links of
 /// `parent` and of each child that the generic walk (`Node::iter_children`)
 /// visits. Every child must be a node of the store of `parent`, an
-/// unfinished store (`set_parent_in_store_children` made its parents).
+/// unfinished store (`set_parent_in_store_children` made its parents): `Err`
+/// names the first that is not.
 #[cfg(debug_assertions)]
-pub fn debug_store_child_link_state(ast: &Ast, parent: Node) -> Vec<(u32, Node, u32, u32)> {
+pub fn debug_store_child_link_state(
+    ast: &Ast,
+    parent: Node,
+) -> Result<Vec<(u32, Node, u32, u32)>, submilli_tsc_core::failure::InternalError> {
+    use submilli_tsc_core::failure::InternalError;
     // The walk reads the store, so it runs before the borrow below.
     let children = parent.iter_children(ast);
-    let store = build_cell(ast, parent).expect("R3-2: parent is not a build store node");
-
-    let s = store.borrow();
+    let store = build_cell(ast, parent)
+        .ok_or_else(|| InternalError::new("R3-2: parent is not a build store node"))?;
+    let s = store
+        .try_borrow()
+        .map_err(|_| InternalError::new("R3-2: the store is held"))?;
     std::iter::once(parent)
         .chain(children)
         .map(|n| {
-            assert_eq!(
-                n.file_index(),
-                parent.file_index(),
-                "R3-2: a child in another store"
-            );
-            let index = slot_index(n);
-            let links = s.build_links[index];
-            (
-                index as u32,
+            if n.file_index() != parent.file_index() {
+                return Err(InternalError::new("R3-2: a child in another store"));
+            }
+            let slot = slot_word(n);
+            let index = slot as usize;
+            let links = s
+                .build_links
+                .get(index)
+                .ok_or_else(|| InternalError::new("R3-2: a child past the slots"))?;
+            Ok((
+                slot,
                 s.slot_stored_parent(index),
                 links.first_child,
                 links.next_sibling,
-            )
+            ))
         })
         .collect()
 }
@@ -4987,7 +5619,9 @@ pub fn debug_store_child_link_state(ast: &Ast, parent: Node) -> Vec<(u32, Node, 
 /// Go `node.Parent = parent` on a node of an unfrozen file.
 pub fn set_store_node_parent(ast: &Ast, n: Node, parent: Node) {
     let parent = NodeHeader::stored_parent(n.file_index(), parent);
-    with_slot_mut(ast, n, |s, index| s.set_slot_parent(index, parent));
+    if with_slot_mut(ast, n, |s, index| s.set_slot_parent(index, parent)) == Some(false) {
+        parent_not_written(ast);
+    }
 }
 
 /// Go `node.Loc = loc` on a node of an unfrozen file.
@@ -4997,7 +5631,9 @@ pub fn set_store_node_loc(ast: &Ast, n: Node, loc: TextRange) {
 
 /// Go `node.Flags = flags` on a node of an unfrozen file.
 pub fn set_store_node_flags(ast: &Ast, n: Node, flags: NodeFlags) {
-    with_slot_mut(ast, n, |s, index| s.set_slot_flags(index, flags));
+    if with_slot_mut(ast, n, |s, index| s.set_slot_flags(index, flags)) == Some(false) {
+        ast.fail("Go NodeFlags in the node record bits");
+    }
 }
 
 /// Go write to a data field of a node of an unfrozen file (reparser.go).
@@ -5006,20 +5642,14 @@ pub fn set_store_node_flags(ast: &Ast, n: Node, flags: NodeFlags) {
 /// the keyword bit of the slot follow the new data, and its R2-5 chain becomes
 /// unknown.
 pub fn replace_store_node_data(ast: &Ast, n: Node, data: BoxedData) {
-    with_store_mut(ast, n.file_index(), |s| {
-        assert!(!s.frozen, "cannot mutate a node of a finished file");
-        let index = slot_index(n);
-        assert!(
-            s.records[index].is_node(),
-            "store handle does not name a node slot"
-        );
+    with_slot_mut(ast, n, |s, index| {
         // The same code as `alloc_store_node`, on the slot kind, which a
-        // data write keeps (the kind `debug_check_kids` reads).
-        let kind = s.kinds[index];
+        // data write keeps (the kind `check_kids` reads).
+        let kind = s.kind(index);
         let view = data.view();
-        debug_assert!(
-            view.matches_syntax_kind(kind),
-            "{kind:?} does not fit its NodeData"
+        ast.debug_ensure(
+            || view.matches_syntax_kind(kind),
+            "a node data write that does not fit the slot kind",
         );
         // PORT: U1 (d). Data cloned from a store identifier has an empty text
         // (`alloc_store_name_node`, `alloc_store_shared_name_node`), so an
@@ -5030,18 +5660,32 @@ pub fn replace_store_node_data(ast: &Ast, n: Node, data: BoxedData) {
             super::node::store_node_modifier_bits(kind, view, |m| s.modifier_list_bits(m));
         if !keeps_name {
             let (name, text_is_keyword) = s.slot_text_name(&ast.names, kind, view, None);
-            s.records[index].set_bit(NodeRecord::TEXT_IS_KEYWORD, text_is_keyword);
-            s.kids[index].set_word(NodeKids::word_of(kind, &name, modifier_bits));
+            if let Some(record) = s.records.get_mut(index) {
+                record.set_bit(NodeRecord::TEXT_IS_KEYWORD, text_is_keyword);
+            }
+            if let Some(kids) = s.kids.get_mut(index) {
+                kids.set_word(NodeKids::word_of(kind, &name, modifier_bits));
+            }
         }
         // U4: a reparser write can change a child that the kids hold. C2:
         // the same for the `typed` field.
-        s.kids[index].set_children(super::node::store_node_children(kind, view));
-        let cell = s.owned.push(data);
-        s.owned.cell_of[index] = cell;
+        let children = super::node::store_node_children(kind, view);
+        if let Some(kids) = s.kids.get_mut(index) {
+            kids.set_children(children);
+        }
+        let Some(cell) = s.owned.push(data) else {
+            ast.fail("too many owned nodes in one store");
+            return;
+        };
+        if let Some(cell_of) = s.owned.cell_of.get_mut(index) {
+            *cell_of = cell;
+        }
         // R2-5: the children of the node can change, so its chain is freed
         // and unknown until the parser sets their parents again
         // (`StoreChildLinks`; reparser.go `finishMutatedNode`).
-        s.unlink_children(index);
+        if !s.unlink_children(index) {
+            chain_without_end(ast);
+        }
     });
 }
 
@@ -5049,27 +5693,23 @@ pub fn replace_store_node_data(ast: &Ast, n: Node, data: BoxedData) {
 // Allocation (used by factory.rs through `NodeFactory::for_file`)
 // ──────────────────────────────────────────────────────────────────────
 
-/// S1, debug builds: panics unless `data` (the payload the factory builds
-/// for a store name node of kind `kind`) equals the data of the shared node
-/// of `kind`. The struct patterns name every field, so a new astdata field
-/// does not compile here until it is checked.
-#[cfg(debug_assertions)]
-pub fn debug_assert_shared_name_data(kind: SyntaxKind, data: NodeData<'_>) {
-    let same = match (data, shared_name_node(kind)) {
-        (NodeData::Identifier(a), NodeData::Identifier(b)) => {
+/// S1, the factory's debug check: true when `data` (the payload the factory
+/// builds for a store name node of kind `kind`) equals the data of the
+/// shared node of `kind`. The struct patterns name every field, so a new
+/// astdata field does not compile here until it is checked.
+#[must_use]
+pub fn is_shared_name_data(kind: SyntaxKind, data: NodeData<'_>) -> bool {
+    match (data, shared_name_node(kind)) {
+        (NodeData::Identifier(a), Some(NodeData::Identifier(b))) => {
             let crate::astdata::IdentifierData { text } = a;
             *text == b.text
         }
-        (NodeData::PrivateIdentifier(a), NodeData::PrivateIdentifier(b)) => {
+        (NodeData::PrivateIdentifier(a), Some(NodeData::PrivateIdentifier(b))) => {
             let crate::astdata::PrivateIdentifierData { text } = a;
             *text == b.text
         }
         _ => false,
-    };
-    assert!(
-        same,
-        "S1: the factory payload of a store {kind:?} differs from the shared node"
-    );
+    }
 }
 
 /// Go `newNode(kind, data, hooks)` in store `file`: `Loc =
@@ -5090,9 +5730,9 @@ pub fn alloc_store_name_node<T: AstData>(
     data: T,
     text: &str,
 ) -> Node {
-    debug_assert!(
-        matches!(kind, SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier),
-        "{kind:?} is not a name kind"
+    ast.debug_ensure(
+        || is_name_kind(kind),
+        "a name node of a kind that is not a name kind",
     );
     alloc_store_slot(ast, file, kind, data, Some(text))
 }
@@ -5101,7 +5741,7 @@ pub fn alloc_store_name_node<T: AstData>(
 /// (empty data text), without a data box: the slot has no cell, and a data read
 /// gives the shared data of `kind` (`shared_name_node`). The name column holds
 /// `text`. The factory checks its payload against the shared one in debug
-/// builds (`debug_assert_shared_name_data`).
+/// builds (`is_shared_name_data`).
 // PERF: S1. Saves one malloc and about 88 bytes per identifier (a 32-byte
 // data box and a 40-byte arena node, 16 bytes since astmem1 P1). Sharing
 // one data is safe because node data is never changed in place: it has no
@@ -5110,16 +5750,21 @@ pub fn alloc_store_name_node<T: AstData>(
 // address of node data as an identity (the `data_accessor!` `_in` debug
 // check only compares the data of one node with itself).
 pub fn alloc_store_shared_name_node(ast: &Ast, file: usize, kind: SyntaxKind, text: &str) -> Node {
-    let node = shared_name_node(kind);
+    let Some(node) = shared_name_node(kind) else {
+        ast.fail("a shared name node of a kind that is not a name kind");
+        return Node::NIL;
+    };
     with_store_mut(ast, file, |s| {
-        assert!(!s.frozen, "cannot create a node in a finished file");
-        let index = s.records.len() as u32;
+        let index = s.new_slot(ast)?;
         let (name, text_is_keyword) = s.slot_text_name(&ast.names, kind, node, Some(text));
         s.push_node_header(kind, text_is_keyword);
         s.owned.cell_of.push(NO_CELL);
         s.push_build_columns(kind, name, 0, SlotChildren::NO_FIELDS);
-        handle(file, index)
+        ast.debug_ensure(|| s.has_build_columns(), "a store column misses a slot");
+        Some(handle(file, index))
     })
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// `alloc_store_node` with the name text `text` (`slot_text_name`). The data
@@ -5132,9 +5777,9 @@ fn alloc_store_slot<T: AstData>(
     data: T,
     text: Option<&str>,
 ) -> Node {
-    debug_assert!(
-        data.view().matches_syntax_kind(kind),
-        "{kind:?} does not fit its NodeData"
+    ast.debug_ensure(
+        || data.view().matches_syntax_kind(kind),
+        "a new node whose kind does not fit its node data",
     );
     alloc_store_boxed_slot(ast, file, kind, data.into_boxed(), text)
 }
@@ -5148,23 +5793,28 @@ fn alloc_store_boxed_slot(
     node: BoxedData,
     text: Option<&str>,
 ) -> Node {
-    debug_assert!(
-        text.is_none() || identifier_text(node.view()).is_empty(),
-        "a name node keeps its text in the name column"
+    ast.debug_ensure(
+        || text.is_none() || identifier_text(node.view()).is_empty(),
+        "a name node keeps its text in the name column",
     );
     // PERF: U1 (b), U4. Read while the new data is hot, not at freeze.
-    let (modifiers, children) = slot_kids_parts(kind, node.view());
+    let (modifiers, children) = slot_kids_parts(ast, kind, node.view());
     with_store_mut(ast, file, |s| {
         let modifier_bits = modifiers.map_or(0, |m| s.modifier_list_bits(m));
-        assert!(!s.frozen, "cannot create a node in a finished file");
-        let index = s.records.len() as u32;
+        let index = s.new_slot(ast)?;
         let (name, text_is_keyword) = s.slot_text_name(&ast.names, kind, node.view(), text);
+        let Some(cell) = s.owned.push(node) else {
+            ast.fail("too many owned nodes in one store");
+            return None;
+        };
         s.push_node_header(kind, text_is_keyword);
-        let cell = s.owned.push(node);
         s.owned.cell_of.push(cell);
         s.push_build_columns(kind, name, modifier_bits, children);
-        handle(file, index)
+        ast.debug_ensure(|| s.has_build_columns(), "a store column misses a slot");
+        Some(handle(file, index))
     })
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// The own modifier list field (for the U1 (b) modifier bits, from the list
@@ -5177,14 +5827,17 @@ fn alloc_store_boxed_slot(
 // string and numeric literals) took fewer instructions but more cycles.
 #[inline]
 fn slot_kids_parts(
+    ast: &Ast,
     kind: SyntaxKind,
     node: NodeData<'_>,
 ) -> (Option<crate::astdata::ModifierList>, SlotChildren) {
     if kind == SyntaxKind::Identifier {
-        debug_assert_eq!(super::node::store_node_modifier_list(kind, node), None);
-        debug_assert_eq!(
-            super::node::store_node_children(kind, node),
-            SlotChildren::NO_FIELDS
+        ast.debug_ensure(
+            || {
+                super::node::store_node_modifier_list(kind, node).is_none()
+                    && super::node::store_node_children(kind, node) == SlotChildren::NO_FIELDS
+            },
+            "an identifier slot with a modifier list or a child field",
         );
         return (None, SlotChildren::NO_FIELDS);
     }
@@ -5194,7 +5847,28 @@ fn slot_kids_parts(
     )
 }
 
+/// The most slots of one store: a parent code is a slot + 1 below
+/// `FOREIGN_PARENT` (`ParentCode`).
+const MAX_SLOTS: u32 = FOREIGN_PARENT - 1;
+
 impl FileStore {
+    /// The index of the next slot of this store. `None`, with an internal
+    /// error latched, for a finished store and past `MAX_SLOTS`.
+    #[inline]
+    fn new_slot(&self, ast: &Ast) -> Option<u32> {
+        if self.frozen {
+            ast.fail("a node made in a finished file");
+            return None;
+        }
+        let slot = u32::try_from(self.records.len())
+            .ok()
+            .filter(|slot| *slot < MAX_SLOTS);
+        if slot.is_none() {
+            ast.fail("too many nodes in one store");
+        }
+        slot
+    }
+
     /// The record of a new node slot (`alloc_store_boxed_slot`).
     #[inline]
     fn push_node_header(&mut self, kind: SyntaxKind, text_is_keyword: bool) {
@@ -5240,7 +5914,6 @@ impl FileStore {
             NodeKids::word_of(kind, &name, modifier_bits),
         ));
         self.build_links.push(SlotLinks::NONE);
-        self.debug_assert_build_columns();
     }
 }
 
@@ -5257,29 +5930,31 @@ pub fn store_child_id(ast: &Ast, file: usize, n: Node) -> crate::astdata::NodeId
         return crate::astdata::NodeId::new(NIL_SLOT);
     }
     if n.file_index() == file {
-        return crate::astdata::NodeId::new(slot_index(n) as u32);
+        return crate::astdata::NodeId::new(slot_word(n));
     }
     store_alias_id(ast, file, n)
 }
 
 /// The alias slot of foreign node `n` in store `file` (`store_child_id`).
+/// The nil slot, with an internal error latched, when no slot can be made.
 #[inline(never)]
 fn store_alias_id(ast: &Ast, file: usize, n: Node) -> crate::astdata::NodeId {
-    with_store_mut(ast, file, |s| {
+    let index = with_store_mut(ast, file, |s| {
         if let Some(&index) = s.aliases.get(&n) {
-            return crate::astdata::NodeId::new(index);
+            return Some(index);
         }
-        let index = s.records.len() as u32;
+        let index = s.new_slot(ast)?;
         s.records.push(NodeRecord::target(n));
         s.kinds.push(SyntaxKind::Unknown);
         s.build_facts.has_alias_slot = true;
         s.kids.push(NodeKids::unknown());
         s.owned.cell_of.push(NO_CELL);
         s.build_links.push(SlotLinks::NONE);
-        s.debug_assert_build_columns();
+        ast.debug_ensure(|| s.has_build_columns(), "a store column misses a slot");
         s.aliases.insert(n, index);
-        crate::astdata::NodeId::new(index)
-    })
+        Some(index)
+    });
+    crate::astdata::NodeId::new(index.flatten().unwrap_or(NIL_SLOT))
 }
 
 /// Like `store_child_id`, for astdata fields that are `Option<NodeId>`.
@@ -5295,8 +5970,8 @@ pub fn store_opt_child_id(ast: &Ast, file: usize, n: Node) -> Option<crate::astd
 /// A Go `core.TextRange` in astdata form (`-1` is stored as `u32::MAX`).
 fn ts_range(loc: TextRange) -> crate::astdata::text::TextRange {
     crate::astdata::text::TextRange {
-        start: crate::astdata::text::TextPos::new(loc.pos() as u32),
-        end: crate::astdata::text::TextPos::new(loc.end() as u32),
+        start: crate::astdata::text::TextPos::new(loc.pos().cast_unsigned()),
+        end: crate::astdata::text::TextPos::new(loc.end().cast_unsigned()),
     }
 }
 
@@ -5321,25 +5996,31 @@ fn new_store_list(
     range: crate::astdata::text::TextRange,
     comma: bool,
     flags: Option<crate::astdata::ModifierFlags>,
-) -> StoreList {
+) -> Option<StoreList> {
     // The ids make the alias slots of the nodes in order, before the store
     // borrow below.
     let nodes: Box<[crate::astdata::NodeId]> = nodes
         .iter()
         .map(|&n| store_child_id(ast, file, n))
         .collect();
-    with_store_mut(ast, file, |s| {
+    let list = with_store_mut(ast, file, |s| {
         s.owned
             .push_list(file, OwnedList::new(range, nodes, comma, flags))
-    })
+    })?;
+    if list.is_none() {
+        ast.fail("too many lists in one store");
+    }
+    list
 }
 
 /// Go `f.NewNodeList(nodes)` followed by `list.Loc = loc`, in store `file`.
+/// Nil, with an internal error latched, when the store cannot hold it.
 // PERF: astshrink1. Node data that holds the list stores its 4-byte table
 // index (`store_list_value`): no copy into the data.
 #[must_use]
 pub fn new_store_node_list(ast: &Ast, file: usize, nodes: &[Node], loc: TextRange) -> NodeList {
-    NodeList::store(new_store_list(ast, file, nodes, ts_range(loc), false, None))
+    new_store_list(ast, file, nodes, ts_range(loc), false, None)
+        .map_or(NodeList::NIL, NodeList::store)
 }
 
 /// Go `f.NewModifierList(nodes)` followed by `list.Loc = loc`, in store
@@ -5352,15 +6033,9 @@ pub fn new_store_modifier_list(
     nodes: &[Node],
     loc: TextRange,
 ) -> ModifierList {
-    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, nodes).0 as u32);
-    ModifierList::store(new_store_list(
-        ast,
-        file,
-        nodes,
-        ts_range(loc),
-        false,
-        Some(flags),
-    ))
+    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, nodes).0);
+    new_store_list(ast, file, nodes, ts_range(loc), false, Some(flags))
+        .map_or(ModifierList::NIL, ModifierList::store)
 }
 
 /// A list value to store inside new `NodeData` of store `file`: its list
@@ -5400,7 +6075,7 @@ fn other_store_list_value(
         return None;
     }
     let nodes = list.nodes(ast).to_vec();
-    let list = new_store_list(ast, file, &nodes, ts_range(list.loc(ast)), false, None);
+    let list = new_store_list(ast, file, &nodes, ts_range(list.loc(ast)), false, None)?;
     Some(crate::astdata::NodeList::new(list.key))
 }
 
@@ -5434,18 +6109,19 @@ pub fn store_modifiers_value(
             list: crate::astdata::NodeList::new(m.key),
         });
     }
-    Some(other_store_modifiers_value(ast, file, modifiers))
+    other_store_modifiers_value(ast, file, modifiers)
 }
 
 /// `store_modifiers_value` for a list of another store or a synthetic list.
+/// `None`, with an internal error latched, when the store cannot hold it.
 #[inline(never)]
 fn other_store_modifiers_value(
     ast: &Ast,
     file: usize,
     modifiers: ModifierList,
-) -> crate::astdata::ModifierList {
+) -> Option<crate::astdata::ModifierList> {
     let nodes = modifiers.nodes(ast).to_vec();
-    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, &nodes).0 as u32);
+    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, &nodes).0);
     let list = new_store_list(
         ast,
         file,
@@ -5453,10 +6129,10 @@ fn other_store_modifiers_value(
         ts_range(modifiers.loc(ast)),
         false,
         Some(flags),
-    );
-    crate::astdata::ModifierList {
+    )?;
+    Some(crate::astdata::ModifierList {
         list: crate::astdata::NodeList::new(list.key),
-    }
+    })
 }
 
 /// True when `range` is the range of a Go `nil` marker list
@@ -5468,17 +6144,25 @@ pub fn is_nil_list_range(range: &crate::astdata::text::TextRange) -> bool {
 }
 
 /// The list table that a walk over the node data of a store reads the list
-/// fields from (`for_each_store_child_id`).
+/// fields from (`for_each_store_child_id`), and the `Ast` that latches a
+/// list field past it.
 #[derive(Clone, Copy)]
-pub(crate) struct ListIds<'l>(pub(crate) &'l [OwnedList]);
+pub(crate) struct ListIds<'l> {
+    pub(crate) lists: &'l [OwnedList],
+    pub(crate) ast: &'l Ast,
+}
 
 impl<'l> ListIds<'l> {
     /// The ids of list field `l`, `None` for the Go `nil` marker of a
-    /// required list field (`NodeList::is_nil`).
+    /// required list field (`NodeList::is_nil`), and, with an internal error
+    /// latched, for a field past the table.
     #[inline(always)]
     pub(crate) fn ids(self, l: crate::astdata::NodeList) -> Option<&'l [crate::astdata::NodeId]> {
-        let list = &self.0[l.index()];
-        (!is_nil_list_range(&list.range)).then_some(&list.nodes[..])
+        let Some(list) = self.lists.get(l.index()) else {
+            self.ast.fail("a store list past its table");
+            return None;
+        };
+        (!is_nil_list_range(&list.range)).then_some(&*list.nodes)
     }
 }
 
@@ -5574,8 +6258,26 @@ impl PartialEq<&str> for FileText {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
+
+    /// `super::new_file_store` of a test, which stays below the file ids.
+    fn new_file_store(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> usize {
+        super::new_file_store(ast, file_name, text).expect("a file id")
+    }
+
+    /// `try_with_store` of a test, whose store exists.
+    fn with_store<R>(ast: &Ast, file: usize, f: impl FnOnce(&FileStore) -> R) -> R {
+        try_with_store(ast, file, f).expect("a store")
+    }
 
     /// The lookup by path of a program: a program file by its slot, another
     /// file past the program files, and a miss. An `Ast` with no program has
@@ -5643,9 +6345,15 @@ mod tests {
         assert_eq!(list.nodes(ast).get(0), a);
 
         freeze_file_store(ast, file);
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set_node_parent(ast, b, q)))
-                .is_err()
+        set_node_parent(ast, b, q);
+        assert_eq!(
+            failure_message(ast).as_deref(),
+            Some("a node of a finished file written")
+        );
+        assert_eq!(
+            b.parent(ast),
+            Node::NIL,
+            "a finished file keeps its parents"
         );
     }
 
@@ -5736,7 +6444,7 @@ mod tests {
         let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/g.ts", "");
         let f = NodeFactory::for_file(ast, file);
-        let id = |n: Node| slot_index(n) as u32;
+        let id = |n: Node| slot_word(n);
         let a = f.new_identifier("a");
         let b = f.new_identifier("b");
         let access = f.new_property_access_expression(a, Node::NIL, b, NodeFlags::NONE);
@@ -5816,7 +6524,7 @@ mod tests {
                 entry(aliased),
                 untyped(SlotChildren::new(Some(id(b)), Some((expression, alias))))
             );
-            st.debug_check_kids(&ast.names);
+            assert_eq!(st.check_kids(&ast.names), Ok(()));
         });
     }
 
@@ -5825,7 +6533,7 @@ mod tests {
         let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/i.ts", "");
         let f = NodeFactory::for_file(ast, file);
-        let id = |n: Node| slot_index(n) as u32;
+        let id = |n: Node| slot_word(n);
         let x = f.new_identifier("x");
         let t = f.new_keyword_type_node(SyntaxKind::NumberKeyword);
         let one = f.new_numeric_literal("1", TokenFlags::NONE);
@@ -5872,7 +6580,7 @@ mod tests {
             assert_eq!(typed(x), ((SlotChildren::TYPED_TYPE, 0), true));
             // Unknown never claims a nil type argument list.
             assert!(!SlotChildren::UNKNOWN.has_no_type_arguments());
-            st.debug_check_kids(&ast.names);
+            assert_eq!(st.check_kids(&ast.names), Ok(()));
         });
     }
 
@@ -5906,12 +6614,12 @@ mod tests {
     }
 
     // The child walk of `set_parent_in_store_children` borrows the list
-    // table of the store and does not move it out, so a panic in the walk
-    // leaves the table in place. Go's walk cannot panic; only a port bug
-    // can (here a list field that names no list). An LSP request that
-    // recovers that panic must still find the other lists.
+    // table of the store and does not move it out. Go's walk cannot fail;
+    // only a port bug can (here a list field that names no list), which
+    // latches an internal error and stops the walk. The table stays in
+    // place, and the other lists are found.
     #[test]
-    fn set_parent_in_store_children_keeps_the_lists_after_a_panic() {
+    fn set_parent_in_store_children_keeps_the_lists_after_a_failure() {
         let ast = &Ast::for_tests();
         let file = new_file_store(ast, "/walk-panic.ts", "a;");
         let f = NodeFactory::for_file(ast, file);
@@ -5927,10 +6635,13 @@ mod tests {
             d.statements = crate::astdata::NodeList::new(u32::MAX - 1);
         }
         replace_store_node_data(ast, block, data);
-        let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            set_parent_in_store_children(ast, block)
-        }));
-        assert!(walk.is_err(), "the walk reads a list that is not there");
+        let _ = take_failures(ast);
+        let _ = set_parent_in_store_children(ast, block);
+        assert_eq!(
+            take_failures(ast).first().map(String::as_str),
+            Some("a store list past its table"),
+            "the walk reads a list that is not there"
+        );
 
         assert_eq!(with_store(ast, file, |s| s.owned.lists.len()), lists);
         assert_eq!(other.statements(ast).to_vec(), vec![statement]);
@@ -5984,8 +6695,8 @@ mod tests {
         freeze_file_store(ast, file);
         with_store(ast, file, |s| {
             assert_eq!(s.links.len(), s.records.len());
-            assert_eq!(s.links[slot_index(q2)].first_child, slot_index(a) as u32);
-            assert_eq!(s.links[slot_index(a)].next_sibling, slot_index(b) as u32);
+            assert_eq!(s.links[slot_index(q2)].first_child, slot_word(a));
+            assert_eq!(s.links[slot_index(a)].next_sibling, slot_word(b));
             assert_eq!(s.links[slot_index(b)].next_sibling, LINK_END);
         });
     }
@@ -6007,7 +6718,7 @@ mod tests {
         let links = with_store(ast, file, |s| s.links.clone());
         assert_eq!(links.len(), file_store_slot_count(ast, file));
         let mut known = 0;
-        for index in 1..links.len() as u32 {
+        for index in 1..u32::try_from(links.len()).unwrap() {
             let mut next = links[index as usize].first_child;
             if next == LINK_NONE {
                 continue;
@@ -6081,7 +6792,7 @@ mod tests {
                 records[i].set_bit(NodeRecord::SOURCE_FILE_ROOT, result == ROOT);
             }
         }
-        root as u32
+        u32::try_from(root).unwrap()
     }
 
     #[test]
@@ -6092,7 +6803,7 @@ mod tests {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            (seed % n as u64) as usize
+            usize::try_from(seed % u64::try_from(n).unwrap()).unwrap()
         };
         for _ in 0..2000 {
             let slots = 2 + next(40);
@@ -6110,12 +6821,13 @@ mod tests {
                     0 => 0,
                     1 => FOREIGN_PARENT,
                     // Mostly a slot above, as the parser makes them.
-                    2..=7 if i + 1 < slots => (i + 1 + next(slots - i - 1)) as u32 + 1,
-                    _ => next(slots) as u32 + 1,
+                    2..=7 if i + 1 < slots => {
+                        u32::try_from(i + 1 + next(slots - i - 1)).unwrap() + 1
+                    }
+                    _ => u32::try_from(next(slots)).unwrap() + 1,
                 };
                 records.push(NodeRecord::new(
                     0,
-                    NodeFlags::NONE,
                     TextRange::undefined(),
                     u64::from(parent),
                 ));
@@ -6186,7 +6898,11 @@ mod tests {
         let missing = f.new_identifier("");
         assert!(with_ast_data(ast, id, |d| identifier_text(d).is_empty()));
         // S1: every store identifier reads the one shared astdata node.
-        let shares = |n: Node, kind| with_ast_data(ast, n, |d| d.same(shared_name_node(kind)));
+        let shares = |n: Node, kind| {
+            with_ast_data(ast, n, |d| {
+                shared_name_node(kind).is_some_and(|s| d.same(s))
+            })
+        };
         assert!(shares(id, SyntaxKind::Identifier));
         assert!(shares(missing, SyntaxKind::Identifier));
         assert!(shares(private, SyntaxKind::PrivateIdentifier));
@@ -6206,7 +6922,7 @@ mod tests {
         assert_eq!(id.text(ast), "abc");
         assert_eq!(missing.text(ast), "");
         // The publish keeps both: a slot with data, and a shared one.
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         assert_eq!(id.text(ast), "abc");
         assert_eq!(private.text(ast), "#p");
         assert_eq!(missing.text(ast), "");
@@ -6330,7 +7046,7 @@ mod tests {
         assert_eq!(statement.kind(ast), SyntaxKind::VariableStatement);
         assert_eq!(statement.declaration_list(ast), list);
         assert!(with_store(ast, file, |s| s.owned.flat.len() >= 4));
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         assert!(statement.modifiers(ast).is_nil(), "the data of the write");
         assert_eq!(old.nodes(ast).to_vec(), vec![export], "the old list stays");
         assert_eq!(statement.declaration_list(ast), list);
@@ -6392,8 +7108,8 @@ mod tests {
                 "{when}"
             );
             assert!(NodeRef::new(ast, y).parent(ast).is_nil(), "{when}");
-            assert_eq!(store_header(ast, statement).parent, y, "{when}");
-            assert_eq!(store_header(ast, v).parent, x, "{when}");
+            assert_eq!(store_header(ast, statement).unwrap().parent, y, "{when}");
+            assert_eq!(store_header(ast, v).unwrap().parent, x, "{when}");
         };
         check("built");
         for file in [a, b, c] {
@@ -6405,7 +7121,7 @@ mod tests {
         });
         check("frozen");
 
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         assert!(file_block(ast, c).is_some_and(|block| *block.file.foreign == [x]));
         check("published");
         // A parent in the same store keeps the block of the view; a foreign
@@ -6452,15 +7168,11 @@ mod tests {
     // next new store stops at the cap.
     #[test]
     fn new_file_ids_stop_at_the_cap() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
         let ast = &Ast::for_tests();
         ast.build.file_id_cap.set(1);
         assert_eq!(new_file_store(ast, "/fileidcap/a.ts", "a;"), 0);
-        let next = catch_unwind(AssertUnwindSafe(|| {
-            new_file_store(ast, "/fileidcap/b.ts", "b;")
-        }));
-        let payload = next.expect_err("a new store at the cap must panic");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"too many file ids"));
+        assert_eq!(super::new_file_store(ast, "/fileidcap/b.ts", "b;"), None);
+        assert_eq!(failure_message(ast).as_deref(), Some("too many file ids"));
     }
 
     // The stores of a build keep their ids and their data past the end of the
@@ -6476,14 +7188,14 @@ mod tests {
             3 * FIRST_BUILD_CHUNK,
             FILE_ID_LIMIT - 1,
         ] {
-            let (chunk, entry) = build_entry(file);
+            let (chunk, entry) = build_entry(file).unwrap();
             assert!(chunk < BUILD_CHUNKS, "file {file}");
             assert!(entry < FIRST_BUILD_CHUNK << chunk, "file {file}");
             assert!(seen.insert((chunk, entry)), "file {file}");
         }
-        assert_eq!(build_entry(0), (0, 0));
-        assert_eq!(build_entry(FIRST_BUILD_CHUNK), (1, 0));
-        assert_eq!(build_entry(3 * FIRST_BUILD_CHUNK), (2, 0));
+        assert_eq!(build_entry(0), Some((0, 0)));
+        assert_eq!(build_entry(FIRST_BUILD_CHUNK), Some((1, 0)));
+        assert_eq!(build_entry(3 * FIRST_BUILD_CHUNK), Some((2, 0)));
 
         let ast = &Ast::for_tests();
         let names: Vec<Node> = (0..3 * FIRST_BUILD_CHUNK + 1)
@@ -6496,7 +7208,7 @@ mod tests {
         for (i, name) in names.iter().enumerate() {
             assert_eq!(name.text(ast), format!("n{i}"));
         }
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         for (i, name) in names.iter().enumerate() {
             assert_eq!(name.text(ast), format!("n{i}"));
             assert_eq!(name.file_index(), i);
@@ -6505,16 +7217,15 @@ mod tests {
 
     // astmem1 P3: the bind ORs its added flags into the `flags` word of a
     // record, whose top bits are the record bits (`RECORD_BITS`). A flag
-    // outside `BINDER_ADDED_FLAGS` (a binder bug) stops the bind in every
-    // build, before it writes the record.
+    // outside `BINDER_ADDED_FLAGS` (a binder bug) latches an internal error
+    // in every build, before it writes the record.
     #[test]
-    fn a_bind_flag_outside_binder_added_flags_panics_in_every_build() {
+    fn a_bind_flag_outside_binder_added_flags_latches_in_every_build() {
         let ast = &Ast::for_tests();
-        use std::panic::{AssertUnwindSafe, catch_unwind};
         let file = new_file_store(ast, "/bindflags/a.ts", "x;");
         let x = NodeFactory::for_file(ast, file).new_identifier("x");
         freeze_file_store(ast, file);
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         let data = NodeBindData {
             added_flags: NodeFlags(NodeRecord::SOURCE_FILE_ROOT),
             ..NodeBindData::default()
@@ -6528,11 +7239,8 @@ mod tests {
                 std::iter::once((slot_index(x), 0, Some(&data), FlowNodeId::NIL)),
             )
         };
-        let payload = catch_unwind(AssertUnwindSafe(bind)).expect_err("the bind must panic");
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .unwrap_or_default();
+        assert!(bind().is_empty());
+        let message = failure_message(ast).unwrap_or_default();
         assert!(
             message.contains("outside BINDER_ADDED_FLAGS"),
             "{message:?}"
@@ -6621,7 +7329,7 @@ mod tests {
         drop(held);
         assert_eq!(unpublished_file_ids(ast), 0..2, "nothing taken");
         assert_eq!(file_store_file_name(ast, file), "/held-a.ts");
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         assert_eq!(file_store_file_name(ast, 1), "/held-b.ts");
     }
 
@@ -6677,7 +7385,7 @@ mod tests {
             NodeFactory::for_file(&ast, file).new_identifier("a");
             freeze_file_store(&ast, file);
             if publish {
-                crate::ast::publish_built_stores(&ast);
+                crate::ast::publish_built_stores(&ast).unwrap();
                 assert!(is_published(&ast, file));
             }
             assert_eq!(Rc::strong_count(&text), 2, "the file holds its text");
@@ -6710,7 +7418,7 @@ mod tests {
         assert!(!has_cache(), "the next store takes it");
         assert!(with_store(ast, second, |s| s.idents.is_some()));
         NodeFactory::for_file(ast, second).new_identifier("b");
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         assert!(!has_cache(), "no parse needs it after the publish");
     }
 }

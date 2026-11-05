@@ -501,17 +501,12 @@ disallowed-methods = [
     { path = "submilli_tsc_core::debug::fail", reason = "Go debug.Fail: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
     { path = "submilli_tsc_core::debug::assert_never", reason = "Go debug.AssertNever: an exhaustive match", allow-invalid = true },
     { path = "submilli_tsc_core::debug::fail_bad_syntax_kind", reason = "Go debug.FailBadSyntaxKind: an exhaustive match", allow-invalid = true },
-    { path = "submilli_tsc_syntax::ast::misc::go_node_as_panic", reason = "Go failed type assertion: match on the node data", allow-invalid = true },
     # The failure path of go_assert!: in its own crate a macro entry matches
     # nothing, so the call in its body is what counts there.
     { path = "submilli_tsc_core::debug::assert_failed", reason = "Go debug.Assert: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
     # The port's other functions that always panic (`-> !`): each call is a
     # panic path. scripts/safety-ratchet.sh requires an entry for every
     # production function returning `!`.
-    { path = "submilli_tsc_syntax::ast::fields::field_panic", reason = "a field read of the wrong node kind: match on the node data", allow-invalid = true },
-    { path = "submilli_tsc_syntax::ast::store::no_store_to_write", reason = "always panics: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
-    { path = "submilli_tsc_syntax::ast::store::not_published", reason = "always panics: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
-    { path = "submilli_tsc_syntax::ast::synthetic::not_a_node_slot", reason = "always panics: make the state unrepresentable or return Err(InternalError)", allow-invalid = true },
     { path = "submilli_tsc_syntax::scanner_util::panic_past_text", reason = "always panics: return Err(InternalError) or bound the read", allow-invalid = true },
     { path = "submilli_tsc_checker::checker::types::model::type_cast_panic", reason = "a type read as the wrong kind: match on the type data", allow-invalid = true },
     { path = "submilli_tsc_checker::checker::types::model::arena_chunk_full", reason = "always panics: return Err(InternalError) or a budget", allow-invalid = true },

@@ -162,10 +162,11 @@ enum OwnList {
 }
 
 impl OwnList {
-    fn get(&self) -> &SyntheticListData {
+    /// The list; `Err` with the internal error's message for a freed one.
+    fn get(&self) -> Result<&SyntheticListData, ArenaError> {
         match self {
-            Self::List(l) => l,
-            Self::Freed => panic!("{PRINT_FREED}"),
+            Self::List(l) => Ok(l),
+            Self::Freed => Err(ArenaError::PrintFreed),
         }
     }
 }
@@ -179,6 +180,7 @@ const CHUNK_BYTES: usize = 14 * 1024;
 
 /// Slots per chunk of `SyntheticArena::slots`.
 const SLOT_CHUNK: usize = CHUNK_BYTES / size_of::<Slot>();
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(SLOT_CHUNK >= 128);
 
 /// Cells per chunk of `SyntheticArena::datas`. The `Rc` header is 16 bytes.
@@ -198,7 +200,8 @@ struct SlotChunk {
 
 /// One table of `SyntheticArena`: its chunks by chunk number. A freed chunk
 /// is a hole whose number is never used again, so a read of one of its
-/// entries panics and a handle never names a second entry.
+/// entries fails (the reader latches an internal error) and a handle never
+/// names a second entry.
 ///
 /// edleak3: only the print owner frees chunks (`take_full_print_chunks`), so
 /// a run with many to-string calls leaves many holes, and a flat table would
@@ -250,7 +253,7 @@ impl<T> ChunkTable<T> {
 
     /// The next chunk number: every number below it is taken.
     fn len(&self) -> usize {
-        self.base + self.near.len()
+        self.base.saturating_add(self.near.len())
     }
 
     /// Chunk `c`, or `None` when it is freed or not made.
@@ -263,25 +266,25 @@ impl<T> ChunkTable<T> {
         }
     }
 
-    /// Chunk `c`. Panics when it is freed (`FREED`).
+    /// Chunk `c`; `None` when it is freed (`ArenaError::Freed`) or not made.
     // PERF (followups59): for the reads that need the chunk (the pushes).
-    // The cold path takes `i`, so the fast path keeps no copy of `c`, and it
-    // panics itself, so the fast path has no second branch. R209 read
-    // through `get(..).expect(FREED)`, and a push read its open chunk twice:
-    // on the R209 PGO+BOLT tsgo, Excalidraw `--noEmit --singleThreaded` ran
-    // 3 instructions more per `SyntheticArena::node` call and 13 more per
-    // new node than on R208 (callgrind).
+    // The cold path takes `i`, so the fast path keeps no copy of `c`. R209
+    // read through `get(..)`, and a push read its open chunk twice: on the
+    // R209 PGO+BOLT tsgo, Excalidraw `--noEmit --singleThreaded` ran 3
+    // instructions more per `SyntheticArena::node` call and 13 more per new
+    // node than on R208 (callgrind).
     #[inline]
-    fn at(&self, c: usize) -> &T {
+    fn at(&self, c: usize) -> Option<&T> {
         let i = c.wrapping_sub(self.base);
         match self.near.get(i) {
-            Some(Some(chunk)) => chunk,
-            _ => self.far_at(i),
+            Some(Some(chunk)) => Some(chunk),
+            _ => self.far_get(i),
         }
     }
 
     /// Entry `index % PER` of chunk `index / PER`, picked by `pick`, for a
-    /// table with `PER` entries per chunk. Panics when the chunk is freed.
+    /// table with `PER` entries per chunk. `None` when the chunk is freed or
+    /// the entry is not in it.
     // PERF (followups59): `at` for the hottest reads (`slot`, `data`,
     // `own_list`). The cold path takes `index` and picks the entry itself,
     // so the fast path keeps no copy of the chunk number and nothing lives
@@ -292,10 +295,13 @@ impl<T> ChunkTable<T> {
     fn entry<'a, const PER: usize, E: ?Sized>(
         &'a self,
         index: usize,
-        pick: impl Fn(&'a T, usize) -> &'a E,
-    ) -> &'a E {
-        match self.near.get((index / PER).wrapping_sub(self.base)) {
-            Some(Some(chunk)) => pick(chunk, index % PER),
+        pick: impl Fn(&'a T, usize) -> Option<&'a E>,
+    ) -> Option<&'a E> {
+        // `PER` is a constant above 0: the checked forms fold to the plain
+        // ones.
+        let (chunk, entry) = (index.checked_div(PER)?, index.checked_rem(PER)?);
+        match self.near.get(chunk.wrapping_sub(self.base)) {
+            Some(Some(found)) => pick(found, entry),
             _ => self.far_entry::<PER, E>(index, pick),
         }
     }
@@ -306,9 +312,12 @@ impl<T> ChunkTable<T> {
     fn far_entry<'a, const PER: usize, E: ?Sized>(
         &'a self,
         index: usize,
-        pick: impl Fn(&'a T, usize) -> &'a E,
-    ) -> &'a E {
-        pick(self.far.get(&(index / PER)).expect(FREED), index % PER)
+        pick: impl Fn(&'a T, usize) -> Option<&'a E>,
+    ) -> Option<&'a E> {
+        pick(
+            self.far.get(&index.checked_div(PER)?)?,
+            index.checked_rem(PER)?,
+        )
     }
 
     /// The chunk of number `i + base` (wrapping) in `far`.
@@ -316,13 +325,6 @@ impl<T> ChunkTable<T> {
     #[inline(never)]
     fn far_get(&self, i: usize) -> Option<&T> {
         self.far.get(&i.wrapping_add(self.base))
-    }
-
-    /// `far_get` that panics when the chunk is freed.
-    #[cold]
-    #[inline(never)]
-    fn far_at(&self, i: usize) -> &T {
-        self.far_get(i).expect(FREED)
     }
 
     /// `get` to write.
@@ -336,11 +338,11 @@ impl<T> ChunkTable<T> {
 
     /// `at` to write.
     #[inline]
-    fn at_mut(&mut self, c: usize) -> &mut T {
+    fn at_mut(&mut self, c: usize) -> Option<&mut T> {
         let base = self.base;
         let i = c.wrapping_sub(base);
         match self.near.get_mut(i) {
-            Some(Some(chunk)) => chunk,
+            Some(Some(chunk)) => Some(chunk),
             _ => far_at_mut(&mut self.far, i.wrapping_add(base)),
         }
     }
@@ -348,7 +350,7 @@ impl<T> ChunkTable<T> {
     /// Adds `chunk` as the next number (`len`).
     fn push(&mut self, chunk: T) {
         self.near.push(Some(chunk));
-        self.live += 1;
+        self.live = self.live.saturating_add(1);
     }
 
     /// Takes chunk `c` out of the table: its number becomes a hole. Only print
@@ -358,7 +360,7 @@ impl<T> ChunkTable<T> {
         match self.near.get_mut(c.wrapping_sub(self.base)) {
             Some(entry) => {
                 let chunk = entry.take();
-                self.live -= usize::from(chunk.is_some());
+                self.live = self.live.saturating_sub(usize::from(chunk.is_some()));
                 chunk
             }
             None => self.far.remove(&c),
@@ -372,7 +374,7 @@ impl<T> ChunkTable<T> {
             self.near
                 .iter()
                 .enumerate()
-                .filter_map(move |(i, chunk)| Some((base + i, chunk.as_ref()?))),
+                .filter_map(move |(i, chunk)| Some((base.saturating_add(i), chunk.as_ref()?))),
         )
     }
 
@@ -385,18 +387,20 @@ impl<T> ChunkTable<T> {
     // print exit scanned all of `near` in 3 tables while the trigger held
     // and no cut was possible.
     fn compact(&mut self) {
-        let empty = self.near.len() - self.live;
+        // `live` counts the `Some` entries of `near`, so these do not
+        // saturate.
+        let empty = self.near.len().saturating_sub(self.live);
         if empty < COMPACT_MIN_EMPTY
-            || empty * 4 < self.near.len() * 3
+            || empty.saturating_mul(4) < self.near.len().saturating_mul(3)
             || empty <= self.no_cut_empty
         {
             return;
         }
-        let (mut score, mut best, mut cut) = (0isize, 0isize, 0);
+        let (mut score, mut best, mut cut) = (0isize, 0isize, 0usize);
         for (i, chunk) in self.near.iter().enumerate() {
-            score += if chunk.is_some() { -4 } else { 1 };
+            score = score.saturating_add(if chunk.is_some() { -4 } else { 1 });
             if score > best {
-                (best, cut) = (score, i + 1);
+                (best, cut) = (score, i.saturating_add(1));
             }
         }
         if cut == 0 {
@@ -405,30 +409,66 @@ impl<T> ChunkTable<T> {
         }
         self.no_cut_empty = 0;
         let base = self.base;
-        for (i, chunk) in self.near.drain(..cut).enumerate() {
+        let mut near = std::mem::take(&mut self.near).into_iter();
+        for (i, chunk) in near.by_ref().take(cut).enumerate() {
             if let Some(chunk) = chunk {
-                self.far.insert(base + i, chunk);
-                self.live -= 1;
+                self.far.insert(base.saturating_add(i), chunk);
+                self.live = self.live.saturating_sub(1);
             }
         }
-        self.base += cut;
+        self.near = near.collect();
+        self.base = self.base.saturating_add(cut);
     }
 }
 
-/// `ChunkTable::at_mut` in `far`: chunk `c`. Panics when it is freed.
+/// `ChunkTable::at_mut` in `far`: chunk `c`, `None` when it is freed.
 #[cold]
 #[inline(never)]
-fn far_at_mut<T>(far: &mut FxHashMap<usize, T>, c: usize) -> &mut T {
-    far.get_mut(&c).expect(FREED)
+fn far_at_mut<T>(far: &mut FxHashMap<usize, T>, c: usize) -> Option<&mut T> {
+    far.get_mut(&c)
 }
 
-/// The panic of a read of an entry whose chunk was freed: a full chunk of the
-/// print owner (`take_full_print_chunks`).
-const FREED: &str = "a synthetic entry of a freed print chunk is read";
+/// A broken invariant of an arena access. `latched` reports it as the
+/// program's internal error, with `ArenaError::message`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArenaError {
+    /// A read of an entry whose chunk was freed: a full chunk of the print
+    /// owner (`take_full_print_chunks`), or of an entry never made.
+    Freed,
+    /// A read of an entry of a to-string call that ended (`Slot::Freed`,
+    /// `OwnList::Freed`; see `exit_print_scope`).
+    PrintFreed,
+    /// A node read of a synthetic slot that holds no node (the nil slot or
+    /// an alias slot).
+    NotANode,
+    /// A synthetic entry past the `u32` ids.
+    IdsExhausted,
+    /// The nil slot is not slot 0 of the arena.
+    NilSlotNotFirst,
+    /// A synthetic node data entry is filled twice.
+    FilledTwice,
+    /// A slot of a kind its read does not take.
+    SlotKind,
+}
 
-/// The panic of a read of an entry of a to-string call that ended
-/// (`Slot::Freed`, `OwnList::Freed`; see `exit_print_scope`).
-const PRINT_FREED: &str = "a synthetic node of a to-string call that ended is read";
+impl ArenaError {
+    /// The text of the internal error.
+    const fn message(self) -> &'static str {
+        match self {
+            Self::Freed => "a synthetic entry of a freed print chunk is read",
+            Self::PrintFreed => "a synthetic node of a to-string call that ended is read",
+            Self::NotANode => "synthetic handle does not name a node slot",
+            Self::IdsExhausted => "synthetic entry ids exhausted",
+            Self::NilSlotNotFirst => "the nil slot is not slot 0",
+            Self::FilledTwice => "synthetic node data entry is filled twice",
+            Self::SlotKind => "synthetic slot kind",
+        }
+    }
+}
+
+/// The list index that names no list: what a list push gives after
+/// `ArenaError::IdsExhausted` (its reads latch too).
+const NO_LIST: u32 = u32::MAX;
 
 /// The owner of an arena chunk (see "Owners" in the module comment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -518,18 +558,22 @@ impl SyntheticArena {
         }
     }
 
-    /// Adds the nil slot to an arena with no slot.
-    fn ensure_nil_slot(&mut self) {
+    /// Adds the nil slot to an arena with no slot. `Err` when it cannot.
+    fn ensure_nil_slot(&mut self) -> Result<(), ArenaError> {
         if self.slots.len() == 0 {
-            self.add_nil_slot();
+            return self.add_nil_slot();
         }
+        Ok(())
     }
 
     #[cold]
     #[inline(never)]
-    fn add_nil_slot(&mut self) {
-        let nil = self.push_slot_in(OwnerKey::Ast, Slot::Nil);
-        debug_assert_eq!(nil, NIL_SLOT);
+    fn add_nil_slot(&mut self) -> Result<(), ArenaError> {
+        // The first slot of an arena with no slot is slot 0.
+        match self.push_slot_in(OwnerKey::Ast, Slot::Nil)? {
+            NIL_SLOT => Ok(()),
+            _ => Err(ArenaError::NilSlotNotFirst),
+        }
     }
 
     /// The owner of a new node or list: the print owner for a to-string
@@ -549,32 +593,40 @@ impl SyntheticArena {
         self.lists.compact();
     }
 
-    /// Slot `index`. Panics when its chunk was freed.
+    /// Slot `index`; `Err` when its chunk was freed or it was never made.
     #[inline]
-    fn slot(&self, index: usize) -> &Slot {
+    fn slot(&self, index: usize) -> Result<&Slot, ArenaError> {
         self.slots
-            .entry::<SLOT_CHUNK, _>(index, |chunk, i| &chunk.slots[i])
+            .entry::<SLOT_CHUNK, _>(index, |chunk, i| chunk.slots.get(i))
+            .ok_or(ArenaError::Freed)
     }
 
     /// `slot` to write.
-    fn slot_mut(&mut self, index: usize) -> &mut Slot {
-        &mut self.slots.at_mut(index / SLOT_CHUNK).slots[index % SLOT_CHUNK]
+    fn slot_mut(&mut self, index: usize) -> Result<&mut Slot, ArenaError> {
+        self.slots
+            .at_mut(index / SLOT_CHUNK)
+            .and_then(|chunk| chunk.slots.get_mut(index % SLOT_CHUNK))
+            .ok_or(ArenaError::Freed)
     }
 
-    /// The owner of slot `index`. Panics when it was freed.
-    fn slot_owner(&self, index: usize) -> OwnerKey {
-        self.slots.at(index / SLOT_CHUNK).owner
+    /// The owner of slot `index`; `Err` when it was freed.
+    fn slot_owner(&self, index: usize) -> Result<OwnerKey, ArenaError> {
+        Ok(self
+            .slots
+            .at(index / SLOT_CHUNK)
+            .ok_or(ArenaError::Freed)?
+            .owner)
     }
 
     /// Adds a slot of `owner` and returns its index.
-    fn push_slot(&mut self, owner: OwnerKey, slot: Slot) -> u32 {
-        self.ensure_nil_slot();
-        self.slots_made += 1;
+    fn push_slot(&mut self, owner: OwnerKey, slot: Slot) -> Result<u32, ArenaError> {
+        self.ensure_nil_slot()?;
+        self.slots_made = self.slots_made.saturating_add(1);
         self.push_slot_in(owner, slot)
     }
 
     /// `push_slot` in an arena that has the nil slot (or for the nil slot).
-    fn push_slot_in(&mut self, owner: OwnerKey, slot: Slot) -> u32 {
+    fn push_slot_in(&mut self, owner: OwnerKey, slot: Slot) -> Result<u32, ArenaError> {
         let Self {
             slots, own, print, ..
         } = self;
@@ -590,9 +642,9 @@ impl SyntheticArena {
         owner: OwnerKey,
         node: crate::astdata::Node,
         slot: impl FnOnce(u32) -> Slot,
-    ) -> u32 {
-        self.ensure_nil_slot();
-        self.slots_made += 1;
+    ) -> Result<u32, ArenaError> {
+        self.ensure_nil_slot()?;
+        self.slots_made = self.slots_made.saturating_add(1);
         let Self {
             slots,
             datas,
@@ -601,22 +653,25 @@ impl SyntheticArena {
             ..
         } = self;
         let chunks = owner_chunks(own, &mut print.chunks, owner);
-        let data = push_data_into(datas, chunks, node);
+        let data = push_data_into(datas, chunks, node)?;
         push_slot_into(slots, chunks, owner, slot(data))
     }
 
-    /// The astdata node of data entry `index`. Panics when its chunk was
-    /// freed.
+    /// The astdata node of data entry `index`; `Err` when its chunk was
+    /// freed or it is not filled.
     #[inline]
-    fn data(&self, index: u32) -> &crate::astdata::Node {
+    fn data(&self, index: u32) -> Result<&crate::astdata::Node, ArenaError> {
         self.datas
-            .entry::<DATA_CHUNK, _>(index as usize, |chunk, i| &chunk[i])
-            .get()
-            .expect("synthetic node data entry is not filled")
+            .entry::<DATA_CHUNK, _>(index as usize, |chunk, i| chunk.get(i)?.get())
+            .ok_or(ArenaError::Freed)
     }
 
     /// Adds a data entry of `owner` and returns its index.
-    fn push_data(&mut self, owner: OwnerKey, node: crate::astdata::Node) -> u32 {
+    fn push_data(
+        &mut self,
+        owner: OwnerKey,
+        node: crate::astdata::Node,
+    ) -> Result<u32, ArenaError> {
         let Self {
             datas, own, print, ..
         } = self;
@@ -624,43 +679,46 @@ impl SyntheticArena {
         push_data_into(datas, chunks, node)
     }
 
-    /// The factory list of entry `index`. Panics when its chunk was freed.
+    /// The factory list of entry `index`; `Err` when its chunk was freed.
     #[inline]
-    fn own_list(&self, index: u32) -> &OwnList {
+    fn own_list(&self, index: u32) -> Result<&OwnList, ArenaError> {
         self.lists
-            .entry::<LIST_CHUNK, _>(index as usize, |chunk, i| &chunk[i])
+            .entry::<LIST_CHUNK, _>(index as usize, |chunk, i| chunk.get(i))
+            .ok_or(ArenaError::Freed)
     }
 
     /// Adds a factory list of `owner` and returns its index.
-    fn push_list(&mut self, owner: OwnerKey, list: OwnList) -> u32 {
+    fn push_list(&mut self, owner: OwnerKey, list: OwnList) -> Result<u32, ArenaError> {
         let Self {
             lists, own, print, ..
         } = self;
         let chunks = owner_chunks(own, &mut print.chunks, owner);
         // PERF (followups59): one table read for the open chunk, as in
         // `push_slot_into`.
-        if let Some(&c) = chunks.lists.last() {
-            let chunk = lists.at_mut(c as usize);
-            if chunk.len() < LIST_CHUNK {
-                chunk.push(list);
-                return (c as usize * LIST_CHUNK + chunk.len() - 1) as u32;
-            }
+        if let Some(&c) = chunks.lists.last()
+            && let Some(chunk) = lists.at_mut(c as usize)
+            && chunk.len() < LIST_CHUNK
+        {
+            let index = entry_id(c, LIST_CHUNK, chunk.len())?;
+            chunk.push(list);
+            return Ok(index);
         }
-        let c = new_chunk_number(lists.len(), LIST_CHUNK);
+        let c = new_chunk_number(lists.len(), LIST_CHUNK)?;
         let mut chunk = Vec::with_capacity(LIST_CHUNK);
         chunk.push(list);
         lists.push(chunk);
         chunks.lists.push(c);
-        (c as usize * LIST_CHUNK) as u32
+        entry_id(c, LIST_CHUNK, 0)
     }
 
-    /// The node slot of synthetic handle `n`.
+    /// The node slot of synthetic handle `n`; `Err` with the internal
+    /// error's message for any other slot.
     // PERF: emitast1. Out of line, as before: inlined at every synthetic
     // field read, it made `tsgo -p` effect check (16 threads) 0.9% to
     // 1.5% slower on mini-743d with the same instruction count (runs t3,
     // t5, t6); out of line it is +0.15% there, with the same emit gain.
     #[inline(never)]
-    fn node(&self, n: Node) -> &SyntheticNode {
+    fn node(&self, n: Node) -> Result<&SyntheticNode, ArenaError> {
         self.node_inline(n)
     }
 
@@ -672,46 +730,64 @@ impl SyntheticArena {
     // emit: 124M `node` calls more than with `--noEmit` (40M for `kind`,
     // 32M for node data, 17M for `loc`).
     #[inline(always)]
-    fn node_inline(&self, n: Node) -> &SyntheticNode {
-        match self.slot(slot_index(n)) {
-            Slot::Node(s) => s,
-            other => not_a_node_slot(other),
+    fn node_inline(&self, n: Node) -> Result<&SyntheticNode, ArenaError> {
+        match self.slot(slot_index(n))? {
+            Slot::Node(s) => Ok(s),
+            Slot::Freed => Err(ArenaError::PrintFreed),
+            Slot::Nil | Slot::Alias(_) => Err(ArenaError::NotANode),
         }
     }
 
-    /// The Go node that synthetic-space id `index` stands for.
+    /// The Go node that synthetic-space id `index` stands for; `Err` for a
+    /// freed slot.
     // PERF: synthread1. Inlined into its few callers (`resolve_synthetic_id`,
     // which `Node::new_slow` calls for each child id of factory data, and
     // the list reads): out of line it was one more call per child id.
     #[inline(always)]
-    fn resolve(&self, index: usize) -> Node {
+    fn resolve(&self, index: usize) -> Result<Node, ArenaError> {
         // The nil id, also in an arena with no slot yet.
         if index == NIL_SLOT as usize {
-            return Node::NIL;
+            return Ok(Node::NIL);
         }
-        match self.slot(index) {
-            Slot::Nil => Node::NIL,
-            Slot::Alias(target) => *target,
-            Slot::Node(_) => handle(index as u32),
-            Slot::Freed => panic!("{PRINT_FREED}"),
+        match self.slot(index)? {
+            Slot::Nil => Ok(Node::NIL),
+            Slot::Alias(target) => Ok(*target),
+            Slot::Node(_) => u32::try_from(index)
+                .map(handle)
+                .map_err(|_| ArenaError::Freed),
+            Slot::Freed => Err(ArenaError::PrintFreed),
         }
     }
 
-    /// The list that `list` names.
-    fn list(&self, list: SyntheticList) -> &SyntheticListData {
-        self.own_list(list.index).get()
+    /// The list that `list` names; `Err` for a freed one.
+    fn list(&self, list: SyntheticList) -> Result<&SyntheticListData, ArenaError> {
+        self.own_list(list.index)?.get()
     }
 }
 
 /// The number of a new chunk of a table that has `len` chunks with
 /// `per_chunk` entries each. Entry ids are `u32` and are not used again, so an
-/// `Ast` that makes about 4 billion entries of one kind runs out of them.
-fn new_chunk_number(len: usize, per_chunk: usize) -> u32 {
-    assert!(
-        (len + 1) * per_chunk < u32::MAX as usize,
-        "synthetic entry ids exhausted"
-    );
-    len as u32
+/// `Ast` that makes about 4 billion entries of one kind runs out of them:
+/// `Err(ArenaError::IdsExhausted)`.
+fn new_chunk_number(len: usize, per_chunk: usize) -> Result<u32, ArenaError> {
+    let fits = len
+        .checked_add(1)
+        .and_then(|chunks| chunks.checked_mul(per_chunk))
+        .is_some_and(|entries| entries < u32::MAX as usize);
+    match u32::try_from(len) {
+        Ok(c) if fits => Ok(c),
+        _ => Err(ArenaError::IdsExhausted),
+    }
+}
+
+/// The id of entry `entry` of chunk `c` of a table with `per_chunk` entries
+/// per chunk. `new_chunk_number` keeps every id of a chunk below `u32::MAX`.
+fn entry_id(c: u32, per_chunk: usize, entry: usize) -> Result<u32, ArenaError> {
+    (c as usize)
+        .checked_mul(per_chunk)
+        .and_then(|first| first.checked_add(entry))
+        .and_then(|id| u32::try_from(id).ok())
+        .ok_or(ArenaError::IdsExhausted)
 }
 
 /// The chunks of `owner`, from the owner fields of an arena, so the caller can
@@ -734,17 +810,18 @@ fn push_slot_into(
     chunks: &mut OwnerChunks,
     owner: OwnerKey,
     slot: Slot,
-) -> u32 {
+) -> Result<u32, ArenaError> {
     // PERF (followups59): one table read for the open chunk. R209 read it
     // twice (its length, then the push), each read with a `far` path.
-    if let Some(&c) = chunks.slots.last() {
-        let chunk = &mut slots.at_mut(c as usize).slots;
-        if chunk.len() < SLOT_CHUNK {
-            chunk.push(slot);
-            return (c as usize * SLOT_CHUNK + chunk.len() - 1) as u32;
-        }
+    if let Some(&c) = chunks.slots.last()
+        && let Some(chunk) = slots.at_mut(c as usize)
+        && chunk.slots.len() < SLOT_CHUNK
+    {
+        let index = entry_id(c, SLOT_CHUNK, chunk.slots.len())?;
+        chunk.slots.push(slot);
+        return Ok(index);
     }
-    let c = new_chunk_number(slots.len(), SLOT_CHUNK);
+    let c = new_chunk_number(slots.len(), SLOT_CHUNK)?;
     let mut chunk = Vec::with_capacity(SLOT_CHUNK);
     chunk.push(slot);
     slots.push(SlotChunk {
@@ -752,7 +829,7 @@ fn push_slot_into(
         slots: chunk,
     });
     chunks.slots.push(c);
-    (c as usize * SLOT_CHUNK) as u32
+    entry_id(c, SLOT_CHUNK, 0)
 }
 
 /// `SyntheticArena::push_data` on the arena tables: `chunks` are the chunks
@@ -761,7 +838,7 @@ fn push_data_into(
     datas: &mut ChunkTable<DataChunk>,
     chunks: &mut OwnerChunks,
     node: crate::astdata::Node,
-) -> u32 {
+) -> Result<u32, ArenaError> {
     let fill = chunks.data_fill;
     let open = chunks
         .datas
@@ -771,28 +848,23 @@ fn push_data_into(
     let (c, cell) = match open {
         Some(c) => (c, fill),
         None => {
-            let c = new_chunk_number(datas.len(), DATA_CHUNK);
+            let c = new_chunk_number(datas.len(), DATA_CHUNK)?;
             datas.push(empty_data_chunk());
             chunks.datas.push(c);
             (c, 0)
         }
     };
-    chunks.data_fill = cell + 1;
-    assert!(
-        datas.at(c as usize)[cell as usize].set(node).is_ok(),
-        "synthetic node data entry is filled twice"
-    );
-    (c as usize * DATA_CHUNK + cell as usize) as u32
-}
-
-/// The panic of `SyntheticArena::node` on a slot that is not a node slot.
-#[cold]
-#[inline(never)]
-fn not_a_node_slot(slot: &Slot) -> ! {
-    match slot {
-        Slot::Freed => panic!("{PRINT_FREED}"),
-        _ => panic!("synthetic handle does not name a node slot"),
+    let id = entry_id(c, DATA_CHUNK, cell as usize)?;
+    // A cell below `DATA_CHUNK`, so this does not wrap.
+    chunks.data_fill = cell.wrapping_add(1);
+    let filled = datas
+        .at(c as usize)
+        .and_then(|chunk| chunk.get(cell as usize))
+        .is_some_and(|slot| slot.set(node).is_ok());
+    if !filled {
+        return Err(ArenaError::FilledTwice);
     }
+    Ok(id)
 }
 
 /// A chunk of `SyntheticArena::datas` with no filled cell.
@@ -813,9 +885,45 @@ static EMPTY_BIND: NodeBindData = NodeBindData {
 
 /// Go `nextAutoGenerateId.Add(1)`, for the generated names of `ast`.
 pub(crate) fn next_auto_generate_id(ast: &Ast) -> u32 {
-    let mut a = ast.synthetic.borrow_mut();
+    let Some(mut a) = arena_mut(ast) else {
+        return 0;
+    };
     a.auto_generate_id = a.auto_generate_id.wrapping_add(1);
     a.auto_generate_id
+}
+
+/// The arena of `ast`, for a read. `None`, with an internal error latched,
+/// while a write holds it.
+#[inline]
+fn arena(ast: &Ast) -> Option<std::cell::Ref<'_, SyntheticArena>> {
+    let arena = ast.synthetic.try_borrow().ok();
+    if arena.is_none() {
+        ast.fail("the synthetic arena is read while it is written");
+    }
+    arena
+}
+
+/// The arena of `ast`, for a write. `None`, with an internal error latched,
+/// while another access holds it.
+#[inline]
+fn arena_mut(ast: &Ast) -> Option<std::cell::RefMut<'_, SyntheticArena>> {
+    let arena = ast.synthetic.try_borrow_mut().ok();
+    if arena.is_none() {
+        ast.fail("the synthetic arena is written while it is held");
+    }
+    arena
+}
+
+/// The value of an arena access, or `None` with its internal error latched.
+#[inline]
+fn latched<T>(ast: &Ast, result: Result<T, ArenaError>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            ast.fail(error.message());
+            None
+        }
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -832,7 +940,11 @@ pub(crate) fn next_auto_generate_id(ast: &Ast) -> u32 {
 // of the outermost scope frees the nodes of the call at once, unless a cache
 // that a later call reads keeps one of them (`pin_print_scope`).
 pub fn enter_print_scope(ast: &Ast) {
-    ast.synthetic.borrow_mut().open_print_scope();
+    if let Some(mut a) = arena_mut(ast) {
+        let opened = a.open_print_scope();
+        drop(a);
+        latched(ast, opened);
+    }
 }
 
 /// Keeps the nodes of the open print call: a cache that a later call reads
@@ -840,7 +952,9 @@ pub fn enter_print_scope(ast: &Ast) {
 /// stored one of them, or the call returns one. Does nothing outside a print
 /// scope.
 pub fn pin_print_scope(ast: &Ast) {
-    let mut a = ast.synthetic.borrow_mut();
+    let Some(mut a) = arena_mut(ast) else {
+        return;
+    };
     if a.print.depth > 0 {
         a.print.pinned = true;
     }
@@ -851,12 +965,11 @@ pub fn pin_print_scope(ast: &Ast) {
 #[must_use]
 pub fn is_print_node(ast: &Ast, n: Node) -> bool {
     is_synthetic_node(n)
-        && ast
-            .synthetic
-            .borrow()
-            .slots
-            .get(slot_index(n) / SLOT_CHUNK)
-            .is_some_and(|chunk| chunk.owner == OwnerKey::Print)
+        && arena(ast).is_some_and(|a| {
+            a.slots
+                .get(slot_index(n) / SLOT_CHUNK)
+                .is_some_and(|chunk| chunk.owner == OwnerKey::Print)
+        })
 }
 
 /// True when `n` is a node in the slot index ranges of an ended print call
@@ -866,7 +979,7 @@ pub fn in_print_ranges(ranges: &[(u32, u32)], n: Node) -> bool {
     if !is_synthetic_node(n) {
         return false;
     }
-    let i = slot_index(n) as u32;
+    let i = slot_word(n);
     ranges.iter().any(|&(lo, hi)| (lo..hi).contains(&i))
 }
 
@@ -887,69 +1000,80 @@ pub fn print_range_nodes(ranges: &[(u32, u32)]) -> impl Iterator<Item = Node> + 
 /// Returns `None` when it frees nothing.
 pub fn exit_print_scope(ast: &Ast) -> Option<Vec<(u32, u32)>> {
     let panicking = std::thread::panicking();
-    let (ranges, freed) = ast.synthetic.borrow_mut().close_print_scope(panicking);
+    let closed = arena_mut(ast)?.close_print_scope(panicking);
     // The payloads drop after the arena borrow ends.
+    let (ranges, freed) = latched(ast, closed)?;
     drop(freed);
     ranges
 }
 
 impl SyntheticArena {
-    /// `enter_print_scope`.
-    fn open_print_scope(&mut self) {
+    /// `enter_print_scope`. `Err` when the open print chunk is freed.
+    fn open_print_scope(&mut self) -> Result<(), ArenaError> {
         let SyntheticArena {
             slots,
             lists,
             print,
             ..
         } = self;
-        print.depth += 1;
+        print.depth = print.depth.saturating_add(1);
         if print.depth > 1 {
-            return;
+            return Ok(());
         }
         print.pinned = false;
         // (the index in the chunk list of the chunk that the next entry
         // goes to, the filled entries of that chunk).
         let next = |chunks: &[u32], fill: Option<usize>, per_chunk: usize| match fill {
-            Some(fill) if fill < per_chunk => (chunks.len() - 1, fill),
+            Some(fill) if fill < per_chunk => (chunks.len().saturating_sub(1), fill),
             _ => (chunks.len(), 0),
         };
         let c = &print.chunks;
-        print.start = next(
-            &c.slots,
-            c.slots.last().map(|&c| slots.at(c as usize).slots.len()),
-            SLOT_CHUNK,
-        );
+        let slot_fill = match c.slots.last() {
+            Some(&last) => Some(
+                slots
+                    .at(last as usize)
+                    .ok_or(ArenaError::Freed)?
+                    .slots
+                    .len(),
+            ),
+            None => None,
+        };
+        let list_fill = match c.lists.last() {
+            Some(&last) => Some(lists.at(last as usize).ok_or(ArenaError::Freed)?.len()),
+            None => None,
+        };
+        print.start = next(&c.slots, slot_fill, SLOT_CHUNK);
         print.data_start = next(
             &c.datas,
             c.datas.last().map(|_| c.data_fill as usize),
             DATA_CHUNK,
         );
-        print.list_start = next(
-            &c.lists,
-            c.lists.last().map(|&c| lists.at(c as usize).len()),
-            LIST_CHUNK,
-        );
+        print.list_start = next(&c.lists, list_fill, LIST_CHUNK);
+        Ok(())
     }
 
     /// `exit_print_scope`: the ranges that it returns, and the chunks that
     /// the call freed, to drop after the arena borrow ends.
+    /// `exit_print_scope`: the ranges that it returns, and the chunks that
+    /// the call freed, to drop after the arena borrow ends. `Err` when a
+    /// print chunk is freed before its call ended.
     fn close_print_scope(
         &mut self,
         panicking: bool,
-    ) -> (Option<Vec<(u32, u32)>>, Option<FreedChunks>) {
+    ) -> Result<(Option<Vec<(u32, u32)>>, Option<FreedChunks>), ArenaError> {
         // An exit with no open scope closes nothing.
         if self.print.depth == 0 {
-            return (None, None);
+            return Ok((None, None));
         }
-        self.print.depth -= 1;
+        self.print.depth = self.print.depth.saturating_sub(1);
         if self.print.depth > 0 {
-            return (None, None);
+            return Ok((None, None));
         }
         if std::mem::take(&mut self.print.pinned) || panicking {
-            self.adopt_print_chunks();
-            return (None, None);
+            self.adopt_print_chunks()?;
+            return Ok((None, None));
         }
-        let ranges = self.print_call_ranges();
+        let ranges = self.print_call_ranges()?;
         let SyntheticArena {
             slots,
             datas,
@@ -957,44 +1081,53 @@ impl SyntheticArena {
             print,
             ..
         } = self;
-        clear_print_call(print, slots, datas, lists, &ranges);
+        clear_print_call(print, slots, datas, lists, &ranges)?;
         let freed = take_full_print_chunks(&mut print.chunks, slots, datas, lists);
         // PERF (followups59): most calls free no chunk, and then no table
         // has a new hole.
         if !(freed.0.is_empty() && freed.1.is_empty() && freed.2.is_empty()) {
             self.compact();
         }
-        (Some(ranges), Some(freed))
+        Ok((Some(ranges), Some(freed)))
     }
 
     /// The slot index ranges of the open print call: from `print.start` to
     /// the end of each print slot chunk.
-    fn print_call_ranges(&self) -> Vec<(u32, u32)> {
+    fn print_call_ranges(&self) -> Result<Vec<(u32, u32)>, ArenaError> {
         let (first, filled) = self.print.start;
         let mut ranges = Vec::new();
         for (i, &c) in self.print.chunks.slots.iter().enumerate().skip(first) {
-            let len = self.slots.at(c as usize).slots.len();
+            let len = self
+                .slots
+                .at(c as usize)
+                .ok_or(ArenaError::Freed)?
+                .slots
+                .len();
             let lo = if i == first { filled } else { 0 };
             if len > lo {
-                let base = c as usize * SLOT_CHUNK;
-                ranges.push(((base + lo) as u32, (base + len) as u32));
+                ranges.push((entry_id(c, SLOT_CHUNK, lo)?, entry_id(c, SLOT_CHUNK, len)?));
             }
         }
-        ranges
+        Ok(ranges)
     }
 
     /// Gives all print chunks to the `Ast`, before the chunk that it fills
     /// now, so it keeps filling that one. The next print call starts new
     /// chunks.
-    fn adopt_print_chunks(&mut self) {
+    fn adopt_print_chunks(&mut self) -> Result<(), ArenaError> {
         let chunks = std::mem::take(&mut self.print.chunks);
         for &c in &chunks.slots {
-            self.slots.at_mut(c as usize).owner = OwnerKey::Ast;
+            self.slots
+                .at_mut(c as usize)
+                .ok_or(ArenaError::Freed)?
+                .owner = OwnerKey::Ast;
         }
         let target = &mut self.own;
+        /// `src` into `dst` before its last entry.
         fn put(dst: &mut Vec<u32>, src: Vec<u32>) {
-            let at = dst.len().saturating_sub(1);
-            dst.splice(at..at, src);
+            let last = dst.pop();
+            dst.extend(src);
+            dst.extend(last);
         }
         if target.datas.is_empty() {
             target.data_fill = chunks.data_fill;
@@ -1002,6 +1135,7 @@ impl SyntheticArena {
         put(&mut target.slots, chunks.slots);
         put(&mut target.datas, chunks.datas);
         put(&mut target.lists, chunks.lists);
+        Ok(())
     }
 }
 
@@ -1017,14 +1151,15 @@ fn clear_print_call(
     datas: &mut ChunkTable<DataChunk>,
     lists: &mut ChunkTable<Vec<OwnList>>,
     ranges: &[(u32, u32)],
-) {
+) -> Result<(), ArenaError> {
     let c = &print.chunks;
     if let (Some(&last), Some(&(lo, hi))) = (c.slots.last(), ranges.last())
         && lo as usize / SLOT_CHUNK == last as usize
     {
-        let base = last as usize * SLOT_CHUNK;
-        let chunk = &mut slots.at_mut(last as usize).slots;
-        for slot in &mut chunk[lo as usize - base..hi as usize - base] {
+        let chunk = &mut slots.at_mut(last as usize).ok_or(ArenaError::Freed)?.slots;
+        // The range is in this chunk: its entries from `lo % SLOT_CHUNK` on.
+        let count = hi.saturating_sub(lo) as usize;
+        for slot in chunk.iter_mut().skip(lo as usize % SLOT_CHUNK).take(count) {
             *slot = Slot::Freed;
         }
     }
@@ -1034,7 +1169,7 @@ fn clear_print_call(
     let call_from = |(first, filled): (usize, usize), chunk_count: usize| {
         if first >= chunk_count {
             None
-        } else if first + 1 == chunk_count {
+        } else if first.saturating_add(1) == chunk_count {
             Some(filled)
         } else {
             Some(0)
@@ -1045,18 +1180,20 @@ fn clear_print_call(
         // A read that still holds the chunk (none at a call end) keeps it.
         && let Some(cells) = datas.get_mut(last as usize).and_then(Rc::get_mut)
     {
-        for cell in &mut cells[lo..(c.data_fill as usize).max(lo)] {
+        let end = (c.data_fill as usize).max(lo);
+        for cell in cells.iter_mut().take(end).skip(lo) {
             drop(cell.take());
         }
     }
     if let Some(&last) = c.lists.last()
         && let Some(lo) = call_from(print.list_start, c.lists.len())
     {
-        let chunk = lists.at_mut(last as usize);
+        let chunk = lists.at_mut(last as usize).ok_or(ArenaError::Freed)?;
         for list in chunk.iter_mut().skip(lo) {
             *list = OwnList::Freed;
         }
     }
+    Ok(())
 }
 
 /// Chunks that `take_full_print_chunks` took out of the tables.
@@ -1102,25 +1239,26 @@ fn take_full_print_chunks(
 /// not make synthetic nodes compares it before and after.
 #[must_use]
 pub fn synthetic_slot_count(ast: &Ast) -> usize {
-    ast.synthetic.borrow().slots_made
+    arena(ast).map_or(0, |a| a.slots_made)
 }
 
 /// The number of synthetic slots of `ast` in chunks that are not freed.
 #[must_use]
 pub fn synthetic_live_slot_count(ast: &Ast) -> usize {
-    ast.synthetic
-        .borrow()
-        .slots
-        .iter()
-        .map(|(_, chunk)| chunk.slots.len())
-        .sum()
+    arena(ast).map_or(0, |a| {
+        a.slots.iter().fold(0, |live: usize, (_, chunk)| {
+            live.saturating_add(chunk.slots.len())
+        })
+    })
 }
 
 /// A handle on the data chunk of synthetic node `n`, which lives as long as
 /// its chunk stays in the arena, for tests of its drop.
 #[cfg(any(test, feature = "test-support"))]
 pub fn data_chunk_of(ast: &Ast, n: Node) -> std::rc::Weak<[OnceCell<crate::astdata::Node>]> {
-    Rc::downgrade(&synthetic_ast_node(ast, n).chunk)
+    // A node with no data gives a handle on a chunk that is gone.
+    let chunk = synthetic_ast_node(ast, n).map_or_else(|| Rc::from(Vec::new()), |held| held.chunk);
+    Rc::downgrade(&chunk)
 }
 
 /// The handle of slot `index`. Does not resolve aliases.
@@ -1128,9 +1266,16 @@ const fn handle(index: u32) -> Node {
     Node(((SYNTHETIC_NODE_FILE as u64) << 32) | (index as u64 + 1))
 }
 
-/// Slot index of a synthetic handle.
+/// The slot word of a synthetic handle: its low half less one, `u32::MAX`
+/// (no slot) for a handle with a low half of 0.
+fn slot_word(n: Node) -> u32 {
+    let [b0, b1, b2, b3, ..] = n.0.to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3]).wrapping_sub(1)
+}
+
+/// Slot index of a synthetic handle (`slot_word`).
 fn slot_index(n: Node) -> usize {
-    ((n.0 & 0xffff_ffff) - 1) as usize
+    slot_word(n) as usize
 }
 
 /// True when `n` is a node that the factory created.
@@ -1149,25 +1294,40 @@ pub fn is_synthetic_node(n: Node) -> bool {
 #[inline]
 #[must_use]
 pub fn resolve_synthetic_id(ast: &Ast, id: crate::astdata::NodeId) -> Node {
-    ast.synthetic.borrow().resolve(id.index())
+    let Some(a) = arena(ast) else {
+        return Node::NIL;
+    };
+    let resolved = a.resolve(id.index());
+    drop(a);
+    latched(ast, resolved).unwrap_or_default()
 }
 
-/// Reads the node slot of a synthetic handle.
-fn with_node<R>(ast: &Ast, n: Node, f: impl FnOnce(&SyntheticNode) -> R) -> R {
-    f(ast.synthetic.borrow().node_inline(n))
+/// Reads the node slot of a synthetic handle. `None`, with an internal error
+/// latched, for a handle that names no node slot.
+fn with_node<R>(ast: &Ast, n: Node, f: impl FnOnce(&SyntheticNode) -> R) -> Option<R> {
+    let a = arena(ast)?;
+    let read = a.node_inline(n).map(f);
+    drop(a);
+    latched(ast, read)
 }
 
-/// Writes the node slot of a synthetic handle. Panics on a parsed node.
-fn with_node_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut SyntheticNode) -> R) -> R {
-    assert!(
-        is_synthetic_node(n),
-        "cannot mutate a parsed node (kind {:?})",
-        n.kind(ast)
-    );
-    match ast.synthetic.borrow_mut().slot_mut(slot_index(n)) {
-        Slot::Node(s) => f(s),
-        _ => panic!("synthetic handle does not name a node slot"),
+/// Writes the node slot of a synthetic handle. `None`, with an internal
+/// error latched, on a parsed node (Go writes it; see the module comment)
+/// and a handle that names no node slot.
+fn with_node_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut SyntheticNode) -> R) -> Option<R> {
+    if !is_synthetic_node(n) {
+        ast.fail("cannot mutate a parsed node");
+        return None;
     }
+    let mut a = arena_mut(ast)?;
+    let written = match a.slot_mut(slot_index(n)) {
+        Ok(Slot::Node(s)) => Ok(f(s)),
+        Ok(Slot::Freed) => Err(ArenaError::PrintFreed),
+        Ok(_) => Err(ArenaError::NotANode),
+        Err(message) => Err(message),
+    };
+    drop(a);
+    latched(ast, written)
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1175,34 +1335,46 @@ fn with_node_mut<R>(ast: &Ast, n: Node, f: impl FnOnce(&mut SyntheticNode) -> R)
 // ──────────────────────────────────────────────────────────────────────
 
 /// The astdata node of a synthetic node, held apart from the arena by its
-/// chunk (see `SyntheticArena::datas`).
+/// chunk (see `SyntheticArena::datas`). Its cell is filled
+/// (`synthetic_ast_node`), and a held chunk is not cleared
+/// (`clear_print_call`).
 struct HeldNode {
     chunk: DataChunk,
     cell: usize,
 }
 
-impl std::ops::Deref for HeldNode {
-    type Target = crate::astdata::Node;
-
+impl HeldNode {
+    /// The node data.
     #[inline]
-    fn deref(&self) -> &crate::astdata::Node {
-        self.chunk[self.cell]
-            .get()
-            .expect("synthetic node data entry is not filled")
+    fn data(&self) -> NodeData<'_> {
+        self.chunk
+            .get(self.cell)
+            .and_then(OnceCell::get)
+            .map_or(crate::ast::store::NO_NODE_DATA, |node| node.data.view())
     }
 }
 
 /// The astdata node (kind and data) of synthetic node `n`, held apart from
-/// the arena, so the reader can make and change synthetic nodes.
+/// the arena, so the reader can make and change synthetic nodes. `None`,
+/// with an internal error latched, for a handle that names no node or whose
+/// data entry is gone.
 #[cold]
 #[inline(never)]
-fn synthetic_ast_node(ast: &Ast, n: Node) -> HeldNode {
-    let a = ast.synthetic.borrow();
-    let i = a.node_inline(n).data as usize;
-    HeldNode {
-        chunk: Rc::clone(a.datas.at(i / DATA_CHUNK)),
-        cell: i % DATA_CHUNK,
-    }
+fn synthetic_ast_node(ast: &Ast, n: Node) -> Option<HeldNode> {
+    let a = arena(ast)?;
+    let held = a.node_inline(n).and_then(|s| {
+        let i = s.data as usize;
+        let chunk = a.datas.at(i / DATA_CHUNK).ok_or(ArenaError::Freed)?;
+        if chunk.get(i % DATA_CHUNK).and_then(OnceCell::get).is_none() {
+            return Err(ArenaError::Freed);
+        }
+        Ok(HeldNode {
+            chunk: Rc::clone(chunk),
+            cell: i % DATA_CHUNK,
+        })
+    });
+    drop(a);
+    latched(ast, held)
 }
 
 /// The node data of a published store node, or `None` for a synthetic node and
@@ -1215,7 +1387,7 @@ fn synthetic_ast_node(ast: &Ast, n: Node) -> HeldNode {
 #[inline(always)]
 #[must_use]
 pub fn published_ast_node(ast: &Ast, n: Node) -> Option<NodeData<'_>> {
-    assert!(n.is_some(), "nil node dereference");
+    // Nil gives `None`: its scoped read latches (`read_scoped_ast_node`).
     frozen_store_ast_node(ast, n)
 }
 
@@ -1229,24 +1401,25 @@ pub type LoadedData<'a> = Option<NodeData<'a>>;
 /// The astdata data of parsed node `n`, for code that reads parsed nodes
 /// only: the binder, which loads the data of a node once and passes it to
 /// the `_in` field reads (`data_accessor!`). `None` for an unpublished node
-/// (see `LoadedData`). Panics on a synthetic node.
+/// (see `LoadedData`). A synthetic node gives `None` with an internal error
+/// latched.
 #[inline]
 #[must_use]
 pub fn parsed_node_data(ast: &Ast, n: Node) -> LoadedData<'_> {
     match published_ast_node(ast, n) {
         Some(data) => Some(data),
         None => {
-            assert!(
-                n.file_index() != SYNTHETIC_NODE_FILE,
-                "synthetic node where a parsed node is read"
-            );
+            if n.file_index() == SYNTHETIC_NODE_FILE {
+                ast.fail("synthetic node where a parsed node is read");
+            }
             None
         }
     }
 }
 
 /// Calls `f` with the node data of any node, parsed or synthetic. Go
-/// dereferences the pointer, so nil panics. `f` cannot keep a reference
+/// dereferences the pointer, so nil panics; here `f` gets `NO_NODE_DATA`
+/// with an internal error latched. `f` cannot keep a reference
 /// into the data. For a synthetic node the arena is not borrowed while `f`
 /// runs, and an unpublished store node is held apart from its store, so `f`
 /// can make and change nodes. Hot node reads use the `with_data!` macro
@@ -1278,21 +1451,27 @@ impl ScopedNode {
     #[inline]
     fn data(&self) -> NodeData<'_> {
         match self {
-            Self::Synthetic(node) => node.data.view(),
+            Self::Synthetic(node) => node.data(),
             Self::Store(node) => node.data(),
         }
     }
 }
 
-/// `ScopedNode` of non-nil node `n`, which is not published.
+/// `ScopedNode` of node `n`, which is not published. Nil and a synthetic
+/// handle that names no node hold `NO_NODE_DATA` (`HeldStoreNode::Shared`),
+/// with an internal error latched.
 #[cold]
 #[inline(never)]
 fn scoped_ast_node(ast: &Ast, n: Node) -> ScopedNode {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        ScopedNode::Synthetic(synthetic_ast_node(ast, n))
-    } else {
-        ScopedNode::Store(crate::ast::store::held_store_node(ast, n))
+        if let Some(held) = synthetic_ast_node(ast, n) {
+            return ScopedNode::Synthetic(held);
+        }
+        return ScopedNode::Store(crate::ast::store::HeldStoreNode::Shared(
+            crate::ast::store::NO_NODE_DATA,
+        ));
     }
+    ScopedNode::Store(crate::ast::store::held_store_node(ast, n))
 }
 
 /// `with_ast_data` for a node that is not published, out of line. The node is
@@ -1310,7 +1489,10 @@ pub fn with_scoped_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) 
 #[inline(never)]
 pub fn read_scoped_ast_node<R>(ast: &Ast, n: Node, f: impl FnOnce(NodeData<'_>) -> R) -> R {
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        return f(synthetic_ast_node(ast, n).data.view());
+        return match synthetic_ast_node(ast, n) {
+            Some(held) => f(held.data()),
+            None => f(crate::ast::store::NO_NODE_DATA),
+        };
     }
     crate::ast::store::with_scoped_store_node(ast, n, f)
 }
@@ -1322,7 +1504,7 @@ pub fn published_ast_node_lists(
     ast: &Ast,
     n: Node,
 ) -> Option<(NodeData<'_>, &[crate::ast::store::OwnedList])> {
-    assert!(n.is_some(), "nil node dereference");
+    // Nil gives `None`: its scoped read latches (`scoped_node_list_of`).
     crate::ast::store::frozen_store_ast_node_lists(ast, n)
 }
 
@@ -1333,10 +1515,16 @@ pub fn published_ast_node_lists(
 pub fn data_list(ast: &Ast, n: Node, l: crate::astdata::NodeList) -> NodeList {
     if n.file_index() == SYNTHETIC_NODE_FILE {
         return NodeList::synthetic(SyntheticList {
-            index: l.index() as u32,
+            index: list_word(l.index()),
         });
     }
     crate::ast::store::store_data_list(ast, n, l)
+}
+
+/// A list index of synthetic data as a `SyntheticList` index: list indexes
+/// are `u32` (`NO_LIST` otherwise, which names no list).
+fn list_word(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(NO_LIST)
 }
 
 /// `data_list` for a modifier list field.
@@ -1346,7 +1534,11 @@ pub fn data_modifiers(ast: &Ast, n: Node, m: crate::astdata::ModifierList) -> Mo
     if let Some(l) = list.store_list() {
         return ModifierList::store(l);
     }
-    ModifierList::synthetic(list.synthetic_list().expect("a synthetic list"))
+    match list.synthetic_list() {
+        Some(l) => ModifierList::synthetic(l),
+        // A list past its store's table, latched in `store_data_list`.
+        None => ModifierList::NIL,
+    }
 }
 
 /// `$body` with `$d` bound to the astdata data (`NodeData<'_>`) of node `$n`,
@@ -1393,6 +1585,7 @@ macro_rules! list_of {
                 let found: Option<Option<$crate::ast::synthetic::AnyList<'_>>> = $body;
                 found.map(|l| {
                     $crate::ast::NodeList::from_table(
+                        $ast,
                         n__.file_index(),
                         lists__,
                         l.map($crate::ast::synthetic::AnyList::nodes),
@@ -1415,9 +1608,11 @@ macro_rules! modifiers_of {
                 let found: Option<Option<$crate::ast::synthetic::AnyList<'_>>> = $body;
                 found.map(|m| {
                     $crate::ast::ModifierList::from_table(
+                        $ast,
                         n__.file_index(),
                         lists__,
-                        m.map($crate::ast::synthetic::AnyList::modifiers),
+                        // A modifiers selector gives a modifier list.
+                        m.and_then($crate::ast::synthetic::AnyList::modifiers),
                     )
                 })
             }
@@ -1444,12 +1639,12 @@ impl<'a> AnyList<'a> {
         }
     }
 
-    /// The modifier list. Panics on a node list.
+    /// The modifier list; `None` for a node list.
     #[must_use]
-    pub fn modifiers(self) -> &'a crate::astdata::ModifierList {
+    pub fn modifiers(self) -> Option<&'a crate::astdata::ModifierList> {
         match self {
-            Self::Modifiers(m) => m,
-            Self::Nodes(_) => panic!("a NodeList is not a ModifierList"),
+            Self::Modifiers(m) => Some(m),
+            Self::Nodes(_) => None,
         }
     }
 
@@ -1532,19 +1727,19 @@ pub fn synthetic_text<'a>(
 /// Hook for `Node::flags` on a synthetic node.
 #[must_use]
 pub fn synthetic_flags(ast: &Ast, n: Node) -> NodeFlags {
-    with_node(ast, n, |s| s.flags)
+    with_node(ast, n, |s| s.flags).unwrap_or_default()
 }
 
 /// Hook for `Node::parent` on a synthetic node.
 #[must_use]
 pub fn synthetic_parent(ast: &Ast, n: Node) -> Node {
-    with_node(ast, n, |s| s.parent)
+    with_node(ast, n, |s| s.parent).unwrap_or_default()
 }
 
 /// Hook for `Node::loc` on a synthetic node.
 #[must_use]
 pub fn synthetic_loc(ast: &Ast, n: Node) -> TextRange {
-    with_node(ast, n, |s| s.loc)
+    with_node(ast, n, |s| s.loc).unwrap_or_else(TextRange::undefined)
 }
 
 /// Hook for `Node::kind` on a synthetic node. It reads the kind in the
@@ -1552,10 +1747,17 @@ pub fn synthetic_loc(ast: &Ast, n: Node) -> TextRange {
 /// (`synthetic_ast_node`).
 #[must_use]
 pub fn synthetic_kind(ast: &Ast, n: Node) -> SyntaxKind {
-    let a = ast.synthetic.borrow();
-    let s = a.node_inline(n);
-    debug_assert_eq!(s.kind, a.data(s.data).kind, "synthetic slot kind");
-    s.kind
+    let Some(a) = arena(ast) else {
+        return SyntaxKind::Unknown;
+    };
+    let kind = a.node_inline(n).map(|s| {
+        if cfg!(debug_assertions) && a.data(s.data).map(|d| d.kind) != Ok(s.kind) {
+            return Err(ArenaError::SlotKind);
+        }
+        Ok(s.kind)
+    });
+    drop(a);
+    latched(ast, kind.and_then(|kind| kind)).unwrap_or(SyntaxKind::Unknown)
 }
 
 /// The cached `Node::subtree_facts` of synthetic node `n`, if any.
@@ -1567,6 +1769,7 @@ pub fn synthetic_subtree_facts(ast: &Ast, n: Node) -> Option<SubtreeFacts> {
             .intersects(SubtreeFacts::COMPUTED)
             .then(|| s.facts.0.without(SubtreeFacts::COMPUTED))
     })
+    .flatten()
 }
 
 /// Caches `facts` as the `Node::subtree_facts` of synthetic node `n`.
@@ -1580,14 +1783,17 @@ pub fn set_synthetic_subtree_facts(ast: &Ast, n: Node, facts: SubtreeFacts) {
 /// is read by value.
 #[must_use]
 pub fn synthetic_bind(ast: &Ast, n: Node) -> NodeBindData {
-    with_node(ast, n, |s| s.bind.as_deref().copied().unwrap_or(EMPTY_BIND))
+    with_node(ast, n, |s| s.bind.as_deref().copied().unwrap_or(EMPTY_BIND)).unwrap_or(EMPTY_BIND)
 }
 
 /// Go `node.AsSyntheticExpression().Type.(*Type)`.
 #[must_use]
 pub fn synthetic_expression_type(ast: &Ast, n: Node) -> TypeId {
-    debug_assert!(n.kind(ast) == SyntaxKind::SyntheticExpression);
-    with_node(ast, n, |s| s.synthetic_type)
+    ast.debug_ensure(
+        || n.kind(ast) == SyntaxKind::SyntheticExpression,
+        "the synthetic type of a node that is no SyntheticExpression",
+    );
+    with_node(ast, n, |s| s.synthetic_type).unwrap_or_default()
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1606,26 +1812,34 @@ pub struct SyntheticList {
 
 /// The list field that `sel` finds in the data of synthetic node `n`. `None`
 /// when the data has no such field; `Some(None)` when it is Go `nil`.
+/// `None` also, with an internal error latched, for a handle that names no
+/// node.
 #[must_use]
 pub fn synthetic_list_of(ast: &Ast, n: Node, sel: ListSel) -> Option<Option<SyntheticList>> {
-    let a = ast.synthetic.borrow();
-    let data = a.node_inline(n).data;
-    sel(a.data(data).data.view()).map(|l| {
-        l.map(|l| SyntheticList {
-            index: l.index() as u32,
+    let a = arena(ast)?;
+    let found = a.node_inline(n).and_then(|s| a.data(s.data)).map(|data| {
+        sel(data.data.view()).map(|l| {
+            l.map(|l| SyntheticList {
+                index: list_word(l.index()),
+            })
         })
-    })
+    });
+    drop(a);
+    latched(ast, found).flatten()
 }
 
 /// Calls `f` with the list that `list` names. The arena stays borrowed while
-/// `f` runs, so `f` must not make or change
-/// synthetic nodes.
+/// `f` runs, so `f` must not make or change synthetic nodes. `None`, with
+/// an internal error latched, for a list that is freed.
 pub fn with_synthetic_list<R>(
     ast: &Ast,
     list: SyntheticList,
     f: impl FnOnce(&SyntheticListData) -> R,
-) -> R {
-    f(ast.synthetic.borrow().list(list))
+) -> Option<R> {
+    let a = arena(ast)?;
+    let read = a.list(list).map(f);
+    drop(a);
+    latched(ast, read)
 }
 
 /// The number of nodes in `list`.
@@ -1633,7 +1847,7 @@ pub fn with_synthetic_list<R>(
 #[inline(never)]
 #[must_use]
 pub fn synthetic_list_len(ast: &Ast, list: SyntheticList) -> usize {
-    ast.synthetic.borrow().list(list).nodes.len()
+    with_synthetic_list(ast, list, |l| l.nodes.len()).unwrap_or_default()
 }
 
 /// The children of factory node `n` whose ids `pick` selects from its node
@@ -1650,9 +1864,39 @@ pub fn synthetic_children<const N: usize>(
     n: Node,
     pick: impl FnOnce(NodeData<'_>) -> Option<[Option<crate::astdata::NodeId>; N]>,
 ) -> Option<[Node; N]> {
-    let a = ast.synthetic.borrow();
-    let ids = pick(a.data(a.node(n).data).data.view())?;
-    Some(ids.map(|id| id.map_or(Node::NIL, |id| a.resolve(id.index()))))
+    let a = arena(ast)?;
+    let data = a.node(n).and_then(|s| a.data(s.data));
+    let picked = data.map(|data| {
+        let ids = pick(data.data.view())?;
+        let mut problem = None;
+        let nodes = ids.map(|id| match id.map(|id| a.resolve(id.index())) {
+            None => Node::NIL,
+            Some(Ok(node)) => node,
+            Some(Err(message)) => {
+                problem = Some(message);
+                Node::NIL
+            }
+        });
+        Some(match problem {
+            Some(message) => Err(message),
+            None => Ok(nodes),
+        })
+    });
+    drop(a);
+    match latched(ast, data_and_ids(picked)) {
+        Some(nodes) => nodes,
+        None => None,
+    }
+}
+
+/// `synthetic_children`'s result: the error of the data read or of an id.
+fn data_and_ids<T>(
+    picked: Result<Option<Result<T, ArenaError>>, ArenaError>,
+) -> Result<Option<T>, ArenaError> {
+    match picked? {
+        None => Ok(None),
+        Some(nodes) => nodes.map(Some),
+    }
 }
 
 /// Go `list.Nodes` (copied) and `list.Loc` of factory list `list`, read in
@@ -1660,24 +1904,44 @@ pub fn synthetic_children<const N: usize>(
 // PERF: printfast1. `NodeSlice::to_vec` of a synthetic list reads the arena
 // once per node (`synthetic_list_node`), and `NodeList::loc` once more; the
 // printer reads both for each list it emits (`Printer::emit_list_range`).
+/// No nodes and the undefined `Loc`, with an internal error latched, for a
+/// list that is freed.
 #[must_use]
 pub fn synthetic_list_nodes_and_loc(ast: &Ast, list: SyntheticList) -> (Vec<Node>, TextRange) {
-    let a = ast.synthetic.borrow();
-    let l = a.list(list);
-    let nodes = l.nodes.iter().map(|id| a.resolve(id.index())).collect();
-    // As `node.rs` `text_range_of`.
-    let loc = TextRange::new(l.range.start.get() as i32, l.range.end.get() as i32);
-    (nodes, loc)
+    let Some(a) = arena(ast) else {
+        return (Vec::new(), TextRange::undefined());
+    };
+    let read = a.list(list).and_then(|l| {
+        let nodes = l
+            .nodes
+            .iter()
+            .map(|id| a.resolve(id.index()))
+            .collect::<Result<Vec<_>, _>>()?;
+        // As `node.rs` `text_range_of`.
+        let loc = TextRange::new(
+            l.range.start.get().cast_signed(),
+            l.range.end.get().cast_signed(),
+        );
+        Ok((nodes, loc))
+    });
+    drop(a);
+    latched(ast, read).unwrap_or_else(|| (Vec::new(), TextRange::undefined()))
 }
 
-/// Node `i` of `list`. Panics when `i` is out of range, like Go.
+/// Node `i` of `list`; `None` when `i` is out of range (Go panics; the
+/// caller, `NodeSlice::get`, latches) or, with an internal error latched,
+/// when the list or the node is freed.
 // SIZE (inlineout1): out of line. PGO put a copy (about 700 bytes) in the
 // synthetic arm of each hot `NodeSlice::get`, which a check never takes.
 #[inline(never)]
 #[must_use]
-pub fn synthetic_list_node(ast: &Ast, list: SyntheticList, i: usize) -> Node {
-    let a = ast.synthetic.borrow();
-    a.resolve(a.list(list).nodes[i].index())
+pub fn synthetic_list_node(ast: &Ast, list: SyntheticList, i: usize) -> Option<Node> {
+    let a = arena(ast)?;
+    let node = a
+        .list(list)
+        .and_then(|l| l.nodes.get(i).map(|id| a.resolve(id.index())).transpose());
+    drop(a);
+    latched(ast, node).flatten()
 }
 
 /// Go pointer equality of two lists.
@@ -1689,9 +1953,10 @@ pub fn synthetic_list_eq(x: SyntheticList, y: SyntheticList) -> bool {
 /// The address of the node list that `list` names, for Go pointer keys
 /// (`NodeList::list_ptr`). It stays the same while the owner of the list
 /// lives: list chunks do not move.
+/// `None`, with an internal error latched, for a list that is freed.
 #[must_use]
-pub fn synthetic_list_ptr(ast: &Ast, list: SyntheticList) -> *const () {
-    std::ptr::from_ref(ast.synthetic.borrow().list(list)).cast()
+pub fn synthetic_list_ptr(ast: &Ast, list: SyntheticList) -> Option<*const ()> {
+    with_synthetic_list(ast, list, |l| std::ptr::from_ref(l).cast())
 }
 
 /// Parser `createMissingList` for synthetic `list` (see
@@ -1699,7 +1964,9 @@ pub fn synthetic_list_ptr(ast: &Ast, list: SyntheticList) -> *const () {
 /// of `list`, with the astdata `has_trailing_comma` bit set.
 #[must_use]
 pub fn synthetic_missing_list(ast: &Ast, list: SyntheticList) -> SyntheticList {
-    let range = with_synthetic_list(ast, list, |l| l.range);
+    let Some(range) = with_synthetic_list(ast, list, |l| l.range) else {
+        return list;
+    };
     push_own_list(
         ast,
         OwnList::List(SyntheticListData {
@@ -1715,11 +1982,16 @@ fn push_own_list(ast: &Ast, list: OwnList) -> SyntheticList {
     push_own_list_in(ast, false, list)
 }
 
+/// `NO_LIST`, with an internal error latched, when the list cannot be made.
 fn push_own_list_in(ast: &Ast, print: bool, list: OwnList) -> SyntheticList {
-    let mut a = ast.synthetic.borrow_mut();
-    let owner = a.owner_for(print);
+    let pushed = arena_mut(ast).map(|mut a| {
+        let owner = a.owner_for(print);
+        a.push_list(owner, list)
+    });
     SyntheticList {
-        index: a.push_list(owner, list),
+        index: pushed
+            .and_then(|pushed| latched(ast, pushed))
+            .unwrap_or(NO_LIST),
     }
 }
 
@@ -1771,22 +2043,35 @@ fn replace_synthetic_ast_node(
     n: Node,
     f: impl FnOnce(&crate::astdata::Node) -> crate::astdata::Node,
 ) {
-    assert!(
-        is_synthetic_node(n),
-        "cannot mutate a parsed node (kind {:?})",
-        n.kind(ast)
-    );
-    let mut a = ast.synthetic.borrow_mut();
+    if !is_synthetic_node(n) {
+        ast.fail("cannot mutate a parsed node");
+        return;
+    }
+    let Some(mut a) = arena_mut(ast) else {
+        return;
+    };
+    let replaced = replace_in_arena(&mut a, n, f);
+    drop(a);
+    latched(ast, replaced);
+}
+
+/// `replace_synthetic_ast_node` in arena `a`.
+fn replace_in_arena(
+    a: &mut SyntheticArena,
+    n: Node,
+    f: impl FnOnce(&crate::astdata::Node) -> crate::astdata::Node,
+) -> Result<(), ArenaError> {
     let index = slot_index(n);
-    let node = f(a.data(a.node(n).data));
+    let node = f(a.data(a.node(n)?.data)?);
     let kind = node.kind;
-    let owner = a.slot_owner(index);
-    let data = a.push_data(owner, node);
-    let Slot::Node(s) = a.slot_mut(index) else {
-        panic!("synthetic handle does not name a node slot");
+    let owner = a.slot_owner(index)?;
+    let data = a.push_data(owner, node)?;
+    let Slot::Node(s) = a.slot_mut(index)? else {
+        return Err(ArenaError::NotANode);
     };
     s.data = data;
     s.kind = kind;
+    Ok(())
 }
 
 /// A Go write to a data field of a node (`node.AsX().Field = v`): `data` is
@@ -1800,9 +2085,9 @@ pub fn replace_node_data(ast: &Ast, n: Node, data: BoxedData) {
     }
     replace_synthetic_ast_node(ast, n, |old| {
         let kind = old.kind;
-        debug_assert!(
-            data.view().matches_syntax_kind(kind),
-            "{kind:?} does not fit its NodeData"
+        ast.debug_ensure(
+            || data.view().matches_syntax_kind(kind),
+            "a node data write that does not fit the node kind",
         );
         new_ts_node(kind, data)
     });
@@ -1914,14 +2199,16 @@ pub fn alloc_synthetic_print_node(ast: &Ast, kind: SyntaxKind, data: BoxedData) 
 // in the synthetic arm of hot `NodeFactory::new_node` callers.
 #[inline(never)]
 fn alloc_synthetic_node_in(ast: &Ast, print: bool, kind: SyntaxKind, data: BoxedData) -> Node {
-    debug_assert!(
-        data.view().matches_syntax_kind(kind),
-        "{kind:?} does not fit its NodeData"
+    ast.debug_ensure(
+        || data.view().matches_syntax_kind(kind),
+        "a new node whose kind does not fit its node data",
     );
     let node = new_ts_node(kind, data);
-    let mut a = ast.synthetic.borrow_mut();
+    let Some(mut a) = arena_mut(ast) else {
+        return Node::NIL;
+    };
     let owner = a.owner_for(print);
-    handle(a.push_node(owner, node, |data| {
+    let pushed = a.push_node(owner, node, |data| {
         Slot::Node(SyntheticNode {
             data,
             kind,
@@ -1933,7 +2220,9 @@ fn alloc_synthetic_node_in(ast: &Ast, print: bool, kind: SyntaxKind, data: Boxed
             synthetic_type: TypeId::NIL,
             source_file: None,
         })
-    }))
+    });
+    drop(a);
+    latched(ast, pushed).map_or(Node::NIL, handle)
 }
 
 /// Sets the Go `SyntheticExpression.Type` of a new node.
@@ -1947,54 +2236,63 @@ pub(crate) fn set_synthetic_expression_type(ast: &Ast, n: Node, t: TypeId) {
 
 /// Attaches the Go `ast.SourceFile` fields to a new factory SourceFile.
 pub(crate) fn set_synthetic_source_file_data(ast: &Ast, n: Node, data: SyntheticSourceFileData) {
-    debug_assert!(n.kind(ast) == SyntaxKind::SourceFile);
+    ast.debug_ensure(
+        || n.kind(ast) == SyntaxKind::SourceFile,
+        "SourceFile fields on a node that is no SourceFile",
+    );
     with_node_mut(ast, n, |s| s.source_file = Some(Box::new(data)));
 }
 
 /// True when `n` is a SourceFile that the factory made.
 #[must_use]
 pub fn is_synthetic_source_file(ast: &Ast, n: Node) -> bool {
-    is_synthetic_node(n) && with_node(ast, n, |s| s.source_file.is_some())
+    is_synthetic_node(n) && with_node(ast, n, |s| s.source_file.is_some()).unwrap_or(false)
 }
 
-/// Reads the Go `ast.SourceFile` fields of a factory SourceFile.
+/// The internal error of a SourceFile field read of a factory node that is
+/// no factory SourceFile.
+const NOT_A_SOURCE_FILE: &str = "node is not a factory SourceFile";
+
+/// Reads the Go `ast.SourceFile` fields of a factory SourceFile. `None`,
+/// with an internal error latched, for any other node.
 pub fn with_synthetic_source_file<R>(
     ast: &Ast,
     n: Node,
     f: impl FnOnce(&SyntheticSourceFileData) -> R,
-) -> R {
-    with_node(ast, n, |s| {
-        f(s.source_file
-            .as_deref()
-            .expect("node is not a factory SourceFile"))
-    })
+) -> Option<R> {
+    let read = with_node(ast, n, |s| s.source_file.as_deref().map(f))?;
+    if read.is_none() {
+        ast.fail(NOT_A_SOURCE_FILE);
+    }
+    read
 }
 
 /// Go writes to the fields of a factory SourceFile
-/// (`file.AsSourceFile().IsDeclarationFile = true`, ...). Panics on a
-/// parsed SourceFile (see the module comment).
+/// (`file.AsSourceFile().IsDeclarationFile = true`, ...). `None`, with an
+/// internal error latched, on a parsed SourceFile (see the module comment)
+/// and on any other node.
 pub fn update_synthetic_source_file<R>(
     ast: &Ast,
     n: Node,
     f: impl FnOnce(&mut SyntheticSourceFileData) -> R,
-) -> R {
-    with_node_mut(ast, n, |s| {
-        f(s.source_file
-            .as_deref_mut()
-            .expect("node is not a factory SourceFile"))
-    })
+) -> Option<R> {
+    let written = with_node_mut(ast, n, |s| s.source_file.as_deref_mut().map(f))?;
+    if written.is_none() {
+        ast.fail(NOT_A_SOURCE_FILE);
+    }
+    written
 }
 
 /// Go `file.Text()` of a factory SourceFile.
 #[must_use]
 pub fn synthetic_source_file_text(ast: &Ast, n: Node) -> FileText {
-    with_synthetic_source_file(ast, n, |d| d.text.clone())
+    with_synthetic_source_file(ast, n, |d| d.text.clone()).unwrap_or_default()
 }
 
 /// Go `file.FileName()` of a factory SourceFile.
 #[must_use]
 pub fn synthetic_source_file_file_name(ast: &Ast, n: Node) -> Name {
-    with_synthetic_source_file(ast, n, |d| d.file_name)
+    with_synthetic_source_file(ast, n, |d| d.file_name).unwrap_or_default()
 }
 
 /// Go `file.AsSourceFile().ReferencedFiles`, `TypeReferenceDirectives` and
@@ -2005,7 +2303,7 @@ pub fn synthetic_source_file_file_name(ast: &Ast, n: Node) -> Name {
 #[must_use]
 pub fn source_file_parser_fields(ast: &Ast, file: Node) -> SyntheticSourceFileData {
     if is_synthetic_node(file) {
-        return with_synthetic_source_file(ast, file, Clone::clone);
+        return with_synthetic_source_file(ast, file, Clone::clone).unwrap_or_default();
     }
     let info = source_file_info(ast, file);
     SyntheticSourceFileData {
@@ -2063,15 +2361,21 @@ pub fn synthetic_child_id(ast: &Ast, n: Node) -> crate::astdata::NodeId {
         return crate::astdata::NodeId::new(NIL_SLOT);
     }
     if n.file_index() == SYNTHETIC_NODE_FILE {
-        return crate::astdata::NodeId::new(slot_index(n) as u32);
+        return crate::astdata::NodeId::new(slot_word(n));
     }
-    let mut a = ast.synthetic.borrow_mut();
+    let Some(mut a) = arena_mut(ast) else {
+        return crate::astdata::NodeId::new(NIL_SLOT);
+    };
     if let Some(&index) = a.aliases.get(&n) {
         return crate::astdata::NodeId::new(index);
     }
-    let index = a.push_slot(OwnerKey::Ast, Slot::Alias(n));
-    a.aliases.insert(n, index);
-    crate::astdata::NodeId::new(index)
+    let pushed = a.push_slot(OwnerKey::Ast, Slot::Alias(n));
+    if let Ok(index) = pushed {
+        a.aliases.insert(n, index);
+    }
+    drop(a);
+    // The nil slot after a failure, which is latched.
+    crate::astdata::NodeId::new(latched(ast, pushed).unwrap_or(NIL_SLOT))
 }
 
 /// Like `synthetic_child_id`, for astdata fields that are `Option<NodeId>`.
@@ -2093,8 +2397,8 @@ fn undefined_ts_range() -> crate::astdata::text::TextRange {
 /// A Go `core.TextRange` in astdata form (`-1` is stored as `u32::MAX`).
 fn ts_range(loc: TextRange) -> crate::astdata::text::TextRange {
     crate::astdata::text::TextRange {
-        start: crate::astdata::text::TextPos::new(loc.pos() as u32),
-        end: crate::astdata::text::TextPos::new(loc.end() as u32),
+        start: crate::astdata::text::TextPos::new(loc.pos().cast_unsigned()),
+        end: crate::astdata::text::TextPos::new(loc.end().cast_unsigned()),
     }
 }
 
@@ -2159,7 +2463,7 @@ pub fn new_synthetic_modifier_list_in(
     nodes: &[Node],
     loc: TextRange,
 ) -> ModifierList {
-    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, nodes).0 as u32);
+    let flags = crate::astdata::ModifierFlags(modifiers_to_flags(ast, nodes).0);
     let list = ts_list(ast, nodes, loc, false, flags);
     ModifierList::synthetic(push_own_list_in(ast, print, OwnList::List(list)))
 }
@@ -2190,7 +2494,8 @@ fn list_copy(ast: &Ast, list: NodeList) -> Option<SyntheticListData> {
         return None;
     }
     Some(match list.synthetic_list() {
-        Some(l) => with_synthetic_list(ast, l, SyntheticListData::clone),
+        // A freed list (latched) copies as nil.
+        Some(l) => with_synthetic_list(ast, l, SyntheticListData::clone)?,
         None => {
             let nodes = list.nodes(ast).to_vec();
             ts_list(
@@ -2258,10 +2563,17 @@ pub fn node_modifiers_value(
 }
 
 /// Adds `list` to the arena in the owner of synthetic node `n`.
+/// `NO_LIST`, with an internal error latched, when it cannot be made.
 fn push_node_owner_list(ast: &Ast, n: Node, list: SyntheticListData) -> crate::astdata::NodeList {
-    let mut a = ast.synthetic.borrow_mut();
-    let owner = a.slot_owner(slot_index(n));
-    crate::astdata::NodeList::new(a.push_list(owner, OwnList::List(list)))
+    let pushed = arena_mut(ast).map(|mut a| {
+        let owner = a.slot_owner(slot_index(n))?;
+        a.push_list(owner, OwnList::List(list))
+    });
+    crate::astdata::NodeList::new(
+        pushed
+            .and_then(|pushed| latched(ast, pushed))
+            .unwrap_or(NO_LIST),
+    )
 }
 
 /// The list that a modifier list value copies, or `None` for Go `nil`.
@@ -2270,7 +2582,8 @@ fn modifiers_copy(ast: &Ast, modifiers: ModifierList) -> Option<SyntheticListDat
         return None;
     }
     Some(match modifiers.synthetic_list() {
-        Some(m) => with_synthetic_list(ast, m, SyntheticListData::clone),
+        // A freed list (latched) copies as nil.
+        Some(m) => with_synthetic_list(ast, m, SyntheticListData::clone)?,
         None => {
             let nodes = modifiers.nodes(ast).to_vec();
             ts_list(
@@ -2278,7 +2591,7 @@ fn modifiers_copy(ast: &Ast, modifiers: ModifierList) -> Option<SyntheticListDat
                 &nodes,
                 modifiers.loc(ast),
                 modifiers.node_list().stored_trailing_comma(ast),
-                crate::astdata::ModifierFlags(modifiers_to_flags(ast, &nodes).0 as u32),
+                crate::astdata::ModifierFlags(modifiers_to_flags(ast, &nodes).0),
             )
         }
     })
@@ -2290,6 +2603,14 @@ fn own_list_field(ast: &Ast, print: bool, list: SyntheticListData) -> crate::ast
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -2439,9 +2760,12 @@ mod tests {
     }
 
     /// The panic message of `read`, or `None` when it does not panic.
-    fn read_panic<R>(read: impl FnOnce() -> R) -> Option<String> {
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).err()?;
-        Some(panic_message(&*payload).unwrap_or("").to_string())
+    /// The first internal error that `read` latches in `ast`, if any (a
+    /// read of a freed entry latches one and reads a neutral value).
+    fn read_failure<R>(ast: &Ast, read: impl FnOnce() -> R) -> Option<String> {
+        let _ = crate::ast::store::take_failures(ast);
+        let _ = read();
+        crate::ast::store::take_failures(ast).into_iter().next()
     }
 
     // The end of a print scope frees the nodes and lists of the to-string
@@ -2471,16 +2795,19 @@ mod tests {
 
         let freed: Vec<Node> = print_range_nodes(&ranges).collect();
         assert_eq!(freed, vec![a, block]);
-        for read in [read_panic(|| a.text(ast)), read_panic(|| block.kind(ast))] {
-            assert_eq!(read.as_deref(), Some(PRINT_FREED));
+        for read in [
+            read_failure(ast, || a.text(ast)),
+            read_failure(ast, || block.kind(ast)),
+        ] {
+            assert_eq!(read.as_deref(), Some(ArenaError::PrintFreed.message()));
         }
         assert_eq!(
-            read_panic(|| list.nodes(ast).to_vec()).as_deref(),
-            Some(PRINT_FREED)
+            read_failure(ast, || list.nodes(ast).to_vec()).as_deref(),
+            Some(ArenaError::PrintFreed.message())
         );
         assert_eq!(
-            read_panic(|| cloned.nodes(ast).to_vec()).as_deref(),
-            Some(PRINT_FREED)
+            read_failure(ast, || cloned.nodes(ast).to_vec()).as_deref(),
+            Some(ArenaError::PrintFreed.message())
         );
         assert_eq!(before.text(ast), "before");
         assert_eq!(other.text(ast), "other");
@@ -2543,13 +2870,16 @@ mod tests {
         assert_eq!(print_chunk_counts(ast), (0, 0, 0));
         assert_eq!(kept.text(ast), "kept");
         assert_eq!(list.nodes(ast).to_vec(), vec![kept]);
-        assert_eq!(read_panic(|| gone.text(ast)).as_deref(), Some(PRINT_FREED));
+        assert_eq!(
+            read_failure(ast, || gone.text(ast)).as_deref(),
+            Some(ArenaError::PrintFreed.message())
+        );
 
         // The next call starts new chunks, and the `Ast` keeps filling its own.
         enter_print_scope(ast);
         let next = printer.new_identifier("next");
         exit_print_scope(ast);
-        assert!(read_panic(|| next.text(ast)).is_some());
+        assert!(read_failure(ast, || next.text(ast)).is_some());
         let later = printer.new_identifier("later");
         assert_eq!(later.text(ast), "later");
         assert_eq!(slot_index(later) / SLOT_CHUNK, slot_index(own) / SLOT_CHUNK);
@@ -2576,7 +2906,7 @@ mod tests {
             vec![outer, inner, late]
         );
         for n in [outer, inner, late] {
-            assert!(read_panic(|| n.text(ast)).is_some());
+            assert!(read_failure(ast, || n.text(ast)).is_some());
         }
     }
 
@@ -2598,7 +2928,7 @@ mod tests {
             assert!(print_chunk_counts(ast).0 <= 1);
         }
         assert_eq!(print_chunk_counts(ast), (1, 1, 1));
-        assert!(read_panic(|| last[0].kind(ast)).is_some());
+        assert!(read_failure(ast, || last[0].kind(ast)).is_some());
         // Freed slots stay in the kept chunk; the rest went.
         assert!(synthetic_live_slot_count(ast) <= 1 + SLOT_CHUNK);
     }
@@ -2775,8 +3105,14 @@ mod tests {
             a.datas.assert_live();
         }
         assert_eq!(kept.text(ast), "kept");
-        assert_eq!(read_panic(|| first.kind(ast)).as_deref(), Some(FREED));
-        assert_eq!(read_panic(|| last.kind(ast)).as_deref(), Some(PRINT_FREED));
+        assert_eq!(
+            read_failure(ast, || first.kind(ast)).as_deref(),
+            Some(ArenaError::Freed.message())
+        );
+        assert_eq!(
+            read_failure(ast, || last.kind(ast)).as_deref(),
+            Some(ArenaError::PrintFreed.message())
+        );
         let new = f.new_identifier("new");
         assert_eq!(new.text(ast), "new");
         assert_eq!(

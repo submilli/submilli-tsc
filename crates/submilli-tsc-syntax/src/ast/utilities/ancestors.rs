@@ -48,12 +48,13 @@ pub fn find_many_ancestors(
     callbacks: &[fn(&Ast, Node) -> bool],
 ) -> Vec<Node> {
     let mut ancestors = vec![Node::NIL; callbacks.len()];
-    let mut found = 0;
+    let mut found = 0usize;
     while node.is_some() {
-        for (i, callback) in callbacks.iter().enumerate() {
-            if ancestors[i].is_nil() && callback(ast, node) {
-                ancestors[i] = node;
-                found += 1;
+        for (ancestor, callback) in ancestors.iter_mut().zip(callbacks) {
+            if ancestor.is_nil() && callback(ast, node) {
+                *ancestor = node;
+                // At most one per slot.
+                found = found.saturating_add(1);
                 if found == callbacks.len() {
                     return ancestors;
                 }

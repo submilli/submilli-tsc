@@ -29,7 +29,8 @@ use crate::prelude::*;
 // PORT: `Node::node_id` in core.rs passes a usize to `NodeId::new(u32)`, so
 // this file computes the id itself.
 fn nid(n: Node) -> crate::astdata::NodeId {
-    crate::astdata::NodeId::new(((n.0 & 0xffff_ffff) - 1) as u32)
+    let [b0, b1, b2, b3, ..] = n.0.to_le_bytes();
+    crate::astdata::NodeId::new(u32::from_le_bytes([b0, b1, b2, b3]).wrapping_sub(1))
 }
 
 /// The selector result for a list field (see `list_of!`): `req` for a
@@ -292,10 +293,15 @@ macro_rules! kind_lacks_variants {
 }
 
 /// `read_scoped_ast_node` with the nil check of `with_data!`: the node data
-/// read of a node that is not a published store node (`FrozenNode::data`).
+/// read of a node that is not a published store node with data
+/// (`FrozenNode::data`). Nil reads `NO_NODE_DATA` with an internal error
+/// latched (Go dereferences nil).
 #[inline]
 pub(crate) fn read_data_miss<R>(ast: &Ast, n: Node, read: impl FnOnce(NodeData<'_>) -> R) -> R {
-    assert!(n.is_some(), "nil node dereference");
+    if n.is_nil() {
+        crate::ast::store::no_node_read(ast, n);
+        return read(crate::ast::store::NO_NODE_DATA);
+    }
     crate::ast::synthetic::read_scoped_ast_node(ast, n, read)
 }
 
@@ -314,10 +320,13 @@ macro_rules! by_data {
         let frozen = frozen_store_node($ast, node);
         match frozen {
             Some(f) if kind_lacks_variants!(f.kind(), [$($($v),+),+]) => {
-                debug_assert!(!with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
+                $ast.debug_ensure(
+                    || !with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)),
+                    "a node whose kind lacks the field has it in its data",
+                );
                 $def
             }
-            _ => match frozen.map(FrozenNode::data) {
+            _ => match frozen.and_then(FrozenNode::data) {
                 Some(d) => match_data!(node.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+),
                 None => read_data_miss($ast, node, |d| {
                     match_data!(node.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+)
@@ -338,10 +347,13 @@ macro_rules! by_child_ids {
         let frozen = frozen_store_node($ast, node);
         match frozen {
             Some(f) if kind_lacks_variants!(f.kind(), [$($($v),+),+]) => {
-                debug_assert!(!with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)));
+                $ast.debug_ensure(
+                    || !with_data!($ast, node, |d| matches!(d, $($(NodeData::$v(_))|+)|+)),
+                    "a node whose kind lacks the field has it in its data",
+                );
                 $def
             }
-            _ => match frozen.map(|f| (f.data(), f.ids())) {
+            _ => match frozen.and_then(|f| Some((f.data()?, f.ids()))) {
                 Some((d, ids)) => {
                     match_ids!(ChildIds::Frozen(ids), d, $def, $([$($v),+] => |$ids, $d| $e),+)
                 }
@@ -404,15 +416,16 @@ macro_rules! frozen_list_of {
     (@read $of:ident, $ast:expr, $n:expr, $frozen:expr, |$d:ident| $body:expr, $list:ident, $as:ident) => {{
         let n__: Node = $n;
         let frozen__: Option<FrozenNode> = $frozen;
-        match frozen__.map(|f| (f.data(), f.lists())) {
+        match frozen__.and_then(|f| Some((f.data()?, f.lists()))) {
             Some((data__, lists__)) => {
                 let $d: NodeData<'_> = data__;
                 let found: Option<Option<crate::ast::synthetic::AnyList<'_>>> = $body;
                 found.map(|l| {
                     $list::from_table(
+                        $ast,
                         n__.file_index(),
                         lists__,
-                        l.map(crate::ast::synthetic::AnyList::$as),
+                        l.and_then(|l| crate::ast::synthetic::AnyList::$as(l).into()),
                     )
                 })
             }
@@ -438,11 +451,13 @@ impl ChildIds<'_> {
         match self {
             ChildIds::Frozen(ids) => {
                 let n = ids.node(id);
-                #[cfg(debug_assertions)]
-                {
-                    let (FrozenIds::Direct { base } | FrozenIds::Records { base, .. }) = ids;
-                    debug_assert_eq!(n, Node::new(ast, (base >> 32) as usize, id), "ChildIds");
-                }
+                ast.debug_ensure(
+                    || {
+                        let (FrozenIds::Direct { base } | FrozenIds::Records { base, .. }) = ids;
+                        n == Node::new(ast, (base >> 32) as usize, id)
+                    },
+                    "ChildIds",
+                );
                 n
             }
             ChildIds::File(file) => Node::new(ast, file, id),
@@ -466,7 +481,7 @@ impl ChildIds<'_> {
 #[must_use]
 pub fn frozen_data_ids(ast: &Ast, n: Node) -> Option<(NodeData<'_>, FrozenIds<'_>)> {
     let f = frozen_store_node(ast, n)?;
-    Some((f.data(), f.ids()))
+    Some((f.data()?, f.ids()))
 }
 
 /// `with_data!` that also binds `$ids`, the `ChildIds` of node `$n`: a
@@ -477,7 +492,7 @@ pub fn frozen_data_ids(ast: &Ast, n: Node) -> Option<(NodeData<'_>, FrozenIds<'_
 macro_rules! with_child_ids {
     ($ast:expr, $n:expr, |$d:ident, $ids:ident| $body:expr) => {{
         let n__: $crate::core::Node = $n;
-        match $crate::ast::frozen_store_node($ast, n__).map(|f| (f.data(), f.ids())) {
+        match $crate::ast::frozen_store_node($ast, n__).and_then(|f| Some((f.data()?, f.ids()))) {
             Some((data__, ids__)) => {
                 let $d: $crate::astdata::NodeData<'_> = data__;
                 let $ids = $crate::ast::ChildIds::Frozen(ids__);
@@ -532,7 +547,7 @@ macro_rules! data_accessor {
                 return self.$name($ast);
             };
             let $n: Node = self;
-            debug_assert!(is_data_of($ast, d, $n), "data of another node");
+            $ast.debug_ensure(|| is_data_of($ast, d, $n), "data of another node");
             match_data!($n.file_index(), d, $def, $([$($v),+] => |$file, $d| $e),+)
         }
     };
@@ -602,7 +617,7 @@ macro_rules! modifiers_accessor {
             let Some(d) = d else {
                 return self.modifiers(ast);
             };
-            debug_assert!(is_data_of(ast, d, self), "data of another node");
+            ast.debug_ensure(|| is_data_of(ast, d, self), "data of another node");
             match_data!(
                 self.file_index(),
                 d,
@@ -1030,8 +1045,9 @@ fn column_opt_id(id: Option<crate::astdata::NodeId>) -> u32 {
 
 /// A `SlotChildren` id of a required child field.
 fn column_req_id(id: crate::astdata::NodeId) -> u32 {
-    // Child ids are `u32` slot indexes.
-    id.index() as u32
+    // Child ids are `u32` slot indexes; `UNKNOWN_ID` reads as unknown, which
+    // is always exact.
+    u32::try_from(id.index()).unwrap_or(u32::MAX)
 }
 
 /// U4 (CH6, bind A): the `SlotChildren` entry of a store node of kind `kind`
@@ -1045,17 +1061,13 @@ fn column_req_id(id: crate::astdata::NodeId) -> u32 {
 // PERF: called when the slot is made, while its data is hot (a few data
 // matches), so no pass over the node data is needed later.
 pub(crate) fn store_node_children(kind: SyntaxKind, data: NodeData<'_>) -> SlotChildren {
-    debug_assert!(
-        data.matches_syntax_kind(kind),
-        "{kind:?} does not fit its NodeData"
-    );
+    // The data fits `kind`: the writers check it in debug builds
+    // (`alloc_store_slot`, `replace_store_node_data`).
     // PERF: about a third of the slots are identifiers, which have none of
-    // the fields. The early exit skips the data matches.
+    // the fields. The early exit skips the data matches (the test
+    // `identifier_children_need_no_data` reads the data for it).
     if kind == SyntaxKind::Identifier {
-        let none = SlotChildren::new(Some(0), Some((SlotChildren::TAG_EXPRESSION, 0)))
-            .with_typed(Some((SlotChildren::TYPED_TYPE, 0)), true);
-        debug_assert_eq!(none, store_node_children_from_data(data));
-        return none;
+        return SlotChildren::NO_FIELDS;
     }
     store_node_children_from_data(data)
 }
@@ -1191,13 +1203,10 @@ static NO_BIND: NodeBindData = NodeBindData {
     added_flags: NodeFlags::NONE,
 };
 
-/// The flow nodes of `loaded_file`. Panics before its binder built them.
+/// The flow nodes of `loaded_file`; `None` before its binder built them.
 #[inline]
-fn flow_nodes_of(loaded_file: &LoadedFile) -> &[FlowNode] {
-    loaded_file
-        .flow_nodes
-        .get()
-        .expect("flow nodes are not built for this file")
+fn flow_nodes_of(loaded_file: &LoadedFile) -> Option<&[FlowNode]> {
+    loaded_file.flow_nodes.get().map(Vec::as_slice)
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1237,9 +1246,11 @@ impl TextRange {
     }
 
     // Go: core/text.go:30 Len
+    /// Saturates where Go's 64-bit `int` holds the difference and `i32` does
+    /// not (an end of `i32::MAX` from a pos of -1).
     #[must_use]
     pub const fn len(self) -> i32 {
-        self.end - self.pos
+        self.end.saturating_sub(self.pos)
     }
 
     // Go: core/text.go:34 IsValid
@@ -1304,17 +1315,19 @@ impl TextRange {
 
 // Go: core/text.go:76 CompareTextRanges
 #[must_use]
+/// The differences saturate where Go's 64-bit `int` holds them and `i32`
+/// does not; the sign, which is what callers read, is Go's.
 pub fn compare_text_ranges(r1: TextRange, r2: TextRange) -> i32 {
-    let c = r1.pos - r2.pos;
+    let c = r1.pos.saturating_sub(r2.pos);
     if c != 0 {
         return c;
     }
-    r1.end - r2.end
+    r1.end.saturating_sub(r2.end)
 }
 
-/// A astdata range as a Go `core.TextRange`.
+/// A astdata range as a Go `core.TextRange` (`u32::MAX` is -1).
 fn text_range_of(r: &crate::astdata::text::TextRange) -> TextRange {
-    TextRange::new(r.start.get() as i32, r.end.get() as i32)
+    TextRange::new(r.start.get().cast_signed(), r.end.get().cast_signed())
 }
 
 /// Go `node.Text()` of Identifier or PrivateIdentifier `n`, whose data text
@@ -1370,8 +1383,12 @@ enum SliceRepr<'a> {
         file: u32,
         ids: &'a [crate::astdata::NodeId],
     },
-    /// Nodes that live as long as the borrow.
-    Nodes(&'a [Node]),
+    /// Nodes that live as long as the borrow, and the `Ast` that latches a
+    /// read past them (`None` only for `NIL`).
+    Nodes {
+        nodes: &'a [Node],
+        ast: Option<&'a Ast>,
+    },
     /// The `len` nodes of a list of the synthetic arena of its `Ast`.
     Synthetic {
         ast: &'a Ast,
@@ -1407,33 +1424,50 @@ impl Default for NodeSlice<'_> {
 
 impl<'a> NodeSlice<'a> {
     /// Go `nil`.
-    pub const NIL: Self = Self(SliceRepr::Nodes(&[]));
+    pub const NIL: Self = Self(SliceRepr::Nodes {
+        nodes: &[],
+        ast: None,
+    });
+
+    /// Go `nil`, whose reads latch an internal error of `ast` (`get` past
+    /// the end).
+    #[must_use]
+    pub fn nil_in(ast: &'a Ast) -> Self {
+        Self(SliceRepr::Nodes {
+            nodes: &[],
+            ast: Some(ast),
+        })
+    }
 
     /// A slice over astdata ids in `file`.
     #[must_use]
     pub fn from_ids(ast: &'a Ast, file: usize, ids: &'a [crate::astdata::NodeId]) -> Self {
         Self(SliceRepr::Ids {
             ast,
-            file: file as u32,
+            file: file_word(file),
             ids,
         })
     }
 
-    /// A slice over `nodes`.
+    /// A slice over `nodes`, whose reads past the end latch an internal
+    /// error of `ast`.
     #[must_use]
-    pub fn from_nodes(nodes: &'a [Node]) -> Self {
-        Self(SliceRepr::Nodes(nodes))
+    pub fn from_nodes(ast: &'a Ast, nodes: &'a [Node]) -> Self {
+        Self(SliceRepr::Nodes {
+            nodes,
+            ast: Some(ast),
+        })
     }
 
     /// The JSDoc cache entry of `host` in unpublished store `file`, read at
     /// each use. `host` must be in the cache.
     #[must_use]
     pub fn from_file_js_doc(ast: &'a Ast, file: usize, host: Node) -> Self {
-        debug_assert!(host.is_some());
+        ast.debug_ensure(|| host.is_some(), "the JSDoc of nil");
         Self(SliceRepr::FileList {
             ast,
-            file: file as u32,
-            len: file_list_len(ast, file, host) as u32,
+            file: file_word(file),
+            len: len_word(file_list_len(ast, file, host)),
             host,
         })
     }
@@ -1459,7 +1493,7 @@ impl<'a> NodeSlice<'a> {
         Self(SliceRepr::Store {
             ast,
             list,
-            len: list.len(ast) as u32,
+            len: len_word(list.len(ast)),
         })
     }
 
@@ -1469,8 +1503,21 @@ impl<'a> NodeSlice<'a> {
         Self(SliceRepr::Synthetic {
             ast,
             list,
-            len: synthetic_list_len(ast, list) as u32,
+            len: len_word(synthetic_list_len(ast, list)),
         })
+    }
+
+    /// The `Ast` of the slice, when it has one.
+    #[inline]
+    fn ast(self) -> Option<&'a Ast> {
+        match self.0 {
+            SliceRepr::Nodes { ast, .. } => ast,
+            SliceRepr::Ids { ast, .. }
+            | SliceRepr::Synthetic { ast, .. }
+            | SliceRepr::LazyJsDoc { ast, .. }
+            | SliceRepr::FileList { ast, .. }
+            | SliceRepr::Store { ast, .. } => Some(ast),
+        }
     }
 
     #[inline]
@@ -1478,7 +1525,7 @@ impl<'a> NodeSlice<'a> {
     pub fn len(self) -> usize {
         match self.0 {
             SliceRepr::Ids { ids, .. } => ids.len(),
-            SliceRepr::Nodes(nodes) => nodes.len(),
+            SliceRepr::Nodes { nodes, .. } => nodes.len(),
             SliceRepr::Synthetic { len, .. } => len as usize,
             SliceRepr::LazyJsDoc { len, .. } | SliceRepr::FileList { len, .. } => len as usize,
             SliceRepr::Store { len, .. } => len as usize,
@@ -1490,26 +1537,45 @@ impl<'a> NodeSlice<'a> {
         self.len() == 0
     }
 
-    /// Go `nodes[i]`. Panics when `i` is out of range, like Go.
+    /// Go `nodes[i]`. Go panics when `i` is out of range; here that is nil,
+    /// with an internal error latched in the `Ast` of the slice (a slice of
+    /// `from_nodes` has none).
     #[inline]
     #[must_use]
     pub fn get(self, i: usize) -> Node {
-        match self.0 {
-            SliceRepr::Ids { ast, file, ids } => Node::new(ast, file as usize, ids[i]),
-            SliceRepr::Nodes(nodes) => nodes[i],
-            SliceRepr::Synthetic { ast, list, len } => {
-                assert!(
-                    i < len as usize,
-                    "index {i} out of range for a slice of {len}"
-                );
-                synthetic_list_node(ast, list, i)
+        let node = match self.0 {
+            SliceRepr::Ids { ast, file, ids } => {
+                ids.get(i).map(|id| Node::new(ast, file as usize, *id))
             }
-            SliceRepr::LazyJsDoc { ast, host, .. } => cached_js_doc_nodes(ast, host)[i],
+            SliceRepr::Nodes { nodes, .. } => nodes.get(i).copied(),
+            SliceRepr::Synthetic { ast, list, len } => (i < len as usize)
+                .then(|| synthetic_list_node(ast, list, i))
+                .flatten(),
+            SliceRepr::LazyJsDoc { ast, host, .. } => {
+                cached_js_doc_nodes(ast, host).get(i).copied()
+            }
             SliceRepr::FileList {
                 ast, file, host, ..
             } => file_list_node(ast, file as usize, host, i),
             SliceRepr::Store { ast, list, .. } => store_list_node(ast, list, i),
+        };
+        match node {
+            Some(node) => node,
+            None => self.past_end(i),
         }
+    }
+
+    /// `get` of index `i` past the end of the slice.
+    #[cold]
+    #[inline(never)]
+    fn past_end(self, i: usize) -> Node {
+        if let Some(ast) = self.ast() {
+            ast.fail(format!(
+                "index {i} out of range for a slice of {}",
+                self.len()
+            ));
+        }
+        Node::NIL
     }
 
     #[must_use]
@@ -1523,18 +1589,14 @@ impl<'a> NodeSlice<'a> {
 
     #[must_use]
     pub fn last(self) -> Option<Node> {
-        if self.is_empty() {
-            None
-        } else {
-            Some(self.get(self.len() - 1))
-        }
+        self.len().checked_sub(1).map(|last| self.get(last))
     }
 
     #[must_use]
     #[inline]
     pub fn iter(self) -> NodeSliceIter<'a> {
         let ids = match self.0 {
-            SliceRepr::Nodes(nodes) => SliceIds::Nodes(nodes),
+            SliceRepr::Nodes { nodes, .. } => SliceIds::Nodes(nodes),
             // An empty slice reads no node, so it needs no store lookup.
             SliceRepr::Ids { ids, .. } if ids.is_empty() => SliceIds::Nodes(&[]),
             SliceRepr::Ids { ast, file, ids } => match frozen_store_ids(ast, file as usize) {
@@ -1567,9 +1629,22 @@ impl<'a> NodeSlice<'a> {
     }
 }
 
-/// The length of the list of `SliceRepr::FileList { file, host }`.
+/// The length of the list of `SliceRepr::FileList { file, host }`; 0, with
+/// an internal error latched, when the store has no such entry.
 fn file_list_len(ast: &Ast, file: usize, host: Node) -> usize {
-    owned_store_js_doc(ast, file, host, <[Node]>::len)
+    owned_store_js_doc(ast, file, host, <[Node]>::len).unwrap_or_default()
+}
+
+/// A file id of a slice: file ids are below `FILE_ID_LIMIT`, so they fit
+/// (`u32::MAX`, which names no file, otherwise).
+fn file_word(file: usize) -> u32 {
+    u32::try_from(file).unwrap_or(u32::MAX)
+}
+
+/// A list length of a slice: a list of a store or the synthetic arena has
+/// fewer than `u32::MAX` nodes (which it otherwise reads as).
+fn len_word(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
 }
 
 /// The lazy JSDoc that the caches of `ast` keep for `host`.
@@ -1579,25 +1654,31 @@ fn cached_js_doc_nodes(ast: &Ast, host: Node) -> Rc<[Node]> {
     ast.caches.lazy_js_doc.get(host).unwrap_or_default()
 }
 
-/// `read` on the JSDoc cache entry of `host` in unpublished store `file`. Panics
-/// for any other file.
+/// `read` on the JSDoc cache entry of `host` in unpublished store `file`.
+/// `None`, with an internal error latched, for any other file.
 #[cold]
 #[inline(never)]
-fn owned_store_js_doc<R>(ast: &Ast, file: usize, host: Node, read: impl FnOnce(&[Node]) -> R) -> R {
-    match with_owned_store_js_doc(ast, file, host, read) {
-        Some(result) => result,
-        None => panic!("file {file} has no JSDoc of node {host:?}"),
+fn owned_store_js_doc<R>(
+    ast: &Ast,
+    file: usize,
+    host: Node,
+    read: impl FnOnce(&[Node]) -> R,
+) -> Option<R> {
+    let result = with_owned_store_js_doc(ast, file, host, read);
+    if result.is_none() {
+        ast.fail(format!("file {file} has no JSDoc of node {host:?}"));
     }
+    result
 }
 
-/// Node `i` of `SliceRepr::FileList { file, host }`. Panics when `i` is
-/// out of range, like Go.
+/// Node `i` of `SliceRepr::FileList { file, host }`; `None` when `i` is out
+/// of range.
 // PERF: lsshells M3b. Out of line, so `NodeSlice::get` keeps the R134
 // inline code for the other variants.
 #[cold]
 #[inline(never)]
-fn file_list_node(ast: &Ast, file: usize, host: Node, i: usize) -> Node {
-    owned_store_js_doc(ast, file, host, |jsdocs| jsdocs[i])
+fn file_list_node(ast: &Ast, file: usize, host: Node, i: usize) -> Option<Node> {
+    owned_store_js_doc(ast, file, host, |jsdocs| jsdocs.get(i).copied()).flatten()
 }
 
 /// The most nodes of a store list that `NodeSliceIter` reads once
@@ -1609,7 +1690,7 @@ const INLINE_NODES: usize = 4;
 fn read_store_list_first_nodes(ast: &Ast, list: StoreList) -> [Node; INLINE_NODES] {
     let file = list.file();
     let mut nodes = [Node::NIL; INLINE_NODES];
-    with_store_list(ast, list, |l| {
+    let _ = with_store_list(ast, list, |l| {
         for (node, &id) in nodes.iter_mut().zip(l.ids()) {
             *node = Node::new(ast, file, id);
         }
@@ -1617,17 +1698,18 @@ fn read_store_list_first_nodes(ast: &Ast, list: StoreList) -> [Node; INLINE_NODE
     nodes
 }
 
-/// Node `i` of `SliceRepr::Store { list }`. Panics when `i` is out of
-/// range, like Go.
+/// Node `i` of `SliceRepr::Store { list }`; `None` when `i` is out of
+/// range.
 #[cold]
 #[inline(never)]
-fn store_list_node(ast: &Ast, list: StoreList, i: usize) -> Node {
-    let id = with_store_list(ast, list, |l| l.ids()[i]);
-    Node::new(ast, list.file(), id)
+fn store_list_node(ast: &Ast, list: StoreList, i: usize) -> Option<Node> {
+    let id = with_store_list(ast, list, |l| l.ids().get(i).copied()).flatten()?;
+    Some(Node::new(ast, list.file(), id))
 }
 
 // PERF: 32 bytes with the context, and 24 without it. The synthetic list is a
 // variant of `SyntheticList`, whose tag and index fit next to the length.
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(std::mem::size_of::<NodeSlice<'_>>() == 32);
 
 /// How a `NodeSliceIter` turns position `i` into a node, read once for the
@@ -1663,19 +1745,24 @@ impl NodeSliceIter<'_> {
     // PERF: U1 (c). The store facts are read once in `NodeSlice::iter`. For
     // an alias-free store (most stores) each id then becomes its handle with
     // no table load (`FrozenIds::Direct`).
+    /// `i` is below the length of the slice (`front` and `back`), so only a
+    /// changed store list can read past it: that reads as `get` does.
     #[inline]
     fn at(&self, i: usize) -> Node {
-        match &self.ids {
-            SliceIds::Nodes(nodes) => nodes[i],
-            &SliceIds::Frozen(slice_ids, ids) => {
-                let n = ids.node(slice_ids[i]);
-                debug_assert_eq!(n, self.slice.get(i));
+        let node = match &self.ids {
+            SliceIds::Nodes(nodes) => nodes.get(i).copied(),
+            &SliceIds::Frozen(slice_ids, ids) => slice_ids.get(i).map(|id| {
+                let n = ids.node(*id);
+                if let Some(ast) = self.slice.ast() {
+                    ast.debug_ensure(|| n == self.slice.get(i), "NodeSliceIter frozen ids");
+                }
                 n
-            }
+            }),
             &SliceIds::Store(ast, list) => store_list_node(ast, list, i),
-            SliceIds::Inline(nodes) => nodes[i],
-            SliceIds::Slow => self.slice.get(i),
-        }
+            SliceIds::Inline(nodes) => nodes.get(i).copied(),
+            SliceIds::Slow => return self.slice.get(i),
+        };
+        node.unwrap_or_else(|| self.slice.past_end(i))
     }
 }
 
@@ -1691,13 +1778,14 @@ impl Iterator for NodeSliceIter<'_> {
             return None;
         }
         let n = self.at(self.front);
-        self.front += 1;
+        // `front < back`, so this does not wrap.
+        self.front = self.front.wrapping_add(1);
         Some(n)
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let n = self.back - self.front;
+        let n = self.back.saturating_sub(self.front);
         (n, Some(n))
     }
 }
@@ -1708,7 +1796,8 @@ impl DoubleEndedIterator for NodeSliceIter<'_> {
         if self.front >= self.back {
             return None;
         }
-        self.back -= 1;
+        // `front < back`, so this does not wrap.
+        self.back = self.back.wrapping_sub(1);
         Some(self.at(self.back))
     }
 }
@@ -1762,6 +1851,7 @@ enum ListRef {
     Store(StoreList),
 }
 
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(std::mem::size_of::<NodeList>() == 16);
 
 impl ListRef {
@@ -1798,17 +1888,25 @@ impl NodeList {
     pub const NIL: Self = Self(ListRef::Nil);
 
     /// The handle of list field `list` (`None` is Go `nil`) of node data of
-    /// store `file`, whose list table is `lists`.
+    /// store `file`, whose list table is `lists`. Nil, with an internal error
+    /// latched, for a field past the table.
     #[inline]
     #[must_use]
     pub(crate) fn from_table(
+        ast: &Ast,
         file: usize,
         lists: &[OwnedList],
         list: Option<&crate::astdata::NodeList>,
     ) -> Self {
-        match list {
-            Some(list) => Self::store(StoreList::in_table(file, lists, list)),
-            None => Self::NIL,
+        let Some(list) = list else {
+            return Self::NIL;
+        };
+        match StoreList::in_table(file, lists, list) {
+            Some(list) => Self::store(list),
+            None => {
+                ast.fail("a store list past its table");
+                Self::NIL
+            }
         }
     }
 
@@ -1871,8 +1969,9 @@ impl NodeList {
     pub fn list_ptr(self, ast: &Ast) -> Option<*const ()> {
         match self.0 {
             ListRef::Nil => None,
-            ListRef::Store(list) => Some(with_store_list(ast, list, OwnedList::ptr)),
-            ListRef::Own { index } => Some(synthetic_list_ptr(ast, SyntheticList { index })),
+            // A list past its table latches; it has no address.
+            ListRef::Store(list) => with_store_list(ast, list, OwnedList::ptr),
+            ListRef::Own { index } => synthetic_list_ptr(ast, SyntheticList { index }),
         }
     }
 
@@ -1888,6 +1987,7 @@ impl NodeList {
             ListRef::Store(list) => list.stored_trailing_comma(),
             ListRef::Own { index } => {
                 with_synthetic_list(ast, SyntheticList { index }, |l| l.has_trailing_comma)
+                    .unwrap_or(false)
             }
         }
     }
@@ -1900,12 +2000,10 @@ impl NodeList {
         match self.0 {
             ListRef::Nil => self,
             ListRef::Store(list) => {
-                let range = with_store_list(ast, list, |l| l.range());
-                Self(ListRef::Store(new_store_missing_list(
-                    ast,
-                    list.file(),
-                    range,
-                )))
+                let made = with_store_list(ast, list, |l| l.range())
+                    .and_then(|range| new_store_missing_list(ast, list.file(), range));
+                // The internal error is latched; the list stays as it was.
+                made.map_or(self, |made| Self(ListRef::Store(made)))
             }
             // A factory parse (lazy JSDoc): the synthetic arena owns the list.
             ListRef::Own { index } => {
@@ -1936,26 +2034,28 @@ impl NodeList {
     #[must_use]
     pub fn nodes(self, ast: &Ast) -> NodeSlice<'_> {
         match self.0 {
-            ListRef::Nil => NodeSlice::NIL,
+            ListRef::Nil => NodeSlice::nil_in(ast),
             ListRef::Store(list) => NodeSlice::from_store(ast, list),
             ListRef::Own { index } => NodeSlice::from_synthetic(ast, SyntheticList { index }),
         }
     }
 
-    /// Go `list.Loc`. Panics when nil, like Go.
+    /// Go `list.Loc`. Go dereferences nil; here a nil list has the undefined
+    /// `Loc`, with an internal error latched.
     #[must_use]
     pub fn loc(self, ast: &Ast) -> TextRange {
         match self.0 {
-            ListRef::Nil => panic!("nil NodeList dereference"),
+            ListRef::Nil => nil_list_loc(ast),
             // Store lists hold the Go `Loc`.
-            ListRef::Store(list) => {
-                let range = with_store_list(ast, list, |l| l.range());
-                assert!(!is_nil_list_range(&range), "nil NodeList dereference");
-                text_range_of(&range)
-            }
+            ListRef::Store(list) => match with_store_list(ast, list, |l| l.range()) {
+                Some(range) if !is_nil_list_range(&range) => text_range_of(&range),
+                Some(_) => nil_list_loc(ast),
+                None => TextRange::undefined(),
+            },
             // A synthetic list holds the Go `Loc`.
             ListRef::Own { index } => {
                 with_synthetic_list(ast, SyntheticList { index }, |l| text_range_of(&l.range))
+                    .unwrap_or_else(TextRange::undefined)
             }
         }
     }
@@ -1983,6 +2083,15 @@ impl NodeList {
     }
 }
 
+/// `NodeList::loc` of a nil list: the undefined `Loc`, with the internal
+/// error of Go's nil dereference latched.
+#[cold]
+#[inline(never)]
+fn nil_list_loc(ast: &Ast) -> TextRange {
+    ast.fail("nil NodeList dereference");
+    TextRange::undefined()
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // ModifierList
 // ──────────────────────────────────────────────────────────────────────
@@ -1993,6 +2102,7 @@ impl NodeList {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModifierList(NodeList);
 
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(std::mem::size_of::<ModifierList>() == 16);
 
 impl ModifierList {
@@ -2003,11 +2113,17 @@ impl ModifierList {
     #[inline]
     #[must_use]
     pub(crate) fn from_table(
+        ast: &Ast,
         file: usize,
         lists: &[OwnedList],
         list: Option<&crate::astdata::ModifierList>,
     ) -> Self {
-        Self(NodeList::from_table(file, lists, list.map(|m| &m.list)))
+        Self(NodeList::from_table(
+            ast,
+            file,
+            lists,
+            list.map(|m| &m.list),
+        ))
     }
 
     /// The handle of a modifier list of the synthetic arena of its `Ast`.
@@ -2092,9 +2208,18 @@ impl ModifierList {
     pub fn modifier_flags(self, ast: &Ast) -> ModifierFlags {
         match self.0.0 {
             ListRef::Nil => ModifierFlags::NONE,
-            ListRef::Store(list) => with_store_list(ast, list, OwnedList::modifier_flags),
+            // A list past its table latches in `with_store_list`.
+            ListRef::Store(list) => match with_store_list(ast, list, OwnedList::modifier_flags) {
+                Some(Some(flags)) => flags,
+                Some(None) => {
+                    ast.fail("a node list read as a modifier list");
+                    ModifierFlags::NONE
+                }
+                None => ModifierFlags::NONE,
+            },
             ListRef::Own { index } => {
                 with_synthetic_list(ast, SyntheticList { index }, |l| ModifierFlags(l.flags.0))
+                    .unwrap_or(ModifierFlags::NONE)
             }
         }
     }
@@ -2209,12 +2334,10 @@ impl Node {
         if let Some(h) = try_store_header(ast, self) {
             return h.kind;
         }
-        // Go reads the kind of a nil node.
-        if self.is_nil() {
-            // Go N' loads `node.Kind` (offset 0): addr=0x0.
-            crate::core::go_nil_dereference_at(0x0);
-        }
-        unreachable!("node {self:?} is not synthetic and has no store")
+        // Go reads the kind of a nil node (a nil dereference), or the handle
+        // names no node of the `Ast`.
+        crate::ast::store::no_node_read(ast, self);
+        SyntaxKind::Unknown
     }
 
     /// Go `node.Flags`: parser flags plus the flags the binder adds.
@@ -2240,14 +2363,16 @@ impl Node {
     #[inline]
     #[must_use]
     pub fn parser_flags(self, ast: &Ast, mask: NodeFlags) -> NodeFlags {
-        debug_assert!(
-            !mask.intersects(BINDER_ADDED_FLAGS),
-            "parser_flags mask {:#x} has binder bits",
-            mask.bits()
+        ast.debug_ensure(
+            || !mask.intersects(BINDER_ADDED_FLAGS),
+            "parser_flags mask has binder bits",
         );
         match frozen_store_flags(ast, self) {
             Some(flags) => {
-                debug_assert_eq!(flags & mask, self.flags(ast) & mask);
+                ast.debug_ensure(
+                    || (flags & mask) == (self.flags(ast) & mask),
+                    "parser flags of a record differ from Node::flags",
+                );
                 flags & mask
             }
             // `Node::flags` after its record missed.
@@ -2271,7 +2396,8 @@ impl Node {
             // of a published file ORs its flags into the record.
             return h.flags;
         }
-        unreachable!("node {self:?} is not synthetic and has no store")
+        crate::ast::store::no_node_read(ast, self);
+        NodeFlags::NONE
     }
 
     /// Go `node.Parent`.
@@ -2292,7 +2418,8 @@ impl Node {
         if let Some(h) = try_store_header(ast, self) {
             return h.parent;
         }
-        unreachable!("node {self:?} is not synthetic and has no store")
+        crate::ast::store::no_node_read(ast, self);
+        Node::NIL
     }
 
     /// Go `node.Loc`.
@@ -2313,7 +2440,8 @@ impl Node {
         if let Some(h) = try_store_header(ast, self) {
             return h.loc;
         }
-        unreachable!("node {self:?} is not synthetic and has no store")
+        crate::ast::store::no_node_read(ast, self);
+        TextRange::undefined()
     }
 
     // Go: ast.go:189 Pos
@@ -2342,7 +2470,7 @@ impl Node {
     pub fn name(self, ast: &Ast) -> Node {
         match frozen_store_child(ast, self, StoreChild::Name) {
             Some(name) => {
-                debug_assert_eq!(name, self.name_data(ast), "U4 name column");
+                ast.debug_ensure(|| name == self.name_data(ast), "U4 name column");
                 name
             }
             None => self.name_data(ast),
@@ -2355,7 +2483,7 @@ impl Node {
     pub fn name_in(self, ast: &Ast, d: LoadedData) -> Node {
         match frozen_store_child(ast, self, StoreChild::Name) {
             Some(name) => {
-                debug_assert_eq!(name, self.name_data_in(ast, d), "U4 name column");
+                ast.debug_ensure(|| name == self.name_data_in(ast, d), "U4 name column");
                 name
             }
             None => self.name_data_in(ast, d),
@@ -2438,7 +2566,10 @@ impl Node {
     #[must_use]
     pub fn locals(self, ast: &Ast) -> SymbolTable {
         if locals_container_variants!(kind_lacks_data! { ast, self, }) {
-            debug_assert!(self.bind_extra(ast, |e| e.locals.is_nil()));
+            ast.debug_ensure(
+                || self.bind_extra(ast, |e| e.locals.is_nil()),
+                "a kind with no locals has locals",
+            );
             return SymbolTable::NIL;
         }
         self.bind_extra(ast, |e| e.locals)
@@ -2449,7 +2580,10 @@ impl Node {
     #[must_use]
     pub fn next_container(self, ast: &Ast) -> Node {
         if locals_container_variants!(kind_lacks_data! { ast, self, }) {
-            debug_assert!(self.bind_extra(ast, |e| e.next_container.is_nil()));
+            ast.debug_ensure(
+                || self.bind_extra(ast, |e| e.next_container.is_nil()),
+                "a kind with no locals has a next container",
+            );
             return Node::NIL;
         }
         self.bind_extra(ast, |e| e.next_container)
@@ -2494,7 +2628,7 @@ impl Node {
     fn bind_extra<T>(self, ast: &Ast, field: impl FnOnce(&NodeBindExtra) -> T) -> T {
         match frozen_store_bind_and_file(ast, self) {
             Some((word, loaded_file)) if word & BIND_EXTRA != 0 => {
-                field(node_extra_in(loaded_file, word & !BIND_EXTRA))
+                field(node_extra_in(ast, loaded_file, word & !BIND_EXTRA))
             }
             Some(_) => field(&NodeBindExtra::NONE),
             None => field(&NodeBindExtra::of(&self.bind_miss(ast))),
@@ -2512,23 +2646,30 @@ impl Node {
             return synthetic_bind(ast, self);
         }
         let loaded_file = crate::ast::loaded_file(ast, self.file_index());
-        debug_assert!(
-            loaded_file.node_bind.get().is_none(),
-            "a bound file with no published records"
+        ast.debug_ensure(
+            || loaded_file.node_bind.get().is_none(),
+            "a bound file with no published records",
         );
         NO_BIND
     }
 }
 
 /// AST node records, step 2: extras entry `extra` (index + 1) of the bound
-/// file `loaded_file`.
+/// file `loaded_file`. No extras, with an internal error latched, when the
+/// file has no such entry.
 #[inline]
-fn node_extra_in(loaded_file: &LoadedFile, extra: u32) -> &NodeBindExtra {
-    loaded_file
+fn node_extra_in<'a>(ast: &Ast, loaded_file: &'a LoadedFile, extra: u32) -> &'a NodeBindExtra {
+    match loaded_file
         .node_bind
         .get()
-        .expect("a record with binder extras is in a bound file")
-        .extra(extra)
+        .and_then(|node_bind| node_bind.get_extra(extra))
+    {
+        Some(extra) => extra,
+        None => {
+            ast.fail("a record with binder extras that its file does not hold");
+            &NodeBindExtra::NONE
+        }
+    }
 }
 
 /// A flow read: a flow node of a file, or a synthetic flow node, which the
@@ -2556,16 +2697,59 @@ impl FlowNodeId {
     #[inline]
     #[must_use]
     pub fn get_flow(self, ast: &Ast) -> &FlowNode {
-        assert!(self.is_some(), "nil flow node dereference");
-        &flow_nodes_of(crate::ast::loaded_file(ast, self.file_index()))[self.local_index()]
+        let flow = self
+            .is_some()
+            .then(|| flow_nodes_of(crate::ast::loaded_file(ast, self.file_index())))
+            .flatten()
+            .and_then(|flow_nodes| flow_nodes.get(self.local_index()));
+        match flow {
+            Some(flow) => flow,
+            None => no_flow_node(ast, self),
+        }
     }
+}
+
+/// The flow node that a read of a flow id that names none gets, after it
+/// latched an internal error: an unreachable flow node, as the checker's
+/// `synthetic_flow` gives (D-069).
+static UNREACHABLE_FLOW: FlowNode = FlowNode {
+    flags: FlowFlags::UNREACHABLE,
+    node: Node::NIL,
+    antecedent: FlowNodeId::NIL,
+    antecedents: Vec::new(),
+};
+
+/// `FlowNodeId::get_flow` of an id that names no flow node: Go dereferences
+/// nil or indexes past the flow nodes.
+#[cold]
+#[inline(never)]
+fn no_flow_node(ast: &Ast, flow: FlowNodeId) -> &'static FlowNode {
+    if flow.is_nil() {
+        ast.fail("nil flow node dereference");
+    } else {
+        ast.fail(format!("flow node {flow:?} is not built"));
+    }
+    &UNREACHABLE_FLOW
 }
 
 /// Go `file.AsSourceFile()` fields that the parser and program set.
 #[must_use]
 pub fn source_file_info(ast: &Ast, file: Node) -> &crate::ast::SourceFileInfo {
-    let file = published_source_file(ast, file);
-    &crate::ast::loaded_file(ast, file.file_index()).info
+    &published_loaded_file(ast, file).info
+}
+
+/// The `LoadedFile` of `published_source_file(file)`; the empty one of no
+/// file, with an internal error latched, for a factory SourceFile whose path
+/// names no file of the `Ast` (I-011: Go copies the fields onto the factory
+/// node, so it has no such read).
+fn published_loaded_file(ast: &Ast, file: Node) -> &LoadedFile {
+    match published_source_file(ast, file) {
+        Some(file) => crate::ast::loaded_file(ast, file.file_index()),
+        None => {
+            ast.fail("a factory SourceFile whose path names no file");
+            crate::ast::loaded_file(ast, crate::ast::store::NO_STORE_FILE)
+        }
+    }
 }
 
 /// Runs `read` on `source_file_info(file)`.
@@ -2579,26 +2763,34 @@ pub fn with_source_file_info<R>(
 }
 
 /// The published SourceFile whose info `source_file_info(file)` reads:
-/// `file`, or for a factory SourceFile the parsed file with its path.
+/// `file`, or for a factory SourceFile the parsed file with its path (`None`
+/// when the `Ast` has no file there).
 // PORT: Go SourceFile.copyFrom copies the parsed fields onto a factory
 // SourceFile. Here a factory SourceFile reads the parsed file with its path.
-fn published_source_file(ast: &Ast, file: Node) -> Node {
+fn published_source_file(ast: &Ast, file: Node) -> Option<Node> {
     if is_synthetic_node(file) {
-        let path = with_synthetic_source_file(ast, file, |d| d.path.clone());
-        return ast
-            .file_at_path(&path)
-            .map_or(Node::NIL, |index| crate::ast::loaded_file(ast, index).root);
+        let path = with_synthetic_source_file(ast, file, |d| d.path.clone()).unwrap_or_default();
+        let index = ast.file_at_path(&path)?;
+        return Some(crate::ast::loaded_file(ast, index).root);
     }
-    file
+    Some(file)
 }
 
 /// Go `file.AsSourceFile()` fields that the binder sets.
 #[must_use]
+/// The binder data of no file, with an internal error latched, when the file
+/// is not bound.
 pub fn file_bind_data(ast: &Ast, file: Node) -> &FileBindData {
-    crate::ast::loaded_file(ast, file.file_index())
+    match crate::ast::loaded_file(ast, file.file_index())
         .file_bind
         .get()
-        .expect("source file is not bound")
+    {
+        Some(data) => data,
+        None => {
+            ast.fail("source file is not bound");
+            ast.no_file_bind()
+        }
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2718,7 +2910,10 @@ impl Node {
     #[must_use]
     pub fn text_name(self, ast: &Ast) -> Name {
         if let Some(name) = frozen_store_text_name(ast, self) {
-            debug_assert_eq!(name, ast.names.intern(self.text(ast)));
+            ast.debug_ensure(
+                || name == ast.names.intern(self.text(ast)),
+                "U1 (a) text name column",
+            );
             return name;
         }
         ast.names.intern(self.text(ast))
@@ -2733,7 +2928,10 @@ impl Node {
     pub fn text_is(self, ast: &Ast, name: &Name) -> bool {
         match frozen_store_text_name(ast, self) {
             Some(own) => {
-                debug_assert_eq!(own == *name, self.text(ast) == ast.names.text(name));
+                ast.debug_ensure(
+                    || (own == *name) == (self.text(ast) == ast.names.text(name)),
+                    "U1 (a) text name column",
+                );
                 own == *name
             }
             None => self.text(ast) == ast.names.text(name),
@@ -2749,9 +2947,9 @@ impl Node {
     #[must_use]
     pub fn text_is_keyword(self, ast: &Ast) -> bool {
         if let Some(is_keyword) = frozen_store_text_is_keyword(ast, self) {
-            debug_assert_eq!(
-                is_keyword,
-                get_identifier_token(self.text(ast)) != SyntaxKind::Identifier
+            ast.debug_ensure(
+                || is_keyword == (get_identifier_token(self.text(ast)) != SyntaxKind::Identifier),
+                "U1 (a) keyword bit",
             );
             return is_keyword;
         }
@@ -2765,10 +2963,9 @@ impl Node {
     pub fn expression(self, ast: &Ast) -> Node {
         match frozen_store_child(ast, self, StoreChild::Expression) {
             Some(expression) => {
-                debug_assert_eq!(
-                    expression,
-                    self.expression_data(ast),
-                    "U4 expression column"
+                ast.debug_ensure(
+                    || expression == self.expression_data(ast),
+                    "U4 expression column",
                 );
                 expression
             }
@@ -2840,9 +3037,9 @@ impl Node {
     #[must_use]
     pub fn type_argument_list(self, ast: &Ast) -> NodeList {
         if frozen_store_lacks_type_arguments(ast, self) {
-            debug_assert!(
-                matches!(self.type_argument_list_data(ast).0, ListRef::Nil),
-                "C2 type arguments column"
+            ast.debug_ensure(
+                || matches!(self.type_argument_list_data(ast).0, ListRef::Nil),
+                "C2 type arguments column",
             );
             return NodeList::NIL;
         }
@@ -2964,7 +3161,10 @@ impl Node {
     #[must_use]
     pub fn modifier_flags(self, ast: &Ast) -> ModifierFlags {
         if let Some(flags) = frozen_store_modifier_flags(ast, self) {
-            debug_assert_eq!(flags, self.modifiers(ast).modifier_flags(ast));
+            ast.debug_ensure(
+                || flags == self.modifiers(ast).modifier_flags(ast),
+                "U1 (b) modifier flags column",
+            );
             return flags;
         }
         self.modifiers(ast).modifier_flags(ast)
@@ -2985,7 +3185,7 @@ impl Node {
     pub fn type_(self, ast: &Ast) -> Node {
         match frozen_store_child(ast, self, StoreChild::Type) {
             Some(type_) => {
-                debug_assert_eq!(type_, self.type_data(ast), "C2 type column");
+                ast.debug_ensure(|| type_ == self.type_data(ast), "C2 type column");
                 type_
             }
             None => self.type_data(ast),
@@ -3005,10 +3205,9 @@ impl Node {
     pub fn initializer(self, ast: &Ast) -> Node {
         match frozen_store_child(ast, self, StoreChild::Initializer) {
             Some(initializer) => {
-                debug_assert_eq!(
-                    initializer,
-                    self.initializer_data(ast),
-                    "C2 initializer column"
+                ast.debug_ensure(
+                    || initializer == self.initializer_data(ast),
+                    "C2 initializer column",
                 );
                 initializer
             }
@@ -3022,10 +3221,9 @@ impl Node {
     pub fn initializer_in(self, ast: &Ast, d: LoadedData) -> Node {
         match frozen_store_child(ast, self, StoreChild::Initializer) {
             Some(initializer) => {
-                debug_assert_eq!(
-                    initializer,
-                    self.initializer_data_in(ast, d),
-                    "C2 initializer column"
+                ast.debug_ensure(
+                    || initializer == self.initializer_data_in(ast, d),
+                    "C2 initializer column",
                 );
                 initializer
             }
@@ -3270,7 +3468,10 @@ impl Node {
     pub fn postfix_token(self, ast: &Ast) -> Node {
         match frozen_store_child(ast, self, StoreChild::PostfixToken) {
             Some(token) => {
-                debug_assert_eq!(token, self.postfix_token_data(ast), "U4 postfix column");
+                ast.debug_ensure(
+                    || token == self.postfix_token_data(ast),
+                    "U4 postfix column",
+                );
                 token
             }
             None => self.postfix_token_data(ast),
@@ -3283,10 +3484,9 @@ impl Node {
     pub fn postfix_token_in(self, ast: &Ast, d: LoadedData) -> Node {
         match frozen_store_child(ast, self, StoreChild::PostfixToken) {
             Some(token) => {
-                debug_assert_eq!(
-                    token,
-                    self.postfix_token_data_in(ast, d),
-                    "U4 postfix column"
+                ast.debug_ensure(
+                    || token == self.postfix_token_data_in(ast, d),
+                    "U4 postfix column",
                 );
                 token
             }
@@ -3304,7 +3504,10 @@ impl Node {
     pub fn question_token(self, ast: &Ast) -> Node {
         match frozen_store_child(ast, self, StoreChild::QuestionToken) {
             Some(token) => {
-                debug_assert_eq!(token, self.question_token_data(ast), "U4 question column");
+                ast.debug_ensure(
+                    || token == self.question_token_data(ast),
+                    "U4 question column",
+                );
                 token
             }
             None => self.question_token_data(ast),
@@ -3317,10 +3520,9 @@ impl Node {
     pub fn question_token_in(self, ast: &Ast, d: LoadedData) -> Node {
         match frozen_store_child(ast, self, StoreChild::QuestionToken) {
             Some(token) => {
-                debug_assert_eq!(
-                    token,
-                    self.question_token_data_in(ast, d),
-                    "U4 question column"
+                ast.debug_ensure(
+                    || token == self.question_token_data_in(ast, d),
+                    "U4 question column",
                 );
                 token
             }
@@ -3408,7 +3610,8 @@ impl Node {
             }
             let parent = descendant.parent(ast);
             if parent.is_nil() && !is_source_file(ast, descendant) {
-                panic!("descendant is not parented");
+                ast.fail("descendant is not parented");
+                return false;
             }
             descendant = parent;
         }
@@ -3453,13 +3656,17 @@ fn for_each_child_dyn(ast: &Ast, n: Node, v: &mut dyn FnMut(Node) -> bool) -> bo
     if let Some(f) = frozen_store_node(ast, n) {
         let kind = f.kind();
         if has_no_child_fields(kind) {
-            debug_assert!(
-                {
-                    let mut fields = 0;
-                    for_each_child_field(ast, kind, n, f.data(), |_| fields += 1);
+            ast.debug_ensure(
+                || {
+                    let mut fields = 0usize;
+                    if let Some(data) = f.data() {
+                        for_each_child_field(ast, kind, n, data, |_| {
+                            fields = fields.saturating_add(1);
+                        });
+                    }
                     fields == 0
                 },
-                "{kind:?} has child fields"
+                "a kind with no child fields has child fields",
             );
             return false;
         }
@@ -3468,9 +3675,9 @@ fn for_each_child_dyn(ast: &Ast, n: Node, v: &mut dyn FnMut(Node) -> bool) -> bo
         // it) walks the chain: two loads per child from one column, no
         // node data match. Debug builds compare it with the data walk.
         if let Some(children) = f.children() {
-            debug_assert!(
-                children.eq(children_by_data(ast, n)),
-                "child links differ from the data walk of {kind:?}"
+            ast.debug_ensure(
+                || children.eq(children_by_data(ast, n)),
+                "child links differ from the data walk",
             );
             for child in children {
                 if v(child) {
@@ -3479,14 +3686,18 @@ fn for_each_child_dyn(ast: &Ast, n: Node, v: &mut dyn FnMut(Node) -> bool) -> bo
             }
             return false;
         }
-        let mut visit = FrozenChildVisit {
-            kind,
-            id_map: f.ids(),
-            lists: f.lists(),
-            file: n.file_index(),
-            v,
-        };
-        return walk_children(ast, f.data(), &mut visit);
+        // A node slot with no data of its own that is no name slot (a nil
+        // or alias slot) reads through the slow path, which latches.
+        if let Some(data) = f.data() {
+            let mut visit = FrozenChildVisit {
+                kind,
+                id_map: f.ids(),
+                lists: f.lists(),
+                file: n.file_index(),
+                v,
+            };
+            return walk_children(ast, data, &mut visit);
+        }
     }
     for_each_child_impl(ast, n, v, None)
 }
@@ -3727,8 +3938,21 @@ impl<'d> FrozenChildVisit<'d, '_> {
     /// Go `visitNodeList` of a list field.
     #[inline(always)]
     fn visit_list(&mut self, ast: &Ast, l: &'d crate::astdata::NodeList) -> bool {
-        let l = &self.lists[l.index()];
+        let Some(l) = self.table_list(ast, l) else {
+            return false;
+        };
         !is_nil_list_range(&l.range()) && self.ids(ast, l.ids())
+    }
+
+    /// List field `l` in the list table; `None`, with an internal error
+    /// latched, past the table.
+    #[inline(always)]
+    fn table_list(&self, ast: &Ast, l: &crate::astdata::NodeList) -> Option<&'d OwnedList> {
+        let list = self.lists.get(l.index());
+        if list.is_none() {
+            ast.fail("a store list past its table");
+        }
+        list
     }
 }
 
@@ -3736,7 +3960,10 @@ impl<'d> ChildVisit<'d> for FrozenChildVisit<'d, '_> {
     #[inline(always)]
     fn node(&mut self, ast: &Ast, id: crate::astdata::NodeId) -> bool {
         let child = self.id_map.node(id);
-        debug_assert_eq!(child, Node::new(ast, self.file, id));
+        ast.debug_ensure(
+            || child == Node::new(ast, self.file, id),
+            "FrozenChildVisit child id",
+        );
         visit(self.v, child)
     }
 
@@ -3758,9 +3985,9 @@ impl<'d> ChildVisit<'d> for FrozenChildVisit<'d, '_> {
     // Go `visitModifiers`: `ModifierList::is_some` has no nil marker.
     #[inline(always)]
     fn mods(&mut self, ast: &Ast, m: &'d Option<crate::astdata::ModifierList>) -> bool {
-        let lists = self.lists;
         m.as_ref()
-            .is_some_and(|m| self.ids(ast, lists[m.list.index()].ids()))
+            .and_then(|m| self.table_list(ast, &m.list))
+            .is_some_and(|list| self.ids(ast, list.ids()))
     }
 
     /// Go `visitNodes`: no nil test.
@@ -3769,7 +3996,10 @@ impl<'d> ChildVisit<'d> for FrozenChildVisit<'d, '_> {
         let (map, file) = (self.id_map, self.file);
         ids.iter().any(|&id| {
             let child = map.node(id);
-            debug_assert_eq!(child, Node::new(ast, file, id));
+            ast.debug_ensure(
+                || child == Node::new(ast, file, id),
+                "FrozenChildVisit modifier child id",
+            );
             (self.v)(child)
         })
     }
@@ -3967,7 +4197,7 @@ struct StoreChildIds<'l, F> {
 impl<'d, F: StoreChildSink> ChildVisit<'d> for StoreChildIds<'_, F> {
     #[inline(always)]
     fn node(&mut self, _ast: &Ast, id: crate::astdata::NodeId) -> bool {
-        id.index() != 0 && self.v.child(id.index() as u32)
+        id.index() != 0 && u32::try_from(id.index()).is_ok_and(|slot| self.v.child(slot))
     }
 
     #[inline(always)]
@@ -4008,7 +4238,8 @@ impl<F: StoreChildSink> StoreChildIds<'_, F> {
     /// `v` on each slot index of `ids`, until it returns true.
     #[inline(always)]
     fn slots(&mut self, ids: &[crate::astdata::NodeId]) -> bool {
-        ids.iter().any(|id| self.v.child(id.index() as u32))
+        ids.iter()
+            .any(|id| u32::try_from(id.index()).is_ok_and(|slot| self.v.child(slot)))
     }
 }
 
@@ -4723,10 +4954,9 @@ fn subtree_facts_with_data(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts 
 // (`await await ... x`), each step was 2 tests.
 #[inline]
 fn non_type_subtree_facts(ast: &Ast, n: Node, d: NodeData<'_>) -> SubtreeFacts {
-    debug_assert!(
-        !is_type_syntax_data(ast, n, d),
-        "{:?} is type syntax",
-        n.kind(ast)
+    ast.debug_ensure(
+        || !is_type_syntax_data(ast, n, d),
+        "a node read as an expression is type syntax",
     );
     if !is_composite_data(ast, n, d) {
         return subtree_facts_of_data(ast, n, d);
@@ -5471,8 +5701,11 @@ fn declaration_is_write_access(ast: &Ast, decl: Node) -> bool {
         | SyntaxKind::PropertySignature
         | SyntaxKind::JsDocPropertyTag
         | SyntaxKind::JsDocParameterTag => false,
-        // Preserve TS behavior: crash on unexpected kinds.
-        _ => panic!("Unhandled case in declarationIsWriteAccess"),
+        // TS crashes on unexpected kinds: here that is an internal error.
+        _ => {
+            ast.fail("Unhandled case in declarationIsWriteAccess");
+            false
+        }
     }
 }
 
@@ -5529,7 +5762,10 @@ fn access_kind_ref(ast: &Ast, node: NodeRef) -> AccessKind {
                 Some(NodeData::PostfixUnaryExpression(d)) => d.operator,
                 _ => parent.node().operator(ast),
             };
-            debug_assert_eq!(operator, parent.node().operator(ast));
+            ast.debug_ensure(
+                || operator == parent.node().operator(ast),
+                "NodeRef operator of a parent",
+            );
             if operator == SyntaxKind::PlusPlusToken || operator == SyntaxKind::MinusMinusToken {
                 AccessKind::READ_WRITE
             } else {
@@ -5587,15 +5823,15 @@ fn access_kind_ref(ast: &Ast, node: NodeRef) -> AccessKind {
 }
 
 // Go: ast.go:1416 reverseAccessKind
+// PORT: Go panics on a value that is none of the three; every `AccessKind`
+// is one of its constants, so any other value keeps itself here.
 fn reverse_access_kind(a: AccessKind) -> AccessKind {
     if a == AccessKind::READ {
         AccessKind::WRITE
     } else if a == AccessKind::WRITE {
         AccessKind::READ
-    } else if a == AccessKind::READ_WRITE {
-        AccessKind::READ_WRITE
     } else {
-        panic!("Unhandled case in reverseAccessKind")
+        a
     }
 }
 
@@ -5702,7 +5938,7 @@ impl Node {
     #[must_use]
     pub fn js_doc(self, ast: &Ast, file: Node) -> NodeSlice<'_> {
         if self.parser_flags(ast, NodeFlags::HAS_JS_DOC).is_empty() {
-            return NodeSlice::NIL;
+            return NodeSlice::nil_in(ast);
         }
         let file = if file.is_nil() {
             get_source_file_of_node(ast, self)
@@ -5710,14 +5946,14 @@ impl Node {
             file
         };
         if file.is_nil() {
-            return NodeSlice::NIL;
+            return NodeSlice::nil_in(ast);
         }
         // Go: a factory SourceFile (`NewSourceFile`, also after `copyFrom`)
         // has `hasLazyJSDoc` false and a nil `jsdocCache`, so the result is
         // nil. `source_file_info` would read the parsed file with the same
         // path, whose cache and lazy flag Go does not copy.
         if is_synthetic_node(file) {
-            return NodeSlice::NIL;
+            return NodeSlice::nil_in(ast);
         }
         // PORT: during the parse (Go `collectExternalModuleReferences`) or
         // after a parse outside a program (Go `parser.ParseSourceFile`, as
@@ -5725,13 +5961,13 @@ impl Node {
         // and lazy JSDoc inputs are in the store.
         if is_file_store_before_program(ast, file.file_index()) {
             return resolve_file_store_js_doc(ast, file.file_index(), self)
-                .unwrap_or(NodeSlice::NIL);
+                .unwrap_or_else(|| NodeSlice::nil_in(ast));
         }
         let info = source_file_info(ast, file);
-        match cached_js_doc(info, self) {
+        match cached_js_doc(ast, info, self) {
             Some(jsdocs) => jsdocs,
             None if info.has_lazy_js_doc => crate::ast::resolve_lazy_js_doc(ast, file, info, self),
-            None => NodeSlice::NIL,
+            None => NodeSlice::nil_in(ast),
         }
     }
 
@@ -5747,7 +5983,7 @@ impl Node {
     #[must_use]
     pub fn eager_js_doc(self, ast: &Ast, file: Node) -> NodeSlice<'_> {
         if self.parser_flags(ast, NodeFlags::HAS_JS_DOC).is_empty() {
-            return NodeSlice::NIL;
+            return NodeSlice::nil_in(ast);
         }
         let file = if file.is_nil() {
             get_source_file_of_node(ast, self)
@@ -5755,32 +5991,37 @@ impl Node {
             file
         };
         if file.is_nil() {
-            return NodeSlice::NIL;
+            return NodeSlice::nil_in(ast);
         }
         // Go: a factory SourceFile has a nil `jsdocCache` (see `js_doc`).
         if is_synthetic_node(file) {
-            return NodeSlice::NIL;
+            return NodeSlice::nil_in(ast);
         }
         if is_file_store_before_program(ast, file.file_index()) {
-            return file_store_js_doc(ast, file.file_index(), self).unwrap_or(NodeSlice::NIL);
+            return file_store_js_doc(ast, file.file_index(), self)
+                .unwrap_or_else(|| NodeSlice::nil_in(ast));
         }
         let info = source_file_info(ast, file);
-        match cached_js_doc(info, self) {
+        match cached_js_doc(ast, info, self) {
             Some(jsdocs) => jsdocs,
             None if info.has_lazy_js_doc => {
-                crate::ast::cached_lazy_js_doc(ast, self).unwrap_or(NodeSlice::NIL)
+                crate::ast::cached_lazy_js_doc(ast, self).unwrap_or_else(|| NodeSlice::nil_in(ast))
             }
-            None => NodeSlice::NIL,
+            None => NodeSlice::nil_in(ast),
         }
     }
 }
 
 /// The JSDoc cache entry of `host` in the info `info` of a published file, or
 /// `None` on a miss.
-fn cached_js_doc<'a>(info: &'a crate::ast::SourceFileInfo, host: Node) -> Option<NodeSlice<'a>> {
+fn cached_js_doc<'a>(
+    ast: &'a Ast,
+    info: &'a crate::ast::SourceFileInfo,
+    host: Node,
+) -> Option<NodeSlice<'a>> {
     info.jsdoc_cache
         .get(&host)
-        .map(|jsdocs| NodeSlice::from_nodes(jsdocs))
+        .map(|jsdocs| NodeSlice::from_nodes(ast, jsdocs))
 }
 
 // Go: ast.go:1829 IsAnyExportAssignment
@@ -5805,12 +6046,15 @@ impl Node {
         if self.is_nil() {
             return (RESOLUTION_MODE_NONE, false);
         }
-        let attributes = list_of!(ast, self, |d| match d {
+        let Some(attributes) = list_of!(ast, self, |d| match d {
             NodeData::ImportAttributes(d) => Some(sel_field!(req, d.attributes)),
             _ => None,
-        })
-        .unwrap_or_else(|| panic!("AsImportAttributes called on {:?}", self.kind(ast)))
-        .nodes(ast);
+        }) else {
+            // Go's `AsImportAttributes` type assertion fails.
+            ast.fail("AsImportAttributes called on another kind");
+            return (RESOLUTION_MODE_NONE, false);
+        };
+        let attributes = attributes.nodes(ast);
         let attribute = attributes
             .iter()
             .find(|attribute| attribute.name(ast).text(ast) == "resolution-mode");
@@ -5872,8 +6116,17 @@ pub fn source_file_has_identifier(ast: &Ast, file: Node, name: &str) -> bool {
 }
 
 // Go: ast.go:2608 collectIdentifiersForSourceFile
-fn collect_identifiers_for_source_file(ast: &Ast, source_file: Node) -> FxHashSet<String> {
-    fn collect(ast: &Ast, node: Node, identifiers: &mut FxHashSet<String>) -> bool {
+// PORT: Go's walk recurses into each child; here a work stack (a set does
+// not depend on the order). The set hashes its source-text keys with the
+// program's keys (I-016).
+fn collect_identifiers_for_source_file(
+    ast: &Ast,
+    source_file: Node,
+) -> submilli_tsc_core::hashing::KeyedHashSet<String> {
+    let mut identifiers =
+        submilli_tsc_core::hashing::KeyedHashSet::with_hasher(ast.names.keys().clone());
+    let mut pending = vec![source_file];
+    while let Some(node) = pending.pop() {
         match node.kind(ast) {
             SyntaxKind::Identifier
             | SyntaxKind::PrivateIdentifier
@@ -5885,11 +6138,11 @@ fn collect_identifiers_for_source_file(ast: &Ast, source_file: Node) -> FxHashSe
             }
             _ => {}
         }
-        node.for_each_child(ast, |child| collect(ast, child, identifiers));
-        false
+        node.for_each_child(ast, |child| {
+            pending.push(child);
+            false
+        });
     }
-    let mut identifiers = FxHashSet::default();
-    collect(ast, source_file, &mut identifiers);
     identifiers
 }
 
@@ -5911,7 +6164,7 @@ pub fn source_file_name(ast: &Ast, file: Node) -> Name {
 // Go: ast.go:2636 (*SourceFile).Imports
 #[must_use]
 pub fn source_file_imports(ast: &Ast, file: Node) -> NodeSlice<'_> {
-    NodeSlice::from_nodes(&source_file_info(ast, file).imports)
+    NodeSlice::from_nodes(ast, &source_file_info(ast, file).imports)
 }
 
 // Go: ast.go:2640 (*SourceFile).Diagnostics
@@ -5922,12 +6175,7 @@ pub fn source_file_diagnostics(ast: &Ast, file: Node) -> Rc<[Diagnostic]> {
     if !is_synthetic_node(file) && is_file_store_before_program(ast, file.file_index()) {
         return file_store_diagnostics(ast, file.file_index());
     }
-    let file = published_source_file(ast, file);
-    Rc::clone(
-        &crate::ast::loaded_file(ast, file.file_index())
-            .info
-            .diagnostics,
-    )
+    Rc::clone(&published_loaded_file(ast, file).info.diagnostics)
 }
 
 // Go: ast.go:2699 (*SourceFile).BindDiagnostics
@@ -5965,8 +6213,17 @@ pub fn source_file_get_name_table(ast: &Ast, file: Node) -> Rc<FxHashMap<String,
 }
 
 /// Go `(*SourceFile).GetNameTable` without the cache.
+// PORT: Go's walk recurses into each child; the depth of a tree follows its
+// text (`a.b.c...` chains), so here a work stack keeps Go's preorder.
 fn compute_name_table(ast: &Ast, file: Node) -> FxHashMap<String, i32> {
-    fn walk(ast: &Ast, file: Node, node: Node, name_table: &mut FxHashMap<String, i32>) -> bool {
+    let mut name_table = FxHashMap::default();
+    let mut pending: Vec<Node> = Vec::new();
+    file.for_each_child(ast, |child| {
+        pending.push(child);
+        false
+    });
+    reverse_tail(&mut pending, 0);
+    while let Some(node) = pending.pop() {
         if is_identifier(ast, node) && !is_tag_name(ast, node) && !node.text(ast).is_empty()
             || is_string_or_numeric_literal_like(ast, node) && literal_is_name(ast, node)
             || is_private_identifier(ast, node)
@@ -5978,15 +6235,29 @@ fn compute_name_table(ast: &Ast, file: Node) -> FxHashMap<String, i32> {
                 name_table.insert(text.to_string(), node.pos(ast));
             }
         }
-        node.for_each_child(ast, |child| walk(ast, file, child, name_table));
+        // The children of `node`, then those of its JSDoc, in Go's order.
+        let start = pending.len();
+        node.for_each_child(ast, |child| {
+            pending.push(child);
+            false
+        });
         for jsdoc in node.js_doc(ast, file) {
-            jsdoc.for_each_child(ast, |child| walk(ast, file, child, name_table));
+            jsdoc.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
         }
-        false
+        reverse_tail(&mut pending, start);
     }
-    let mut name_table = FxHashMap::default();
-    file.for_each_child(ast, |child| walk(ast, file, child, &mut name_table));
     name_table
+}
+
+/// Reverses the entries of `nodes` from `start` on: a work stack that pops
+/// them in the order they were pushed in.
+fn reverse_tail(nodes: &mut [Node], start: usize) {
+    if let Some(tail) = nodes.get_mut(start..) {
+        tail.reverse();
+    }
 }
 
 // Go: ast.go:2810 (*SourceFile).IsBound
@@ -6020,14 +6291,46 @@ pub fn source_file_get_declaration_map(ast: &Ast, file: Node) -> Rc<FxHashMap<St
 }
 
 // Go: ast.go:2904 (*SourceFile).computeDeclarationMap
+// PORT: Go's `visit` recurses into the children of most nodes, so its depth
+// follows the text (`a.b.c...` chains). Here a work stack keeps Go's order:
+// `Visit` does what Go does on entering a node and pushes the rest of its
+// work, `Add` is Go's `addDeclaration` after the visits before it.
 fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>> {
+    /// One step of the walk.
+    enum Step {
+        Visit(Node),
+        Add(Node),
+    }
     fn add_declaration(ast: &Ast, result: &mut FxHashMap<String, Vec<Node>>, declaration: Node) {
         let name = get_declaration_name(ast, declaration);
         if !name.is_empty() {
             result.entry(name).or_default().push(declaration);
         }
     }
-    fn visit(ast: &Ast, result: &mut FxHashMap<String, Vec<Node>>, node: Node) -> bool {
+    /// Pushes `steps` so that they pop in their order.
+    fn push_in_order(pending: &mut Vec<Step>, steps: impl IntoIterator<Item = Step>) {
+        let start = pending.len();
+        pending.extend(steps);
+        if let Some(tail) = pending.get_mut(start..) {
+            tail.reverse();
+        }
+    }
+    /// The children of `node`, as visits in Go `ForEachChild` order.
+    fn visit_children(ast: &Ast, pending: &mut Vec<Step>, node: Node) {
+        let mut children = Vec::new();
+        node.for_each_child(ast, |child| {
+            children.push(Step::Visit(child));
+            false
+        });
+        push_in_order(pending, children);
+    }
+    /// Go `visit` on entering `node`.
+    fn visit(
+        ast: &Ast,
+        result: &mut FxHashMap<String, Vec<Node>>,
+        pending: &mut Vec<Step>,
+        node: Node,
+    ) {
         match node.kind(ast) {
             SyntaxKind::FunctionDeclaration
             | SyntaxKind::FunctionExpression
@@ -6043,15 +6346,17 @@ fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>
                         && node.symbol(ast) == last_declaration.symbol(ast)
                     {
                         // Overwrite the last declaration if it was an overload and this one is an implementation.
-                        if node.body(ast).is_some() && last_declaration.body(ast).is_nil() {
-                            let last = declarations.len() - 1;
-                            declarations[last] = node;
+                        if node.body(ast).is_some()
+                            && last_declaration.body(ast).is_nil()
+                            && let Some(last) = declarations.last_mut()
+                        {
+                            *last = node;
                         }
                     } else {
                         declarations.push(node);
                     }
                 }
-                node.for_each_child(ast, |child| visit(ast, result, child));
+                visit_children(ast, pending, node);
             }
             SyntaxKind::ClassDeclaration
             | SyntaxKind::ClassExpression
@@ -6066,7 +6371,7 @@ fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>
             | SyntaxKind::SetAccessor
             | SyntaxKind::TypeLiteral => {
                 add_declaration(ast, result, node);
-                node.for_each_child(ast, |child| visit(ast, result, child));
+                visit_children(ast, pending, node);
             }
             SyntaxKind::ImportSpecifier | SyntaxKind::ExportSpecifier => {
                 if node.property_name(ast).is_some() {
@@ -6084,17 +6389,20 @@ fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>
                         ModifierFlags::PARAMETER_PROPERTY_MODIFIER,
                     )
                 {
-                    return false;
+                    return;
                 }
                 let name = node.name(ast);
                 if name.is_some() {
                     if is_binding_pattern(ast, name) {
-                        name.for_each_child(ast, |child| visit(ast, result, child));
+                        visit_children(ast, pending, name);
                     } else {
-                        if node.initializer(ast).is_some() {
-                            visit(ast, result, node.initializer(ast));
-                        }
-                        add_declaration(ast, result, node);
+                        let initializer = node.initializer(ast);
+                        let visit_initializer =
+                            initializer.is_some().then_some(Step::Visit(initializer));
+                        push_in_order(
+                            pending,
+                            visit_initializer.into_iter().chain([Step::Add(node)]),
+                        );
                     }
                 }
             }
@@ -6109,11 +6417,10 @@ fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>
                 let export_clause = node.export_clause(ast);
                 if export_clause.is_some() {
                     if is_named_exports(ast, export_clause) {
-                        for element in export_clause.elements(ast) {
-                            visit(ast, result, element);
-                        }
+                        let elements = export_clause.elements(ast).iter().map(Step::Visit);
+                        push_in_order(pending, elements.collect::<Vec<_>>());
                     } else {
-                        visit(ast, result, export_clause.name(ast));
+                        pending.push(Step::Visit(export_clause.name(ast)));
                     }
                 }
             }
@@ -6133,9 +6440,8 @@ fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>
                         if named_bindings.kind(ast) == SyntaxKind::NamespaceImport {
                             add_declaration(ast, result, named_bindings);
                         } else {
-                            for element in named_bindings.elements(ast) {
-                                visit(ast, result, element);
-                            }
+                            let elements = named_bindings.elements(ast).iter().map(Step::Visit);
+                            push_in_order(pending, elements.collect::<Vec<_>>());
                         }
                     }
                 }
@@ -6145,16 +6451,20 @@ fn compute_declaration_map(ast: &Ast, file: Node) -> FxHashMap<String, Vec<Node>
                 if kind == JSDeclarationKind::PROPERTY {
                     add_declaration(ast, result, node);
                 }
-                node.for_each_child(ast, |child| visit(ast, result, child));
+                visit_children(ast, pending, node);
             }
-            _ => {
-                node.for_each_child(ast, |child| visit(ast, result, child));
-            }
+            _ => visit_children(ast, pending, node),
         }
-        false
     }
     let mut result = FxHashMap::default();
-    file.for_each_child(ast, |child| visit(ast, &mut result, child));
+    let mut pending = Vec::new();
+    visit_children(ast, &mut pending, file);
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Visit(node) => visit(ast, &mut result, &mut pending, node),
+            Step::Add(node) => add_declaration(ast, &mut result, node),
+        }
+    }
     result
 }
 
@@ -6179,21 +6489,95 @@ pub fn get_declaration_name(ast: &Ast, declaration: Node) -> String {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     // A factory SourceFile reads the parsed file at its path; with no such
-    // file the lookup gives nil (I-011).
+    // file the lookup gives none, and its info is the empty info of no file
+    // with an internal error latched, not the info of file 0 (I-011).
     #[test]
-    fn a_factory_source_file_with_no_file_reads_as_nil() {
+    fn a_factory_source_file_with_no_file_reads_no_file() {
         let ast = &Ast::for_tests();
+        crate::ast::file_info::publish_parse(ast, "/other.ts", "let other;");
         let f = NodeFactory::new(ast);
         let statements = f.new_node_list(&[]);
         let end = f.new_token(SyntaxKind::EndOfFile);
         let file = f.new_source_file("/file.ts", "/file.ts", "", statements, end);
-        assert_eq!(published_source_file(ast, file), Node::NIL);
+        assert_eq!(published_source_file(ast, file), None);
+        assert!(ast.budget().failure().is_none());
+        assert_eq!(source_file_info(ast, file).file_name, "");
+        assert_eq!(
+            crate::ast::store::take_failures(ast)
+                .first()
+                .map(String::as_str),
+            Some("a factory SourceFile whose path names no file")
+        );
     }
 
     use super::*;
     use crate::astdata::BoxedData;
+
+    // A slice over nodes that the `Ast` keeps (`NodeSlice::from_nodes`), and
+    // the empty JSDoc of a node without one, latch a read past their end, as
+    // Go's index panics.
+    #[test]
+    fn a_read_past_a_node_slice_latches() {
+        let ast = &Ast::for_tests();
+        let file = crate::ast::file_info::publish_parse(ast, "/imports.ts", "import 'a';");
+        let imports = source_file_imports(ast, file);
+        assert_eq!(imports.len(), 1);
+        assert!(take_failures(ast).is_empty());
+        assert!(imports.get(1).is_nil());
+        assert_eq!(
+            take_failures(ast),
+            ["index 1 out of range for a slice of 1"]
+        );
+        let statement = file.statements(ast).get(0);
+        assert!(statement.js_doc(ast, file).get(0).is_nil());
+        assert_eq!(
+            take_failures(ast),
+            ["index 0 out of range for a slice of 0"]
+        );
+    }
+
+    // `store_node_children` skips the data matches for an identifier: its
+    // shortcut is what the data gives (the base's `debug_assert_eq!` there).
+    #[test]
+    fn identifier_children_need_no_data() {
+        use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
+        let ast = &Ast::for_tests();
+        let opts = SourceFileParseOptions {
+            file_name: "/ids.ts".to_string(),
+            ..Default::default()
+        };
+        let text = "let a = b.c; function f<T>(x: T) { return x; } class C { m() {} }";
+        let root = parse_source_file(ast, &opts, text, ScriptKind::TS).root;
+        let mut stack = vec![root];
+        let mut identifiers = 0;
+        while let Some(n) = stack.pop() {
+            if n.kind(ast) == SyntaxKind::Identifier {
+                identifiers += 1;
+                let from_data = with_ast_data(ast, n, store_node_children_from_data);
+                assert!(from_data == SlotChildren::NO_FIELDS, "{}", n.text(ast));
+                assert!(
+                    with_ast_data(ast, n, |d| store_node_children(SyntaxKind::Identifier, d))
+                        == from_data
+                );
+            }
+            n.for_each_child(ast, |c| {
+                stack.push(c);
+                false
+            });
+        }
+        assert!(identifiers >= 8, "{identifiers}");
+        assert!(take_failures(ast).is_empty());
+    }
 
     // `Node::text` builds the text of a JSDoc text node once per `Ast`: a handle
     // of another program is another key.
@@ -6207,13 +6591,19 @@ mod tests {
     }
 
     /// Go `(*Node)(nil).SubtreeFacts()` dereferences nil. The data read of
-    /// nil panics (`published_ast_node`) before any facts cache read, in a
-    /// debug build as in a release build.
+    /// nil latches that internal error (`read_data_miss`) before any facts
+    /// cache read, in a debug build as in a release build, and the facts are
+    /// none.
     #[test]
-    #[should_panic(expected = "nil node dereference")]
     fn subtree_facts_of_nil_is_a_nil_dereference() {
         let ast = &Ast::for_tests();
-        let _ = Node::NIL.subtree_facts(ast);
+        assert_eq!(Node::NIL.subtree_facts(ast), SubtreeFacts::NONE);
+        assert_eq!(
+            crate::ast::store::take_failures(ast)
+                .first()
+                .map(String::as_str),
+            Some("nil node dereference")
+        );
     }
 
     /// Go caches `SubtreeFacts()` only in nodes of a `CompositeBase` type
@@ -6387,7 +6777,7 @@ mod tests {
                 d.view().schema_name()
             );
         }
-        for k in 0..SyntaxKind::COUNT as u16 {
+        for k in 0..u16::try_from(SyntaxKind::COUNT).unwrap() {
             let kind = SyntaxKind::try_from(k).unwrap();
             let leaf = leaves.iter().any(|d| d.view().matches_syntax_kind(kind));
             assert_eq!(has_no_child_fields(kind), leaf, "{kind:?}");

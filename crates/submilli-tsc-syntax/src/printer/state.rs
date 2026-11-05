@@ -67,7 +67,7 @@ pub struct PrintHandlers<'a> {
 // (synthetic) nodes, and `source_file_info` only reads parsed files.
 pub(crate) fn source_file_script_kind(ast: &Ast, file: Node) -> ScriptKind {
     if is_synthetic_node(file) {
-        return with_synthetic_source_file(ast, file, |d| d.script_kind);
+        return with_synthetic_source_file(ast, file, |d| d.script_kind).unwrap_or_default();
     }
     source_file_info(ast, file).script_kind
 }
@@ -76,7 +76,7 @@ pub(crate) fn source_file_script_kind(ast: &Ast, file: Node) -> ScriptKind {
 // PORT: see `source_file_script_kind`.
 pub(crate) fn source_file_is_declaration_file(ast: &Ast, file: Node) -> bool {
     if is_synthetic_node(file) {
-        return with_synthetic_source_file(ast, file, |d| d.is_declaration_file);
+        return with_synthetic_source_file(ast, file, |d| d.is_declaration_file).unwrap_or(false);
     }
     source_file_info(ast, file).is_declaration_file
 }

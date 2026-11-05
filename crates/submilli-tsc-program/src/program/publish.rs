@@ -248,7 +248,9 @@ impl TableParts {
 // until DEL-004 deleted the command line; it is std's stdout now.
 fn trace_from_sys() -> TraceFn {
     Rc::new(|msg: &'static Message, args: Vec<String>| {
-        let text = format_message(msg, &args);
+        // A placeholder past the arguments (Go panics): the message text, for
+        // this trace.
+        let text = format_message(msg, &args).unwrap_or_else(|| msg.text().to_string());
         // PORT: `text` is in the port form (see
         // `scanner_util::UNIT_MARKER`); stdout gets its Go bytes.
         let _ = std::io::Write::write_all(

@@ -10,8 +10,21 @@ pub fn is_parse_tree_node(ast: &Ast, node: Node) -> bool {
 // Returns a token if position is in [start-of-leading-trivia, end), includes JSDoc only if requested
 // Go: ast/utilities.go:2785 GetNodeAtPosition
 pub fn get_node_at_position(ast: &Ast, file: Node, position: i32, include_js_doc: bool) -> Node {
+    descend_from_root(ast, file, position, include_js_doc, &mut 0)
+}
+
+/// `get_node_at_position`, which adds the levels it steps through to
+/// `steps` (`NodeAtPositionCursor::steps`).
+fn descend_from_root(
+    ast: &Ast,
+    file: Node,
+    position: i32,
+    include_js_doc: bool,
+    steps: &mut u64,
+) -> Node {
     let mut current = file;
     loop {
+        *steps = steps.saturating_add(1);
         let mut child = Node::NIL;
         if include_js_doc {
             for jsdoc in current.js_doc(ast, file).to_vec() {
@@ -23,6 +36,7 @@ pub fn get_node_at_position(ast: &Ast, file: Node, position: i32, include_js_doc
         }
         if child.is_nil() {
             current.for_each_child(ast, &mut |node: Node| -> bool {
+                *steps = steps.saturating_add(1);
                 if node_contains_position(ast, node, position) {
                     child = node;
                     return true;
@@ -72,6 +86,9 @@ pub(crate) struct NodeAtPositionCursor {
     /// used again only for the same node.
     levels: Vec<CursorLevel>,
     last_position: i32,
+    /// The levels that the descents so far stepped through, each one per
+    /// node it passed: the work that `Bound::DynamicImportWalk` bounds.
+    steps: u64,
 }
 
 struct CursorLevel {
@@ -82,39 +99,42 @@ struct CursorLevel {
     skip: usize,
 }
 
+// Each child that a level collects or examines is one step of
+// `NodeAtPositionCursor::steps`.
 impl CursorLevel {
-    fn new(ast: &Ast, node: Node) -> CursorLevel {
+    fn new(ast: &Ast, node: Node, steps: &mut u64) -> CursorLevel {
         let mut level = CursorLevel {
             node,
             children: Vec::new(),
             skip: 0,
         };
-        level.collect_children(ast);
+        level.collect_children(ast, steps);
         level
     }
 
-    fn reset(&mut self, ast: &Ast, node: Node) {
+    fn reset(&mut self, ast: &Ast, node: Node, steps: &mut u64) {
         self.node = node;
         self.children.clear();
         self.skip = 0;
-        self.collect_children(ast);
+        self.collect_children(ast, steps);
     }
 
-    fn collect_children(&mut self, ast: &Ast) {
+    fn collect_children(&mut self, ast: &Ast, steps: &mut u64) {
         let children = &mut self.children;
         self.node.for_each_child(ast, |child| {
             children.push(child);
             false
         });
+        *steps = steps.saturating_add(u64::try_from(children.len()).unwrap_or(u64::MAX));
     }
 
     /// The first child that contains `position` (Go's `ForEachChild` scan
     /// in `GetNodeAtPosition`), or nil. Moves `skip` over the leading
     /// children that contain no position from `position` on.
-    fn first_child_containing(&mut self, ast: &Ast, position: i32) -> Node {
+    fn first_child_containing(&mut self, ast: &Ast, position: i32, steps: &mut u64) -> Node {
         let mut passed_only_dead = true;
-        for index in self.skip..self.children.len() {
-            let child = self.children[index];
+        for (index, &child) in self.children.iter().enumerate().skip(self.skip) {
+            *steps = steps.saturating_add(1);
             let kind = child.kind(ast);
             let dead = if (kind as u16) < (SyntaxKind::FIRST_NODE as u16) {
                 true
@@ -134,7 +154,8 @@ impl CursorLevel {
             };
             passed_only_dead &= dead;
             if passed_only_dead {
-                self.skip = index + 1;
+                // `index` is below the children's length.
+                self.skip = index.saturating_add(1);
             }
         }
         Node::NIL
@@ -142,8 +163,13 @@ impl CursorLevel {
 }
 
 impl NodeAtPositionCursor {
+    /// The levels that the descents of this cursor stepped through.
+    pub(crate) fn steps(&self) -> u64 {
+        self.steps
+    }
+
     // Go: ast/utilities.go:2785 GetNodeAtPosition
-    pub(super) fn node_at(
+    pub(crate) fn node_at(
         &mut self,
         ast: &Ast,
         file: Node,
@@ -154,15 +180,23 @@ impl NodeAtPositionCursor {
             // The skips may pass the node of a smaller position. Go has no
             // cursor and descends from the root for each position, so do
             // that. The levels stay valid for `last_position` on.
-            return get_node_at_position(ast, file, position, include_js_doc);
+            return descend_from_root(ast, file, position, include_js_doc, &mut self.steps);
         }
         self.last_position = position;
         if self.levels.is_empty() {
-            self.levels.push(CursorLevel::new(ast, file));
+            self.levels
+                .push(CursorLevel::new(ast, file, &mut self.steps));
         }
-        let mut depth = 0;
+        let mut depth = 0usize;
         loop {
-            let current = self.levels[depth].node;
+            self.steps = self.steps.saturating_add(1);
+            // `levels` has an entry at `depth`: the first is made above, and
+            // each step makes the next.
+            let Some(level) = self.levels.get_mut(depth) else {
+                ast.fail("a node-at-position cursor past its levels");
+                return file;
+            };
+            let current = level.node;
             let mut child = Node::NIL;
             if include_js_doc {
                 for jsdoc in current.js_doc(ast, file).to_vec() {
@@ -173,15 +207,17 @@ impl NodeAtPositionCursor {
                 }
             }
             if child.is_nil() {
-                child = self.levels[depth].first_child_containing(ast, position);
+                child = level.first_child_containing(ast, position, &mut self.steps);
             }
             if child.is_nil() || is_meta_property(ast, child) {
                 return current;
             }
-            depth += 1;
+            depth = depth.saturating_add(1);
             match self.levels.get_mut(depth) {
-                None => self.levels.push(CursorLevel::new(ast, child)),
-                Some(level) if level.node != child => level.reset(ast, child),
+                None => self
+                    .levels
+                    .push(CursorLevel::new(ast, child, &mut self.steps)),
+                Some(level) if level.node != child => level.reset(ast, child, &mut self.steps),
                 Some(_) => {}
             }
         }
@@ -189,6 +225,14 @@ impl NodeAtPositionCursor {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod node_at_position_cursor_tests {
     use super::*;
     use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
@@ -221,7 +265,7 @@ mod node_at_position_cursor_tests {
             (index, size) = find_import_or_require(&text, index + size);
         }
         assert!(!words.is_empty());
-        let every = (0..=text.len() as i32).collect::<Vec<_>>();
+        let every = (0..=i32::try_from(text.len()).unwrap()).collect::<Vec<_>>();
         for include_js_doc in [false, true] {
             for positions in [&every, &words] {
                 let mut cursor = NodeAtPositionCursor::default();
@@ -327,7 +371,7 @@ mod node_at_position_cursor_tests {
         }
         wide += "};\nexport default _default;\n";
         let file = parse(ast, "/wide.d.ts", FileText::new(wide), ScriptKind::TS);
-        let end = source_file_text(ast, file).len() as i32;
+        let end = i32::try_from(source_file_text(ast, file).len()).unwrap();
         for include_js_doc in [false, true] {
             let mut cursor = NodeAtPositionCursor::default();
             for position in (0..=end).chain((0..=end).rev()).chain(0..=end) {

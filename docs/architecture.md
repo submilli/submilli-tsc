@@ -204,7 +204,7 @@ specifier generation and the baseline writer, and everything else reads `Ast`.
 - **Interior mutability stays narrow.** `Ast` is shared by `&` in every phase. A
   cell that holds only values becomes a field with the same `RefCell`, and
   `OnceCell` and `Cell` replace `OnceLock` and atomics. This moves state without
-  moving an algorithm. Making the phases `&mut` is a later cleanup (SAF-004 and
+  moving an algorithm. Making the phases `&mut` is a later cleanup (SAF-015 and
   after), not a requirement of the model.
 - **A cell that keeps a `&'static` into its own owner changes shape**, because
   that would be a self-reference; see "Storage inside `Ast`". This keeps the key,
@@ -370,6 +370,26 @@ The scanner and the parser are bounded and free of panics (SAF-003, D-070):
 - The parse's diagnostics are an `Rc<ParseDiagnostics>` shared with the scanner's
   error callback, its vector in a `Cell` that each method takes and puts back.
 
+The syntax tree (the `ast` module and `astdata`) is bounded and free of panics
+(SAF-004, D-071):
+
+- A read or a write that meets a state Go panics on (a nil handle, a handle that
+  names no node, a freed synthetic entry, a field of a kind without it, an index
+  past a list, a store of a finished file, `debug.Assert`) latches an
+  `InternalError` (`Ast::fail`, `Ast::ensure`; debug-only self-checks use
+  `Ast::debug_ensure`) and answers the neutral value of its result: nil, an
+  empty list, 0, false, `SyntaxKind::Unknown`, `NO_NODE_DATA`, the empty file of
+  `Ast::no_file`. A write that cannot happen writes nothing. Inside the tree the
+  lookups give `Option`; the public handles keep `NIL` until SAF-015.
+- Every level of a `NodeVisitor` passes `call_visit`, which counts it against
+  `Bound::SyntaxVisitDepth` (4,096); the scan of a file for dynamic imports counts
+  its steps against `Bound::DynamicImportWalk` (2^24). Walks along the chains the
+  parser builds in loops (`a.b.c`, `A.B.C`, `T[][]`, binary chains) are loops or
+  work stacks; a recursion over nested syntax is capped by the parser's bound and
+  fits the documented stack (`ast::limits_tests`).
+- A test `Ast` keeps each failure message (`take_failures`), so a test checks
+  that a broken state fails rather than that it panics.
+
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
 cost of each step is in D-050 and in the work items of ARC-010 and ARC-003.
@@ -453,7 +473,7 @@ section.
 | `map[K]V` | `FxHashMap<K, V>`; `IndexMap` where Go's iteration order reaches output |
 
 A handle is nil when zero: `x == nil` is `x.is_nil()`. `Option<Handle>` arrives
-with SAF-004 and SAF-007. Copy what you need out of an arena entry before calling
+with SAF-015 and SAF-007. Copy what you need out of an arena entry before calling
 another `&mut self` method; clone a `Vec` you iterate while calling one.
 
 ### Checker data
@@ -479,8 +499,9 @@ every mapper and inference context of a run, so `TypeMapper` and
   argument.
 - `Node` methods read a store node's record (kind, flags, parent, loc) without a
   borrow, and a synthetic node's slot in `Ast::synthetic`.
-- `fields.rs` has one accessor per Go field, for every kind that has the field; a
-  wrong kind panics like Go's `AsX()` (SAF-004 removes it). A Go method of the
+- `fields.rs` has one accessor per Go field, for every kind that has the field; on a
+  wrong kind, where Go's `AsX()` panics, it latches an internal error and
+  answers the field's zero value (`missing_field`, D-071). A Go method of the
   same name wins, in `node.rs`, and answers nil on a kind without it.
 - Node data is read with `by_data!`, `with_data!`, `with_ast_data`, and `list_of!`
   for a list. A published node gives a borrow of the `Ast`; a synthetic node and a

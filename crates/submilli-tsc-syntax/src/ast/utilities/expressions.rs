@@ -254,7 +254,10 @@ pub fn is_part_of_type_node(ast: &Ast, node: Node) -> bool {
 // it walks; Go `IsPartOfTypeNode` reads the same `node.Kind` field again,
 // which here was one more block lookup and kind load per node.
 pub fn is_part_of_type_node_of(ast: &Ast, node: NodeRef, kind: SyntaxKind) -> bool {
-    debug_assert_eq!(kind, node.kind(ast));
+    ast.debug_ensure(
+        || kind == node.kind(ast),
+        "is_part_of_type_node_of of another kind",
+    );
     if (kind as u16) >= (SyntaxKind::FIRST_TYPE_NODE as u16)
         && (kind as u16) <= (SyntaxKind::LAST_TYPE_NODE as u16)
     {
@@ -730,22 +733,24 @@ pub fn index_of_node(ast: &Ast, nodes: NodeSlice, node: Node) -> i32 {
         return -1;
     }
     let target = node.loc(ast);
+    // The sign of Go's `pos - target.pos`, then `end - target.end` (Go's
+    // `int` holds the differences).
     let compare = |n: Node| {
         let r = n.loc(ast);
-        let c = r.pos() - target.pos();
-        if c != 0 { c } else { r.end() - target.end() }
+        (r.pos(), r.end()).cmp(&(target.pos(), target.end()))
     };
-    let (mut lo, mut hi) = (0, nodes.len());
+    let (mut lo, mut hi) = (0usize, nodes.len());
     while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if compare(nodes.get(mid)) < 0 {
-            lo = mid + 1;
+        let mid = lo.saturating_add(hi.saturating_sub(lo) / 2);
+        if compare(nodes.get(mid)).is_lt() {
+            lo = mid.saturating_add(1);
         } else {
             hi = mid;
         }
     }
-    if lo < nodes.len() && compare(nodes.get(lo)) == 0 {
-        return lo as i32;
+    if lo < nodes.len() && compare(nodes.get(lo)).is_eq() {
+        // A list of a program has fewer than `i32::MAX` nodes.
+        return i32::try_from(lo).unwrap_or(-1);
     }
     -1
 }
@@ -1029,6 +1034,14 @@ pub fn get_rest_indicator_of_binding_or_assignment_element(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 

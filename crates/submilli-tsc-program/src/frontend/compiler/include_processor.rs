@@ -116,20 +116,21 @@ impl IncludeProcessor {
                 .iter()
                 .chain(self.late_processing_diagnostics.borrow().iter())
             {
-                computed_diagnostics.add(ast, d.to_diagnostic(ast, p));
+                // An unstored diagnostic latched an internal error.
+                let _ = computed_diagnostics.add(ast, d.to_diagnostic(ast, p));
             }
             // PORT: Go map order is random here; the collection sorts later.
             for resolutions in p.resolved_modules.values() {
                 for resolved_module in resolutions.values() {
                     for diag in &resolved_module.resolution_diagnostics {
-                        computed_diagnostics.add(ast, diag.clone());
+                        let _ = computed_diagnostics.add(ast, diag.clone());
                     }
                 }
             }
             for type_resolutions in p.type_resolutions_in_file.values() {
                 for resolved_type_ref in type_resolutions.values() {
                     for diag in &resolved_type_ref.resolution_diagnostics {
-                        computed_diagnostics.add(ast, diag.clone());
+                        let _ = computed_diagnostics.add(ast, diag.clone());
                     }
                 }
             }

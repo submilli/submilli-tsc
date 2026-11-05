@@ -14,8 +14,9 @@
 //!
 //! Rules (see docs/architecture.md "AST reads"):
 //! - One `Node` method per exported Go node field. It works for every node
-//!   struct that has the field and panics on other kinds, like a Go `AsX()`
-//!   type assertion.
+//!   struct that has the field. On other kinds Go's `AsX()` type assertion
+//!   panics; here the read latches an internal error and gives the field's
+//!   zero value (`missing_field`, D-071).
 //! - Go fields that share a name with a Go `*Node` method (`Name`, `Body`,
 //!   `Type`, `Expression`, `Text`, `Arguments`, ...) are not generated here.
 //!   The `node.rs` method wins.
@@ -35,13 +36,26 @@ use crate::ast::synthetic::{list_of, with_data};
 use crate::astdata::NodeData;
 use crate::prelude::*;
 
-/// Go panics with a failed type assertion when `AsX()` gets the wrong kind.
+/// A field read of a kind without the field. Go panics with a failed type
+/// assertion when `AsX()` gets the wrong kind; here the read latches an
+/// internal error and gives the field's zero value (nil, empty, false, 0).
 #[cold]
-fn field_panic(ast: &Ast, n: Node, field: &str) -> ! {
-    panic!(
+#[inline(never)]
+fn missing_field<T: Default>(ast: &Ast, n: Node, field: &'static str) -> T {
+    ast.fail(format!(
         "ast field {field} does not exist on node kind {:?}",
         n.kind(ast)
-    )
+    ));
+    T::default()
+}
+
+/// `missing_field` of a field that holds a `SyntaxKind`, whose zero value is
+/// `Unknown`.
+#[cold]
+#[inline(never)]
+fn missing_kind_field(ast: &Ast, n: Node, field: &'static str) -> SyntaxKind {
+    missing_field::<()>(ast, n, field);
+    SyntaxKind::Unknown
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -63,7 +77,7 @@ impl Node {
             NodeData::ArrowFunction(d) => ids.opt(ast, d.asterisk_token),
             NodeData::FunctionExpression(d) => ids.opt(ast, d.asterisk_token),
             NodeData::ModuleDeclaration(d) => ids.opt(ast, d.asterisk_token),
-            _ => field_panic(ast, self, "AsteriskToken"),
+            _ => missing_field(ast, self, "AsteriskToken"),
         })
     }
 
@@ -78,7 +92,7 @@ impl Node {
                 Some(d.heritage_clauses.as_ref().map(AnyList::Nodes)),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(ast, self, "HeritageClauses"))
+        .unwrap_or_else(|| missing_field(ast, self, "HeritageClauses"))
     }
 
     // Go: ast/ast_generated.go:187 TokenFlags
@@ -86,15 +100,15 @@ impl Node {
     #[must_use]
     pub fn token_flags(self, ast: &Ast) -> TokenFlags {
         with_data!(ast, self, |d| match d {
-            NodeData::StringLiteral(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::NumericLiteral(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::BigIntLiteral(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::RegularExpressionLiteral(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::NoSubstitutionTemplateLiteral(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::TemplateHead(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::TemplateMiddle(d) => TokenFlags(d.token_flags.0 as i32),
-            NodeData::TemplateTail(d) => TokenFlags(d.token_flags.0 as i32),
-            _ => field_panic(ast, self, "TokenFlags"),
+            NodeData::StringLiteral(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            NodeData::NumericLiteral(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            NodeData::BigIntLiteral(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            NodeData::RegularExpressionLiteral(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            NodeData::NoSubstitutionTemplateLiteral(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            NodeData::TemplateHead(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            NodeData::TemplateMiddle(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            NodeData::TemplateTail(d) => TokenFlags(d.token_flags.0.cast_signed()),
+            _ => missing_field(ast, self, "TokenFlags"),
         })
     }
 
@@ -103,11 +117,12 @@ impl Node {
     #[must_use]
     pub fn template_flags(self, ast: &Ast) -> TokenFlags {
         with_data!(ast, self, |d| match d {
-            NodeData::NoSubstitutionTemplateLiteral(d) => TokenFlags(d.template_flags.0 as i32),
-            NodeData::TemplateHead(d) => TokenFlags(d.template_flags.0 as i32),
-            NodeData::TemplateMiddle(d) => TokenFlags(d.template_flags.0 as i32),
-            NodeData::TemplateTail(d) => TokenFlags(d.template_flags.0 as i32),
-            _ => field_panic(ast, self, "TemplateFlags"),
+            NodeData::NoSubstitutionTemplateLiteral(d) =>
+                TokenFlags(d.template_flags.0.cast_signed()),
+            NodeData::TemplateHead(d) => TokenFlags(d.template_flags.0.cast_signed()),
+            NodeData::TemplateMiddle(d) => TokenFlags(d.template_flags.0.cast_signed()),
+            NodeData::TemplateTail(d) => TokenFlags(d.template_flags.0.cast_signed()),
+            _ => missing_field(ast, self, "TemplateFlags"),
         })
     }
 
@@ -121,7 +136,7 @@ impl Node {
             NodeData::IntersectionTypeNode(d) => Some(Some(AnyList::Nodes(&d.types))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(ast, self, "Types"))
+        .unwrap_or_else(|| missing_field(ast, self, "Types"))
     }
 
     // Go: ast/ast_generated.go:6949 Comment
@@ -154,7 +169,7 @@ impl Node {
                 Some(d.comment.as_ref().map(AnyList::Nodes)),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(ast, self, "Comment"))
+        .unwrap_or_else(|| missing_field(ast, self, "Comment"))
     }
 
     // Go: ast/ast_generated.go:720 Left
@@ -164,7 +179,7 @@ impl Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::QualifiedName(d) => ids.node(ast, d.left),
             NodeData::BinaryExpression(d) => ids.node(ast, d.left),
-            _ => field_panic(ast, self, "Left"),
+            _ => missing_field(ast, self, "Left"),
         })
     }
 
@@ -175,7 +190,7 @@ impl Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::QualifiedName(d) => ids.node(ast, d.right),
             NodeData::BinaryExpression(d) => ids.node(ast, d.right),
-            _ => field_panic(ast, self, "Right"),
+            _ => missing_field(ast, self, "Right"),
         })
     }
 
@@ -185,7 +200,7 @@ impl Node {
     pub fn then_statement(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::IfStatement(d) => ids.node(ast, d.then_statement),
-            _ => field_panic(ast, self, "ThenStatement"),
+            _ => missing_field(ast, self, "ThenStatement"),
         })
     }
 
@@ -195,7 +210,7 @@ impl Node {
     pub fn else_statement(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::IfStatement(d) => ids.opt(ast, d.else_statement),
-            _ => field_panic(ast, self, "ElseStatement"),
+            _ => missing_field(ast, self, "ElseStatement"),
         })
     }
 
@@ -206,7 +221,7 @@ impl Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ForStatement(d) => ids.opt(ast, d.condition),
             NodeData::ConditionalExpression(d) => ids.node(ast, d.condition),
-            _ => field_panic(ast, self, "Condition"),
+            _ => missing_field(ast, self, "Condition"),
         })
     }
 
@@ -216,7 +231,7 @@ impl Node {
     pub fn incrementor(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ForStatement(d) => ids.opt(ast, d.incrementor),
-            _ => field_panic(ast, self, "Incrementor"),
+            _ => missing_field(ast, self, "Incrementor"),
         })
     }
 
@@ -226,7 +241,7 @@ impl Node {
     pub fn await_modifier(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ForInOrOfStatement(d) => ids.opt(ast, d.await_modifier),
-            _ => field_panic(ast, self, "AwaitModifier"),
+            _ => missing_field(ast, self, "AwaitModifier"),
         })
     }
 
@@ -236,7 +251,7 @@ impl Node {
     pub fn case_block(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::SwitchStatement(d) => ids.node(ast, d.case_block),
-            _ => field_panic(ast, self, "CaseBlock"),
+            _ => missing_field(ast, self, "CaseBlock"),
         })
     }
 
@@ -248,7 +263,7 @@ impl Node {
             NodeData::CaseBlock(d) => Some(Some(AnyList::Nodes(&d.clauses))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(ast, self, "Clauses"))
+        .unwrap_or_else(|| missing_field(ast, self, "Clauses"))
     }
 
     // Go: ast/ast_generated.go:1374 FallthroughFlowNode
@@ -261,7 +276,7 @@ impl Node {
     pub fn fallthrough_flow_node(self, ast: &Ast) -> FlowNodeId {
         with_data!(ast, self, |d| match d {
             NodeData::CaseOrDefaultClause(_) => self.flow_node(ast),
-            _ => field_panic(ast, self, "FallthroughFlowNode"),
+            _ => missing_field(ast, self, "FallthroughFlowNode"),
         })
     }
 
@@ -271,7 +286,7 @@ impl Node {
     pub fn try_block(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TryStatement(d) => ids.node(ast, d.try_block),
-            _ => field_panic(ast, self, "TryBlock"),
+            _ => missing_field(ast, self, "TryBlock"),
         })
     }
 
@@ -281,7 +296,7 @@ impl Node {
     pub fn catch_clause(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TryStatement(d) => ids.opt(ast, d.catch_clause),
-            _ => field_panic(ast, self, "CatchClause"),
+            _ => missing_field(ast, self, "CatchClause"),
         })
     }
 
@@ -291,7 +306,7 @@ impl Node {
     pub fn finally_block(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TryStatement(d) => ids.opt(ast, d.finally_block),
-            _ => field_panic(ast, self, "FinallyBlock"),
+            _ => missing_field(ast, self, "FinallyBlock"),
         })
     }
 
@@ -301,7 +316,7 @@ impl Node {
     pub fn variable_declaration(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::CatchClause(d) => ids.opt(ast, d.variable_declaration),
-            _ => field_panic(ast, self, "VariableDeclaration"),
+            _ => missing_field(ast, self, "VariableDeclaration"),
         })
     }
 
@@ -311,7 +326,7 @@ impl Node {
     pub fn block(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::CatchClause(d) => ids.node(ast, d.block),
-            _ => field_panic(ast, self, "Block"),
+            _ => missing_field(ast, self, "Block"),
         })
     }
 
@@ -324,7 +339,7 @@ impl Node {
             NodeData::ArrayLiteralExpression(d) => d.multi_line,
             NodeData::ObjectLiteralExpression(d) => d.multi_line,
             NodeData::ImportAttributes(d) => d.multi_line,
-            _ => field_panic(ast, self, "MultiLine"),
+            _ => missing_field(ast, self, "MultiLine"),
         })
     }
 
@@ -334,7 +349,7 @@ impl Node {
     pub fn declaration_list(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::VariableStatement(d) => ids.node(ast, d.declaration_list),
-            _ => field_panic(ast, self, "DeclarationList"),
+            _ => missing_field(ast, self, "DeclarationList"),
         })
     }
 
@@ -344,7 +359,7 @@ impl Node {
     pub fn exclamation_token(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::VariableDeclaration(d) => ids.opt(ast, d.exclamation_token),
-            _ => field_panic(ast, self, "ExclamationToken"),
+            _ => missing_field(ast, self, "ExclamationToken"),
         })
     }
 
@@ -356,7 +371,7 @@ impl Node {
             NodeData::VariableDeclarationList(d) => Some(Some(AnyList::Nodes(&d.declarations))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(ast, self, "Declarations"))
+        .unwrap_or_else(|| missing_field(ast, self, "Declarations"))
     }
 
     // Go: ast/ast_generated.go:1902 DotDotDotToken
@@ -371,7 +386,7 @@ impl Node {
                 Node::NIL
             }
             NodeData::NamedTupleMember(d) => ids.opt(ast, d.dot_dot_dot_token),
-            _ => field_panic(ast, self, "DotDotDotToken"),
+            _ => missing_field(ast, self, "DotDotDotToken"),
         })
     }
 
@@ -382,7 +397,7 @@ impl Node {
         with_data!(ast, self, |d| match d {
             NodeData::HeritageClause(d) => d.token,
             NodeData::ImportAttributes(d) => d.token,
-            _ => field_panic(ast, self, "Token"),
+            _ => missing_kind_field(ast, self, "Token"),
         })
     }
 
@@ -392,7 +407,7 @@ impl Node {
     pub fn is_export_equals(self, ast: &Ast) -> bool {
         with_data!(ast, self, |d| match d {
             NodeData::ExportAssignment(d) => d.is_export_equals,
-            _ => field_panic(ast, self, "IsExportEquals"),
+            _ => missing_field(ast, self, "IsExportEquals"),
         })
     }
 
@@ -402,7 +417,7 @@ impl Node {
     pub fn operator_token(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::BinaryExpression(d) => ids.node(ast, d.operator_token),
-            _ => field_panic(ast, self, "OperatorToken"),
+            _ => missing_field(ast, self, "OperatorToken"),
         })
     }
 
@@ -414,7 +429,7 @@ impl Node {
             NodeData::PrefixUnaryExpression(d) => d.operator,
             NodeData::PostfixUnaryExpression(d) => d.operator,
             NodeData::TypeOperatorNode(d) => d.operator,
-            _ => field_panic(ast, self, "Operator"),
+            _ => missing_kind_field(ast, self, "Operator"),
         })
     }
 
@@ -425,7 +440,7 @@ impl Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::PrefixUnaryExpression(d) => ids.node(ast, d.operand),
             NodeData::PostfixUnaryExpression(d) => ids.node(ast, d.operand),
-            _ => field_panic(ast, self, "Operand"),
+            _ => missing_field(ast, self, "Operand"),
         })
     }
 
@@ -435,7 +450,7 @@ impl Node {
     pub fn equals_greater_than_token(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ArrowFunction(d) => ids.node(ast, d.equals_greater_than_token),
-            _ => field_panic(ast, self, "EqualsGreaterThanToken"),
+            _ => missing_field(ast, self, "EqualsGreaterThanToken"),
         })
     }
 
@@ -445,7 +460,7 @@ impl Node {
     pub fn when_true(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ConditionalExpression(d) => ids.node(ast, d.when_true),
-            _ => field_panic(ast, self, "WhenTrue"),
+            _ => missing_field(ast, self, "WhenTrue"),
         })
     }
 
@@ -455,7 +470,7 @@ impl Node {
     pub fn colon_token(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ConditionalExpression(d) => ids.node(ast, d.colon_token),
-            _ => field_panic(ast, self, "ColonToken"),
+            _ => missing_field(ast, self, "ColonToken"),
         })
     }
 
@@ -465,7 +480,7 @@ impl Node {
     pub fn when_false(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ConditionalExpression(d) => ids.node(ast, d.when_false),
-            _ => field_panic(ast, self, "WhenFalse"),
+            _ => missing_field(ast, self, "WhenFalse"),
         })
     }
 
@@ -475,7 +490,7 @@ impl Node {
     pub fn argument_expression(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ElementAccessExpression(d) => ids.node(ast, d.argument_expression),
-            _ => field_panic(ast, self, "ArgumentExpression"),
+            _ => missing_field(ast, self, "ArgumentExpression"),
         })
     }
 
@@ -485,7 +500,7 @@ impl Node {
     pub fn keyword_token(self, ast: &Ast) -> SyntaxKind {
         with_data!(ast, self, |d| match d {
             NodeData::MetaProperty(d) => d.keyword_token,
-            _ => field_panic(ast, self, "KeywordToken"),
+            _ => missing_kind_field(ast, self, "KeywordToken"),
         })
     }
 
@@ -496,7 +511,7 @@ impl Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TemplateExpression(d) => ids.node(ast, d.head),
             NodeData::TemplateLiteralTypeNode(d) => ids.node(ast, d.head),
-            _ => field_panic(ast, self, "Head"),
+            _ => missing_field(ast, self, "Head"),
         })
     }
 
@@ -509,7 +524,7 @@ impl Node {
             NodeData::TemplateLiteralTypeNode(d) => Some(Some(AnyList::Nodes(&d.template_spans))),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(ast, self, "TemplateSpans"))
+        .unwrap_or_else(|| missing_field(ast, self, "TemplateSpans"))
     }
 
     // Go: ast/ast_generated.go:4590 Literal
@@ -520,7 +535,7 @@ impl Node {
             NodeData::TemplateSpan(d) => ids.node(ast, d.literal),
             NodeData::LiteralTypeNode(d) => ids.node(ast, d.literal),
             NodeData::TemplateLiteralTypeSpan(d) => ids.node(ast, d.literal),
-            _ => field_panic(ast, self, "Literal"),
+            _ => missing_field(ast, self, "Literal"),
         })
     }
 
@@ -530,7 +545,7 @@ impl Node {
     pub fn tag(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TaggedTemplateExpression(d) => ids.node(ast, d.tag),
-            _ => field_panic(ast, self, "Tag"),
+            _ => missing_field(ast, self, "Tag"),
         })
     }
 
@@ -540,7 +555,7 @@ impl Node {
     pub fn template(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TaggedTemplateExpression(d) => ids.node(ast, d.template),
-            _ => field_panic(ast, self, "Template"),
+            _ => missing_field(ast, self, "Template"),
         })
     }
 
@@ -550,7 +565,7 @@ impl Node {
     pub fn equals_token(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ShorthandPropertyAssignment(d) => ids.opt(ast, d.equals_token),
-            _ => field_panic(ast, self, "EqualsToken"),
+            _ => missing_field(ast, self, "EqualsToken"),
         })
     }
 
@@ -562,7 +577,7 @@ impl Node {
             NodeData::ShorthandPropertyAssignment(d) => {
                 ids.opt(ast, d.object_assignment_initializer)
             }
-            _ => field_panic(ast, self, "ObjectAssignmentInitializer"),
+            _ => missing_field(ast, self, "ObjectAssignmentInitializer"),
         })
     }
 
@@ -572,7 +587,7 @@ impl Node {
     pub fn check_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ConditionalTypeNode(d) => ids.node(ast, d.check_type),
-            _ => field_panic(ast, self, "CheckType"),
+            _ => missing_field(ast, self, "CheckType"),
         })
     }
 
@@ -582,7 +597,7 @@ impl Node {
     pub fn extends_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ConditionalTypeNode(d) => ids.node(ast, d.extends_type),
-            _ => field_panic(ast, self, "ExtendsType"),
+            _ => missing_field(ast, self, "ExtendsType"),
         })
     }
 
@@ -592,7 +607,7 @@ impl Node {
     pub fn true_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ConditionalTypeNode(d) => ids.node(ast, d.true_type),
-            _ => field_panic(ast, self, "TrueType"),
+            _ => missing_field(ast, self, "TrueType"),
         })
     }
 
@@ -602,7 +617,7 @@ impl Node {
     pub fn false_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ConditionalTypeNode(d) => ids.node(ast, d.false_type),
-            _ => field_panic(ast, self, "FalseType"),
+            _ => missing_field(ast, self, "FalseType"),
         })
     }
 
@@ -613,7 +628,7 @@ impl Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::InferTypeNode(d) => ids.node(ast, d.type_parameter),
             NodeData::MappedTypeNode(d) => ids.node(ast, d.type_parameter),
-            _ => field_panic(ast, self, "TypeParameter"),
+            _ => missing_field(ast, self, "TypeParameter"),
         })
     }
 
@@ -623,7 +638,7 @@ impl Node {
     pub fn element_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ArrayTypeNode(d) => ids.node(ast, d.element_type),
-            _ => field_panic(ast, self, "ElementType"),
+            _ => missing_field(ast, self, "ElementType"),
         })
     }
 
@@ -633,7 +648,7 @@ impl Node {
     pub fn object_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::IndexedAccessTypeNode(d) => ids.node(ast, d.object_type),
-            _ => field_panic(ast, self, "ObjectType"),
+            _ => missing_field(ast, self, "ObjectType"),
         })
     }
 
@@ -643,7 +658,7 @@ impl Node {
     pub fn index_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::IndexedAccessTypeNode(d) => ids.node(ast, d.index_type),
-            _ => field_panic(ast, self, "IndexType"),
+            _ => missing_field(ast, self, "IndexType"),
         })
     }
 
@@ -652,20 +667,22 @@ impl Node {
     // PERF: C2 (a hand edit; keep it when this file is made again). A tier 0
     // store TypeReference reads the child from the store column
     // (`frozen_store_child`), as `Node::name` does. Other kinds take the
-    // data path, which panics like Go.
+    // data path, which latches like `missing_field`.
     #[must_use]
     pub fn type_name(self, ast: &Ast) -> Node {
         if let Some(type_name) = frozen_store_child(ast, self, StoreChild::TypeName) {
-            debug_assert!(
-                with_data!(ast, self, |d| matches!(d, NodeData::TypeReferenceNode(d)
-                    if Node::new(ast, self.file_index(), d.type_name) == type_name)),
-                "C2 type name column"
+            ast.debug_ensure(
+                || {
+                    with_data!(ast, self, |d| matches!(d, NodeData::TypeReferenceNode(d)
+                    if Node::new(ast, self.file_index(), d.type_name) == type_name))
+                },
+                "C2 type name column",
             );
             return type_name;
         }
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TypeReferenceNode(d) => ids.node(ast, d.type_name),
-            _ => field_panic(ast, self, "TypeName"),
+            _ => missing_field(ast, self, "TypeName"),
         })
     }
 
@@ -675,7 +692,7 @@ impl Node {
     pub fn asserts_modifier(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TypePredicateNode(d) => ids.opt(ast, d.asserts_modifier),
-            _ => field_panic(ast, self, "AssertsModifier"),
+            _ => missing_field(ast, self, "AssertsModifier"),
         })
     }
 
@@ -685,7 +702,7 @@ impl Node {
     pub fn parameter_name(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TypePredicateNode(d) => ids.node(ast, d.parameter_name),
-            _ => field_panic(ast, self, "ParameterName"),
+            _ => missing_field(ast, self, "ParameterName"),
         })
     }
 
@@ -695,7 +712,7 @@ impl Node {
     pub fn value(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ImportAttribute(d) => ids.node(ast, d.value),
-            _ => field_panic(ast, self, "Value"),
+            _ => missing_field(ast, self, "Value"),
         })
     }
 
@@ -705,7 +722,7 @@ impl Node {
     pub fn expr_name(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TypeQueryNode(d) => ids.node(ast, d.expr_name),
-            _ => field_panic(ast, self, "ExprName"),
+            _ => missing_field(ast, self, "ExprName"),
         })
     }
 
@@ -715,7 +732,7 @@ impl Node {
     pub fn readonly_token(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::MappedTypeNode(d) => ids.opt(ast, d.readonly_token),
-            _ => field_panic(ast, self, "ReadonlyToken"),
+            _ => missing_field(ast, self, "ReadonlyToken"),
         })
     }
 
@@ -725,7 +742,7 @@ impl Node {
     pub fn name_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::MappedTypeNode(d) => ids.opt(ast, d.name_type),
-            _ => field_panic(ast, self, "NameType"),
+            _ => missing_field(ast, self, "NameType"),
         })
     }
 
@@ -735,7 +752,7 @@ impl Node {
     pub fn is_spread(self, ast: &Ast) -> bool {
         with_data!(ast, self, |d| match d {
             NodeData::SyntheticExpression(d) => d.is_spread,
-            _ => field_panic(ast, self, "IsSpread"),
+            _ => missing_field(ast, self, "IsSpread"),
         })
     }
 
@@ -745,7 +762,7 @@ impl Node {
     pub fn tuple_name_source(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::SyntheticExpression(d) => ids.opt(ast, d.tuple_name_source),
-            _ => field_panic(ast, self, "TupleNameSource"),
+            _ => missing_field(ast, self, "TupleNameSource"),
         })
     }
 
@@ -757,7 +774,7 @@ impl Node {
             NodeData::JsDoc(d) => Some(d.tags.as_ref().map(AnyList::Nodes)),
             _ => None,
         })
-        .unwrap_or_else(|| field_panic(ast, self, "Tags"))
+        .unwrap_or_else(|| missing_field(ast, self, "Tags"))
     }
 
     // Go: ast/ast_generated.go:7278 Constraint
@@ -767,7 +784,7 @@ impl Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::JsDocTemplateTag(d) => ids.node(ast, d.constraint),
             NodeData::TypeParameterDeclaration(d) => ids.opt(ast, d.constraint),
-            _ => field_panic(ast, self, "Constraint"),
+            _ => missing_field(ast, self, "Constraint"),
         })
     }
 
@@ -777,7 +794,7 @@ impl Node {
     pub fn name_expression(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::JsDocSeeTag(d) => ids.node(ast, d.name_expression),
-            _ => field_panic(ast, self, "NameExpression"),
+            _ => missing_field(ast, self, "NameExpression"),
         })
     }
 
@@ -787,7 +804,7 @@ impl Node {
     pub fn keyword(self, ast: &Ast) -> SyntaxKind {
         with_data!(ast, self, |d| match d {
             NodeData::ModuleDeclaration(d) => d.keyword,
-            _ => field_panic(ast, self, "Keyword"),
+            _ => missing_kind_field(ast, self, "Keyword"),
         })
     }
 
@@ -797,7 +814,7 @@ impl Node {
     pub fn module_reference(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ImportEqualsDeclaration(d) => ids.node(ast, d.module_reference),
-            _ => field_panic(ast, self, "ModuleReference"),
+            _ => missing_field(ast, self, "ModuleReference"),
         })
     }
 
@@ -807,7 +824,7 @@ impl Node {
     pub fn export_clause(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ExportDeclaration(d) => ids.opt(ast, d.export_clause),
-            _ => field_panic(ast, self, "ExportClause"),
+            _ => missing_field(ast, self, "ExportClause"),
         })
     }
 
@@ -817,7 +834,7 @@ impl Node {
     pub fn is_type_of(self, ast: &Ast) -> bool {
         with_data!(ast, self, |d| match d {
             NodeData::ImportTypeNode(d) => d.is_type_of,
-            _ => field_panic(ast, self, "IsTypeOf"),
+            _ => missing_field(ast, self, "IsTypeOf"),
         })
     }
 
@@ -827,7 +844,7 @@ impl Node {
     pub fn argument(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ImportTypeNode(d) => ids.node(ast, d.argument),
-            _ => field_panic(ast, self, "Argument"),
+            _ => missing_field(ast, self, "Argument"),
         })
     }
 
@@ -837,7 +854,7 @@ impl Node {
     pub fn qualifier(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ImportTypeNode(d) => ids.opt(ast, d.qualifier),
-            _ => field_panic(ast, self, "Qualifier"),
+            _ => missing_field(ast, self, "Qualifier"),
         })
     }
 
@@ -847,7 +864,7 @@ impl Node {
     pub fn phase_modifier(self, ast: &Ast) -> SyntaxKind {
         with_data!(ast, self, |d| match d {
             NodeData::ImportClause(d) => d.phase_modifier.unwrap_or(SyntaxKind::Unknown),
-            _ => field_panic(ast, self, "PhaseModifier"),
+            _ => missing_kind_field(ast, self, "PhaseModifier"),
         })
     }
 
@@ -857,7 +874,7 @@ impl Node {
     pub fn named_bindings(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::ImportClause(d) => ids.opt(ast, d.named_bindings),
-            _ => field_panic(ast, self, "NamedBindings"),
+            _ => missing_field(ast, self, "NamedBindings"),
         })
     }
 
@@ -867,7 +884,7 @@ impl Node {
     pub fn default_type(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::TypeParameterDeclaration(d) => ids.opt(ast, d.default_type),
-            _ => field_panic(ast, self, "DefaultType"),
+            _ => missing_field(ast, self, "DefaultType"),
         })
     }
 
@@ -877,7 +894,7 @@ impl Node {
     pub fn this_arg(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::SyntheticReferenceExpression(d) => ids.node(ast, d.this_arg),
-            _ => field_panic(ast, self, "ThisArg"),
+            _ => missing_field(ast, self, "ThisArg"),
         })
     }
 
@@ -892,7 +909,7 @@ impl Node {
                 .map_or_else(Vec::new, |tags| {
                     tags.iter().map(|&id| ids.node(ast, id)).collect()
                 }),
-            _ => field_panic(ast, self, "JSDocPropertyTags"),
+            _ => missing_field(ast, self, "JSDocPropertyTags"),
         })
     }
 
@@ -902,7 +919,7 @@ impl Node {
     pub fn is_array_type(self, ast: &Ast) -> bool {
         with_data!(ast, self, |d| match d {
             NodeData::JsDocTypeLiteral(d) => d.is_array_type,
-            _ => field_panic(ast, self, "IsArrayType"),
+            _ => missing_field(ast, self, "IsArrayType"),
         })
     }
 
@@ -912,7 +929,7 @@ impl Node {
     pub fn is_bracketed(self, ast: &Ast) -> bool {
         with_data!(ast, self, |d| match d {
             NodeData::JsDocParameterOrPropertyTag(d) => d.is_bracketed,
-            _ => field_panic(ast, self, "IsBracketed"),
+            _ => missing_field(ast, self, "IsBracketed"),
         })
     }
 
@@ -922,7 +939,7 @@ impl Node {
     pub fn is_name_first(self, ast: &Ast) -> bool {
         with_data!(ast, self, |d| match d {
             NodeData::JsDocParameterOrPropertyTag(d) => d.is_name_first,
-            _ => field_panic(ast, self, "IsNameFirst"),
+            _ => missing_field(ast, self, "IsNameFirst"),
         })
     }
 
@@ -932,7 +949,7 @@ impl Node {
     pub fn end_of_file_token(self, ast: &Ast) -> Node {
         with_child_ids!(ast, self, |d, ids| match d {
             NodeData::SourceFile(d) => ids.node(ast, d.end_of_file_token),
-            _ => field_panic(ast, self, "EndOfFileToken"),
+            _ => missing_field(ast, self, "EndOfFileToken"),
         })
     }
 }

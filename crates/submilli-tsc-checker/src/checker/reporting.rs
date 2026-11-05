@@ -75,7 +75,7 @@ impl<'a> Checker<'a> {
     pub fn add_diagnostic(&mut self, diagnostic: Diagnostic) -> Option<&mut Diagnostic> {
         // Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
         if self.serialization_level < MAX_SERIALIZATION_LEVEL {
-            return Some(self.diagnostics.add(self.ast, diagnostic));
+            return self.diagnostics.add(self.ast, diagnostic).ok();
         }
         None
     }
@@ -85,7 +85,7 @@ impl<'a> Checker<'a> {
     pub fn add_suggestion_diagnostic(&mut self, diagnostic: Diagnostic) -> Option<&mut Diagnostic> {
         // Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
         if self.serialization_level < MAX_SERIALIZATION_LEVEL {
-            return Some(self.suggestion_diagnostics.add(self.ast, diagnostic));
+            return self.suggestion_diagnostics.add(self.ast, diagnostic).ok();
         }
         None
     }
@@ -103,7 +103,10 @@ impl<'a> Checker<'a> {
         let diagnostic = new_diagnostic_for_node(self.ast, location, message, args);
         // Inlined `c.addDiagnostic`, so the discarded diagnostic can be returned.
         if self.serialization_level < MAX_SERIALIZATION_LEVEL {
-            return self.diagnostics.add(self.ast, diagnostic).clone();
+            return match self.diagnostics.add(self.ast, diagnostic) {
+                Ok(stored) => stored.clone(),
+                Err(unstored) => unstored,
+            };
         }
         diagnostic
     }
@@ -143,9 +146,16 @@ impl<'a> Checker<'a> {
             )
         });
         if self.serialization_level < MAX_SERIALIZATION_LEVEL {
-            let stored = self.diagnostics.add(self.ast, diagnostic);
-            stored.add_related_info(related);
-            return stored.clone();
+            return match self.diagnostics.add(self.ast, diagnostic) {
+                Ok(stored) => {
+                    stored.add_related_info(related);
+                    stored.clone()
+                }
+                Err(mut unstored) => {
+                    unstored.add_related_info(related);
+                    unstored
+                }
+            };
         }
         diagnostic.add_related_info(related);
         diagnostic
@@ -218,10 +228,10 @@ impl<'a> Checker<'a> {
         }
         // Inlined `c.addSuggestionDiagnostic`, so the discarded diagnostic can be returned.
         if self.serialization_level < MAX_SERIALIZATION_LEVEL {
-            return self
-                .suggestion_diagnostics
-                .add(self.ast, diagnostic)
-                .clone();
+            return match self.suggestion_diagnostics.add(self.ast, diagnostic) {
+                Ok(stored) => stored.clone(),
+                Err(unstored) => unstored,
+            };
         }
         diagnostic
     }

@@ -657,7 +657,7 @@ impl<'a> Checker<'a> {
         f: &mut FlowState<'a>,
         flow_node: &FlowNode,
     ) -> FlowType {
-        let data = flow_node.as_flow_switch_clause_data();
+        let data = flow_node.as_flow_switch_clause_data(self.ast);
         let expr = skip_parentheses(self.ast, data.switch_statement.expression(self.ast));
         let flow_type = self.get_type_at_flow_node(f, flow_node.antecedent);
         let mut t = flow_type.t;
@@ -723,7 +723,9 @@ impl<'a> Checker<'a> {
             let antecedent_node = self.flow_data(f, antecedent, &mut antecedent_node_guard);
             if bypass_flow.is_nil()
                 && antecedent_node.flags.intersects(FlowFlags::SWITCH_CLAUSE)
-                && antecedent_node.as_flow_switch_clause_data().is_empty()
+                && antecedent_node
+                    .as_flow_switch_clause_data(self.ast)
+                    .is_empty()
             {
                 // The antecedent is the bypass branch of a potentially exhaustive switch statement.
                 bypass_flow = antecedent;
@@ -764,7 +766,7 @@ impl<'a> Checker<'a> {
                 && !self.antecedent_types[antecedent_start..].contains(&flow_type.t)
                 && !self.is_exhaustive_switch_statement(
                     self.flow_ref(bypass_flow)
-                        .as_flow_switch_clause_data()
+                        .as_flow_switch_clause_data(self.ast)
                         .switch_statement,
                 )
             {

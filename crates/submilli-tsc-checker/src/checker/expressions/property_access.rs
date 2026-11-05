@@ -1307,9 +1307,9 @@ module.exports.k = k;
     #[test]
     fn control_flow_container_memo_keeps_only_stores_with_local_parents() {
         let ast = &Ast::for_tests();
-        let a = new_file_store(ast, "/cfcache_local/a.ts", "x;");
-        let b = new_file_store(ast, "/cfcache_local/b.ts", "y;");
-        let c = new_file_store(ast, "/cfcache_local/c.ts", "x;");
+        let a = new_file_store(ast, "/cfcache_local/a.ts", "x;").unwrap();
+        let b = new_file_store(ast, "/cfcache_local/b.ts", "y;").unwrap();
+        let c = new_file_store(ast, "/cfcache_local/c.ts", "x;").unwrap();
         let module_block_of_x = |file: usize| {
             let f = NodeFactory::for_file(ast, file);
             let x = f.new_identifier("x");
@@ -1326,7 +1326,7 @@ module.exports.k = k;
         for file in [a, b, c] {
             freeze_file_store(ast, file);
         }
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         let parents_local = |file| frozen_store_facts(ast, file).map(|facts| facts.parents_local);
         assert_eq!(parents_local(a), Some(false));
         assert_eq!(parents_local(c), Some(true));

@@ -47,12 +47,13 @@ pub struct OpaqueValue;
 pub struct NodeList(std::num::NonZeroU32);
 
 impl NodeList {
-    /// The list field of table entry `index`.
+    /// The list field of table entry `index`. `u32::MAX` names no entry of
+    /// any table, as `u32::MAX - 1` does, which it reads as.
     #[must_use]
     pub const fn new(index: u32) -> Self {
         match std::num::NonZeroU32::new(index.wrapping_add(1)) {
             Some(n) => Self(n),
-            None => panic!("list table index out of range"),
+            None => Self(std::num::NonZeroU32::MAX),
         }
     }
 

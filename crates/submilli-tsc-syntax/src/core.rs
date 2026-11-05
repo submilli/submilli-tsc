@@ -2100,6 +2100,12 @@ impl FileNodeBind {
         &self.extras[extra as usize - 1]
     }
 
+    /// `extra`, or `None` for an index that names no entry.
+    #[must_use]
+    pub fn get_extra(&self, extra: u32) -> Option<&NodeBindExtra> {
+        self.extras.get((extra as usize).checked_sub(1)?)
+    }
+
     /// The extras entries.
     #[must_use]
     pub fn extras(&self) -> &[NodeBindExtra] {
@@ -3082,7 +3088,9 @@ pub(crate) fn go_panic_text(f: impl FnOnce()) -> String {
 /// One loaded source file: one per file id. Its block in the `Ast`
 /// (`ast/store.rs`) owns it from `publish_file_stores` on; read it with
 /// `crate::ast::loaded_file`. Parser data is ready when the file is published. The
-/// binder fills the `OnceCell` fields once.
+/// binder fills the `OnceCell` fields once. The default value is no file
+/// (`ast::loaded_file` of an id that names none).
+#[derive(Default)]
 pub struct LoadedFile {
     /// The `SourceFile` node. Its nodes live in a node store (`ast::store`).
     pub root: Node,

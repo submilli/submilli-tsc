@@ -37,13 +37,27 @@ const BLOCK_ID_SIZE: u64 = 256;
 /// The cell of `id` (not 0): `BIG_ID` when it has none.
 #[inline]
 fn id_cell(id: u64) -> IdCell {
-    if id < u64::from(BLOCK_CELL) {
-        return id as IdCell;
+    if let Ok(cell) = IdCell::try_from(id)
+        && cell < BLOCK_CELL
+    {
+        return cell;
     }
-    match id.checked_sub(BLOCK_ID_OFFSET) {
-        Some(n) if n < u64::from(BIG_ID - BLOCK_CELL) => BLOCK_CELL | n as IdCell,
+    match id
+        .checked_sub(BLOCK_ID_OFFSET)
+        .and_then(|n| IdCell::try_from(n).ok())
+    {
+        Some(n) if n < BIG_ID - BLOCK_CELL => BLOCK_CELL | n,
         _ => BIG_ID,
     }
+}
+
+/// The id of a cell that is neither 0 nor `BIG_ID`: a global id below
+/// `BLOCK_CELL`, or `BLOCK_CELL | n` for the block id `BLOCK_ID_OFFSET + n`.
+// A block cell is `BLOCK_CELL | n`: no branch. The terms are below 2^31 and
+// at most `BLOCK_ID_OFFSET`, so the sum does not wrap.
+#[inline(always)]
+fn small_cell_id(cell: IdCell) -> u64 {
+    u64::from(cell & !BLOCK_CELL).wrapping_add(u64::from(cell >> 31).wrapping_mul(BLOCK_ID_OFFSET))
 }
 
 /// The id in `cell`, or None for an empty cell (`cell_id`).
@@ -55,9 +69,9 @@ fn known_cell_id<K: Eq + std::hash::Hash>(
 ) -> Option<u64> {
     match cell {
         0 => None,
-        BIG_ID => Some(big[&place]),
-        // A block cell is `BLOCK_CELL | n`: no branch.
-        id => Some(u64::from(id & !BLOCK_CELL) + (u64::from(id >> 31) * BLOCK_ID_OFFSET)),
+        // A `BIG_ID` cell is set with its entry (`cell_id`).
+        BIG_ID => big.get(&place).copied(),
+        id => Some(small_cell_id(id)),
     }
 }
 
@@ -79,9 +93,17 @@ fn cell_id<K: Eq + std::hash::Hash>(
             }
             id
         }
-        BIG_ID => big[&place],
-        // A block cell is `BLOCK_CELL | n`: no branch.
-        id => u64::from(id & !BLOCK_CELL) + (u64::from(id >> 31) * BLOCK_ID_OFFSET),
+        // A `BIG_ID` cell is set with its entry (the arm above). Without
+        // one, the id is given again, as a first request gives it.
+        BIG_ID => match big.get(&place) {
+            Some(&id) => id,
+            None => {
+                let id = give();
+                big.insert(place, id);
+                id
+            }
+        },
+        id => small_cell_id(id),
     }
 }
 
@@ -108,13 +130,10 @@ impl BinderSymbolIds {
     // a dense `Vec`; a new chunk is out of line.
     #[inline(always)]
     fn id(&mut self, index: usize, give: impl FnOnce() -> u64) -> u64 {
-        if let Some(Some(chunk)) = self.chunks.get_mut(index >> BINDER_ID_SHIFT) {
-            return cell_id(
-                &mut chunk[index & (BINDER_ID_CHUNK - 1)],
-                &mut self.big,
-                index,
-                give,
-            );
+        if let Some(Some(chunk)) = self.chunks.get_mut(index >> BINDER_ID_SHIFT)
+            && let Some(cell) = chunk.get_mut(index & (BINDER_ID_CHUNK - 1))
+        {
+            return cell_id(cell, &mut self.big, index, give);
         }
         self.id_in_new_chunk(index, give)
     }
@@ -125,7 +144,7 @@ impl BinderSymbolIds {
         let Some(Some(chunk)) = self.chunks.get(index >> BINDER_ID_SHIFT) else {
             return None;
         };
-        known_cell_id(chunk[index & (BINDER_ID_CHUNK - 1)], &self.big, index)
+        known_cell_id(*chunk.get(index & (BINDER_ID_CHUNK - 1))?, &self.big, index)
     }
 
     /// `id` when the chunk of `index` has no ids: makes the chunk.
@@ -134,15 +153,19 @@ impl BinderSymbolIds {
     fn id_in_new_chunk(&mut self, index: usize, give: impl FnOnce() -> u64) -> u64 {
         let chunk = index >> BINDER_ID_SHIFT;
         if chunk >= self.chunks.len() {
-            self.chunks.resize_with(chunk + 1, || None);
+            // An index of a symbol arena is far below `usize::MAX`.
+            self.chunks.resize_with(chunk.saturating_add(1), || None);
         }
-        let ids = self.chunks[chunk].insert(Box::new([0; BINDER_ID_CHUNK]));
-        cell_id(
-            &mut ids[index & (BINDER_ID_CHUNK - 1)],
-            &mut self.big,
-            index,
-            give,
-        )
+        let mut ids = Box::new([0; BINDER_ID_CHUNK]);
+        // `index & (BINDER_ID_CHUNK - 1)` is below `BINDER_ID_CHUNK`.
+        let id = match ids.get_mut(index & (BINDER_ID_CHUNK - 1)) {
+            Some(cell) => cell_id(cell, &mut self.big, index, give),
+            None => give(),
+        };
+        if let Some(entry) = self.chunks.get_mut(chunk) {
+            *entry = Some(ids);
+        }
+        id
     }
 }
 
@@ -180,9 +203,15 @@ impl OwnSymbolIds {
     #[cold]
     #[inline(never)]
     fn id_past_end(&mut self, place: usize, give: impl FnOnce() -> u64) -> u64 {
-        let len = (place + 1).max(self.ids.len() * 2).max(BINDER_ID_CHUNK);
+        let len = place
+            .saturating_add(1)
+            .max(self.ids.len().saturating_mul(2))
+            .max(BINDER_ID_CHUNK);
         self.ids.resize(len, 0);
-        cell_id(&mut self.ids[place], &mut self.big, place, give)
+        match self.ids.get_mut(place) {
+            Some(cell) => cell_id(cell, &mut self.big, place, give),
+            None => give(),
+        }
     }
 }
 
@@ -212,16 +241,22 @@ pub fn get_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
 }
 
 /// The id of `symbol` when it has one.
-// PERF: `borrow_mut`, as the give path: a shared `borrow` takes 3 more
-// instructions.
+// PERF: `try_borrow_mut`, as the give path: a shared borrow takes 3 more
+// instructions. No borrow is held across a read or a give, so the borrows
+// succeed; a failed one gives `None`.
 #[inline(always)]
 fn known_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> Option<u64> {
     match symbols.id_slot(symbol) {
         IdSlot::Binder(index) => symbols
             .binder_symbol_ids()
-            .borrow_mut()
+            .try_borrow_mut()
+            .ok()?
             .known(index as usize),
-        IdSlot::Own(place) => symbols.own_symbol_ids().borrow_mut().known(place as usize),
+        IdSlot::Own(place) => symbols
+            .own_symbol_ids()
+            .try_borrow_mut()
+            .ok()?
+            .known(place as usize),
     }
 }
 
@@ -234,17 +269,19 @@ fn give_symbol_id(symbols: &SymbolArena, symbol: SymbolId) -> u64 {
 }
 
 /// The id of `symbol`, assigned now by `give` when it has none.
+/// A table that another access holds (none does: `give` reads only the id
+/// counters) gives a new id, as a first request does.
 #[inline(always)]
 fn symbol_id_or(symbols: &SymbolArena, symbol: SymbolId, give: impl FnOnce() -> u64) -> u64 {
     match symbols.id_slot(symbol) {
-        IdSlot::Binder(index) => symbols
-            .binder_symbol_ids()
-            .borrow_mut()
-            .id(index as usize, give),
-        IdSlot::Own(place) => symbols
-            .own_symbol_ids()
-            .borrow_mut()
-            .id(place as usize, give),
+        IdSlot::Binder(index) => match symbols.binder_symbol_ids().try_borrow_mut() {
+            Ok(mut ids) => ids.id(index as usize, give),
+            Err(_) => give(),
+        },
+        IdSlot::Own(place) => match symbols.own_symbol_ids().try_borrow_mut() {
+            Ok(mut ids) => ids.id(place as usize, give),
+            Err(_) => give(),
+        },
     }
 }
 
@@ -279,14 +316,23 @@ impl SymbolIdGenerator {
         let mut next = self.next.get();
         if next == self.end.get() {
             next = symbols.next_symbol_block(BLOCK_ID_SIZE);
-            self.end.set(next + BLOCK_ID_SIZE);
+            self.end.set(next.saturating_add(BLOCK_ID_SIZE));
         }
-        self.next.set(next + 1);
-        BLOCK_ID_OFFSET + next
+        // A program's block ids end far below 2^48.
+        self.next.set(next.saturating_add(1));
+        BLOCK_ID_OFFSET.saturating_add(next)
     }
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod symbol_id_tests {
     use super::*;
 
@@ -425,6 +471,14 @@ mod symbol_id_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod node_id_tests {
     use super::*;
 

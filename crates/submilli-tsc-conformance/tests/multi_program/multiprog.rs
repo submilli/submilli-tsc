@@ -19,7 +19,6 @@
 //! Exit codes: 0 when every check passes, 1 when one fails (a panic, see
 //! `drivers`), 2 for a usage error. The reports are `report::report`.
 
-use std::panic::catch_unwind;
 use std::path::Path;
 
 use std::fmt::Write as _;
@@ -125,17 +124,19 @@ fn pair(
     write(&out.join("b.status"), b_report.1.to_string().as_bytes());
 
     // 8. B works after A is dropped.
+    expect_published_write_fails(&a, &changed_name);
     drop(a_pool);
     drop(a);
     expect_same(out, "b.again.txt", &b_report, &report(&mut b_pool));
+    expect_published_write_fails(&b, &changed_name);
 
     // 9.
     drop(restore);
     let _ = writeln!(stdout, "pair: pass");
 }
 
-/// Step 5 of `pair`: each program counts its file ids from 0, both have the
-/// changed file and keep their text, and published nodes are read-only.
+/// Step 5 of `pair`: each program counts its file ids from 0, and both have
+/// the changed file and keep their text.
 fn check_files(a: &Program, b: &Program, changed: &str, old_text: &str, new_text: &str) {
     let a_order = source_file_order(a);
     let b_order = source_file_order(b);
@@ -159,13 +160,6 @@ fn check_files(a: &Program, b: &Program, changed: &str, old_text: &str, new_text
         file_store_text(b.ast(), b_changed) == new_text,
         "file {b_changed} (B) does not have the new text"
     );
-    for (program, id) in [(a, a_changed), (b, b_changed)] {
-        let ast = program.ast();
-        assert!(
-            published_write_panics(ast, loaded_file(ast, id).root),
-            "set_store_node_parent on a node of published file {id} did not panic"
-        );
-    }
 }
 
 /// The id of the file of `p` named `file_name`.
@@ -184,21 +178,20 @@ fn absolute_file_name(path: &str) -> String {
     resolve_path(&normalize_path(&cwd.to_string_lossy()), &[path])
 }
 
-/// True when `set_store_node_parent` on `node` panics because its file is
-/// published. The expected panic is not printed.
-fn published_write_panics(ast: &Ast, node: Node) -> bool {
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        set_store_node_parent(ast, node, Node::NIL);
-    }));
-    std::panic::set_hook(hook);
-    let Err(payload) = result else {
-        return false;
-    };
-    payload
-        .downcast_ref::<String>()
-        .is_some_and(|message| message.contains("published"))
+/// Published nodes are read-only: a write to a node of the changed file of
+/// `p` latches an internal error naming the published file. Runs after the
+/// last report of `p`, which the latched error would change.
+fn expect_published_write_fails(p: &Program, changed: &str) {
+    let ast = p.ast();
+    let id = file_id(p, changed);
+    let before = take_failures(ast);
+    assert!(before.is_empty(), "failures before the write: {before:?}");
+    set_store_node_parent(ast, loaded_file(ast, id).root, Node::NIL);
+    let failures = take_failures(ast);
+    assert!(
+        failures.iter().any(|message| message.contains("published")),
+        "set_store_node_parent on a node of published file {id} did not fail: {failures:?}"
+    );
 }
 
 /// Panics when a later report of a program differs from its first one. The

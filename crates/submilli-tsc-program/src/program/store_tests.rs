@@ -201,7 +201,7 @@ fn a_factory_node_keeps_its_lazy_js_doc_in_the_caches() {
 fn a_parse_after_the_publish_takes_the_next_id() {
     let program = program_of("const x = 1;\n");
     let ast = program.ast();
-    let late = new_file_store(ast, "/late.ts", "");
+    let late = new_file_store(ast, "/late.ts", "").unwrap();
     assert_eq!(late, 1, "the id after the published file");
     let name = NodeFactory::for_file(ast, late).new_identifier("late");
     freeze_file_store(ast, late);

@@ -3,33 +3,53 @@
 use crate::prelude::*;
 
 // PORT: Go `getTextOfNode func(*Node) string` may be nil, so it is an Option.
+// PORT: Go recurses on the left of each `.`; a parser makes `a.b.c...` chains
+// in a loop, so the depth follows the text. Here a work stack keeps Go's
+// order: the whole left side, then ".", then the right side. Go panics on
+// another kind; here that latches an internal error and gives "".
 // Go: ast/utilities.go:2238 EntityNameToString
 pub fn entity_name_to_string(
     ast: &Ast,
     name: Node,
     get_text_of_node: Option<&dyn Fn(Node) -> String>,
 ) -> String {
-    match name.kind(ast) {
-        SyntaxKind::ThisKeyword => {
-            return "this".to_string();
-        }
-        SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier => match get_text_of_node {
-            Some(f) if !node_is_synthesized(ast, name) => return f(name),
-            _ => return name.text(ast).to_string(),
-        },
-        SyntaxKind::QualifiedName => {
-            return entity_name_to_string(ast, name.left(ast), get_text_of_node)
-                + "."
-                + &entity_name_to_string(ast, name.right(ast), get_text_of_node);
-        }
-        SyntaxKind::PropertyAccessExpression => {
-            return entity_name_to_string(ast, name.expression(ast), get_text_of_node)
-                + "."
-                + &entity_name_to_string(ast, name.name(ast), get_text_of_node);
-        }
-        _ => {}
+    /// A step of the walk: a name to write, or the "." between two.
+    enum Step {
+        Name(Node),
+        Dot,
     }
-    panic!("Unhandled case in EntityNameToString")
+    let mut text = String::new();
+    let mut steps = vec![Step::Name(name)];
+    while let Some(step) = steps.pop() {
+        let name = match step {
+            Step::Dot => {
+                text.push('.');
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let (left, right) = match name.kind(ast) {
+            SyntaxKind::ThisKeyword => {
+                text.push_str("this");
+                continue;
+            }
+            SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier => {
+                match get_text_of_node {
+                    Some(f) if !node_is_synthesized(ast, name) => text.push_str(&f(name)),
+                    _ => text.push_str(name.text(ast)),
+                }
+                continue;
+            }
+            SyntaxKind::QualifiedName => (name.left(ast), name.right(ast)),
+            SyntaxKind::PropertyAccessExpression => (name.expression(ast), name.name(ast)),
+            _ => {
+                ast.fail("Unhandled case in EntityNameToString");
+                return String::new();
+            }
+        };
+        steps.extend([Step::Name(right), Step::Dot, Step::Name(left)]);
+    }
+    text
 }
 
 // Go: ast/utilities.go:2257 GetTextOfPropertyName

@@ -18,34 +18,39 @@ use crate::prelude::*;
 // symbol is passed in. The result is the SourceFile node (`Node::NIL` for
 // Go nil).
 #[must_use]
+// PORT: each Go `debug.Assert` that fails latches an internal error and
+// gives nil, as Go stops there.
 pub fn get_source_file_of_symbol(ast: &Ast, symbols: &SymbolArena, symbol: SymbolId) -> Node {
-    go_assert!(symbol.is_some(), "Expected a symbol");
+    if symbol.is_nil() {
+        ast.fail("Expected a symbol");
+        return Node::NIL;
+    }
     let mut s = symbols.sym(symbol);
     if s.flags.intersects(SymbolFlags::TRANSIENT) {
         return Node::NIL;
     }
     if s.declarations.is_empty() {
         // A class's implicit prototype has no declaration of its own.
-        go_assert!(
-            s.flags.intersects(SymbolFlags::PROTOTYPE),
-            "File-bound symbol has no declarations"
-        );
-        go_assert!(
-            s.parent.is_some() && symbols.sym(s.parent).flags.intersects(SymbolFlags::CLASS),
-            "Prototype has no declaring class"
-        );
+        if !s.flags.intersects(SymbolFlags::PROTOTYPE) {
+            ast.fail("File-bound symbol has no declarations");
+            return Node::NIL;
+        }
+        if !(s.parent.is_some() && symbols.sym(s.parent).flags.intersects(SymbolFlags::CLASS)) {
+            ast.fail("Prototype has no declaring class");
+            return Node::NIL;
+        }
         s = symbols.sym(s.parent);
-        go_assert!(
-            !s.flags.intersects(SymbolFlags::TRANSIENT),
-            "Prototype parent is not file-bound"
-        );
-        go_assert!(
-            !s.declarations.is_empty(),
-            "Prototype parent has no declarations"
-        );
+        if s.flags.intersects(SymbolFlags::TRANSIENT) {
+            ast.fail("Prototype parent is not file-bound");
+            return Node::NIL;
+        }
     }
-    let file = get_source_file_of_node(ast, s.declarations[0]);
-    go_assert!(file.is_some(), "File-bound declaration has no source file");
+    let Some(&declaration) = s.declarations.first() else {
+        ast.fail("Prototype parent has no declarations");
+        return Node::NIL;
+    };
+    let file = get_source_file_of_node(ast, declaration);
+    ast.ensure(file.is_some(), "File-bound declaration has no source file");
     file
 }
 
@@ -143,12 +148,14 @@ pub fn escape_all_internal_symbol_names(name: &str) -> String {
     let mut i = 0usize;
     while i < name.len() {
         let (unit, size) = unit_at(name, i);
+        // A unit is at least one byte and ends on a char boundary.
+        let next = i.saturating_add(size.max(1));
         if unit == TextUnit::InvalidByte(0xFE) {
             out.push_str("__");
         } else {
-            out.push_str(&name[i..i + size]);
+            out.push_str(name.get(i..next).unwrap_or_default());
         }
-        i += size;
+        i = next;
     }
     out
 }
@@ -227,9 +234,10 @@ impl Diagnostic {
     }
 
     // Go: ast/diagnostic.go:61 Len
+    /// Saturates as `TextRange::len` does.
     #[must_use]
     pub fn len(&self) -> i32 {
-        self.end - self.pos
+        self.end.saturating_sub(self.pos)
     }
 
     // Go: ast/diagnostic.go:62 Loc
@@ -396,7 +404,10 @@ impl Diagnostic {
         if !self.message_text.is_empty() {
             return self.message_text.clone();
         }
+        // A placeholder past the arguments (Go panics): the message text, for
+        // this debugging string.
         format_message(self.message, &self.message_args)
+            .unwrap_or_else(|| self.message.text().to_string())
     }
 }
 
@@ -423,9 +434,13 @@ pub fn is_nil_message(message: &'static crate::diagnostics::Message) -> bool {
 
 // Go: diagnostics/diagnostics.go:129 Format
 // PORT: also Go `diagnostics.Localize` with the default locale; the port has
-// only the English messages. `Message::format` replaces the placeholders,
-// and Go panics on a bad placeholder.
-pub fn format_message(message: &'static crate::diagnostics::Message, args: &[String]) -> String {
+// only the English messages. `Message::format` replaces the placeholders.
+// Go panics on a bad placeholder (one past the arguments); here that is
+// `None`.
+pub fn format_message(
+    message: &'static crate::diagnostics::Message,
+    args: &[String],
+) -> Option<String> {
     // Replace invalid UTF-8 with Unicode replacement character
     // PORT: each arg is the port form of a Go string (see
     // `scanner_util::UNIT_MARKER`), so only an arg with a marker can
@@ -440,10 +455,7 @@ pub fn format_message(message: &'static crate::diagnostics::Message, args: &[Str
     } else {
         args
     };
-    match message.format(args) {
-        Ok(text) => text,
-        Err(_) => crate::core::go_panic("Invalid formatting placeholder".to_string()),
-    }
+    message.format(args).ok()
 }
 
 // Go: ast/diagnostic.go:218 NewDiagnostic
@@ -458,7 +470,7 @@ pub fn new_diagnostic(
         file,
         pos: loc.pos(),
         end: loc.end(),
-        code: message.code() as i32,
+        code: message.code().cast_signed(),
         category: message.category(),
         source: String::new(),
         message,
@@ -564,10 +576,21 @@ impl DiagnosticsCollection {
     // Go: ast/diagnostic.go:269 Add
     // #4825: returns the stored diagnostic: an equal one that is already
     // stored, or `diagnostic`.
-    pub fn add(&mut self, ast: &Ast, diagnostic: Diagnostic) -> &mut Diagnostic {
+    /// # Errors
+    ///
+    /// `diagnostic`, unstored, with an internal error latched, when the
+    /// equal diagnostic that the index names is not stored.
+    pub fn add(
+        &mut self,
+        ast: &Ast,
+        diagnostic: Diagnostic,
+    ) -> Result<&mut Diagnostic, Diagnostic> {
         let key = get_diagnostic_location_key(ast, &diagnostic);
         if let Some(existing) = self.find_equal(ast, key, &diagnostic) {
-            return &mut self.diagnostics[existing];
+            return self.diagnostics.get_mut(existing).ok_or_else(|| {
+                ast.fail("a diagnostic index names no stored diagnostic");
+                diagnostic
+            });
         }
         let id = self.diagnostics.len();
         match self.diagnostic_index.entry(key) {
@@ -579,7 +602,7 @@ impl DiagnosticsCollection {
             }
         }
 
-        self.count += 1;
+        self.count = self.count.saturating_add(1);
 
         if diagnostic.file().is_some() {
             // The key path is the file name (`get_diagnostic_path_name`).
@@ -590,8 +613,7 @@ impl DiagnosticsCollection {
             self.non_file_diagnostics.push(id);
             self.non_file_diagnostics_sorted = false;
         }
-        self.diagnostics.push(diagnostic);
-        &mut self.diagnostics[id]
+        Ok(self.diagnostics.push_mut(diagnostic))
     }
 
     // The equal-diagnostic search at the start of Go `Add` (#4825).
@@ -604,17 +626,20 @@ impl DiagnosticsCollection {
         diagnostic: &Diagnostic,
     ) -> Option<usize> {
         let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
+        let equal = |id: usize| {
+            self.diagnostics
+                .get(id)
+                .is_some_and(|stored| equal_diagnostics_by(stored, diagnostic, &path))
+        };
         let existing = *self.diagnostic_index.get(&key)?;
-        if equal_diagnostics_by(&self.diagnostics[existing], diagnostic, &path) {
+        if equal(existing) {
             return Some(existing);
         }
         self.diagnostic_collisions
             .get(&key)?
             .iter()
             .copied()
-            .find(|&collision| {
-                equal_diagnostics_by(&self.diagnostics[collision], diagnostic, &path)
-            })
+            .find(|&collision| equal(collision))
     }
 
     // Go: ast/diagnostic.go:330 Lookup
@@ -628,22 +653,29 @@ impl DiagnosticsCollection {
             self.get_global_diagnostics_locked(ast)
         };
         let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
+        // An id of the lists names a stored diagnostic (`add`).
+        let compare = |id: usize| {
+            self.diagnostics.get(id).map_or(0, |stored| {
+                compare_diagnostics_by(stored, diagnostic, &path)
+            })
+        };
         // Go slices.BinarySearchFunc: the first index where cmp >= 0.
-        let i = diagnostics.partition_point(|&d| {
-            compare_diagnostics_by(&self.diagnostics[d], diagnostic, &path) < 0
-        });
-        if i < diagnostics.len()
-            && compare_diagnostics_by(&self.diagnostics[diagnostics[i]], diagnostic, &path) == 0
-        {
-            return Some(&mut self.diagnostics[diagnostics[i]]);
-        }
-        None
+        let i = diagnostics.partition_point(|&d| compare(d) < 0);
+        let found = diagnostics.get(i).copied().filter(|&id| compare(id) == 0)?;
+        self.diagnostics.get_mut(found)
     }
 
     // Go: ast/diagnostic.go:346 GetGlobalDiagnostics
     pub fn get_global_diagnostics(&mut self, ast: &Ast) -> Vec<Diagnostic> {
         let ids = self.get_global_diagnostics_locked(ast);
-        ids.iter().map(|&id| self.diagnostics[id].clone()).collect()
+        self.stored(&ids)
+    }
+
+    /// The stored diagnostics of `ids`, in order.
+    fn stored(&self, ids: &[usize]) -> Vec<Diagnostic> {
+        ids.iter()
+            .filter_map(|&id| self.diagnostics.get(id).cloned())
+            .collect()
     }
 
     // Go: ast/diagnostic.go:353 getGlobalDiagnosticsLocked
@@ -667,7 +699,7 @@ impl DiagnosticsCollection {
     /// `file_names`).
     pub fn get_diagnostics_for_file_name(&mut self, ast: &Ast, name: Name) -> Vec<Diagnostic> {
         let ids = self.get_diagnostics_for_file_locked(ast, name);
-        ids.iter().map(|&id| self.diagnostics[id].clone()).collect()
+        self.stored(&ids)
     }
 
     /// The names of the files that have diagnostics (Go `fileDiagnostics`
@@ -696,11 +728,12 @@ impl DiagnosticsCollection {
     // Go: ast/diagnostic.go:377 GetDiagnostics
     #[must_use]
     pub fn get_diagnostics(&self, ast: &Ast) -> Vec<Diagnostic> {
-        let mut diagnostics: Vec<Diagnostic> = Vec::with_capacity(self.count as usize);
+        let mut diagnostics: Vec<Diagnostic> =
+            Vec::with_capacity(usize::try_from(self.count).unwrap_or_default());
         let lists =
             std::iter::once(&self.non_file_diagnostics).chain(self.file_diagnostics.values());
         for ids in lists {
-            diagnostics.extend(ids.iter().map(|&id| self.diagnostics[id].clone()));
+            diagnostics.extend(self.stored(ids));
         }
         // Go: ast/diagnostic.go:386 slices.SortFunc(diagnostics, CompareDiagnostics)
         let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
@@ -715,8 +748,12 @@ impl DiagnosticsCollection {
 // positions in `diagnostics`.
 fn sort_diagnostic_ids(ast: &Ast, ids: &mut [usize], diagnostics: &[Diagnostic]) {
     let path = |d: &Diagnostic| get_diagnostic_path(ast, d);
+    // An id of the lists names a stored diagnostic (`add`).
     crate::gostd::slices::sort_stable_func(ids, |&a, &b| {
-        compare_diagnostics_by(&diagnostics[a], &diagnostics[b], &path)
+        match (diagnostics.get(a), diagnostics.get(b)) {
+            (Some(a), Some(b)) => compare_diagnostics_by(a, b, &path),
+            _ => 0,
+        }
     });
 }
 
@@ -866,12 +903,12 @@ fn ordering_to_int(ordering: std::cmp::Ordering) -> i32 {
 
 // Go: ast/diagnostic.go:438 compareMessageChainSize
 fn compare_message_chain_size(c1: &[Diagnostic], c2: &[Diagnostic]) -> i32 {
-    let mut c = c2.len() as i32 - c1.len() as i32;
+    let mut c = len_difference(c2.len(), c1.len());
     if c != 0 {
         return c;
     }
-    for i in 0..c1.len() {
-        c = compare_message_chain_size(c1[i].message_chain(), c2[i].message_chain());
+    for (d1, d2) in c1.iter().zip(c2) {
+        c = compare_message_chain_size(d1.message_chain(), d2.message_chain());
         if c != 0 {
             return c;
         }
@@ -879,20 +916,30 @@ fn compare_message_chain_size(c1: &[Diagnostic], c2: &[Diagnostic]) -> i32 {
     0
 }
 
+/// Go `len(a) - len(b)` as an `int`: the difference, which fits for the
+/// lengths of a program's chains and lists (`i32` saturates otherwise, with
+/// Go's sign).
+fn len_difference(a: usize, b: usize) -> i32 {
+    let len = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    len(a).saturating_sub(len(b))
+}
+
 // Go: ast/diagnostic.go:452 compareMessageChainContent
+// PORT: Go indexes `c2[i]` for each `i` of `c1`; the callers compared the
+// chain sizes first (`compare_message_chain_size`), so they are equal.
 fn compare_message_chain_content(c1: &[Diagnostic], c2: &[Diagnostic]) -> i32 {
-    for i in 0..c1.len() {
+    for (d1, d2) in c1.iter().zip(c2) {
         let mut c = ordering_to_int(compare_text_bytes_slices(
-            c1[i].message_args(),
-            c2[i].message_args(),
+            d1.message_args(),
+            d2.message_args(),
         ));
         if c != 0 {
             return c;
         }
         // PORT: Go checks `!= nil`; an empty chain recurses over nothing and
         // returns 0, so `!is_empty()` is equivalent.
-        if !c1[i].message_chain().is_empty() {
-            c = compare_message_chain_content(c1[i].message_chain(), c2[i].message_chain());
+        if !d1.message_chain().is_empty() {
+            c = compare_message_chain_content(d1.message_chain(), d2.message_chain());
             if c != 0 {
                 return c;
             }
@@ -908,12 +955,12 @@ fn compare_related_info<'p, P: Fn(&Diagnostic) -> &'p str>(
     r2: &[Diagnostic],
     path: &P,
 ) -> i32 {
-    let mut c = r2.len() as i32 - r1.len() as i32;
+    let mut c = len_difference(r2.len(), r1.len());
     if c != 0 {
         return c;
     }
-    for i in 0..r1.len() {
-        c = compare_diagnostics_by(&r1[i], &r2[i], path);
+    for (d1, d2) in r1.iter().zip(r2) {
+        c = compare_diagnostics_by(d1, d2, path);
         if c != 0 {
             return c;
         }
@@ -1241,7 +1288,10 @@ pub fn get_type_node_precedence(ast: &Ast, n: Node) -> TypePrecedence {
 // `Printer::emit_type_node` reads it once for this and its switch.
 #[must_use]
 pub fn type_node_precedence_of_kind(ast: &Ast, n: Node, kind: SyntaxKind) -> TypePrecedence {
-    debug_assert_eq!(kind, n.kind(ast));
+    ast.debug_ensure(
+        || kind == n.kind(ast),
+        "a type node precedence of another kind",
+    );
     match kind {
         SyntaxKind::ConditionalType => TypePrecedence::CONDITIONAL,
         SyntaxKind::JsDocOptionalType | SyntaxKind::JsDocVariadicType => TypePrecedence::JS_DOC,
@@ -1294,11 +1344,11 @@ pub fn type_node_precedence_of_kind(ast: &Ast, n: Node, kind: SyntaxKind) -> Typ
         // These occur in pseudo-types like `f<T>.C`, where `f` is a generic function and `C` is a local type
         | SyntaxKind::PropertyAccessExpression
         | SyntaxKind::ExpressionWithTypeArguments => TypePrecedence::NON_ARRAY,
-        // Go `%v` of a Kind is `Kind.String()`.
-        kind => panic!(
-            "unhandled TypeNode: {}",
-            crate::debug::kind_string(kind)
-        ),
+        // Go panics; `%v` of a Kind is `Kind.String()`.
+        kind => {
+            ast.fail(format!("unhandled TypeNode: {}", crate::debug::kind_string(kind)));
+            TypePrecedence::NON_ARRAY
+        }
     }
 }
 
@@ -1359,28 +1409,44 @@ pub struct FlowReduceLabelData {
 }
 
 impl FlowNode {
-    /// Go `flow.Node.AsFlowSwitchClauseData()`.
-    pub fn as_flow_switch_clause_data(&self) -> FlowSwitchClauseData {
-        assert!(
-            self.flags.intersects(FlowFlags::SWITCH_CLAUSE),
-            "not a switch clause flow node"
-        );
-        FlowSwitchClauseData {
-            switch_statement: self.node,
-            clause_start: self.antecedents[0].0 as u32 as i32,
-            clause_end: self.antecedents[1].0 as u32 as i32,
+    /// Go `flow.Node.AsFlowSwitchClauseData()`: the switch statement and the
+    /// clause range in the first two antecedent words. Go's type assertion
+    /// panics on another flow node; here that is the empty data, with an
+    /// internal error latched.
+    pub fn as_flow_switch_clause_data(&self, ast: &Ast) -> FlowSwitchClauseData {
+        let word = |flow: FlowNodeId| {
+            let [b0, b1, b2, b3, ..] = flow.0.to_le_bytes();
+            u32::from_le_bytes([b0, b1, b2, b3]).cast_signed()
+        };
+        match self.antecedents.as_slice() {
+            [start, end, ..] if self.flags.intersects(FlowFlags::SWITCH_CLAUSE) => {
+                FlowSwitchClauseData {
+                    switch_statement: self.node,
+                    clause_start: word(*start),
+                    clause_end: word(*end),
+                }
+            }
+            _ => {
+                ast.fail("not a switch clause flow node");
+                FlowSwitchClauseData::default()
+            }
         }
     }
 
-    /// Go `flow.Node.AsFlowReduceLabelData()`.
-    pub fn as_flow_reduce_label_data(&self) -> FlowReduceLabelData {
-        assert!(
-            self.flags.intersects(FlowFlags::REDUCE_LABEL),
-            "not a reduce label flow node"
-        );
-        FlowReduceLabelData {
-            target: self.antecedents[0],
-            antecedents: self.antecedents[1..].to_vec(),
+    /// Go `flow.Node.AsFlowReduceLabelData()`, with the empty data and an
+    /// internal error latched for another flow node.
+    pub fn as_flow_reduce_label_data(&self, ast: &Ast) -> FlowReduceLabelData {
+        match self.antecedents.as_slice() {
+            [target, antecedents @ ..] if self.flags.intersects(FlowFlags::REDUCE_LABEL) => {
+                FlowReduceLabelData {
+                    target: *target,
+                    antecedents: antecedents.to_vec(),
+                }
+            }
+            _ => {
+                ast.fail("not a reduce label flow node");
+                FlowReduceLabelData::default()
+            }
         }
     }
 }
@@ -1474,11 +1540,15 @@ pub fn body_data(ast: &Ast, node: Node) -> Option<BodyData> {
         }
         _ => None,
     });
-    debug_assert!(
-        data.is_none_or(|d| d.kind == node.kind(ast)
-            && d.body == node.body(ast)
-            && d.asterisk_token == node.asterisk_token(ast)),
-        "body data"
+    ast.debug_ensure(
+        || {
+            data.is_none_or(|d| {
+                d.kind == node.kind(ast)
+                    && d.body == node.body(ast)
+                    && d.asterisk_token == node.asterisk_token(ast)
+            })
+        },
+        "body data",
     );
     data
 }
@@ -1505,11 +1575,15 @@ pub fn parameter_parts(ast: &Ast, node: Node) -> Option<ParameterParts> {
         }),
         _ => None,
     });
-    debug_assert!(
-        parts.is_none_or(|p| p.dot_dot_dot_token == node.dot_dot_dot_token(ast)
-            && p.question_token == node.question_token(ast)
-            && p.initializer == node.initializer(ast)),
-        "parameter parts"
+    ast.debug_ensure(
+        || {
+            parts.is_none_or(|p| {
+                p.dot_dot_dot_token == node.dot_dot_dot_token(ast)
+                    && p.question_token == node.question_token(ast)
+                    && p.initializer == node.initializer(ast)
+            })
+        },
+        "parameter parts",
     );
     parts
 }
@@ -1608,24 +1682,29 @@ pub struct PositionMapEntry {
 pub fn compute_position_map(text: &str) -> PositionMap {
     let mut pm = PositionMap::default();
     let mut delta: i32 = 0;
-    let bytes = text.as_bytes();
+    // A text is at most `MAX_SOURCE_TEXT_BYTES` (`i32::MAX`) bytes, so every
+    // offset and size fits an `i32`; they saturate otherwise.
+    let position = |offset: usize| i32::try_from(offset).unwrap_or(i32::MAX);
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] < 0x80 {
-            i += 1;
+    while let Some(&byte) = text.as_bytes().get(i) {
+        if byte < 0x80 {
+            i = i.saturating_add(1);
             continue;
         }
-        let (r, size, _) = decode_js_string_rune_with_byte_len(&text[i..]);
+        let rest = text.get(i..).unwrap_or_default();
+        let (r, size, _) = decode_js_string_rune_with_byte_len(rest);
+        // A rune is at least one byte.
+        let size = size.max(1);
         let utf16_size: i32 = if r >= 0x10000 { 2 } else { 1 };
-        if size as i32 > SPLIT_RUNE_UNIT_LEN {
-            pm.split_runes.push(i as i32);
+        if position(size) > SPLIT_RUNE_UNIT_LEN {
+            pm.split_runes.push(position(i));
         }
-        delta += size as i32 - utf16_size;
+        delta = delta.saturating_add(position(size).saturating_sub(utf16_size));
+        i = i.saturating_add(size);
         pm.entries.push(PositionMapEntry {
-            utf8_pos: (i + size) as i32,
+            utf8_pos: position(i),
             delta,
         });
-        i += size;
     }
     pm.ascii_only = pm.entries.is_empty();
     pm
@@ -1648,20 +1727,14 @@ impl PositionMap {
             return utf8_offset;
         }
         // Binary search: find the last entry where utf8Pos <= utf8Offset
-        let (mut lo, mut hi) = (0usize, self.entries.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.entries[mid].utf8_pos <= utf8_offset {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if lo == 0 {
+        let lo = self
+            .entries
+            .partition_point(|entry| entry.utf8_pos <= utf8_offset);
+        match lo.checked_sub(1).and_then(|last| self.entries.get(last)) {
             // Before any multi-byte character
-            return self.split_rune_utf16(utf8_offset, 0);
+            None => self.split_rune_utf16(utf8_offset, 0),
+            Some(entry) => self.split_rune_utf16(utf8_offset, entry.delta),
         }
-        self.split_rune_utf16(utf8_offset, self.entries[lo - 1].delta)
     }
 
     /// `utf8_offset - delta`, the Go result for an offset after the last
@@ -1676,12 +1749,14 @@ impl PositionMap {
                 .split_runes
                 .partition_point(|&start| start < utf8_offset);
             if let Some(&start) = i.checked_sub(1).and_then(|i| self.split_runes.get(i))
-                && utf8_offset - start < SPLIT_RUNE_LEN
+                && utf8_offset.saturating_sub(start) < SPLIT_RUNE_LEN
             {
-                return start - delta + (utf8_offset - start) / SPLIT_RUNE_UNIT_LEN;
+                // `utf8_offset - start` is in 0..SPLIT_RUNE_LEN here.
+                let units = utf8_offset.saturating_sub(start) / SPLIT_RUNE_UNIT_LEN;
+                return start.saturating_sub(delta).saturating_add(units);
             }
         }
-        utf8_offset - delta
+        utf8_offset.saturating_sub(delta)
     }
 
     // Go: ast/positionmap.go:91 UTF16ToUTF8
@@ -1693,20 +1768,13 @@ impl PositionMap {
         }
         // We need the last entry where (utf8Pos - delta) <= utf16Offset.
         // (utf8Pos - delta) is the UTF-16 offset of that entry's character.
-        let (mut lo, mut hi) = (0usize, self.entries.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let utf16_pos = self.entries[mid].utf8_pos - self.entries[mid].delta;
-            if utf16_pos <= utf16_offset {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
+        let lo = self
+            .entries
+            .partition_point(|entry| entry.utf8_pos.saturating_sub(entry.delta) <= utf16_offset);
+        match lo.checked_sub(1).and_then(|last| self.entries.get(last)) {
+            None => utf16_offset,
+            Some(entry) => utf16_offset.saturating_add(entry.delta),
         }
-        if lo == 0 {
-            return utf16_offset;
-        }
-        utf16_offset + self.entries[lo - 1].delta
     }
 }
 
@@ -1714,23 +1782,9 @@ impl PositionMap {
 // ast_generated.go As* type assertions
 // ---------------------------------------------------------------------------
 
-/// Go `node.AsX()` on a node whose data is not an `X`: the type assertion
-/// `n.data.(*X)` panics with the Go runtime text, for example
-/// `interface conversion: ast.nodeData is *ast.CatchClause, not
-/// *ast.VariableDeclarationList`. `go_type` is the Go struct name `X`. A
-/// nil node is a nil dereference in Go.
-#[cold]
-#[inline(never)]
-#[track_caller]
-pub fn go_node_as_panic(ast: &Ast, node: Node, go_type: &str) -> ! {
-    if node.is_nil() {
-        crate::core::go_nil_dereference();
-    }
-    let have = crate::ast::synthetic::with_ast_data(ast, node, |d| d.schema_name());
-    crate::core::go_panic(format!(
-        "interface conversion: ast.nodeData is *ast.{have}, not *ast.{go_type}"
-    ))
-}
+// PORT: Go `node.AsX()` on a node whose data is not an `X` panics; the
+// field reads latch an internal error instead (`fields.rs`
+// `missing_field`).
 
 // ---------------------------------------------------------------------------
 // ids.go
@@ -1741,6 +1795,14 @@ pub fn go_node_as_panic(ast: &Ast, node: Node, go_type: &str) -> ! {
 // nothing to define here.
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
     use std::panic::AssertUnwindSafe;
@@ -1748,39 +1810,22 @@ mod tests {
     // Go `n.data.(*X)` (ast_generated.go `AsX`) on other data panics with
     // the runtime's type assertion text, which a Go LSP request recover
     // sends back in its internal error.
-    #[test]
-    fn go_node_as_panic_names_both_go_types() {
-        let ast = &Ast::for_tests();
-        let f = NodeFactory::new(ast);
-        let block = f.new_block(f.new_node_list(&[]), false);
-        let payload = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            go_node_as_panic(ast, block, "VariableDeclarationList")
-        }))
-        .expect_err("no panic");
-        assert_eq!(
-            payload
-                .downcast_ref::<crate::core::PanicValue>()
-                .map(|p| p.message.as_str()),
-            Some(
-                "interface conversion: ast.nodeData is *ast.Block, not *ast.VariableDeclarationList"
-            )
-        );
-    }
-
     // Go prints `%v` of the Kind in this panic (ast/precedence.go:715
     // `panic(fmt.Sprintf("unhandled TypeNode: %v", n.Kind))`), which is
     // `Kind.String()`. The API's printNode reaches it (gaps2a skeptic repro
-    // r-typenode).
+    // r-typenode). Here the internal error latches with that text, and the
+    // precedence reads as a non-array type's.
     #[test]
-    fn unhandled_type_node_panic_names_the_go_kind() {
+    fn unhandled_type_node_latches_the_go_kind() {
         let ast = &Ast::for_tests();
         let f = NodeFactory::new(ast);
         let name = f.new_identifier("x");
-        let payload =
-            std::panic::catch_unwind(AssertUnwindSafe(|| get_type_node_precedence(ast, name)))
-                .expect_err("no panic");
         assert_eq!(
-            payload.downcast_ref::<String>().map(String::as_str),
+            get_type_node_precedence(ast, name),
+            TypePrecedence::NON_ARRAY
+        );
+        assert_eq!(
+            crate::ast::store::failure_message(ast).as_deref(),
             Some("unhandled TypeNode: KindIdentifier")
         );
     }

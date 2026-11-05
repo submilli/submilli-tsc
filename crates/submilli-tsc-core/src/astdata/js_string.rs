@@ -24,9 +24,13 @@ pub fn encode_js_string(value: &JsString) -> String {
             Ok(character) => encoded.push(character),
             Err(error) => {
                 encoded.push(ESCAPE);
-                let payload = SURROGATE_PAYLOAD_START
-                    + u32::from(error.unpaired_surrogate() - FIRST_SURROGATE);
-                if let Some(payload) = char::from_u32(payload) {
+                // An unpaired surrogate is in `FIRST_SURROGATE..=LAST_SURROGATE`.
+                let payload = error
+                    .unpaired_surrogate()
+                    .checked_sub(FIRST_SURROGATE)
+                    .and_then(|offset| SURROGATE_PAYLOAD_START.checked_add(u32::from(offset)))
+                    .and_then(char::from_u32);
+                if let Some(payload) = payload {
                     encoded.push(payload);
                 }
             }
@@ -50,20 +54,25 @@ pub fn decode_js_string(value: &str) -> JsString {
                 characters.next();
                 decoded.push_char(ESCAPE);
             }
-            Some(payload)
-                if (SURROGATE_PAYLOAD_START
-                    ..=SURROGATE_PAYLOAD_START + u32::from(LAST_SURROGATE - FIRST_SURROGATE))
-                    .contains(&u32::from(payload)) =>
-            {
+            Some(payload) if surrogate_of_payload(payload).is_some() => {
                 characters.next();
-                if let Ok(offset) = u16::try_from(u32::from(payload) - SURROGATE_PAYLOAD_START) {
-                    decoded.push_unit(FIRST_SURROGATE + offset);
+                if let Some(unit) = surrogate_of_payload(payload) {
+                    decoded.push_unit(unit);
                 }
             }
             _ => decoded.push_char(ESCAPE),
         }
     }
     decoded
+}
+
+/// The surrogate unit that escape payload `payload` stands for, or `None`
+/// for a character that is no payload.
+fn surrogate_of_payload(payload: char) -> Option<u16> {
+    let offset = u16::try_from(u32::from(payload).checked_sub(SURROGATE_PAYLOAD_START)?).ok()?;
+    FIRST_SURROGATE
+        .checked_add(offset)
+        .filter(|unit| *unit <= LAST_SURROGATE)
 }
 
 /// Recombines adjacent surrogate halves after concatenating encoded strings.
@@ -84,6 +93,14 @@ pub fn append_js_string(target: &mut String, value: &str) {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use crate::astdata::text::JsString;
 

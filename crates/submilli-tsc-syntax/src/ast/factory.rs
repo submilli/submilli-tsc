@@ -54,7 +54,7 @@ pub enum NodeFactoryTarget {
 
 /// ts_ast token flags from Go token flags.
 fn token_flags(flags: TokenFlags) -> crate::astdata::TokenFlags {
-    crate::astdata::TokenFlags(flags.bits() as u32)
+    crate::astdata::TokenFlags(flags.bits().cast_unsigned())
 }
 
 const NO_TOKEN_FLAGS: crate::astdata::TokenFlags = crate::astdata::TokenFlags(0);
@@ -228,8 +228,10 @@ impl<'a> NodeFactory<'a> {
         };
         self.text_count.set(self.text_count.get().wrapping_add(1));
         self.node_count.set(self.node_count.get().wrapping_add(1));
-        #[cfg(debug_assertions)]
-        debug_assert_shared_name_data(kind, data(String::new()).view());
+        self.ast.debug_ensure(
+            || is_shared_name_data(kind, data(String::new()).view()),
+            "S1: the factory payload of a store name node differs from the shared node",
+        );
         let node = alloc_store_shared_name_node(self.ast, store, kind, text.as_ref());
         // Go: ast.go:79
         if let Some(h) = &self.hooks.on_create {
@@ -339,6 +341,7 @@ impl<'a> NodeFactory<'a> {
                     d.text.clone(),
                 )
             })
+            .unwrap_or_default()
         } else {
             (
                 source_file_file_name(self.ast, node),
@@ -2056,6 +2059,14 @@ impl<'a> NodeFactory<'a> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 

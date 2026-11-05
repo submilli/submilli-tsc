@@ -684,10 +684,10 @@ impl<'a> NodeFactory<'a> {
                         self.hooks(),
                     );
                 }
-                _ => panic!(
-                    "unexpected kind in UpdateTypeAliasDeclaration: {:?}",
-                    node.kind(self.ast)
-                ),
+                // Go panics; the node stays as it is.
+                _ => self
+                    .ast
+                    .fail("unexpected kind in UpdateTypeAliasDeclaration"),
             }
         }
         node
@@ -769,10 +769,8 @@ impl<'a> NodeFactory<'a> {
                         self.hooks(),
                     );
                 }
-                _ => panic!(
-                    "unexpected kind in UpdateImportDeclaration: {:?}",
-                    node.kind(self.ast)
-                ),
+                // Go panics; the node stays as it is.
+                _ => self.ast.fail("unexpected kind in UpdateImportDeclaration"),
             }
         }
         node
@@ -3186,11 +3184,15 @@ impl<'a> NodeFactory<'a> {
 
 /// Go `node.AsImportAttributes().Attributes`.
 // PORT: `Node::attribute_list` returns the same handle but gives NIL for other
-// kinds; this keeps Go's panic from `AsImportAttributes`.
+// kinds; Go panics in `AsImportAttributes`, and here that latches an internal
+// error (nil).
 pub(crate) fn import_attributes_list(ast: &Ast, node: Node) -> NodeList {
     crate::ast::synthetic::list_of!(ast, node, |d| match d {
         crate::astdata::NodeData::ImportAttributes(d) => Some(Some(AnyList::Nodes(&d.attributes))),
         _ => None,
     })
-    .unwrap_or_else(|| panic!("AsImportAttributes called on {:?}", node.kind(ast)))
+    .unwrap_or_else(|| {
+        ast.fail("AsImportAttributes called on another kind");
+        NodeList::NIL
+    })
 }

@@ -69,6 +69,10 @@ pub struct SourceFileMetaData {
 /// sets both parts when it builds the file (`publish`).
 // PORT: the program sets Go `SourceFile.Metadata` and the default library
 // flag, so they are in `Program::file_meta`.
+// The default value is the info of no file: what a read of a file id that
+// names no published file gets after it latches an internal error
+// (`loaded_file`).
+#[derive(Default)]
 pub struct SourceFileInfo {
     pub file_name: String,
     pub path: String,
@@ -89,20 +93,20 @@ pub struct SourceFileInfo {
     /// path and script kind, the parse options that a lazy JSDoc parse
     /// reads (`resolve_lazy_js_doc`).
     external_module_indicator_options: ExternalModuleIndicatorOptions,
-    late: OnceCell<LateSourceFileInfo>,
+    /// Set with the other fields: every constructor makes it.
+    late: LateSourceFileInfo,
 }
 
 impl Deref for SourceFileInfo {
     type Target = LateSourceFileInfo;
 
     fn deref(&self) -> &LateSourceFileInfo {
-        self.late
-            .get()
-            .expect("SourceFileInfo tree fields read before they are set")
+        &self.late
     }
 }
 
 /// Go `ast.SourceFile` fields that need the installed tree.
+#[derive(Default)]
 pub struct LateSourceFileInfo {
     pub file_index: usize,
     pub external_module_indicator: Node,
@@ -205,7 +209,8 @@ pub fn loaded_files_of_built_stores(ast: &Ast) -> Vec<LoadedFile> {
 /// program. Returns the root of the file. For tests of published reads that
 /// stay in this crate, which cannot load a program (ARC-007).
 #[cfg(test)]
-pub(crate) fn publish_parse(ast: &Ast, file_name: &str, text: &'static str) -> Node {
+#[allow(clippy::expect_used, reason = "test support")]
+pub(crate) fn publish_parse(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> Node {
     let options = SourceFileParseOptions {
         file_name: file_name.to_string(),
         path: TsPath(file_name.to_string()),
@@ -225,9 +230,13 @@ pub(crate) fn publish_parse(ast: &Ast, file_name: &str, text: &'static str) -> N
 }
 
 /// Publishes the stores that a test built by hand, with no program.
+///
+/// # Errors
+///
+/// `publish_file_stores`'s, when the `Ast` published before.
 #[cfg(any(test, feature = "test-support"))]
-pub fn publish_built_stores(ast: &Ast) {
-    publish_file_stores(ast, loaded_files_of_built_stores(ast)).expect("the one publish of a test");
+pub fn publish_built_stores(ast: &Ast) -> Result<(), String> {
+    publish_file_stores(ast, loaded_files_of_built_stores(ast))
 }
 
 /// `SourceFileInfo` of a program file, from the Go parser fields. The Go
@@ -259,8 +268,7 @@ fn program_file_info(store: usize, file: &ParsedSourceFile) -> SourceFileInfo {
         diagnostics: Rc::clone(&file.diagnostics),
         has_lazy_js_doc: file.has_lazy_js_doc,
         external_module_indicator_options: file.parse_options.external_module_indicator_options,
-        // PERF (buildprog1): set when made, without a `OnceCell::set`.
-        late: OnceCell::from(late),
+        late,
     }
 }
 
@@ -273,7 +281,7 @@ fn other_store_info(
     use_case_sensitive_file_names: bool,
 ) -> SourceFileInfo {
     let file_name = file_store_file_name(ast, store).to_string();
-    let info = SourceFileInfo {
+    SourceFileInfo {
         path: tspath::to_path(&file_name, cwd, use_case_sensitive_file_names).into_string(),
         file_name,
         is_declaration_file: false,
@@ -287,17 +295,14 @@ fn other_store_info(
         diagnostics: Rc::default(),
         has_lazy_js_doc: false,
         external_module_indicator_options: Default::default(),
-        late: OnceCell::new(),
-    };
-    let late = LateSourceFileInfo {
-        file_index: store,
-        external_module_indicator: Node::NIL,
-        imports: Vec::new(),
-        module_augmentations: Vec::new(),
-        ambient_module_names: Vec::new(),
-        uses_uri_style_node_core_modules: Tristate::Unknown,
-        jsdoc_cache: Rc::default(),
-    };
-    assert!(info.late.set(late).is_ok());
-    info
+        late: LateSourceFileInfo {
+            file_index: store,
+            external_module_indicator: Node::NIL,
+            imports: Vec::new(),
+            module_augmentations: Vec::new(),
+            ambient_module_names: Vec::new(),
+            uses_uri_style_node_core_modules: Tristate::Unknown,
+            jsdoc_cache: Rc::default(),
+        },
+    }
 }

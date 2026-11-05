@@ -401,7 +401,10 @@ pub fn parse_source_file(
     let jsdoc_cut_text = OnceCell::new();
     let mut p = new_parser(ast, &jsdoc_cut_text);
     p.initialize_state(opts, &source_text, script_kind);
-    p.store = new_file_store(ast, opts.file_name.as_str(), source_text.clone());
+    // Past the last file id the store is not made and an internal error is
+    // latched: the parse writes into no store, and each write latches too.
+    p.store = new_file_store(ast, opts.file_name.as_str(), source_text.clone())
+        .unwrap_or(crate::ast::NO_STORE_FILE);
     p.file = Some(p.store);
     p.skip_unit_marker_scans();
     let mut result = p.parse_into_store();
@@ -1265,10 +1268,14 @@ impl<'a> Parser<'a> {
 pub(in crate::frontend) fn debug_check_store_parents(ast: &Ast, parent: Node) {
     let fast = debug_store_child_link_state(ast, parent);
     set_parent_in_children_generic(ast, parent, parent);
-    if fast != debug_store_child_link_state(ast, parent) {
-        let _ = ast.budget().fail(InternalError::new(
-            "R3-2: the store walk differs from the generic walk",
-        ));
+    let generic = debug_store_child_link_state(ast, parent);
+    let problem = match (fast, generic) {
+        (Err(problem), _) | (_, Err(problem)) => Some(problem),
+        (Ok(fast), Ok(generic)) => (fast != generic)
+            .then(|| InternalError::new("R3-2: the store walk differs from the generic walk")),
+    };
+    if let Some(problem) = problem {
+        let _ = ast.budget().fail(problem);
     }
 }
 

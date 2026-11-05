@@ -30,23 +30,6 @@ pub fn get_exports(symbols: &mut SymbolArena, symbol: SymbolId) -> SymbolTable {
     table
 }
 
-// Go: ast/utilities.go:110 GetLocals
-// PORT: Go writes `container.LocalsContainerData().Locals`. Installed binder
-// data (`Node::locals`) is not written again, so the binder passes the
-// mutable per-node bind data of the file it is binding, indexed by
-// `NodeId::index()`.
-pub fn get_locals(
-    symbols: &mut SymbolArena,
-    node_bind: &mut [NodeBindData],
-    container: Node,
-) -> SymbolTable {
-    let index = container.node_id().index();
-    let mut locals = node_bind[index].locals;
-    let table = get_symbol_table(symbols, &mut locals);
-    node_bind[index].locals = locals;
-    table
-}
-
 // Determines if a node is missing (either `nil` or empty)
 // Go: ast/utilities.go:115 NodeIsMissing
 // PERF: noderef1 G1. The loc and the kind are read through one view
@@ -142,7 +125,7 @@ impl BinaryView {
             }
             _ => Self::read(ast, node),
         };
-        debug_assert_eq!(view, Self::read(ast, node), "binary view of {node:?}");
+        ast.debug_ensure(|| view == Self::read(ast, node), "binary view");
         view
     }
 
@@ -714,6 +697,7 @@ struct KindSet([u64; 8]);
 
 // `KindSet::contains` masks the word index with `& 7`, so 8 words (512 bits)
 // must cover every kind. The mask removes the bounds check.
+#[allow(clippy::disallowed_macros, reason = "compile-time assertion")]
 const _: () = assert!(SyntaxKind::COUNT <= 512);
 
 impl KindSet {
@@ -725,19 +709,38 @@ impl KindSet {
 
     /// This set plus `kinds`.
     const fn with(mut self, kinds: &[SyntaxKind]) -> Self {
-        let mut i = 0;
-        while i < kinds.len() {
-            let k = kinds[i] as usize;
-            self.0[k >> 6] |= 1 << (k & 63);
-            i += 1;
+        let mut kinds = kinds;
+        while let [kind, rest @ ..] = kinds {
+            let (word, bit) = Self::place(*kind);
+            // `SyntaxKind::COUNT <= 512` (asserted above): a kind's word is
+            // below 8, so the walk finds it.
+            let mut words: &mut [u64] = &mut self.0;
+            let mut skip = word;
+            while let [first, others @ ..] = words {
+                if skip == 0 {
+                    *first |= bit;
+                    break;
+                }
+                skip = skip.saturating_sub(1);
+                words = others;
+            }
+            kinds = rest;
         }
         self
     }
 
+    /// The word of `kind` (masked below 8) and its bit in the word.
     #[inline]
-    const fn contains(&self, kind: SyntaxKind) -> bool {
-        let k = kind as usize;
-        self.0[(k >> 6) & 7] & (1 << (k & 63)) != 0
+    const fn place(kind: SyntaxKind) -> (usize, u64) {
+        let k = kind as u16;
+        ((k >> 6) as usize & 7, 1u64.wrapping_shl((k & 63) as u32))
+    }
+
+    #[inline]
+    fn contains(&self, kind: SyntaxKind) -> bool {
+        let (word, bit) = Self::place(kind);
+        // The mask keeps the index in the 8 words: no bounds check.
+        self.0.get(word).is_some_and(|word| word & bit != 0)
     }
 }
 
@@ -1240,7 +1243,10 @@ pub fn walk_up_parenthesized_types(ast: &Ast, node: Node) -> Node {
 // (synthetic nodes, nodes before the freeze) walk the parents like Go.
 pub fn get_source_file_of_node(ast: &Ast, node: Node) -> Node {
     if let Some(root) = frozen_source_file_of_node(ast, node) {
-        debug_assert_eq!(root, walk_to_source_file(ast, node));
+        ast.debug_ensure(
+            || root == walk_to_source_file(ast, node),
+            "the source file root bit differs from the parent walk",
+        );
         return root;
     }
     walk_to_source_file(ast, node)
@@ -1261,6 +1267,14 @@ fn walk_to_source_file(ast: &Ast, node: Node) -> Node {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod binary_view_tests {
     use super::*;
 
@@ -1271,8 +1285,8 @@ mod binary_view_tests {
     #[test]
     fn binary_view_reads_what_the_accessors_read() {
         let ast = &Ast::for_tests();
-        let plain = new_file_store(ast, "/binaryview/a.ts", "x = y;");
-        let aliased = new_file_store(ast, "/binaryview/b.ts", "x + s;");
+        let plain = new_file_store(ast, "/binaryview/a.ts", "x = y;").unwrap();
+        let aliased = new_file_store(ast, "/binaryview/b.ts", "x + s;").unwrap();
         let make = |file: usize, operator: SyntaxKind, right: Node| {
             let f = NodeFactory::for_file(ast, file);
             let left = f.new_identifier("x");
@@ -1305,7 +1319,7 @@ mod binary_view_tests {
         check("built");
         freeze_file_store(ast, plain);
         freeze_file_store(ast, aliased);
-        crate::ast::publish_built_stores(ast);
+        crate::ast::publish_built_stores(ast).unwrap();
         assert!(frozen_store_ast_node(ast, a).is_some(), "a is published");
         assert!(matches!(
             frozen_store_ids(ast, plain),

@@ -125,19 +125,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-013 (the checker's own bound), with SAF-005 for the binder's walks,
   choosing their limits from frame sizes measured at the documented stack.
 
-## I-011 — A factory SourceFile with no published file reads file 0
-
-- Repro: read `source_file_info` of a factory SourceFile whose path is no file of
-  the `Ast` it is read with, with a published file 0 (found by the ARC-002 review,
-  2026-10-31). No source input reaches this: a factory SourceFile takes the path of a
-  program file.
-- Observed: `published_source_file` gives `Node::NIL`, whose file index is 0, so the
-  read gives the info of file 0 where one is published, and panics `file 0 is not
-  published` where none is. The base reads file 0 the same way on a miss with a
-  program, and panicked in `prog()` with none.
-- Pin behavior: not applicable (Go copies the fields onto the factory node).
-- Owner: SAF-004, which gives the accessors `Option`s.
-
 ## I-012 — Deep object literals and long member chains take minutes
 
 - Repro: a file of a 20,000-deep object literal `{a:{a:...}}`, or a 300,000-member chain
@@ -206,7 +193,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   converts its source-keyed maps to `KeyedHashMap` or `KeyedHashSet`
   (`submilli_tsc_core::hashing`) with the program's keys, measuring hot ones. SAF-003
   converted the scanner's number caches and the regular-expression group maps
-  (D-070); the parser has no other text-keyed map.
+  (D-070); the parser has no other text-keyed map. SAF-004 (D-071): the tree's
+  identifier set (`FileCaches::identifier_sets`, which the printer's unique-name
+  check reads) is keyed; the name table and the declaration map stay unkeyed, as no
+  production code reads them (I-019); `ProgramFiles::by_path` is the program's
+  (SAF-006).
 
 ## I-017 — Parser lookahead and recovery reread the text quadratically
 
@@ -224,18 +215,18 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (work budgets), with a bound on the bytes the parser's scans read
   (submilli-tsc2's `MAX_PARSER_REREAD_FACTOR`) measured on the corpus.
 
-## I-018 — The dynamic-import walk costs the tree's depth once per `import` word
+## I-019 — Callerless tree queries recurse over the whole tree
 
-- Repro: 1,900 nested parentheses after `x = import(`, then 20,000 lines of `import;`
-  (160 KB), checked with `submilli-tsc check` (found by the SAF-003 review,
-  2026-11-04).
-- Observed: 37.4 G instructions on the base `8db4aeb3` and on SAF-003 alike, against
-  0.37 G with `impord;` in place of `import;`: `for_each_dynamic_import_or_require_call`
-  (`ast/utilities/modules.rs`) descends from the root to each `import` or `require`
-  word of the text, through every open level. SAF-003 skips the walk once a parse met
-  its limit (D-070); below the limit it stays.
-- Pin behavior: the same walk (`ast/utilities.go` `ForEachDynamicImportOrRequireCall`);
-  read, not run.
-- Owner: SAF-004 (AST utilities), with a work budget of the program charged per node
-  the walk visits if the walk must stay as Go's.
+- Repro: `rg 'subtree_facts|contains_object_rest_or_spread|source_file_get_name_table|source_file_get_declaration_map' crates`
+  (found by SAF-004, 2026-11-05): only the tree's own code and tests call them.
+  (`source_file_has_identifier` has a caller, the printer's
+  `EmitContext::is_file_level_unique_name`, and stays.)
+- Observed: `Node::subtree_facts` (Go's subtree facts, which only emit read; DEL-003
+  deleted emit) computes a node's facts from its children recursively, so its depth
+  follows the text (`a.b.c...` chains); a deep chain would overflow the stack. The name
+  table and declaration map (language-service queries; DEL-001 deleted the service)
+  are work stacks since SAF-004, but keep unkeyed text maps (I-016).
+- Pin behavior: the same recursion (`ast.go` `SubtreeFacts`); not reached by the checker.
+- Owner: CLN-004, which deletes the tree queries with no production caller; a caller
+  that appears first makes the subtree facts walk a loop.
 

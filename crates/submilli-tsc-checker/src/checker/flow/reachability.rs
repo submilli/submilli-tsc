@@ -92,7 +92,7 @@ impl<'a> Checker<'a> {
             } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
                 // The control flow path representing an unmatched value in a switch statement with
                 // no default clause is unreachable if the switch statement is exhaustive.
-                let data = flow_data.as_flow_switch_clause_data();
+                let data = flow_data.as_flow_switch_clause_data(self.ast);
                 if data.clause_start == data.clause_end
                     && self.is_exhaustive_switch_statement(data.switch_statement)
                 {

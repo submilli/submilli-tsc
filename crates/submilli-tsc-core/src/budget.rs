@@ -86,6 +86,14 @@ pub mod limits {
     /// Bytes of one text the scanner reads: its positions are `i32`, as
     /// the pin's Go `int` positions are in this port (D-070).
     pub const MAX_SOURCE_TEXT_BYTES: u64 = (1 << 31) - 1;
+    /// Nested visits of one syntax visitor (`ast::NodeVisitor`): each
+    /// level of a visit callback that visits the children of its node
+    /// enters one (D-071).
+    pub const MAX_SYNTAX_VISIT_DEPTH: u64 = 4096;
+    /// Steps of the dynamic-import scan of one file
+    /// (`ast::for_each_dynamic_import_or_require_call`): each `import` or
+    /// `require` word costs the depth of the node at it (D-071, I-018).
+    pub const MAX_DYNAMIC_IMPORT_WALK: u64 = 1 << 24;
 }
 
 /// A cap on a measured size or depth.
@@ -98,10 +106,12 @@ pub enum Bound {
     ParserNesting,
     RegExpNesting,
     SourceTextBytes,
+    SyntaxVisitDepth,
+    DynamicImportWalk,
 }
 
 impl Bound {
-    pub const ALL: [Bound; 7] = [
+    pub const ALL: [Bound; 9] = [
         Bound::SyntaxHeight,
         Bound::TypeNodes,
         Bound::TypeDepth,
@@ -109,6 +119,8 @@ impl Bound {
         Bound::ParserNesting,
         Bound::RegExpNesting,
         Bound::SourceTextBytes,
+        Bound::SyntaxVisitDepth,
+        Bound::DynamicImportWalk,
     ];
 
     /// The constant's name: the runtime's, or this compiler's for
@@ -123,6 +135,8 @@ impl Bound {
             Bound::ParserNesting => "MAX_PARSER_NESTING",
             Bound::RegExpNesting => "MAX_REGEXP_NESTING",
             Bound::SourceTextBytes => "MAX_SOURCE_TEXT_BYTES",
+            Bound::SyntaxVisitDepth => "MAX_SYNTAX_VISIT_DEPTH",
+            Bound::DynamicImportWalk => "MAX_DYNAMIC_IMPORT_WALK",
         }
     }
 
@@ -137,6 +151,8 @@ impl Bound {
             Bound::ParserNesting => limits::MAX_PARSER_NESTING,
             Bound::RegExpNesting => limits::MAX_REGEXP_NESTING,
             Bound::SourceTextBytes => limits::MAX_SOURCE_TEXT_BYTES,
+            Bound::SyntaxVisitDepth => limits::MAX_SYNTAX_VISIT_DEPTH,
+            Bound::DynamicImportWalk => limits::MAX_DYNAMIC_IMPORT_WALK,
         }
     }
 
@@ -161,6 +177,14 @@ impl Bound {
             Bound::SourceTextBytes => {
                 format!("source text is larger than the compiler limit of {max} bytes")
             }
+            Bound::SyntaxVisitDepth => {
+                format!(
+                    "syntax nests deeper than the compiler's limit of {max} levels for a syntax walk"
+                )
+            }
+            Bound::DynamicImportWalk => format!(
+                "finding the dynamic imports of a file takes more than the compiler limit of {max} steps"
+            ),
         }
     }
 
@@ -201,6 +225,15 @@ impl Bound {
                  smaller patterns",
             ],
             Bound::SourceTextBytes => &["split the source into smaller files"],
+            Bound::SyntaxVisitDepth => &[
+                "split long chains (`a.b.c...`, `f()()...`, `a + b + ...`, `T[][]...`) and \
+                 deeply nested code into intermediate declarations",
+            ],
+            Bound::DynamicImportWalk => &[
+                "each `import` or `require` word, also in a comment or a string, is looked up \
+                 through every level of syntax around it; move such words out of deeply \
+                 nested code, or split the file",
+            ],
         };
         help.iter().map(|line| (*line).to_string()).collect()
     }
@@ -269,6 +302,8 @@ pub struct Limits {
     parser_nesting: u64,
     regexp_nesting: u64,
     source_text_bytes: u64,
+    syntax_visit_depth: u64,
+    dynamic_import_walk: u64,
     type_work: u64,
 }
 
@@ -288,6 +323,8 @@ impl Limits {
         parser_nesting: Bound::ParserNesting.maximum(),
         regexp_nesting: Bound::RegExpNesting.maximum(),
         source_text_bytes: Bound::SourceTextBytes.maximum(),
+        syntax_visit_depth: Bound::SyntaxVisitDepth.maximum(),
+        dynamic_import_walk: Bound::DynamicImportWalk.maximum(),
         type_work: Counter::TypeWork.maximum(),
     };
 
@@ -318,6 +355,8 @@ impl Limits {
             Bound::ParserNesting => self.parser_nesting,
             Bound::RegExpNesting => self.regexp_nesting,
             Bound::SourceTextBytes => self.source_text_bytes,
+            Bound::SyntaxVisitDepth => self.syntax_visit_depth,
+            Bound::DynamicImportWalk => self.dynamic_import_walk,
         }
     }
 
@@ -337,6 +376,8 @@ impl Limits {
             Bound::ParserNesting => &mut self.parser_nesting,
             Bound::RegExpNesting => &mut self.regexp_nesting,
             Bound::SourceTextBytes => &mut self.source_text_bytes,
+            Bound::SyntaxVisitDepth => &mut self.syntax_visit_depth,
+            Bound::DynamicImportWalk => &mut self.dynamic_import_walk,
         }
     }
 

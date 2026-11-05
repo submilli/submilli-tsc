@@ -71,11 +71,9 @@ What this repository adds to submilli-tsc2's list:
 - The Go panic emulation of this port (R-17): `go_assert!`,
   `go_panic`, `go_nil_dereference`, `go_nil_dereference_at`,
   `debug::fail`, `debug::assert_failed`,
-  `debug::assert_never`, `debug::fail_bad_syntax_kind` and
-  `go_node_as_panic`; and every other function of the production crates
-  that returns `!` (`field_panic`, `type_cast_panic`, `panic_past_text`,
-  `no_store_to_write`, `not_published`, `not_a_node_slot`,
-  `arena_chunk_full`): each call of one is a panic path that no lint sees.
+  `debug::assert_never` and `debug::fail_bad_syntax_kind`; and every
+  other function of the production crates that returns `!`
+  (`type_cast_panic`, `panic_past_text`, `arena_chunk_full`): each call of one is a panic path that no lint sees.
   Their entries carry `allow-invalid = true`, because a crate below the
   defining one cannot resolve the path and Clippy would warn. So the ratchet
   checks three things itself, with a scanner that skips comments and

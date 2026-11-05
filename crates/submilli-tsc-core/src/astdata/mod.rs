@@ -2,6 +2,23 @@
 //! (`ast_generated.rs` and `syntax_kind.rs` come from `tools/ts_ast_codegen`).
 //! This was the `ts_ast` crate; `text` was `ts_core`.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 mod ast_generated;
 mod js_string;
 mod syntax_kind;
@@ -97,6 +114,14 @@ impl ModifierFlags {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use std::ops::ControlFlow;
 
@@ -117,7 +142,7 @@ mod tests {
     fn node_list(nodes: &[u32]) -> NodeList {
         LISTS.with_borrow_mut(|lists| {
             lists.push(nodes.iter().copied().map(NodeId::new).collect());
-            NodeList::new((lists.len() - 1) as u32)
+            NodeList::new(u32::try_from(lists.len() - 1).unwrap())
         })
     }
 

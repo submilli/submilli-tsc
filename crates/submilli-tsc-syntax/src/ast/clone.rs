@@ -2279,7 +2279,11 @@ impl<'a> NodeFactory<'a> {
         // parts are read from the data.
         let text = with_ast_data(self.ast, node, |d| match d {
             D::JsDocText(d) => d.text.clone(),
-            _ => panic!("AsJSDocText called on {:?}", node.kind(self.ast)),
+            _ => {
+                // Go's type assertion fails.
+                self.ast.fail("AsJSDocText called on another kind");
+                Default::default()
+            }
         });
         clone_node_from(self.ast, self.new_js_doc_text(text), node, self.hooks())
     }
@@ -2290,7 +2294,11 @@ impl<'a> NodeFactory<'a> {
         // parts are read from the data.
         let text = with_ast_data(self.ast, node, |d| match d {
             D::JsDocLink(d) => d.text.clone(),
-            _ => panic!("AsJSDocLink called on {:?}", node.kind(self.ast)),
+            _ => {
+                // Go's type assertion fails.
+                self.ast.fail("AsJSDocLink called on another kind");
+                Default::default()
+            }
         });
         clone_node_from(
             self.ast,
@@ -2306,7 +2314,11 @@ impl<'a> NodeFactory<'a> {
         // parts are read from the data.
         let text = with_ast_data(self.ast, node, |d| match d {
             D::JsDocLinkPlain(d) => d.text.clone(),
-            _ => panic!("AsJSDocLinkPlain called on {:?}", node.kind(self.ast)),
+            _ => {
+                // Go's type assertion fails.
+                self.ast.fail("AsJSDocLinkPlain called on another kind");
+                Default::default()
+            }
         });
         clone_node_from(
             self.ast,
@@ -2322,7 +2334,11 @@ impl<'a> NodeFactory<'a> {
         // parts are read from the data.
         let text = with_ast_data(self.ast, node, |d| match d {
             D::JsDocLinkCode(d) => d.text.clone(),
-            _ => panic!("AsJSDocLinkCode called on {:?}", node.kind(self.ast)),
+            _ => {
+                // Go's type assertion fails.
+                self.ast.fail("AsJSDocLinkCode called on another kind");
+                Default::default()
+            }
         });
         clone_node_from(
             self.ast,
@@ -2449,11 +2465,10 @@ fn get_deep_clone_visitor<'a>(
                         let new_nodes = new_list.nodes(ast).to_vec();
                         new_list = f.new_synthetic_node_list(&new_nodes, TextRange::new(-1, -1));
                         if nodes.has_trailing_comma(ast) {
-                            set_node_loc(
-                                ast,
-                                new_nodes[new_nodes.len() - 1],
-                                TextRange::new(-2, -2),
-                            );
+                            // A trailing comma follows a last node.
+                            if let Some(&last) = new_nodes.last() {
+                                set_node_loc(ast, last, TextRange::new(-2, -2));
+                            }
                         }
                     }
                     new_list
@@ -2475,11 +2490,10 @@ fn get_deep_clone_visitor<'a>(
                         new_list =
                             f.new_synthetic_modifier_list(&new_nodes, TextRange::new(-1, -1));
                         if nodes.node_list().has_trailing_comma(ast) {
-                            set_node_loc(
-                                ast,
-                                new_nodes[new_nodes.len() - 1],
-                                TextRange::new(-2, -2),
-                            );
+                            // A trailing comma follows a last node.
+                            if let Some(&last) = new_nodes.last() {
+                                set_node_loc(ast, last, TextRange::new(-2, -2));
+                            }
                         }
                     }
                     new_list

@@ -2,6 +2,7 @@
 //! attributes, implied file format. Resolution itself is `frontend/module`.
 
 use crate::prelude::*;
+use submilli_tsc_core::budget::Bound;
 
 // Go: ast/utilities.go:1968 IsAnyImportOrReExport
 pub fn is_any_import_or_re_export(ast: &Ast, node: Node) -> bool {
@@ -61,7 +62,9 @@ pub fn get_external_module_name(ast: &Ast, node: Node) -> Node {
         }
         _ => {}
     }
-    panic!("Unhandled case in getExternalModuleName")
+    // Go panics: an internal error, and nil.
+    ast.fail("Unhandled case in getExternalModuleName");
+    Node::NIL
 }
 
 // Go: ast/utilities.go:2013 HasImportAttributes (ts#63931)
@@ -86,10 +89,9 @@ pub fn get_import_attributes(ast: &Ast, node: Node) -> Node {
         }
         _ => {}
     }
-    panic!(
-        "Unhandled case in getImportAttributes: {:?}",
-        node.kind(ast)
-    )
+    // Go panics: an internal error, and nil.
+    ast.fail("Unhandled case in getImportAttributes");
+    Node::NIL
 }
 
 // Go: ast/utilities.go:2033 getImportTypeNodeLiteral
@@ -182,30 +184,29 @@ pub fn get_implied_node_format_for_emit_worker(
 }
 
 // Go: ast/utilities.go:2817 findImportOrRequire
+// PORT: a text is at most `MAX_SOURCE_TEXT_BYTES` (`i32::MAX`) bytes, so an
+// index fits the `i32` result.
 pub fn find_import_or_require(text: &str, start: i32) -> (i32, i32) {
     let bytes = text.as_bytes();
-    let mut index = start.max(0) as usize;
-    let n = bytes.len();
-    let mut size: usize;
-    while index < n {
-        // Go strings.IndexAny(text[index:], "ir"); both are ASCII so a byte scan matches.
-        let Some(next) = memchr::memchr2(b'i', b'r', &bytes[index..]) else {
-            break;
-        };
-        index += next;
-
-        let expected: &[u8];
-        if bytes[index] == b'i' {
-            size = 6;
-            expected = b"import";
+    let mut index = usize::try_from(start).unwrap_or(0);
+    // Go strings.IndexAny(text[index:], "ir"); both are ASCII so a byte scan matches.
+    while let Some(rest) = bytes.get(index..)
+        && let Some(next) = memchr::memchr2(b'i', b'r', rest)
+    {
+        index = index.saturating_add(next);
+        let expected: &[u8] = if bytes.get(index) == Some(&b'i') {
+            b"import"
         } else {
-            size = 7;
-            expected = b"require";
+            b"require"
+        };
+        if bytes
+            .get(index..)
+            .is_some_and(|rest| rest.starts_with(expected))
+        {
+            let position = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+            return (position(index), position(expected.len()));
         }
-        if index + size <= n && &bytes[index..index + size] == expected {
-            return (index as i32, size as i32);
-        }
-        index += 1;
+        index = index.saturating_add(1);
     }
 
     (-1, 0)
@@ -227,10 +228,22 @@ pub fn for_each_dynamic_import_or_require_call(
     let (mut last_index, mut size) = find_import_or_require(&text, 0);
     while last_index >= 0 {
         let node = cursor.node_at(ast, file, last_index, false /*includeJSDoc*/);
-        debug_assert_eq!(
-            node,
-            get_node_at_position(ast, file, last_index, false /*includeJSDoc*/),
-            "cursor node at {last_index}"
+        // PORT: each word costs the depth of its node, as Go's descent from
+        // the root does, so a file of many words in deep syntax is quadratic
+        // (I-018): the steps are bounded (D-071). Past the bound, and once the
+        // budget holds any failure, the walk stops.
+        if ast
+            .budget()
+            .check_at(Bound::DynamicImportWalk, cursor.steps(), || {
+                node_span(ast, node)
+            })
+            .is_err()
+        {
+            return false;
+        }
+        ast.debug_ensure(
+            || node == get_node_at_position(ast, file, last_index, false /*includeJSDoc*/),
+            "the node-at-position cursor differs from Go's descent",
         );
         if is_import_call(ast, node)
             && node.arguments(ast).len() > 0
@@ -246,7 +259,7 @@ pub fn for_each_dynamic_import_or_require_call(
             }
         }
         // skip past import/require
-        last_index += size;
+        last_index = last_index.saturating_add(size);
         (last_index, size) = find_import_or_require(&text, last_index);
     }
     false

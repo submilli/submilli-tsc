@@ -198,9 +198,12 @@ pub fn get_js_doc_deprecated_tag(ast: &Ast, node: Node) -> Node {
 // combined flags is read, which is a parser bit.
 pub fn is_deprecated_declaration(ast: &Ast, declaration: Node) -> bool {
     if frozen_store_lacks_deprecated_tag(ast, declaration) {
-        debug_assert!(
-            !get_combined_node_flags(ast, declaration)
-                .intersects(NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG)
+        ast.debug_ensure(
+            || {
+                !get_combined_node_flags(ast, declaration)
+                    .intersects(NodeFlags::POSSIBLY_CONTAINS_DEPRECATED_TAG)
+            },
+            "U4 (CH7) deprecated tag facts",
         );
         return false;
     }
@@ -426,7 +429,9 @@ pub fn get_element_or_property_access_name(ast: &Ast, node: Node) -> Node {
         }
         _ => {}
     }
-    panic!("Unhandled case in GetElementOrPropertyAccessName")
+    // Go panics: an internal error, and nil.
+    ast.fail("Unhandled case in GetElementOrPropertyAccessName");
+    Node::NIL
 }
 
 // Go: ast/utilities.go:1472 GetInitializerOfBinaryExpression
@@ -659,8 +664,21 @@ pub fn is_dynamic_name(ast: &Ast, name: Node) -> bool {
 }
 
 // Go: ast/utilities.go:1669 IsEntityNameExpression
+// PORT: Go's mutual recursion with `IsPropertyAccessEntityNameExpression`
+// follows the expressions of an `a.b.c...` chain, which a parser makes in a
+// loop; here it is a loop over the chain.
 pub fn is_entity_name_expression(ast: &Ast, node: Node) -> bool {
-    is_identifier(ast, node) || is_property_access_entity_name_expression(ast, node)
+    let mut node = node;
+    loop {
+        if is_identifier(ast, node) {
+            return true;
+        }
+        // `is_property_access_entity_name_expression` before its last test.
+        if !(is_property_access_expression(ast, node) && is_identifier(ast, node.name(ast))) {
+            return false;
+        }
+        node = node.expression(ast);
+    }
 }
 
 // Go: ast/utilities.go:1679 IsPropertyAccessEntityNameExpression
@@ -671,16 +689,20 @@ pub fn is_property_access_entity_name_expression(ast: &Ast, node: Node) -> bool 
 }
 
 // Go: ast/utilities.go:1687 IsDottedName
+// PORT: Go recurses on the expression of each step; here it is a loop.
 pub fn is_dotted_name(ast: &Ast, node: Node) -> bool {
-    match node.kind(ast) {
-        SyntaxKind::Identifier
-        | SyntaxKind::ThisKeyword
-        | SyntaxKind::SuperKeyword
-        | SyntaxKind::MetaProperty => true,
-        SyntaxKind::PropertyAccessExpression | SyntaxKind::ParenthesizedExpression => {
-            is_dotted_name(ast, node.expression(ast))
+    let mut node = node;
+    loop {
+        match node.kind(ast) {
+            SyntaxKind::Identifier
+            | SyntaxKind::ThisKeyword
+            | SyntaxKind::SuperKeyword
+            | SyntaxKind::MetaProperty => return true,
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ParenthesizedExpression => {
+                node = node.expression(ast);
+            }
+            _ => return false,
         }
-        _ => false,
     }
 }
 
@@ -703,8 +725,8 @@ pub fn is_ambient_module_symbol_name(s: &str) -> bool {
 // Go name (see `INTERNAL_SYMBOL_NAME_PREFIX`); the marker index is only
 // compared with 1, and the part before it is empty in both forms together.
 pub fn try_get_ambient_module_name_from_symbol_name(s: &str) -> Option<&str> {
-    if s.starts_with('"') && s.ends_with('"') {
-        return Some(&s[1..s.len() - 1]);
+    if let Some(quoted) = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return Some(quoted);
     }
 
     // patternPrefix := InternalSymbolNamePrefix + "\""
@@ -715,7 +737,7 @@ pub fn try_get_ambient_module_name_from_symbol_name(s: &str) -> Option<&str> {
     if marker_index < 1 {
         return None;
     }
-    Some(&rest[..marker_index])
+    rest.get(..marker_index)
 }
 
 // Go: ast/utilities.go:1735 IsExternalModule
@@ -893,7 +915,9 @@ pub fn get_this_container(
     loop {
         node = node.parent(ast);
         if node.is_nil() {
-            panic!("nil parent in getThisContainer");
+            // Go panics: an internal error, and nil.
+            ast.fail("nil parent in getThisContainer");
+            return Node::NIL;
         }
         match node.kind(ast) {
             SyntaxKind::ComputedPropertyName => {
@@ -1225,20 +1249,21 @@ pub fn find_constructor_declaration(ast: &Ast, node: Node) -> Node {
 }
 
 // Go: ast/utilities.go:2636 GetFirstIdentifier
+// PORT: Go recurses on the left of each step; here it is a loop.
 pub fn get_first_identifier(ast: &Ast, node: Node) -> Node {
-    match node.kind(ast) {
-        SyntaxKind::Identifier => {
-            return node;
+    let mut node = node;
+    loop {
+        match node.kind(ast) {
+            SyntaxKind::Identifier => return node,
+            SyntaxKind::QualifiedName => node = node.left(ast),
+            SyntaxKind::PropertyAccessExpression => node = node.expression(ast),
+            _ => {
+                // Go panics: an internal error, and nil.
+                ast.fail("Unhandled case in GetFirstIdentifier");
+                return Node::NIL;
+            }
         }
-        SyntaxKind::QualifiedName => {
-            return get_first_identifier(ast, node.left(ast));
-        }
-        SyntaxKind::PropertyAccessExpression => {
-            return get_first_identifier(ast, node.expression(ast));
-        }
-        _ => {}
     }
-    panic!("Unhandled case in GetFirstIdentifier")
 }
 
 // Go: ast/utilities.go:2648 GetNamespaceDeclarationNode
@@ -1262,9 +1287,8 @@ pub fn get_namespace_declaration_node(ast: &Ast, node: Node) -> Node {
                 return export_clause;
             }
         }
-        _ => {
-            panic!("Unhandled case in getNamespaceDeclarationNode");
-        }
+        // Go panics: an internal error, and nil.
+        _ => ast.fail("Unhandled case in getNamespaceDeclarationNode"),
     }
     Node::NIL
 }
@@ -1547,10 +1571,7 @@ pub fn is_class_or_type_element(ast: &Ast, node: Node) -> bool {
 // Go: ast/utilities.go:3211 GetClassExtendsHeritageElement
 pub fn get_class_extends_heritage_element(ast: &Ast, node: Node) -> Node {
     let heritage_elements = get_heritage_elements(ast, node, SyntaxKind::ExtendsKeyword);
-    if heritage_elements.len() > 0 {
-        return heritage_elements[0];
-    }
-    Node::NIL
+    heritage_elements.first().copied().unwrap_or_default()
 }
 
 // Go: ast/utilities.go:3219 IsTypeKeywordToken
@@ -1664,7 +1685,9 @@ pub fn property_name_text(ast: &Ast, name: Node) -> Cow<'_, str> {
         }
         _ => {}
     }
-    panic!("Unhandled case in getPropertyNameForPropertyNameNode")
+    // Go panics: an internal error, and the empty name.
+    ast.fail("Unhandled case in getPropertyNameForPropertyNameNode");
+    Cow::Borrowed("")
 }
 
 // Go: ast/utilities.go:3311 IsEmittableImport
@@ -1700,7 +1723,10 @@ pub fn is_template_literal_token(ast: &Ast, node: Node) -> bool {
 
 // Go: ast/utilities.go:3366 GetExternalModuleImportEqualsDeclarationExpression
 pub fn get_external_module_import_equals_declaration_expression(ast: &Ast, node: Node) -> Node {
-    debug_assert!(is_external_module_import_equals_declaration(ast, node));
+    ast.debug_ensure(
+        || is_external_module_import_equals_declaration(ast, node),
+        "not an external module import equals declaration",
+    );
     node.module_reference(ast).expression(ast)
 }
 
@@ -2029,10 +2055,9 @@ pub fn replace_modifiers(
         }
         _ => {}
     }
-    panic!(
-        "Node that does not have modifiers tried to have modifier replaced: {}",
-        node.kind(ast) as i32
-    )
+    // Go panics: an internal error, and the node as it is.
+    ast.fail("Node that does not have modifiers tried to have modifier replaced");
+    node
 }
 
 // Go: ast/utilities.go:3670 IsLateVisibilityPaintedStatement
@@ -2178,10 +2203,14 @@ pub fn get_containing_function(ast: &Ast, node: Node) -> Node {
 // Go: ast/utilities.go:4275 ImportFromModuleSpecifier
 pub fn import_from_module_specifier(ast: &Ast, node: Node) -> Node {
     let result = try_get_import_from_module_specifier(ast, node);
-    if result.is_some() {
-        return result;
+    if result.is_nil() {
+        // Go `debug.FailBadSyntaxKind`: an internal error, and nil.
+        ast.fail(format!(
+            "Unexpected node.\nNode {} was unexpected.",
+            crate::debug::kind_string(node.parent(ast).kind(ast))
+        ));
     }
-    crate::debug::fail_bad_syntax_kind(node.parent(ast).kind(ast), None)
+    result
 }
 
 // Go: ast/utilities.go:4283 TryGetImportFromModuleSpecifier
@@ -2300,7 +2329,9 @@ pub fn get_all_accessor_declarations_for_declaration(
     } else if accessor.kind(ast) == SyntaxKind::GetAccessor {
         SyntaxKind::SetAccessor
     } else {
-        panic!("Unexpected node kind {:?}", accessor.kind(ast));
+        // Go panics: an internal error, and no accessors.
+        ast.fail("Unexpected node kind in GetAllAccessorDeclarationsForDeclaration");
+        return AllAccessorDeclarations::default();
     };
     // otherAccessor := GetDeclarationOfKind(c.getSymbolOfDeclaration(accessor), otherKind)
     let mut other_accessor = Node::NIL;

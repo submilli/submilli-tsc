@@ -113,29 +113,40 @@ impl PartialEq<&str> for SourceText {
     }
 }
 
+/// The scannable text of `bytes` (each invalid byte a `\u{7f}`, so the text
+/// has the length of `bytes`) and the ranges of the invalid bytes.
 fn make_scannable(bytes: &[u8]) -> (String, Vec<Range<usize>>) {
     let mut scannable = String::with_capacity(bytes.len());
     let mut invalid = Vec::new();
-    let mut offset = 0;
-    while offset < bytes.len() {
-        match std::str::from_utf8(&bytes[offset..]) {
+    let mut rest = bytes;
+    let mut offset = 0usize;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
             Ok(valid) => {
                 scannable.push_str(valid);
                 break;
             }
             Err(error) => {
-                let valid_end = offset + error.valid_up_to();
-                // SAFETY is unnecessary: `valid_up_to` guarantees this prefix.
-                scannable.push_str(std::str::from_utf8(&bytes[offset..valid_end]).unwrap());
-                let invalid_len = error.error_len().unwrap_or(bytes.len() - valid_end);
-                let invalid_end = valid_end + invalid_len;
+                // `valid_up_to` is a valid prefix; the error length (or the
+                // rest, at a cut-off end) follows it.
+                let (valid, after) = rest
+                    .split_at_checked(error.valid_up_to())
+                    .unwrap_or((rest, &[]));
+                scannable.push_str(std::str::from_utf8(valid).unwrap_or_default());
+                let invalid_len = error
+                    .error_len()
+                    .unwrap_or(after.len())
+                    .min(after.len())
+                    .max(1);
+                let valid_end = offset.saturating_add(valid.len());
+                let invalid_end = valid_end.saturating_add(invalid_len);
                 invalid.push(valid_end..invalid_end);
                 scannable.extend(std::iter::repeat_n('\u{7f}', invalid_len));
                 offset = invalid_end;
+                rest = after.get(invalid_len..).unwrap_or_default();
             }
         }
     }
-    debug_assert_eq!(scannable.len(), bytes.len());
     (scannable, invalid)
 }
 
@@ -161,8 +172,17 @@ impl JsString {
     }
 
     pub fn push_char(&mut self, ch: char) {
-        let mut units = [0; 2];
-        self.0.extend_from_slice(ch.encode_utf16(&mut units));
+        let code = u32::from(ch);
+        if let Ok(unit) = u16::try_from(code) {
+            self.0.push(unit);
+            return;
+        }
+        // A supplementary character: its surrogate pair (a char is below
+        // 0x110000, so each half fits).
+        let supplementary = code.saturating_sub(0x1_0000);
+        let high = u16::try_from(0xd800 | (supplementary >> 10)).unwrap_or(0xfffd);
+        let low = u16::try_from(0xdc00 | (supplementary & 0x3ff)).unwrap_or(0xfffd);
+        self.0.extend_from_slice(&[high, low]);
     }
 
     pub fn push_unit(&mut self, unit: u16) {
@@ -219,8 +239,9 @@ impl TextRange {
     }
 
     #[must_use]
+    /// The byte count; 0 for a range that ends before it starts.
     pub const fn len(self) -> u32 {
-        self.end.get() - self.start.get()
+        self.end.get().saturating_sub(self.start.get())
     }
 
     #[must_use]
@@ -265,14 +286,16 @@ impl PositionMap {
     #[must_use]
     pub fn new(text: &str) -> Self {
         let mut entries = Vec::new();
-        let mut delta = 0;
+        let mut delta = 0usize;
         for (start, ch) in text.char_indices() {
             let utf8_size = ch.len_utf8();
             let utf16_size = ch.len_utf16();
             if utf8_size != utf16_size {
-                delta += utf8_size - utf16_size;
+                // A char has more UTF-8 than UTF-16 units, and the offsets of a
+                // `str` fit a `usize`.
+                delta = delta.saturating_add(utf8_size.saturating_sub(utf16_size));
                 entries.push(PositionMapEntry {
-                    utf8_pos: start + utf8_size,
+                    utf8_pos: start.saturating_add(utf8_size),
                     delta,
                 });
             }
@@ -292,17 +315,21 @@ impl PositionMap {
             .partition_point(|entry| entry.utf8_pos <= utf8_offset);
         index
             .checked_sub(1)
-            .map_or(utf8_offset, |index| utf8_offset - self.entries[index].delta)
+            .and_then(|index| self.entries.get(index))
+            .map_or(utf8_offset, |entry| utf8_offset.saturating_sub(entry.delta))
     }
 
     #[must_use]
     pub fn utf16_to_utf8(&self, utf16_offset: usize) -> usize {
         let index = self
             .entries
-            .partition_point(|entry| entry.utf8_pos - entry.delta <= utf16_offset);
-        index.checked_sub(1).map_or(utf16_offset, |index| {
-            utf16_offset + self.entries[index].delta
-        })
+            .partition_point(|entry| entry.utf8_pos.saturating_sub(entry.delta) <= utf16_offset);
+        index
+            .checked_sub(1)
+            .and_then(|index| self.entries.get(index))
+            .map_or(utf16_offset, |entry| {
+                utf16_offset.saturating_add(entry.delta)
+            })
     }
 }
 
@@ -334,6 +361,14 @@ impl Diagnostic {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::{
         Diagnostic, DiagnosticCategory, JsString, PositionMap, SourceText, TextPos, TextRange,

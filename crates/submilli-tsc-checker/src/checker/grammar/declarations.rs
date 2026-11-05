@@ -78,11 +78,12 @@ impl<'a> Checker<'a> {
             // (ast_generated.go:9158) is the type assertion
             // `n.data.(*ParameterDeclaration)`. The fallback below keeps the
             // old reads (3 field accessors at once). Of these, only
-            // `dot_dot_dot_token` panics (`field_panic`), for a kind other
-            // than Parameter, BindingElement and NamedTupleMember;
-            // `question_token` and `initializer` return NIL.
-            // So the port panics for fewer kinds than Go here, but no such
-            // kind can be in a parameter list.
+            // `dot_dot_dot_token` fails (`missing_field` latches an internal
+            // error and answers NIL), for a kind other than Parameter,
+            // BindingElement and NamedTupleMember; `question_token` and
+            // `initializer` return NIL. So the port fails for fewer kinds
+            // than Go panics for here, but no such kind can be in a
+            // parameter list.
             let parts = parameter_parts(self.ast, parameter).unwrap_or_else(|| ParameterParts {
                 dot_dot_dot_token: parameter.dot_dot_dot_token(self.ast),
                 question_token: parameter.question_token(self.ast),

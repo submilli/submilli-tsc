@@ -481,7 +481,7 @@ fn parsed_kind_and_flags_reads_the_node() {
         text,
         ScriptKind::TS,
     );
-    p.store = new_file_store(ast, "/a.ts", FileText::new(text.to_string()));
+    p.store = new_file_store(ast, "/a.ts", FileText::new(text.to_string())).unwrap();
     p.factory = NodeFactory::for_file(ast, p.store);
     p.next_token();
     let statements = p.parse_list_index(

@@ -58,11 +58,14 @@ impl ModuleInstanceWalk {
         stack_store: &mut bool,
     ) -> Ancestors {
         let Ancestors { start, len, cap } = ancestors;
-        if len < cap {
-            self.slots[(start + len) as usize] = parent;
+        if len < cap
+            && let Some(slot) = self.slots.get_mut(slot_of(start, len))
+        {
+            *slot = parent;
             return Ancestors {
                 start,
-                len: len + 1,
+                // `len < cap`, so this does not saturate.
+                len: len.saturating_add(1),
                 cap,
             };
         }
@@ -81,17 +84,27 @@ impl ModuleInstanceWalk {
         let new_cap = if len == 0 && std::mem::take(stack_store) {
             4
         } else {
-            pointer_append_capacity(cap as usize, len as usize + 1)
+            pointer_append_capacity(cap as usize, (len as usize).saturating_add(1))
         };
         let new_start = self.slots.len();
-        let old = start as usize..(start + len) as usize;
-        self.slots.extend_from_within(old);
+        // Go copies the slice into the new backing array.
+        for i in 0..len {
+            let entry = self
+                .slots
+                .get(slot_of(start, i))
+                .copied()
+                .unwrap_or_default();
+            self.slots.push(entry);
+        }
         self.slots.push(parent);
-        self.slots.resize(new_start + new_cap, Node::NIL);
+        self.slots
+            .resize(new_start.saturating_add(new_cap), Node::NIL);
+        // The stacks of one walk are a few thousand slots, far below `u32::MAX`.
+        let word = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Ancestors {
-            start: new_start as u32,
-            len: len + 1,
-            cap: new_cap as u32,
+            start: word(new_start),
+            len: len.saturating_add(1),
+            cap: word(new_cap),
         }
     }
 
@@ -100,13 +113,22 @@ impl ModuleInstanceWalk {
     // Go: ast/utilities.go:2434 popAncestor
     #[inline]
     fn pop_ancestor(&self, ast: &Ast, ancestors: Ancestors, node: Node) -> (Ancestors, Node) {
-        if ancestors.len == 0 {
+        let Some(len) = ancestors.len.checked_sub(1) else {
             return (Ancestors::NIL, node.parent(ast));
-        }
-        let len = ancestors.len - 1;
-        let parent = self.slots[(ancestors.start + len) as usize];
+        };
+        let parent = self
+            .slots
+            .get(slot_of(ancestors.start, len))
+            .copied()
+            .unwrap_or_default();
         (Ancestors { len, ..ancestors }, parent)
     }
+}
+
+/// The slot of entry `i` of a stack that starts at slot `start`.
+#[inline]
+fn slot_of(start: u32, i: u32) -> usize {
+    (start as usize).saturating_add(i as usize)
 }
 
 // Go type ModuleInstanceState (ast/utilities.go:2294) lives in crate::flags.
@@ -248,7 +270,9 @@ fn get_module_instance_state_worker(
                     }
                     _ => {}
                 }
-                panic!("Unhandled case in getModuleInstanceStateWorker")
+                // Go panics: an internal error, and the walk stops.
+                ast.fail("Unhandled case in getModuleInstanceStateWorker");
+                true
             });
             return state;
         }
@@ -326,6 +350,14 @@ pub fn is_instantiated_module(ast: &Ast, node: Node, preserve_const_enums: bool)
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod module_instance_state_tests {
     use super::*;
     use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
