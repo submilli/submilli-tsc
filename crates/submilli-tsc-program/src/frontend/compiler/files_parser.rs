@@ -2,9 +2,9 @@
 //! `getProcessedFiles`).
 
 use crate::frontend::prelude::*;
-use rustc_hash::FxBuildHasher;
 use std::rc::Weak;
 use submilli_tsc_core::budget::Counter;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedHashSet, KeyedIndexMap, KeyedState};
 
 // Go: filesparser.go:19 parseTask
 // PORT: Go `*parseTask` is shared by the root task list, sub task lists,
@@ -28,9 +28,11 @@ pub struct ParseTask {
     pub package_id: PackageId,
 
     pub metadata: SourceFileMetaData,
-    pub resolutions_in_file: ModeAwareCache<Rc<ResolvedModule>>,
+    // PORT: `None` is Go's nil map, before the load resolves the file's
+    // references; the collect gives the program an empty map for it.
+    pub resolutions_in_file: Option<ModeAwareCache<Rc<ResolvedModule>>>,
     pub resolutions_trace: Vec<DiagAndArgs>,
-    pub type_resolutions_in_file: ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>,
+    pub type_resolutions_in_file: Option<ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
     pub type_resolutions_trace: Vec<DiagAndArgs>,
     pub resolution_diagnostics: Vec<Diagnostic>,
     pub processing_diagnostics: Vec<Rc<ProcessingDiagnostic>>,
@@ -208,7 +210,7 @@ impl ParseTask {
     pub fn load_automatic_type_directives(&mut self, loader: &FileLoader) {
         let (to_parse_type_refs, type_resolutions_in_file, type_resolutions_trace, p_diagnostics) =
             loader.resolve_automatic_type_directives(&self.normalized_file_path);
-        self.type_resolutions_in_file = type_resolutions_in_file;
+        self.type_resolutions_in_file = Some(type_resolutions_in_file);
         self.type_resolutions_trace = type_resolutions_trace;
         self.processing_diagnostics.extend(p_diagnostics);
         for type_resolution in to_parse_type_refs {
@@ -276,8 +278,8 @@ fn set_task_path(loader: &FileLoader, task: &mut ParseTask) {
     }
 }
 
-/// Go `filesParser.taskDataByPath`.
-pub type TaskDataByPath = hashbrown::HashMap<Path, Rc<RefCell<ParseTaskData>>, FxBuildHasher>;
+/// Go `filesParser.taskDataByPath`, under the program's keys (D-080).
+pub type TaskDataByPath = KeyedHashMap<Path, Rc<RefCell<ParseTaskData>>>;
 
 /// One queued run of the closure that Go `filesParser.start` passes to
 /// `wg.Queue`, with the values it captures.
@@ -308,7 +310,11 @@ pub struct FilesParser {
 // (`ParseTaskLinks`).
 impl Drop for FilesParser {
     fn drop(&mut self) {
-        drop(ParseTaskLinks(std::mem::take(&mut self.task_data_by_path)));
+        let keys = self.task_data_by_path.hasher().clone();
+        drop(ParseTaskLinks(std::mem::replace(
+            &mut self.task_data_by_path,
+            keys.hash_map(),
+        )));
     }
 }
 
@@ -336,7 +342,7 @@ impl Drop for ParseTaskLinks {
 // PORT: Go takes the value from `parseTaskDataPool`; `putParseTaskData`
 // (filesparser.go:226) returns an unused one. No pool is needed here.
 fn get_parse_task_data(ast: &Ast, task: &ParseTaskRef) -> Rc<RefCell<ParseTaskData>> {
-    let mut tasks = IndexMap::with_capacity(1);
+    let mut tasks = KeyedIndexMap::with_capacity_and_hasher(1, ast.keys().clone());
     tasks.insert(
         task.read_or_fail(ast, |task| task.normalized_file_path.clone()),
         task.clone(),
@@ -353,10 +359,11 @@ fn get_parse_task_data(ast: &Ast, task: &ParseTaskRef) -> Rc<RefCell<ParseTaskDa
 // Go: filesparser.go:259 parseTaskData
 // PORT: Go iterates `tasks` (a Go map) in random order. `IndexMap` keeps
 // insertion order. The map holds more than one task only when one path is
-// reached through file names that differ in casing.
+// reached through file names that differ in casing. It hashes under the
+// program's keys (D-080).
 pub struct ParseTaskData {
     // map of tasks by file casing
-    pub tasks: IndexMap<String, ParseTaskRef>,
+    pub tasks: KeyedIndexMap<String, ParseTaskRef>,
     pub lowest_depth: i32,
     pub started_sub_tasks: bool,
     pub package_id: PackageId,
@@ -520,17 +527,18 @@ impl FilesParser {
 
         // PERF: the maps that are only looked up are sized for every loaded
         // file up front, so the serial collect after the parse does not
-        // grow them. The maps of the program keep their growth: a map's
-        // iteration order depends on its capacity, and some readers
-        // iterate them.
-        let mut files_by_path: FxHashMap<Path, Rc<ParsedSourceFile>> = FxHashMap::default();
+        // grow them. The maps of the program keep their growth.
+        // Every map here hashes under the program's keys; those that a
+        // reader iterates keep insertion order (D-080).
+        let keys = loader.ast.keys();
+        let mut files_by_path: KeyedIndexMap<Path, Rc<ParsedSourceFile>> = keys.index_map();
         // stores 'filename -> file association' ignoring case
         // used to track cases when two file names differ only in casing
-        let mut tasks_seen_by_name_ignore_case: Option<FxHashMap<String, ParseTaskRef>> =
+        let mut tasks_seen_by_name_ignore_case: Option<KeyedHashMap<String, ParseTaskRef>> =
             if loader.compare_paths_options.use_case_sensitive_file_names {
-                Some(FxHashMap::with_capacity_and_hasher(
+                Some(KeyedHashMap::with_capacity_and_hasher(
                     total_file_count,
-                    Default::default(),
+                    keys.clone(),
                 ))
             } else {
                 None
@@ -539,20 +547,17 @@ impl FilesParser {
         // PERF (collect1): sized as Go sizes it (filesparser.go:355). Only
         // tests iterate this map, so its capacity changes no output (see
         // `FileIncludeReasons`).
-        let mut include_processor = IncludeProcessor {
-            file_include_reasons: FileIncludeReasons::with_capacity(total_file_count),
-            ..IncludeProcessor::default()
-        };
-        let mut type_resolutions_in_file: FxHashMap<
+        let mut include_processor = IncludeProcessor::new(keys, total_file_count);
+        let mut type_resolutions_in_file: KeyedIndexMap<
             Path,
             ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>,
-        > = FxHashMap::default();
-        let mut lib_files_map: FxHashMap<Path, Rc<LibFile>> =
-            FxHashMap::with_capacity_and_hasher(lib_file_count, Default::default());
+        > = keys.index_map();
+        let mut lib_files_map: KeyedHashMap<Path, Rc<LibFile>> =
+            KeyedHashMap::with_capacity_and_hasher(lib_file_count, keys.clone());
 
-        let mut redirect_targets_map: Option<FxHashMap<Path, Vec<String>>> = None;
-        let mut redirect_files_by_path: Option<FxHashMap<Path, RedirectsFile>> = None;
-        let mut package_id_to_source_file: Option<FxHashMap<PackageId, Rc<ParsedSourceFile>>> =
+        let mut redirect_targets_map: Option<KeyedHashMap<Path, Vec<String>>> = None;
+        let mut redirect_files_by_path: Option<KeyedHashMap<Path, RedirectsFile>> = None;
+        let mut package_id_to_source_file: Option<KeyedHashMap<PackageId, Rc<ParsedSourceFile>>> =
             None;
         if !loader
             .opts
@@ -561,8 +566,8 @@ impl FilesParser {
             .deduplicate_packages
             .is_false()
         {
-            redirect_targets_map = Some(FxHashMap::default());
-            package_id_to_source_file = Some(FxHashMap::default());
+            redirect_targets_map = Some(keys.hash_map());
+            package_id_to_source_file = Some(keys.hash_map());
         }
 
         /// The walk's state of one task data (one path).
@@ -605,16 +610,17 @@ impl FilesParser {
             duplicate_source_files: &'a mut Vec<DuplicateSourceFile>,
             files: &'a mut Vec<Rc<ParsedSourceFile>>,
             lib_files: &'a mut Vec<Rc<ParsedSourceFile>>,
-            files_by_path: &'a mut FxHashMap<Path, Rc<ParsedSourceFile>>,
-            tasks_seen_by_name_ignore_case: &'a mut Option<FxHashMap<String, ParseTaskRef>>,
+            files_by_path: &'a mut KeyedIndexMap<Path, Rc<ParsedSourceFile>>,
+            tasks_seen_by_name_ignore_case: &'a mut Option<KeyedHashMap<String, ParseTaskRef>>,
             include_processor: &'a mut IncludeProcessor,
             file_maps: &'a mut FileMaps,
             type_resolutions_in_file:
-                &'a mut FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
-            lib_files_map: &'a mut FxHashMap<Path, Rc<LibFile>>,
-            redirect_targets_map: &'a mut Option<FxHashMap<Path, Vec<String>>>,
-            redirect_files_by_path: &'a mut Option<FxHashMap<Path, RedirectsFile>>,
-            package_id_to_source_file: &'a mut Option<FxHashMap<PackageId, Rc<ParsedSourceFile>>>,
+                &'a mut KeyedIndexMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
+            lib_files_map: &'a mut KeyedHashMap<Path, Rc<LibFile>>,
+            redirect_targets_map: &'a mut Option<KeyedHashMap<Path, Vec<String>>>,
+            redirect_files_by_path: &'a mut Option<KeyedHashMap<Path, RedirectsFile>>,
+            package_id_to_source_file:
+                &'a mut Option<KeyedHashMap<PackageId, Rc<ParsedSourceFile>>>,
             // recordedDuplicates tracks, per task data, the set of file-name casings that
             // have already been recorded in duplicateSourceFiles. A file that is reached
             // from multiple import sites is walked once per site, but each distinct casing
@@ -625,7 +631,7 @@ impl FilesParser {
             //
             // PORT: Go `map[*parseTaskData]*collections.Set[string]`, made on first use.
             // The key is the `Rc` pointer of the task data, as for `seen`.
-            recorded_duplicates: FxHashMap<*const RefCell<ParseTaskData>, FxHashSet<String>>,
+            recorded_duplicates: FxHashMap<*const RefCell<ParseTaskData>, KeyedHashSet<String>>,
             total_file_count: usize,
         }
 
@@ -847,7 +853,7 @@ impl FilesParser {
                             && self
                                 .recorded_duplicates
                                 .entry(data_key)
-                                .or_default()
+                                .or_insert_with(|| self.loader.ast.keys().hash_set())
                                 .insert(normalized_file_path.clone())
                         {
                             self.duplicate_source_files.push(DuplicateSourceFile {
@@ -994,9 +1000,9 @@ impl FilesParser {
                         }
                         let redirect_files_by_path =
                             self.redirect_files_by_path.get_or_insert_with(|| {
-                                FxHashMap::with_capacity_and_hasher(
+                                KeyedHashMap::with_capacity_and_hasher(
                                     self.total_file_count,
-                                    Default::default(),
+                                    self.loader.ast.keys().clone(),
                                 )
                             });
                         let index = i32::try_from(
@@ -1059,8 +1065,12 @@ impl FilesParser {
                 // output here (`outputFileToProjectReferenceSource`);
                 // DEL-012 deleted project references.
 
+                let keys = self.loader.ast.keys();
                 if t.is_for_automatic_type_directive {
-                    let type_resolutions = std::mem::take(&mut t.type_resolutions_in_file);
+                    let type_resolutions = t
+                        .type_resolutions_in_file
+                        .take()
+                        .unwrap_or_else(|| keys.index_map());
                     self.type_resolutions_in_file
                         .insert(t.path.clone(), type_resolutions);
                     if !t.processing_diagnostics.is_empty() {
@@ -1093,10 +1103,15 @@ impl FilesParser {
                     self.files.push(file.clone());
                 }
                 self.files_by_path.insert(path.clone(), file);
-                let resolutions = std::mem::take(&mut t.resolutions_in_file);
+                let resolutions = t
+                    .resolutions_in_file
+                    .take()
+                    .unwrap_or_else(|| keys.index_map());
                 self.type_resolutions_in_file.insert(
                     path.clone(),
-                    std::mem::take(&mut t.type_resolutions_in_file),
+                    t.type_resolutions_in_file
+                        .take()
+                        .unwrap_or_else(|| keys.index_map()),
                 );
                 let meta = std::mem::take(&mut t.metadata);
 
@@ -1113,7 +1128,7 @@ impl FilesParser {
             mut resolved_modules,
             source_file_meta_datas,
             source_files_found_searching_node_modules,
-        } = FileMaps::collect(|file_maps| {
+        } = FileMaps::collect(keys, |file_maps| {
             let mut collector = Collector {
                 loader,
                 slot_index: FxHashMap::with_capacity_and_hasher(
@@ -1187,12 +1202,12 @@ enum FileMapEntry {
 
 /// The maps of `get_processed_files` that `collect_files` only adds to: Go
 /// `resolvedModules`, `sourceFileMetaDatas` and
-/// `sourceFilesFoundSearchingNodeModules`.
-#[derive(Default)]
+/// `sourceFilesFoundSearchingNodeModules`. The program's queries iterate
+/// the first two, which keep the walk's order (D-080).
 struct FileMaps {
-    resolved_modules: FxHashMap<Path, ModeAwareCache<Rc<ResolvedModule>>>,
-    source_file_meta_datas: FxHashMap<Path, SourceFileMetaData>,
-    source_files_found_searching_node_modules: FxHashSet<Path>,
+    resolved_modules: KeyedIndexMap<Path, ModeAwareCache<Rc<ResolvedModule>>>,
+    source_file_meta_datas: KeyedIndexMap<Path, SourceFileMetaData>,
+    source_files_found_searching_node_modules: KeyedHashSet<Path>,
 }
 
 impl FileMaps {
@@ -1217,9 +1232,13 @@ impl FileMaps {
         }
     }
 
-    /// The maps that `walk` adds to, in the order of the walk.
-    fn collect(walk: impl FnOnce(&mut FileMaps)) -> FileMaps {
-        let mut maps = FileMaps::default();
+    /// The maps under `keys` that `walk` adds to, in the order of the walk.
+    fn collect(keys: &KeyedState, walk: impl FnOnce(&mut FileMaps)) -> FileMaps {
+        let mut maps = FileMaps {
+            resolved_modules: keys.index_map(),
+            source_file_meta_datas: keys.index_map(),
+            source_files_found_searching_node_modules: keys.hash_set(),
+        };
         walk(&mut maps);
         maps
     }

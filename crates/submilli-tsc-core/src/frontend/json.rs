@@ -11,7 +11,7 @@
 //!   the arshaler disabled the namespace.
 //! - `UnmarshalerFrom` stands in for both Go `json.UnmarshalerFrom` and the
 //!   v2 default arshalers. The impls for `String`, `bool`, `f64` and
-//!   `FxHashMap<String, V>` follow the v2 default arshalers (null gives the
+//!   `JsonObjectMap<V>` (Go `map[string]V`) follow the v2 default arshalers (null gives the
 //!   zero value, a kind mismatch is an error, maps merge into the existing map).
 //! - `MarshalerTo` stands in for the v2 default marshalers of the value kinds
 //!   the compiler marshals (strings, booleans, slices and ordered maps).
@@ -30,6 +30,7 @@
 
 use crate::frontend::prelude::*;
 use crate::frontend::string_edit::truncate_string;
+use crate::hashing::{KeyedHashSet, KeyedIndexMap, KeyedState};
 use std::borrow::Cow;
 
 /// Go JSON v2 `*json.SemanticError` / `*jsontext.SyntacticError`.
@@ -149,7 +150,7 @@ struct Frame<'a> {
     // PERF: a name is its unquoted text before the port form conversion
     // (`scan_string`), which is one to one, so equal names are still equal.
     // A name with no escape borrows the input.
-    names: Option<FxHashSet<Cow<'a, str>>>,
+    names: Option<KeyedHashSet<Cow<'a, str>>>,
     // The offset of the opening quote of the last object name read in this
     // object (Go `objectNameStack`). Only the error texts read it.
     name: usize,
@@ -197,7 +198,10 @@ pub struct JsonDecoder<'a> {
     top_len: usize,
     pub options: JsonOptions,
     // PERF: the name sets of closed objects, empty, for the next objects.
-    spare_names: Vec<FxHashSet<Cow<'a, str>>>,
+    spare_names: Vec<KeyedHashSet<Cow<'a, str>>>,
+    /// The keys of the name sets and of the maps the decoder makes: the
+    /// keys of the program that reads the text (D-080).
+    keys: KeyedState,
 }
 
 fn is_ws(c: u8) -> bool {
@@ -236,7 +240,7 @@ fn decode_utf8(b: &[u8]) -> Option<(char, usize)> {
 
 impl<'a> JsonDecoder<'a> {
     #[must_use]
-    pub fn new(buf: &'a [u8], options: JsonOptions) -> JsonDecoder<'a> {
+    pub fn new(buf: &'a [u8], options: JsonOptions, keys: KeyedState) -> JsonDecoder<'a> {
         JsonDecoder {
             buf,
             pos: 0,
@@ -244,7 +248,14 @@ impl<'a> JsonDecoder<'a> {
             top_len: 0,
             options,
             spare_names: Vec::new(),
+            keys,
         }
+    }
+
+    /// The keys of the maps that the decoded values hold (D-080).
+    #[must_use]
+    pub fn keys(&self) -> &KeyedState {
+        &self.keys
     }
 
     fn skip_ws(&self, p: usize) -> usize {
@@ -352,7 +363,7 @@ impl<'a> JsonDecoder<'a> {
     }
 
     /// Keeps the emptied name set `names` for a later object.
-    fn keep_names(&mut self, mut names: FxHashSet<Cow<'a, str>>) {
+    fn keep_names(&mut self, mut names: KeyedHashSet<Cow<'a, str>>) {
         names.clear();
         self.spare_names.push(names);
     }
@@ -486,7 +497,11 @@ impl<'a> JsonDecoder<'a> {
                 self.increment();
                 let is_object = c == b'{';
                 let names = if is_object && !self.options.allow_duplicate_names {
-                    Some(self.spare_names.pop().unwrap_or_default())
+                    Some(
+                        self.spare_names
+                            .pop()
+                            .unwrap_or_else(|| self.keys.hash_set()),
+                    )
                 } else {
                     None
                 };
@@ -622,7 +637,7 @@ impl<'a> JsonDecoder<'a> {
     }
 
     fn consume_string_chars(&self, p: usize) -> Result<(usize, String), JsonError> {
-        self.consume_string_raw(p)
+        Self::consume_string_raw(self.buf, p, self.options.allow_invalid_utf8)
             .map_err(|(pos, err)| self.syntactic_error(err, pos, 1, &[]))
     }
 
@@ -630,9 +645,14 @@ impl<'a> JsonDecoder<'a> {
     // `allow_invalid_utf8`) plus unquoting. An error is Go's error and its
     // offset (`consumeString`: at the start of a cut escape, and at the end
     // of the input when the string is cut).
-    fn consume_string_raw(&self, p: usize) -> Result<(usize, String), (usize, SyntaxErr)> {
-        let b = self.buf;
-        let validate = !self.options.allow_invalid_utf8;
+    // PORT: an associated function of the input and the UTF-8 option, so
+    // that the error texts unquote a name with no decoder.
+    fn consume_string_raw(
+        b: &[u8],
+        p: usize,
+        allow_invalid_utf8: bool,
+    ) -> Result<(usize, String), (usize, SyntaxErr)> {
+        let validate = !allow_invalid_utf8;
         if b.get(p) != Some(&b'"') {
             if p >= b.len() {
                 return Err((p, SyntaxErr::UnexpectedEof));
@@ -1028,14 +1048,7 @@ fn escape_pointer_token(name: &str) -> String {
 // (a real U+FDD0 is one char). So is every JSON pointer, and its `%q` is
 // `strconv::quote_bytes`.
 pub(crate) fn unquote_pointer_name(quoted: &[u8]) -> String {
-    let dec = JsonDecoder::new(
-        quoted,
-        JsonOptions {
-            allow_invalid_utf8: true,
-            ..JsonOptions::default()
-        },
-    );
-    dec.consume_string_raw(0)
+    JsonDecoder::consume_string_raw(quoted, 0, true)
         .map(|(_, s)| s)
         .unwrap_or_default()
 }
@@ -1109,15 +1122,7 @@ impl JsonDecoder<'_> {
     // The JSON string (with its quotes) that starts at `p`.
     fn quoted_name_at(&self, p: usize) -> &[u8] {
         let rest = self.buf.get(p..).unwrap_or_default();
-        let end = JsonDecoder::new(
-            rest,
-            JsonOptions {
-                allow_invalid_utf8: true,
-                ..JsonOptions::default()
-            },
-        )
-        .consume_string_raw(0)
-        .map_or(rest.len(), |(end, _)| end);
+        let end = Self::consume_string_raw(rest, 0, true).map_or(rest.len(), |(end, _)| end);
         rest.get(..end).unwrap_or(rest)
     }
 
@@ -1291,7 +1296,7 @@ impl JsonDecoder<'_> {
             // The pointer token of the member being read (name or index).
             member: String,
             index: usize,
-            names: Option<FxHashSet<String>>,
+            names: Option<KeyedHashSet<String>>,
         }
         // An error at `pos`: each open container but the innermost adds its
         // member; the innermost adds it when `wrap`.
@@ -1333,10 +1338,12 @@ impl JsonDecoder<'_> {
                             }
                             p = p.saturating_add(lit.len());
                         }
-                        b'"' => match self.consume_string_raw(p) {
-                            Ok((end, _)) => p = end,
-                            Err((pos, err)) => return Err(fail(&open, pos, err, true)),
-                        },
+                        b'"' => {
+                            match Self::consume_string_raw(b, p, self.options.allow_invalid_utf8) {
+                                Ok((end, _)) => p = end,
+                                Err((pos, err)) => return Err(fail(&open, pos, err, true)),
+                            }
+                        }
                         b'0' => match consume_number_raw(b, p) {
                             Ok(end) => p = end,
                             Err((pos, err)) => return Err(fail(&open, pos, err, true)),
@@ -1351,7 +1358,7 @@ impl JsonDecoder<'_> {
                                 member: "0".to_string(),
                                 index: 0,
                                 names: (is_object && !self.options.allow_duplicate_names)
-                                    .then(FxHashSet::default),
+                                    .then(|| self.keys.hash_set()),
                             });
                             p = self.skip_ws(p.saturating_add(1));
                             let Some(&next) = b.get(p) else {
@@ -1389,9 +1396,9 @@ impl JsonDecoder<'_> {
                         return Err(fail(&open, p, SyntaxErr::UnexpectedEof, false));
                     }
                     let name_start = p;
-                    let (end, name) = self
-                        .consume_string_raw(p)
-                        .map_err(|(pos, err)| fail(&open, pos, err, false))?;
+                    let (end, name) =
+                        Self::consume_string_raw(b, p, self.options.allow_invalid_utf8)
+                            .map_err(|(pos, err)| fail(&open, pos, err, false))?;
                     // A name is read only in an open object, the last one.
                     if let Some(top) = open.last_mut() {
                         top.member = escape_pointer_token(&name);
@@ -1559,16 +1566,60 @@ impl UnmarshalerFrom for f64 {
     }
 }
 
+/// A Go `map[string]V` that JSON is decoded into: nil (`None`) until an
+/// object is decoded into it, then a map under the decoder's keys that
+/// keeps the members in the order the text gives them (D-080). Go's
+/// iteration order is random; the text's order is one of Go's orders and
+/// does not depend on the keys.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JsonObjectMap<V>(Option<KeyedIndexMap<String, V>>);
+
+impl<V> JsonObjectMap<V> {
+    /// The value of the member `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&V> {
+        self.0.as_ref()?.get(name)
+    }
+
+    /// Whether the map has a member `name`.
+    #[must_use]
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.0.as_ref().is_some_and(|map| map.contains_key(name))
+    }
+
+    /// The number of members.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, KeyedIndexMap::len)
+    }
+
+    /// Whether the map has no member.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The members in the order the text gives them.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+        self.0.iter().flatten()
+    }
+
+    /// The names in the order the text gives them.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.iter().map(|(name, _)| name)
+    }
+}
+
 // Go v2 map arshaler for `map[string]V`. The map merges into the existing
 // map. A name that is already in the map is a duplicate only if it came from
 // this JSON object (the `seen` set), unless `AllowDuplicateNames` is set.
-impl<V: UnmarshalerFrom + Default + Clone> UnmarshalerFrom for FxHashMap<String, V> {
+impl<V: UnmarshalerFrom + Default + Clone> UnmarshalerFrom for JsonObjectMap<V> {
     fn unmarshal_json_from(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
         let tok = dec.read_token()?;
         match tok {
             JsonToken::Null => {
-                // PORT: Go sets a nil map. An empty map is the Rust zero value.
-                self.clear();
+                // Go sets a nil map.
+                self.0 = None;
                 Ok(())
             }
             JsonToken::BeginObject => {
@@ -1578,16 +1629,15 @@ impl<V: UnmarshalerFrom + Default + Clone> UnmarshalerFrom for FxHashMap<String,
                     dec.disable_namespace();
                 }
                 let allow_dup = dec.options.allow_duplicate_names;
-                let mut seen: Option<FxHashSet<String>> = if !allow_dup && !self.is_empty() {
-                    Some(FxHashSet::default())
-                } else {
-                    None
-                };
+                let mut seen: Option<KeyedHashSet<String>> =
+                    (!allow_dup && !self.is_empty()).then(|| dec.keys().hash_set());
+                // Go allocates a nil map before it stores the first member.
+                let map = self.0.get_or_insert_with(|| dec.keys().index_map());
                 while dec.peek_kind() != b'}' {
                     let mut k = String::new();
                     json_unmarshal_decode(dec, &mut k)?;
                     let mut v = V::default();
-                    if let Some(existing) = self.get(&k) {
+                    if let Some(existing) = map.get(&k) {
                         if !allow_dup && seen.as_ref().is_none_or(|s| s.contains(&k)) {
                             return Err(dec.duplicate_name_error());
                         }
@@ -1597,7 +1647,7 @@ impl<V: UnmarshalerFrom + Default + Clone> UnmarshalerFrom for FxHashMap<String,
                     if let Some(s) = &mut seen {
                         s.insert(k.clone());
                     }
-                    self.insert(k, v);
+                    map.insert(k, v);
                     err?;
                 }
                 dec.read_token()?;
@@ -1766,8 +1816,9 @@ impl<T: MarshalerTo> MarshalerTo for Vec<T> {
     }
 }
 
-// Go `collections.OrderedMap.MarshalJSONTo`: members in insertion order.
-impl<V: MarshalerTo> MarshalerTo for IndexMap<String, V> {
+// Go `collections.OrderedMap.MarshalJSONTo`: members in insertion order,
+// whatever the hasher.
+impl<V: MarshalerTo, S> MarshalerTo for IndexMap<String, V, S> {
     fn marshal_json_to(&self, enc: &mut String) -> Result<(), JsonError> {
         enc.push('{');
         for (i, (k, v)) in self.iter().enumerate() {
@@ -2374,14 +2425,17 @@ pub fn json_marshal_indent_write_dyn(
 // Go: json/json.go:56 Unmarshal
 // PORT: `out` implements `UnmarshalerFrom` in place of Go reflection. Like
 // Go, `out` is not reset on error, and the input must hold exactly one value.
-// The body is `json_unmarshal_dyn`, so each `T` adds only this call.
+// The body is `json_unmarshal_dyn`, so each `T` adds only this call. The
+// decoder's maps and name sets hash under `keys`, the reading program's
+// (D-080).
 #[inline(always)]
 pub fn json_unmarshal<T: UnmarshalerFrom>(
     input: &[u8],
     out: &mut T,
     opts: &[JsonOption],
+    keys: &KeyedState,
 ) -> Result<(), JsonError> {
-    json_unmarshal_dyn(input, out, std::any::type_name::<T>(), opts)
+    json_unmarshal_dyn(input, out, std::any::type_name::<T>(), opts, keys)
 }
 
 /// `json_unmarshal` of a value whose type is erased. `rust_type` is the
@@ -2392,8 +2446,9 @@ pub fn json_unmarshal_dyn(
     out: &mut dyn UnmarshalerFrom,
     rust_type: &'static str,
     opts: &[JsonOption],
+    keys: &KeyedState,
 ) -> Result<(), JsonError> {
-    let mut dec = JsonDecoder::new(input, JsonOptions::from_options(opts));
+    let mut dec = JsonDecoder::new(input, JsonOptions::from_options(opts), keys.clone());
     json_unmarshal_decode_dyn(&mut dec, out, rust_type)?;
     dec.check_eof()
 }
@@ -2454,22 +2509,23 @@ pub fn json_allow_duplicate_names(allow: bool) -> JsonOption {
 
 // Go: json/json.go:80 NewDecoder
 // PORT: Go reads from an `io.Reader`; the Rust decoder reads a complete
-// buffer with default options.
+// buffer with default options, and its maps hash under `keys` (D-080).
 #[must_use]
-pub fn json_new_decoder(r: &[u8]) -> JsonDecoder<'_> {
-    JsonDecoder::new(r, JsonOptions::default())
+pub fn json_new_decoder(r: &[u8], keys: KeyedState) -> JsonDecoder<'_> {
+    JsonDecoder::new(r, JsonOptions::default(), keys)
 }
 
 /// A decoder for the port's own protocol text, whose strings are already
-/// in the port form (see `JsonOptions::port_form`).
+/// in the port form (see `JsonOptions::port_form`), with maps under `keys`.
 #[must_use]
-pub fn json_new_port_form_decoder(r: &[u8]) -> JsonDecoder<'_> {
+pub fn json_new_port_form_decoder(r: &[u8], keys: KeyedState) -> JsonDecoder<'_> {
     JsonDecoder::new(
         r,
         JsonOptions {
             port_form: true,
             ..JsonOptions::default()
         },
+        keys,
     )
 }
 
@@ -2497,7 +2553,8 @@ mod marshal_depth_tests {
     fn escaped_surrogate_pairs_decode() {
         let decode = |text: &str| {
             let mut value = String::new();
-            json_unmarshal(text.as_bytes(), &mut value, &[]).map(|()| value)
+            json_unmarshal(text.as_bytes(), &mut value, &[], &KeyedState::for_tests())
+                .map(|()| value)
         };
         assert_eq!(decode(r#""\ud83d\ude00""#).unwrap(), "\u{1F600}");
         assert_eq!(decode(r#""\ud800\udc00""#).unwrap(), "\u{10000}");
@@ -2556,7 +2613,11 @@ mod marshal_depth_tests {
     fn decode_fails_past_max_nesting_depth() {
         let depth = MAX_NESTING_DEPTH + 1;
         let input = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-        let mut dec = JsonDecoder::new(input.as_bytes(), JsonOptions::default());
+        let mut dec = JsonDecoder::new(
+            input.as_bytes(),
+            JsonOptions::default(),
+            KeyedState::for_tests(),
+        );
         let err = dec.skip_value().unwrap_err();
         let pointer = format!("{}/…/0{}", "/0".repeat(24), "/0".repeat(24));
         assert_eq!(
@@ -2665,13 +2726,13 @@ mod syntax_error_tests {
             ),
         ];
         for (input, value, tokens) in cases {
-            let mut dec = JsonDecoder::new(input, JsonOptions::default());
+            let mut dec = JsonDecoder::new(input, JsonOptions::default(), KeyedState::for_tests());
             let err = dec.read_value().and_then(|_| dec.check_eof()).unwrap_err();
             assert_eq!(err.message, value, "ReadValue of {input:?}");
             if input.ends_with(b" x") {
                 continue;
             }
-            let mut dec = JsonDecoder::new(input, JsonOptions::default());
+            let mut dec = JsonDecoder::new(input, JsonOptions::default(), KeyedState::for_tests());
             let err = dec.skip_value().unwrap_err();
             assert_eq!(
                 err.message,
@@ -2824,7 +2885,7 @@ mod decode_string_tests {
                     if terminated {
                         input.extend_from_slice(b"\" ,");
                     }
-                    let dec = JsonDecoder::new(&input, options);
+                    let dec = JsonDecoder::new(&input, options, KeyedState::for_tests());
                     let fast = dec.scan_string(0).map(|(end, s)| (end, s.into_owned()));
                     let slow = dec.consume_string_chars(0);
                     assert_eq!(
@@ -2849,6 +2910,7 @@ mod decode_string_tests {
                     allow_invalid_utf8: true,
                     ..JsonOptions::default()
                 },
+                KeyedState::for_tests(),
             );
             dec.skip_value().and_then(|()| dec.check_eof())
         };
@@ -2877,7 +2939,11 @@ mod decode_string_tests {
     #[test]
     fn duplicate_names() {
         let read_all = |text: &str| {
-            let mut dec = JsonDecoder::new(text.as_bytes(), JsonOptions::default());
+            let mut dec = JsonDecoder::new(
+                text.as_bytes(),
+                JsonOptions::default(),
+                KeyedState::for_tests(),
+            );
             dec.skip_value().and_then(|()| dec.check_eof())
         };
         // Go N (encoding/json/v2 of Go 1.27, tsgo pin 673a5f17d713) texts.
@@ -2890,17 +2956,23 @@ mod decode_string_tests {
             r#"jsontext: duplicate object member name "é" within "/x""#
         );
         assert!(read_all(r#"[{"a":1,"b":{"a":2}},{"a":3,"b":4}]"#).is_ok());
-        let mut dec = JsonDecoder::new(br#"{"k":"v","n":1}"#, JsonOptions::default());
+        let mut dec = JsonDecoder::new(
+            br#"{"k":"v","n":1}"#,
+            JsonOptions::default(),
+            KeyedState::for_tests(),
+        );
         let tokens: Vec<JsonToken> = std::iter::from_fn(|| dec.read_token().ok()).collect();
         let mut dec = JsonDecoder::new(
             "{\"k\\n\":\"\u{fdd0}\",\"n\":-1.5e3}".as_bytes(),
             JsonOptions::default(),
+            KeyedState::for_tests(),
         );
         let refs: Vec<JsonTokenRef<'_>> =
             std::iter::from_fn(|| dec.read_token_ref().ok()).collect();
         let mut dec = JsonDecoder::new(
             "{\"k\\n\":\"\u{fdd0}\",\"n\":-1.5e3}".as_bytes(),
             JsonOptions::default(),
+            KeyedState::for_tests(),
         );
         let owned: Vec<JsonToken> = std::iter::from_fn(|| dec.read_token().ok()).collect();
         assert_eq!(refs.len(), owned.len());
@@ -3039,5 +3111,67 @@ mod quote_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod keyed_map_tests {
+    use super::*;
+
+    /// Keys other than `KeyedState::for_tests`, so a test sees whose keys a
+    /// map took.
+    fn other_keys() -> KeyedState {
+        KeyedState::from_entropy().unwrap()
+    }
+
+    // A Go `map[string]V` is nil until an object is decoded into it; then
+    // its members keep the text's order, under the decoder's keys, and null
+    // makes it nil again (D-080).
+    #[test]
+    fn an_object_map_is_nil_until_decoded_and_keeps_the_text_order() {
+        let keys = other_keys();
+        let mut map = JsonObjectMap::<String>::default();
+        assert!(map.0.is_none());
+        json_unmarshal(br#"{"b":"1","a":"2","c":"3"}"#, &mut map, &[], &keys).unwrap();
+        assert_eq!(map.keys().collect::<Vec<_>>(), ["b", "a", "c"]);
+        assert_eq!(map.get("a").map(String::as_str), Some("2"));
+        assert!(map.contains_key("c") && !map.contains_key("d"));
+        assert!(map.0.as_ref().unwrap().hasher() == &keys);
+        json_unmarshal(b"null", &mut map, &[], &keys).unwrap();
+        assert!(map.0.is_none() && map.is_empty());
+    }
+
+    // A member twice in one object is an error, unless duplicates are
+    // allowed; a second object merges into the map (the `seen` set).
+    #[test]
+    fn an_object_map_rejects_a_duplicate_member_of_one_object() {
+        let keys = other_keys();
+        let mut map = JsonObjectMap::<String>::default();
+        assert!(json_unmarshal(br#"{"a":"1","a":"2"}"#, &mut map, &[], &keys).is_err());
+        let mut map = JsonObjectMap::<String>::default();
+        json_unmarshal(br#"{"a":"1"}"#, &mut map, &[], &keys).unwrap();
+        let mut dec = JsonDecoder::new(br#"{"b":"2","b":"3"}"#, JsonOptions::default(), keys);
+        assert!(json_unmarshal_decode(&mut dec, &mut map).is_err());
+    }
+
+    // The name sets of the decoder's open objects hash under its keys.
+    #[test]
+    fn the_name_sets_take_the_decoders_keys() {
+        let keys = other_keys();
+        let mut dec = JsonDecoder::new(br#"{"a":{"b":1}}"#, JsonOptions::default(), keys.clone());
+        dec.read_token().unwrap();
+        dec.read_token().unwrap();
+        dec.read_token().unwrap();
+        assert_eq!(dec.stack.len(), 2);
+        for frame in &dec.stack {
+            assert!(frame.names.as_ref().unwrap().hasher() == &keys);
+        }
+        assert!(dec.keys() == &keys);
     }
 }

@@ -75,6 +75,7 @@ fn a_parse_of_an_earlier_program_is_refused_among_new_parses() {
                 crate::frontend::compiler::test_config::input_of(&config).unwrap(),
                 &cwd,
             )
+            .unwrap()
         };
         let keeping: Rc<dyn crate::frontend::compiler::CompilerHost> = Rc::new(ParseKeepingHost {
             inner: options().host,
@@ -124,6 +125,7 @@ fn a_parse_of_an_earlier_program_is_refused() {
                 crate::frontend::compiler::test_config::input_of(&config).unwrap(),
                 &cwd,
             )
+            .unwrap()
         };
         let keeping: Rc<dyn crate::frontend::compiler::CompilerHost> = Rc::new(ParseKeepingHost {
             inner: options().host,

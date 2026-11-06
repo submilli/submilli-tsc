@@ -17,6 +17,7 @@ use crate::frontend::prelude::*;
 use std::borrow::Cow;
 use std::cell::Cell;
 use submilli_tsc_core::budget::Bound;
+use submilli_tsc_core::hashing::{KeyedIndexMap, KeyedState};
 
 /// Go `if r.tracer != nil { r.tracer.write(diag, args...) }`.
 macro_rules! trace_write {
@@ -418,13 +419,22 @@ pub struct ResolverOptions {
     /// resolver checks `Bound::ModuleResolutionDepth` there and latches its
     /// internal errors. A resolver of no program has a budget of its own.
     pub budget: Rc<Budget>,
+    /// The keys of the resolver's caches, of the package.json cache it makes
+    /// and of the maps of the package.json files it reads: the program's
+    /// (`Ast::keys`, D-080).
+    pub keys: KeyedState,
 }
 
 impl ResolverOptions {
-    /// The options of a resolver on `host` with `compiler_options`, the Go
-    /// zero value for the others and a budget of its own.
+    /// The options of a resolver on `host` with `compiler_options` whose
+    /// maps hash under `keys`, the Go zero value for the others and a budget
+    /// of its own.
     #[must_use]
-    pub fn new(host: Rc<dyn ResolutionHost>, compiler_options: Rc<CompilerOptions>) -> Self {
+    pub fn new(
+        host: Rc<dyn ResolutionHost>,
+        compiler_options: Rc<CompilerOptions>,
+        keys: KeyedState,
+    ) -> Self {
         ResolverOptions {
             host,
             compiler_options,
@@ -433,6 +443,7 @@ impl ResolverOptions {
             extra_extensions: Vec::new(),
             package_json_cache: None,
             budget: Rc::default(),
+            keys,
         }
     }
 }
@@ -465,7 +476,7 @@ impl ResolutionData {
         DefaultResolver {
             resolution_data: self.clone(),
             host,
-            caches: Caches::default(),
+            caches: Caches::new(&self.keys),
             budget,
             resolution_depth: Cell::new(0),
             nested_resolutions: Cell::new(0),
@@ -551,7 +562,8 @@ impl DefaultResolver {
     }
 
     // Go: module/resolver.go:412 PackageJsonCacheEntries (tsgo#4301, ts#64519)
-    // PORT: the order of the entries is not defined, as in Go.
+    // PORT: the entries come in the order they were cached (Go's order is
+    // not defined).
     pub fn package_json_cache_entries(
         &self,
         f: impl FnMut(&Path, PackageJsonCacheEntry<'_>) -> bool,
@@ -1447,7 +1459,7 @@ impl ResolutionState<'_> {
         &mut self,
         extensions: Extensions,
         module_name: &str,
-        lookup_table: &IndexMap<String, ExportsOrImports>,
+        lookup_table: &KeyedIndexMap<String, ExportsOrImports>,
         scope: &Rc<InfoCacheEntry>,
         is_imports: bool,
     ) -> Option<Resolved> {
@@ -2128,7 +2140,7 @@ impl ResolutionState<'_> {
                         return unresolved();
                     }
                     let paths = version_paths.get_paths();
-                    let path_patterns = try_parse_patterns(paths);
+                    let path_patterns = try_parse_patterns(paths, &self.resolver.keys);
                     let from_paths = self.try_load_module_using_paths(
                         ext,
                         &rest,
@@ -2196,7 +2208,11 @@ mod internal_tests {
             fs: osvfs_fs(),
             current_directory: dir.to_string(),
         });
-        new_resolver(ResolverOptions::new(host, Rc::new(options)))
+        new_resolver(ResolverOptions::new(
+            host,
+            Rc::new(options),
+            submilli_tsc_core::hashing::KeyedState::for_tests(),
+        ))
     }
 
     // A resolution that traces is given the traces of the `typesVersions`
@@ -2238,7 +2254,11 @@ mod internal_tests {
                 ));
                 let resolver = new_resolver(ResolverOptions {
                     budget: budget.clone(),
-                    ..ResolverOptions::new(host, Rc::new(options))
+                    ..ResolverOptions::new(
+                        host,
+                        Rc::new(options),
+                        submilli_tsc_core::hashing::KeyedState::for_tests(),
+                    )
                 });
                 let (resolved, _, _) = resolver.resolve_module_name(
                     specifier,

@@ -7,6 +7,7 @@ use crate::prelude::*;
 use std::rc::Rc;
 
 use crate::gostd::regexp;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedState};
 
 use super::deps;
 use super::specifiers::{get_all_module_paths, get_info, try_get_module_name_as_node_module};
@@ -55,16 +56,26 @@ struct RegexPatternCacheKey {
 /// (`CheckerShape::regex_pattern_cache`).
 // PORT: Go guards a process-wide map with a sync.RWMutex; one checker runs on
 // one thread, so this is a `RefCell`. A lent cache (`crate::cells`) reads as
-// a miss and keeps nothing.
-#[derive(Default)]
+// a miss and keeps nothing. The patterns hash under the program's keys
+// (D-080).
 pub struct RegexPatternCache {
-    patterns: RefCell<FxHashMap<RegexPatternCacheKey, Option<Rc<regexp::Regexp>>>>,
+    patterns: RefCell<KeyedHashMap<RegexPatternCacheKey, Option<Rc<regexp::Regexp>>>>,
+}
+
+impl RegexPatternCache {
+    /// An empty cache under `keys`.
+    #[must_use]
+    pub fn new(keys: &KeyedState) -> Self {
+        RegexPatternCache {
+            patterns: RefCell::new(keys.hash_map()),
+        }
+    }
 }
 
 /// The number of patterns that `cache` holds, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn cached_pattern_count(cache: &RegexPatternCache) -> usize {
-    cache.patterns.read(FxHashMap::len).unwrap_or_default()
+    cache.patterns.read(KeyedHashMap::len).unwrap_or_default()
 }
 
 // Go: modulespecifiers/util.go:47 IsExcludedByRegex
@@ -461,13 +472,6 @@ pub fn get_node_modules_package_name(
     String::new()
 }
 
-// Go: modulespecifiers/util.go:371 allKeysStartWithDot
-pub(crate) fn all_keys_start_with_dot(
-    obj: &IndexMap<String, super::packagejson::ExportsOrImports>,
-) -> bool {
-    obj.keys().all(|k| k.starts_with('.'))
-}
-
 // Go: modulespecifiers/util.go:380 GetPackageNameFromDirectory
 pub fn get_package_name_from_directory(file_or_directory_path: &str) -> String {
     let Some(idx) = file_or_directory_path.rfind("/node_modules/") else {
@@ -603,7 +607,7 @@ mod regex_cache_tests {
     // does not compile is kept as `None`, and excludes nothing.
     #[test]
     fn a_pattern_is_kept_by_its_text_and_case() {
-        let cache = RegexPatternCache::default();
+        let cache = RegexPatternCache::new(&submilli_tsc_core::hashing::KeyedState::for_tests());
         let excludes = |pattern: &str| vec![pattern.to_string()];
         assert!(is_excluded_by_regex(&cache, "a/lib", &excludes("lib$")));
         assert!(!is_excluded_by_regex(&cache, "a/src", &excludes("lib$")));
@@ -625,7 +629,7 @@ mod regex_cache_tests {
     // one goes in.
     #[test]
     fn the_cache_starts_again_past_its_limit() {
-        let cache = RegexPatternCache::default();
+        let cache = RegexPatternCache::new(&submilli_tsc_core::hashing::KeyedState::for_tests());
         for i in 0..=1000 {
             string_to_regex(&cache, &format!("p{i}"));
         }

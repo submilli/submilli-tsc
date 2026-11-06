@@ -11,6 +11,7 @@ use crate::prelude::*;
 
 use super::semver;
 use std::rc::Rc;
+use submilli_tsc_core::hashing::KeyedIndexMap;
 
 // Go: packagejson/jsonvalue.go:10 JSONValueType
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,7 +43,8 @@ impl JSONValueType {
 
 // Go: packagejson/jsonvalue.go:41 JSONValue
 // PORT: Go keeps `Type` plus `Value any`. The Rust enum holds both.
-// `ExportsOrImports` is the same tree (see below).
+// `ExportsOrImports` is the same tree (see below). An object keeps the
+// frontend object's keys and order (D-080).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum JSONValue {
     #[default]
@@ -52,7 +54,7 @@ pub enum JSONValue {
     Number(f64),
     Boolean(bool),
     Array(Vec<JSONValue>),
-    Object(IndexMap<String, JSONValue>),
+    Object(KeyedIndexMap<String, JSONValue>),
 }
 
 impl JSONValue {
@@ -66,21 +68,29 @@ impl JSONValue {
             JsonAny::Number(n) => JSONValue::Number(*n),
             JsonAny::Bool(b) => JSONValue::Boolean(*b),
             JsonAny::Array(a) => JSONValue::Array(a.iter().map(JSONValue::of_frontend).collect()),
-            JsonAny::Object(o) => JSONValue::Object(
-                o.iter()
-                    .map(|(k, v)| (k.clone(), JSONValue::of_frontend(v)))
-                    .collect(),
-            ),
+            JsonAny::Object(o) => {
+                let mut object =
+                    KeyedIndexMap::with_capacity_and_hasher(o.len(), o.hasher().clone());
+                object.extend(
+                    o.iter()
+                        .map(|(k, v)| (k.clone(), JSONValue::of_frontend(v))),
+                );
+                JSONValue::Object(object)
+            }
             JsonAny::ExportsArray(a) => JSONValue::Array(
                 a.iter()
                     .map(|v| JSONValue::of_frontend(&v.json_value))
                     .collect(),
             ),
-            JsonAny::ExportsObject(o) => JSONValue::Object(
-                o.iter()
-                    .map(|(k, v)| (k.clone(), JSONValue::of_frontend(&v.json_value)))
-                    .collect(),
-            ),
+            JsonAny::ExportsObject(o) => {
+                let mut object =
+                    KeyedIndexMap::with_capacity_and_hasher(o.len(), o.hasher().clone());
+                object.extend(
+                    o.iter()
+                        .map(|(k, v)| (k.clone(), JSONValue::of_frontend(&v.json_value))),
+                );
+                JSONValue::Object(object)
+            }
         }
     }
 
@@ -103,7 +113,7 @@ impl JSONValue {
 
     // Go: packagejson/jsonvalue.go:65 AsObject
     /// `None` where Go panics: a value that is not an object.
-    pub fn as_object(&self) -> Option<&IndexMap<String, JSONValue>> {
+    pub fn as_object(&self) -> Option<&KeyedIndexMap<String, JSONValue>> {
         match self {
             JSONValue::Object(o) => Some(o),
             _ => None,
@@ -203,7 +213,10 @@ impl<T: Clone> Expected<T> {
     }
 }
 
-// Go: packagejson/packagejson.go:8 HeaderFields, PathFields, DependencyFields
+// Go: packagejson/packagejson.go:8 HeaderFields, PathFields
+// PORT: module specifier generation reads no `DependencyFields` field, so the
+// copy has none (SAF-017 deleted the callerless copies and
+// `GetRuntimeDependencyNames`).
 #[derive(Clone, Debug, Default)]
 pub struct Fields {
     pub name: Expected<String>,
@@ -215,30 +228,6 @@ pub struct Fields {
     pub types_versions: JSONValue,
     pub imports: ExportsOrImports,
     pub exports: ExportsOrImports,
-    pub dependencies: Expected<IndexMap<String, String>>,
-    pub dev_dependencies: Expected<IndexMap<String, String>>,
-    pub peer_dependencies: Expected<IndexMap<String, String>>,
-    pub optional_dependencies: Expected<IndexMap<String, String>>,
-}
-
-impl Fields {
-    // Go: packagejson/packagejson.go:89 GetRuntimeDependencyNames
-    // PORT: Go returns a Set with random iteration order. This keeps the
-    // order of the maps (the package.json order, or the frontend map order
-    // for `PackageJson::of_frontend`).
-    pub fn get_runtime_dependency_names(&self) -> IndexSet<String> {
-        let mut names = IndexSet::default();
-        for name in self.dependencies.value.keys() {
-            names.insert(name.clone());
-        }
-        for name in self.peer_dependencies.value.keys() {
-            names.insert(name.clone());
-        }
-        for name in self.optional_dependencies.value.keys() {
-            names.insert(name.clone());
-        }
-        names
-    }
 }
 
 // Go: packagejson/cache.go:15 PackageJson
@@ -261,8 +250,6 @@ impl PackageJson {
     /// A copy of `package_json`, a package.json that the frontend resolver
     /// read (Go has one type). Module specifier generation uses it
     /// (`modulespecifiers::host`).
-    // PORT: the frontend dependency maps have no order, so the dependency
-    // fields of a copy are in that map order, not the package.json order.
     pub(crate) fn of_frontend(package_json: &crate::frontend::packagejson::PackageJson) -> Self {
         use crate::frontend::packagejson::Expected as FrontendExpected;
         fn string(e: &FrontendExpected<String>) -> Expected<String> {
@@ -272,21 +259,8 @@ impl PackageJson {
                 value: e.value.clone(),
             }
         }
-        fn string_map(
-            e: &FrontendExpected<FxHashMap<String, String>>,
-        ) -> Expected<IndexMap<String, String>> {
-            Expected {
-                null: e.null,
-                valid: e.valid,
-                value: e
-                    .value
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            }
-        }
         let f = &package_json.fields;
-        let (header, paths, deps) = (&f.header_fields, &f.path_fields, &f.dependency_fields);
+        let (header, paths) = (&f.header_fields, &f.path_fields);
         let fields = Fields {
             name: string(&header.name),
             version: string(&header.version),
@@ -297,10 +271,6 @@ impl PackageJson {
             types_versions: JSONValue::of_frontend(&paths.types_versions),
             imports: JSONValue::of_frontend(&paths.imports.json_value),
             exports: JSONValue::of_frontend(&paths.exports.json_value),
-            dependencies: string_map(&deps.dependencies),
-            dev_dependencies: string_map(&deps.dev_dependencies),
-            peer_dependencies: string_map(&deps.peer_dependencies),
-            optional_dependencies: string_map(&deps.optional_dependencies),
         };
         PackageJson::new(fields, package_json.parseable)
     }
@@ -341,7 +311,7 @@ pub(crate) const TYPE_SCRIPT_VERSION: &str = crate::core::VERSION;
 #[derive(Clone, Debug, Default)]
 pub struct VersionPaths {
     pub version: String,
-    paths_json: Option<IndexMap<String, JSONValue>>,
+    paths_json: Option<KeyedIndexMap<String, JSONValue>>,
 }
 
 impl VersionPaths {
@@ -352,12 +322,12 @@ impl VersionPaths {
 
     // Go: packagejson/cache.go:98 GetPaths
     // PORT: Go caches the result; this builds it on each call.
-    pub fn get_paths(&self) -> Option<IndexMap<String, Option<Vec<String>>>> {
+    pub fn get_paths(&self) -> Option<KeyedIndexMap<String, Option<Vec<String>>>> {
         if !self.exists() {
             return None;
         }
         let paths_json = self.paths_json.as_ref()?;
-        let mut paths = IndexMap::default();
+        let mut paths = KeyedIndexMap::with_hasher(paths_json.hasher().clone());
         for (key, value) in paths_json {
             let JSONValue::Array(arr) = value else {
                 continue;

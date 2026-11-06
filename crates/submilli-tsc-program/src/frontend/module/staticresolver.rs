@@ -22,6 +22,7 @@
 
 use crate::frontend::prelude::*;
 use crate::gostd::strconv;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedState};
 
 // Go: module/staticresolver.go:11 StaticResolutionEntry
 // PORT: Go `*core.ResolutionMode` and `*ResolvedModule` are `Option`.
@@ -46,7 +47,8 @@ struct StaticResolutionKey {
 // Go: module/staticresolver.go:26 StaticResolutions
 pub struct StaticResolutions {
     fallback_to_resolver: bool,
-    entries: FxHashMap<StaticResolutionKey, Option<Rc<ResolvedModule>>>,
+    /// Under the keys the caller gives (D-080).
+    entries: KeyedHashMap<StaticResolutionKey, Option<Rc<ResolvedModule>>>,
     current_directory: String,
     use_case_sensitive_file_names: bool,
 }
@@ -84,10 +86,11 @@ pub fn new_static_resolutions(
     fallback_to_resolver: bool,
     current_directory: &str,
     use_case_sensitive_file_names: bool,
+    keys: &KeyedState,
 ) -> Result<StaticResolutions, StaticResolutionsError> {
     let mut resolutions = StaticResolutions {
         fallback_to_resolver,
-        entries: FxHashMap::with_capacity_and_hasher(entries.len(), Default::default()),
+        entries: KeyedHashMap::with_capacity_and_hasher(entries.len(), keys.clone()),
         current_directory: current_directory.to_string(),
         use_case_sensitive_file_names,
     };
@@ -330,9 +333,15 @@ mod tests {
     }
 
     fn error_text(entries: &[StaticResolutionEntry]) -> Option<String> {
-        new_static_resolutions(entries, false, "/", true)
-            .err()
-            .map(|err| err.to_string())
+        new_static_resolutions(
+            entries,
+            false,
+            "/",
+            true,
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
+        )
+        .err()
+        .map(|err| err.to_string())
     }
 
     // The texts of Go's two errors (staticresolver.go:47 and :59, `%q`).

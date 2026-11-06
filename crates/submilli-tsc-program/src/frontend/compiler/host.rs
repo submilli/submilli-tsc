@@ -20,6 +20,7 @@
 )]
 
 use crate::frontend::prelude::*;
+use submilli_tsc_core::hashing::KeyedState;
 
 /// Go `compiler.CompilerHost`.
 // PORT: Go `FS()` returns the `vfs.FS` interface. This returns a shared
@@ -66,15 +67,18 @@ pub struct CompilerHostImpl {
 // program lookup and publish read it (about 30 calls), so the
 // host keeps the directory. Taking it out means moving each call to the
 // program's base directory, as Go did.
+// The file system's caches hash under `keys`, the host's own: a host can
+// serve more than one program (D-080).
 pub fn new_cached_fs_compiler_host(
     current_directory: &str,
     fs: Rc<dyn Fs>,
     default_library_path: &str,
     trace: Option<TraceFn>,
+    keys: &KeyedState,
 ) -> Rc<dyn CompilerHost> {
     new_compiler_host(
         current_directory,
-        cachedvfs_from(fs),
+        cachedvfs_from(fs, keys),
         default_library_path,
         trace,
     )

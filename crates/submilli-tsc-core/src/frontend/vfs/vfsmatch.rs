@@ -3,6 +3,7 @@
 
 use crate::frontend::prelude::*;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 // This file ports vfs/vfsmatch/vfsmatch.go and stringer_generated.go.
 // It implements the glob matching algorithm specified in MATCHING_ALGORITHM.md.
@@ -1165,7 +1166,9 @@ struct GlobVisitor<'a> {
     directory_matcher: GlobMatcher,
     extensions: Vec<&'a str>,
     use_case_sensitive_file_names: bool,
-    visited: FxHashSet<String>,
+    // An ordered set: the walk has no program's keys (as `Entries::symlinks`,
+    // D-080), and it asks membership only.
+    visited: BTreeSet<String>,
     results: Vec<Vec<String>>,
 }
 
@@ -1343,7 +1346,7 @@ fn match_files(
         directory_matcher,
         extensions: extensions.iter().map(String::as_str).collect(),
         use_case_sensitive_file_names,
-        visited: FxHashSet::default(),
+        visited: BTreeSet::new(),
         results: vec![Vec::new(); results_len],
     };
 

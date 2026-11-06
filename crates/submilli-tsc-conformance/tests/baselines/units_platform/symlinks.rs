@@ -24,7 +24,11 @@ use submilli_tsc::modulespecifiers::symlinks::{KnownDirectoryLink, KnownSymlinks
 // Go: knownsymlinks_test.go:12 TestNewKnownSymlink
 #[test]
 fn test_new_known_symlink() {
-    let cache = KnownSymlinks::new("/test/dir", true);
+    let cache = KnownSymlinks::new(
+        "/test/dir",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     let debug = format!("{cache:?}");
     assert!(
         debug.contains(r#"cwd: "/test/dir""#),
@@ -43,7 +47,11 @@ fn dir_path(p: &str) -> Path {
 // Go: knownsymlinks_test.go:23 TestSetDirectory
 #[test]
 fn test_set_directory() {
-    let mut cache = KnownSymlinks::new("/test/dir", true);
+    let mut cache = KnownSymlinks::new(
+        "/test/dir",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     let symlink_path = dir_path("/test/symlink");
     let real_directory = KnownDirectoryLink {
         real: "/real/path/".to_string(),
@@ -87,7 +95,11 @@ fn test_set_directory() {
 // Go: knownsymlinks_test.go:59 TestKnownDirectoryLinkPreservesChildSpelling (ts#64544)
 #[test]
 fn test_known_directory_link_preserves_child_spelling() {
-    let mut cache = KnownSymlinks::new("/test/dir", false);
+    let mut cache = KnownSymlinks::new(
+        "/test/dir",
+        false,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     let symlink = "/Project/Node_Modules/pkg";
     let symlink_path =
         tspath::to_path(symlink, "/test/dir", false).ensure_trailing_directory_separator();
@@ -120,7 +132,11 @@ fn test_known_directory_link_preserves_child_spelling() {
 // Go: knownsymlinks_test.go:86 TestSetFile
 #[test]
 fn test_set_file() {
-    let mut cache = KnownSymlinks::new("/test/dir", true);
+    let mut cache = KnownSymlinks::new(
+        "/test/dir",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     let symlink = "/test/symlink/file.ts";
     let symlink_path = tspath::to_path(symlink, "/test/dir", true);
     let realpath = "/real/path/file.ts";
@@ -137,7 +153,11 @@ fn test_set_file() {
 // Go: knownsymlinks_test.go:104 TestProcessResolution
 #[test]
 fn test_process_resolution() {
-    let mut cache = KnownSymlinks::new("/test/dir", true);
+    let mut cache = KnownSymlinks::new(
+        "/test/dir",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
 
     // Test with empty paths
     cache.process_resolution("", "");
@@ -160,7 +180,11 @@ fn test_process_resolution() {
 // Go: knownsymlinks_test.go:223 TestSetSymlinksFromResolutions
 #[test]
 fn test_set_symlinks_from_resolutions() {
-    let mut cache = KnownSymlinks::new("/test/dir", true);
+    let mut cache = KnownSymlinks::new(
+        "/test/dir",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
 
     // Mock resolution data: (originalPath, resolvedPath, moduleName)
     let resolved_modules = [
@@ -216,7 +240,11 @@ fn test_set_symlinks_from_resolutions() {
 // Go: knownsymlinks_test.go:282 TestKnownSymlinksThreadSafety
 #[test]
 fn test_known_symlinks_thread_safety() {
-    let mut cache = KnownSymlinks::new("/test/dir", true);
+    let mut cache = KnownSymlinks::new(
+        "/test/dir",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     for id in 0..10u32 {
         // Go `string(rune(id))`
         let r = char::from_u32(id).unwrap();

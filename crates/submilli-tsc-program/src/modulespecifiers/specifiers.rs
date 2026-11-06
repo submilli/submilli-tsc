@@ -11,6 +11,7 @@ use super::preferences::{ModuleSpecifierPreferences, get_module_specifier_prefer
 use super::tspath;
 use super::types::*;
 use super::util::*;
+use submilli_tsc_core::hashing::KeyedIndexMap;
 
 // Go: modulespecifiers/specifiers.go:19 GetModuleSpecifiers
 // PORT: `checker` is `&mut` because the Rust checker methods take `&mut self`.
@@ -265,7 +266,8 @@ pub(crate) fn get_all_module_paths(
 
 // Go: modulespecifiers/specifiers.go:202 getAllModulePathsWorker
 // PORT: Go collects paths in a map with random iteration order and sorts
-// each group. The IndexMap keeps insertion order; the sort result is the
+// each group. The IndexMap keeps insertion order (and hashes under the
+// program's keys, D-080); the sort result is the
 // same because `compare_paths_by_redirect` ends with a path comparison.
 fn get_all_module_paths_worker(
     info: &Info,
@@ -275,7 +277,7 @@ fn get_all_module_paths_worker(
     options: ModuleSpecifierOptions,
 ) -> Vec<ModulePath> {
     let _ = (compiler_options, options);
-    let mut all_file_names: IndexMap<String, ModulePath> = IndexMap::default();
+    let mut all_file_names: KeyedIndexMap<String, ModulePath> = host.keys().index_map();
     let paths = get_each_file_name_of_module(
         &info.importing_source_file_name,
         imported_file_name,
@@ -1534,10 +1536,12 @@ struct SpecPair {
 }
 
 // Go: modulespecifiers/specifiers.go:1118 tryGetModuleNameFromPaths
-fn try_get_module_name_from_paths(
+// PORT: `paths` is `CompilerOptions::paths` or a package.json's
+// `typesVersions` table, whose hashers differ; it is only walked.
+fn try_get_module_name_from_paths<S>(
     relative_to_base_url: &str,
     file_name: &str,
-    paths: &IndexMap<String, Option<Vec<String>>>,
+    paths: &IndexMap<String, Option<Vec<String>>, S>,
     allowed_endings: &[ModuleSpecifierEnding],
     base_directory: &str,
     host: &dyn ModuleSpecifierGenerationHost,
@@ -2081,7 +2085,7 @@ fn get_module_specifier_with_preferences(
         &preferences,
         false,
         // No checker on this path, so the patterns live for this call.
-        &RegexPatternCache::default(),
+        &RegexPatternCache::new(&host.keys()),
     )
 }
 
@@ -2156,6 +2160,10 @@ mod tests {
         }
         fn fail(&self, message: &'static str) {
             self.failed.set(Some(message));
+        }
+
+        fn keys(&self) -> submilli_tsc_core::hashing::KeyedState {
+            submilli_tsc_core::hashing::KeyedState::for_tests()
         }
 
         fn get_resolved_module_from_module_specifier(

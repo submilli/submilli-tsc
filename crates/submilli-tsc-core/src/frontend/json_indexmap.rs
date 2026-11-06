@@ -1,7 +1,7 @@
 //! JSON impls for `IndexMap` that must live in `submilli_tsc_core`, the crate of
 //! `MarshalerTo` and `UnmarshalerFrom` (orphan rule): the decode of Go
-//! `collections.OrderedMap`, and the `JsonMapKey` bridge for map key types
-//! of the crates above.
+//! `collections.OrderedMap`. The `JsonMapKey` bridge for the LSP's map key
+//! types had no implementor left and went with SAF-017.
 
 #![deny(
     clippy::unwrap_used,
@@ -21,15 +21,15 @@
     clippy::cast_precision_loss
 )]
 
-use crate::frontend::json::{
-    JsonDecoder, JsonError, MarshalerTo, UnmarshalerFrom, json_unmarshal_decode,
-};
+use crate::frontend::json::{JsonDecoder, JsonError, UnmarshalerFrom, json_unmarshal_decode};
 use indexmap::IndexMap;
+use std::hash::BuildHasher;
 
 // Go: collections/ordered_map.go:263 (*OrderedMap).UnmarshalJSONFrom
 // PORT: Go `collections.OrderedMap` is `IndexMap`. `IndexMap::insert` keeps
-// the first position and replaces the value, like `OrderedMap.Set`.
-impl<V: UnmarshalerFrom + Default> UnmarshalerFrom for IndexMap<String, V> {
+// the first position and replaces the value, like `OrderedMap.Set`. The map
+// is the caller's, with the caller's hasher (a keyed one, D-080).
+impl<V: UnmarshalerFrom + Default, S: BuildHasher> UnmarshalerFrom for IndexMap<String, V, S> {
     fn unmarshal_json_from(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
         let token = dec.read_token()?;
         if token.kind() == b'n' {
@@ -51,36 +51,5 @@ impl<V: UnmarshalerFrom + Default> UnmarshalerFrom for IndexMap<String, V> {
         }
         dec.read_token()?;
         Ok(())
-    }
-}
-
-/// A map key type of a crate above `submilli_tsc_core` whose `IndexMap<K, V>` has
-/// its own JSON methods (lsproto `DocumentUri`, Go `map[DocumentUri]V`).
-/// PORT: the orphan rule stops that crate from implementing `MarshalerTo`
-/// and `UnmarshalerFrom` for `IndexMap<K, V>`. It implements this trait on
-/// the key, and the two impls below call it.
-pub trait JsonMapKey: Sized {
-    /// `MarshalerTo::marshal_json_to` of `map`.
-    fn marshal_map<V: MarshalerTo>(
-        map: &IndexMap<Self, V>,
-        enc: &mut String,
-    ) -> Result<(), JsonError>;
-
-    /// `UnmarshalerFrom::unmarshal_json_from` of `map`.
-    fn unmarshal_map<V: UnmarshalerFrom + Default + Clone>(
-        map: &mut IndexMap<Self, V>,
-        dec: &mut JsonDecoder<'_>,
-    ) -> Result<(), JsonError>;
-}
-
-impl<K: JsonMapKey, V: MarshalerTo> MarshalerTo for IndexMap<K, V> {
-    fn marshal_json_to(&self, enc: &mut String) -> Result<(), JsonError> {
-        K::marshal_map(self, enc)
-    }
-}
-
-impl<K: JsonMapKey, V: UnmarshalerFrom + Default + Clone> UnmarshalerFrom for IndexMap<K, V> {
-    fn unmarshal_json_from(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
-        K::unmarshal_map(self, dec)
     }
 }

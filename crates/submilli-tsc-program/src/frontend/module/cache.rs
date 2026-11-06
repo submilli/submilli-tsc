@@ -3,9 +3,13 @@
 //! The caches of module and type reference resolutions.
 
 use crate::frontend::prelude::*;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedIndexMap, KeyedState};
 
 // Go: module/cache.go:10 ModeAwareCache
-pub type ModeAwareCache<T> = FxHashMap<ModeAwareCacheKey, T>;
+// PORT: the resolutions of one file by name and mode, under the program's
+// keys and in the order of the file's references (D-080): the program's
+// queries iterate it.
+pub type ModeAwareCache<T> = KeyedIndexMap<ModeAwareCacheKey, T>;
 
 // Go: module/cache.go:12 moduleResolutionCacheKey
 // PORT: Go's `redirectConfigName`, the config of a project reference
@@ -88,13 +92,21 @@ impl ModuleResolutionCacheKey {
 
 // Go: module/cache.go:19 moduleResolutionCache
 // PORT: Go `collections.SyncMap` is a plain map behind a `RefCell`, so the
-// `DefaultResolver` methods can take `&self`.
-#[derive(Default)]
+// `DefaultResolver` methods can take `&self`. The map hashes under the
+// program's keys (D-080).
 pub struct ModuleResolutionCache {
-    pub cache: RefCell<FxHashMap<ModuleResolutionCacheKey, Rc<ResolvedModule>>>,
+    pub cache: RefCell<KeyedHashMap<ModuleResolutionCacheKey, Rc<ResolvedModule>>>,
 }
 
 impl ModuleResolutionCache {
+    /// An empty cache under `keys`.
+    #[must_use]
+    pub fn new(keys: &KeyedState) -> Self {
+        ModuleResolutionCache {
+            cache: RefCell::new(keys.hash_map()),
+        }
+    }
+
     // Go: module/cache.go:23 moduleResolutionCache.Get
     #[must_use]
     pub fn get(&self, key: &dyn ModuleKey) -> Option<Rc<ResolvedModule>> {
@@ -124,13 +136,21 @@ pub struct TypeRefDirectiveResolutionCacheKey {
 
 // Go: module/cache.go:39 typeRefDirectiveResolutionCache
 // PORT: see `ModuleResolutionCache`.
-#[derive(Default)]
 pub struct TypeRefDirectiveResolutionCache {
-    pub cache:
-        RefCell<FxHashMap<TypeRefDirectiveResolutionCacheKey, Rc<ResolvedTypeReferenceDirective>>>,
+    pub cache: RefCell<
+        KeyedHashMap<TypeRefDirectiveResolutionCacheKey, Rc<ResolvedTypeReferenceDirective>>,
+    >,
 }
 
 impl TypeRefDirectiveResolutionCache {
+    /// An empty cache under `keys`.
+    #[must_use]
+    pub fn new(keys: &KeyedState) -> Self {
+        TypeRefDirectiveResolutionCache {
+            cache: RefCell::new(keys.hash_map()),
+        }
+    }
+
     // Go: module/cache.go:43 typeRefDirectiveResolutionCache.Get
     #[must_use]
     pub fn get(
@@ -158,9 +178,10 @@ impl TypeRefDirectiveResolutionCache {
 // keeps that map alive. The Rust `paths` map is a field of the
 // `CompilerOptions`, so the key is the address of that field (0 for a nil
 // map), and the entry holds the options `Rc` that owns it.
-#[derive(Default)]
 pub struct ParsedPatternsCache {
     pub cache: RefCell<FxHashMap<usize, (Rc<CompilerOptions>, Rc<ParsedPatterns>)>>,
+    /// The keys of the patterns' sets (`try_parse_patterns`).
+    keys: KeyedState,
 }
 
 impl ParsedPatternsCache {
@@ -179,7 +200,7 @@ impl ParsedPatternsCache {
         {
             return patterns;
         }
-        let patterns = Rc::new(try_parse_patterns(path_mappings));
+        let patterns = Rc::new(try_parse_patterns(path_mappings, &self.keys));
         // A lent cache keeps nothing, and the answer is the same.
         self.cache
             .write(|cache| {
@@ -209,6 +230,9 @@ pub struct ResolutionData {
     pub extra_extensions: Vec<String>,
 
     pub package_json_info_cache: Rc<InfoCache>,
+    /// The keys of the resolvers' caches and of the package.json maps: the
+    /// program's (`ResolverOptions::keys`, D-080).
+    pub keys: KeyedState,
 }
 
 // Go: module/cache.go:72 newResolutionData (ts#64519)
@@ -225,8 +249,10 @@ pub(crate) fn new_resolution_data(opts: &ResolverOptions) -> ResolutionData {
             Rc::new(new_info_cache(
                 host.get_current_directory(),
                 host.fs().use_case_sensitive_file_names(),
+                &opts.keys,
             ))
         }),
+        keys: opts.keys.clone(),
     }
 }
 
@@ -241,6 +267,7 @@ impl Clone for ResolutionData {
             project_name: self.project_name.clone(),
             extra_extensions: self.extra_extensions.clone(),
             package_json_info_cache: Rc::new(self.package_json_info_cache.as_ref().clone()),
+            keys: self.keys.clone(),
         }
     }
 }
@@ -269,7 +296,6 @@ impl ResolutionData {
 // PORT: the Go fields `moduleResolutionCache`, `typeRefDirectiveResolutionCache`
 // and `parsedPatternsForPaths` of `DefaultResolver`. Each resolver has its
 // own; a resolver that `ResolutionData::new_resolver` makes starts empty.
-#[derive(Default)]
 pub struct Caches {
     pub module_resolution_cache: ModuleResolutionCache,
     pub type_ref_directive_resolution_cache: TypeRefDirectiveResolutionCache,
@@ -278,6 +304,21 @@ pub struct Caches {
     // path mappings themselves. This does not handle other path patterns such
     // as `typesVersions`.
     pub parsed_patterns_for_paths: ParsedPatternsCache,
+}
+
+impl Caches {
+    /// Empty caches under `keys`, the program's (D-080).
+    #[must_use]
+    pub fn new(keys: &KeyedState) -> Self {
+        Caches {
+            module_resolution_cache: ModuleResolutionCache::new(keys),
+            type_ref_directive_resolution_cache: TypeRefDirectiveResolutionCache::new(keys),
+            parsed_patterns_for_paths: ParsedPatternsCache {
+                cache: RefCell::default(),
+                keys: keys.clone(),
+            },
+        }
+    }
 }
 
 /// The parts of a package scope (Go `GetPackageScopeForPath`) that Go

@@ -25,6 +25,7 @@ use crate::prelude::*;
 use super::tspath;
 use super::tspath::Path;
 use std::borrow::Cow;
+use submilli_tsc_core::hashing::{KeyedIndexMap, KeyedIndexSet, KeyedState};
 
 // Go: symlinks/knownsymlinks.go:13 KnownDirectoryLink
 #[derive(Clone, Debug, Default)]
@@ -45,15 +46,18 @@ pub struct KnownDirectoryLink {
 
 // Go: symlinks/knownsymlinks.go:23 KnownSymlinks
 // PORT: Go uses SyncMap and SyncSet, whose iteration order is random. The
-// cache is filled once and then only read, so plain ordered maps are used.
-#[derive(Clone, Debug, Default)]
+// cache is filled once and then only read, so plain ordered maps are used,
+// under the program's keys (D-080).
+#[derive(Clone, Debug)]
 pub struct KnownSymlinks {
-    directories: IndexMap<Path, Option<KnownDirectoryLink>>,
-    directories_by_realpath: IndexMap<Path, IndexSet<String>>,
-    files: IndexMap<Path, String>,
-    files_by_realpath: IndexMap<Path, IndexSet<String>>,
+    directories: KeyedIndexMap<Path, Option<KnownDirectoryLink>>,
+    directories_by_realpath: KeyedIndexMap<Path, KeyedIndexSet<String>>,
+    files: KeyedIndexMap<Path, String>,
+    files_by_realpath: KeyedIndexMap<Path, KeyedIndexSet<String>>,
     cwd: String,
     use_case_sensitive_file_names: bool,
+    /// The keys of the maps and of the sets they hold.
+    keys: KeyedState,
 }
 
 // PORT: `Path` needs `Hash` and `Eq` as a map key. The frontend `Path` type
@@ -87,11 +91,19 @@ impl KnownDirectoryLink {
 impl KnownSymlinks {
     // Go: symlinks/knownsymlinks.go:74 NewKnownSymlink (at 673a5f17d713;
     // ts#64159 renames it NewKnownSymlinks, symlinks/knownsymlinks.go:85)
-    pub fn new(current_directory: &str, use_case_sensitive_file_names: bool) -> KnownSymlinks {
+    pub fn new(
+        current_directory: &str,
+        use_case_sensitive_file_names: bool,
+        keys: &KeyedState,
+    ) -> KnownSymlinks {
         KnownSymlinks {
+            directories: keys.index_map(),
+            directories_by_realpath: keys.index_map(),
+            files: keys.index_map(),
+            files_by_realpath: keys.index_map(),
             cwd: current_directory.to_string(),
             use_case_sensitive_file_names,
-            ..Default::default()
+            keys: keys.clone(),
         }
     }
 
@@ -103,24 +115,24 @@ impl KnownSymlinks {
 
     // Go: symlinks/knownsymlinks.go:37 Directories
     // Gets a map from symlink to realpath. Keys have trailing directory separators.
-    pub fn directories(&self) -> &IndexMap<Path, Option<KnownDirectoryLink>> {
+    pub fn directories(&self) -> &KeyedIndexMap<Path, Option<KnownDirectoryLink>> {
         &self.directories
     }
 
     // Go: symlinks/knownsymlinks.go:41 DirectoriesByRealpath
-    pub fn directories_by_realpath(&self) -> &IndexMap<Path, IndexSet<String>> {
+    pub fn directories_by_realpath(&self) -> &KeyedIndexMap<Path, KeyedIndexSet<String>> {
         &self.directories_by_realpath
     }
 
     // Go: symlinks/knownsymlinks.go:46 Files
     // Gets a map from symlink to realpath
-    pub fn files(&self) -> &IndexMap<Path, String> {
+    pub fn files(&self) -> &KeyedIndexMap<Path, String> {
         &self.files
     }
 
     // Go: symlinks/knownsymlinks.go:51 FilesByRealpath
     // Gets a map from realpath to symlinks
-    pub fn files_by_realpath(&self) -> &IndexMap<Path, IndexSet<String>> {
+    pub fn files_by_realpath(&self) -> &KeyedIndexMap<Path, KeyedIndexSet<String>> {
         &self.files_by_realpath
     }
 
@@ -141,7 +153,7 @@ impl KnownSymlinks {
             if !self.directories.contains_key(&symlink_path) {
                 self.directories_by_realpath
                     .entry(real_directory.real_path.clone())
-                    .or_default()
+                    .or_insert_with(|| self.keys.index_set())
                     .insert(symlink.to_string());
             }
         }
@@ -155,7 +167,7 @@ impl KnownSymlinks {
                 tspath::to_path(realpath, &self.cwd, self.use_case_sensitive_file_names);
             self.files_by_realpath
                 .entry(realpath_path)
-                .or_default()
+                .or_insert_with(|| self.keys.index_set())
                 .insert(symlink.to_string());
         }
         self.files.insert(symlink_path, realpath.to_string());
@@ -271,7 +283,11 @@ mod tests {
     // `ToRootedFilePath(name, cwd)` is the name itself.
     #[test]
     fn guess_directory_symlink() {
-        let cache = KnownSymlinks::new("/test/dir", true);
+        let cache = KnownSymlinks::new(
+            "/test/dir",
+            true,
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
+        );
         // (name, a, b, [commonResolved, commonOriginal])
         let tests: &[(&str, &str, &str, Option<(&str, &str)>)] = &[
             (

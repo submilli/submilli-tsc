@@ -12,11 +12,6 @@ submilli-tsc-core = { path = "../submilli-tsc-core" }
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
 submilli-tsc-binder = { path = "../submilli-tsc-binder" }
 rustc-hash = "=2.1.2"
-# The map of std, with lookups by a hash made before (raw-entry): the loader
-# finds the task data of a path with the hash that a parse worker made
-# (frontend/compiler/files_parser.rs `task_data_by_path`). indexmap uses the
-# same version.
-hashbrown = { version = "=0.17.1", default-features = false, features = ["raw-entry"] }
 memchr = "=2.8.2"
 xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 

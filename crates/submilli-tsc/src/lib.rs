@@ -45,6 +45,6 @@ pub mod prelude;
 pub use submilli_tsc_binder::binder;
 pub use submilli_tsc_checker::{checker, evaluator, flags, program, pseudochecker};
 pub use submilli_tsc_core::go_assert;
-pub use submilli_tsc_core::{astdata, debug, diag, diagnostics, gostd, jsnum, options};
+pub use submilli_tsc_core::{astdata, debug, diag, diagnostics, gostd, hashing, jsnum, options};
 pub use submilli_tsc_program::modulespecifiers;
 pub use submilli_tsc_syntax::{args, ast, core, printer, scanner_util};

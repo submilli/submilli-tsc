@@ -312,7 +312,13 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
             .borrow_mut()
             .extend_from_slice(format!("{text}\n").as_bytes());
     });
-    let compiler_host = new_cached_fs_compiler_host(&cwd, fs.clone(), lib_path, Some(trace));
+    let compiler_host = new_cached_fs_compiler_host(
+        &cwd,
+        fs.clone(),
+        lib_path,
+        Some(trace),
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     let program = Program::load(ProgramOptions {
         host: compiler_host,
         config,

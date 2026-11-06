@@ -59,7 +59,11 @@ fn new_repo_resolver(fs: Rc<dyn Fs>) -> DefaultResolver {
         fs,
         cwd: "/repo".to_string(),
     });
-    new_resolver(ResolverOptions::new(host, bundler_options()))
+    new_resolver(ResolverOptions::new(
+        host,
+        bundler_options(),
+        submilli_tsc::hashing::KeyedState::for_tests(),
+    ))
 }
 
 /// Go `r, _, _ := resolver.ResolveModuleName(name, containingFile,
@@ -109,6 +113,7 @@ fn test_types_versions_need_the_package_file_in_the_package_like_go() {
         let resolver = new_resolver(ResolverOptions::new(
             host,
             Rc::new(CompilerOptions::default()),
+            submilli_tsc::hashing::KeyedState::for_tests(),
         ));
         let (r, _, _) = resolver.resolve_module_name(name, "/p/main.ts", ModuleKind::COMMON_JS);
         assert_eq!(r.resolved_file_name, want, "{name}");
@@ -190,6 +195,7 @@ fn test_resolution_data_caches() {
     let resolver = new_resolver(ResolverOptions::new(
         old_host.clone(),
         Rc::new(CompilerOptions::default()),
+        submilli_tsc::hashing::KeyedState::for_tests(),
     ));
     let (resolved, _, err) =
         resolver.resolve_module_name("pkg", "/src/index.ts", ModuleKind::COMMON_JS);
@@ -269,7 +275,11 @@ fn new_dynamic_resolver(files: &[(&str, &str)], options: CompilerOptions) -> Def
         fs,
         cwd: DYNAMIC_ROOT.to_string(),
     });
-    new_resolver(ResolverOptions::new(host, Rc::new(options)))
+    new_resolver(ResolverOptions::new(
+        host,
+        Rc::new(options),
+        submilli_tsc::hashing::KeyedState::for_tests(),
+    ))
 }
 
 /// `bundler_options` with `rootDirs`.
@@ -697,7 +707,11 @@ fn new_resolver_over(fs: Rc<dyn Fs>, cwd: &str, options: CompilerOptions) -> Def
         fs,
         cwd: cwd.to_string(),
     });
-    new_resolver(ResolverOptions::new(host, Rc::new(options)))
+    new_resolver(ResolverOptions::new(
+        host,
+        Rc::new(options),
+        submilli_tsc::hashing::KeyedState::for_tests(),
+    ))
 }
 
 /// Go: the one package.json entry that exists in `PackageJsonCacheEntries`.
@@ -1649,6 +1663,7 @@ fn test_static_resolver() {
     let fallback: Rc<dyn Resolver> = Rc::new(new_resolver(ResolverOptions::new(
         host,
         Rc::new(CompilerOptions::default()),
+        submilli_tsc::hashing::KeyedState::for_tests(),
     )));
     let esm = ResolutionMode::ESM;
     let resolved = |resolved_file_name: &str| {
@@ -1690,6 +1705,7 @@ fn test_static_resolver() {
         true,
         "/repo",
         true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
     )
     .unwrap_or_else(|err| panic!("unexpected error: {err}"));
     let resolver = new_static_resolver(fallback, Rc::new(resolutions));
@@ -1820,6 +1836,10 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
         panic!("{message}");
     }
 
+    fn keys(&self) -> submilli_tsc::hashing::KeyedState {
+        submilli_tsc::hashing::KeyedState::for_tests()
+    }
+
     fn get_resolved_module_from_module_specifier(
         &self,
         _ast: &Ast,
@@ -1867,7 +1887,11 @@ fn test_get_each_file_name_of_module() {
         tests
     {
         t.run(name, || {
-            let host = mock_host(KnownSymlinks::new("/project", true));
+            let host = mock_host(KnownSymlinks::new(
+                "/project",
+                true,
+                &submilli_tsc::hashing::KeyedState::for_tests(),
+            ));
 
             let result =
                 get_each_file_name_of_module(importing_file, imported_file, &host, prefer_symlinks);
@@ -1916,7 +1940,11 @@ fn test_get_each_file_name_of_module() {
 // Go: modulespecifiers/specifiers_test.go:159 TestGetEachFileNameOfModuleWithSymlinks
 #[test]
 fn test_get_each_file_name_of_module_with_symlinks() {
-    let mut symlink_cache = KnownSymlinks::new("/project", true);
+    let mut symlink_cache = KnownSymlinks::new(
+        "/project",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
 
     let symlink_path =
         tspath::to_path("/project/symlink", "/project", true).ensure_trailing_directory_separator();
@@ -1967,7 +1995,11 @@ fn test_get_each_file_name_of_module_own_package_dynamic_name() {
             &symlink_and_target[1..],
         ),
     ] {
-        let mut symlink_cache = KnownSymlinks::new("/project", false);
+        let mut symlink_cache = KnownSymlinks::new(
+            "/project",
+            false,
+            &submilli_tsc::hashing::KeyedState::for_tests(),
+        );
         symlink_cache.set_directory(
             "/project/symlink",
             tspath::to_path("/project/symlink", "/project", false)
@@ -2020,7 +2052,11 @@ fn test_get_each_file_name_of_module_symlink_targets_dynamic_name() {
             ][..],
         ),
     ] {
-        let mut symlink_cache = KnownSymlinks::new("/project", false);
+        let mut symlink_cache = KnownSymlinks::new(
+            "/project",
+            false,
+            &submilli_tsc::hashing::KeyedState::for_tests(),
+        );
         symlink_cache.set_directory(
             "/project/symlink",
             tspath::to_path("/project/symlink", "/project", false)
@@ -2083,7 +2119,11 @@ fn get_module_specifier_prefers_relative_over_dot_dot_paths_result() {
     use indexmap::IndexMap;
     use submilli_tsc::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
-    let host = mock_host(KnownSymlinks::new("/project", true));
+    let host = mock_host(KnownSymlinks::new(
+        "/project",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    ));
     let (program, file) = super::parsetestutil::load_type_script("thingValue;\n");
     let ast = program.ast();
     // (paths key, expected specifier)
@@ -2128,7 +2168,11 @@ fn test_process_ending_checks_rooted_file_path() {
 fn process_ending_checks_rooted_file_path() {
     use submilli_tsc::modulespecifiers::{ModuleSpecifierOptions, get_module_specifier};
 
-    let mut host = mock_host(KnownSymlinks::new("/wrong", true));
+    let mut host = mock_host(KnownSymlinks::new(
+        "/wrong",
+        true,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    ));
     host.current_dir = "/wrong".to_string();
     host.existing_files = Some(vec!["/project/src/lib.ts".to_string()]);
     let (program, file) = super::parsetestutil::load_type_script("");
@@ -2173,7 +2217,11 @@ fn node_modules_search_root_contains_the_importing_directory() {
     let mut t = Subtests::new("NodeModulesSearchRoot");
     for &(importing, expected) in tests {
         t.run(importing, || {
-            let mut host = mock_host(KnownSymlinks::new("/", true));
+            let mut host = mock_host(KnownSymlinks::new(
+                "/",
+                true,
+                &submilli_tsc::hashing::KeyedState::for_tests(),
+            ));
             host.current_dir = "/".to_string();
             host.existing_files = Some(Vec::new());
             let got = get_module_specifier(
@@ -2243,7 +2291,11 @@ fn node_modules_search_root_tests_rooted_paths_like_go() {
     let mut t = Subtests::new("NodeModulesSearchRootRooted");
     for &(importing, to, typings, expected) in tests {
         t.run(&format!("{importing} {to} {typings}"), || {
-            let mut host = mock_host(KnownSymlinks::new("/", false));
+            let mut host = mock_host(KnownSymlinks::new(
+                "/",
+                false,
+                &submilli_tsc::hashing::KeyedState::for_tests(),
+            ));
             host.current_dir = "/".to_string();
             host.use_case_sensitive_file_names = false;
             host.existing_files = Some(Vec::new());

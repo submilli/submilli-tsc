@@ -2,6 +2,7 @@
 
 use crate::frontend::prelude::*;
 use std::borrow::Cow;
+use submilli_tsc_core::hashing::{KeyedHashSet, KeyedState};
 
 // Go: core/pattern.go:5 Pattern
 // PORT: Go `core.Pattern` has no crate module in the frontend plan. Only the
@@ -105,9 +106,10 @@ pub fn find_best_pattern_match(values: &[Pattern], candidate: &str) -> Pattern {
 }
 
 // Go: module/resolver.go:2209 ParsedPatterns
-#[derive(Clone, Debug, Default)]
+// PORT: the exact names hash under the program's keys (D-080).
+#[derive(Clone, Debug)]
 pub struct ParsedPatterns {
-    matchable_string_set: FxHashSet<String>,
+    matchable_string_set: KeyedHashSet<String>,
     patterns: Vec<Pattern>,
 }
 
@@ -122,9 +124,12 @@ impl DefaultResolver {
 }
 
 // Go: module/resolver.go:2218 TryParsePatterns
-// PORT: a nil `*OrderedMap` is `None`.
-pub fn try_parse_patterns(
-    path_mappings: Option<&IndexMap<String, Option<Vec<String>>>>,
+// PORT: a nil `*OrderedMap` is `None`. The map is `CompilerOptions::paths`
+// or a package.json's `typesVersions` paths, whose hashers differ; the set
+// of exact names hashes under `keys`.
+pub fn try_parse_patterns<S>(
+    path_mappings: Option<&IndexMap<String, Option<Vec<String>>, S>>,
+    keys: &KeyedState,
 ) -> ParsedPatterns {
     // PORT: no empty map for the nil one (its hasher would draw OS entropy).
     let paths = path_mappings.into_iter().flat_map(IndexMap::keys);
@@ -143,7 +148,7 @@ pub fn try_parse_patterns(
     }
 
     let mut patterns: Vec<Pattern> = Vec::new();
-    let mut matchable_string_set: FxHashSet<String> = FxHashSet::default();
+    let mut matchable_string_set: KeyedHashSet<String> = keys.hash_set();
     if num_patterns != 0 {
         patterns.reserve(num_patterns);
     }

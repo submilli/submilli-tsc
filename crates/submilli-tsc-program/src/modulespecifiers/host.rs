@@ -8,6 +8,7 @@ use super::symlinks::KnownSymlinks;
 use super::tspath;
 use super::types::ModuleSpecifierGenerationHost;
 use std::rc::Rc;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedState};
 
 /// A program as a `ModuleSpecifierGenerationHost`. It is a value of its own
 /// because a host and the frontend's `Program` answer one question differently
@@ -28,13 +29,20 @@ impl<'a> ProgramHost<'a> {
 /// The copies of the package.json files that module specifier generation found
 /// in the frontend resolver's cache (`frontend_package_json_entry`), by the
 /// `Path` of the package.json. That cache keeps the first entry of each path,
-/// so a copy stays valid. The program holds this cache and frees it.
-#[derive(Default)]
+/// so a copy stays valid. The program holds this cache and frees it. The
+/// table hashes under the program's keys (D-080).
 pub(crate) struct PackageJsonCopies {
-    copies: RefCell<FxHashMap<tspath::Path, Rc<PackageJson>>>,
+    copies: RefCell<KeyedHashMap<tspath::Path, Rc<PackageJson>>>,
 }
 
 impl PackageJsonCopies {
+    /// An empty table under `keys`.
+    pub(crate) fn new(keys: &KeyedState) -> Self {
+        PackageJsonCopies {
+            copies: RefCell::new(keys.hash_map()),
+        }
+    }
+
     /// The copy of `package_json` for `key`: the stored one, or a new one,
     /// which is then stored.
     fn copy_of(
@@ -128,6 +136,10 @@ impl ModuleSpecifierGenerationHost for ProgramHost<'_> {
 
     fn fail(&self, message: &'static str) {
         self.program.ast().fail(message);
+    }
+
+    fn keys(&self) -> KeyedState {
+        self.program.ast().keys().clone()
     }
 
     fn get_resolved_module_from_module_specifier(

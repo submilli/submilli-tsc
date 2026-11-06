@@ -311,8 +311,9 @@ forbidding pass and its fixture checks to `scripts/check.sh`.
 No lint or configuration catches these; reviewers do:
 
 - a std `HashMap` or `HashSet` with its default `RandomState` made by
-  `Default::default` (or `collect`), which no entry names: use a keyed or an Fx
-  map;
+  `Default::default` (or `collect`), which no entry names, and an `IndexMap` or
+  `IndexSet` with its default `RandomState` (`new`, `with_capacity`, `default`):
+  use a keyed map (`KeyedHashMap`, `KeyedIndexMap`, D-080) or an Fx map;
 - operator shifts (`<<`, `>>`) by an amount that can reach the bit width: use
   `checked_shl` / `checked_shr`;
 - map indexing with the operator (`map[&key]` on `HashMap`, `BTreeMap`,

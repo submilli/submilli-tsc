@@ -7,6 +7,7 @@
 //! resolver. These are copies of the small functions this package calls.
 
 use crate::prelude::*;
+use submilli_tsc_core::hashing::{KeyedHashSet, KeyedIndexMap};
 
 use super::packagejson::TYPE_SCRIPT_VERSION;
 use super::semver;
@@ -172,25 +173,30 @@ pub fn find_best_pattern_match(values: &[Pattern], candidate: &str) -> Pattern {
 }
 
 // Go: module/resolver.go:2209 ParsedPatterns
+// PORT: the exact names hash under the keys of the table they come from,
+// the program's (D-080); `None` for a nil table.
 #[derive(Clone, Debug, Default)]
 pub struct ParsedPatterns {
-    matchable_string_set: FxHashSet<String>,
+    matchable_string_set: Option<KeyedHashSet<String>>,
     patterns: Vec<Pattern>,
 }
 
 // Go: module/resolver.go:2218 TryParsePatterns
 pub fn try_parse_patterns(
-    path_mappings: Option<&IndexMap<String, Option<Vec<String>>>>,
+    path_mappings: Option<&KeyedIndexMap<String, Option<Vec<String>>>>,
 ) -> ParsedPatterns {
     let mut result = ParsedPatterns::default();
     let Some(path_mappings) = path_mappings else {
         return result;
     };
+    let matchable_string_set = result
+        .matchable_string_set
+        .insert(path_mappings.hasher().hash_set());
     for path in path_mappings.keys() {
         let pattern = try_parse_pattern(path);
         if pattern.is_valid() {
             if pattern.star_index == -1 {
-                result.matchable_string_set.insert(path.clone());
+                matchable_string_set.insert(path.clone());
             } else {
                 result.patterns.push(pattern);
             }
@@ -201,7 +207,11 @@ pub fn try_parse_patterns(
 
 // Go: module/resolver.go:2257 MatchPatternOrExact
 pub fn match_pattern_or_exact(patterns: &ParsedPatterns, candidate: &str) -> Pattern {
-    if patterns.matchable_string_set.contains(candidate) {
+    if patterns
+        .matchable_string_set
+        .as_ref()
+        .is_some_and(|set| set.contains(candidate))
+    {
         return Pattern {
             text: candidate.to_string(),
             star_index: -1,

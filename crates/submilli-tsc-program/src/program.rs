@@ -19,6 +19,7 @@ pub use crate::frontend::compiler::Program;
 use crate::frontend::tspath;
 use crate::prelude::*;
 use std::rc::Rc;
+use submilli_tsc_core::hashing::KeyedHashMap;
 
 pub mod publish;
 pub(crate) use publish::publish_program;
@@ -566,7 +567,7 @@ pub fn get_source_file_for_resolved_module(program: &Program, resolved: &Resolve
 // Go: compiler/program.go:679 GetPackagesMap
 // PORT: made once per program, as Go `packagesMapOnce`. The checker copies it
 // (`Checker::get_packages_map`).
-pub fn get_packages_map(program: &Program) -> Rc<FxHashMap<String, bool>> {
+pub fn get_packages_map(program: &Program) -> Rc<KeyedHashMap<String, bool>> {
     Rc::clone(
         program
             .packages_map
@@ -579,8 +580,8 @@ pub fn get_packages_map(program: &Program) -> Rc<FxHashMap<String, bool>> {
 // PORT: Go ranges over `GetResolvedModules()`, the program's own map, here
 // borrowed, so no owned copy of every resolution stays with the program. The
 // result does not depend on the order: each value is an OR.
-fn packages_map(program: &Program) -> FxHashMap<String, bool> {
-    let mut packages_map: FxHashMap<String, bool> = FxHashMap::default();
+fn packages_map(program: &Program) -> KeyedHashMap<String, bool> {
+    let mut packages_map: KeyedHashMap<String, bool> = program.ast.keys().hash_map();
     let resolved_modules = program
         .processed_files
         .resolved_modules

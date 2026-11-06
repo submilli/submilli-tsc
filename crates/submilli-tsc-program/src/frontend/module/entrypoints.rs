@@ -7,10 +7,12 @@
 //! PORT: shapes follow `resolver.rs` and `loading.rs`: Go
 //! `*packagejson.InfoCacheEntry` is `Option<Rc<InfoCacheEntry>>`, Go
 //! `*resolved` is `Option<Resolved>`. Go `*collections.Set[string]` is
-//! `Option<FxHashSet<String>>` (`None` is nil). Go `*ResolvedEntrypoint`
-//! values are shared (`Rc<ResolvedEntrypoint>`).
+//! `Option<KeyedHashSet<String>>` under the program's keys (D-080; `None`
+//! is nil). Go `*ResolvedEntrypoint` values are shared
+//! (`Rc<ResolvedEntrypoint>`).
 
 use crate::frontend::prelude::*;
+use submilli_tsc_core::hashing::KeyedHashSet;
 
 use submilli_tsc_core::int_enum;
 
@@ -46,9 +48,9 @@ pub struct ResolvedEntrypoint {
     // Ending indicates whether the file name and extension portion of ModuleSpecifier is fixed or can be changed.
     pub ending: Ending,
     // IncludeConditions are the conditions that a resolver must have to reach this entrypoint.
-    pub include_conditions: Option<FxHashSet<String>>,
+    pub include_conditions: Option<KeyedHashSet<String>>,
     // ExcludeConditions are the conditions that a resolver must not have to reach this entrypoint.
-    pub exclude_conditions: Option<FxHashSet<String>>,
+    pub exclude_conditions: Option<KeyedHashSet<String>>,
 }
 
 impl ResolvedEntrypoint {
@@ -202,8 +204,8 @@ impl DefaultResolver {
         &self,
         file_name: &str,
         module_specifier: &str,
-        include_conditions: Option<FxHashSet<String>>,
-        exclude_conditions: Option<FxHashSet<String>>,
+        include_conditions: Option<KeyedHashSet<String>>,
+        exclude_conditions: Option<KeyedHashSet<String>>,
         ending: Ending,
     ) -> Rc<ResolvedEntrypoint> {
         let mut original_file_name = String::new();
@@ -319,8 +321,8 @@ impl ResolutionState<'_> {
         package_name: &str,
         entrypoints: &mut Vec<Rc<ResolvedEntrypoint>>,
         subpath: &str,
-        include_conditions: Option<FxHashSet<String>>,
-        exclude_conditions: Option<FxHashSet<String>>,
+        include_conditions: Option<KeyedHashSet<String>>,
+        exclude_conditions: Option<KeyedHashSet<String>>,
         exports: &ExportsOrImports,
     ) {
         let resolver = self.resolver;
@@ -347,8 +349,8 @@ impl ResolutionState<'_> {
         package_name: &str,
         entrypoints: &mut Vec<Rc<ResolvedEntrypoint>>,
         subpath: &str,
-        include_conditions: Option<FxHashSet<String>>,
-        mut exclude_conditions: Option<FxHashSet<String>>,
+        include_conditions: Option<KeyedHashSet<String>>,
+        mut exclude_conditions: Option<KeyedHashSet<String>>,
         exports: &ExportsOrImports,
     ) {
         if exports.type_ == JSONValueType::STRING
@@ -499,12 +501,13 @@ impl ResolutionState<'_> {
                     // Go: newIncludeConditions = includeConditions.Clone()
                     new_include_conditions = include_conditions.clone();
                     // Go: excludeConditions = excludeConditions.Clone() (the value is already a copy)
+                    let keys = &self.resolver.keys;
                     new_include_conditions
-                        .get_or_insert_with(FxHashSet::default)
+                        .get_or_insert_with(|| keys.hash_set())
                         .insert(condition.clone());
                     for prev_condition in &prev_conditions {
                         exclude_conditions
-                            .get_or_insert_with(FxHashSet::default)
+                            .get_or_insert_with(|| keys.hash_set())
                             .insert(prev_condition.clone());
                     }
                 }

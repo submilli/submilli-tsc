@@ -36,7 +36,10 @@ fn a_wrapped_file_system_gives_a_lib_with_no_copy() {
 
     let text = wrapped.static_text(&lib).expect("the embedded lib");
     assert_eq!(wrapped.read_file(&lib), (text.to_string(), true));
-    let cached = cachedvfs_from(wrapped.clone());
+    let cached = cachedvfs_from(
+        wrapped.clone(),
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     assert_eq!(cached.static_text(&lib), Some(text));
     assert_eq!(bundled::wrap_fs(osvfs_fs()).static_text(&lib), Some(text));
 
@@ -49,7 +52,13 @@ fn a_wrapped_file_system_gives_a_lib_with_no_copy() {
     // A compiler host parses that text, not a copy of it, and reads the rest.
     let hosts = [
         new_compiler_host("/", wrapped.clone(), &bundled::lib_path(), None),
-        new_cached_fs_compiler_host("/", wrapped, &bundled::lib_path(), None),
+        new_cached_fs_compiler_host(
+            "/",
+            wrapped,
+            &bundled::lib_path(),
+            None,
+            &submilli_tsc::hashing::KeyedState::for_tests(),
+        ),
     ];
     for host in hosts {
         let ast = &Ast::for_tests();

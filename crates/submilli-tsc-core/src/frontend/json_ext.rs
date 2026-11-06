@@ -7,7 +7,7 @@
 //! hand-written `MarshalerTo` / `UnmarshalerFrom` with the same default rules.
 //!
 //! Impls that already exist and are not added again: `json.rs` (String,
-//! bool, f64 unmarshal; `FxHashMap<String, V>` unmarshal; str, String, bool,
+//! bool, f64 unmarshal; `JsonObjectMap<V>` unmarshal; str, String, bool,
 //! `[T]`, `Vec<T>`, `IndexMap<String, V>` marshal) and `packagejson.rs`
 //! (`IndexMap<String, V>` unmarshal, Go `collections.OrderedMap` rules).
 //! `IndexMap<DocumentUri, V>` lives in `lsp/lsproto/lsp.rs`.
@@ -23,6 +23,7 @@
 //! for integer map keys (no LSP type has integer keys).
 
 use crate::frontend::prelude::*;
+use crate::hashing::{KeyedIndexMap, KeyedState};
 
 use std::any::Any;
 
@@ -62,7 +63,8 @@ pub enum LspAny {
     Number(f64),
     String(String),
     Array(Vec<LspAny>),
-    Object(IndexMap<String, LspAny>),
+    /// The members in the text's order, under the decoder's keys (D-080).
+    Object(KeyedIndexMap<String, LspAny>),
 }
 
 /// Go `json.Value` (`jsontext.Value`): raw JSON bytes.
@@ -443,10 +445,15 @@ pub fn wrap_method_error(err: JsonError, rust_type: &str) -> JsonError {
 /// PORT: the pointer is found again from `data` and the decoder's input
 /// offset where decoding stopped (Go `InputOffset`). A method that
 /// unmarshals a raw sub-value (LSP unions) uses `unmarshal_read_value`.
-/// The body is `unmarshal_root_dyn`, so each `T` adds only this call.
+/// The body is `unmarshal_root_dyn`, so each `T` adds only this call. The
+/// decoder's maps hash under `keys` (D-080).
 #[inline(always)]
-pub fn unmarshal_root<T: UnmarshalerFrom>(data: &[u8], v: &mut T) -> Result<(), JsonError> {
-    unmarshal_root_dyn(data, v, std::any::type_name::<T>())
+pub fn unmarshal_root<T: UnmarshalerFrom>(
+    data: &[u8],
+    v: &mut T,
+    keys: &KeyedState,
+) -> Result<(), JsonError> {
+    unmarshal_root_dyn(data, v, std::any::type_name::<T>(), keys)
 }
 
 /// `unmarshal_root` of a value whose type is erased. `rust_type` is the
@@ -456,8 +463,9 @@ pub fn unmarshal_root_dyn(
     data: &[u8],
     v: &mut dyn UnmarshalerFrom,
     rust_type: &'static str,
+    keys: &KeyedState,
 ) -> Result<(), JsonError> {
-    let mut dec = JsonDecoder::new(data, JsonOptions::default());
+    let mut dec = JsonDecoder::new(data, JsonOptions::default(), keys.clone());
     let err = match json_unmarshal_decode_dyn(&mut dec, v, rust_type) {
         Ok(()) => return dec.check_eof(),
         Err(err) => err,
@@ -515,8 +523,12 @@ pub fn error_pointer(data: &[u8], end: usize, pos: ErrorPos) -> String {
 /// value the method read: here the error is given `ErrorPos::After` and no
 /// pointer, so `unmarshal_root` finds that value.
 #[inline(always)]
-pub fn unmarshal_read_value<T: UnmarshalerFrom>(data: &[u8], v: &mut T) -> Result<(), JsonError> {
-    unmarshal_read_value_dyn(data, v, std::any::type_name::<T>())
+pub fn unmarshal_read_value<T: UnmarshalerFrom>(
+    data: &[u8],
+    v: &mut T,
+    keys: &KeyedState,
+) -> Result<(), JsonError> {
+    unmarshal_read_value_dyn(data, v, std::any::type_name::<T>(), keys)
 }
 
 /// `unmarshal_read_value` of a value whose type is erased.
@@ -525,8 +537,9 @@ pub fn unmarshal_read_value_dyn(
     data: &[u8],
     v: &mut dyn UnmarshalerFrom,
     rust_type: &'static str,
+    keys: &KeyedState,
 ) -> Result<(), JsonError> {
-    let err = match unmarshal_root_dyn(data, v, rust_type) {
+    let err = match unmarshal_root_dyn(data, v, rust_type, keys) {
         Ok(()) => return Ok(()),
         Err(err) => err,
     };
@@ -680,6 +693,8 @@ pub fn reflect_type_string(rust: &str) -> String {
         ("IndexMap" | "HashMap", [k, v, ..]) => {
             format!("map[{}]{}", reflect_type_string(k), reflect_type_string(v))
         }
+        // Go `map[string]V` (`json::JsonObjectMap`).
+        ("JsonObjectMap", [v]) => format!("map[string]{}", reflect_type_string(v)),
         ("bool", []) => "bool".to_string(),
         ("u8", []) => "uint8".to_string(),
         ("u32", []) => "uint32".to_string(),
@@ -1169,7 +1184,7 @@ impl UnmarshalerFrom for LspAny {
                 b'f' | b't' => LspAny::Bool(false),
                 b'"' => LspAny::String(String::new()),
                 b'0' => LspAny::Number(0.0),
-                b'{' => LspAny::Object(IndexMap::new()),
+                b'{' => LspAny::Object(dec.keys().index_map()),
                 b'[' => LspAny::Array(Vec::new()),
                 _ => {
                     // An invalid kind: ReadValue reports the error.
@@ -1236,12 +1251,14 @@ fn invalid_kind_error(kind: u8) -> JsonError {
 }
 
 // Go: arshal_any.go:177 unmarshalObjectAny
-fn unmarshal_object_any(dec: &mut JsonDecoder<'_>) -> Result<IndexMap<String, LspAny>, JsonError> {
+fn unmarshal_object_any(
+    dec: &mut JsonDecoder<'_>,
+) -> Result<KeyedIndexMap<String, LspAny>, JsonError> {
     let tok = dec.read_token()?;
     if tok != JsonToken::BeginObject {
         return Err(invalid_kind_error(tok.kind()));
     }
-    let mut obj = IndexMap::new();
+    let mut obj = dec.keys().index_map();
     // A Go map guarantees that each entry has a unique key.
     // The only possibility of duplicates is due to invalid UTF-8.
     if !dec.options.allow_invalid_utf8 {
@@ -1425,11 +1442,18 @@ impl TokenWriter<'_> {
     }
 }
 
+/// The keys of an encoder's name sets, drawn for it (see `write_value`).
+fn encoder_keys() -> Result<KeyedState, JsonError> {
+    KeyedState::from_entropy().map_err(|error| JsonError::new(error.to_string()))
+}
+
 // Go: jsontext/encode.go:526 WriteValue (compact output)
 // Writes one raw JSON value: whitespace is removed, names must be unique,
 // strings are re-quoted in canonical form (invalid UTF-8 becomes U+FFFD, as
 // `internal/json.Marshal` sets AllowInvalidUTF8), numbers are copied
 // verbatim, and only whitespace may follow the value.
+// PORT: an encoder is no program's, so its name sets hash under keys it
+// draws (D-080); no keys from the OS is an error.
 pub fn write_value(enc: &mut String, raw: &[u8]) -> Result<(), JsonError> {
     let mut dec = JsonDecoder::new(
         raw,
@@ -1438,6 +1462,7 @@ pub fn write_value(enc: &mut String, raw: &[u8]) -> Result<(), JsonError> {
             allow_invalid_utf8: true,
             port_form: false,
         },
+        encoder_keys()?,
     );
     let mut w = TokenWriter {
         stack: Vec::new(),
@@ -1574,6 +1599,7 @@ pub fn marshal_indent_dyn(
             allow_invalid_utf8: true,
             port_form: false,
         },
+        encoder_keys()?,
     );
     let mut w = TokenWriter {
         stack: Vec::new(),
@@ -1600,7 +1626,7 @@ mod unmarshal_error_tests {
 
     fn err_text<T: UnmarshalerFrom + Default>(data: &str) -> String {
         let mut v = T::default();
-        unmarshal_root(data.as_bytes(), &mut v)
+        unmarshal_root(data.as_bytes(), &mut v, &KeyedState::for_tests())
             .expect_err("want an error")
             .to_string()
     }
@@ -1627,7 +1653,7 @@ mod unmarshal_error_tests {
             r#"json: cannot unmarshal JSON number 1e999 into Go float64 within "/a/1": value out of range"#
         );
         assert_eq!(
-            err_text::<FxHashMap<String, Vec<u32>>>(r#"{"a/b":[0,-1]}"#),
+            err_text::<JsonObjectMap<Vec<u32>>>(r#"{"a/b":[0,-1]}"#),
             r#"json: cannot unmarshal JSON number -1 into Go uint32 within "/a~1b/1": invalid syntax"#
         );
     }
@@ -1638,7 +1664,7 @@ mod unmarshal_error_tests {
     #[test]
     fn pointer_names_are_quoted_from_go_bytes() {
         assert_eq!(
-            err_text::<FxHashMap<String, Vec<u32>>>("{\"\u{fdd0}\u{fdd0}\":[0,-1]}"),
+            err_text::<JsonObjectMap<Vec<u32>>>("{\"\u{fdd0}\u{fdd0}\":[0,-1]}"),
             r#"json: cannot unmarshal JSON number -1 into Go uint32 within "/\ufdd0\ufdd0/1": invalid syntax"#
         );
     }

@@ -146,7 +146,12 @@ fn test_ordered_map_with_size_hint() {
 #[test]
 fn test_ordered_map_unmarshal_json() {
     let mut m: IndexMap<String, LspAny> = IndexMap::new();
-    let result = json_unmarshal(br#"{"a": 1, "b": "two", "c": { "d": 4 } }"#, &mut m, &[]);
+    let result = json_unmarshal(
+        br#"{"a": 1, "b": "two", "c": { "d": 4 } }"#,
+        &mut m,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     assert!(result.is_ok(), "{:?}", result.err().map(|e| e.message));
 
     assert_eq!(m.len(), 3);
@@ -156,10 +161,21 @@ fn test_ordered_map_unmarshal_json() {
         ["a", "b", "c"]
     );
 
-    let result = json_unmarshal(b"null", &mut m, &[]);
+    let result = json_unmarshal(
+        b"null",
+        &mut m,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     assert!(result.is_ok(), "{:?}", result.err().map(|e| e.message));
 
-    let err = json_unmarshal(br#""foo""#, &mut m, &[]).expect_err("a string is not a map");
+    let err = json_unmarshal(
+        br#""foo""#,
+        &mut m,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .expect_err("a string is not a map");
     assert!(
         err.message
             .contains("cannot unmarshal non-object JSON value into Map"),

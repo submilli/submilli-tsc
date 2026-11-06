@@ -67,6 +67,7 @@ use submilli_tsc::prelude::{CompilerOptions, Diagnostic, Tristate};
 use submilli_tsc::program::{self, Program};
 use submilli_tsc::scanner_util::text_bytes;
 use submilli_tsc_core::failure::CompilerFailure;
+use submilli_tsc_core::hashing::KeyedState;
 
 const CHECK_LIBRARY: &str = "lib.esnext.full.d.ts";
 
@@ -170,7 +171,7 @@ fn parse_args(args: &[String]) -> Result<Check, String> {
 
 /// Loads the program of `check.paths`, checks it and renders its
 /// diagnostics, or its one failure. `Err` when the current directory cannot
-/// be read.
+/// be read or the OS gives no hash keys for the host.
 fn run_check(check: &Check) -> Result<Report, String> {
     let current_directory = os_current_dir()
         .map(|dir| normalize_path(&dir))
@@ -199,7 +200,15 @@ fn run_check(check: &Check) -> Result<Report, String> {
     );
     // Go: execute/tsc.go:293 NewCachedFSCompilerHost and :321 NewProgram,
     // as `tsc` makes the program of a command line with file names.
-    let host = new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None);
+    // The host's file system caches hash under keys of its own (D-080).
+    let host_keys = KeyedState::from_entropy().map_err(|err| err.to_string())?;
+    let host = new_cached_fs_compiler_host(
+        &current_directory,
+        fs,
+        &bundled::lib_path(),
+        None,
+        &host_keys,
+    );
     let options = ProgramOptions {
         host,
         config: Rc::new(input),

@@ -152,7 +152,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   crate (73, `ProgramFiles::by_path` and the module resolution and package.json
   caches among them) to SAF-016, which keys them with the core crate's JSON and path
   layer that builds most of their texts. D-078 split SAF-016: SAF-017 keys the maps of that layer and
-  of the program crate, right after SAF-016 frees the layer of panics.
+  of the program crate, right after SAF-016 frees the layer of panics. SAF-017 (D-080) keyed
+  them: the core crate's `frontend`, the program crate, the facade and the checker's
+  `program` have no unkeyed source-keyed map left (the pattern finds none outside
+  tests); 6,000 root files of one Fx path hash cost 19.9 G instructions at the base.
+  What remains: the checker's 29 (SAF-007 to SAF-013, by area), the printer's 6
+  (SAF-014), the syntax tree's 8 (the name table and the declaration map with their
+  caches, which no production code reads: I-019, CLN-004), and `CompilerOptions::paths`, a std
+  `RandomState` map of the core crate's `options` (SAF-019).
 
 ## I-017 — Parser lookahead and recovery reread the text quadratically
 

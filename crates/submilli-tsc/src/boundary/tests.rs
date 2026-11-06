@@ -58,7 +58,13 @@ fn options(dir: &std::path::Path) -> ProgramOptions {
         current_directory.clone(),
     );
     ProgramOptions {
-        host: new_cached_fs_compiler_host(&current_directory, fs, &bundled::lib_path(), None),
+        host: new_cached_fs_compiler_host(
+            &current_directory,
+            fs,
+            &bundled::lib_path(),
+            None,
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
+        ),
         config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),

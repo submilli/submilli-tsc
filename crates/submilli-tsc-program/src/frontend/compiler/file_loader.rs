@@ -6,6 +6,7 @@
 use crate::frontend::prelude::*;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedHashSet, KeyedIndexMap};
 
 // Go: fileloader.go:38 LibFile
 #[derive(Clone, Debug, Default)]
@@ -45,7 +46,7 @@ pub struct FileLoader<'a> {
     pub total_file_count: Cell<i32>,
     pub lib_file_count: Cell<i32>,
 
-    pub path_for_lib_file_cache: RefCell<FxHashMap<String, Rc<LibFile>>>,
+    pub path_for_lib_file_cache: RefCell<KeyedHashMap<String, Rc<LibFile>>>,
 
     // ts#64299. PORT: Go `moduleResolutionErrorOnce` plus the error is a
     // `OnceCell` that keeps the first error.
@@ -103,7 +104,9 @@ impl RedirectsFile {
 
 // Go: fileloader.go:117 processedFiles
 // PORT: Go nil maps that stay nil until first use are `Option`. Go
-// `*includeProcessor` is owned by value.
+// `*includeProcessor` is owned by value. The maps hash under the program's
+// keys; those that the program's queries iterate keep the collect's order
+// (D-080).
 pub struct ProcessedFiles {
     pub resolver: Rc<dyn Resolver>,
     pub files: Vec<Rc<ParsedSourceFile>>,
@@ -113,20 +116,20 @@ pub struct ProcessedFiles {
     // deduplication. Their parse-cache acquires still need to be balanced when
     // the program is disposed.
     pub duplicate_source_files: Vec<DuplicateSourceFile>,
-    pub files_by_path: FxHashMap<Path, Rc<ParsedSourceFile>>,
+    pub files_by_path: KeyedIndexMap<Path, Rc<ParsedSourceFile>>,
     pub missing_files: Vec<String>,
-    pub resolved_modules: FxHashMap<Path, ModeAwareCache<Rc<ResolvedModule>>>,
+    pub resolved_modules: KeyedIndexMap<Path, ModeAwareCache<Rc<ResolvedModule>>>,
     pub type_resolutions_in_file:
-        FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
-    pub source_file_meta_datas: FxHashMap<Path, SourceFileMetaData>,
-    pub lib_files: FxHashMap<Path, Rc<LibFile>>,
+        KeyedIndexMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>>,
+    pub source_file_meta_datas: KeyedIndexMap<Path, SourceFileMetaData>,
+    pub lib_files: KeyedHashMap<Path, Rc<LibFile>>,
     // List of present unsupported extensions
-    pub source_files_found_searching_node_modules: FxHashSet<Path>,
+    pub source_files_found_searching_node_modules: KeyedHashSet<Path>,
     pub include_processor: IncludeProcessor,
     // Key is a file path. Value is the list of files that redirect to it (same package, different install location)
-    pub redirect_targets_map: Option<FxHashMap<Path, Vec<String>>>,
+    pub redirect_targets_map: Option<KeyedHashMap<Path, Vec<String>>>,
     // filesByPath for redirect files
-    pub redirect_files_by_path: Option<FxHashMap<Path, RedirectsFile>>,
+    pub redirect_files_by_path: Option<KeyedHashMap<Path, RedirectsFile>>,
     // Go `moduleResolutionError` (ts#64299) is a `Program` field since
     // ts#64519 (`Program::module_resolution_error`).
     pub finished_processing: bool,
@@ -201,7 +204,7 @@ pub fn process_all_program_files(
         project_name: opts.project_name.clone(),
         // Go's content mapper extensions went with DEL-001.
         budget: ast.shared_budget(),
-        ..ResolverOptions::new(resolver_host, compiler_options)
+        ..ResolverOptions::new(resolver_host, compiler_options, ast.keys().clone())
     };
     let resolver: Rc<dyn Resolver> = match factories.create_module_resolver {
         Some(create_module_resolver) => create_module_resolver(resolver_options),
@@ -219,7 +222,7 @@ pub fn process_all_program_files(
         },
         files_parser: RefCell::new(FilesParser {
             queue: Vec::new(),
-            task_data_by_path: Default::default(),
+            task_data_by_path: ast.keys().hash_map(),
         }),
         root_tasks: Vec::with_capacity(
             root_files
@@ -231,7 +234,7 @@ pub fn process_all_program_files(
         resolver,
         total_file_count: Cell::new(0),
         lib_file_count: Cell::new(0),
-        path_for_lib_file_cache: RefCell::new(FxHashMap::default()),
+        path_for_lib_file_cache: RefCell::new(ast.keys().hash_map()),
         module_resolution_error: OnceCell::new(),
         refused_parse: OnceCell::new(),
         opts,
@@ -392,14 +395,17 @@ impl<'a> FileLoader<'a> {
     ) {
         let mut to_parse: Vec<ResolvedRef> = Vec::new();
         let mut type_resolutions_in_file: ModeAwareCache<Rc<ResolvedTypeReferenceDirective>> =
-            ModeAwareCache::default();
+            self.ast.keys().index_map();
         let mut type_resolutions_trace: Vec<DiagAndArgs> = Vec::new();
         let mut p_diagnostics: Vec<Rc<ProcessingDiagnostic>> = Vec::new();
         // PORT: Go passes the compiler host as a `module.ResolutionHost`.
         let host = CompilerResolutionHost::new(self.host.clone());
         let host: &dyn ResolutionHost = &host;
-        let automatic_type_directive_names =
-            get_automatic_type_directive_names(self.opts.config.compiler_options(), host);
+        let automatic_type_directive_names = get_automatic_type_directive_names(
+            self.opts.config.compiler_options(),
+            host,
+            self.ast.keys(),
+        );
         if !automatic_type_directive_names.is_empty() {
             to_parse.reserve(automatic_type_directive_names.len());
             for name in &automatic_type_directive_names {
@@ -722,7 +728,7 @@ impl<'a> FileLoader<'a> {
         let meta = t.metadata.clone();
 
         let mut type_resolutions_in_file: ModeAwareCache<Rc<ResolvedTypeReferenceDirective>> =
-            ModeAwareCache::default();
+            self.ast.keys().index_map();
         type_resolutions_in_file.reserve(file.type_reference_directives.len());
         let mut type_resolutions_trace: Vec<DiagAndArgs> = Vec::new();
         for (index, ref_) in file.type_reference_directives.iter().enumerate() {
@@ -770,7 +776,7 @@ impl<'a> FileLoader<'a> {
             }
         }
 
-        t.type_resolutions_in_file = type_resolutions_in_file;
+        t.type_resolutions_in_file = Some(type_resolutions_in_file);
         t.type_resolutions_trace = type_resolutions_trace;
     }
 
@@ -810,7 +816,7 @@ impl<'a> FileLoader<'a> {
             let mut resolutions_trace: Vec<DiagAndArgs> = Vec::new();
             let mut file_emit_mode = None;
             let mut resolutions_in_file: ModeAwareCache<Rc<ResolvedModule>> =
-                ModeAwareCache::default();
+                self.ast.keys().index_map();
             resolutions_in_file.reserve(module_names.len());
 
             for (index, entry) in module_names.iter().copied().enumerate() {
@@ -924,7 +930,7 @@ impl<'a> FileLoader<'a> {
                 }
             }
 
-            t.resolutions_in_file = resolutions_in_file;
+            t.resolutions_in_file = Some(resolutions_in_file);
             t.resolutions_trace = resolutions_trace;
         }
     }
@@ -1335,7 +1341,13 @@ mod tests {
         let mut options = (*config.compiler_options).clone();
         edit(&mut options);
         config.compiler_options = Rc::new(options);
-        let host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
+        let host = new_cached_fs_compiler_host(
+            &cwd,
+            fs,
+            &bundled::lib_path(),
+            None,
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
+        );
         let processed = process_all_program_files_of(
             ast,
             ProgramOptions {
@@ -1506,6 +1518,7 @@ mod tests {
             bundled::wrap_fs(osvfs_fs()),
             &bundled::lib_path(),
             None,
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
         )
     }
 

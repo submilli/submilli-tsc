@@ -439,7 +439,6 @@ dependencies = [
 name = "submilli-tsc-program"
 version = "7.0.0-dev"
 dependencies = [
- "hashbrown",
  "memchr",
  "rustc-hash 2.1.2",
  "submilli-tsc-binder",

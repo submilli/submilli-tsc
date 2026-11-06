@@ -911,7 +911,8 @@ pub struct Checker<'a> {
     pub mark_node_assignments: NodeTestFn,
     pub compare_types_assignable: TypeComparer,
     pub skip_direct_inference_nodes: FxHashSet<Node>,
-    pub packages_map: FxHashMap<String, bool>,
+    /// A copy of the program's map, under the program's keys (D-080).
+    pub packages_map: submilli_tsc_core::hashing::KeyedHashMap<String, bool>,
     pub active_mappers: Vec<MapperId>,
     pub active_type_mappers_caches: Vec<ActiveMapperCache>,
     /// Go `ambientModulesOnce sync.Once`: true once the Go `Do` body ran.
@@ -1181,7 +1182,7 @@ impl<'a> Checker<'a> {
             class_expression_name_tables: FxHashMap::default(),
             resolve_name: nil_resolve_name_fn(),
             name_hint: std::cell::Cell::new(None),
-            regex_pattern_cache: Default::default(),
+            regex_pattern_cache: crate::modulespecifiers::RegexPatternCache::new(ast.keys()),
             resolve_name_for_symbol_suggestion: nil_resolve_name_fn(),
             global_spelling_suggestions: FxHashMap::default(),
             globals_complete: false,
@@ -1404,7 +1405,7 @@ impl<'a> Checker<'a> {
             mark_node_assignments: nil_node_test_fn(),
             compare_types_assignable: nil_type_comparer(),
             skip_direct_inference_nodes: FxHashSet::default(),
-            packages_map: FxHashMap::default(),
+            packages_map: ast.keys().hash_map(),
             active_mappers: Vec::new(),
             active_type_mappers_caches: Vec::new(),
             ambient_modules_once: false,

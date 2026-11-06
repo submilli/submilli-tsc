@@ -136,7 +136,13 @@ fn fresh(args: &[String], stdout: &mut String) -> i32 {
     let cwd = normalize_path(&os_current_dir().expect("current directory"));
     let fs = bundled::wrap_fs(osvfs_fs());
     let input = super::report::project_input(config);
-    let compiler_host = new_cached_fs_compiler_host(&cwd, fs, &bundled::lib_path(), None);
+    let compiler_host = new_cached_fs_compiler_host(
+        &cwd,
+        fs,
+        &bundled::lib_path(),
+        None,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     let program = Program::load(ProgramOptions {
         host: compiler_host,
         config: std::rc::Rc::new(input),

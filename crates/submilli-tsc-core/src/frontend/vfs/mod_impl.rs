@@ -7,6 +7,7 @@
 //! behavior.
 
 use crate::frontend::prelude::*;
+use std::collections::BTreeSet;
 use std::io;
 use std::time::SystemTime;
 
@@ -92,7 +93,10 @@ pub struct Entries {
     // nil means symlink information is not available and the entries may need
     // to be re-checked for symlinks.
     // PORT: the Go nil map is `None`; an empty non-nil map is `Some(empty)`.
-    pub symlinks: Option<FxHashSet<String>>,
+    // An ordered set, not a hash set: a directory's names are chosen by
+    // whoever writes the files, and a file system has no program's keys to
+    // hash them under (D-080). It answers membership only.
+    pub symlinks: Option<BTreeSet<String>>,
 }
 
 // Go: io/fs/fs.go FileMode
@@ -374,7 +378,7 @@ impl Common {
     // Go: internal.go:69 GetAccessibleEntries
     pub fn get_accessible_entries(&self, path: &str) -> Entries {
         let mut result = Entries {
-            symlinks: Some(FxHashSet::default()),
+            symlinks: Some(BTreeSet::new()),
             ..Entries::default()
         };
 

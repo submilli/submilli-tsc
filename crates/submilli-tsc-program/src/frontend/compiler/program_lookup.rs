@@ -3,16 +3,31 @@
 //! cache and the `plainJSErrors` set.
 
 use crate::frontend::prelude::*;
+use submilli_tsc_core::hashing::{
+    KeyedHashMap, KeyedHashSet, KeyedIndexMap, KeyedIndexSet, KeyedState,
+};
 
 // Go: program.go:92 packageNamesInfo
 // PORT: U21 dropped the `packageNames` field and this type. It is here
 // because only `collectPackageNames` uses it. Go `*collections.Set[string]`
-// is an `FxHashSet<String>`.
-#[derive(Clone, Debug, Default)]
+// is a `KeyedHashSet<String>` under the program's keys (D-080).
+#[derive(Clone, Debug)]
 pub struct PackageNamesInfo {
-    pub resolved: FxHashSet<String>,
-    pub unresolved: FxHashSet<String>,
-    pub deep_import_packages: FxHashSet<String>,
+    pub resolved: KeyedHashSet<String>,
+    pub unresolved: KeyedHashSet<String>,
+    pub deep_import_packages: KeyedHashSet<String>,
+}
+
+impl PackageNamesInfo {
+    /// Empty sets under `keys`.
+    #[must_use]
+    pub fn new(keys: &KeyedState) -> Self {
+        PackageNamesInfo {
+            resolved: keys.hash_set(),
+            unresolved: keys.hash_set(),
+            deep_import_packages: keys.hash_set(),
+        }
+    }
 }
 
 /// Go callback `func(resolution T, moduleName string, mode core.ResolutionMode, filePath tspath.Path)`.
@@ -50,48 +65,13 @@ impl Program {
     }
 
     // Go: program.go:2126 (*Program).FilesByPath
-    pub fn files_by_path(&self) -> &FxHashMap<Path, Rc<ParsedSourceFile>> {
+    pub fn files_by_path(&self) -> &KeyedIndexMap<Path, Rc<ParsedSourceFile>> {
         &self.processed_files.files_by_path
     }
 
     // Go: program.go:2130 (*Program).GetSourceFileByPath
     pub fn get_source_file_by_path(&self, path: &Path) -> Option<Rc<ParsedSourceFile>> {
         self.processed_files.files_by_path.get(path).cloned()
-    }
-
-    // Go: program.go:2134 (*Program).HasSameFileNames
-    // PORT: Go `maps.EqualFunc` treats a nil map as empty; a `None`
-    // `redirect_files_by_path` is an empty map here.
-    pub fn has_same_file_names(&self, other: &Program) -> bool {
-        fn equal_maps<V>(
-            a: &FxHashMap<Path, V>,
-            b: &FxHashMap<Path, V>,
-            eq: impl Fn(&V, &V) -> bool,
-        ) -> bool {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(k, v1)| b.get(k).is_some_and(|v2| eq(v1, v2)))
-        }
-        let empty = FxHashMap::default();
-        equal_maps(
-            &self.processed_files.files_by_path,
-            &other.processed_files.files_by_path,
-            |a, b| {
-                // checks for casing differences on case-insensitive file systems
-                a.file_name() == b.file_name()
-            },
-        ) && equal_maps(
-            self.processed_files
-                .redirect_files_by_path
-                .as_ref()
-                .unwrap_or(&empty),
-            other
-                .processed_files
-                .redirect_files_by_path
-                .as_ref()
-                .unwrap_or(&empty),
-            |a, b| a.file_name() == b.file_name(),
-        )
     }
 
     // Go: program.go:2143 (*Program).GetSourceFiles
@@ -101,7 +81,7 @@ impl Program {
 
     // Go: program.go:2148 (*Program).GetIncludeReasons
     // Testing only
-    pub fn get_include_reasons(&self) -> &FxHashMap<Path, Vec<Rc<FileIncludeReason>>> {
+    pub fn get_include_reasons(&self) -> &KeyedHashMap<Path, Vec<Rc<FileIncludeReason>>> {
         self.processed_files
             .include_processor
             .file_include_reasons
@@ -203,21 +183,6 @@ impl Program {
         );
     }
 
-    // Go: program.go:2200 (*Program).GetLibFileFromReference
-    pub fn get_lib_file_from_reference(
-        &self,
-        ref_: &FileReference,
-    ) -> Option<Rc<ParsedSourceFile>> {
-        let name = get_lib_file_name(&ref_.file_name)?;
-        // ts#64159 (program.go:2187): the lib file of that name. N looked the
-        // bare name ("lib.dom.d.ts") up as a path and found nothing.
-        self.processed_files
-            .lib_files
-            .iter()
-            .find(|(_, lib_file)| lib_file.name == name)
-            .and_then(|(path, _)| self.processed_files.files_by_path.get(path).cloned())
-    }
-
     // Go: program.go:2213 (*Program).GetResolvedTypeReferenceDirectiveFromTypeReferenceDirective
     pub fn get_resolved_type_reference_directive_from_type_reference_directive(
         &self,
@@ -249,13 +214,6 @@ impl Program {
         resolutions.get(&key).cloned()
     }
 
-    // Go: program.go:2226 (*Program).GetResolvedTypeReferenceDirectives
-    pub fn get_resolved_type_reference_directives(
-        &self,
-    ) -> &FxHashMap<Path, ModeAwareCache<Rc<ResolvedTypeReferenceDirective>>> {
-        &self.processed_files.type_resolutions_in_file
-    }
-
     // Go: program.go:2230 (*Program).getModeForTypeReferenceDirectiveInFile
     pub fn get_mode_for_type_reference_directive_in_file(
         &self,
@@ -281,17 +239,17 @@ impl Program {
     }
 
     // Go: program.go:2256 (*Program).ResolvedPackageNames
-    pub fn resolved_package_names(&self, ast: &Ast) -> &FxHashSet<String> {
+    pub fn resolved_package_names(&self, ast: &Ast) -> &KeyedHashSet<String> {
         &self.collect_package_names(ast).resolved
     }
 
     // Go: program.go:2260 (*Program).UnresolvedPackageNames
-    pub fn unresolved_package_names(&self, ast: &Ast) -> &FxHashSet<String> {
+    pub fn unresolved_package_names(&self, ast: &Ast) -> &KeyedHashSet<String> {
         &self.collect_package_names(ast).unresolved
     }
 
     // Go: program.go:2264 (*Program).DeepImportPackageNames
-    pub fn deep_import_package_names(&self, ast: &Ast) -> &FxHashSet<String> {
+    pub fn deep_import_package_names(&self, ast: &Ast) -> &KeyedHashSet<String> {
         &self.collect_package_names(ast).deep_import_packages
     }
 
@@ -299,7 +257,7 @@ impl Program {
     // PORT: `package_names` is Go `packageNames lazyValue[*packageNamesInfo]`.
     fn collect_package_names(&self, ast: &Ast) -> &PackageNamesInfo {
         self.package_names.get_value(|| {
-            let mut package_names = PackageNamesInfo::default();
+            let mut package_names = PackageNamesInfo::new(ast.keys());
             let resolver = &self.processed_files.resolver;
             for file in &self.processed_files.files {
                 if self.is_source_file_default_library(file.path())
@@ -427,8 +385,11 @@ impl Program {
     pub fn symlink_cache_seed(&self) -> SymlinkCacheSeed {
         let current_directory = self.host().get_current_directory();
         let use_case_sensitive_file_names = self.use_case_sensitive_file_names();
-        let mut known_symlinks =
-            KnownSymlinks::new(&current_directory, use_case_sensitive_file_names);
+        let mut known_symlinks = KnownSymlinks::new(
+            &current_directory,
+            use_case_sensitive_file_names,
+            self.ast.keys(),
+        );
 
         // Resolved modules store realpath information when they're resolved inside node_modules
         if !self.processed_files.resolved_modules.is_empty()
@@ -447,7 +408,7 @@ impl Program {
         }
 
         // Check other dependencies for symlinks
-        let mut seen_package_jsons: FxHashSet<Path> = FxHashSet::default();
+        let mut seen_package_jsons: KeyedHashSet<Path> = self.ast.keys().hash_set();
         let mut packages = Vec::new();
         for (file_path, meta) in self.processed_files.source_file_meta_datas.iter() {
             if meta.package_json_directory.is_empty() {
@@ -468,7 +429,7 @@ impl Program {
             packages.push(SymlinkCachePackage {
                 directory: meta.package_json_directory.clone(),
                 package_json_name,
-                dependencies: contents.get_runtime_dependency_names(),
+                dependencies: contents.get_runtime_dependency_names(self.ast.keys()),
             });
         }
         SymlinkCacheSeed {
@@ -510,7 +471,7 @@ impl Program {
 
 // Go: program.go:2401 forEachResolution
 pub fn for_each_resolution<T>(
-    resolution_cache: &FxHashMap<Path, ModeAwareCache<T>>,
+    resolution_cache: &KeyedIndexMap<Path, ModeAwareCache<T>>,
     callback: &mut ResolutionCallback<'_, T>,
     file: Option<&ParsedSourceFile>,
 ) {
@@ -756,7 +717,8 @@ pub struct SymlinkCacheSeed {
 struct SymlinkCachePackage {
     directory: String,
     package_json_name: String,
-    dependencies: FxHashSet<String>,
+    /// In the order of the package.json fields and texts (D-080).
+    dependencies: KeyedIndexSet<String>,
 }
 
 impl SymlinkCacheSeed {

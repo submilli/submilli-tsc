@@ -46,7 +46,13 @@ pub(crate) fn parse_type_script_file(ast: &Ast, text: &str) -> ParsedSourceFile 
 pub(crate) fn load_type_script(text: &str) -> (Program, Node) {
     let file_name = "/main.ts";
     let fs = MapFs::from_map(vec![(file_name.to_string(), MapFile::from(text))], true).fs();
-    let host = new_cached_fs_compiler_host("/", fs, "/lib", None);
+    let host = new_cached_fs_compiler_host(
+        "/",
+        fs,
+        "/lib",
+        None,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     let config = Rc::new(ProgramInput::new(
         Rc::default(),
         vec![file_name.to_string()],

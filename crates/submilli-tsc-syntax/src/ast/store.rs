@@ -1422,8 +1422,9 @@ pub struct ProgramFiles {
     /// The ids of the files that `by_path` names and that are not program
     /// files: slot `source_file_order.len() + i` is file `other_files[i]`.
     other_files: Vec<usize>,
-    /// The slot of the file at each path (Go `filesByPath`).
-    by_path: FxHashMap<String, usize>,
+    /// The slot of the file at each path (Go `filesByPath`), under the
+    /// program's keys (D-080).
+    by_path: submilli_tsc_core::hashing::KeyedHashMap<String, usize>,
 }
 
 impl ProgramFiles {
@@ -1431,7 +1432,7 @@ impl ProgramFiles {
     pub fn new(
         source_file_order: Vec<usize>,
         other_files: Vec<usize>,
-        by_path: FxHashMap<String, usize>,
+        by_path: submilli_tsc_core::hashing::KeyedHashMap<String, usize>,
     ) -> Self {
         ProgramFiles {
             source_file_order,
@@ -1505,6 +1506,13 @@ impl Ast {
     #[must_use]
     pub fn shared_budget(&self) -> Rc<submilli_tsc_core::budget::Budget> {
         self.names.shared_budget()
+    }
+
+    /// The program's hash keys (`Names::keys`): every map of the program
+    /// whose keys a source chooses hashes under them (D-069, D-080).
+    #[must_use]
+    pub fn keys(&self) -> &submilli_tsc_core::hashing::KeyedState {
+        self.names.keys()
     }
 
     /// Latches an internal error with `message` (`Budget::fail`): a read or
@@ -6289,10 +6297,11 @@ mod tests {
         let ast = Ast::for_tests();
         assert_eq!(ast.file_at_path("/a.ts"), None);
         assert!(ast.source_file_order().is_empty());
-        let by_path = [("/a.ts", 0), ("/b.ts", 1), ("/redirect.ts", 2)]
-            .map(|(path, slot)| (path.to_string(), slot))
-            .into_iter()
-            .collect();
+        let mut by_path = ast.keys().hash_map();
+        by_path.extend(
+            [("/a.ts", 0), ("/b.ts", 1), ("/redirect.ts", 2)]
+                .map(|(path, slot)| (path.to_string(), slot)),
+        );
         let files = ProgramFiles::new(vec![7, 8], vec![9], by_path);
         assert!(ast.set_program_files(files).is_ok());
         assert_eq!(ast.source_file_order(), [7, 8]);
@@ -6300,7 +6309,7 @@ mod tests {
         assert_eq!(ast.file_at_path("/a.ts"), Some(7));
         assert_eq!(ast.file_at_path("/redirect.ts"), Some(9));
         assert_eq!(ast.file_at_path("/missing.ts"), None);
-        let again = ProgramFiles::new(Vec::new(), Vec::new(), FxHashMap::default());
+        let again = ProgramFiles::new(Vec::new(), Vec::new(), ast.keys().hash_map());
         assert!(ast.set_program_files(again).is_err());
     }
 

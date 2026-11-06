@@ -5,6 +5,7 @@
 use crate::frontend::json::json_unmarshal;
 use crate::frontend::packagejson::{JSONValue, JSONValueType};
 use crate::frontend::prelude::*;
+use submilli_tsc_core::hashing::KeyedState;
 
 /// The default library of a project without `noLib`.
 const DEFAULT_LIBRARY: &str = "lib.es2026.full.d.ts";
@@ -45,7 +46,8 @@ fn strings(value: &JSONValue) -> impl Iterator<Item = &str> {
 /// As `input_of`.
 pub(crate) fn input_of_text(text: &str, directory: &str) -> Result<ProgramInput, String> {
     let mut config = JSONValue::default();
-    json_unmarshal(text.as_bytes(), &mut config, &[])
+    let keys = KeyedState::from_entropy().map_err(|err| format!("{directory}: {err}"))?;
+    json_unmarshal(text.as_bytes(), &mut config, &[], &keys)
         .map_err(|err| format!("{directory}: {err:?}"))?;
     let mut options = CompilerOptions::default();
     let mut no_lib = false;

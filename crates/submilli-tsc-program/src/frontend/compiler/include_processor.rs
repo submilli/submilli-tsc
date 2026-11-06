@@ -4,6 +4,7 @@
 
 use crate::frontend::prelude::*;
 use std::cell::{Cell, OnceCell};
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedState};
 
 /// Go `fileIncludeData` and `includeProcessor`.
 // Go: includeprocessor.go:15 fileIncludeData, includeprocessor.go:20
@@ -13,8 +14,8 @@ use std::cell::{Cell, OnceCell};
 // PORT: one struct holds both. The processed files hold it.
 // PORT: Go `collections.SyncMap` caches are `RefCell` maps (single thread).
 // Maps keyed by `*FileIncludeReason` use the `Rc` pointer as the key, like
-// Go pointer keys. Go `sync.Once` values are `OnceCell`.
-#[derive(Default)]
+// Go pointer keys. Go `sync.Once` values are `OnceCell`. The maps keyed by
+// texts and paths hash under the program's keys (D-080).
 pub struct IncludeProcessor {
     pub file_include_reasons: FileIncludeReasons,
     pub processing_diagnostics: Vec<Rc<ProcessingDiagnostic>>,
@@ -24,12 +25,12 @@ pub struct IncludeProcessor {
     pub late_processing_diagnostics: RefCell<Vec<Rc<ProcessingDiagnostic>>>,
 
     // ts#64519
-    pub(crate) reason_diagnostics: RefCell<FxHashMap<IncludeReasonDiagnosticKey, Diagnostic>>,
+    pub(crate) reason_diagnostics: RefCell<KeyedHashMap<IncludeReasonDiagnosticKey, Diagnostic>>,
     pub(crate) reason_to_reference_location:
         RefCell<FxHashMap<*const FileIncludeReason, Rc<ReferenceFileLocation>>>,
     pub(crate) include_reason_to_related_info:
         RefCell<FxHashMap<*const FileIncludeReason, Option<Diagnostic>>>,
-    pub(crate) redirect_and_file_format: RefCell<FxHashMap<Path, Vec<Diagnostic>>>,
+    pub(crate) redirect_and_file_format: RefCell<KeyedHashMap<Path, Vec<Diagnostic>>>,
     // PORT: Go returns a shared `*ast.DiagnosticsCollection` that callers
     // sort in place. Here callers lend it mutably (`with_diagnostics`).
     pub(crate) computed_diagnostics: OnceCell<RefCell<DiagnosticsCollection>>,
@@ -42,7 +43,7 @@ pub struct IncludeProcessor {
     /// reaches a point where Go builds the collection
     /// (`mark_diagnostics_read`). Until then `ExplainFiles` makes its own
     /// lines with relative names, as in Go.
-    pub(crate) collection_redirect_and_file_format: RefCell<FxHashMap<Path, Vec<Diagnostic>>>,
+    pub(crate) collection_redirect_and_file_format: RefCell<KeyedHashMap<Path, Vec<Diagnostic>>>,
     /// True once the port reached a point where Go builds
     /// `computed_diagnostics` (`mark_diagnostics_read`).
     pub(crate) diagnostics_read: Cell<bool>,
@@ -51,11 +52,10 @@ pub struct IncludeProcessor {
 /// Go `fileIncludeReasons`: the include reasons of each file, by path.
 // Go: includeprocessor.go:16 fileIncludeData: fileIncludeReasons
 // PORT: the order of an iteration of this map is not Go's. It depends on
-// the capacity and on the order of the inserts, and Go iterates a map in
-// random order. Since collect1 the capacity is Go's
-// (filesparser.go:355 getProcessedFiles: one entry per loaded file).
-// No output depends on the order, because the program only looks reasons
-// up by path, as Go does:
+// the program's keys (D-080), and Go iterates a map in random order. Since
+// collect1 the capacity is Go's (filesparser.go:355 getProcessedFiles: one
+// entry per loaded file). No output depends on the order, because the
+// program only looks reasons up by path, as Go does:
 // - filesparser.go:598 addIncludeReason: the walk adds a reason;
 // - includeprocessor.go:66 addProcessingDiagnosticsForFileCasing: the
 //   casing check;
@@ -66,15 +66,14 @@ pub struct IncludeProcessor {
 // `map_for_tests` (Go `GetIncludeReasons`, "Testing only"). The test
 // `whole_include_reasons_map_readers` fails when a new reader in `src`
 // takes it.
-#[derive(Default)]
-pub struct FileIncludeReasons(FxHashMap<Path, Vec<Rc<FileIncludeReason>>>);
+pub struct FileIncludeReasons(KeyedHashMap<Path, Vec<Rc<FileIncludeReason>>>);
 
 impl FileIncludeReasons {
-    /// An empty map with room for `capacity` files.
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self(FxHashMap::with_capacity_and_hasher(
+    /// An empty map under `keys` with room for `capacity` files.
+    pub fn with_capacity(keys: &KeyedState, capacity: usize) -> Self {
+        Self(KeyedHashMap::with_capacity_and_hasher(
             capacity,
-            Default::default(),
+            keys.clone(),
         ))
     }
 
@@ -90,7 +89,7 @@ impl FileIncludeReasons {
 
     /// The whole map. For tests only: program code must not depend on its
     /// order (see the type).
-    pub fn map_for_tests(&self) -> &FxHashMap<Path, Vec<Rc<FileIncludeReason>>> {
+    pub fn map_for_tests(&self) -> &KeyedHashMap<Path, Vec<Rc<FileIncludeReason>>> {
         &self.0
     }
 }
@@ -107,6 +106,24 @@ pub struct IncludeReasonDiagnosticKey {
 }
 
 impl IncludeProcessor {
+    /// An empty processor whose maps hash under `keys`, with room for the
+    /// reasons of `file_count` files.
+    #[must_use]
+    pub fn new(keys: &KeyedState, file_count: usize) -> Self {
+        IncludeProcessor {
+            file_include_reasons: FileIncludeReasons::with_capacity(keys, file_count),
+            processing_diagnostics: Vec::new(),
+            late_processing_diagnostics: RefCell::default(),
+            reason_diagnostics: RefCell::new(keys.hash_map()),
+            reason_to_reference_location: RefCell::default(),
+            include_reason_to_related_info: RefCell::default(),
+            redirect_and_file_format: RefCell::new(keys.hash_map()),
+            computed_diagnostics: OnceCell::new(),
+            collection_redirect_and_file_format: RefCell::new(keys.hash_map()),
+            diagnostics_read: Cell::new(false),
+        }
+    }
+
     // Go: includeprocessor.go:37 (*includeProcessor).getDiagnostics
     /// Runs `read` on the diagnostics collection, built at the first call.
     /// `None`, with an internal error latched, when the collection is lent
@@ -504,6 +521,9 @@ mod tests {
                 "frontend/compiler/file_loader.rs get_include_reasons",
                 // Program::get_include_reasons (Go "Testing only").
                 "frontend/compiler/program_lookup.rs map_for_tests",
+                // Its unit test the_source_keyed_maps_hash_under_the_programs_keys
+                // (the map's keys only).
+                "program/publish.rs map_for_tests",
             ]
         );
     }

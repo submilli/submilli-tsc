@@ -6,6 +6,7 @@
 //! and `getMatchedStarForPatternEntrypoint` are in `entrypoints.rs`.
 
 use crate::frontend::prelude::*;
+use submilli_tsc_core::hashing::KeyedState;
 
 /// Go `if r.tracer != nil { r.tracer.write(diag, args...) }`.
 macro_rules! trace_write {
@@ -206,12 +207,14 @@ impl ResolutionState<'_> {
     // Go: module/resolver.go:1466 tryLoadModuleUsingPaths
     // PORT: Go `resolutionKindSpecificLoader` closures capture `r`. Here the
     // loader gets the state as its first argument.
-    pub fn try_load_module_using_paths(
+    // PORT: `paths` is `CompilerOptions::paths` or a package.json's
+    // `typesVersions` table, whose hashers differ.
+    pub fn try_load_module_using_paths<S: std::hash::BuildHasher>(
         &mut self,
         extensions: Extensions,
         module_name: &str,
         containing_directory: &str,
-        paths: Option<&IndexMap<String, Option<Vec<String>>>>,
+        paths: Option<&IndexMap<String, Option<Vec<String>>, S>>,
         path_patterns: &ParsedPatterns,
         loader: &mut dyn FnMut(&mut Self, Extensions, &str) -> Option<Resolved>,
     ) -> Option<Resolved> {
@@ -935,7 +938,7 @@ impl ResolutionState<'_> {
                 return unresolved();
             }
             let paths = version_paths.get_paths();
-            let path_patterns = try_parse_patterns(paths);
+            let path_patterns = try_parse_patterns(paths, &self.resolver.keys);
             let result = self.try_load_module_using_paths(
                 ext,
                 &module_name,
@@ -1095,7 +1098,8 @@ impl ResolutionState<'_> {
             let (contents, _) = self.resolver.host.fs().read_file(&package_json_path);
             // PORT: Go `packagejson.Parse` returns zero `Fields` and an error for an invalid file.
             // `contents` is the port form of the Go text; Go parses its bytes.
-            let parsed = crate::frontend::packagejson::parse(&text_bytes(&contents));
+            let parsed =
+                crate::frontend::packagejson::parse(&text_bytes(&contents), &self.resolver.keys);
             let parseable = parsed.is_ok();
             let package_json_content = parsed.unwrap_or_default();
             trace_write!(self, diag::Found_package_json_at_0, package_json_path);
@@ -1453,9 +1457,11 @@ pub fn extension_is_ok(extensions: Extensions, extension: &str) -> bool {
 
 // Go: module/resolver.go:2328 GetAutomaticTypeDirectiveNames
 // PORT: Go returns `[]string{}` for nil `Types`; `unwrap_or_default` does the same.
+// The package.json maps hash under `keys`, the program's (D-080).
 pub fn get_automatic_type_directive_names(
     options: &CompilerOptions,
     host: &dyn ResolutionHost,
+    keys: &KeyedState,
 ) -> Vec<String> {
     if !options.uses_wildcard_types() {
         return options.types.clone().unwrap_or_default();
@@ -1474,7 +1480,7 @@ pub fn get_automatic_type_directive_names(
                 if host.fs().file_exists(&package_json_path) {
                     let (contents, _) = host.fs().read_file(&package_json_path);
                     let package_json_content =
-                        crate::frontend::packagejson::parse(&text_bytes(&contents))
+                        crate::frontend::packagejson::parse(&text_bytes(&contents), keys)
                             .unwrap_or_default();
                     // `types-publisher` sometimes creates packages with `"typings": null` for packages that don't provide their own types.
                     // See `createNotNeededPackageJSON` in the types-publisher` repo.

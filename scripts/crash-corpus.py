@@ -238,6 +238,46 @@ def single(text):
     return {"input.ts": text.encode() if isinstance(text, str) else text}
 
 
+def fx_colliding_specifiers(count):
+    """`count` relative module specifiers whose rustc-hash 2.1.2 `str` hashes
+    (FxHasher: `hash_bytes`, then 0xff) are all equal, whatever the text
+    hashed before them (SAF-017, D-080). A 16-byte chunk whose low word
+    equals the running `s0` gives `multiply_mix(0, _) == 0` for any high
+    word, so its 8 high bytes are free; the chunk before it is chosen so that
+    `s0` there is 8 bytes a specifier may hold. Before SAF-017 the resolver's
+    and the program's maps of module names were Fx maps, so each insert
+    probed every earlier name."""
+    mask = (1 << 64) - 1
+    seed1, seed2, ptz = 0x243F6A8885A308D3, 0x13198A2E03707344, 0xA4093822299F31D0
+
+    def mix(x, y):
+        full = x * y
+        return (full & mask) ^ ((full >> 64) & mask)
+
+    def word(chunk):
+        return int.from_bytes(chunk, "little")
+
+    allowed = set(b"abcdefghijklmnopqrstuvwxyz0123456789_-.~+=,;!@#$%^&()[]{}")
+    letters = b"abcdefghijklmnopqrstuvwxyz0123456789"
+    head = b"./" + b"p" * 14  # one 16-byte chunk
+    counter = 0
+    while True:  # the chunk whose output becomes `s0` two chunks on
+        counter += 1
+        first = bytes(letters[(counter >> (5 * i)) % len(letters)] for i in range(16))
+        s0, s1 = seed1, seed2
+        for start in (0, 16):
+            chunk = (head + first)[start : start + 16]
+            s0, s1 = s1, mix(s0 ^ word(chunk[:8]), ptz ^ word(chunk[8:]))
+        low = s1.to_bytes(8, "little")
+        if all(c in allowed for c in low):
+            break
+    names = []
+    for i in range(count):
+        free = bytes(letters[(i // len(letters) ** k) % len(letters)] for k in range(8))
+        names.append((head + first + b"b" * 16 + low + free + b"_" * 17).decode())
+    return names
+
+
 def shapes():
     """Every shape: name to {file name: bytes}. Sizes are the sources'."""
     table = {
@@ -512,6 +552,12 @@ def shapes():
             ).encode(),
             "abcdefghijklmnopqrst.ts": b"export {};\n",
         },
+        # SAF-017: 24,000 imports of module names of one Fx hash (D-080);
+        # 107 G instructions at the base, where the per-file resolution
+        # map and the resolver's cache hashed module names with Fx.
+        "fx-colliding-import-specifiers": single(
+            "".join(f'import "{name}";\n' for name in fx_colliding_specifiers(24_000)) + "export {};\n"
+        ),
         "diagnostics-below-blank-lines": single(
             "export {};\n" + "\n" * 512_000 + "y;" * 8_000 + "\n// @ts-expect-error\nlet z: number = 1;\n"
         ),

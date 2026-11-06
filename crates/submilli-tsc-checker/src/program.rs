@@ -31,6 +31,7 @@
 use crate::frontend::tspath;
 use crate::prelude::*;
 use submilli_tsc_core::budget::Counter;
+use submilli_tsc_core::hashing::KeyedHashMap;
 pub use submilli_tsc_program::program::*;
 
 // ---------------------------------------------------------------------------
@@ -567,7 +568,9 @@ struct DiagnosticPaths<'a> {
 impl<'a> DiagnosticPaths<'a> {
     fn new(ast: &'a Ast, diagnostics: &[Diagnostic]) -> Self {
         let mut by_file: FxHashMap<Node, u32> = FxHashMap::default();
-        let mut by_name: FxHashMap<&'a str, u32> = FxHashMap::default();
+        // The paths are the sources' file names: under the program's keys
+        // (D-080).
+        let mut by_name: KeyedHashMap<&'a str, u32> = ast.keys().hash_map();
         let mut names = Vec::new();
         let mut last: Option<(Node, u32)> = None;
         let path = diagnostics

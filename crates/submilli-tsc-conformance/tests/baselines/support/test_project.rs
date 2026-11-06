@@ -130,8 +130,13 @@ pub fn read_test_project(
     let (text, ok) = fs.read_file(config_file);
     assert!(ok, "cannot read {config_file}");
     let mut config = JSONValue::default();
-    json_unmarshal(text.as_bytes(), &mut config, &[])
-        .unwrap_or_else(|err| panic!("{config_file}: {err:?}"));
+    json_unmarshal(
+        text.as_bytes(),
+        &mut config,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .unwrap_or_else(|err| panic!("{config_file}: {err:?}"));
     let directory = get_directory_path(config_file);
     let mut options = TestOptions::default();
     let mut files = None;

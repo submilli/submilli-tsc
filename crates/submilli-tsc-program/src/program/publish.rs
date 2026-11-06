@@ -15,9 +15,9 @@ use crate::frontend::parser::ParsedSourceFile;
 use crate::frontend::tspath;
 use crate::frontend::tspath::Path as TsPath;
 use crate::frontend::vfs::osvfs_fs;
-use rustc_hash::FxHashSet;
 use std::rc::Rc;
 use submilli_tsc_core::failure::InternalError;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedHashSet, KeyedIndexMap, KeyedState};
 
 /// `load_input` (program.rs): `check_include_diagnostics` checks the include
 /// processor diagnostics of the new program.
@@ -27,7 +27,7 @@ pub(super) fn load_input(
 ) -> Result<Program, InternalError> {
     let cwd = current_directory().map_err(InternalError::new)?;
     Program::load_with(
-        program_options_of(input, &cwd),
+        program_options_of(input, &cwd)?,
         check_include_diagnostics,
         submilli_tsc_core::budget::Budget::new(),
     )
@@ -93,21 +93,32 @@ pub fn current_directory() -> Result<String, String> {
 }
 
 /// The compiler host of a load (tsc.go:293): the program options of `input`.
-pub fn program_options_of(input: ProgramInput, cwd: &str) -> ProgramOptions {
+/// The host's file system caches hash under keys drawn for the host.
+///
+/// # Errors
+///
+/// An internal error when the OS gives no keys.
+pub fn program_options_of(input: ProgramInput, cwd: &str) -> Result<ProgramOptions, InternalError> {
     // Go: sys.FS() is bundled.WrapFS(osvfs.FS()).
     let fs = bundled::wrap_fs(osvfs_fs());
     // Go: tsc.go:307 NewCachedFSCompilerHost, tsc.go:321 NewProgram.
     // PORT: Go's last argument, the content mapper project (tsgo#4712), went
     // with the content mappers (DEL-001).
-    let host = new_cached_fs_compiler_host(cwd, fs, &bundled::lib_path(), Some(trace_from_sys()));
-    ProgramOptions {
+    let host = new_cached_fs_compiler_host(
+        cwd,
+        fs,
+        &bundled::lib_path(),
+        Some(trace_from_sys()),
+        &KeyedState::from_entropy()?,
+    );
+    Ok(ProgramOptions {
         host,
         config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
         skip_module_resolution: false,
-    }
+    })
 }
 
 /// Builds the Go files of the stores that `program` parsed, publishes them and
@@ -207,19 +218,20 @@ impl TableParts {
             );
             Vec::new()
         };
-        let metas: &FxHashMap<TsPath, SourceFileMetaData> =
+        let metas: &KeyedIndexMap<TsPath, SourceFileMetaData> =
             &np.processed_files.source_file_meta_datas;
-        let libs: FxHashSet<&str> = np
-            .processed_files
-            .lib_files
-            .keys()
-            .map(|path| path.as_str())
-            .collect();
+        let mut libs: KeyedHashSet<&str> = np.ast().keys().hash_set();
+        libs.extend(
+            np.processed_files
+                .lib_files
+                .keys()
+                .map(|path| path.as_str()),
+        );
         let slots = || {
             let mut slots = SlotsBuilder::new(&source_file_order);
-            let mut file_by_path = FxHashMap::with_capacity_and_hasher(
+            let mut file_by_path = KeyedHashMap::with_capacity_and_hasher(
                 by_path_len.max(paths.len()),
-                Default::default(),
+                np.ast().keys().clone(),
             );
             for (slot, path) in paths.iter().enumerate() {
                 file_by_path.insert(path.0.clone(), slot);
@@ -386,7 +398,8 @@ pub(super) mod tests {
         let opts = program_options_of(
             crate::frontend::compiler::test_config::input_of(&config).unwrap(),
             &current_directory().unwrap(),
-        );
+        )
+        .unwrap();
         let np = Program::load(opts).expect("a load gives new files");
         let _ = std::fs::remove_dir_all(&dir);
         np
@@ -423,6 +436,39 @@ pub(super) mod tests {
         std::fs::create_dir_all(dir.join("node_modules")).unwrap();
         std::os::unix::fs::symlink("../real/pkg", dir.join("node_modules/pkg")).unwrap();
         dir.to_string_lossy().replace('\\', "/")
+    }
+
+    // SAF-017 (D-080): the maps of a program whose keys its sources choose
+    // (paths, module names) hash under the program's keys, and a program
+    // draws keys of its own.
+    #[test]
+    fn the_source_keyed_maps_hash_under_the_programs_keys() {
+        let np = redirect_group_program("submilli-tsc-program-keys");
+        let keys = np.ast().keys();
+        let files = &np.processed_files;
+        assert!(files.files_by_path.hasher() == keys);
+        assert!(files.resolved_modules.hasher() == keys);
+        assert!(!files.resolved_modules.is_empty());
+        for resolutions in files.resolved_modules.values() {
+            assert!(resolutions.hasher() == keys);
+        }
+        assert!(files.type_resolutions_in_file.hasher() == keys);
+        for resolutions in files.type_resolutions_in_file.values() {
+            assert!(resolutions.hasher() == keys);
+        }
+        assert!(files.source_file_meta_datas.hasher() == keys);
+        assert!(files.lib_files.hasher() == keys);
+        assert!(files.source_files_found_searching_node_modules.hasher() == keys);
+        let redirect_targets = files.redirect_targets_map.as_ref().unwrap();
+        assert!(!redirect_targets.is_empty() && redirect_targets.hasher() == keys);
+        assert!(files.redirect_files_by_path.as_ref().unwrap().hasher() == keys);
+        let reasons = files.include_processor.file_include_reasons.map_for_tests();
+        assert!(reasons.hasher() == keys);
+        assert!(crate::program::get_packages_map(&np).hasher() == keys);
+        assert!(np.get_symlink_cache().directories().hasher() == keys);
+        assert!(np.get_unresolved_imports().hasher() == keys);
+        let other = redirect_group_program("submilli-tsc-program-keys-other");
+        assert!(other.ast().keys() != keys);
     }
 
     // progtables1: Go builds the symlink cache on first use

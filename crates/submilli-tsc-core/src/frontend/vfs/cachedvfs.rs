@@ -3,35 +3,40 @@
 //! A file system that caches the reads of another.
 
 use crate::frontend::prelude::*;
+use crate::hashing::{KeyedHashMap, KeyedState};
 use std::cell::Cell;
 use std::time::SystemTime;
 
 // Go: cachedvfs.go:12 FS
 // PORT: the Go type `cachedvfs.FS` is `CachedFs`. `atomic.Bool` and
-// `collections.SyncMap` become `Cell` and `RefCell<FxHashMap>` (the port is
-// single-threaded). The stat cache stores Go nil results as `None`.
+// `collections.SyncMap` become `Cell` and `RefCell<KeyedHashMap>` (the port is
+// single-threaded). The stat cache stores Go nil results as `None`. The
+// caches are keyed by paths that a program's sources name, so they hash
+// under the keys of the cache's owner (D-080): a host, which can serve more
+// than one program, draws its own.
 pub struct CachedFs {
     fs: Rc<dyn Fs>,
     enabled: Cell<bool>,
 
-    directory_exists_cache: RefCell<FxHashMap<String, bool>>,
-    file_exists_cache: RefCell<FxHashMap<String, bool>>,
-    get_accessible_entries_cache: RefCell<FxHashMap<String, Entries>>,
-    realpath_cache: RefCell<FxHashMap<String, String>>,
-    stat_cache: RefCell<FxHashMap<String, Option<FileInfo>>>,
+    directory_exists_cache: RefCell<KeyedHashMap<String, bool>>,
+    file_exists_cache: RefCell<KeyedHashMap<String, bool>>,
+    get_accessible_entries_cache: RefCell<KeyedHashMap<String, Entries>>,
+    realpath_cache: RefCell<KeyedHashMap<String, String>>,
+    stat_cache: RefCell<KeyedHashMap<String, Option<FileInfo>>>,
 }
 
 // Go: cachedvfs.go:25 From
-// PORT: the Go package function `cachedvfs.From` is `cachedvfs_from`.
-pub fn cachedvfs_from(fs: Rc<dyn Fs>) -> Rc<CachedFs> {
+// PORT: the Go package function `cachedvfs.From` is `cachedvfs_from`. The
+// caches hash under `keys` (see `CachedFs`).
+pub fn cachedvfs_from(fs: Rc<dyn Fs>, keys: &KeyedState) -> Rc<CachedFs> {
     let fsys = CachedFs {
         fs,
         enabled: Cell::new(false),
-        directory_exists_cache: RefCell::default(),
-        file_exists_cache: RefCell::default(),
-        get_accessible_entries_cache: RefCell::default(),
-        realpath_cache: RefCell::default(),
-        stat_cache: RefCell::default(),
+        directory_exists_cache: RefCell::new(keys.hash_map()),
+        file_exists_cache: RefCell::new(keys.hash_map()),
+        get_accessible_entries_cache: RefCell::new(keys.hash_map()),
+        realpath_cache: RefCell::new(keys.hash_map()),
+        stat_cache: RefCell::new(keys.hash_map()),
     };
     fsys.enabled.set(true);
     Rc::new(fsys)
@@ -41,13 +46,13 @@ pub fn cachedvfs_from(fs: Rc<dyn Fs>) -> Rc<CachedFs> {
 // while the wrapped file system runs. A cache that is lent (which a wrapped
 // file system that calls back into this one could cause) reads as a miss:
 // the answer is the same, asked again.
-fn cache_load<V: Clone>(cache: &RefCell<FxHashMap<String, V>>, key: &str) -> Option<V> {
+fn cache_load<V: Clone>(cache: &RefCell<KeyedHashMap<String, V>>, key: &str) -> Option<V> {
     cache.try_borrow().ok()?.get(key).cloned()
 }
 
 // PORT: the Go `SyncMap.Store`. A lent cache keeps nothing (see
 // `cache_load`).
-fn cache_store<V>(cache: &RefCell<FxHashMap<String, V>>, key: &str, value: V) {
+fn cache_store<V>(cache: &RefCell<KeyedHashMap<String, V>>, key: &str, value: V) {
     if let Ok(mut cache) = cache.try_borrow_mut() {
         cache.insert(key.to_string(), value);
     }
@@ -55,7 +60,7 @@ fn cache_store<V>(cache: &RefCell<FxHashMap<String, V>>, key: &str, value: V) {
 
 // PORT: Go `SyncMap.Clear`. No borrow of a cache outlives a load or a store,
 // so a cache is never lent here.
-fn cache_clear<V>(cache: &RefCell<FxHashMap<String, V>>) {
+fn cache_clear<V>(cache: &RefCell<KeyedHashMap<String, V>>) {
     if let Ok(mut cache) = cache.try_borrow_mut() {
         cache.clear();
     }

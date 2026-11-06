@@ -5,9 +5,9 @@
 //! struct rules the tests need (names match exactly, unknown members are
 //! skipped). Go `OrderedMap.GetOrZero` is `get(..).cloned().unwrap_or_default()`.
 
-use rustc_hash::FxHashMap;
 use submilli_tsc::frontend::json::{
-    JsonDecoder, JsonError, JsonToken, UnmarshalerFrom, json_unmarshal, json_unmarshal_decode,
+    JsonDecoder, JsonError, JsonObjectMap, JsonToken, UnmarshalerFrom, json_unmarshal,
+    json_unmarshal_decode,
 };
 use submilli_tsc::frontend::packagejson::{
     self, ContentMapperFields, Expected, ExportsOrImports, JSONValue, JSONValueType, JsonAny,
@@ -70,7 +70,13 @@ fn test_expected() {
 		"exports": null
 	}"#;
     let mut p = ExpectedPackageJson::default();
-    json_unmarshal(json_string.as_bytes(), &mut p, &[]).expect("unmarshal");
+    json_unmarshal(
+        json_string.as_bytes(),
+        &mut p,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .expect("unmarshal");
 
     assert!(p.name.valid);
     assert_eq!(p.name.value, "test");
@@ -103,7 +109,10 @@ impl UnmarshalerFrom for Exports {
     }
 }
 
-fn get_or_zero<V: Clone + Default>(map: &indexmap::IndexMap<String, V>, key: &str) -> V {
+fn get_or_zero<V: Clone + Default>(
+    map: &submilli_tsc::hashing::KeyedIndexMap<String, V>,
+    key: &str,
+) -> V {
     map.get(key).cloned().unwrap_or_default()
 }
 
@@ -130,7 +139,13 @@ fn test_exports() {
 		}
 	}"##;
     let mut e = Exports::default();
-    json_unmarshal(json_string.as_bytes(), &mut e, &[]).expect("unmarshal");
+    json_unmarshal(
+        json_string.as_bytes(),
+        &mut e,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .expect("unmarshal");
 
     assert!(e.exports.is_subpaths());
     assert_eq!(e.exports.as_object().unwrap().len(), 3);
@@ -226,7 +241,13 @@ fn test_json_value() {
 		"imports": null
 	}"#;
     let mut p = JsonValuePackageJson::default();
-    json_unmarshal(json_string.as_bytes(), &mut p, &[]).expect("unmarshal");
+    json_unmarshal(
+        json_string.as_bytes(),
+        &mut p,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .expect("unmarshal");
 
     assert_eq!(p.private.type_, JSONValueType::BOOLEAN);
     assert!(matches!(p.private.value, JsonAny::Bool(true)));
@@ -279,7 +300,7 @@ type ContentMapperExported = (
     (bool, bool, Vec<String>),
     (bool, bool, Vec<String>),
     (bool, bool, bool),
-    (bool, bool, FxHashMap<String, String>),
+    (bool, bool, JsonObjectMap<String>),
 );
 
 fn exported_content_mapper(e: &Expected<ContentMapperFields>) -> ContentMapperExported {
@@ -340,7 +361,11 @@ fn test_parse() {
 				"name": "test-package",
 				"version": "1.0.0"
 			}"#;
-    let got = packagejson::parse(content.as_bytes()).expect("Parse");
+    let got = packagejson::parse(
+        content.as_bytes(),
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .expect("Parse");
     assert_parse_result(
         &got,
         &packagejson::expected_of("test-package".to_string()),
@@ -355,7 +380,11 @@ fn test_parse() {
 					"contentMapper": { "exec": ["mapper"], "dynamicConfig": true, "outputExtensions": { ".astro": ".js" } }
 				}
 			}"#;
-    let got = packagejson::parse(content.as_bytes()).expect("Parse");
+    let got = packagejson::parse(
+        content.as_bytes(),
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .expect("Parse");
     assert_parse_result(
         &got,
         &packagejson::expected_of("test-package".to_string()),
@@ -363,18 +392,30 @@ fn test_parse() {
         &packagejson::expected_of(ContentMapperFields {
             exec: packagejson::expected_of(vec!["mapper".to_string()]),
             dynamic_config: packagejson::expected_of(true),
-            output_extensions: packagejson::expected_of(
-                [(".astro".to_string(), ".js".to_string())]
-                    .into_iter()
-                    .collect(),
-            ),
+            output_extensions: packagejson::expected_of({
+                // A map has no keys of its own: decode it, as Go's want
+                // value is a map literal.
+                let mut extensions = JsonObjectMap::default();
+                json_unmarshal(
+                    br#"{".astro":".js"}"#,
+                    &mut extensions,
+                    &[],
+                    &submilli_tsc::hashing::KeyedState::for_tests(),
+                )
+                .expect("unmarshal");
+                extensions
+            }),
             ..Default::default()
         }),
     );
 
     // invalid typescript field is ignored (tsgo#4712)
     let content = r#"{ "name": "test-package", "typescript": "invalid" }"#;
-    let got = packagejson::parse(content.as_bytes()).expect("Parse");
+    let got = packagejson::parse(
+        content.as_bytes(),
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .expect("Parse");
     assert_parse_result(
         &got,
         &packagejson::expected_of("test-package".to_string()),

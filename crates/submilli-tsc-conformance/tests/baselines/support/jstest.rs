@@ -96,8 +96,13 @@ fn eval_node_script_with_loader<T: UnmarshalerFrom + Default>(
     };
 
     let mut result = T::default();
-    json_unmarshal(&output, &mut result, &[])
-        .map_err(|err| format!("failed to unmarshal JSON output: {err}"))?;
+    json_unmarshal(
+        &output,
+        &mut result,
+        &[],
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    )
+    .map_err(|err| format!("failed to unmarshal JSON output: {err}"))?;
     Ok(result)
 }
 

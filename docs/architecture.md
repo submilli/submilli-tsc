@@ -347,6 +347,15 @@ A program's fatal failures and its limits are SAF-002's (D-069):
   the OS by `Program::load` (`Ast::new`); the interner's text hash and the symbol
   table hash (`TableKey`) are keyed with them. A test without a program uses
   `Ast::for_tests` (fixed keys, `test-support`).
+- A map whose keys a source chooses (a path, a module name, a package.json member)
+  hashes under the keys of its owner (SAF-017, D-080): the program's (`Ast::keys`)
+  for what the program, its loader, its resolver (`ResolverOptions::keys`), the
+  package.json reads (`packagejson::parse`, `JsonDecoder::new`) and module specifier
+  generation (`ModuleSpecifierGenerationHost::keys`) make; a host's own for its file
+  system caches (`new_cached_fs_compiler_host`). A map that a reader walks where the
+  order can reach output is a `KeyedIndexMap` or `KeyedIndexSet` (insertion order);
+  the others are `KeyedHashMap` or `KeyedHashSet`, which nothing walks into output.
+  The file system's membership sets, which no keyed owner reaches, are `BTreeSet`s.
 - `submilli_tsc::boundary`: load, check and render with a checkpoint after each; a
   latched failure gives one `ProgramFailure` and nothing else. The command line
   checks through it.

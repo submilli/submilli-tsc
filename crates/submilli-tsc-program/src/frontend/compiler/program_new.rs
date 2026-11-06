@@ -6,7 +6,7 @@
 use crate::frontend::prelude::*;
 use std::cell::OnceCell;
 use submilli_tsc_core::budget::Budget;
-use submilli_tsc_core::hashing::KeyedState;
+use submilli_tsc_core::hashing::{KeyedHashMap, KeyedHashSet, KeyedState};
 
 /// What a program compiles (Go `tsoptions.ParsedCommandLine` without the
 /// configuration file): the checking options, the root files and the
@@ -200,7 +200,7 @@ pub struct Program {
     pub uses_uri_style_node_core_modules: Tristate,
     pub program_diagnostics: Vec<Diagnostic>,
     // Cached unresolved imports for ATA
-    pub unresolved_imports: LazyValue<FxHashSet<String>>,
+    pub unresolved_imports: LazyValue<KeyedHashSet<String>>,
     pub known_symlinks: LazyValue<Rc<KnownSymlinks>>,
     // Used by auto-imports
     pub package_names: LazyValue<Rc<PackageNamesInfo>>,
@@ -221,7 +221,7 @@ pub struct Program {
     /// here says only that it borrows nothing.
     pub(crate) bound_symbols: OnceCell<SymbolArena<'static>>,
     /// Go `Program.packagesMap`, made on first use (`get_packages_map`).
-    pub(crate) packages_map: OnceCell<Rc<FxHashMap<String, bool>>>,
+    pub(crate) packages_map: OnceCell<Rc<KeyedHashMap<String, bool>>>,
     /// Go include processor diagnostics of each program file, by file index.
     /// Go builds them at the first read (`includeProcessor.getDiagnostics`);
     /// here at such a read, or after the bind that comes before any checker
@@ -232,7 +232,8 @@ pub struct Program {
     /// built (`publish::fill_include_diagnostics`).
     pub(crate) check_include_diagnostics: bool,
     /// Memo of `get_source_file_for_resolved_module` by file name.
-    pub(crate) resolved_module_files: RefCell<FxHashMap<String, Node>>,
+    /// Under the program's keys (D-080).
+    pub(crate) resolved_module_files: RefCell<KeyedHashMap<String, Node>>,
 }
 
 impl std::ops::Deref for Program {
@@ -461,6 +462,8 @@ impl Program {
         let (processed_files, module_resolution_error) =
             process_all_program_files(&ast, config.clone(), hosts.clone(), factories)?;
         let use_case_sensitive_file_names = hosts.host.fs().use_case_sensitive_file_names();
+        let package_json_copies = crate::modulespecifiers::host::PackageJsonCopies::new(ast.keys());
+        let resolved_module_files = RefCell::new(ast.keys().hash_map());
         let mut p = Program {
             ast,
             opts: config,
@@ -476,12 +479,12 @@ impl Program {
             cwd: String::new(),
             use_case_sensitive_file_names,
             file_meta: Vec::new(),
-            package_json_copies: Default::default(),
+            package_json_copies,
             bound_symbols: OnceCell::new(),
             packages_map: OnceCell::new(),
             include_diagnostics: OnceCell::new(),
             check_include_diagnostics,
-            resolved_module_files: RefCell::default(),
+            resolved_module_files,
         };
         p.init_checker_pool();
         p.verify_compiler_options();
@@ -528,14 +531,14 @@ impl Program {
     // Go: program.go:564 (*Program).GetUnresolvedImports
     // GetUnresolvedImports returns the unresolved imports for this program.
     // The result is cached and computed only once.
-    pub fn get_unresolved_imports(&self) -> &FxHashSet<String> {
+    pub fn get_unresolved_imports(&self) -> &KeyedHashSet<String> {
         self.unresolved_imports
             .get_value(|| self.extract_unresolved_imports())
     }
 
     // Go: program.go:568 (*Program).extractUnresolvedImports
-    fn extract_unresolved_imports(&self) -> FxHashSet<String> {
-        let mut unresolved_set = FxHashSet::default();
+    fn extract_unresolved_imports(&self) -> KeyedHashSet<String> {
+        let mut unresolved_set = self.ast.keys().hash_set();
 
         for source_file in &self.files {
             let unresolved_imports = self.extract_unresolved_imports_from_source_file(source_file);

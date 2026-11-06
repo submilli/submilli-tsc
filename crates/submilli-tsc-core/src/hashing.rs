@@ -16,8 +16,11 @@
 //! built. std's `RandomState` is not used, as its key initialization panics
 //! when the OS gives no entropy (`lints/production/clippy.toml`).
 //!
-//! A keyed map's iteration order depends on its keys, so a keyed map is a
-//! lookup structure only: nothing may iterate one into output.
+//! A keyed map's iteration order depends on its keys, so a keyed hash map
+//! or set is a lookup structure only: nothing may iterate one into output.
+//! A map that is iterated where the order can reach output is a
+//! [`KeyedIndexMap`] or [`KeyedIndexSet`], which iterate in insertion order
+//! whatever the keys (D-080).
 
 #![deny(
     clippy::unwrap_used,
@@ -49,6 +52,14 @@ pub type KeyedHashMap<K, V> = std::collections::HashMap<K, V, KeyedState>;
 /// A hash set whose keys are hashed under a program's [`KeyedState`].
 pub type KeyedHashSet<K> = std::collections::HashSet<K, KeyedState>;
 
+/// An insertion-ordered map whose keys are hashed under a program's
+/// [`KeyedState`]: its iteration order does not depend on the keys.
+pub type KeyedIndexMap<K, V> = indexmap::IndexMap<K, V, KeyedState>;
+
+/// An insertion-ordered set whose keys are hashed under a program's
+/// [`KeyedState`]: its iteration order does not depend on the keys.
+pub type KeyedIndexSet<K> = indexmap::IndexSet<K, KeyedState>;
+
 /// The private SipHash keys of one program. A clone shares the keys.
 ///
 /// There is no `Default`: drawing fresh keys can fail.
@@ -73,9 +84,8 @@ impl KeyedState {
         fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
     ) -> Result<Self, InternalError> {
         let mut bytes = [0u8; 16];
-        fill(&mut bytes).map_err(|error| {
-            InternalError::new(format!("cannot draw the program's hash keys: {error}"))
-        })?;
+        fill(&mut bytes)
+            .map_err(|error| InternalError::new(format!("cannot draw hash keys: {error}")))?;
         let (first, second) = bytes
             .split_first_chunk::<8>()
             .ok_or_else(|| InternalError::new("the program's hash seed has no first 64-bit key"))?;
@@ -106,6 +116,30 @@ impl KeyedState {
     #[must_use]
     pub fn derive(&self, purpose: u64) -> u64 {
         self.hash_one(purpose)
+    }
+
+    /// An empty [`KeyedHashMap`] under these keys.
+    #[must_use]
+    pub fn hash_map<K, V>(&self) -> KeyedHashMap<K, V> {
+        KeyedHashMap::with_hasher(self.clone())
+    }
+
+    /// An empty [`KeyedHashSet`] under these keys.
+    #[must_use]
+    pub fn hash_set<K>(&self) -> KeyedHashSet<K> {
+        KeyedHashSet::with_hasher(self.clone())
+    }
+
+    /// An empty [`KeyedIndexMap`] under these keys.
+    #[must_use]
+    pub fn index_map<K, V>(&self) -> KeyedIndexMap<K, V> {
+        KeyedIndexMap::with_hasher(self.clone())
+    }
+
+    /// An empty [`KeyedIndexSet`] under these keys.
+    #[must_use]
+    pub fn index_set<K>(&self) -> KeyedIndexSet<K> {
+        KeyedIndexSet::with_hasher(self.clone())
     }
 }
 
@@ -166,9 +200,7 @@ mod tests {
     fn a_failed_draw_is_an_internal_error() {
         let error = KeyedState::from_fill(|_| Err(getrandom::Error::UNSUPPORTED)).unwrap_err();
         assert!(
-            error
-                .message()
-                .starts_with("cannot draw the program's hash keys"),
+            error.message().starts_with("cannot draw hash keys"),
             "{error}"
         );
     }

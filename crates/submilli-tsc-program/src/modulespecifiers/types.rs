@@ -26,6 +26,7 @@ use super::packagejson::InfoCacheEntry;
 use super::symlinks::KnownSymlinks;
 use super::tspath;
 use std::rc::Rc;
+use submilli_tsc_core::hashing::KeyedState;
 
 // Go: modulespecifiers/types.go:13 SourceFileForSpecifierGeneration
 pub trait SourceFileForSpecifierGeneration {
@@ -145,6 +146,10 @@ pub trait ModuleSpecifierGenerationHost {
     /// failure.
     // PORT: not in Go, which panics there.
     fn fail(&self, message: &'static str);
+    /// The keys of the maps that module specifier generation makes of
+    /// paths: the program's (D-080).
+    // PORT: not in Go, whose maps have a random seed.
+    fn keys(&self) -> KeyedState;
     fn get_mode_for_usage_location(
         &self,
         ast: &Ast,

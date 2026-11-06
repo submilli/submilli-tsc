@@ -810,7 +810,13 @@ fn a_diagnostic_moves_to_the_files_of_the_other_program() {
         .fs()
     };
     let program = |roots: [&str; 2]| {
-        let host = new_cached_fs_compiler_host("/", fs("1;"), "/lib", None);
+        let host = new_cached_fs_compiler_host(
+            "/",
+            fs("1;"),
+            "/lib",
+            None,
+            &submilli_tsc::hashing::KeyedState::for_tests(),
+        );
         let config = ProgramInput::new(
             Rc::default(),
             roots.map(str::to_string).to_vec(),

@@ -11,13 +11,14 @@
 //!   error. The resolver stores such a file with `Parseable == false` and
 //!   empty fields, so an invalid file acts like a file with no fields.
 //! - Go `any` in `JSONValue.Value` is the `JsonAny` enum.
-//! - Go `*collections.OrderedMap` is `Rc<IndexMap>`. Go slices and pointers
+//! - Go `*collections.OrderedMap` is `Rc<KeyedIndexMap>` (D-080). Go slices and pointers
 //!   share their data on copy, so `Rc` keeps that.
 
 use crate::diagnostics::Message;
 use crate::frontend::json_ext::unmarshal_struct_fields;
 use crate::frontend::prelude::*;
 use std::cell::OnceCell;
+use submilli_tsc_core::hashing::{KeyedIndexMap, KeyedIndexSet, KeyedState};
 
 // ---------------------------------------------------------------------------
 // jsonvalue.go
@@ -63,7 +64,8 @@ impl std::fmt::Display for JSONValueType {
 /// PORT: `Array` and `Object` hold `[]JSONValue` and
 /// `*OrderedMap[string, JSONValue]`. `ExportsArray` and `ExportsObject` hold
 /// the `ExportsOrImports` forms that `unmarshalJSONValueV2[ExportsOrImports]`
-/// stores.
+/// stores. An object's members hash under the decoder's keys, the reading
+/// program's, in the text's order (D-080).
 #[derive(Clone, Debug, Default)]
 pub enum JsonAny {
     #[default]
@@ -72,9 +74,9 @@ pub enum JsonAny {
     Number(f64),
     Bool(bool),
     Array(Rc<Vec<JSONValue>>),
-    Object(Rc<IndexMap<String, JSONValue>>),
+    Object(Rc<KeyedIndexMap<String, JSONValue>>),
     ExportsArray(Rc<Vec<ExportsOrImports>>),
-    ExportsObject(Rc<IndexMap<String, ExportsOrImports>>),
+    ExportsObject(Rc<KeyedIndexMap<String, ExportsOrImports>>),
 }
 
 // Go: jsonvalue.go:41 JSONValue
@@ -113,7 +115,7 @@ impl JSONValue {
     /// `None` where Go panics: a value of another type. The callers test the
     /// type first.
     #[must_use]
-    pub fn as_object(&self) -> Option<&IndexMap<String, JSONValue>> {
+    pub fn as_object(&self) -> Option<&KeyedIndexMap<String, JSONValue>> {
         match (&self.value, self.type_) {
             (JsonAny::Object(o), JSONValueType::OBJECT) => Some(o),
             _ => None,
@@ -152,14 +154,14 @@ impl UnmarshalerFrom for JSONValue {
 /// PORT: stands in for storing `[]T` and `*OrderedMap[string, T]` in `any`.
 pub trait JsonValueElement: UnmarshalerFrom + Default + Sized {
     fn wrap_array(elements: Vec<Self>) -> JsonAny;
-    fn wrap_object(object: IndexMap<String, Self>) -> JsonAny;
+    fn wrap_object(object: KeyedIndexMap<String, Self>) -> JsonAny;
 }
 
 impl JsonValueElement for JSONValue {
     fn wrap_array(elements: Vec<Self>) -> JsonAny {
         JsonAny::Array(Rc::new(elements))
     }
-    fn wrap_object(object: IndexMap<String, Self>) -> JsonAny {
+    fn wrap_object(object: KeyedIndexMap<String, Self>) -> JsonAny {
         JsonAny::Object(Rc::new(object))
     }
 }
@@ -168,7 +170,7 @@ impl JsonValueElement for ExportsOrImports {
     fn wrap_array(elements: Vec<Self>) -> JsonAny {
         JsonAny::ExportsArray(Rc::new(elements))
     }
-    fn wrap_object(object: IndexMap<String, Self>) -> JsonAny {
+    fn wrap_object(object: KeyedIndexMap<String, Self>) -> JsonAny {
         JsonAny::ExportsObject(Rc::new(object))
     }
 }
@@ -205,7 +207,7 @@ impl JSONValue {
                 v.value = T::wrap_array(elements);
             }
             b'{' => {
-                let mut object: IndexMap<String, T> = IndexMap::new();
+                let mut object: KeyedIndexMap<String, T> = dec.keys().index_map();
                 json_unmarshal_decode(dec, &mut object)?;
                 v.type_ = JSONValueType::OBJECT;
                 v.value = T::wrap_object(object);
@@ -301,7 +303,7 @@ impl ExpectedJsonKind for bool {
 impl<T> ExpectedJsonKind for Vec<T> {
     const JSON_TYPE: &'static str = "array";
 }
-impl<V> ExpectedJsonKind for FxHashMap<String, V> {
+impl<V> ExpectedJsonKind for JsonObjectMap<V> {
     const JSON_TYPE: &'static str = "object";
 }
 impl ExpectedJsonKind for i32 {
@@ -333,8 +335,9 @@ pub struct Expected<T> {
 
 impl<T: UnmarshalerFrom + ExpectedJsonKind + Default + Clone> Expected<T> {
     // Go: expected.go:16 UnmarshalJSON
-    // PORT: never fails, like Go. `data` is one complete JSON value.
-    pub fn unmarshal_json(&mut self, data: &[u8]) {
+    // PORT: never fails, like Go. `data` is one complete JSON value; the
+    // maps it makes hash under `keys`, the reading program's (D-080).
+    pub fn unmarshal_json(&mut self, data: &[u8], keys: &KeyedState) {
         if data == b"null" {
             *self = Expected {
                 null: true,
@@ -344,7 +347,7 @@ impl<T: UnmarshalerFrom + ExpectedJsonKind + Default + Clone> Expected<T> {
             };
             return;
         }
-        if json_unmarshal(data, &mut self.value, &[]).is_ok() {
+        if json_unmarshal(data, &mut self.value, &[], keys).is_ok() {
             self.valid = true;
         }
         self.actual_json_type = match data.first().copied().unwrap_or_default() {
@@ -391,8 +394,9 @@ impl<T: UnmarshalerFrom + ExpectedJsonKind + Default + Clone> Expected<T> {
 // next value.
 impl<T: UnmarshalerFrom + ExpectedJsonKind + Default + Clone> UnmarshalerFrom for Expected<T> {
     fn unmarshal_json_from(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
+        let keys = dec.keys().clone();
         let data = dec.read_value()?;
-        self.unmarshal_json(data);
+        self.unmarshal_json(data, &keys);
         Ok(())
     }
 }
@@ -451,7 +455,7 @@ impl ExportsOrImports {
     /// `None` where Go panics: a value of another type. The callers test the
     /// type first.
     #[must_use]
-    pub fn as_object(&self) -> Option<&IndexMap<String, ExportsOrImports>> {
+    pub fn as_object(&self) -> Option<&KeyedIndexMap<String, ExportsOrImports>> {
         match (&self.json_value.value, self.json_value.type_) {
             (JsonAny::ExportsObject(o), JSONValueType::OBJECT) => Some(o),
             _ => None,
@@ -579,10 +583,10 @@ pub struct PathFields {
 // Go: packagejson.go:24 DependencyFields
 #[derive(Clone, Debug, Default)]
 pub struct DependencyFields {
-    pub dependencies: Expected<FxHashMap<String, String>>,
-    pub dev_dependencies: Expected<FxHashMap<String, String>>,
-    pub peer_dependencies: Expected<FxHashMap<String, String>>,
-    pub optional_dependencies: Expected<FxHashMap<String, String>>,
+    pub dependencies: Expected<JsonObjectMap<String>>,
+    pub dev_dependencies: Expected<JsonObjectMap<String>>,
+    pub peer_dependencies: Expected<JsonObjectMap<String>>,
+    pub optional_dependencies: Expected<JsonObjectMap<String>>,
 }
 
 impl DependencyFields {
@@ -608,7 +612,8 @@ impl DependencyFields {
     }
 
     // Go: packagejson.go:58 RangeDependencies
-    // PORT: Go map iteration order is random; `FxHashMap` order is arbitrary.
+    // PORT: Go map iteration order is random; `JsonObjectMap` gives the
+    // text's order.
     pub fn range_dependencies(&self, mut f: impl FnMut(&str, &str, &str) -> bool) {
         let fields = [
             (&self.dependencies, "dependencies"),
@@ -618,7 +623,7 @@ impl DependencyFields {
         ];
         for (field, field_name) in fields {
             if field.valid {
-                for (name, version) in &field.value {
+                for (name, version) in field.value.iter() {
                     if !f(name, version, field_name) {
                         return;
                     }
@@ -629,9 +634,10 @@ impl DependencyFields {
 
     // Go: packagejson.go:89 GetRuntimeDependencyNames
     // PORT: Go ignores `ok`, so a map that failed validation part way still
-    // counts. `collections.Set` is `FxHashSet`.
+    // counts. `collections.Set` is a `KeyedIndexSet` under `keys`: its caller
+    // walks it, in the order of the fields and of their texts (D-080).
     #[must_use]
-    pub fn get_runtime_dependency_names(&self) -> FxHashSet<String> {
+    pub fn get_runtime_dependency_names(&self, keys: &KeyedState) -> KeyedIndexSet<String> {
         let deps = &self.dependencies.value;
         let peer_deps = &self.peer_dependencies.value;
         let opt_deps = &self.optional_dependencies.value;
@@ -639,8 +645,7 @@ impl DependencyFields {
             .len()
             .saturating_add(peer_deps.len())
             .saturating_add(opt_deps.len());
-        let mut names = FxHashSet::default();
-        names.reserve(count);
+        let mut names = KeyedIndexSet::with_capacity_and_hasher(count, keys.clone());
         for name in deps.keys() {
             names.insert(name.clone());
         }
@@ -673,7 +678,7 @@ pub struct ContentMapperFields {
     pub exec: Expected<Vec<String>>,
     pub compiler_options: Expected<Vec<String>>,
     pub dynamic_config: Expected<bool>,
-    pub output_extensions: Expected<FxHashMap<String, String>>,
+    pub output_extensions: Expected<JsonObjectMap<String>>,
 }
 
 // PORT: the JSON v2 struct arshaler for `ContentMapperFields` (tags `exec`,
@@ -749,8 +754,8 @@ impl Fields {
 
     // PORT: promoted from the embedded `DependencyFields`.
     #[must_use]
-    pub fn get_runtime_dependency_names(&self) -> FxHashSet<String> {
-        self.dependency_fields.get_runtime_dependency_names()
+    pub fn get_runtime_dependency_names(&self, keys: &KeyedState) -> KeyedIndexSet<String> {
+        self.dependency_fields.get_runtime_dependency_names(keys)
     }
 
     /// Decodes the member `name` of the embedded field groups; false for a
@@ -806,11 +811,7 @@ fn unmarshal_fields_object<T: Default>(
         b'{' => {
             dec.read_token()?;
             dec.disable_namespace();
-            let mut seen: Option<FxHashSet<String>> = if dec.options.allow_duplicate_names {
-                None
-            } else {
-                Some(FxHashSet::default())
-            };
+            let mut seen = (!dec.options.allow_duplicate_names).then(|| dec.keys().hash_set());
             while dec.peek_kind() != b'}' {
                 // The decoder reads only strings as object names.
                 let JsonToken::String(name) = dec.read_token()? else {
@@ -852,9 +853,10 @@ impl UnmarshalerFrom for Fields {
 // information; callers use `unwrap_or_default()` for the zero `Fields`.
 // tsgo#4712: Go decodes into an anonymous struct that embeds the three field
 // groups and adds `TypeScript Expected[typeScriptFields] json:"typescript"`.
-pub fn parse(data: &[u8]) -> Result<Fields, JsonError> {
+// The maps of the fields hash under `keys`, the reading program's (D-080).
+pub fn parse(data: &[u8], keys: &KeyedState) -> Result<Fields, JsonError> {
     let mut parsed = ParsedFields::default();
-    json_unmarshal(data, &mut parsed, &[json_allow_duplicate_names(true)])?;
+    json_unmarshal(data, &mut parsed, &[json_allow_duplicate_names(true)], keys)?;
     // Go `typeScript, _ := parsed.TypeScript.GetValue()`: the value is used
     // even when it is not valid.
     let (type_script, _) = parsed.type_script.get_value();
@@ -1029,8 +1031,8 @@ impl PackageJson {
 #[derive(Clone, Debug, Default)]
 pub struct VersionPaths {
     pub version: String,
-    paths_json: Option<Rc<IndexMap<String, JSONValue>>>,
-    paths: OnceCell<IndexMap<String, Option<Vec<String>>>>,
+    paths_json: Option<Rc<KeyedIndexMap<String, JSONValue>>>,
+    paths: OnceCell<KeyedIndexMap<String, Option<Vec<String>>>>,
 }
 
 impl VersionPaths {
@@ -1068,13 +1070,17 @@ impl VersionPaths {
 
     // Go: cache.go:98 GetPaths
     #[must_use]
-    pub fn get_paths(&self) -> Option<&IndexMap<String, Option<Vec<String>>>> {
+    pub fn get_paths(&self) -> Option<&KeyedIndexMap<String, Option<Vec<String>>>> {
         if !self.exists() {
             return None;
         }
         let paths_json = self.paths_json.as_ref()?;
         Some(self.paths.get_or_init(|| {
-            let mut paths = IndexMap::with_capacity(paths_json.len());
+            // The table hashes under the keys of the object it comes from.
+            let mut paths = KeyedIndexMap::with_capacity_and_hasher(
+                paths_json.len(),
+                paths_json.hasher().clone(),
+            );
             for (key, value) in paths_json.iter() {
                 if value.type_ != JSONValueType::ARRAY {
                     continue;
@@ -1148,18 +1154,27 @@ impl InfoCacheEntry {
 // Go: cache.go:219 InfoCache
 // PORT: Go `collections.SyncMap` is a `RefCell` map. The cache is shared as
 // `Rc<InfoCache>`, so its methods take `&self`.
-#[derive(Debug, Default)]
+// The table hashes under the program's keys and keeps insertion order, so
+// `range` walks it in an order that does not depend on the keys (D-080).
+#[derive(Debug)]
 pub struct InfoCache {
-    cache: RefCell<FxHashMap<Path, Rc<InfoCacheEntry>>>,
+    cache: RefCell<KeyedIndexMap<Path, Rc<InfoCacheEntry>>>,
     current_directory: String,
     use_case_sensitive_file_names: bool,
+    /// The keys of `cache`, for a copy of a lent table.
+    keys: KeyedState,
 }
 
 // Go: cache.go:224 NewInfoCache
 #[must_use]
-pub fn new_info_cache(current_directory: &str, use_case_sensitive_file_names: bool) -> InfoCache {
+pub fn new_info_cache(
+    current_directory: &str,
+    use_case_sensitive_file_names: bool,
+    keys: &KeyedState,
+) -> InfoCache {
     InfoCache {
-        cache: RefCell::new(FxHashMap::default()),
+        cache: RefCell::new(keys.index_map()),
+        keys: keys.clone(),
         current_directory: current_directory.to_string(),
         use_case_sensitive_file_names,
     }
@@ -1172,9 +1187,14 @@ impl Clone for InfoCache {
     fn clone(&self) -> Self {
         InfoCache {
             // A lent table copies as empty: the copy is a cache.
-            cache: RefCell::new(self.cache.read(Clone::clone).unwrap_or_default()),
+            cache: RefCell::new(
+                self.cache
+                    .read(Clone::clone)
+                    .unwrap_or_else(|| self.keys.index_map()),
+            ),
             current_directory: self.current_directory.clone(),
             use_case_sensitive_file_names: self.use_case_sensitive_file_names,
+            keys: self.keys.clone(),
         }
     }
 }
@@ -1212,7 +1232,8 @@ impl InfoCache {
     // Go: cache.go:259 Range
     // PORT: Go `SyncMap.Range` allows writes to the map from `f`. The entries
     // are copied first, so `f` can call `set` without a `RefCell` panic. The
-    // order is not defined, as in Go. The cache holds no nil entry.
+    // order is the order of the first sets (Go's is not defined). The cache
+    // holds no nil entry.
     pub fn range(&self, mut f: impl FnMut(&Path, &Rc<InfoCacheEntry>) -> bool) {
         let entries: Vec<(Path, Rc<InfoCacheEntry>)> = self
             .cache
@@ -1243,9 +1264,40 @@ impl InfoCache {
 mod info_cache_tests {
     use super::*;
 
+    // SAF-017 (D-080): the maps of a package.json hash under the reading
+    // program's keys, and they keep the text's order, so the runtime
+    // dependency names come in the order of the fields and their members.
+    #[test]
+    fn a_package_json_takes_the_programs_keys_and_keeps_its_order() {
+        let keys = submilli_tsc_core::hashing::KeyedState::from_entropy().unwrap();
+        let text = concat!(
+            r#"{"name":"p","dependencies":{"z":"1","a":"1"},"#,
+            r#""peerDependencies":{"m":"1","a":"1"},"optionalDependencies":{"b":"1"},"#,
+            r#""exports":{"./x":"./x.js","./a":"./a.js"}}"#,
+        )
+        .as_bytes();
+        let fields = parse(text, &keys).unwrap();
+        let names = fields.get_runtime_dependency_names(&keys);
+        assert_eq!(names.iter().collect::<Vec<_>>(), ["z", "a", "m", "b"]);
+        assert!(names.hasher() == &keys);
+        let exports = fields.path_fields.exports.as_object().unwrap();
+        assert_eq!(exports.keys().collect::<Vec<_>>(), ["./x", "./a"]);
+        assert!(exports.hasher() == &keys);
+        let cache = new_info_cache("/p", true, &keys);
+        assert!(cache.cache.borrow().hasher() == &keys);
+        let copy = cache.clone();
+        assert!(copy.cache.borrow().hasher() == &keys);
+        drop(cache);
+        assert!(copy.cache.borrow().is_empty());
+    }
+
     /// The entry of the package.json `{ "name": name }` in `/p/<dir>`.
     fn entry(dir: &str, name: &str) -> Rc<InfoCacheEntry> {
-        let fields = parse(format!(r#"{{ "name": "{name}" }}"#).as_bytes()).unwrap_or_default();
+        let fields = parse(
+            format!(r#"{{ "name": "{name}" }}"#).as_bytes(),
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
+        )
+        .unwrap_or_default();
         Rc::new(InfoCacheEntry {
             package_directory: format!("/p/{dir}"),
             directory_exists: true,
@@ -1268,7 +1320,11 @@ mod info_cache_tests {
     // parse workers went with the threads (DEL-006).
     #[test]
     fn set_keeps_the_first_entry() {
-        let cache = new_info_cache("/p", true);
+        let cache = new_info_cache(
+            "/p",
+            true,
+            &submilli_tsc_core::hashing::KeyedState::for_tests(),
+        );
         let stored = cache.set("/p/b/package.json", entry("b", "b-first"));
         assert_eq!(name(&stored).as_deref(), Some("b-first"));
         let again = cache.set("/p/b/package.json", entry("b", "b-second"));

@@ -19,7 +19,10 @@ fn create_mock_fs() -> Rc<FsMock> {
 
 fn setup() -> (Rc<FsMock>, Rc<CachedFs>) {
     let underlying = create_mock_fs();
-    let cached = cachedvfs_from(Rc::clone(&underlying) as Rc<dyn Fs>);
+    let cached = cachedvfs_from(
+        Rc::clone(&underlying) as Rc<dyn Fs>,
+        &submilli_tsc::hashing::KeyedState::for_tests(),
+    );
     (underlying, cached)
 }
 
