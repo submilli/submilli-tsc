@@ -364,7 +364,8 @@ pub fn get_each_file_name_of_module(
     // source (`GetProjectReferenceFromSource`), the only path that is a
     // redirect (`ModulePath.IsRedirect`); DEL-012 deleted project references.
     let redirects = host.get_redirect_targets(&imported_path);
-    let mut imported_file_names: Vec<String> = Vec::with_capacity(2 + redirects.len());
+    let mut imported_file_names: Vec<String> =
+        Vec::with_capacity(redirects.len().saturating_add(2));
     imported_file_names.push(imported_file_name.to_string());
     imported_file_names.extend(redirects);
     let targets: Vec<String> = imported_file_names
@@ -888,7 +889,15 @@ fn process_ending(
         }
     }
 
-    match allowed_endings[0] {
+    // Go indexes the first ending. Every caller passes a non-empty list: the
+    // endings of `get_allowed_endings_in_preferred_order` (three or four), or
+    // the one ending of a candidate (`&[*ending]`, `&[c.ending]`), so the
+    // fallback (no `Ast` reaches here to latch) is not taken.
+    match allowed_endings
+        .first()
+        .copied()
+        .unwrap_or(ModuleSpecifierEnding::Minimal)
+    {
         ModuleSpecifierEnding::Minimal => {
             let without_index = no_extension.strip_suffix("/index").unwrap_or(no_extension);
             // ts#64159 (specifiers.go:679): the file next to the index file is
@@ -918,7 +927,7 @@ fn process_ending(
                 let mut extensionless_priority: isize = -1;
                 for (i, e) in allowed_endings.iter().enumerate() {
                     if *e == ModuleSpecifierEnding::Minimal || *e == ModuleSpecifierEnding::Index {
-                        extensionless_priority = i as isize;
+                        extensionless_priority = isize::try_from(i).unwrap_or(isize::MAX);
                         break;
                     }
                 }
@@ -1022,9 +1031,9 @@ pub(crate) fn try_get_module_name_as_node_module(
     // "/ab/src". Go tests rooted paths (`CaseSensitivity.ContainsPath`,
     // :766-767): the search root, the importing directory and the typings
     // location are rooted and normalized.
-    let search_root_end = (parts.top_level_node_modules_index as usize)
+    let search_root_end = go_index(parts.top_level_node_modules_index)
         .max(tspath::get_root_length(&path_obj.file_name));
-    let search_root = &path_obj.file_name[..search_root_end];
+    let search_root = text_before(ast, &path_obj.file_name, search_root_end);
     if !tspath::contains_rooted_path(search_root, &info.source_directory, case_sensitive)
         || !global_typings_cache_location.is_empty()
             && tspath::contains_rooted_path(
@@ -1091,8 +1100,11 @@ pub(crate) fn try_get_module_name_as_node_module(
                 module_file_name = module_file_to_try;
             }
             // try with next level of directory
-            package_root_index =
-                deps::index_after(&path_obj.file_name, "/", (package_root_index + 1) as usize);
+            package_root_index = deps::index_after(
+                &path_obj.file_name,
+                "/",
+                go_index(package_root_index.saturating_add(1)),
+            );
             if package_root_index == -1 {
                 module_specifier = process_ending(
                     &module_file_name,
@@ -1112,8 +1124,11 @@ pub(crate) fn try_get_module_name_as_node_module(
     // If the module was found in @types, get the actual Node package name
     // ts#64159 (specifiers.go:833): a specifier outside the top-level
     // node_modules directory gives no name.
-    let node_modules_prefix =
-        &path_obj.file_name[..(parts.top_level_package_name_index + 1) as usize];
+    let node_modules_prefix = text_before(
+        ast,
+        &path_obj.file_name,
+        go_index(parts.top_level_package_name_index.saturating_add(1)),
+    );
     let Some(node_modules_directory_name) = module_specifier.strip_prefix(node_modules_prefix)
     else {
         return String::new();
@@ -1146,15 +1161,19 @@ fn try_directory_with_package_json(
 ) -> PkgJsonDirAttemptResult {
     let mut root_idx = parts.package_root_index;
     if root_idx == -1 {
-        root_idx = path_obj.file_name.len() as isize; // TODO: possible strada bug? -1 in js slice removes characters from the end, in go it panics - js behavior seems unwanted here?
+        root_idx = isize::try_from(path_obj.file_name.len()).unwrap_or(isize::MAX); // TODO: possible strada bug? -1 in js slice removes characters from the end, in go it panics - js behavior seems unwanted here?
     }
-    let package_root_path = path_obj.file_name[0..root_idx as usize].to_string();
+    let package_root_path = text_before(ast, &path_obj.file_name, go_index(root_idx)).to_string();
     let package_json_path = tspath::combine_paths(&package_root_path, &["package.json"]);
     let mut module_file_to_try = path_obj.file_name.clone();
     let mut maybe_blocked_by_types_versions = false;
     let Some(package_json) = host.get_package_json_info(&package_json_path) else {
         // No package.json exists; an index.js will still resolve as the package name
-        let file_name = &module_file_to_try[(package_base_root_index + 1) as usize..];
+        let file_name = text_after(
+            ast,
+            &module_file_to_try,
+            go_index(package_base_root_index.saturating_add(1)),
+        );
         if file_name == "index.d.ts"
             || file_name == "index.js"
             || file_name == "index.ts"
@@ -1182,8 +1201,11 @@ fn try_directory_with_package_json(
         // The package name that we found in node_modules could be different from the package
         // name in the package.json content via url/filepath dependency specifiers. We need to
         // use the actual directory name, so don't look at `packageJsonContent.name` here.
-        let node_modules_directory_name =
-            &package_root_path[(parts.top_level_package_name_index + 1) as usize..];
+        let node_modules_directory_name = text_after(
+            ast,
+            &package_root_path,
+            go_index(parts.top_level_package_name_index.saturating_add(1)),
+        );
         let package_name =
             deps::get_package_name_from_types_package_name(node_modules_directory_name);
 
@@ -1251,7 +1273,11 @@ fn try_directory_with_package_json(
     }
     let version_paths_paths = version_paths.get_paths();
     if let Some(paths) = &version_paths_paths {
-        let sub_module_name = &path_obj.file_name[package_root_path.len() + 1..];
+        let sub_module_name = text_after(
+            ast,
+            &path_obj.file_name,
+            package_root_path.len().saturating_add(1),
+        );
         let from_paths = try_get_module_name_from_paths(
             sub_module_name,
             &module_file_to_try,
@@ -1385,7 +1411,7 @@ fn try_get_module_name_from_exports(
         // * directory mappings (legacyish, key ends with / (technically allows index/extension resolution under cjs mode))
         // * pattern mappings (contains a *)
         // * exact mappings (no *, does not end with /)
-        for (k, subk) in exports.as_object() {
+        for (k, subk) in exports.as_object().into_iter().flatten() {
             // ts#64159 (specifiers.go:1021): ResolvePathWithoutTrailingDirectorySeparator.
             let sub_package_name =
                 tspath::resolve_path_without_trailing_directory_separator(package_name, &[k]);
@@ -1451,13 +1477,15 @@ fn try_get_module_name_from_package_json_imports(
         return String::new();
     };
 
-    // PORT: Go dereferences `GetContents()` without a nil check. The host
-    // only returns entries whose package.json was read.
-    let imports = &info
-        .get_contents()
-        .expect("package.json contents")
-        .fields
-        .imports;
+    // PORT: Go dereferences `GetContents()` without a nil check: the
+    // directory comes from `get_nearest_ancestor_directory_with_package_json`,
+    // so its package.json exists and was read (an unparseable one has empty
+    // contents, not none). An entry without contents, which no `Ast` reaches
+    // here to latch, gives no name.
+    let Some(contents) = info.get_contents() else {
+        return String::new();
+    };
+    let imports = &contents.fields.imports;
     match imports {
         JSONValue::NotPresent | JSONValue::Array(_) | JSONValue::String(_) => {
             return String::new(); // not present or invalid for imports
@@ -1557,13 +1585,16 @@ fn try_get_module_name_from_paths(
                     let value = &c.value;
                     // PORT: Go byte lengths and slices (see
                     // `scanner_util::UNIT_MARKER`).
-                    if byte_len(value) >= byte_len(prefix) + byte_len(suffix)
+                    if byte_len(value) >= byte_len(prefix).saturating_add(byte_len(suffix))
                         && deps::has_prefix(value, prefix, case_sensitive) // TODO: possible strada bug: these are not case-switched in strada
                         && deps::has_suffix(value, suffix, case_sensitive)
                         && validate_ending(c, relative_to_base_url, file_name, compiler_options, host)
                     {
-                        let matched_star =
-                            byte_slice(value, byte_len(prefix), byte_len(value) - byte_len(suffix));
+                        let matched_star = byte_slice(
+                            value,
+                            byte_len(prefix),
+                            byte_len(value).saturating_sub(byte_len(suffix)),
+                        );
                         if !tspath::path_is_relative(&matched_star) {
                             return replace_first_star(key, &matched_star);
                         }
@@ -1792,7 +1823,11 @@ fn try_get_module_name_from_exports_or_imports(
                         leading: &str,
                         trailing: &str,
                     ) -> std::borrow::Cow<'s, str> {
-                        byte_slice(s, byte_len(leading), byte_len(s) - byte_len(trailing))
+                        byte_slice(
+                            s,
+                            byte_len(leading),
+                            byte_len(s).saturating_sub(byte_len(trailing)),
+                        )
                     }
                     if can_try_ts_extension
                         && deps::has_prefix_and_suffix_without_overlap(
@@ -2045,6 +2080,14 @@ fn get_module_specifier_with_preferences(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
     use crate::modulespecifiers::packagejson::InfoCacheEntry;
@@ -2059,10 +2102,10 @@ mod tests {
 
     impl ModuleSpecifierGenerationHost for CaseHost {
         fn get_symlink_cache(&self) -> Option<Rc<KnownSymlinks>> {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn get_global_typings_cache_location(&self) -> String {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn use_case_sensitive_file_names(&self) -> bool {
             self.use_case_sensitive_file_names
@@ -2071,19 +2114,19 @@ mod tests {
             "/project".to_string()
         }
         fn get_redirect_targets(&self, _path: &tspath::Path) -> Vec<String> {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn file_exists(&self, _path: &str) -> bool {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn get_nearest_ancestor_directory_with_package_json(&self, _dirname: &str) -> String {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn get_package_json_info(&self, _pkg_json_path: &str) -> Option<Rc<InfoCacheEntry>> {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn get_default_resolution_mode_for_file(&self, ast: &Ast, _file: Node) -> ResolutionMode {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn get_resolved_module_from_module_specifier(
             &self,
@@ -2091,7 +2134,7 @@ mod tests {
             _file: Node,
             _module_specifier: Node,
         ) -> Option<ResolvedModule> {
-            unreachable!()
+            panic!("not used by this test")
         }
         fn get_mode_for_usage_location(
             &self,
@@ -2099,7 +2142,7 @@ mod tests {
             _file: Node,
             _module_specifier: Node,
         ) -> ResolutionMode {
-            unreachable!()
+            panic!("not used by this test")
         }
     }
 
@@ -2171,4 +2214,28 @@ mod tests {
             "extensionless package entrypoint should match the declaration file"
         );
     }
+}
+
+/// A Go index into a name, as a `usize`: a negative one (-1, "none") is past
+/// every text.
+fn go_index(index: isize) -> usize {
+    usize::try_from(index).unwrap_or(usize::MAX)
+}
+
+/// `text[..end]`: Go slices the name with indices that
+/// `get_node_module_path_parts` found in it; an index past the text, where Go
+/// panics, latches an internal error and gives "".
+fn text_before<'t>(ast: &Ast, text: &'t str, end: usize) -> &'t str {
+    text.get(..end).unwrap_or_else(|| {
+        ast.fail("modulespecifiers: a node_modules path index past the name");
+        ""
+    })
+}
+
+/// `text[start..]`, as `text_before`.
+fn text_after<'t>(ast: &Ast, text: &'t str, start: usize) -> &'t str {
+    text.get(start..).unwrap_or_else(|| {
+        ast.fail("modulespecifiers: a node_modules path index past the name");
+        ""
+    })
 }

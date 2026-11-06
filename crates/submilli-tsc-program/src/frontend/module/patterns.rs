@@ -14,60 +14,74 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    /// The text before the star and after it, or `None` for no star
+    /// (`star_index` -1) or an index that is not a char boundary of the text.
+    fn around_star(&self) -> Option<(&str, &str)> {
+        let star = usize::try_from(self.star_index).ok()?;
+        let (prefix, rest) = self.text.split_at_checked(star)?;
+        Some((prefix, rest.get(1..)?))
+    }
+
     // Go: core/pattern.go:18 IsValid
     pub fn is_valid(&self) -> bool {
-        self.star_index == -1 || (self.star_index as usize) < self.text.len()
+        self.star_index == -1
+            || usize::try_from(self.star_index).is_ok_and(|star| star < self.text.len())
     }
 
     // Go: core/pattern.go:22 Matches
     // PORT: Go compares bytes. `text` and `candidate` are port forms, so
     // this compares their Go bytes (see `scanner_util::UNIT_MARKER`).
-    // `star_index` is the port offset of the star.
+    // `star_index` is the port offset of the star. A pattern that is not
+    // valid (Go slices out of range there) matches nothing.
     pub fn matches(&self, candidate: &str) -> bool {
         if self.star_index == -1 {
             return self.text == candidate;
         }
-        let star = self.star_index as usize;
-        byte_len(candidate) + 1 >= byte_len(&self.text)
-            && has_byte_prefix(candidate, &self.text[..star])
-            && has_byte_suffix(candidate, &self.text[star + 1..])
+        let Some((prefix, suffix)) = self.around_star() else {
+            return false;
+        };
+        byte_len(candidate).saturating_add(1) >= byte_len(&self.text)
+            && has_byte_prefix(candidate, prefix)
+            && has_byte_suffix(candidate, suffix)
     }
 
     // Go: core/pattern.go:31 MatchedText
     // PORT: Go slices the candidate bytes (see `matches`).
-    pub fn matched_text<'c>(&self, candidate: &'c str) -> Cow<'c, str> {
+    /// `None` for a candidate that does not match, where Go panics.
+    pub fn matched_text<'c>(&self, candidate: &'c str) -> Option<Cow<'c, str>> {
         if !self.matches(candidate) {
-            panic!("candidate does not match pattern");
+            return None;
         }
         if self.star_index == -1 {
-            return Cow::Borrowed("");
+            return Some(Cow::Borrowed(""));
         }
-        let star = self.star_index as usize;
-        let prefix = byte_len(&self.text[..star]);
-        let suffix = byte_len(&self.text[star + 1..]);
-        byte_slice(candidate, prefix, byte_len(candidate) - suffix)
+        let (prefix, suffix) = self.around_star()?;
+        Some(byte_slice(
+            candidate,
+            byte_len(prefix),
+            byte_len(candidate).saturating_sub(byte_len(suffix)),
+        ))
     }
 
     /// Go `StarIndex`: the Go byte offset of the star, or -1.
     fn byte_star_index(&self) -> i32 {
-        if self.star_index == -1 {
-            return -1;
+        match self.around_star() {
+            Some((prefix, _)) => i32::try_from(byte_len(prefix)).unwrap_or(i32::MAX),
+            None => -1,
         }
-        byte_len(&self.text[..self.star_index as usize]) as i32
     }
 }
 
 // Go: core/pattern.go:10 TryParsePattern
 pub fn try_parse_pattern(pattern: &str) -> Pattern {
-    let star_index = pattern.find('*');
-    match star_index {
+    match pattern.split_once('*') {
         None => Pattern {
             text: pattern.to_string(),
             star_index: -1,
         },
-        Some(i) if !pattern[i + 1..].contains('*') => Pattern {
+        Some((before, after)) if !after.contains('*') => Pattern {
             text: pattern.to_string(),
-            star_index: i as i32,
+            star_index: i32::try_from(before.len()).unwrap_or(i32::MAX),
         },
         Some(_) => Pattern::default(),
     }
@@ -112,19 +126,18 @@ impl DefaultResolver {
 pub fn try_parse_patterns(
     path_mappings: Option<&IndexMap<String, Option<Vec<String>>>>,
 ) -> ParsedPatterns {
-    let empty = IndexMap::new();
-    let path_mappings = path_mappings.unwrap_or(&empty);
-    let paths = path_mappings.keys();
+    // PORT: no empty map for the nil one (its hasher would draw OS entropy).
+    let paths = path_mappings.into_iter().flat_map(IndexMap::keys);
 
-    let mut num_patterns = 0;
-    let mut num_matchables = 0;
+    let mut num_patterns: usize = 0;
+    let mut num_matchables: usize = 0;
     for path in paths.clone() {
         let pattern = try_parse_pattern(path);
         if pattern.is_valid() {
             if pattern.star_index == -1 {
-                num_matchables += 1;
+                num_matchables = num_matchables.saturating_add(1);
             } else {
-                num_patterns += 1;
+                num_patterns = num_patterns.saturating_add(1);
             }
         }
     }

@@ -14,8 +14,12 @@ pub(crate) fn relative_file_name_from_directory(
     file_name: &str,
     program: &Program,
 ) -> String {
-    let directory_root = &directory[..get_root_length(directory)];
-    let file_root = &file_name[..get_root_length(file_name)];
+    let directory_root = directory
+        .get(..get_root_length(directory))
+        .unwrap_or_default();
+    let file_root = file_name
+        .get(..get_root_length(file_name))
+        .unwrap_or_default();
     if directory_root.is_empty()
         || !directory_root
             .trim_end_matches('/')
@@ -34,21 +38,23 @@ pub(crate) fn relative_file_name_from_directory(
 }
 
 // Go: fileInclude.go:14 fileIncludeKind
-// PORT: Go `int` enum with iota constants. The newtype keeps the Go order,
-// so `is_referenced_file` can compare with `<=`.
+// PORT: Go `int` enum with iota constants. An enum in the Go order, so
+// `is_referenced_file` can compare with `<=`, and a kind Go does not name
+// (its "unknown reason" panics) is not representable. The variants keep
+// the Go constant names.
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FileIncludeKind(pub i32);
-
-impl FileIncludeKind {
+pub enum FileIncludeKind {
     // References from file
-    pub const IMPORT: FileIncludeKind = FileIncludeKind(0);
-    pub const REFERENCE_FILE: FileIncludeKind = FileIncludeKind(1);
-    pub const TYPE_REFERENCE_DIRECTIVE: FileIncludeKind = FileIncludeKind(2);
-    pub const LIB_REFERENCE_DIRECTIVE: FileIncludeKind = FileIncludeKind(3);
+    #[default]
+    IMPORT = 0,
+    REFERENCE_FILE = 1,
+    TYPE_REFERENCE_DIRECTIVE = 2,
+    LIB_REFERENCE_DIRECTIVE = 3,
 
-    pub const ROOT_FILE: FileIncludeKind = FileIncludeKind(4);
-    pub const LIB_FILE: FileIncludeKind = FileIncludeKind(5);
-    pub const AUTOMATIC_TYPE_DIRECTIVE_FILE: FileIncludeKind = FileIncludeKind(6);
+    ROOT_FILE = 4,
+    LIB_FILE = 5,
+    AUTOMATIC_TYPE_DIRECTIVE_FILE = 6,
     // PORT: Go's `FileIncludeKindContentMapperSupplemental` (7, tsgo#4712)
     // went with the content mappers (DEL-001).
 }
@@ -98,35 +104,65 @@ pub struct ReferencedFileData {
 }
 
 // Go: fileInclude.go:44 referenceFileLocation
-// PORT: `node` is `Node::NIL` for the Go nil. `ref_` is `None` for the Go nil.
+// PORT: Go has a `node` and a `ref`, one of them nil (an import's specifier,
+// or a triple-slash reference); `ReferenceAt` holds the one that is set, so
+// a location with neither is not representable.
 #[derive(Clone)]
 pub struct ReferenceFileLocation {
     pub file: Rc<ParsedSourceFile>,
-    pub node: Node,
-    pub ref_: Option<FileReference>,
+    pub at: ReferenceAt,
     pub package_id: PackageId,
+}
+
+/// What a `ReferenceFileLocation` points at.
+#[derive(Clone)]
+pub enum ReferenceAt {
+    /// The module specifier of an import (Go `node`).
+    Node(Node),
+    /// A triple-slash reference (Go `ref`).
+    Reference(FileReference),
+}
+
+/// The text of `file` from `pos` to `end`. A range outside the file, where Go
+/// slices out of range and panics, latches an internal error and gives "".
+fn file_text_range(ast: &Ast, file: &ParsedSourceFile, pos: i32, end: i32) -> String {
+    let text = usize::try_from(pos)
+        .ok()
+        .zip(usize::try_from(end).ok())
+        .and_then(|(pos, end)| file.text().get(pos..end));
+    match text {
+        Some(text) => text.to_string(),
+        None => {
+            ast.fail("ReferenceFileLocation::text: a reference range outside its file");
+            String::new()
+        }
+    }
 }
 
 impl ReferenceFileLocation {
     // Go: fileInclude.go:52 (*referenceFileLocation).text
     #[must_use]
     pub fn text(&self, ast: &Ast) -> String {
-        if !self.node.is_nil() {
-            if !node_is_synthesized(ast, self.node) {
-                let text = self.file.text();
-                text[skip_trivia(text, self.node.loc(ast).pos()) as usize
-                    ..self.node.end(ast) as usize]
-                    .to_string()
-            } else {
-                format!("\"{}\"", self.node.text(ast))
+        match &self.at {
+            ReferenceAt::Node(node) => {
+                if !node_is_synthesized(ast, *node) {
+                    let text = self.file.text();
+                    file_text_range(
+                        ast,
+                        &self.file,
+                        skip_trivia(text, node.loc(ast).pos()),
+                        node.end(ast),
+                    )
+                } else {
+                    format!("\"{}\"", node.text(ast))
+                }
             }
-        } else {
-            let range = self
-                .ref_
-                .as_ref()
-                .expect("reference location without a node or a reference")
-                .range;
-            self.file.text()[range.pos() as usize..range.end() as usize].to_string()
+            ReferenceAt::Reference(reference) => file_text_range(
+                ast,
+                &self.file,
+                reference.range.pos(),
+                reference.range.end(),
+            ),
         }
     }
 
@@ -138,26 +174,19 @@ impl ReferenceFileLocation {
         message: &'static Message,
         args: Vec<String>,
     ) -> Diagnostic {
-        if !self.node.is_nil() {
-            new_diagnostic(
+        match &self.at {
+            ReferenceAt::Node(node) => new_diagnostic(
                 self.file.root,
                 TextRange::new(
-                    skip_trivia(
-                        &source_file_text(ast, self.file.root),
-                        self.node.loc(ast).pos(),
-                    ),
-                    self.node.end(ast),
+                    skip_trivia(&source_file_text(ast, self.file.root), node.loc(ast).pos()),
+                    node.end(ast),
                 ),
                 message,
                 args,
-            )
-        } else {
-            let range = self
-                .ref_
-                .as_ref()
-                .expect("reference location without a node or a reference")
-                .range;
-            new_diagnostic(self.file.root, range, message, args)
+            ),
+            ReferenceAt::Reference(reference) => {
+                new_diagnostic(self.file.root, reference.range, message, args)
+            }
         }
     }
 }
@@ -178,35 +207,54 @@ impl FileIncludeReason {
     }
 
     // Go: fileInclude.go:89 (*FileIncludeReason).asReferencedFileData
+    /// `None` where Go's type assertion panics.
     #[must_use]
-    pub fn as_referenced_file_data(&self) -> &ReferencedFileData {
+    pub fn as_referenced_file_data(&self) -> Option<&ReferencedFileData> {
         match &self.data {
-            FileIncludeData::ReferencedFile(data) => data,
-            _ => panic!("interface conversion: FileIncludeReason data is not *referencedFileData"),
+            FileIncludeData::ReferencedFile(data) => Some(data),
+            _ => None,
         }
     }
 
     // Go: fileInclude.go:93 (*FileIncludeReason).asAutomaticTypeDirectiveFileData
+    /// `None` where Go's type assertion panics.
     #[must_use]
-    pub fn as_automatic_type_directive_file_data(&self) -> &AutomaticTypeDirectiveFileData {
+    pub fn as_automatic_type_directive_file_data(&self) -> Option<&AutomaticTypeDirectiveFileData> {
         match &self.data {
-            FileIncludeData::AutomaticTypeDirectiveFile(data) => data,
-            _ => panic!(
-                "interface conversion: FileIncludeReason data is not *automaticTypeDirectiveFileData"
-            ),
+            FileIncludeData::AutomaticTypeDirectiveFile(data) => Some(data),
+            _ => None,
         }
     }
 
     // Go: fileInclude.go:97 (*FileIncludeReason).getReferencedLocation
-    // PORT: Go dereferences a nil file or resolution and panics; `expect`
-    // does the same.
+    /// `None`, with an internal error latched, where Go panics: data that is
+    /// not a referenced file's, a file that is not in the program, an import
+    /// with no resolution, a reference index past the file's list, or a
+    /// kind that references no file.
     #[must_use]
-    pub fn get_referenced_location(&self, ast: &Ast, program: &Program) -> ReferenceFileLocation {
-        let ref_ = self.as_referenced_file_data();
-        let file = program
-            .get_source_file_by_path(&ref_.file)
-            .expect("referenced file is not in the program");
-        match self.kind {
+    pub fn get_referenced_location(
+        &self,
+        ast: &Ast,
+        program: &Program,
+    ) -> Option<ReferenceFileLocation> {
+        let fail = |message: &'static str| {
+            ast.fail(message);
+            None
+        };
+        let Some(ref_) = self.as_referenced_file_data() else {
+            return fail(
+                "FileIncludeReason::get_referenced_location: interface conversion: the data is \
+                 not *referencedFileData",
+            );
+        };
+        let Some(file) = program.get_source_file_by_path(&ref_.file) else {
+            return fail(
+                "FileIncludeReason::get_referenced_location: the referenced file is not in the \
+                 program",
+            );
+        };
+        let reference = |list: &[FileReference]| list.get(ref_.index).cloned();
+        let (at, package_id) = match self.kind {
             FileIncludeKind::IMPORT => {
                 let mut specifier = Node::NIL;
                 if let Some(import) = file.imports.get(ref_.index) {
@@ -223,45 +271,53 @@ impl FileIncludeReason {
                         }
                     }
                 }
-                let resolution = program
-                    .get_resolved_module_from_module_specifier(ast, &*file, specifier)
-                    .expect("import reason without a resolved module");
-                ReferenceFileLocation {
-                    file,
-                    node: specifier,
-                    ref_: None,
-                    package_id: resolution.package_id.clone(),
-                }
+                let Some(resolution) =
+                    program.get_resolved_module_from_module_specifier(ast, &*file, specifier)
+                else {
+                    return fail(
+                        "FileIncludeReason::get_referenced_location: an import reason without a \
+                         resolved module",
+                    );
+                };
+                (ReferenceAt::Node(specifier), resolution.package_id.clone())
             }
-            FileIncludeKind::REFERENCE_FILE => {
-                let r = file.referenced_files[ref_.index].clone();
-                ReferenceFileLocation {
-                    file,
-                    node: Node::NIL,
-                    ref_: Some(r),
-                    package_id: PackageId::default(),
+            FileIncludeKind::REFERENCE_FILE => match reference(&file.referenced_files) {
+                Some(r) => (ReferenceAt::Reference(r), PackageId::default()),
+                None => {
+                    return fail("FileIncludeReason::get_referenced_location: no such reference");
                 }
-            }
+            },
             FileIncludeKind::TYPE_REFERENCE_DIRECTIVE => {
-                let r = file.type_reference_directives[ref_.index].clone();
-                ReferenceFileLocation {
-                    file,
-                    node: Node::NIL,
-                    ref_: Some(r),
-                    package_id: PackageId::default(),
+                match reference(&file.type_reference_directives) {
+                    Some(r) => (ReferenceAt::Reference(r), PackageId::default()),
+                    None => {
+                        return fail(
+                            "FileIncludeReason::get_referenced_location: no such reference",
+                        );
+                    }
                 }
             }
             FileIncludeKind::LIB_REFERENCE_DIRECTIVE => {
-                let r = file.lib_reference_directives[ref_.index].clone();
-                ReferenceFileLocation {
-                    file,
-                    node: Node::NIL,
-                    ref_: Some(r),
-                    package_id: PackageId::default(),
+                match reference(&file.lib_reference_directives) {
+                    Some(r) => (ReferenceAt::Reference(r), PackageId::default()),
+                    None => {
+                        return fail(
+                            "FileIncludeReason::get_referenced_location: no such reference",
+                        );
+                    }
                 }
             }
-            _ => panic!("unknown reason: {}", self.kind.0),
-        }
+            FileIncludeKind::ROOT_FILE
+            | FileIncludeKind::LIB_FILE
+            | FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE => {
+                return fail("FileIncludeReason::get_referenced_location: unknown reason");
+            }
+        };
+        Some(ReferenceFileLocation {
+            file,
+            at,
+            package_id,
+        })
     }
 
     // Go: fileInclude.go:148 (*FileIncludeReason).toDiagnostic
@@ -285,8 +341,11 @@ impl FileIncludeReason {
             relative_to: relative_to.to_string(),
         };
         let reason_diagnostics = &program.include_processor.reason_diagnostics;
-        if let Some(diagnostic) = reason_diagnostics.borrow().get(&key) {
-            return diagnostic.clone();
+        if let Some(diagnostic) = reason_diagnostics
+            .read(|cache| cache.get(&key).cloned())
+            .flatten()
+        {
+            return diagnostic;
         }
         // PORT: the borrow is released while the diagnostic is computed.
         let diagnostic = self.compute_diagnostic(ast, program, &|file_name: &str| {
@@ -295,11 +354,15 @@ impl FileIncludeReason {
             }
             file_name.to_string()
         });
+        // A cache: a lent one keeps nothing, and the answer is the same.
         reason_diagnostics
-            .borrow_mut()
-            .entry(key)
-            .or_insert(diagnostic)
-            .clone()
+            .write(|cache| {
+                cache
+                    .entry(key)
+                    .or_insert_with(|| diagnostic.clone())
+                    .clone()
+            })
+            .unwrap_or(diagnostic)
     }
 
     // Go: fileInclude.go:165 (*FileIncludeReason).computeDiagnostic
@@ -310,15 +373,24 @@ impl FileIncludeReason {
         program: &Program,
         to_file_name: &dyn Fn(&str) -> String,
     ) -> Diagnostic {
-        if self.is_referenced_file() {
-            return self.compute_reference_file_diagnostic(ast, program, to_file_name);
-        }
         match self.kind {
+            FileIncludeKind::IMPORT
+            | FileIncludeKind::REFERENCE_FILE
+            | FileIncludeKind::TYPE_REFERENCE_DIRECTIVE
+            | FileIncludeKind::LIB_REFERENCE_DIRECTIVE => {
+                self.compute_reference_file_diagnostic(ast, program, to_file_name)
+            }
             FileIncludeKind::ROOT_FILE => {
                 new_compiler_diagnostic(diag::Root_file_specified_for_compilation, args![])
             }
             FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE => {
-                let data = self.as_automatic_type_directive_file_data();
+                let Some(data) = self.as_automatic_type_directive_file_data() else {
+                    ast.fail(
+                        "FileIncludeReason::compute_diagnostic: interface conversion: the data is \
+                         not *automaticTypeDirectiveFileData",
+                    );
+                    return nil_diagnostic();
+                };
                 if !program.options().uses_wildcard_types() {
                     if !data.package_id.name.is_empty() {
                         new_compiler_diagnostic(
@@ -348,7 +420,6 @@ impl FileIncludeReason {
             FileIncludeKind::LIB_FILE => {
                 new_compiler_diagnostic(diag::Default_library_for_target_0, args!["ESNext"])
             }
-            _ => panic!("unknown reason: {}", self.kind.0),
         }
     }
 
@@ -360,10 +431,13 @@ impl FileIncludeReason {
         program: &Program,
         to_file_name: &dyn Fn(&str) -> String,
     ) -> Diagnostic {
-        let reference_location = program
+        let Some(reference_location) = program
             .processed_files
             .include_processor
-            .get_reference_location(ast, self, program);
+            .get_reference_location(ast, self, program)
+        else {
+            return nil_diagnostic();
+        };
         let reference_text = reference_location.text(ast);
         let file_name = to_file_name(reference_location.file.file_name());
         let has_package_id = !reference_location.package_id.name.is_empty();
@@ -410,7 +484,10 @@ impl FileIncludeReason {
                 diag::Library_referenced_via_0_from_file_1,
                 args![reference_text, file_name],
             ),
-            _ => panic!("unknown reason: {}", self.kind.0),
+            // `get_reference_location` gives no location for these kinds.
+            FileIncludeKind::ROOT_FILE
+            | FileIncludeKind::LIB_FILE
+            | FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE => nil_diagnostic(),
         }
     }
 
@@ -436,7 +513,7 @@ impl FileIncludeReason {
         let reference_location = program
             .processed_files
             .include_processor
-            .get_reference_location(ast, self, program);
+            .get_reference_location(ast, self, program)?;
         Some(match self.kind {
             FileIncludeKind::IMPORT => reference_location.diagnostic_at(
                 ast,
@@ -458,7 +535,17 @@ impl FileIncludeReason {
                 diag::File_is_included_via_library_reference_here,
                 args![],
             ),
-            _ => panic!("unknown reason: {}", self.kind.0),
+            // `get_reference_location` gives no location for these kinds.
+            FileIncludeKind::ROOT_FILE
+            | FileIncludeKind::LIB_FILE
+            | FileIncludeKind::AUTOMATIC_TYPE_DIRECTIVE_FILE => return None,
         })
     }
+}
+
+/// The diagnostic of the Go nil message (`NIL_MESSAGE`): the neutral value
+/// where Go panics, after an internal error is latched; the program then
+/// publishes nothing.
+pub(crate) fn nil_diagnostic() -> Diagnostic {
+    new_compiler_diagnostic(crate::ast::NIL_MESSAGE, args![])
 }

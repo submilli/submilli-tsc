@@ -17,14 +17,15 @@ use crate::frontend::tspath::Path as TsPath;
 use crate::frontend::vfs::osvfs_fs;
 use rustc_hash::FxHashSet;
 use std::rc::Rc;
+use submilli_tsc_core::failure::InternalError;
 
 /// `load_input` (program.rs): `check_include_diagnostics` checks the include
 /// processor diagnostics of the new program.
 pub(super) fn load_input(
     input: ProgramInput,
     check_include_diagnostics: bool,
-) -> Result<Program, String> {
-    let cwd = current_directory()?;
+) -> Result<Program, InternalError> {
+    let cwd = current_directory().map_err(InternalError::new)?;
     Program::load_with(
         program_options_of(input, &cwd),
         check_include_diagnostics,
@@ -62,23 +63,25 @@ pub fn get_include_processor_diagnostics(program: &Program, file: Node) -> Vec<D
         .unwrap_or_default()
 }
 
-/// Panics when the include processor diagnostics `diagnostics` differ from
-/// those that Go `GetIncludeProcessorDiagnostics` reads for each program file
-/// (`include_diagnostics_of`).
+/// Latches an internal error when the include processor diagnostics
+/// `diagnostics` differ from those that Go `GetIncludeProcessorDiagnostics`
+/// reads for each program file (`include_diagnostics_of`).
 fn assert_include_diagnostics(program: &Program, diagnostics: &FxHashMap<usize, Vec<Diagnostic>>) {
     let ast = program.ast();
-    let collection = program.include_processor.get_diagnostics(ast, program);
     let each_file: FxHashMap<usize, Vec<Diagnostic>> = program
         .source_files()
         .iter()
         .filter_map(|file| {
-            let diagnostics = collection
-                .borrow_mut()
-                .get_diagnostics_for_file(ast, file.root);
+            let diagnostics = program
+                .include_processor
+                .with_diagnostics(ast, program, |collection| {
+                    collection.get_diagnostics_for_file(ast, file.root)
+                })
+                .unwrap_or_default();
             (!diagnostics.is_empty()).then_some((file.store, diagnostics))
         })
         .collect();
-    assert_same_include_diagnostics(diagnostics, &each_file);
+    assert_same_include_diagnostics(ast, diagnostics, &each_file);
 }
 
 /// The process current directory, normalized. The error is Go's
@@ -109,7 +112,12 @@ pub fn program_options_of(input: ProgramInput, cwd: &str) -> ProgramOptions {
 
 /// Builds the Go files of the stores that `program` parsed, publishes them and
 /// sets the tables of the program.
-pub(crate) fn publish_program(program: &mut Program) -> Result<(), String> {
+///
+/// # Errors
+///
+/// `publish_file_stores`'s, a program file that the publish did not make a
+/// source file, and a second publish of the program's files.
+pub(crate) fn publish_program(program: &mut Program) -> Result<(), InternalError> {
     let use_case_sensitive_file_names = program.use_case_sensitive_file_names();
     let cwd = program.host().get_current_directory();
     let ast = &program.ast;
@@ -127,13 +135,16 @@ pub(crate) fn publish_program(program: &mut Program) -> Result<(), String> {
             return;
         }
         // A program file must be published as a source file.
-        files.iter().for_each(|file| {
-            assert!(
-                crate::ast::loaded_file(ast, file.store).root.is_some(),
-                "program file {} was published as a store that is not a source file",
+        if let Some(file) = files
+            .iter()
+            .find(|file| crate::ast::loaded_file(ast, file.store).root.is_nil())
+        {
+            published = Err(InternalError::new(format!(
+                "publish_program: program file {} was published as a store that is not a \
+                 source file",
                 file.file_name()
-            );
-        });
+            )));
+        }
     };
     // The per-file part of the tables is built with the publish of the Go
     // files (`TableParts::build`). Port only: Go has no tables.
@@ -141,7 +152,9 @@ pub(crate) fn publish_program(program: &mut Program) -> Result<(), String> {
     published?;
     let TableParts { files, file_meta } = parts;
     if ast.set_program_files(files).is_err() {
-        return Err("a program publishes its files once".to_string());
+        return Err(InternalError::new(
+            "publish_program: a program publishes its files once",
+        ));
     }
     program.cwd = cwd;
     program.file_meta = file_meta;
@@ -184,14 +197,14 @@ impl TableParts {
                 .map(|(path, file)| (path.as_str(), file.store))
                 .collect()
         } else {
-            if check_version_tables() {
-                assert!(
+            np.ast().debug_ensure(
+                || {
                     paths
                         .iter()
-                        .all(|path| np.files_by_path().contains_key(*path)),
-                    "a program file path is not in files_by_path"
-                );
-            }
+                        .all(|path| np.files_by_path().contains_key(*path))
+                },
+                "publish::TableParts::build: a program file path is not in files_by_path",
+            );
             Vec::new()
         };
         let metas: &FxHashMap<TsPath, SourceFileMetaData> =
@@ -268,26 +281,31 @@ fn trace_from_sys() -> TraceFn {
 fn include_diagnostics_of(p: &Program) -> FxHashMap<usize, Vec<Diagnostic>> {
     let ast = p.ast();
     let files = p.source_files();
-    let mut collection = p.include_processor.get_diagnostics(ast, p).borrow_mut();
-    let names: Vec<Name> = collection.file_names().collect();
-    names
-        .into_iter()
-        .filter_map(|name| {
-            let text = ast.names.text(&name);
-            let file = files.get(ast.file_slot(&p.to_path(text).0)?)?;
-            (file.file_name() == text).then(|| {
-                (
-                    file.store,
-                    collection.get_diagnostics_for_file_name(ast, name),
-                )
-            })
+    p.include_processor
+        .with_diagnostics(ast, p, |collection| {
+            let names: Vec<Name> = collection.file_names().collect();
+            names
+                .into_iter()
+                .filter_map(|name| {
+                    let text = ast.names.text(&name);
+                    let file = files.get(ast.file_slot(&p.to_path(text).0)?)?;
+                    (file.file_name() == text).then(|| {
+                        (
+                            file.store,
+                            collection.get_diagnostics_for_file_name(ast, name),
+                        )
+                    })
+                })
+                .collect()
         })
-        .collect()
+        .unwrap_or_default()
 }
 
-/// Panics when two maps of include processor diagnostics by file id differ.
+/// Latches an internal error when two maps of include processor diagnostics
+/// by file id differ.
 // PORT: `Diagnostic` has no `==`; the debug text holds every field.
 fn assert_same_include_diagnostics(
+    ast: &Ast,
     diagnostics: &FxHashMap<usize, Vec<Diagnostic>>,
     expected: &FxHashMap<usize, Vec<Diagnostic>>,
 ) {
@@ -299,14 +317,21 @@ fn assert_same_include_diagnostics(
         entries.sort_unstable();
         entries
     };
-    assert_eq!(
-        text(diagnostics),
-        text(expected),
-        "include processor diagnostics"
+    ast.ensure(
+        text(diagnostics) == text(expected),
+        "publish: the include processor diagnostics differ from the frontend's",
     );
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 pub(super) mod tests {
     use super::*;
     use crate::frontend::compiler::test_config::write_project;
@@ -359,7 +384,7 @@ pub(super) mod tests {
         }
         let config = format!("{}/tsconfig.json", dir.to_string_lossy().replace('\\', "/"));
         let opts = program_options_of(
-            crate::frontend::compiler::test_config::input_of(&config),
+            crate::frontend::compiler::test_config::input_of(&config).unwrap(),
             &current_directory().unwrap(),
         );
         let np = Program::load(opts).expect("a load gives new files");
@@ -407,9 +432,10 @@ pub(super) mod tests {
     #[test]
     fn symlink_cache_is_built_on_first_use() {
         let dir = symlinked_package_project("submilli-tsc-lazy-symlinks");
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &format!("{dir}/tsconfig.json"),
-        ))
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json"))
+                .unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         assert!(
             program.known_symlinks.get().is_none(),
@@ -455,9 +481,10 @@ pub(super) mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink("../real/dep", format!("{dir}/node_modules/dep")).unwrap();
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &format!("{dir}/tsconfig.json"),
-        ))
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json"))
+                .unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let cache = program.get_symlink_cache();
         let directories = |symlinks: &crate::modulespecifiers::symlinks::KnownSymlinks| {
@@ -531,10 +558,12 @@ pub(super) mod tests {
                 ),
                 ("index.ts", "export const x = 1;\n"),
             ],
-        );
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &format!("{dir}/tsconfig.json"),
-        ))
+        )
+        .unwrap();
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json"))
+                .unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         use crate::modulespecifiers::types::ModuleSpecifierGenerationHost;
         let host = crate::modulespecifiers::host::ProgramHost::new(&program);

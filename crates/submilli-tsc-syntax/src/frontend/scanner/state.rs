@@ -631,7 +631,7 @@ impl<'a> Scanner<'a> {
 /// `get` finds nothing.
 #[inline]
 #[must_use]
-pub(crate) fn text_index(pos: i32) -> usize {
+pub fn text_index(pos: i32) -> usize {
     usize::try_from(pos).unwrap_or(usize::MAX)
 }
 
@@ -639,7 +639,7 @@ pub(crate) fn text_index(pos: i32) -> usize {
 /// most `i32::MAX` bytes (`set_text`), so this does not saturate on one.
 #[inline]
 #[must_use]
-pub(crate) fn text_position(len: usize) -> i32 {
+pub fn text_position(len: usize) -> i32 {
     i32::try_from(len).unwrap_or(i32::MAX)
 }
 

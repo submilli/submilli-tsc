@@ -263,11 +263,10 @@ impl Program {
         self.include_diagnostics.get().is_some()
     }
 
-    // PORT: Go `p.resolver` and `p.projectReferenceFileMapper` are set by
-    // `processAllProgramFiles`. `ProcessedFiles` holds them as `Option`, so
-    // these read them and panic on the Go nil.
+    // PORT: Go `p.resolver` is set by `processAllProgramFiles`, which makes
+    // it before any file; `ProcessedFiles` always has one.
     fn resolver_ref(&self) -> &Rc<dyn Resolver> {
-        self.resolver.as_ref().expect("program resolver is not set")
+        &self.resolver
     }
 
     // Go: program.go:146 (*Program).FileExists
@@ -408,7 +407,7 @@ impl Program {
         }
 
         // Only try adding extensions from the first supported group (which should be .ts/.tsx/.d.ts)
-        for ext in &supported_extensions[0] {
+        for ext in supported_extensions.first().into_iter().flatten() {
             let file_name_with_extension = format!("{file_name}{ext}");
             let result = self.get_source_file(&file_name_with_extension);
             if result.is_some() {
@@ -424,16 +423,27 @@ impl Program {
     /// Loads a program: parses and resolves its files, verifies its options
     /// and publishes its files. It runs on the caller's thread, and the
     /// program stays there. Its maps hash under keys drawn from the OS, and
-    /// its work is bounded by the product's limits (`Ast::budget`). `Err`
-    /// when a host gives a parse of an earlier program, or when the OS gives
-    /// no keys.
-    pub fn load(opts: ProgramOptions) -> Result<Program, String> {
+    /// its work is bounded by the product's limits (`Ast::budget`).
+    ///
+    /// # Errors
+    ///
+    /// An internal error when a host gives a parse of an earlier program,
+    /// when the OS gives no keys, or when the publish fails
+    /// (`publish_program`).
+    pub fn load(opts: ProgramOptions) -> Result<Program, InternalError> {
         Self::load_with(opts, false, Budget::new())
     }
 
     /// `load` with `budget`, for a test whose limits are lower than the
     /// product's.
-    pub fn load_with_budget(opts: ProgramOptions, budget: Budget) -> Result<Program, String> {
+    ///
+    /// # Errors
+    ///
+    /// `load`'s.
+    pub fn load_with_budget(
+        opts: ProgramOptions,
+        budget: Budget,
+    ) -> Result<Program, InternalError> {
         Self::load_with(opts, false, budget)
     }
 
@@ -441,9 +451,9 @@ impl Program {
         opts: ProgramOptions,
         check_include_diagnostics: bool,
         budget: Budget,
-    ) -> Result<Program, String> {
+    ) -> Result<Program, InternalError> {
         let (config, hosts, factories) = opts.split();
-        let keys = KeyedState::from_entropy().map_err(|error| error.to_string())?;
+        let keys = KeyedState::from_entropy()?;
         let ast = Ast::new(keys, budget);
         // PORT: Go builds `p` with a zero `processedFiles` and then processes
         // the files. `ProcessedFiles` has no zero value, so the files are
@@ -482,10 +492,14 @@ impl Program {
 
 impl Program {
     // Go: program.go:456 (*Program).initCheckerPool
-    // PORT: the checker pool stays in program.rs, so only the check is kept.
+    // PORT: the checker pool stays in program.rs, so only the check is kept:
+    // Go panics, here it latches an internal error.
     pub fn init_checker_pool(&mut self) {
         if !self.finished_processing {
-            panic!("Program must finish processing files before initializing checker pool");
+            self.ast.fail(
+                "Program::init_checker_pool: Program must finish processing files before \
+                 initializing checker pool",
+            );
         }
     }
 }

@@ -155,7 +155,7 @@ fn test_pattern_overlapping_match() {
     let p = try_parse_pattern("ab*ab");
     assert!(!p.matches("ab"), "expected 'ab' not to match 'ab*ab'");
     assert!(p.matches("abXab"), "expected 'abXab' to match 'ab*ab'");
-    assert_eq!(p.matched_text("abXab"), "X");
+    assert_eq!(p.matched_text("abXab").unwrap(), "X");
     assert!(p.matches("abab"), "expected 'abab' to match 'ab*ab'");
-    assert_eq!(p.matched_text("abab"), "");
+    assert_eq!(p.matched_text("abab").unwrap(), "");
 }

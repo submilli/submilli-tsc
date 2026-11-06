@@ -102,26 +102,29 @@ impl JSONValue {
     }
 
     // Go: packagejson/jsonvalue.go:65 AsObject
-    pub fn as_object(&self) -> &IndexMap<String, JSONValue> {
+    /// `None` where Go panics: a value that is not an object.
+    pub fn as_object(&self) -> Option<&IndexMap<String, JSONValue>> {
         match self {
-            JSONValue::Object(o) => o,
-            _ => panic!("expected object"),
+            JSONValue::Object(o) => Some(o),
+            _ => None,
         }
     }
 
     // Go: packagejson/jsonvalue.go:72 AsArray
-    pub fn as_array(&self) -> &[JSONValue] {
+    /// `None` where Go panics: a value that is not an array.
+    pub fn as_array(&self) -> Option<&[JSONValue]> {
         match self {
-            JSONValue::Array(a) => a,
-            _ => panic!("expected array"),
+            JSONValue::Array(a) => Some(a),
+            _ => None,
         }
     }
 
     // Go: packagejson/jsonvalue.go:79 AsString
-    pub fn as_string(&self) -> &str {
+    /// `None` where Go panics: a value that is not a string.
+    pub fn as_string(&self) -> Option<&str> {
         match self {
-            JSONValue::String(s) => s,
-            _ => panic!("expected string"),
+            JSONValue::String(s) => Some(s),
+            _ => None,
         }
     }
 
@@ -150,11 +153,10 @@ impl JSONValue {
         if !obj.is_empty() {
             let (mut seen_dot, mut seen_hash, mut seen_other) = (false, false, false);
             for k in obj.keys() {
-                let b = k.as_bytes();
-                if !b.is_empty() {
-                    seen_dot = seen_dot || b[0] == b'.';
-                    seen_hash = seen_hash || b[0] == b'#';
-                    seen_other = seen_other || (b[0] != b'.' && b[0] != b'#');
+                if let Some(&first) = k.as_bytes().first() {
+                    seen_dot = seen_dot || first == b'.';
+                    seen_hash = seen_hash || first == b'#';
+                    seen_other = seen_other || (first != b'.' && first != b'#');
                     if seen_other && (seen_dot || seen_hash) {
                         return ObjectKind::Invalid;
                     }
@@ -360,12 +362,13 @@ impl VersionPaths {
             let JSONValue::Array(arr) = value else {
                 continue;
             };
-            let mut slice = vec![String::new(); arr.len()];
-            for (i, path) in arr.iter().enumerate() {
-                if let JSONValue::String(s) = path {
-                    slice[i] = s.clone();
-                }
-            }
+            let slice: Vec<String> = arr
+                .iter()
+                .map(|path| match path {
+                    JSONValue::String(s) => s.clone(),
+                    _ => String::new(),
+                })
+                .collect();
             paths.insert(key.clone(), Some(slice));
         }
         Some(paths)

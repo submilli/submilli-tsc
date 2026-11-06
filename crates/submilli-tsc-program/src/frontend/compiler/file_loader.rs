@@ -5,7 +5,7 @@
 
 use crate::frontend::prelude::*;
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 // Go: fileloader.go:38 LibFile
 #[derive(Clone, Debug, Default)]
@@ -33,7 +33,7 @@ pub struct FileLoader<'a> {
     pub(crate) ast: &'a Ast,
     pub opts: ProgramConfig,
     pub host: Rc<dyn CompilerHost>,
-    pub resolver: Option<Rc<dyn Resolver>>,
+    pub resolver: Rc<dyn Resolver>,
     pub default_library_path: String,
     pub compare_paths_options: ComparePathsOptions,
     pub supported_extensions: Vec<Vec<String>>,
@@ -47,13 +47,13 @@ pub struct FileLoader<'a> {
 
     pub path_for_lib_file_cache: RefCell<FxHashMap<String, Rc<LibFile>>>,
 
-    // ts#64299. PORT: Go `moduleResolutionErrorOnce` plus the error is an
-    // `Option` that keeps the first error.
-    pub module_resolution_error: RefCell<Option<ModuleResolutionError>>,
+    // ts#64299. PORT: Go `moduleResolutionErrorOnce` plus the error is a
+    // `OnceCell` that keeps the first error.
+    pub module_resolution_error: OnceCell<ModuleResolutionError>,
 
     /// The first parse that a host gave from another `Ast`: its `Err` of the
     /// load. File ids restart in each `Ast`, so its nodes must not be read.
-    refused_parse: RefCell<Option<String>>,
+    refused_parse: OnceCell<String>,
 }
 
 // Go: fileloader.go:85 redirectsFile
@@ -105,7 +105,7 @@ impl RedirectsFile {
 // PORT: Go nil maps that stay nil until first use are `Option`. Go
 // `*includeProcessor` is owned by value.
 pub struct ProcessedFiles {
-    pub resolver: Option<Rc<dyn Resolver>>,
+    pub resolver: Rc<dyn Resolver>,
     pub files: Vec<Rc<ParsedSourceFile>>,
     // duplicateSourceFiles tracks parsed files loaded during program construction
     // that were later dropped from the final program, such as losing filename
@@ -172,12 +172,17 @@ impl ResolutionHost for CompilerResolutionHost {
 // `ResolutionData` and the module resolution error. The module part of
 // ts#64519 is not ported, so the processed files keep the resolver and
 // this returns the files and the error.
+///
+/// # Errors
+///
+/// A host that gives a parse of an earlier program, or a parser that is lent
+/// already.
 pub fn process_all_program_files(
     ast: &Ast,
     opts: ProgramConfig,
     hosts: ProgramHosts,
     factories: ProgramFactories,
-) -> Result<(ProcessedFiles, Option<ModuleResolutionError>), String> {
+) -> Result<(ProcessedFiles, Option<ModuleResolutionError>), InternalError> {
     let ProgramHosts { host } = hosts;
     let compiler_options = opts.config.compiler_options().clone();
     // PERF (buildprog1): the root names are read from the config, as Go
@@ -188,6 +193,20 @@ pub fn process_all_program_files(
     let supported_extensions_with_json_if_resolve_json_module =
         get_supported_extensions_with_json_if_resolve_json_module(&compiler_options);
     let current_directory = host.get_current_directory();
+    // PORT: Go sets `loader.resolver` after it makes the loader; the
+    // resolver is made first here, so the loader always has one.
+    let resolver_host: Rc<dyn ResolutionHost> = Rc::new(CompilerResolutionHost::new(host.clone()));
+    let resolver_options = ResolverOptions {
+        typings_location: opts.typings_location.clone(),
+        project_name: opts.project_name.clone(),
+        // Go's content mapper extensions went with DEL-001.
+        budget: ast.shared_budget(),
+        ..ResolverOptions::new(resolver_host, compiler_options)
+    };
+    let resolver: Rc<dyn Resolver> = match factories.create_module_resolver {
+        Some(create_module_resolver) => create_module_resolver(resolver_options),
+        None => Rc::new(new_resolver(resolver_options)),
+    };
     let mut loader = FileLoader {
         ast,
         default_library_path: get_normalized_absolute_path(
@@ -209,31 +228,15 @@ pub fn process_all_program_files(
         ),
         supported_extensions,
         supported_extensions_with_json_if_resolve_json_module,
-        resolver: None,
+        resolver,
         total_file_count: Cell::new(0),
         lib_file_count: Cell::new(0),
         path_for_lib_file_cache: RefCell::new(FxHashMap::default()),
-        module_resolution_error: RefCell::new(None),
-        refused_parse: RefCell::new(None),
+        module_resolution_error: OnceCell::new(),
+        refused_parse: OnceCell::new(),
         opts,
         host,
     };
-    let resolver_host: Rc<dyn ResolutionHost> =
-        Rc::new(CompilerResolutionHost::new(loader.host.clone()));
-    let resolver_options = ResolverOptions {
-        host: Some(resolver_host),
-        compiler_options: Some(compiler_options),
-        typings_location: loader.opts.typings_location.clone(),
-        project_name: loader.opts.project_name.clone(),
-        extra_extensions: Vec::new(), // Go's content mapper extensions (DEL-001)
-        package_json_cache: None,
-    };
-    if let Some(create_module_resolver) = factories.create_module_resolver {
-        loader.resolver = Some(create_module_resolver(resolver_options));
-    } else {
-        let resolver = new_resolver(resolver_options);
-        loader.resolver = Some(Rc::new(resolver));
-    }
     for root_file in root_files {
         loader.add_root_file_task(
             root_file,
@@ -257,20 +260,26 @@ pub fn process_all_program_files(
     }
 
     let root_tasks = loader.root_tasks.clone();
-    loader.files_parser.borrow_mut().parse(&loader, &root_tasks);
-    let files_parser = loader.files_parser.borrow();
-    let processed_files = files_parser.get_processed_files(&loader);
+    let lent = || InternalError::new("process_all_program_files: the files parser is lent");
+    loader
+        .files_parser
+        .write(|files_parser| files_parser.parse(&loader, &root_tasks))
+        .ok_or_else(lent)?;
+    let processed_files = loader
+        .files_parser
+        .read(|files_parser| files_parser.get_processed_files(&loader))
+        .ok_or_else(lent)?;
     if let Some(refused) = loader.refused_parse.take() {
-        return Err(refused);
+        return Err(InternalError::new(refused));
     }
-    let module_resolution_error = loader.module_resolution_error.borrow().clone();
-    drop(files_parser);
+    let module_resolution_error = loader.module_resolution_error.get().cloned();
     drop(root_tasks);
     Ok((processed_files, module_resolution_error))
 }
 
 /// `process_all_program_files` of the flat options, for the tests.
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 fn process_all_program_files_of(ast: &Ast, opts: ProgramOptions) -> ProcessedFiles {
     let (config, hosts, factories) = opts.split();
     process_all_program_files(ast, config, hosts, factories)
@@ -291,11 +300,9 @@ impl<'a> FileLoader<'a> {
     /// Go `resolved.ResolvedPath` of a resolved module (ts#64159). Debug
     /// builds check it against the loader's `to_path` of its name.
     pub fn resolved_path<'r>(&self, resolved: &'r ResolvedModule) -> &'r Path {
-        debug_assert_eq!(
-            resolved.resolved_path,
-            self.to_path(&resolved.resolved_file_name),
-            "resolved path of {}",
-            resolved.resolved_file_name
+        self.ast.debug_ensure(
+            || resolved.resolved_path == self.to_path(&resolved.resolved_file_name),
+            "FileLoader::resolved_path: the resolved path is not the loader's path of the name",
         );
         &resolved.resolved_path
     }
@@ -469,14 +476,14 @@ impl<'a> FileLoader<'a> {
         let default_library_path = remove_trailing_directory_separator(&self.default_library_path);
         let a_file_name = a.file_name();
 
-        if a_file_name.starts_with(default_library_path)
-            && a_file_name.len() > default_library_path.len()
-            && a_file_name.as_bytes()[default_library_path.len()] == DIRECTORY_SEPARATOR
+        if a_file_name
+            .strip_prefix(default_library_path)
+            .is_some_and(|rest| rest.as_bytes().first() == Some(&DIRECTORY_SEPARATOR))
         {
             // avoid tspath.GetBaseFileName; we know these paths are already absolute and normalized.
-            let basename = &a_file_name[a_file_name
-                .rfind(DIRECTORY_SEPARATOR as char)
-                .map_or(0, |i| i + 1)..];
+            let basename = a_file_name
+                .rsplit_once(char::from(DIRECTORY_SEPARATOR))
+                .map_or(a_file_name, |(_, basename)| basename);
             if basename == "lib.d.ts" || basename == "lib.es6.d.ts" {
                 return 0;
             }
@@ -485,10 +492,10 @@ impl<'a> FileLoader<'a> {
                 .strip_suffix(".d.ts")
                 .unwrap_or(without_prefix);
             if let Some(index) = LIB_MAP.iter().position(|(lib, _)| *lib == name) {
-                return index + 1;
+                return index.saturating_add(1);
             }
         }
-        LIB_MAP.len() + 2
+        LIB_MAP.len().saturating_add(2)
     }
 
     // Go: fileloader.go:383 (*fileLoader).loadSourceFileMetaData
@@ -500,7 +507,7 @@ impl<'a> FileLoader<'a> {
             };
         }
 
-        source_file_meta_data(self.resolver(), file_name)
+        source_file_meta_data(&*self.resolver, file_name)
     }
 
     // Go: fileloader.go:413 (*fileLoader).parseSourceFile
@@ -520,12 +527,10 @@ impl<'a> FileLoader<'a> {
         // mapper here (tsgo#4712); DEL-001 deleted the content mappers.
         let file = self.host.get_source_file(self.ast, &parse_options)?;
         if !file.is_parse_of(self.ast) {
-            self.refused_parse.borrow_mut().get_or_insert_with(|| {
-                format!(
-                    "program file {} belongs to an earlier program",
-                    file.file_name()
-                )
-            });
+            let _ = self.refused_parse.set(format!(
+                "program file {} belongs to an earlier program",
+                file.file_name()
+            ));
             return None;
         }
         Some(file)
@@ -622,7 +627,7 @@ impl<'a> FileLoader<'a> {
             });
         }
 
-        for ext in &self.supported_extensions[0] {
+        for ext in self.supported_extensions.first().into_iter().flatten() {
             let candidate = format!("{file_name}{ext}");
             if fs.file_exists(&candidate) {
                 return (Cow::Owned(candidate), None);
@@ -706,10 +711,11 @@ impl<'a> FileLoader<'a> {
 
     // Go: fileloader.go:770 (*fileLoader).resolveTypeReferenceDirectives
     pub fn resolve_type_reference_directives(&self, t: &mut ParseTask) {
-        let file = t
-            .file
-            .clone()
-            .expect("resolveTypeReferenceDirectives runs on a parsed file");
+        let Some(file) = t.file.clone() else {
+            self.ast
+                .fail("FileLoader::resolve_type_reference_directives: the task has no parsed file");
+            return;
+        };
         if file.type_reference_directives.is_empty() {
             return;
         }
@@ -770,14 +776,20 @@ impl<'a> FileLoader<'a> {
 
     // Go: fileloader.go:826 (*fileLoader).resolveImportsAndModuleAugmentations
     pub(crate) fn resolve_imports_and_module_augmentations(&self, t: &mut ParseTask) {
-        let file = t
-            .file
-            .clone()
-            .expect("resolveImportsAndModuleAugmentations runs on a parsed file");
+        let Some(file) = t.file.clone() else {
+            self.ast.fail(
+                "FileLoader::resolve_imports_and_module_augmentations: the task has no parsed file",
+            );
+            return;
+        };
         let meta = t.metadata.clone();
 
-        let mut module_names: Vec<Node> =
-            Vec::with_capacity(file.imports.len() + file.module_augmentations.len() + 2);
+        let mut module_names: Vec<Node> = Vec::with_capacity(
+            file.imports
+                .len()
+                .saturating_add(file.module_augmentations.len())
+                .saturating_add(2),
+        );
 
         let file_name = file.file_name();
         let options_for_file = self.opts.config.compiler_options().clone();
@@ -919,38 +931,40 @@ impl<'a> FileLoader<'a> {
 
     // Go: fileloader.go:970 (*fileLoader).pathForLibFile
     pub fn path_for_lib_file(&self, name: &str) -> Rc<LibFile> {
-        if let Some(cached) = self.path_for_lib_file_cache.borrow().get(name) {
-            return cached.clone();
+        if let Some(cached) = self
+            .path_for_lib_file_cache
+            .read(|cache| cache.get(name).cloned())
+            .flatten()
+        {
+            return cached;
         }
 
         let path = combine_paths(&self.default_library_path, &[name]);
+        let lib_file = Rc::new(LibFile {
+            name: name.to_string(),
+            path_key: self.to_path(&path),
+            path,
+        });
+        // A cache: a lent one keeps nothing, and the answer is the same.
         self.path_for_lib_file_cache
-            .borrow_mut()
-            .entry(name.to_string())
-            .or_insert_with(|| {
-                Rc::new(LibFile {
-                    name: name.to_string(),
-                    path_key: self.to_path(&path),
-                    path,
-                })
+            .write(|cache| {
+                cache
+                    .entry(name.to_string())
+                    .or_insert_with(|| lib_file.clone())
+                    .clone()
             })
-            .clone()
+            .unwrap_or(lib_file)
     }
 
     /// Go `p.moduleResolutionErrorOnce.Do(func() { p.moduleResolutionError = err })`
     /// (ts#64299): keeps the first error.
     fn note_module_resolution_error(&self, err: ModuleResolutionError) {
-        let mut module_resolution_error = self.module_resolution_error.borrow_mut();
-        if module_resolution_error.is_none() {
-            *module_resolution_error = Some(err);
-        }
+        let _ = self.module_resolution_error.set(err);
     }
 
     /// Go `p.resolver`. It is set before any file is loaded.
     fn resolver(&self) -> &dyn Resolver {
-        self.resolver
-            .as_deref()
-            .expect("fileLoader.resolver is set before loading")
+        &*self.resolver
     }
 }
 
@@ -1264,6 +1278,14 @@ pub(crate) fn is_js_file_name(file_name: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -1309,7 +1331,7 @@ mod tests {
         std::fs::write(dir.join("tsconfig.json"), tsconfig).unwrap();
         let cwd = dir.to_string_lossy().replace('\\', "/");
         let fs = bundled::wrap_fs(osvfs_fs());
-        let mut config = super::super::test_config::input_of_text(tsconfig, &cwd);
+        let mut config = super::super::test_config::input_of_text(tsconfig, &cwd).unwrap();
         let mut options = (*config.compiler_options).clone();
         edit(&mut options);
         config.compiler_options = Rc::new(options);
@@ -1473,7 +1495,7 @@ mod tests {
         }
         std::fs::write(dir.join("tsconfig.json"), tsconfig).unwrap();
         let cwd = dir.to_string_lossy().replace('\\', "/");
-        let config = super::super::test_config::input_of_text(tsconfig, &cwd);
+        let config = super::super::test_config::input_of_text(tsconfig, &cwd).unwrap();
         (dir, cwd, Rc::new(config))
     }
 
@@ -1772,9 +1794,10 @@ mod tests {
             let file = program.get_source_file(&format!("{cwd}/{name}")).unwrap();
             program
                 .include_processor
-                .get_diagnostics(ast, &program)
-                .borrow_mut()
-                .get_diagnostics_for_file(ast, file.root)
+                .with_diagnostics(ast, &program, |collection| {
+                    collection.get_diagnostics_for_file(ast, file.root)
+                })
+                .unwrap()
                 .iter()
                 .map(Diagnostic::code)
                 .collect::<Vec<_>>()
@@ -1826,9 +1849,10 @@ mod tests {
             let file = program.get_source_file(&format!("{cwd}/{name}")).unwrap();
             program
                 .include_processor
-                .get_diagnostics(ast, &program)
-                .borrow_mut()
-                .get_diagnostics_for_file(ast, file.root)
+                .with_diagnostics(ast, &program, |collection| {
+                    collection.get_diagnostics_for_file(ast, file.root)
+                })
+                .unwrap()
                 .iter()
                 .map(Diagnostic::code)
                 .collect::<Vec<_>>()

@@ -43,7 +43,7 @@ impl TracerForBaselining {
     // Go: harnessutil.go:519 Trace
     pub fn trace(&mut self, msg: &'static Message, args: Vec<String>) {
         let builder = self.builder.clone();
-        let text = message_text(msg, &args);
+        let text = message_text(msg, &args).unwrap();
         self.trace_with_writer(&builder, &text, true);
     }
 

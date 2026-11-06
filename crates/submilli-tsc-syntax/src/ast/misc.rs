@@ -274,7 +274,7 @@ impl Diagnostic {
     // PORT: a diagnostic with the Go nil message (`NIL_MESSAGE`) has the key
     // "", as in Go.
     #[must_use]
-    pub fn message_key(&self) -> &'static str {
+    pub fn message_key(&self) -> std::borrow::Cow<'static, str> {
         self.message.key()
     }
 
@@ -379,20 +379,37 @@ impl Diagnostic {
     // PORT: Go takes the locale; the messages are English only (DEL-007,
     // D-045), so this is Go's `Localize(locale.Default)`.
     /// The message of the diagnostic with its arguments.
-    #[must_use]
-    pub fn formatted_text(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Where Go panics: the nil message with no text, whose key "" names no
+    /// message, or a placeholder past the arguments
+    /// (`diagnostics::text::message_or_key_text`). A renderer latches it on
+    /// the program's budget.
+    pub fn formatted_text(&self) -> Result<String, submilli_tsc_core::failure::InternalError> {
         if !self.message_text.is_empty() {
-            return self.message_text.clone();
+            return Ok(self.message_text.clone());
         }
         let message = (!is_nil_message(self.message)).then_some(self.message);
         // The key goes only with the nil message: a catalog message makes
         // its key on demand (`Message::key`).
         let key = if message.is_some() {
-            ""
+            std::borrow::Cow::Borrowed("")
         } else {
             self.message_key()
         };
-        crate::diagnostics::text::message_or_key_text(message, key, &self.message_args)
+        crate::diagnostics::text::message_or_key_text(message, &key, &self.message_args)
+    }
+
+    /// `formatted_text`, or "" with its internal error latched on `ast`'s
+    /// budget (`Ast::fail`), for a renderer whose program then publishes
+    /// nothing.
+    #[must_use]
+    pub fn formatted_text_or_fail(&self, ast: &Ast) -> String {
+        self.formatted_text().unwrap_or_else(|error| {
+            ast.fail(error.message().to_owned());
+            String::new()
+        })
     }
 
     // Go: ast/diagnostic.go:125 String
@@ -867,12 +884,12 @@ pub fn equal_diagnostics_no_related_info_after_path(d1: &Diagnostic, d2: &Diagno
 // PORT: a port diagnostic has its message, or `NIL_MESSAGE` for the Go nil
 // message, whose text and key are both "". Go `message.String()` is the
 // message text.
-fn get_diagnostic_message_identity(diagnostic: &Diagnostic) -> &str {
+fn get_diagnostic_message_identity(diagnostic: &Diagnostic) -> std::borrow::Cow<'_, str> {
     if !diagnostic.message_text().is_empty() {
-        return diagnostic.message_text();
+        return std::borrow::Cow::Borrowed(diagnostic.message_text());
     }
     if diagnostic.code() == -1 {
-        return diagnostic.message.text();
+        return std::borrow::Cow::Borrowed(diagnostic.message.text());
     }
     diagnostic.message_key()
 }
@@ -1037,7 +1054,7 @@ fn compare_diagnostics_after_path_by<'p, P: Fn(&Diagnostic) -> &'p str>(
     }
     // #4825
     c = ordering_to_int(
-        get_diagnostic_message_identity(d1).cmp(get_diagnostic_message_identity(d2)),
+        get_diagnostic_message_identity(d1).cmp(&get_diagnostic_message_identity(d2)),
     );
     if c != 0 {
         return c;

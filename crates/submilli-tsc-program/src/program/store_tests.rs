@@ -30,9 +30,9 @@ fn program_of_files(files: &[(&str, &str)]) -> crate::frontend::compiler::Progra
         ),
     )
     .unwrap();
-    let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-        &config.to_string_lossy(),
-    ))
+    let program = crate::program::load_input(
+        crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()).unwrap(),
+    )
     .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
     let _ = std::fs::remove_dir_all(&dir);
     program
@@ -210,8 +210,8 @@ fn a_parse_after_the_publish_takes_the_next_id() {
     assert_eq!(unpublished_file_ids(ast), 1..2);
     assert_eq!(first_name(ast, root_of(&program)).text(ast), "x");
     assert_eq!(
-        publish_file_stores(ast, Vec::new()).unwrap_err(),
-        "an Ast publishes once"
+        publish_file_stores(ast, Vec::new()).unwrap_err().message(),
+        "publish_file_stores: an Ast publishes once"
     );
     assert_eq!(first_name(ast, root_of(&program)).text(ast), "x");
 
@@ -219,7 +219,9 @@ fn a_parse_after_the_publish_takes_the_next_id() {
     new_file_store(&unpublished, "/a.ts", "");
     let error = publish_file_stores(&unpublished, Vec::new()).unwrap_err();
     assert!(
-        error.starts_with("a publish needs one LoadedFile per store"),
+        error
+            .message()
+            .starts_with("publish_file_stores: a publish needs one LoadedFile per store"),
         "{error}"
     );
     assert_eq!(

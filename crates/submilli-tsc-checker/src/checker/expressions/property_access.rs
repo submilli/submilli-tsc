@@ -1116,9 +1116,9 @@ mod tests {
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &config.to_string_lossy(),
-        ))
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()).unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let ast = program.ast();
@@ -1225,9 +1225,9 @@ module.exports.k = k;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &config.to_string_lossy(),
-        ))
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()).unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let ast = program.ast();
@@ -1346,9 +1346,9 @@ module.exports.k = k;
         )
         .unwrap();
         let config = dir.join("tsconfig.json");
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &config.to_string_lossy(),
-        ))
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()).unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
         let _ = std::fs::remove_dir_all(&dir);
         let ast = program.ast();

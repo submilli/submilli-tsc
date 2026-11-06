@@ -99,7 +99,10 @@ impl<'a> SlotsBuilder<'a> {
         });
         *slots.entry(file).or_insert_with(|| {
             self.other_files.push(file);
-            order.len() + self.other_files.len() - 1
+            order
+                .len()
+                .saturating_add(self.other_files.len())
+                .saturating_sub(1)
         })
     }
 }
@@ -313,10 +316,9 @@ fn with_file_options_and_meta<R>(
     file: Node,
     f: impl FnOnce(&CompilerOptions, &SourceFileMetaData) -> R,
 ) -> R {
-    static MISSING: std::sync::LazyLock<SourceFileMetaData> =
-        std::sync::LazyLock::new(SourceFileMetaData::default);
+    let missing = SourceFileMetaData::default();
     let path = &source_file_info(program.ast(), file).path;
-    let meta = file_meta_by_path(program, path).map_or(&*MISSING, |meta| &meta.meta_data);
+    let meta = file_meta_by_path(program, path).map_or(&missing, |meta| &meta.meta_data);
     f(program.options(), meta)
 }
 
@@ -332,16 +334,26 @@ fn file_meta_by_path<'p>(program: &'p Program, path: &str) -> Option<&'p FilePro
 /// Go `compiler.NewProgram` for `input` on the OS file system (tests): the
 /// program options of `input` with a cached compiler host on the process's
 /// current directory.
-pub fn load_input(input: crate::frontend::compiler::ProgramInput) -> Result<Program, String> {
+///
+/// # Errors
+///
+/// `Program::load`'s, and the OS's when it gives no current directory.
+pub fn load_input(
+    input: crate::frontend::compiler::ProgramInput,
+) -> Result<Program, InternalError> {
     publish::load_input(input, false)
 }
 
 /// `load_input`, and checks the program's include processor diagnostics
-/// against the frontend's when they are built (a panic otherwise). A debug
-/// build checks every program so.
+/// against the frontend's when they are built (an internal error, latched,
+/// otherwise). A debug build checks every program so.
+///
+/// # Errors
+///
+/// `load_input`'s.
 pub fn load_input_checked(
     input: crate::frontend::compiler::ProgramInput,
-) -> Result<Program, String> {
+) -> Result<Program, InternalError> {
     publish::load_input(input, true)
 }
 
@@ -401,7 +413,12 @@ pub fn get_resolved_module_from_module_specifier(
 ) -> Option<ResolvedModule> {
     let ast = program.ast();
     if !is_string_literal_like(ast, module_specifier) {
-        panic!("moduleSpecifier must be a StringLiteralLike");
+        // Go panics: the checker passes the specifier of an import.
+        ast.fail(
+            "program::get_resolved_module_from_module_specifier: moduleSpecifier must be a \
+             StringLiteralLike",
+        );
+        return None;
     }
     let mode = get_mode_for_usage_location(program, file, module_specifier);
     get_resolved_module(program, file, module_specifier.text(ast), mode).cloned()
@@ -418,13 +435,13 @@ pub fn get_source_file_meta_data(program: &Program, path: &str) -> SourceFileMet
 pub fn get_emit_module_format_of_file(program: &Program, source_file: Node) -> ModuleKind {
     // PORT: Go `sourceFile.FileName()` dereferences a nil file, for example
     // the context file of a node builder with no enclosing declaration
-    // (checker/nodebuilderimpl.go:687). The port's file info of nil has no
-    // name.
+    // (checker/nodebuilderimpl.go:687): an internal error, latched, and the
+    // format of no file.
     if source_file.is_nil() {
-        // Go calls `(*SourceFile).FileName` through the `HasFileName` method
-        // table (not inlined), which loads `parseOptions.FileName` (offset
-        // 0x50) first: addr=0x50 (ast.go:2629).
-        crate::core::go_nil_dereference_at(0x50);
+        program
+            .ast()
+            .fail("program::get_emit_module_format_of_file: a nil source file");
+        return ModuleKind::NONE;
     }
     let info = source_file_info(program.ast(), source_file);
     with_file_options_and_meta(program, source_file, |_, meta| {
@@ -528,17 +545,21 @@ pub fn get_source_file_by_path(program: &Program, path: &str) -> Node {
 // same file. The checker asks again on each alias and default-import check.
 pub fn get_source_file_for_resolved_module(program: &Program, resolved: &ResolvedModule) -> Node {
     let file_name = resolved.resolved_file_name.as_str();
-    if let Some(&file) = program.resolved_module_files.borrow().get(file_name) {
+    if let Some(file) = program
+        .resolved_module_files
+        .read(|files| files.get(file_name).copied())
+        .flatten()
+    {
         return file;
     }
     // PORT: Go `getSourceFileWithRedirect` (program.go:2115) also tries
     // the parse file redirect of the name, a project reference's file;
     // DEL-012 deleted project references.
     let file = get_source_file_by_path(program, resolved.resolved_path.as_str());
-    program
+    // A memo: a borrowed table keeps nothing, and the answer is the same.
+    let _ = program
         .resolved_module_files
-        .borrow_mut()
-        .insert(file_name.to_string(), file);
+        .write(|files| files.insert(file_name.to_string(), file));
     file
 }
 
@@ -589,7 +610,23 @@ fn packages_map(program: &Program) -> FxHashMap<String, bool> {
 pub const COMPILE_STACK_BYTES: usize = 1 << 30;
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod binder_tests;
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod store_tests;

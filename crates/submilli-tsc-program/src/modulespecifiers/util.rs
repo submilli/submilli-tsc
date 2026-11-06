@@ -54,8 +54,8 @@ struct RegexPatternCacheKey {
 /// The compiled patterns of `is_excluded_by_regex`. A checker owns one
 /// (`CheckerShape::regex_pattern_cache`).
 // PORT: Go guards a process-wide map with a sync.RWMutex; one checker runs on
-// one thread, so this is a `RefCell`, and a panic while it is borrowed (an
-// unported regexp feature) ends the borrow.
+// one thread, so this is a `RefCell`. A lent cache (`crate::cells`) reads as
+// a miss and keeps nothing.
 #[derive(Default)]
 pub struct RegexPatternCache {
     patterns: RefCell<FxHashMap<RegexPatternCacheKey, Option<Rc<regexp::Regexp>>>>,
@@ -64,7 +64,7 @@ pub struct RegexPatternCache {
 /// The number of patterns that `cache` holds, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn cached_pattern_count(cache: &RegexPatternCache) -> usize {
-    cache.patterns.borrow().len()
+    cache.patterns.read(FxHashMap::len).unwrap_or_default()
 }
 
 // Go: modulespecifiers/util.go:47 IsExcludedByRegex
@@ -90,22 +90,26 @@ fn string_to_regex(cache: &RegexPatternCache, pattern: &str) -> Option<Rc<regexp
     let mut case_insensitive = false;
 
     let pb = pattern.as_bytes();
-    if pb.len() > 2 && pb[0] == b'/' {
+    if pb.len() > 2 && pb.first() == Some(&b'/') {
         // PORT: Go's strings.LastIndex returns -1 when there is no match;
         // pattern[0] is '/', so there is always one.
         let last_slash = pattern.rfind('/').unwrap_or(0);
         if last_slash > 0 {
-            let mut has_unescaped_middle_slash = false;
-            for i in 1..last_slash {
-                if pb[i] == b'/' && (i == 0 || pb[i - 1] != b'\\') {
-                    has_unescaped_middle_slash = true;
-                    break;
-                }
-            }
+            // A `/` at 1..last_slash with no `\\` before it (the byte before
+            // index 1 is the leading `/`).
+            let head = pb.get(..last_slash).unwrap_or_default();
+            let has_unescaped_middle_slash = head
+                .iter()
+                .zip(head.iter().skip(1))
+                .any(|(&before, &byte)| byte == b'/' && before != b'\\');
 
-            if !has_unescaped_middle_slash {
-                let flags = &pattern[last_slash + 1..];
-                pattern = &pattern[1..last_slash];
+            if !has_unescaped_middle_slash
+                && let (Some(flags), Some(body)) = (
+                    pattern.get(last_slash.saturating_add(1)..),
+                    pattern.get(1..last_slash),
+                )
+            {
+                pattern = body;
 
                 for flag in flags.chars() {
                     if flag == 'i' {
@@ -120,15 +124,19 @@ fn string_to_regex(cache: &RegexPatternCache, pattern: &str) -> Option<Rc<regexp
         case_insensitive,
     };
 
-    let mut cache = cache.patterns.borrow_mut();
-
-    if let Some(re) = cache.get(&key) {
-        return re.clone();
+    if let Some(re) = cache
+        .patterns
+        .read(|cache| cache.get(&key).cloned())
+        .flatten()
+    {
+        return re;
     }
 
-    if cache.len() > 1000 {
-        cache.clear();
-    }
+    let _ = cache.patterns.write(|cache| {
+        if cache.len() > 1000 {
+            cache.clear();
+        }
+    });
 
     let compile_pattern = if case_insensitive {
         format!("(?i:{pattern})")
@@ -136,17 +144,11 @@ fn string_to_regex(cache: &RegexPatternCache, pattern: &str) -> Option<Rc<regexp
         pattern.to_string()
     };
 
-    match regexp::compile_exported(&compile_pattern) {
-        Err(_) => {
-            cache.insert(key, None);
-            None
-        }
-        Ok(compiled) => {
-            let compiled = Rc::new(compiled);
-            cache.insert(key, Some(compiled.clone()));
-            Some(compiled)
-        }
-    }
+    let compiled = regexp::compile_exported(&compile_pattern).ok().map(Rc::new);
+    let _ = cache
+        .patterns
+        .write(|cache| cache.insert(key, compiled.clone()));
+    compiled
 }
 
 // Go: modulespecifiers/util.go:136 ensurePathIsNonModuleName (at 673a5f17d713;
@@ -166,8 +168,11 @@ pub fn get_js_extension_for_declaration_file_extension(ext: &str) -> String {
         tspath::EXTENSION_DTS => tspath::EXTENSION_JS.to_string(),
         tspath::EXTENSION_DMTS => tspath::EXTENSION_MJS.to_string(),
         tspath::EXTENSION_DCTS => tspath::EXTENSION_CJS.to_string(),
-        // .d.json.ts and the like
-        _ => ext[".d".len()..ext.len() - tspath::EXTENSION_TS.len()].to_string(),
+        // .d.json.ts and the like (Go slices out of range on a shorter one).
+        _ => ext
+            .get(".d".len()..ext.len().saturating_sub(tspath::EXTENSION_TS.len()))
+            .unwrap_or_default()
+            .to_string(),
     }
 }
 
@@ -187,7 +192,7 @@ pub fn try_get_real_file_name_for_non_js_declaration_file_name(file_name: &str) 
     // PORT: Go slices from LastIndex, which is -1 (whole string) when there
     // is no dot. A ".d." is present, so there is always a dot.
     let last_dot_index = no_extension.rfind('.').unwrap_or(0);
-    let ext = &no_extension[last_dot_index..];
+    let ext = no_extension.get(last_dot_index..).unwrap_or_default();
     let before = no_extension
         .split_once(".d.")
         .map_or(no_extension, |(before, _)| before);
@@ -199,26 +204,19 @@ pub(crate) fn get_js_extension_for_file(
     file_name: &str,
     options: &CompilerOptions,
 ) -> &'static str {
-    let result = deps::try_get_js_extension_for_file(file_name);
-    if result.is_empty() {
-        panic!(
-            "Extension {} is unsupported:: FileName:: {}",
-            extension_from_path(file_name),
-            file_name
-        );
-    }
-    result
+    // Go panics on an unsupported extension ("Extension .. is unsupported",
+    // through `extensionFromPath`). The callers in `process_ending` pass a
+    // name whose extension `remove_file_extension` knows (it returns before
+    // for another), and the one in `try_get_module_name_from_exports_or_imports`
+    // the result of `get_output_declaration_file_name_worker`, which ends in
+    // `.d.ts`, `.d.mts` or `.d.cts`; `try_get_js_extension_for_file` maps each
+    // of them, so the empty extension it gives for another is not reached.
+    deps::try_get_js_extension_for_file(file_name)
 }
 
 // Go: modulespecifiers/util.go:176 extensionFromPath
-/// Gets the extension from a path. Path must have a valid extension.
-fn extension_from_path(path: &str) -> &'static str {
-    let ext = tspath::try_get_extension_from_path(path);
-    if ext.is_empty() {
-        panic!("File {path} has unknown extension.");
-    }
-    ext
-}
+// PORT: only `getJSExtensionForFile`'s panic message read it; it went with
+// that panic (SAF-006).
 
 // Go: modulespecifiers/util.go:184 tryGetAnyFileFromPath
 pub(crate) fn try_get_any_file_from_path(
@@ -322,7 +320,7 @@ pub(crate) fn index_of(endings: &[ModuleSpecifierEnding], value: ModuleSpecifier
     endings
         .iter()
         .position(|e| *e == value)
-        .map_or(-1, |i| i as isize)
+        .map_or(-1, |i| isize::try_from(i).unwrap_or(isize::MAX))
 }
 
 // Go: modulespecifiers/util.go:260 replaceFirstStar
@@ -370,12 +368,20 @@ pub fn get_node_module_path_parts(full_path: &str) -> Option<NodeModulePathParts
     let mut state = BeforeNodeModules;
 
     let bytes = full_path.as_bytes();
+    // `part_start` is 0 or the offset of a `/` (`index_after`), in the text.
+    let rest_at = |start: isize| {
+        usize::try_from(start)
+            .ok()
+            .and_then(|start| full_path.get(start..))
+            .unwrap_or_default()
+    };
     while part_end >= 0 {
         part_start = part_end;
-        part_end = deps::index_after(full_path, "/", (part_start + 1) as usize);
+        let after_start = usize::try_from(part_start.saturating_add(1)).unwrap_or(usize::MAX);
+        part_end = deps::index_after(full_path, "/", after_start);
         match state {
             BeforeNodeModules => {
-                if full_path[part_start as usize..].starts_with("/node_modules/") {
+                if rest_at(part_start).starts_with("/node_modules/") {
                     top_level_node_modules_index = part_start;
                     top_level_package_name_index = part_end;
                     state = NodeModules;
@@ -384,10 +390,10 @@ pub fn get_node_module_path_parts(full_path: &str) -> Option<NodeModulePathParts
             NodeModules | Scope => {
                 // Go N' util.go:300-303: a path that ends in `/node_modules/`
                 // has no package name.
-                if state == NodeModules && (part_start + 1) as usize >= bytes.len() {
+                if state == NodeModules && after_start >= bytes.len() {
                     return None;
                 }
-                if state == NodeModules && bytes[(part_start + 1) as usize] == b'@' {
+                if state == NodeModules && bytes.get(after_start) == Some(&b'@') {
                     state = Scope;
                 } else {
                     package_root_index = part_end;
@@ -395,7 +401,7 @@ pub fn get_node_module_path_parts(full_path: &str) -> Option<NodeModulePathParts
                 }
             }
             PackageContent => {
-                if full_path[part_start as usize..].starts_with("/node_modules/") {
+                if rest_at(part_start).starts_with("/node_modules/") {
                     state = NodeModules;
                 } else {
                     state = PackageContent;
@@ -468,25 +474,28 @@ pub fn get_package_name_from_directory(file_or_directory_path: &str) -> String {
         return String::new();
     };
 
-    let basename = &file_or_directory_path[idx + "/node_modules/".len()..];
-    // PORT: Go indexes basename[0] and panics on an empty basename.
-    if basename.as_bytes()[0] == b'.' {
+    let basename = file_or_directory_path
+        .get(idx.saturating_add("/node_modules/".len())..)
+        .unwrap_or_default();
+    // PORT: Go indexes basename[0] and panics on an empty basename (a path
+    // that ends in "/node_modules/"); an empty basename gives "" here.
+    if basename.starts_with('.') {
         return String::new();
     }
 
-    let Some(next_slash) = basename.find('/') else {
+    let Some((scope_or_name, after_slash)) = basename.split_once('/') else {
         return basename.to_string();
     };
 
-    if basename.as_bytes()[0] != b'@' || next_slash == basename.len() - 1 {
-        return basename[..next_slash].to_string();
+    if !basename.starts_with('@') || after_slash.is_empty() {
+        return scope_or_name.to_string();
     }
 
-    let Some(second_slash) = basename[next_slash + 1..].find('/') else {
+    let Some((name, _)) = after_slash.split_once('/') else {
         return basename.to_string();
     };
 
-    basename[..next_slash + 1 + second_slash].to_string()
+    format!("{scope_or_name}/{name}")
 }
 
 // Go: modulespecifiers/util.go:410 ProcessEntrypointEnding
@@ -494,6 +503,14 @@ pub fn get_package_name_from_directory(file_or_directory_path: &str) -> String {
 // language service auto-import code produces.
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -534,7 +551,11 @@ mod tests {
             ),
         ] {
             let parts = get_node_module_path_parts(path).unwrap();
-            assert_eq!(&path[..parts.package_root_index as usize], root, "{path}");
+            assert_eq!(
+                &path[..usize::try_from(parts.package_root_index).unwrap()],
+                root,
+                "{path}"
+            );
         }
         for path in [
             "/workspace/node_modules/pkg",
@@ -566,6 +587,14 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod regex_cache_tests {
     use super::*;
     use crate::modulespecifiers as ms;

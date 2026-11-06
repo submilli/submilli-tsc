@@ -31,7 +31,7 @@ pub struct IncludeProcessor {
         RefCell<FxHashMap<*const FileIncludeReason, Option<Diagnostic>>>,
     pub(crate) redirect_and_file_format: RefCell<FxHashMap<Path, Vec<Diagnostic>>>,
     // PORT: Go returns a shared `*ast.DiagnosticsCollection` that callers
-    // sort in place. Here callers borrow the `RefCell` mutably.
+    // sort in place. Here callers lend it mutably (`with_diagnostics`).
     pub(crate) computed_diagnostics: OnceCell<RefCell<DiagnosticsCollection>>,
     /// PORT: Go builds `computed_diagnostics` lazily, from
     /// `GetProgramDiagnostics` or `GetIncludeProcessorDiagnostics`. The port
@@ -108,14 +108,33 @@ pub struct IncludeReasonDiagnosticKey {
 
 impl IncludeProcessor {
     // Go: includeprocessor.go:37 (*includeProcessor).getDiagnostics
-    pub fn get_diagnostics(&self, ast: &Ast, p: &Program) -> &RefCell<DiagnosticsCollection> {
+    /// Runs `read` on the diagnostics collection, built at the first call.
+    /// `None`, with an internal error latched, when the collection is lent
+    /// already (no reader calls back into this).
+    pub fn with_diagnostics<R>(
+        &self,
+        ast: &Ast,
+        p: &Program,
+        read: impl FnOnce(&mut DiagnosticsCollection) -> R,
+    ) -> Option<R> {
+        let lent = self.get_diagnostics(ast, p).write(read);
+        if lent.is_none() {
+            ast.fail("IncludeProcessor::with_diagnostics: the collection is lent already");
+        }
+        lent
+    }
+
+    fn get_diagnostics(&self, ast: &Ast, p: &Program) -> &RefCell<DiagnosticsCollection> {
         self.computed_diagnostics.get_or_init(|| {
             let mut computed_diagnostics = DiagnosticsCollection::default();
-            for d in self
-                .processing_diagnostics
-                .iter()
-                .chain(self.late_processing_diagnostics.borrow().iter())
-            {
+            let late = self
+                .late_processing_diagnostics
+                .read(Vec::clone)
+                .unwrap_or_else(|| {
+                    ast.fail("IncludeProcessor::get_diagnostics: the late diagnostics are lent");
+                    Vec::new()
+                });
+            for d in self.processing_diagnostics.iter().chain(late.iter()) {
                 // An unstored diagnostic latched an internal error.
                 let _ = computed_diagnostics.add(ast, d.to_diagnostic(ast, p));
             }
@@ -192,24 +211,30 @@ impl IncludeProcessor {
     }
 
     // Go: includeprocessor.go:91 (*includeProcessor).getReferenceLocation
+    /// `None` where Go panics (`FileIncludeReason::get_referenced_location`,
+    /// which latches an internal error); nothing is kept for it.
     pub fn get_reference_location(
         &self,
         ast: &Ast,
         r: &FileIncludeReason,
         program: &Program,
-    ) -> Rc<ReferenceFileLocation> {
+    ) -> Option<Rc<ReferenceFileLocation>> {
         let key: *const FileIncludeReason = r;
-        if let Some(existing) = self.reason_to_reference_location.borrow().get(&key) {
-            return existing.clone();
+        if let Some(existing) = self
+            .reason_to_reference_location
+            .read(|cache| cache.get(&key).cloned())
+            .flatten()
+        {
+            return Some(existing);
         }
 
         // PORT: the borrow is released while the location is computed.
-        let loc = Rc::new(r.get_referenced_location(ast, program));
-        self.reason_to_reference_location
-            .borrow_mut()
-            .entry(key)
-            .or_insert(loc)
-            .clone()
+        let loc = Rc::new(r.get_referenced_location(ast, program)?);
+        Some(
+            self.reason_to_reference_location
+                .write(|cache| cache.entry(key).or_insert_with(|| loc.clone()).clone())
+                .unwrap_or(loc),
+        )
     }
 
     // Go: includeprocessor.go:116 (*includeProcessor).getRelatedInfo
@@ -220,17 +245,24 @@ impl IncludeProcessor {
         program: &Program,
     ) -> Option<Diagnostic> {
         let key: *const FileIncludeReason = r;
-        if let Some(existing) = self.include_reason_to_related_info.borrow().get(&key) {
-            return existing.clone();
+        if let Some(existing) = self
+            .include_reason_to_related_info
+            .read(|cache| cache.get(&key).cloned())
+            .flatten()
+        {
+            return existing;
         }
 
         // PORT: the borrow is released while the info is computed.
         let related_info = r.to_related_info(ast, program);
         self.include_reason_to_related_info
-            .borrow_mut()
-            .entry(key)
-            .or_insert(related_info)
-            .clone()
+            .write(|cache| {
+                cache
+                    .entry(key)
+                    .or_insert_with(|| related_info.clone())
+                    .clone()
+            })
+            .unwrap_or(related_info)
     }
 
     // Go: includeprocessor.go:125 (*includeProcessor).explainRedirectAndImpliedFormat
@@ -243,33 +275,52 @@ impl IncludeProcessor {
         file_path: &Path,
         to_file_name: impl Fn(&str) -> String,
     ) -> Vec<Diagnostic> {
-        if let Some(existing) = self.redirect_and_file_format.borrow().get(file_path) {
-            return existing.clone();
+        let ast = program.ast();
+        if let Some(existing) = self.cached_redirect_and_file_format(ast, file_path) {
+            return existing;
         }
         // Go built the collection before this call, so its lines are in
         // the cache.
         if self.diagnostics_read.get()
             && let Some(lines) = self
                 .collection_redirect_and_file_format
-                .borrow()
-                .get(file_path)
+                .read_or_fail(ast, |cache| cache.get(file_path).cloned())
         {
-            return self
-                .redirect_and_file_format
-                .borrow_mut()
-                .entry(file_path.clone())
-                .or_insert_with(|| lines.clone())
-                .clone();
+            return self.cache_redirect_and_file_format(ast, file_path, lines);
         }
         let Some(result) = self.redirect_and_implied_format(program, file_path, to_file_name)
         else {
             return Vec::new();
         };
+        self.cache_redirect_and_file_format(ast, file_path, result)
+    }
+
+    // PORT: these two tables keep the first lines of each file, and the
+    // `ExplainFiles` lines must be the collection's (absolute names) once Go
+    // built it: they are state, not caches, so a lent table latches an
+    // internal error (`CellAccess::*_or_fail`).
+
+    /// The lines of `file_path` in the `ExplainFiles` table.
+    fn cached_redirect_and_file_format(
+        &self,
+        ast: &Ast,
+        file_path: &Path,
+    ) -> Option<Vec<Diagnostic>> {
         self.redirect_and_file_format
-            .borrow_mut()
-            .entry(file_path.clone())
-            .or_insert(result)
-            .clone()
+            .read_or_fail(ast, |cache| cache.get(file_path).cloned())
+    }
+
+    /// Keeps `lines` for `file_path` in the `ExplainFiles` table unless it
+    /// has lines for it, and gives the kept ones.
+    fn cache_redirect_and_file_format(
+        &self,
+        ast: &Ast,
+        file_path: &Path,
+        lines: Vec<Diagnostic>,
+    ) -> Vec<Diagnostic> {
+        self.redirect_and_file_format.write_or_fail(ast, |cache| {
+            cache.entry(file_path.clone()).or_insert(lines).clone()
+        })
     }
 
     // Go: processingDiagnostic.go:107 the `explainRedirectAndImpliedFormat`
@@ -281,15 +332,15 @@ impl IncludeProcessor {
         program: &Program,
         file_path: &Path,
     ) -> Vec<Diagnostic> {
-        if let Some(existing) = self.redirect_and_file_format.borrow().get(file_path) {
-            return existing.clone();
+        let ast = program.ast();
+        if let Some(existing) = self.cached_redirect_and_file_format(ast, file_path) {
+            return existing;
         }
         if let Some(existing) = self
             .collection_redirect_and_file_format
-            .borrow()
-            .get(file_path)
+            .read_or_fail(ast, |cache| cache.get(file_path).cloned())
         {
-            return existing.clone();
+            return existing;
         }
         let Some(result) =
             self.redirect_and_implied_format(program, file_path, |file_name| file_name.to_string())
@@ -297,10 +348,9 @@ impl IncludeProcessor {
             return Vec::new();
         };
         self.collection_redirect_and_file_format
-            .borrow_mut()
-            .entry(file_path.clone())
-            .or_insert(result)
-            .clone()
+            .write_or_fail(ast, |cache| {
+                cache.entry(file_path.clone()).or_insert(result).clone()
+            })
     }
 
     // Go: includeprocessor.go:133-182, the body of
@@ -335,14 +385,19 @@ impl IncludeProcessor {
         // DEL-012 deleted project references.
 
         if let Some(redirects_file) = redirects_file {
-            // PORT: Go dereferences a nil target file and panics; so does this.
-            let target_file = program
-                .get_source_file_by_path(&redirects_file.target)
-                .expect("redirect target file is not in the program");
-            result.push(new_compiler_diagnostic(
-                diag::File_redirects_to_file_0,
-                args![to_file_name(target_file.file_name())],
-            ));
+            // PORT: Go dereferences a nil target file and panics: a redirect
+            // names a target the loader kept, so that latches an internal
+            // error and the line is left out.
+            match program.get_source_file_by_path(&redirects_file.target) {
+                Some(target_file) => result.push(new_compiler_diagnostic(
+                    diag::File_redirects_to_file_0,
+                    args![to_file_name(target_file.file_name())],
+                )),
+                None => program.ast().fail(
+                    "IncludeProcessor::redirect_and_implied_format: a redirect target is not in \
+                     the program",
+                ),
+            }
         }
 
         if let Some(source_file) = &source_file
@@ -393,6 +448,14 @@ impl IncludeProcessor {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use std::path::Path;
 

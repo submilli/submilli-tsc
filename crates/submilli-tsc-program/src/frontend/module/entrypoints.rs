@@ -76,6 +76,7 @@ impl DefaultResolver {
     ) -> Vec<Rc<ResolvedEntrypoint>> {
         let extensions = Extensions::TYPE_SCRIPT | Extensions::DECLARATION;
         let features = NodeResolutionFeatures::ALL;
+        self.begin_resolution();
         let mut state = ResolutionState {
             resolver: self,
             tracer: None,
@@ -100,8 +101,12 @@ impl DefaultResolver {
         } else {
             package_name.to_string()
         };
-        if let Some(info) = package_json.as_ref().filter(|p| p.exists()) {
-            let exports = &info.contents.as_ref().unwrap().fields.path_fields.exports;
+        if let Some(contents) = package_json
+            .as_ref()
+            .filter(|p| p.exists())
+            .and_then(|info| info.contents.as_ref())
+        {
+            let exports = &contents.fields.path_fields.exports;
             if exports.is_present() {
                 let entrypoints = state.load_entrypoints_from_export_map(
                     package_json,
@@ -112,9 +117,15 @@ impl DefaultResolver {
             }
         }
 
-        let package_json_entry = package_json
-            .as_ref()
-            .expect("invalid memory address or nil pointer dereference");
+        // Go dereferences a nil entry here: the callers pass the entry of a
+        // package directory.
+        let Some(package_json_entry) = package_json.as_ref() else {
+            state.fail(
+                "DefaultResolver::get_entrypoints_from_package_json_info: invalid memory address \
+                 or nil pointer dereference",
+            );
+            return Vec::new();
+        };
         let mut result: Vec<Rc<ResolvedEntrypoint>> = Vec::new();
         let main_resolution = state.load_node_module_from_directory_worker(
             extensions,
@@ -122,9 +133,13 @@ impl DefaultResolver {
             package_json,
         );
 
-        if is_resolved(&main_resolution) {
+        let main_path = main_resolution
+            .as_ref()
+            .filter(|resolved| !resolved.path.is_empty())
+            .map(|resolved| resolved.path.clone());
+        if let Some(main_path) = &main_path {
             result.push(self.create_resolved_entrypoint_handling_symlink(
-                &main_resolution.as_ref().unwrap().path,
+                main_path,
                 &source_package_name,
                 None,
                 None,
@@ -147,12 +162,8 @@ impl DefaultResolver {
             for file in &other_files {
                 // ts#64159 (resolver.go:2454): CaseSensitivity.CompareFilePaths,
                 // so dynamic names that differ only in case are two files.
-                if is_resolved(&main_resolution)
-                    && compare_rooted_text(
-                        file,
-                        &main_resolution.as_ref().unwrap().path,
-                        use_case_sensitive_file_names,
-                    ) == 0
+                if let Some(main_path) = &main_path
+                    && compare_rooted_text(file, main_path, use_case_sensitive_file_names) == 0
                 {
                     continue;
                 }
@@ -227,14 +238,19 @@ impl ResolutionState<'_> {
         package_name: &str,
         exports: &ExportsOrImports,
     ) -> Vec<Rc<ResolvedEntrypoint>> {
-        let package_json = package_json
-            .as_ref()
-            .expect("invalid memory address or nil pointer dereference");
+        // Go dereferences a nil entry here: the callers pass an entry.
+        let Some(package_json) = package_json.as_ref() else {
+            self.fail(
+                "ResolutionState::load_entrypoints_from_export_map: invalid memory address or nil \
+                 pointer dereference",
+            );
+            return Vec::new();
+        };
         let mut entrypoints: Vec<Rc<ResolvedEntrypoint>> = Vec::new();
 
         match exports.type_ {
             JSONValueType::ARRAY => {
-                for element in exports.as_array() {
+                for element in exports.as_array().unwrap_or_default() {
                     self.load_entrypoints_from_target_exports(
                         package_json,
                         package_name,
@@ -248,7 +264,7 @@ impl ResolutionState<'_> {
             }
             JSONValueType::OBJECT => {
                 if exports.is_subpaths() {
-                    for (subpath, export) in exports.as_object() {
+                    for (subpath, export) in exports.as_object().into_iter().flatten() {
                         self.load_entrypoints_from_target_exports(
                             package_json,
                             package_name,
@@ -292,7 +308,40 @@ impl ResolutionState<'_> {
     // `packageName`, `entrypoints`) are parameters. Go passes
     // `*collections.Set` pointers and clones a set before every change, so
     // passing set values gives the same sets.
+    /// The recursion follows the nesting of the export map: each level
+    /// counts against `Bound::ModuleResolutionDepth`, as the resolver's
+    /// (`load_module_from_target_export_or_import`); past it, and once the
+    /// program's budget holds a failure, the level adds no entrypoint.
+    #[allow(clippy::too_many_arguments)]
     fn load_entrypoints_from_target_exports(
+        &mut self,
+        package_json: &InfoCacheEntry,
+        package_name: &str,
+        entrypoints: &mut Vec<Rc<ResolvedEntrypoint>>,
+        subpath: &str,
+        include_conditions: Option<FxHashSet<String>>,
+        exclude_conditions: Option<FxHashSet<String>>,
+        exports: &ExportsOrImports,
+    ) {
+        let resolver = self.resolver;
+        let Some(depth) = resolver.enter_resolution_level() else {
+            return;
+        };
+        self.load_entrypoints_from_target_exports_level(
+            package_json,
+            package_name,
+            entrypoints,
+            subpath,
+            include_conditions,
+            exclude_conditions,
+            exports,
+        );
+        resolver.leave_resolution_level(depth);
+    }
+
+    /// One level of `load_entrypoints_from_target_exports`.
+    #[allow(clippy::too_many_arguments)]
+    fn load_entrypoints_from_target_exports_level(
         &mut self,
         package_json: &InfoCacheEntry,
         package_name: &str,
@@ -302,8 +351,10 @@ impl ResolutionState<'_> {
         mut exclude_conditions: Option<FxHashSet<String>>,
         exports: &ExportsOrImports,
     ) {
-        if exports.type_ == JSONValueType::STRING && exports.as_string().starts_with("./") {
-            let exports_string = exports.as_string();
+        if exports.type_ == JSONValueType::STRING
+            && let Some(exports_string) = exports.as_string()
+            && exports_string.starts_with("./")
+        {
             if exports_string.contains('*') {
                 if exports_string.find('*') != exports_string.rfind('*') {
                     return;
@@ -386,7 +437,9 @@ impl ResolutionState<'_> {
             } else {
                 let path_components =
                     crate::frontend::tspath::get_path_components(exports_string, "");
-                let parts_after_first = &path_components[2..];
+                // Go's `[2:]` of a path that starts with "./": its
+                // components are the root, ".", and the rest.
+                let parts_after_first = path_components.get(2..).unwrap_or_default();
                 if parts_after_first.iter().any(|p| p == "..")
                     || parts_after_first.iter().any(|p| p == ".")
                     || parts_after_first.iter().any(|p| p == "node_modules")
@@ -402,9 +455,9 @@ impl ResolutionState<'_> {
                     &resolved_target,
                     exports_string,
                 );
-                if is_resolved(&result) {
+                if let Some(result) = result.filter(|result| !result.path.is_empty()) {
                     entrypoints.push(self.resolver.create_resolved_entrypoint_handling_symlink(
-                        &result.as_ref().unwrap().path,
+                        &result.path,
                         &crate::frontend::tspath::resolve_path(package_name, &[subpath]),
                         include_conditions,
                         exclude_conditions.clone(),
@@ -417,7 +470,7 @@ impl ResolutionState<'_> {
                 }
             }
         } else if exports.type_ == JSONValueType::ARRAY {
-            for element in exports.as_array() {
+            for element in exports.as_array().unwrap_or_default() {
                 self.load_entrypoints_from_target_exports(
                     package_json,
                     package_name,
@@ -430,7 +483,7 @@ impl ResolutionState<'_> {
             }
         } else if exports.type_ == JSONValueType::OBJECT {
             let mut prev_conditions: Vec<String> = Vec::new();
-            for (condition, export) in exports.as_object() {
+            for (condition, export) in exports.as_object().into_iter().flatten() {
                 if exclude_conditions
                     .as_ref()
                     .is_some_and(|e| e.contains(condition))
@@ -446,20 +499,12 @@ impl ResolutionState<'_> {
                     // Go: newIncludeConditions = includeConditions.Clone()
                     new_include_conditions = include_conditions.clone();
                     // Go: excludeConditions = excludeConditions.Clone() (the value is already a copy)
-                    if new_include_conditions.is_none() {
-                        new_include_conditions = Some(FxHashSet::default());
-                    }
                     new_include_conditions
-                        .as_mut()
-                        .unwrap()
+                        .get_or_insert_with(FxHashSet::default)
                         .insert(condition.clone());
                     for prev_condition in &prev_conditions {
-                        if exclude_conditions.is_none() {
-                            exclude_conditions = Some(FxHashSet::default());
-                        }
                         exclude_conditions
-                            .as_mut()
-                            .unwrap()
+                            .get_or_insert_with(FxHashSet::default)
                             .insert(prev_condition.clone());
                     }
                 }
@@ -498,13 +543,11 @@ impl ResolutionState<'_> {
             trailing_slice,
             case_sensitive,
         ) {
-            return (
-                String::from_utf8_lossy(
-                    &file.as_bytes()[leading_slice.len()..file.len() - trailing_slice.len()],
-                )
-                .into_owned(),
-                true,
-            );
+            let star = file
+                .as_bytes()
+                .get(leading_slice.len()..file.len().saturating_sub(trailing_slice.len()))
+                .unwrap_or_default();
+            return (String::from_utf8_lossy(star).into_owned(), true);
         }
 
         let js_extension = try_get_js_extension_for_file(file);
@@ -516,14 +559,11 @@ impl ResolutionState<'_> {
                 trailing_slice,
                 case_sensitive,
             ) {
-                return (
-                    String::from_utf8_lossy(
-                        &swapped.as_bytes()
-                            [leading_slice.len()..swapped.len() - trailing_slice.len()],
-                    )
-                    .into_owned(),
-                    true,
-                );
+                let star = swapped
+                    .as_bytes()
+                    .get(leading_slice.len()..swapped.len().saturating_sub(trailing_slice.len()))
+                    .unwrap_or_default();
+                return (String::from_utf8_lossy(star).into_owned(), true);
             }
         }
 

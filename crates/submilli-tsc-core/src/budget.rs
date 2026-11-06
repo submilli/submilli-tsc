@@ -107,6 +107,42 @@ pub mod limits {
     /// for a node visit that a walk records in a map, 2,048 for a diagnostic
     /// object (D-072).
     pub const MAX_BIND_WORK: u64 = 1 << 30;
+    /// Nested levels of one module resolution
+    /// (`ResolutionState::load_module_from_target_export_or_import`): each
+    /// target of a package.json `exports` or `imports` entry that the
+    /// resolver enters, inside a condition, an array or the resolution of an
+    /// `imports` target that names another specifier, is one (SAF-006, I-014).
+    pub const MAX_MODULE_RESOLUTION_DEPTH: u64 = 256;
+    /// Bytes that the position conversions of one program walk from a line
+    /// start (`scanner_util`): the UTF-16 column of a position walks its line
+    /// up to it, and the end of a line walks the line (SAF-006, I-022).
+    pub const MAX_LINE_WALK: u64 = 1 << 30;
+    /// Resolutions that `imports` targets naming another specifier start
+    /// within one outermost module resolution
+    /// (`DefaultResolver::enter_nested_resolution`): the only place where a
+    /// resolution starts another, so a fan-out of such targets, which tries
+    /// 2^n resolutions, stops within a constant times one resolution's work
+    /// (SAF-006, D-076).
+    pub const MAX_NESTED_MODULE_RESOLUTIONS: u64 = 32;
+    /// Bytes of the names and paths that package.json `exports` and
+    /// `imports` targets and `paths` or `typesVersions` substitutions map a
+    /// specifier to within one outermost module resolution
+    /// (`ResolutionState::charge_name_bytes`): a pattern target puts the
+    /// subpath at each of its stars, so a target of many stars, or a chain of
+    /// them, made names that grew without bound; an array of targets makes,
+    /// normalizes and probes one for each; and each substitution loads the
+    /// package's directory, which tries every substitution again. Each name
+    /// also counts 256 bytes for the probes that follow it, which an empty
+    /// name costs too, and each load of a package's directory counts the
+    /// size of the `typesVersions` table it builds and scans again (SAF-006,
+    /// D-076, D-077).
+    pub const MAX_RESOLUTION_NAME_BYTES: u64 = 1 << 20;
+    /// Include reasons of one program that the loader copies to check a
+    /// file name's casing and that diagnostics explaining why a file is in
+    /// the program render (`Counter::IncludeReasonCopies`): each casing of a
+    /// file's name copies and explains every reason the file has, so n
+    /// casings made n diagnostics of n reasons each (SAF-006, D-076).
+    pub const MAX_INCLUDE_REASON_COPIES: u64 = 1 << 16;
 }
 
 /// A cap on a measured size or depth.
@@ -122,10 +158,13 @@ pub enum Bound {
     SyntaxVisitDepth,
     DynamicImportWalk,
     BindDepth,
+    ModuleResolutionDepth,
+    NestedModuleResolutions,
+    ResolutionNameBytes,
 }
 
 impl Bound {
-    pub const ALL: [Bound; 10] = [
+    pub const ALL: [Bound; 13] = [
         Bound::SyntaxHeight,
         Bound::TypeNodes,
         Bound::TypeDepth,
@@ -136,6 +175,9 @@ impl Bound {
         Bound::SyntaxVisitDepth,
         Bound::DynamicImportWalk,
         Bound::BindDepth,
+        Bound::ModuleResolutionDepth,
+        Bound::NestedModuleResolutions,
+        Bound::ResolutionNameBytes,
     ];
 
     /// The constant's name: the runtime's, or this compiler's for
@@ -153,6 +195,9 @@ impl Bound {
             Bound::SyntaxVisitDepth => "MAX_SYNTAX_VISIT_DEPTH",
             Bound::DynamicImportWalk => "MAX_DYNAMIC_IMPORT_WALK",
             Bound::BindDepth => "MAX_BIND_DEPTH",
+            Bound::ModuleResolutionDepth => "MAX_MODULE_RESOLUTION_DEPTH",
+            Bound::NestedModuleResolutions => "MAX_NESTED_MODULE_RESOLUTIONS",
+            Bound::ResolutionNameBytes => "MAX_RESOLUTION_NAME_BYTES",
         }
     }
 
@@ -170,6 +215,9 @@ impl Bound {
             Bound::SyntaxVisitDepth => limits::MAX_SYNTAX_VISIT_DEPTH,
             Bound::DynamicImportWalk => limits::MAX_DYNAMIC_IMPORT_WALK,
             Bound::BindDepth => limits::MAX_BIND_DEPTH,
+            Bound::ModuleResolutionDepth => limits::MAX_MODULE_RESOLUTION_DEPTH,
+            Bound::NestedModuleResolutions => limits::MAX_NESTED_MODULE_RESOLUTIONS,
+            Bound::ResolutionNameBytes => limits::MAX_RESOLUTION_NAME_BYTES,
         }
     }
 
@@ -204,6 +252,18 @@ impl Bound {
             ),
             Bound::BindDepth => format!(
                 "syntax nests deeper than the compiler's limit of {max} levels for declaring names"
+            ),
+            Bound::ModuleResolutionDepth => format!(
+                "resolving a module nests deeper than the compiler's limit of {max} package.json \
+                 targets"
+            ),
+            Bound::NestedModuleResolutions => format!(
+                "resolving one module through package.json `imports` targets that name other \
+                 specifiers starts more than the compiler limit of {max} resolutions"
+            ),
+            Bound::ResolutionNameBytes => format!(
+                "resolving one module through package.json targets and substitutions makes \
+                 names of more than the compiler limit of {max} bytes, counting 256 for each name"
             ),
         }
     }
@@ -258,6 +318,26 @@ impl Bound {
                 "split long chains (`a.b.c...`, `f()()...`, `a[0][0]...`, `T[][]...`) and \
                  deeply nested code into intermediate declarations",
             ],
+            Bound::ModuleResolutionDepth => &[
+                "each condition, array and `imports` target of a package.json `exports` or \
+                 `imports` entry that a resolution enters adds a level; an `imports` target \
+                 that names another `#` specifier resolves that one too, so a cycle of them \
+                 never ends: make each target a path",
+            ],
+            Bound::NestedModuleResolutions => &[
+                "an `imports` target that names another `#` specifier resolves that one too, \
+                 and an array of such targets resolves each of them; map each specifier to \
+                 a path, or to fewer specifiers",
+            ],
+            Bound::ResolutionNameBytes => &[
+                "a pattern target puts the matched part of the specifier at each of its `*`, \
+                 an array of targets makes a name for each, and a target that names another \
+                 specifier passes the result on; each `paths` or `typesVersions` substitution \
+                 tries every substitution of the package again, and each name, even an empty \
+                 one, counts 256 bytes for the files it looks up; each load of a package's \
+                 directory reads its whole `typesVersions` table again; use one `*` a target, \
+                 short arrays of targets and substitutions, and small `typesVersions` tables",
+            ],
         };
         help.iter().map(|line| (*line).to_string()).collect()
     }
@@ -268,18 +348,27 @@ impl Bound {
 pub enum Counter {
     TypeWork,
     BindWork,
+    LineWalk,
+    IncludeReasonCopies,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 2] = [Counter::TypeWork, Counter::BindWork];
+    pub const ALL: [Counter; 4] = [
+        Counter::TypeWork,
+        Counter::BindWork,
+        Counter::LineWalk,
+        Counter::IncludeReasonCopies,
+    ];
 
     /// The constant's name: the runtime's, or this compiler's for
-    /// `BindWork`.
+    /// `BindWork`, `LineWalk` and `IncludeReasonCopies`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Counter::TypeWork => "MAX_TYPE_WORK",
             Counter::BindWork => "MAX_BIND_WORK",
+            Counter::LineWalk => "MAX_LINE_WALK",
+            Counter::IncludeReasonCopies => "MAX_INCLUDE_REASON_COPIES",
         }
     }
 
@@ -289,6 +378,8 @@ impl Counter {
         match self {
             Counter::TypeWork => limits::MAX_TYPE_WORK,
             Counter::BindWork => limits::MAX_BIND_WORK,
+            Counter::LineWalk => limits::MAX_LINE_WALK,
+            Counter::IncludeReasonCopies => limits::MAX_INCLUDE_REASON_COPIES,
         }
     }
 
@@ -302,6 +393,14 @@ impl Counter {
             Counter::BindWork => {
                 format!("declaring names takes more than the compiler limit of {max} steps")
             }
+            Counter::IncludeReasonCopies => format!(
+                "explaining why files are in the program copies more than the compiler limit of \
+                 {max} reasons a file is included"
+            ),
+            Counter::LineWalk => format!(
+                "locating diagnostics reads more than the compiler limit of {max} bytes of their \
+                 lines"
+            ),
         }
     }
 
@@ -329,6 +428,19 @@ impl Counter {
                  declared many times, into intermediate declarations, functions or lookup tables"
                     .into(),
             ],
+            Counter::IncludeReasonCopies => vec![
+                "each file name that differs from another only in casing is reported with every \
+                 import or reference that includes the file, so many casings of one name report \
+                 each other many times"
+                    .into(),
+                "write each file name with one casing".into(),
+            ],
+            Counter::LineWalk => vec![
+                "the column of each diagnostic is counted from the start of its line, so many \
+                 diagnostics on one long line read that line many times"
+                    .into(),
+                "break long lines, or fix the errors that repeat on one".into(),
+            ],
         }
     }
 }
@@ -347,8 +459,13 @@ pub struct Limits {
     syntax_visit_depth: u64,
     dynamic_import_walk: u64,
     bind_depth: u64,
+    module_resolution_depth: u64,
+    nested_module_resolutions: u64,
+    resolution_name_bytes: u64,
     type_work: u64,
     bind_work: u64,
+    line_walk: u64,
+    include_reason_copies: u64,
 }
 
 impl Default for Limits {
@@ -370,8 +487,13 @@ impl Limits {
         syntax_visit_depth: Bound::SyntaxVisitDepth.maximum(),
         dynamic_import_walk: Bound::DynamicImportWalk.maximum(),
         bind_depth: Bound::BindDepth.maximum(),
+        module_resolution_depth: Bound::ModuleResolutionDepth.maximum(),
+        nested_module_resolutions: Bound::NestedModuleResolutions.maximum(),
+        resolution_name_bytes: Bound::ResolutionNameBytes.maximum(),
         type_work: Counter::TypeWork.maximum(),
         bind_work: Counter::BindWork.maximum(),
+        line_walk: Counter::LineWalk.maximum(),
+        include_reason_copies: Counter::IncludeReasonCopies.maximum(),
     };
 
     /// These limits with `bound` at most `max`. A limit is only ever
@@ -404,6 +526,9 @@ impl Limits {
             Bound::SyntaxVisitDepth => self.syntax_visit_depth,
             Bound::DynamicImportWalk => self.dynamic_import_walk,
             Bound::BindDepth => self.bind_depth,
+            Bound::ModuleResolutionDepth => self.module_resolution_depth,
+            Bound::NestedModuleResolutions => self.nested_module_resolutions,
+            Bound::ResolutionNameBytes => self.resolution_name_bytes,
         }
     }
 
@@ -412,6 +537,8 @@ impl Limits {
         match counter {
             Counter::TypeWork => self.type_work,
             Counter::BindWork => self.bind_work,
+            Counter::LineWalk => self.line_walk,
+            Counter::IncludeReasonCopies => self.include_reason_copies,
         }
     }
 
@@ -427,6 +554,9 @@ impl Limits {
             Bound::SyntaxVisitDepth => &mut self.syntax_visit_depth,
             Bound::DynamicImportWalk => &mut self.dynamic_import_walk,
             Bound::BindDepth => &mut self.bind_depth,
+            Bound::ModuleResolutionDepth => &mut self.module_resolution_depth,
+            Bound::NestedModuleResolutions => &mut self.nested_module_resolutions,
+            Bound::ResolutionNameBytes => &mut self.resolution_name_bytes,
         }
     }
 
@@ -434,6 +564,8 @@ impl Limits {
         match counter {
             Counter::TypeWork => &mut self.type_work,
             Counter::BindWork => &mut self.bind_work,
+            Counter::LineWalk => &mut self.line_walk,
+            Counter::IncludeReasonCopies => &mut self.include_reason_copies,
         }
     }
 }
@@ -445,6 +577,8 @@ pub struct Budget {
     limits: Limits,
     type_work_spent: Cell<u64>,
     bind_work_spent: Cell<u64>,
+    line_walk_spent: Cell<u64>,
+    include_reason_copies_spent: Cell<u64>,
     failure: OnceCell<Fatal>,
 }
 
@@ -567,6 +701,8 @@ impl Budget {
         match counter {
             Counter::TypeWork => &self.type_work_spent,
             Counter::BindWork => &self.bind_work_spent,
+            Counter::LineWalk => &self.line_walk_spent,
+            Counter::IncludeReasonCopies => &self.include_reason_copies_spent,
         }
     }
 

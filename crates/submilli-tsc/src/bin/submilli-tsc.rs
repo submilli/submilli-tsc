@@ -366,9 +366,9 @@ fn write_json(ast: &Ast, diagnostics: &[Diagnostic], format_options: &Formatting
         out.push(',');
         push_location(ast, &mut out, diagnostic, format_options);
         out.push_str(",\"message\":");
-        push_json_string(&mut out, &diagnostic.formatted_text());
+        push_json_string(&mut out, &diagnostic.formatted_text_or_fail(ast));
         out.push_str(",\"chain\":[");
-        for (chain_index, text) in flattened_chain(diagnostic).iter().enumerate() {
+        for (chain_index, text) in flattened_chain(ast, diagnostic).iter().enumerate() {
             if chain_index > 0 {
                 out.push(',');
             }
@@ -382,7 +382,7 @@ fn write_json(ast: &Ast, diagnostics: &[Diagnostic], format_options: &Formatting
             out.push('{');
             push_location(ast, &mut out, related, format_options);
             out.push_str(",\"message\":");
-            push_json_string(&mut out, &related.formatted_text());
+            push_json_string(&mut out, &related.formatted_text_or_fail(ast));
             out.push('}');
         }
         out.push_str("]}");
@@ -391,15 +391,13 @@ fn write_json(ast: &Ast, diagnostics: &[Diagnostic], format_options: &Formatting
     out
 }
 
-/// The JSON severity of `category`. A program gives only the four named
-/// categories; another value prints as its number.
+/// The JSON severity of `category`.
 fn severity(category: Category) -> String {
     match category {
         Category::Error => "error".to_string(),
         Category::Warning => "warning".to_string(),
         Category::Suggestion => "suggestion".to_string(),
         Category::Message => "message".to_string(),
-        Category(other) => format!("category {other}"),
     }
 }
 
@@ -433,12 +431,12 @@ fn push_location(
 
 /// The message chain of `diagnostic`, depth first, as Go's
 /// `flattenDiagnosticMessageChain` visits it, without the indentation.
-fn flattened_chain(diagnostic: &Diagnostic) -> Vec<String> {
+fn flattened_chain(ast: &Ast, diagnostic: &Diagnostic) -> Vec<String> {
     let mut texts = Vec::new();
     // An explicit stack: a chain can be as deep as the relation that made it.
     let mut stack: Vec<&Diagnostic> = diagnostic.message_chain().iter().rev().collect();
     while let Some(entry) = stack.pop() {
-        texts.push(entry.formatted_text());
+        texts.push(entry.formatted_text_or_fail(ast));
         stack.extend(entry.message_chain().iter().rev());
     }
     texts

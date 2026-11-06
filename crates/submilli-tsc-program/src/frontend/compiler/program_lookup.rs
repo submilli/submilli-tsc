@@ -147,7 +147,7 @@ impl Program {
                         "   {}\n",
                         reason
                             .to_diagnostic(ast, self, true, current_directory)
-                            .formatted_text()
+                            .formatted_text_or_fail(ast)
                     );
                     let _ = w.write_all(line.as_bytes());
                 }
@@ -157,7 +157,8 @@ impl Program {
                 .include_processor
                 .explain_redirect_and_implied_format(self, &file.path(), to_relative_file_name)
             {
-                let _ = w.write_all(format!("   {}\n", diag.formatted_text()).as_bytes());
+                let _ =
+                    w.write_all(format!("   {}\n", diag.formatted_text_or_fail(ast)).as_bytes());
             }
         };
         let mut files_explained: i32 = 0;
@@ -172,13 +173,18 @@ impl Program {
         crate::gostd::slices::sort_func(&mut redirect_files, |a, b| a.index.cmp(&b.index) as i32);
 
         let files = self.get_source_files();
-        let mut source_file_index = 0;
+        let mut source_files = files.iter();
         let mut explain_source_files =
             |w: &mut dyn std::io::Write, files_explained: &mut i32, end_index: i32| {
                 while *files_explained < end_index {
-                    explain_file(w, &*files[source_file_index]);
-                    *files_explained += 1;
-                    source_file_index += 1;
+                    // Go indexes past the files there (a panic): the
+                    // redirect indices count the files before them.
+                    let Some(file) = source_files.next() else {
+                        ast.fail("Program::explain_files: a redirect index past the files");
+                        return;
+                    };
+                    explain_file(w, &**file);
+                    *files_explained = files_explained.saturating_add(1);
                 }
             };
 
@@ -186,14 +192,14 @@ impl Program {
             // Explain all sourceFiles till we reach this redirectFile index
             explain_source_files(w, &mut files_explained, redirect_file.index);
             explain_file(w, *redirect_file);
-            files_explained += 1;
+            files_explained = files_explained.saturating_add(1);
         }
 
         // Explain any remaining sourceFiles
         explain_source_files(
             w,
             &mut files_explained,
-            (files.len() + redirect_files.len()) as i32,
+            i32::try_from(files.len().saturating_add(redirect_files.len())).unwrap_or(i32::MAX),
         );
     }
 
@@ -294,11 +300,7 @@ impl Program {
     fn collect_package_names(&self, ast: &Ast) -> &PackageNamesInfo {
         self.package_names.get_value(|| {
             let mut package_names = PackageNamesInfo::default();
-            let resolver = self
-                .processed_files
-                .resolver
-                .as_ref()
-                .expect("program has a resolver");
+            let resolver = &self.processed_files.resolver;
             for file in &self.processed_files.files {
                 if self.is_source_file_default_library(file.path())
                     || self.is_source_file_from_external_library(file)
@@ -337,14 +339,9 @@ impl Program {
                                 // file name, so the walk began with a `DirectoryExists` of it).
                                 if let Some(package_scope) = resolver.get_package_scope_for_path(
                                     &get_directory_path(&resolved_module.resolved_file_name),
-                                ) && package_scope.exists()
+                                ) && let Some(contents) = package_scope.get_contents()
                                 {
-                                    let (scope_name, ok) = package_scope
-                                        .get_contents()
-                                        .expect("package scope exists")
-                                        .header_fields
-                                        .name
-                                        .get_value();
+                                    let (scope_name, ok) = contents.header_fields.name.get_value();
                                     if ok {
                                         name = scope_name;
                                     }
@@ -367,13 +364,8 @@ impl Program {
                                     && let Some(scope) = resolver.get_package_scope_for_path(
                                         &get_directory_path(&resolved_module.resolved_file_name),
                                     )
-                                    && scope.exists()
-                                    && !scope
-                                        .get_contents()
-                                        .expect("package scope exists")
-                                        .path_fields
-                                        .exports
-                                        .is_present()
+                                    && let Some(contents) = scope.get_contents()
+                                    && !contents.path_fields.exports.is_present()
                                 {
                                     package_names
                                         .deep_import_packages
@@ -420,11 +412,7 @@ impl Program {
     /// storing it in the program.
     // Go: program.go:2344 (the getValue callback)
     pub fn build_symlink_cache(&self) -> KnownSymlinks {
-        let resolver = self
-            .processed_files
-            .resolver
-            .as_ref()
-            .expect("program has a resolver");
+        let resolver = &self.processed_files.resolver;
         self.symlink_cache_seed().finish(|dep, package_json_name| {
             resolver.resolve_package_directory(dep, package_json_name, RESOLUTION_MODE_COMMON_JS)
         })
@@ -603,7 +591,12 @@ impl Program {
         module_specifier: Node,
     ) -> Option<Rc<ResolvedModule>> {
         if !is_string_literal_like(ast, module_specifier) {
-            panic!("moduleSpecifier must be a StringLiteralLike");
+            // Go panics: the callers pass the specifier of an import.
+            ast.fail(
+                "Program::get_resolved_module_from_module_specifier: moduleSpecifier must be a \
+                 StringLiteralLike",
+            );
+            return None;
         }
         // ts#63915
         if is_source_phase_import(ast, module_specifier.parent(ast)) {
@@ -689,19 +682,21 @@ impl Program {
         let info = source_file_info(ast, source_file);
         let file = new_has_file_name(source_file_file_name(ast, source_file), &info.path);
         let imports = &info.imports;
-        if index < imports.len() {
-            return self.get_mode_for_usage_location(ast, &file, imports[index]);
+        if let Some(&import) = imports.get(index) {
+            return self.get_mode_for_usage_location(ast, &file, import);
         }
-        let mut index = index - imports.len();
+        let mut index = index.saturating_sub(imports.len());
         for &augmentation in &info.module_augmentations {
             if augmentation.kind(ast) == SyntaxKind::StringLiteral {
                 if index == 0 {
                     return self.get_mode_for_usage_location(ast, &file, augmentation);
                 }
-                index -= 1;
+                index = index.saturating_sub(1);
             }
         }
-        panic!("resolution index out of range")
+        // Go panics on an index past the imports and augmentations.
+        ast.fail("Program::get_mode_for_resolution_at_index: resolution index out of range");
+        ResolutionMode::NONE
     }
 
     // Go: program.go:1813 (*Program).GetDefaultResolutionModeForFile

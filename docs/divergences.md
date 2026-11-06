@@ -411,6 +411,47 @@ and the crash corpus shapes `member-chain-200000`, `or-condition-chain-200000`,
 `entity-name-element-arguments`, `conflicts-with-long-names` and
 `export-specifiers-in-a-namespace`.
 
+The loader's and the renderer's bounds (SAF-006, D-075) hold in both modes, and the
+corpus does not come near them (the floor holds, `results.tsv` byte-identical, with them lowered to 8 levels, 2^20 bytes, 2 nested resolutions, 16 KiB of names (64 names at the per-name charge) and 64 include reason copies): `MAX_MODULE_RESOLUTION_DEPTH` 256
+nested package.json targets of one module resolution (conditions, arrays and
+`imports` targets that name another `#` specifier); `MAX_NESTED_MODULE_RESOLUTIONS` 32
+resolutions that `imports` targets naming other specifiers start within one resolution
+(an array of such targets doubles them at each step, so 5 nested arrays reach it; a chain
+of 33 ends in `STC0002` where tsc accepts it, and a target that names itself, which tsc
+resolves without end until its stack overflows, I-014; D-076);
+`MAX_RESOLUTION_NAME_BYTES` 1 MiB of the names and paths that package.json targets
+and `paths` or `typesVersions` substitutions map a specifier to within one resolution
+(a pattern target puts the subpath at each of its stars, an array of targets makes a
+name for each, and each substitution loads the package's directory, which tries every
+substitution again, so names grew without bound; each name counts 256 bytes beside
+its length for the probes that follow it, and each load of a package's directory the
+size of its `typesVersions` table and, when it traces, of the version traces it replays;
+D-076, D-077);
+`MAX_INCLUDE_REASON_COPIES` 2^16 include reasons that a program copies and explains
+for file names that differ only in casing (each casing reports every reason the file is
+included; D-077); and
+`MAX_LINE_WALK` 2^30 units that the position conversions of a program walk from a
+line start: the sum of the columns of the diagnostics, so about 3,600 diagnostics
+spread along one 600 KB line, or 33,000 at its start (I-022); and the walk back
+from each diagnostic to a comment directive (64 units a line beside its blanks: about
+16 million line steps, so 8,000 diagnostics below 512,000 blank lines). Past one the program
+ends in one `STC0002` with no location. Tests: the boundary tests
+`a_cycle_of_imports_targets_ends_in_the_nested_resolution_bound`,
+`a_fan_out_of_imports_targets_ends_in_the_nested_resolution_bound`,
+`nested_conditions_meet_the_module_resolution_depth`,
+`pattern_targets_meet_the_resolution_name_bytes`,
+`a_long_chain_of_imports_loads_on_the_compile_stack`, `the_walk_back_to_a_directive_meets_the_line_walk`,
+`types_versions_substitutions_meet_the_resolution_name_bytes`,
+`file_name_casings_meet_the_include_reason_copies`,
+`a_resolution_counts_its_names_across_ancestors`, `a_types_versions_table_counts_at_each_load`,
+`diagnostics_on_a_long_line_meet_the_line_walk`, and the crash corpus shapes
+`package-imports-cycle`, `package-imports-chain-400`, `package-imports-fan-out-40`, `package-imports-pattern-fan-out`,
+`package-imports-fan-out-deep-directory`, `package-imports-fan-out-types-versions`,
+`package-imports-doubling-names`, `package-imports-many-stars`,
+`package-exports-array-of-targets`, `diagnostics-below-blank-lines`,
+`package-types-versions-fan-out`, `package-names-across-ancestors`, `package-types-versions-large-table`, `file-name-casings-4000`, `file-import-chain-5000` and
+`diagnostics-on-a-long-line`.
+
 ## 15. Kept on purpose
 
 | ID | Behavior | Why |

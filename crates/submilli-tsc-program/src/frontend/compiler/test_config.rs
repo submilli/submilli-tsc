@@ -18,34 +18,50 @@ fn tristate(value: &JSONValue) -> Tristate {
 }
 
 /// The program input of the project of `config_file`.
-pub fn input_of(config_file: &str) -> ProgramInput {
-    let text = std::fs::read_to_string(config_file).unwrap_or_else(|err| {
-        panic!("{config_file}: {err}");
-    });
+///
+/// # Errors
+///
+/// A config file that cannot be read or that holds a key or an option these
+/// tests do not use.
+pub fn input_of(config_file: &str) -> Result<ProgramInput, String> {
+    let text =
+        std::fs::read_to_string(config_file).map_err(|err| format!("{config_file}: {err}"))?;
     input_of_text(&text, &get_directory_path(config_file))
 }
 
+/// The strings of a JSON array value (the other values give none).
+fn strings(value: &JSONValue) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(JSONValue::as_string)
+}
+
 /// The program input of a project with the config text `text` in `directory`.
-pub(crate) fn input_of_text(text: &str, directory: &str) -> ProgramInput {
+///
+/// # Errors
+///
+/// As `input_of`.
+pub(crate) fn input_of_text(text: &str, directory: &str) -> Result<ProgramInput, String> {
     let mut config = JSONValue::default();
     json_unmarshal(text.as_bytes(), &mut config, &[])
-        .unwrap_or_else(|err| panic!("{directory}: {err:?}"));
+        .map_err(|err| format!("{directory}: {err:?}"))?;
     let mut options = CompilerOptions::default();
     let mut no_lib = false;
     let mut lib = None;
     let mut files = None;
     let mut include = vec![".".to_string()];
-    for (key, value) in config.as_object() {
+    for (key, value) in config.as_object().into_iter().flatten() {
         match key.as_str() {
             "compilerOptions" => {
-                for (name, value) in value.as_object() {
+                for (name, value) in value.as_object().into_iter().flatten() {
                     match name.as_str() {
                         "noLib" => no_lib = !value.is_falsy(),
                         "lib" => {
-                            let names = value.as_array().iter();
                             lib = Some(
-                                names
-                                    .filter_map(|name| get_lib_file_name(name.as_string()))
+                                strings(value)
+                                    .filter_map(get_lib_file_name)
                                     .map(str::to_string)
                                     .collect::<Vec<_>>(),
                             );
@@ -60,76 +76,108 @@ pub(crate) fn input_of_text(text: &str, directory: &str) -> ProgramInput {
                         "resolveJsonModule" => options.resolve_json_module = tristate(value),
                         "noUnusedLocals" => options.no_unused_locals = tristate(value),
                         "types" => {
-                            let types = value.as_array().iter();
-                            options.types =
-                                Some(types.map(|t| t.as_string().to_string()).collect());
+                            options.types = Some(strings(value).map(str::to_string).collect());
                         }
                         // Removed options with no effect on these tests.
                         "noEmit" | "module" | "moduleResolution" | "target" | "singleThreaded" => {}
-                        _ => panic!("unknown option {name}"),
+                        _ => return Err(format!("unknown option {name}")),
                     }
                 }
             }
             "files" => {
-                let names = value.as_array().iter();
                 files = Some(
-                    names
-                        .map(|file| get_normalized_absolute_path(file.as_string(), directory))
+                    strings(value)
+                        .map(|file| get_normalized_absolute_path(file, directory))
                         .collect::<Vec<_>>(),
                 );
             }
             "include" => {
-                assert_eq!(value.type_, JSONValueType::ARRAY);
-                include = value
-                    .as_array()
-                    .iter()
-                    .map(|spec| spec.as_string().to_string())
-                    .collect();
+                if value.type_ != JSONValueType::ARRAY {
+                    return Err(format!("{directory}: include is not an array"));
+                }
+                include = strings(value).map(str::to_string).collect();
             }
-            _ => panic!("unknown key {key}"),
+            _ => return Err(format!("unknown key {key}")),
         }
     }
-    let root_files = files.unwrap_or_else(|| {
-        let mut files = Vec::new();
-        for spec in &include {
-            let base = spec.split('*').next().unwrap_or_default();
-            walk(&get_normalized_absolute_path(base, directory), &mut files);
+    let root_files = match files {
+        Some(files) => files,
+        None => {
+            let mut files = Vec::new();
+            for spec in &include {
+                let base = spec.split('*').next().unwrap_or_default();
+                walk(&get_normalized_absolute_path(base, directory), &mut files)?;
+            }
+            files
         }
-        files
-    });
+    };
     let library = (!no_lib).then(|| lib.unwrap_or_else(|| vec![DEFAULT_LIBRARY.to_string()]));
-    ProgramInput::new(Rc::new(options), root_files, library, directory.to_string())
+    Ok(ProgramInput::new(
+        Rc::new(options),
+        root_files,
+        library,
+        directory.to_string(),
+    ))
 }
 
-/// The `.ts` files under `directory`, in name order.
-fn walk(directory: &str, files: &mut Vec<String>) {
-    let mut entries: Vec<_> = std::fs::read_dir(directory)
-        .unwrap_or_else(|err| panic!("{directory}: {err}"))
-        .map(|entry| entry.expect("a directory entry"))
-        .collect();
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in &entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = combine_paths(directory, &[name.as_str()]);
-        if entry.file_type().expect("an entry type").is_dir() {
+/// The `.ts` files under `directory`, in name order, depth first: the
+/// order of a recursive walk, with a stack of the directories open.
+fn walk(directory: &str, files: &mut Vec<String>) -> Result<(), String> {
+    let mut open = vec![sorted_entries(directory)?.into_iter()];
+    while let Some(entries) = open.last_mut() {
+        let Some((path, name, is_dir)) = entries.next() else {
+            open.pop();
+            continue;
+        };
+        if is_dir {
             if name != "node_modules" {
-                walk(&path, files);
+                open.push(sorted_entries(&path)?.into_iter());
             }
         } else if name.ends_with(".ts") {
             files.push(path);
         }
     }
+    Ok(())
+}
+
+/// The entries of `directory` in name order: path, name, and whether it is a
+/// directory.
+fn sorted_entries(directory: &str) -> Result<Vec<(String, String, bool)>, String> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(directory).map_err(|err| format!("{directory}: {err}"))? {
+        entries.push(entry.map_err(|err| format!("{directory}: {err}"))?);
+    }
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    entries
+        .iter()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = combine_paths(directory, &[name.as_str()]);
+            let is_dir = entry
+                .file_type()
+                .map_err(|err| format!("{path}: {err}"))?
+                .is_dir();
+            Ok((path, name, is_dir))
+        })
+        .collect()
 }
 
 /// Writes `files` (path, text) to a new dir under the system temp dir
 /// and returns the dir with `/` separators. `name` names the dir.
-pub fn write_project(name: &str, files: &[(&str, &str)]) -> String {
+///
+/// # Errors
+///
+/// The file system's, when a file cannot be written.
+pub fn write_project(name: &str, files: &[(&str, &str)]) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (path, text) in files {
         let path = dir.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("{}: {err}", parent.display()))?;
+        }
+        std::fs::write(&path, text).map_err(|err| format!("{}: {err}", path.display()))?;
     }
-    dir.to_string_lossy().replace('\\', "/")
+    Ok(dir.to_string_lossy().replace('\\', "/"))
 }

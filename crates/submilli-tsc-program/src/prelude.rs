@@ -19,5 +19,8 @@
     clippy::cast_precision_loss
 )]
 
+pub(crate) use crate::cells::CellAccess;
 pub use crate::program::*;
 pub use submilli_tsc_binder::prelude::*;
+pub use submilli_tsc_core::budget::Budget;
+pub use submilli_tsc_core::failure::InternalError;

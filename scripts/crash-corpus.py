@@ -349,6 +349,160 @@ def shapes():
         ),
         "call-chain-200000": single(chain("x = a", "()", 200_000, ";\n")),
         "array-type-chain-200000": single(chain("let x: A", "[]", 200_000, ";\n")),
+        # SAF-006's bounds (D-075): a package.json `imports` target that names
+        # itself (I-014, which overflowed the stack) and a chain of them past
+        # the module resolution depth; a long chain of files that import
+        # each other, which the loader walks with a work stack; many
+        # diagnostics on one long line, whose columns walk the line (I-022).
+        "package-imports-cycle": {
+            "a.ts": b'import { v } from "#a";\n',
+            "package.json": b'{"name": "p", "imports": {"#a": "#a"}}\n',
+        },
+        "package-imports-chain-400": {
+            "a.ts": b'import { v } from "#a0";\n',
+            "package.json": (
+                '{"name": "p", "imports": {'
+                + ", ".join(f'"#a{i}": "#a{i + 1}"' for i in range(400))
+                + "}}\n"
+            ).encode(),
+        },
+        "package-imports-fan-out-40": {
+            "a.ts": b'import { v } from "#a0";\nexport {};\n',
+            "package.json": (
+                '{"name": "p", "imports": {'
+                + ", ".join(f'"#a{i}": ["#a{i + 1}", "#a{i + 1}"]' for i in range(40))
+                + ', "#a40": "./missing.js"}}\n'
+            ).encode(),
+        },
+        "package-imports-pattern-fan-out": {
+            "a.ts": b'import { v } from "#a";\nexport {};\n',
+            "package.json": (
+                '{"name": "p", "imports": {"#a*": ["#a*x", "#a*x"], "#a'
+                + "x" * 17
+                + '*": "./missing.js", '
+                + ", ".join(f'"#b{i:06}/*": "./x.js"' for i in range(5_000))
+                + "}}\n"
+            ).encode(),
+        },
+        # D-076: each resolution that the fan-out starts is as costly as any:
+        # one that walks 300 directories up, and one that reaches a package
+        # with 2,000 `typesVersions` patterns.
+        "package-imports-fan-out-deep-directory": {
+            "d/" * 300 + "a.ts": b'import { v } from "#a0";\nexport {};\n',
+            "d/" * 300 + "package.json": (
+                '{"name": "p", "imports": {'
+                + ", ".join(f'"#a{i}": ["#a{i + 1}", "#a{i + 1}"]' for i in range(40))
+                + ', "#a40": "./missing.js"}}\n'
+            ).encode(),
+        },
+        "package-imports-fan-out-types-versions": {
+            "a.ts": b'import { v } from "#a0";\nexport {};\n',
+            "package.json": (
+                '{"name": "p", "imports": {'
+                + ", ".join(f'"#a{i}": ["#a{i + 1}", "#a{i + 1}"]' for i in range(40))
+                + ', "#a40": "pkg/sub"}}\n'
+            ).encode(),
+            "node_modules/pkg/package.json": json.dumps(
+                {"name": "pkg", "typesVersions": {"*": {f"k{i:06}/*": [f"./x{i}/*"] for i in range(2_000)}}}
+            ).encode(),
+        },
+        # D-076: a pattern target puts the subpath at each star; names that
+        # doubled at each step and a target of 20,000 stars.
+        "package-imports-doubling-names": {
+            "a.ts": b'import { v } from "#k0/xxxxxxxxxx";\nexport {};\n',
+            "package.json": (
+                '{"name": "p", "imports": {'
+                + ", ".join(f'"#k{i}/*": "#k{i + 1}/**"' for i in range(31))
+                + ', "#k31/*": "./missing/*.js"}}\n'
+            ).encode(),
+        },
+        "package-imports-many-stars": {
+            "a.ts": ('import { v } from "#a/' + "x" * 20_000 + '";\nexport {};\n').encode(),
+            "package.json": ('{"name": "p", "imports": {"#a/*": "./' + "*" * 20_000 + '.js"}}\n').encode(),
+        },
+        # D-076 (review round 5): an array of 30,000 `exports` targets, each
+        # making and probing a 30,000-byte name, through 32 `imports` targets;
+        # and 8,000 diagnostics below 512,000 blank lines, each walking back to
+        # a comment directive.
+        "package-exports-array-of-targets": {
+            "a.ts": ('import { v } from "#x/' + "y" * 30_000 + '";\nexport {};\n').encode(),
+            "package.json": ('{"imports": {"#x/*": [' + ", ".join(['"p/*"'] * 32) + "]}}\n").encode(),
+            "node_modules/p/package.json": (
+                '{"name": "p", "exports": {"./*": [' + ", ".join(['"./*"'] * 30_000) + "]}}\n"
+            ).encode(),
+        },
+        # Each typesVersions substitution loads the package's directory,
+        # which tries every substitution again (review round 6).
+        "package-types-versions-fan-out": {
+            "a.ts": ('import "pkg/' + "n" * 100 + '";\nexport {};\n').encode(),
+            "node_modules/pkg/package.json": json.dumps(
+                {"name": "pkg", "version": "1.0.0", "typesVersions": {"*": {"*": ["*"] * 20_000}}}
+            ).encode(),
+        },
+        # Empty substitutions of an exact key: empty names that each load the
+        # package's directory, which tries them all again (review round 8).
+        "package-types-versions-empty-substitutions": {
+            "a.ts": b'import "pkg/index";\nexport {};\n',
+            "node_modules/pkg/package.json": json.dumps(
+                {"name": "pkg", "version": "1.0.0", "typesVersions": {"*": {"index": [""] * 4_000}}}
+            ).encode(),
+        },
+        # Each load of the package's directory builds and scans its whole
+        # typesVersions table again: 5,000 substitutions beside 160,000
+        # other keys (review round 9).
+        "package-types-versions-large-table": {
+            "a.ts": b'import "pkg/x/foo";\nexport {};\n',
+            "node_modules/pkg/package.json": json.dumps(
+                {
+                    "name": "pkg",
+                    "version": "1.0.0",
+                    "typesVersions": {"*": {"x/*": [""] * 5_000, **{f"k{k}/*": [] for k in range(160_000)}}},
+                }
+            ).encode(),
+        },
+        # One resolution walks the node_modules of 100 ancestors; in each a
+        # failing `exports` target and a `typesVersions` fan-out of @types
+        # (review round 7).
+        "package-names-across-ancestors": {
+            **{
+                "d/" * level + name: content
+                for level in range(101)
+                for name, content in [
+                    ("node_modules/pkg/package.json", b'{"name": "pkg", "exports": {"./*": "./missing/*"}}'),
+                    (
+                        "node_modules/@types/pkg/package.json",
+                        json.dumps(
+                            {"name": "@types/pkg", "version": "1.0.0", "typesVersions": {"*": {"*": ["*"] * 95}}}
+                        ).encode(),
+                    ),
+                ]
+            },
+            "a.ts": ('import "./' + "d/" * 100 + 'b";\nexport {};\n').encode(),
+            "d/" * 100 + "b.ts": ('import "pkg/' + "n" * 100 + '";\nexport {};\n').encode(),
+        },
+        # Each casing of a file's name copies and explains every reason the
+        # file is included (review round 6; a file system that ignores
+        # casing loads one file through 4,000 names).
+        "file-name-casings-4000": {
+            "a.ts": (
+                "".join(
+                    'import "./'
+                    + "".join(c.upper() if (i >> bit) & 1 else c for bit, c in enumerate("abcdefghijklmnopqrst"))
+                    + '";\n'
+                    for i in range(4_000)
+                )
+                + "export {};\n"
+            ).encode(),
+            "abcdefghijklmnopqrst.ts": b"export {};\n",
+        },
+        "diagnostics-below-blank-lines": single(
+            "export {};\n" + "\n" * 512_000 + "y;" * 8_000 + "\n// @ts-expect-error\nlet z: number = 1;\n"
+        ),
+        "file-import-chain-5000": {
+            f"f{i}.ts": (f'import "./f{i + 1}";\nexport const v{i} = 1;\n' if i < 4_999 else "export {};\n").encode()
+            for i in range(5_000)
+        },
+        "diagnostics-on-a-long-line": single("export {};" + "y;" * 300_000),
         # Proves the run checked its input: it must end `ok` with TS2322.
         CANARY: single('const x: number = "s";\n'),
     }
@@ -360,6 +514,7 @@ def write_shape(directory, files):
     paths = []
     for name, content in files.items():
         path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
         paths.append(path)
     return paths
@@ -422,7 +577,9 @@ def run_shape(binary, directory, name, files):
         # a failure exits 125, which no outcome takes for `ok`.
         limits = f"ulimit -S -t {CPU_SECONDS} && ulimit -H -t {CPU_SECONDS + 5} || exit 125; exec \"$@\""
         child = subprocess.Popen(
-            ["/bin/sh", "-c", limits, "sh", str(binary), "check", *[p.name for p in paths]],
+            # A shape's `.json` files are read through resolution, not roots.
+            ["/bin/sh", "-c", limits, "sh", str(binary), "check",
+             *[str(p.relative_to(directory / name)) for p in paths if not p.name.endswith(".json")]],
             cwd=directory / name,
             stdout=stdout,
             stderr=stderr,

@@ -1,6 +1,5 @@
 //! Go `scanner` entry points over a source file
-//! (`scanner/scanner.go:2519-2527` `GetScannerForSourceFile`,
-//! `scanner/scanner.go:2738-2740` `GetECMAPositionOfLineAndByteOffset`).
+//! (`scanner/scanner.go:2519-2527` `GetScannerForSourceFile`).
 //!
 //! The compiler's `scanner_util` wrappers (`ScanTokenAtPosition`,
 //! `GetRangeOfTokenAtPosition`, `GetErrorRangeForNode`) also use this
@@ -25,19 +24,4 @@ pub fn get_scanner_for_source_file<'a>(
 }
 
 // Go: scanner/scanner.go:2724 GetECMAPositionOfLineAndByteOffset
-/// GetECMAPositionOfLineAndByteOffset converts a 0-based line number and byte offset
-/// from line start back to an absolute byte position in the source text.
-/// Uses ECMAScript line separators.
-// PORT: Go `ast.SourceFileLike` is the source file `Node`.
-pub fn get_ecma_position_of_line_and_byte_offset(
-    ast: &Ast,
-    source_file: Node,
-    line: i32,
-    byte_offset: i32,
-) -> i32 {
-    compute_position_of_line_and_byte_offset(
-        &get_ecma_line_starts(ast, source_file),
-        line,
-        byte_offset,
-    )
-}
+// PORT: no caller; SAF-006 deleted it.

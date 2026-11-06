@@ -98,13 +98,17 @@ impl ModuleResolutionCache {
     // Go: module/cache.go:23 moduleResolutionCache.Get
     #[must_use]
     pub fn get(&self, key: &dyn ModuleKey) -> Option<Rc<ResolvedModule>> {
-        self.cache.borrow().get(key).cloned()
+        // A lent cache reads as a miss (`crate::cells`).
+        self.cache.read(|cache| cache.get(key).cloned()).flatten()
     }
 
     // Go: module/cache.go:27 moduleResolutionCache.Set
     // PORT: Go `LoadOrStore`: the first stored value wins.
     pub fn set(&self, key: ModuleResolutionCacheKey, value: Rc<ResolvedModule>) {
-        self.cache.borrow_mut().entry(key).or_insert(value);
+        // A lent cache keeps nothing.
+        let _ = self.cache.write(|cache| {
+            cache.entry(key).or_insert(value);
+        });
     }
 }
 
@@ -133,7 +137,8 @@ impl TypeRefDirectiveResolutionCache {
         &self,
         key: &TypeRefDirectiveResolutionCacheKey,
     ) -> Option<Rc<ResolvedTypeReferenceDirective>> {
-        self.cache.borrow().get(key).cloned()
+        // A lent cache reads as a miss (`crate::cells`).
+        self.cache.read(|cache| cache.get(key).cloned()).flatten()
     }
 
     // Go: module/cache.go:47 typeRefDirectiveResolutionCache.Set
@@ -143,7 +148,8 @@ impl TypeRefDirectiveResolutionCache {
         key: TypeRefDirectiveResolutionCacheKey,
         value: Rc<ResolvedTypeReferenceDirective>,
     ) {
-        self.cache.borrow_mut().insert(key, value);
+        // A lent cache keeps nothing.
+        let _ = self.cache.write(|cache| cache.insert(key, value));
     }
 }
 
@@ -166,16 +172,24 @@ impl ParsedPatternsCache {
         let key = path_mappings.map_or(0, |path_mappings| {
             std::ptr::from_ref(path_mappings) as usize
         });
-        if let Some((_, patterns)) = self.cache.borrow().get(&key) {
-            return patterns.clone();
+        if let Some(patterns) = self
+            .cache
+            .read(|cache| cache.get(&key).map(|(_, patterns)| patterns.clone()))
+            .flatten()
+        {
+            return patterns;
         }
         let patterns = Rc::new(try_parse_patterns(path_mappings));
+        // A lent cache keeps nothing, and the answer is the same.
         self.cache
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| (compiler_options.clone(), patterns))
-            .1
-            .clone()
+            .write(|cache| {
+                cache
+                    .entry(key)
+                    .or_insert_with(|| (compiler_options.clone(), patterns.clone()))
+                    .1
+                    .clone()
+            })
+            .unwrap_or(patterns)
     }
 }
 
@@ -198,15 +212,12 @@ pub struct ResolutionData {
 }
 
 // Go: module/cache.go:72 newResolutionData (ts#64519)
-// PORT: Go keeps a nil `CompilerOptions` and panics at its first use; this
-// panics now (as `new_resolver` did).
+// PORT: Go keeps a nil `CompilerOptions` or `Host` and panics at its first
+// use; `ResolverOptions` requires both (SAF-006).
 pub(crate) fn new_resolution_data(opts: &ResolverOptions) -> ResolutionData {
-    let host = opts.host.as_ref().expect("module.NewResolver: nil Host");
+    let host = &opts.host;
     ResolutionData {
-        compiler_options: opts
-            .compiler_options
-            .clone()
-            .expect("module.NewResolver: nil CompilerOptions"),
+        compiler_options: opts.compiler_options.clone(),
         typings_location: opts.typings_location.clone(),
         project_name: opts.project_name.clone(),
         extra_extensions: opts.extra_extensions.clone(),
@@ -286,11 +297,9 @@ impl PackageScope {
     /// The parts of `entry`, a result of `get_package_scope_for_path`.
     #[must_use]
     pub fn of(entry: Option<&InfoCacheEntry>) -> Option<PackageScope> {
+        // An entry exists when it has contents.
         let entry = entry.filter(|entry| entry.exists())?;
-        let contents = entry
-            .contents
-            .as_ref()
-            .expect("an existing package.json scope has contents");
+        let contents = entry.contents.as_ref()?;
         let (value, ok) = contents.fields.header_fields.type_.get_value();
         Some(PackageScope {
             package_directory: entry.package_directory.clone(),

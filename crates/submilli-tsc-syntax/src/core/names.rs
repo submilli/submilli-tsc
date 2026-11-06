@@ -364,6 +364,13 @@ impl Names {
         &self.budget
     }
 
+    /// The program's budget, shared: for the parts of a load that do not
+    /// hold the `Ast` (the module resolver).
+    #[must_use]
+    pub fn shared_budget(&self) -> Rc<Budget> {
+        Rc::clone(&self.budget)
+    }
+
     /// The next sequence number: one more than the texts this table holds,
     /// for tests of what a read keeps.
     #[cfg(any(test, feature = "test-support"))]

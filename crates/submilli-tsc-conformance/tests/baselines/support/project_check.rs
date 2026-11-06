@@ -307,7 +307,7 @@ fn run_check(check: &ProjectCheck, fs: Rc<dyn Fs>, cwd: String, lib_path: &str) 
     let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
     let trace_buffer = buffer.clone();
     let trace: TraceFn = Rc::new(move |message, args: Vec<String>| {
-        let text = message_text(message, &args);
+        let text = message_text(message, &args).unwrap();
         trace_buffer
             .borrow_mut()
             .extend_from_slice(format!("{text}\n").as_bytes());

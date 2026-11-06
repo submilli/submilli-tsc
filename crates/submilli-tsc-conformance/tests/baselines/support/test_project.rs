@@ -23,23 +23,25 @@ fn value_of(name: &str, kind: Kind, value: &JSONValue, directory: &str) -> Value
     match (kind, value.type_) {
         (_, JSONValueType::BOOLEAN) => Value::Bool(!value.is_falsy()),
         (Kind::Enum(values), JSONValueType::STRING) => {
-            let key = value.as_string().to_lowercase();
+            let key = value.as_string().unwrap().to_lowercase();
             let (_, number) = values
                 .iter()
                 .find(|(name, _)| *name == key)
                 .unwrap_or_else(|| panic!("unknown value {key} of option {name}"));
             Value::Int(*number)
         }
-        (Kind::FilePath, JSONValueType::STRING) => {
-            Value::String(get_normalized_absolute_path(value.as_string(), directory))
-        }
-        (_, JSONValueType::STRING) => Value::String(value.as_string().to_string()),
+        (Kind::FilePath, JSONValueType::STRING) => Value::String(get_normalized_absolute_path(
+            value.as_string().unwrap(),
+            directory,
+        )),
+        (_, JSONValueType::STRING) => Value::String(value.as_string().unwrap().to_string()),
         (Kind::LibList, JSONValueType::ARRAY) => Value::List(
             value
                 .as_array()
+                .unwrap()
                 .iter()
                 .map(|lib| {
-                    let key = lib.as_string().to_lowercase();
+                    let key = lib.as_string().unwrap().to_lowercase();
                     let (_, file) = LIB_VALUES
                         .iter()
                         .find(|(name, _)| *name == key)
@@ -51,15 +53,17 @@ fn value_of(name: &str, kind: Kind, value: &JSONValue, directory: &str) -> Value
         (Kind::FilePathList, JSONValueType::ARRAY) => Value::List(
             value
                 .as_array()
+                .unwrap()
                 .iter()
-                .map(|path| get_normalized_absolute_path(path.as_string(), directory))
+                .map(|path| get_normalized_absolute_path(path.as_string().unwrap(), directory))
                 .collect(),
         ),
         (_, JSONValueType::ARRAY) => Value::List(
             value
                 .as_array()
+                .unwrap()
                 .iter()
-                .map(|item| item.as_string().to_string())
+                .map(|item| item.as_string().unwrap().to_string())
                 .collect(),
         ),
         _ => panic!("unsupported value of option {name}"),
@@ -70,12 +74,17 @@ fn value_of(name: &str, kind: Kind, value: &JSONValue, directory: &str) -> Value
 fn paths_of(value: &JSONValue) -> IndexMap<String, Option<Vec<String>>> {
     value
         .as_object()
+        .unwrap()
         .iter()
         .map(|(pattern, substitutions)| {
-            let substitutions = substitutions.as_array().iter();
+            let substitutions = substitutions.as_array().unwrap().iter();
             (
                 pattern.clone(),
-                Some(substitutions.map(|s| s.as_string().to_string()).collect()),
+                Some(
+                    substitutions
+                        .map(|s| s.as_string().unwrap().to_string())
+                        .collect(),
+                ),
             )
         })
         .collect()
@@ -127,10 +136,10 @@ pub fn read_test_project(
     let mut options = TestOptions::default();
     let mut files = None;
     let mut include = vec![".".to_string()];
-    for (key, value) in config.as_object() {
+    for (key, value) in config.as_object().unwrap() {
         match key.as_str() {
             "compilerOptions" => {
-                for (name, value) in value.as_object() {
+                for (name, value) in value.as_object().unwrap() {
                     if name == "paths" {
                         options.compiler.paths = Some(paths_of(value));
                         continue;
@@ -144,17 +153,17 @@ pub fn read_test_project(
                 }
             }
             "files" => {
-                let names = value
-                    .as_array()
-                    .iter()
-                    .map(|file| get_normalized_absolute_path(file.as_string(), &directory));
+                let names = value.as_array().unwrap().iter().map(|file| {
+                    get_normalized_absolute_path(file.as_string().unwrap(), &directory)
+                });
                 files = Some(names.collect::<Vec<_>>());
             }
             "include" => {
                 include = value
                     .as_array()
+                    .unwrap()
                     .iter()
-                    .map(|spec| spec.as_string().to_string())
+                    .map(|spec| spec.as_string().unwrap().to_string())
                     .collect();
             }
             _ => panic!("unknown key {key} in {config_file}"),

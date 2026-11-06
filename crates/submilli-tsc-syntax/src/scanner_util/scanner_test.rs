@@ -108,7 +108,11 @@ fn test_get_text_of_node_from_js_doc_type_preserves_asterisk_type() {
     with_factory(|ast: &Ast, f| {
         let source_text = ["", " * *"].join(NewLineKind::LF.get_new_line_character());
         let node = with_fields(ast, f.new_js_doc_all_type(), NodeFlags::JS_DOC, Node::NIL);
-        set_node_loc(ast, node, TextRange::new(0, source_text.len() as i32));
+        set_node_loc(
+            ast,
+            node,
+            TextRange::new(0, i32::try_from(source_text.len()).unwrap()),
+        );
 
         assert_eq!(
             get_text_of_node_from_source_text(

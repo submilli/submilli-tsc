@@ -59,11 +59,7 @@ fn new_repo_resolver(fs: Rc<dyn Fs>) -> DefaultResolver {
         fs,
         cwd: "/repo".to_string(),
     });
-    new_resolver(ResolverOptions {
-        host: Some(host),
-        compiler_options: Some(bundler_options()),
-        ..Default::default()
-    })
+    new_resolver(ResolverOptions::new(host, bundler_options()))
 }
 
 /// Go `r, _, _ := resolver.ResolveModuleName(name, containingFile,
@@ -110,11 +106,10 @@ fn test_types_versions_need_the_package_file_in_the_package_like_go() {
             fs,
             cwd: "/p".to_string(),
         });
-        let resolver = new_resolver(ResolverOptions {
-            host: Some(host),
-            compiler_options: Some(Rc::new(CompilerOptions::default())),
-            ..Default::default()
-        });
+        let resolver = new_resolver(ResolverOptions::new(
+            host,
+            Rc::new(CompilerOptions::default()),
+        ));
         let (r, _, _) = resolver.resolve_module_name(name, "/p/main.ts", ModuleKind::COMMON_JS);
         assert_eq!(r.resolved_file_name, want, "{name}");
     }
@@ -192,11 +187,10 @@ fn test_resolution_data_caches() {
         ),
         cwd: "/".to_string(),
     });
-    let resolver = new_resolver(ResolverOptions {
-        host: Some(old_host.clone()),
-        compiler_options: Some(Rc::new(CompilerOptions::default())),
-        ..Default::default()
-    });
+    let resolver = new_resolver(ResolverOptions::new(
+        old_host.clone(),
+        Rc::new(CompilerOptions::default()),
+    ));
     let (resolved, _, err) =
         resolver.resolve_module_name("pkg", "/src/index.ts", ModuleKind::COMMON_JS);
     assert!(err.is_none());
@@ -275,11 +269,7 @@ fn new_dynamic_resolver(files: &[(&str, &str)], options: CompilerOptions) -> Def
         fs,
         cwd: DYNAMIC_ROOT.to_string(),
     });
-    new_resolver(ResolverOptions {
-        host: Some(host),
-        compiler_options: Some(Rc::new(options)),
-        ..Default::default()
-    })
+    new_resolver(ResolverOptions::new(host, Rc::new(options)))
 }
 
 /// `bundler_options` with `rootDirs`.
@@ -707,11 +697,7 @@ fn new_resolver_over(fs: Rc<dyn Fs>, cwd: &str, options: CompilerOptions) -> Def
         fs,
         cwd: cwd.to_string(),
     });
-    new_resolver(ResolverOptions {
-        host: Some(host),
-        compiler_options: Some(Rc::new(options)),
-        ..Default::default()
-    })
+    new_resolver(ResolverOptions::new(host, Rc::new(options)))
 }
 
 /// Go: the one package.json entry that exists in `PackageJsonCacheEntries`.
@@ -1660,11 +1646,10 @@ fn test_static_resolver() {
         fs,
         cwd: "/repo".to_string(),
     });
-    let fallback: Rc<dyn Resolver> = Rc::new(new_resolver(ResolverOptions {
-        host: Some(host),
-        compiler_options: Some(Rc::new(CompilerOptions::default())),
-        ..Default::default()
-    }));
+    let fallback: Rc<dyn Resolver> = Rc::new(new_resolver(ResolverOptions::new(
+        host,
+        Rc::new(CompilerOptions::default()),
+    )));
     let esm = ResolutionMode::ESM;
     let resolved = |resolved_file_name: &str| {
         Some(Rc::new(submilli_tsc::program::ResolvedModule {

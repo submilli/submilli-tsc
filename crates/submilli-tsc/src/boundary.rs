@@ -41,9 +41,7 @@ use submilli_tsc_core::failure::{CompilerFailure, CompilerStage, InternalError, 
 
 use crate::ast::{Ast, try_loaded_file};
 use crate::frontend::compiler::ProgramOptions;
-use crate::frontend::diagnosticwriter::{
-    FileLike, get_ecma_line_and_utf16_character_of_file_position,
-};
+use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::Diagnostic;
 use crate::program::{self, CheckerPool, Program};
 
@@ -95,12 +93,8 @@ pub fn check_program_with_budget<R>(
     budget: Budget,
     render: impl FnOnce(&Program, &[Diagnostic]) -> R,
 ) -> Result<R, ProgramFailure> {
-    let program = Program::load_with_budget(options, budget).map_err(|message| ProgramFailure {
-        failure: CompilerFailure::Internal {
-            stage: CompilerStage::Parse,
-            span: None,
-            message,
-        },
+    let program = Program::load_with_budget(options, budget).map_err(|error| ProgramFailure {
+        failure: error.into_compiler_failure(CompilerStage::Parse),
         location: None,
     })?;
     checkpoint(program.ast(), CompilerStage::Parse)?;
@@ -197,8 +191,7 @@ fn checkpoint(ast: &Ast, stage: CompilerStage) -> Result<(), ProgramFailure> {
 
 /// Where `span` points in `ast`, or `None` for a span of no published file or
 /// outside its file's text. The span comes with a broken invariant, so it is
-/// not trusted: the line computation panics on a position past the text, and
-/// a span that does not fit its file has no location.
+/// not trusted: a span that does not fit its file has no location.
 fn locate(ast: &Ast, span: Span) -> Option<FailureLocation> {
     let file = try_loaded_file(ast, usize::try_from(span.file.0).ok()?)?;
     let file = FileLike::Source(file.root);
@@ -207,9 +200,13 @@ fn locate(ast: &Ast, span: Span) -> Option<FailureLocation> {
     if span.start > span.end || end > text_len {
         return None;
     }
-    let (line, column) = get_ecma_line_and_utf16_character_of_file_position(
-        ast,
-        &file,
+    // The program's budget holds the failure, so its position conversion
+    // walks nothing (`Counter::LineWalk`); this one walk, within one line of
+    // the file, has a budget of its own.
+    let (line, column) = crate::scanner_util::ecma_line_and_utf16_character_of_text_position(
+        &Budget::new(),
+        &file.ecma_line_map(ast),
+        &file.text(ast),
         i32::try_from(span.start).ok()?,
     );
     Some(FailureLocation {

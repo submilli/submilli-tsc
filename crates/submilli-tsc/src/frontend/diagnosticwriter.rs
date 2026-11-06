@@ -11,15 +11,39 @@
 //! `FromASTDiagnostics`). The writers here take the `Diagnostic` and wrap it
 //! themselves (`AstDiagnostic`), so a diagnostic with an external source
 //! (tsgo#4712) is shown as Go shows it.
+//!
+//! Where Go panics (a position outside its file, a message that does not
+//! format, a squiggle that ends before it starts) the writers latch an
+//! internal error on the program's budget (`Ast::fail`) and go on with a
+//! neutral value; the program boundary then publishes nothing they wrote.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 
 use crate::prelude::*;
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
-use crate::diagnostics::Category;
 use crate::diagnostics::text::message_text;
+use crate::diagnostics::{Category, Message};
 use crate::frontend::tspath::{ComparePathsOptions, convert_to_relative_path, path_is_absolute};
+use crate::scanner_util::{text_index, text_position};
 
 /// Go `io.Writer`. A caller that wants the text back (Go `bytes.Buffer`)
 /// keeps its own `Rc<RefCell<Vec<u8>>>` and passes a clone as a `Writer`.
@@ -27,11 +51,17 @@ use crate::frontend::tspath::{ComparePathsOptions, convert_to_relative_path, pat
 pub type Writer = Rc<RefCell<dyn std::io::Write>>;
 
 /// Writes `text` to `w`. Go ignores the `fmt.Fprint` error, so this does too.
+/// The borrow lasts the one write, and no writer of these functions writes
+/// back into a `Writer` (they hold a `Vec<u8>` or stdout), so the borrow does
+/// not fail; were it to, the text is dropped as a failed write is. No `Ast`
+/// reaches here to latch.
 // PORT: `text` is the port form of a Go string (see
 // `scanner_util::UNIT_MARKER`), and a writer keeps that form.
 // Moved from `execute/tsc/compile.rs` (DEL-004).
 pub fn write_str(w: &Writer, text: &str) {
-    let _ = w.borrow_mut().write_all(text.as_bytes());
+    if let Ok(mut w) = w.try_borrow_mut() {
+        let _ = w.write_all(text.as_bytes());
+    }
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:203 FormattingOptions
@@ -239,14 +269,16 @@ fn get_ecma_line_of_file_position(ast: &Ast, file: &FileLike, pos: i32) -> i32 {
 // Go: scanner/scanner.go:2685 GetECMALineAndUTF16CharacterOfPosition
 // PORT: Go takes an `ast.SourceFileLike`. The code is
 // `scanner_util::ecma_line_and_utf16_character_of_text_position` (a `pos`
-// inside a char, and the Go panics for a `pos` out of the text) on a
-// `FileLike`.
+// inside a char; a `pos` out of the text, where Go panics, latches an
+// internal error and gives `(0, 0)`; the walk along the line is charged to
+// the program's `Counter::LineWalk`) on a `FileLike`.
 pub fn get_ecma_line_and_utf16_character_of_file_position(
     ast: &Ast,
     file: &FileLike,
     pos: i32,
 ) -> (i32, i32) {
     crate::scanner_util::ecma_line_and_utf16_character_of_text_position(
+        ast.budget(),
         &file.ecma_line_map(ast),
         &file.text(ast),
         pos,
@@ -308,11 +340,11 @@ pub fn format_diagnostic_with_color_and_context(
             diagnostic.0.code
         ),
     );
-    write_flattened_diagnostic_message(output, diagnostic.0, &format_opts.new_line);
+    write_flattened_diagnostic_message(ast, output, diagnostic.0, &format_opts.new_line);
 
-    let snippet_file = file
-        .as_ref()
-        .filter(|_| diagnostic.0.code != diag::File_appears_to_be_binary.code() as i32);
+    let snippet_file = file.as_ref().filter(|_| {
+        i64::from(diagnostic.0.code) != i64::from(diag::File_appears_to_be_binary.code())
+    });
     if let Some(file) = snippet_file {
         write_str(output, &format_opts.new_line);
         write_code_snippet(
@@ -343,6 +375,7 @@ pub fn format_diagnostic_with_color_and_context(
             );
             write_str(output, " - ");
             write_flattened_diagnostic_message(
+                ast,
                 output,
                 related_information.0,
                 &format_opts.new_line,
@@ -376,40 +409,34 @@ fn write_code_snippet(
     let (first_line, first_line_char) =
         get_ecma_line_and_utf16_character_of_file_position(ast, source_file, start);
     // Go `start+length` is a Go int. `length` is the wrapped int32 length
-    // of a bad range from a `.tsbuildinfo` (`Len`), so the sum can pass the
-    // int32 range: then Go panics in `text[lineMap[line]:pos]`.
-    // PORT: `start` and `length` are port offsets (see `text_byte_offset`).
-    // When their sum stays in the int32 range, so does Go's, and both are
-    // the end of the range. Else Go's sum is taken on the Go offsets of the
-    // ends: `start` is in the text (the first call above did not panic), so
-    // a wrapped Go sum is past it.
-    let end = i64::from(start) + i64::from(length);
-    let (last_line, mut last_line_char) = match i32::try_from(end) {
-        Ok(end) => get_ecma_line_and_utf16_character_of_file_position(ast, source_file, end),
-        Err(_) => {
-            let text = source_file.text(ast);
-            let end = start.wrapping_add(length);
-            let go_start = crate::scanner_util::text_byte_offset(&text, start);
-            let go_end = crate::scanner_util::text_byte_offset(&text, end);
-            let go_sum = i64::from(go_start) + i64::from(go_end.wrapping_sub(go_start));
-            if go_sum == i64::from(go_end) {
-                get_ecma_line_and_utf16_character_of_file_position(ast, source_file, end)
-            } else {
-                crate::scanner_util::panic_past_text(&text, go_sum)
-            }
+    // of a bad range from a `.tsbuildinfo` (`Len`), so the sum could pass the
+    // int32 range, where Go panics in `text[lineMap[line]:pos]`; DEL-004
+    // deleted the build info, so the end of a range is in the int32 range.
+    // A sum past it latches an internal error, and the squiggle ends at the
+    // start.
+    let (last_line, mut last_line_char) = match start.checked_add(length) {
+        Some(end) => get_ecma_line_and_utf16_character_of_file_position(ast, source_file, end),
+        None => {
+            ast.fail(format!(
+                "diagnosticwriter::write_code_snippet: the range {start}+{length} passes the \
+                 int32 range"
+            ));
+            (first_line, first_line_char)
         }
     };
     if length == 0 {
-        last_line_char += 1; // When length is zero, squiggle the character right after the start position.
+        // When length is zero, squiggle the character right after the start position.
+        last_line_char = last_line_char.saturating_add(1);
     }
 
     let text = source_file.text(ast);
-    let last_line_of_file = get_ecma_line_of_file_position(ast, source_file, text.len() as i32);
+    let text_end = text_position(text.len());
+    let last_line_of_file = get_ecma_line_of_file_position(ast, source_file, text_end);
 
-    let has_more_than_five_lines = last_line - first_line >= 4;
-    let mut gutter_width = (last_line + 1).to_string().len() as i32;
+    let has_more_than_five_lines = last_line.saturating_sub(first_line) >= 4;
+    let mut gutter_width = decimal_width(last_line.saturating_add(1));
     if has_more_than_five_lines {
-        gutter_width = (ELLIPSIS.len() as i32).max(gutter_width);
+        gutter_width = text_position(ELLIPSIS.len()).max(gutter_width);
     }
 
     let mut i = first_line;
@@ -418,29 +445,43 @@ fn write_code_snippet(
 
         // If the error spans over 5 lines, we'll only show the first 2 and last 2 lines,
         // so we'll skip ahead to the second-to-last line.
-        if has_more_than_five_lines && first_line + 1 < i && i < last_line - 1 {
+        if has_more_than_five_lines
+            && first_line.saturating_add(1) < i
+            && i < last_line.saturating_sub(1)
+        {
             write_str(writer, indent);
             write_str(writer, GUTTER_STYLE_SEQUENCE);
             write_str(writer, &pad_runes(ELLIPSIS, gutter_width, false));
             write_str(writer, RESET_ESCAPE_SEQUENCE);
             write_str(writer, GUTTER_SEPARATOR);
             write_str(writer, &format_opts.new_line);
-            i = last_line - 1;
+            i = last_line.saturating_sub(1);
         }
 
-        // Go scanner.GetECMAPositionOfLineAndByteOffset
+        // Go scanner.GetECMAPositionOfLineAndByteOffset, which panics on a
+        // line the file does not have ("Bad line number"): the lines here are
+        // those of positions in the file, so that latches an internal error
+        // and shows an empty line.
         let line_starts = &*source_file.ecma_line_map(ast);
         let line_start = compute_position_of_line_and_byte_offset(line_starts, i, 0);
         let line_end = if i < last_line_of_file {
-            compute_position_of_line_and_byte_offset(line_starts, i + 1, 0)
+            compute_position_of_line_and_byte_offset(line_starts, i.saturating_add(1), 0)
         } else {
-            text.len() as i32
+            Some(text_end)
         };
+        let line = line_start
+            .zip(line_end)
+            .and_then(|(start, end)| text.get(text_index(start)..text_index(end)));
+        let line = line.unwrap_or_else(|| {
+            ast.fail(format!(
+                "diagnosticwriter::write_code_snippet: line {i} is not a line of the file"
+            ));
+            ""
+        });
 
         // Go `unicode.IsSpace` is the Unicode White_Space property, like
         // `char::is_whitespace`.
-        let line_content =
-            text[line_start as usize..line_end as usize].trim_end_matches(char::is_whitespace); // trim from end
+        let line_content = line.trim_end_matches(char::is_whitespace); // trim from end
         let line_content = line_content.replace('\t', " "); // convert tabs to single spaces
 
         // Output the gutter and the actual contents of the line.
@@ -448,7 +489,7 @@ fn write_code_snippet(
         write_str(writer, GUTTER_STYLE_SEQUENCE);
         write_str(
             writer,
-            &pad_runes(&(i + 1).to_string(), gutter_width, false),
+            &pad_runes(&i.saturating_add(1).to_string(), gutter_width, false),
         );
         write_str(writer, RESET_ESCAPE_SEQUENCE);
         write_str(writer, GUTTER_SEPARATOR);
@@ -473,38 +514,60 @@ fn write_code_snippet(
 
             // Fill with spaces until the first character,
             // then squiggle the remainder of the line.
-            write_str(writer, &repeat_text(" ", first_line_char));
+            write_str(writer, &repeat_text(ast, " ", first_line_char));
             write_str(
                 writer,
-                &repeat_text("~", last_char_for_line - first_line_char),
+                &repeat_text(ast, "~", last_char_for_line.saturating_sub(first_line_char)),
             );
         } else if i == last_line {
             // Squiggle until the final character.
-            write_str(writer, &repeat_text("~", last_line_char));
+            write_str(writer, &repeat_text(ast, "~", last_line_char));
         } else {
             // Squiggle the entire line.
-            write_str(writer, &repeat_text("~", utf16_len(&line_content)));
+            write_str(writer, &repeat_text(ast, "~", utf16_len(&line_content)));
         }
 
         write_str(writer, RESET_ESCAPE_SEQUENCE);
-        i += 1;
+        i = i.saturating_add(1);
     }
+}
+
+/// The number of decimal digits of `value` (Go `len(strconv.Itoa(value))`).
+fn decimal_width(value: i32) -> i32 {
+    text_position(value.to_string().len())
+}
+
+/// `message_text`, or "" with an internal error latched where Go panics.
+fn message_text_or_latch(ast: &Ast, message: &'static Message, args: &[String]) -> String {
+    message_text(message, args).unwrap_or_else(|error| {
+        ast.fail(error.message().to_owned());
+        String::new()
+    })
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:366 WriteFlattenedDiagnosticMessage
 // PORT: also Go `WriteFlattenedASTDiagnosticMessage` (:338): the port takes
 // the ast diagnostic and wraps it. Go takes the locale; the messages are
 // English only (D-045).
-pub fn write_flattened_diagnostic_message(writer: &Writer, diagnostic: &Diagnostic, newline: &str) {
-    write_str(writer, &diagnostic.formatted_text());
+// PORT: the recursion follows the message chain, one level per
+// elaboration step of the checker, which bounds it where it builds the
+// chain (SAF-009, D-071).
+pub fn write_flattened_diagnostic_message(
+    ast: &Ast,
+    writer: &Writer,
+    diagnostic: &Diagnostic,
+    newline: &str,
+) {
+    write_str(writer, &diagnostic.formatted_text_or_fail(ast));
 
     for chain in AstDiagnostic(diagnostic).message_chain() {
-        flatten_diagnostic_message_chain(writer, &chain, newline, 1);
+        flatten_diagnostic_message_chain(ast, writer, &chain, newline, 1);
     }
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:374 flattenDiagnosticMessageChain
 fn flatten_diagnostic_message_chain(
+    ast: &Ast,
     writer: &Writer,
     chain: &Diagnostic,
     new_line: &str,
@@ -515,9 +578,9 @@ fn flatten_diagnostic_message_chain(
         write_str(writer, "  ");
     }
 
-    write_str(writer, &chain.formatted_text());
+    write_str(writer, &chain.formatted_text_or_fail(ast));
     for child in AstDiagnostic(chain).message_chain() {
-        flatten_diagnostic_message_chain(writer, &child, new_line, level + 1);
+        flatten_diagnostic_message_chain(ast, writer, &child, new_line, level.saturating_add(1));
     }
 }
 
@@ -539,7 +602,6 @@ fn get_category_format(category: Category) -> &'static str {
         Category::Warning => FOREGROUND_COLOR_ESCAPE_YELLOW,
         Category::Suggestion => FOREGROUND_COLOR_ESCAPE_GREY,
         Category::Message => FOREGROUND_COLOR_ESCAPE_BLUE,
-        _ => crate::core::go_panic("Unhandled diagnostic category".to_string()),
     }
 }
 
@@ -577,13 +639,13 @@ pub fn write_location(
     write_str(output, ":");
     write_with_style_and_reset(
         output,
-        &(first_line + 1).to_string(),
+        &first_line.saturating_add(1).to_string(),
         FOREGROUND_COLOR_ESCAPE_YELLOW,
     );
     write_str(output, ":");
     write_with_style_and_reset(
         output,
-        &(first_char + 1).to_string(),
+        &first_char.saturating_add(1).to_string(),
         FOREGROUND_COLOR_ESCAPE_YELLOW,
     );
 }
@@ -629,21 +691,23 @@ pub fn write_error_summary_text(
     let message = if total_error_count == 1 {
         // Special-case a single error.
         if !error_summary.global_errors.is_empty() || first_file_name.is_empty() {
-            message_text(diag::Found_1_error, &[])
+            message_text_or_latch(ast, diag::Found_1_error, &[])
         } else {
-            message_text(diag::Found_1_error_in_0, &args![first_file_name])
+            message_text_or_latch(ast, diag::Found_1_error_in_0, &args![first_file_name])
         }
     } else {
         match num_erroring_files {
             // No file-specific errors.
-            0 => message_text(diag::Found_0_errors, &args![total_error_count]),
+            0 => message_text_or_latch(ast, diag::Found_0_errors, &args![total_error_count]),
             // One file with errors.
-            1 => message_text(
+            1 => message_text_or_latch(
+                ast,
                 diag::Found_0_errors_in_the_same_file_starting_at_Colon_1,
                 &args![total_error_count, first_file_name],
             ),
             // Multiple files with errors.
-            _ => message_text(
+            _ => message_text_or_latch(
+                ast,
                 diag::Found_0_errors_in_1_files,
                 &args![total_error_count, num_erroring_files],
             ),
@@ -664,7 +728,7 @@ pub fn write_error_summary_text(
 // file each call makes a new `originalTextFile`, so each such diagnostic has
 // its own entry (tsgo#4712). One call per diagnostic gives the same entries.
 fn get_error_summary<'d>(ast: &Ast, diags: &'d [Diagnostic]) -> ErrorSummary<'d> {
-    let mut total_error_count = 0;
+    let mut total_error_count: i32 = 0;
     let mut global_errors = Vec::new();
     let mut errors_by_file: FxHashMap<FileLike, Vec<&Diagnostic>> = FxHashMap::default();
     // The files in the order of their first diagnostic.
@@ -675,7 +739,7 @@ fn get_error_summary<'d>(ast: &Ast, diags: &'d [Diagnostic]) -> ErrorSummary<'d>
             continue;
         }
 
-        total_error_count += 1;
+        total_error_count = total_error_count.saturating_add(1);
         match AstDiagnostic(diagnostic).file(ast) {
             None => {
                 global_errors.push(diagnostic);
@@ -726,18 +790,26 @@ fn write_tabular_errors_display(
     // !!!
     // TODO (drosen): This was never localized.
     // Should make this better.
-    let header_row = message_text(diag::Errors_Files, &[]);
-    let left_column_heading_length = header_row.split(' ').next().unwrap_or_default().len() as i32;
-    let length_of_biggest_error_count = max_errors.to_string().len() as i32;
+    let header_row = message_text_or_latch(ast, diag::Errors_Files, &[]);
+    let left_column_heading_length =
+        text_position(header_row.split(' ').next().unwrap_or_default().len());
+    let length_of_biggest_error_count = text_position(max_errors.to_string().len());
     let left_padding_goal = left_column_heading_length.max(length_of_biggest_error_count);
-    let header_padding = (length_of_biggest_error_count - left_column_heading_length).max(0);
+    let header_padding = length_of_biggest_error_count
+        .saturating_sub(left_column_heading_length)
+        .max(0);
 
-    write_str(output, &repeat_text(" ", header_padding));
+    write_str(output, &repeat_text(ast, " ", header_padding));
     write_str(output, &header_row);
     write_str(output, &format_opts.new_line);
 
     for file in sorted_files {
-        let file_errors = &error_summary.errors_by_file[file];
+        // `sorted_files` holds the keys of `errors_by_file`.
+        let file_errors = error_summary
+            .errors_by_file
+            .get(file)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let error_count = file_errors.len();
 
         write_str(
@@ -765,10 +837,10 @@ fn pretty_path_for_file_error(
     let Some(file) = file else {
         return String::new();
     };
-    if file_errors.is_empty() {
+    let Some(&first_error) = file_errors.first() else {
         return String::new();
-    }
-    let line = get_ecma_line_of_file_position(ast, file, AstDiagnostic(file_errors[0]).pos());
+    };
+    let line = get_ecma_line_of_file_position(ast, file, AstDiagnostic(first_error).pos());
     let mut file_name = file.file_name(ast).to_string();
     if path_is_absolute(&file_name)
         && path_is_absolute(&format_opts.compare_paths_options.current_directory)
@@ -780,7 +852,7 @@ fn pretty_path_for_file_error(
         "{}{}:{}{}",
         file_name,
         FOREGROUND_COLOR_ESCAPE_GREY,
-        line + 1,
+        line.saturating_add(1),
         RESET_ESCAPE_SEQUENCE,
     )
 }
@@ -801,7 +873,12 @@ pub fn write_format_diagnostic(
             convert_to_relative_path(file_name, &format_opts.compare_paths_options);
         write_str(
             output,
-            &format!("{}({},{}): ", relative_file_name, line + 1, character + 1),
+            &format!(
+                "{}({},{}): ",
+                relative_file_name,
+                line.saturating_add(1),
+                character.saturating_add(1)
+            ),
         );
     }
 
@@ -814,7 +891,7 @@ pub fn write_format_diagnostic(
             diagnostic.code
         ),
     );
-    write_flattened_diagnostic_message(output, diagnostic, &format_opts.new_line);
+    write_flattened_diagnostic_message(ast, output, diagnostic, &format_opts.new_line);
     write_str(output, &format_opts.new_line);
 }
 
@@ -831,28 +908,9 @@ pub fn write_format_diagnostics_to(
 }
 
 // Go: diagnosticwriter/diagnosticwriter.go:589 FormatDiagnosticsStatusWithColorAndTime
-pub fn format_diagnostics_status_with_color_and_time(
-    output: &Writer,
-    time: &str,
-    diag: &Diagnostic,
-    format_opts: &FormattingOptions,
-) {
-    write_str(output, "[");
-    write_with_style_and_reset(output, time, FOREGROUND_COLOR_ESCAPE_GREY);
-    write_str(output, "] ");
-    write_flattened_diagnostic_message(output, diag, &format_opts.new_line);
-}
-
 // Go: diagnosticwriter/diagnosticwriter.go:596 FormatDiagnosticsStatusAndTime
-pub fn format_diagnostics_status_and_time(
-    output: &Writer,
-    time: &str,
-    diag: &Diagnostic,
-    format_opts: &FormattingOptions,
-) {
-    write_str(output, &format!("{time} - "));
-    write_flattened_diagnostic_message(output, diag, &format_opts.new_line);
-}
+// PORT: the watch mode's status writers had no caller since DEL-004; SAF-006
+// deleted them.
 
 // ---------------------------------------------------------------------------
 // Go standard library helpers used above
@@ -862,7 +920,7 @@ pub fn format_diagnostics_status_and_time(
 /// pads to `width` runes, and a negative width pads on the right.
 fn pad_runes(s: &str, width: i32, left: bool) -> String {
     let left = left || width < 0;
-    let width = width.unsigned_abs() as usize;
+    let width = usize::try_from(width.unsigned_abs()).unwrap_or(usize::MAX);
     if left {
         format!("{s:<width$}")
     } else {
@@ -871,31 +929,40 @@ fn pad_runes(s: &str, width: i32, left: bool) -> String {
 }
 
 // Go: strings/strings.go:597 Repeat (go1.27.1)
-/// Go `strings.Repeat`, which panics on a negative count.
-// PORT: the Go panic ends the run with Go's exit code 2 (`core::go_panic`),
-// not the port crash code 70. `--pretty` reaches it in Go too
-// (diagnosticwriter.go:335), when a squiggle ends before it starts.
-fn repeat_text(s: &str, count: i32) -> String {
+/// Go `strings.Repeat`, which panics on a negative count. `--pretty` reaches
+/// it in Go too (diagnosticwriter.go:335), when a squiggle ends before it
+/// starts: here that latches an internal error and gives "".
+fn repeat_text(ast: &Ast, s: &str, count: i32) -> String {
     match usize::try_from(count) {
-        Ok(count) => s.repeat(count),
-        Err(_) => crate::core::go_panic("strings: negative Repeat count".to_string()),
+        Ok(count) => std::iter::repeat_n(s, count).collect(),
+        Err(_) => {
+            ast.fail("diagnosticwriter::repeat_text: strings: negative Repeat count");
+            String::new()
+        }
     }
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
+    use crate::prelude::*;
+
     /// Go `strings.Repeat` panics on a negative count. `--pretty` reaches it
-    /// when a squiggle ends before it starts (diagnosticwriter.go:335), and
-    /// Go ends the run with exit code 2. It is a Go panic, not a port gap
-    /// (exit 70).
+    /// when a squiggle ends before it starts (diagnosticwriter.go:335); here
+    /// it is an internal error.
     #[test]
-    fn repeat_text_with_a_negative_count_is_a_go_panic() {
-        assert_eq!(super::repeat_text("~", 2), "~~");
-        let payload = std::panic::catch_unwind(|| super::repeat_text("~", -1))
-            .expect_err("a negative count panics");
-        let panic = payload
-            .downcast_ref::<crate::core::PanicValue>()
-            .expect("a Go panic");
-        assert_eq!(panic.message, "strings: negative Repeat count");
+    fn repeat_text_with_a_negative_count_is_an_internal_error() {
+        let ast = &Ast::for_tests();
+        assert_eq!(super::repeat_text(ast, "~", 2), "~~");
+        assert!(ast.budget().failure().is_none());
+        assert_eq!(super::repeat_text(ast, "~", -1), "");
+        assert!(ast.budget().failure().is_some());
     }
 }

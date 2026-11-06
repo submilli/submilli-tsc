@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use submilli_tsc_core::budget::{Bound, Limits};
+use submilli_tsc_core::budget::{Bound, Counter, Limits};
 use submilli_tsc_core::failure::{FileId, InternalError};
 
 use super::*;
@@ -357,4 +357,562 @@ fn a_failure_past_its_file_has_no_location() {
         failure.failure,
         CompilerFailure::Internal { span: Some(_), .. }
     ));
+}
+
+/// The limit of a failed program, or a panic naming what it was.
+fn limit_of<R: std::fmt::Debug>(result: Result<R, ProgramFailure>) -> (CompilerStage, String) {
+    match result {
+        Err(ProgramFailure {
+            failure: CompilerFailure::Limit { stage, message, .. },
+            ..
+        }) => (stage, message),
+        other => panic!("not a limit: {other:?}"),
+    }
+}
+
+/// `check_program_with_budget` on a 16 MiB thread, the documented compile
+/// stack (`docs/architecture.md`), with the rendered text of the
+/// diagnostics, which locates each one.
+fn check_on_compile_stack(dir: &Source, budget: Budget) -> Result<String, ProgramFailure> {
+    check_on_stack(dir, budget, 16 << 20)
+}
+
+/// `check_on_compile_stack` on a thread of `stack` bytes.
+fn check_on_stack(dir: &Source, budget: Budget, stack: usize) -> Result<String, ProgramFailure> {
+    let dir = dir.to_path_buf();
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            check_program_with_budget(options(&dir), budget, |program, diagnostics| {
+                let bytes: Rc<RefCell<Vec<u8>>> = Rc::default();
+                let writer: crate::frontend::diagnosticwriter::Writer = bytes.clone();
+                crate::frontend::diagnosticwriter::write_format_diagnostics_to(
+                    program.ast(),
+                    &writer,
+                    diagnostics,
+                    &crate::frontend::diagnosticwriter::FormattingOptions {
+                        new_line: "\n".to_string(),
+                        ..Default::default()
+                    },
+                );
+                let text = String::from_utf8_lossy(&bytes.borrow()).into_owned();
+                text
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+// I-014: a package.json `imports` target that names itself resolved again
+// without end and overflowed the stack. Each resolution that such a target
+// starts counts against `Bound::NestedModuleResolutions` within the outermost
+// one (D-076), so a cycle and a chain of 300 targets end there; a chain of 20
+// resolves, and so do 30 specifiers that each take it (the count starts anew
+// for each).
+#[test]
+fn a_cycle_of_imports_targets_ends_in_the_nested_resolution_bound() {
+    let message = Bound::NestedModuleResolutions.message(Bound::NestedModuleResolutions.maximum());
+    let dir = source("import { v } from \"#a\";\n");
+    std::fs::write(
+        dir.join("package.json"),
+        r##"{"name": "p", "imports": {"#a": "#a"}}"##,
+    )
+    .unwrap();
+    let result = check_on_compile_stack(&dir, Budget::new());
+    assert_eq!(limit_of(result), (CompilerStage::Parse, message.clone()));
+
+    let chain = |length: usize| {
+        let entries: Vec<String> = (0..length)
+            .map(|i| format!("\"#a{i}\": \"#a{}\"", i + 1))
+            .chain(std::iter::once(format!("\"#a{length}\": \"./b.ts\"")))
+            .collect();
+        let dir = source("import { v } from \"#a0\";\n");
+        std::fs::write(dir.join("b.ts"), "export const v = 1;\n").unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            format!(
+                "{{\"name\": \"p\", \"imports\": {{{}}}}}",
+                entries.join(", ")
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let long = chain(300);
+    assert_eq!(
+        limit_of(check_on_compile_stack(&long, Budget::new())),
+        (CompilerStage::Parse, message)
+    );
+    let short = chain(20);
+    let text = check_on_compile_stack(&short, Budget::new()).unwrap();
+    assert!(!text.contains("TS2307"), "{text}");
+
+    // Each resolution leaves its levels: 30 specifiers that each resolve
+    // through the 20-target chain (630 levels in all) stay within the bound.
+    let many = chain(20);
+    let aliases: Vec<String> = (0..30).map(|i| format!("\"#c{i}\": \"#a0\"")).collect();
+    let package_json = std::fs::read_to_string(many.join("package.json")).unwrap();
+    std::fs::write(
+        many.join("package.json"),
+        package_json.replace(
+            "\"imports\": {",
+            &format!("\"imports\": {{{}, ", aliases.join(", ")),
+        ),
+    )
+    .unwrap();
+    let imports: String = (0..30)
+        .map(|i| format!("import {{ v as v{i} }} from \"#c{i}\";\n"))
+        .collect();
+    std::fs::write(many.join("a.ts"), imports).unwrap();
+    let text = check_on_compile_stack(&many, Budget::new()).unwrap();
+    assert!(!text.contains("TS2307"), "{text}");
+}
+
+// The loader's walk over the program's files recursed once per file of the
+// depth-first walk of the import graph, which grows with the program; it is a
+// work stack now (SAF-006), so a chain of 6,000 files that import each other
+// loads and checks on a 1 MiB stack (a 16th of the documented one), which the
+// recursive walk overflows.
+#[test]
+fn a_long_chain_of_imports_loads_on_the_compile_stack() {
+    let dir = source("import \"./f1\";\n");
+    let length = 6_000;
+    for i in 1..length {
+        let text = if i + 1 < length {
+            format!("import \"./f{}\";\nexport const v{i} = 1;\n", i + 1)
+        } else {
+            "export {};\n".to_string()
+        };
+        std::fs::write(dir.join(format!("f{i}.ts")), text).unwrap();
+    }
+    assert_eq!(check_on_stack(&dir, Budget::new(), 1 << 20).unwrap(), "");
+}
+
+// I-022: each rendered column walks its line from the start, so many
+// diagnostics on one long line read it many times; the walks count against
+// `Counter::LineWalk`, which a program within it does not notice.
+#[test]
+fn diagnostics_on_a_long_line_meet_the_line_walk() {
+    let dir = source(&format!("export {{}};{}", "y;".repeat(200)));
+    let text = check_on_compile_stack(&dir, Budget::new()).unwrap();
+    assert_eq!(text.matches("TS2304").count(), 200);
+    assert!(text.contains("a.ts(1,409): error TS2304"), "{text}");
+    let low = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::LineWalk, 10_000));
+    assert_eq!(
+        limit_of(check_on_compile_stack(&dir, low)),
+        (CompilerStage::Infer, Counter::LineWalk.message(10_000))
+    );
+}
+
+// Within one resolution an array of targets that do not resolve doubles the
+// resolutions it starts: `"#aN": ["#aN+1", "#aN+1"]` started 2^N (N = 22,
+// 20 s; each as costly as any, D-076). Three steps (14 resolutions) resolve;
+// five (62) and forty end in `Bound::NestedModuleResolutions`.
+#[test]
+fn a_fan_out_of_imports_targets_ends_in_the_nested_resolution_bound() {
+    let fan_out = |steps: usize| {
+        let dir = source("import { v } from \"#a0\";\nexport {};\n");
+        let entries: Vec<String> = (0..steps)
+            .map(|i| format!("\"#a{i}\": [\"#a{}\", \"#a{}\"]", i + 1, i + 1))
+            .chain(std::iter::once(format!("\"#a{steps}\": \"./missing.js\"")))
+            .collect();
+        std::fs::write(
+            dir.join("package.json"),
+            format!(
+                "{{\"name\": \"p\", \"imports\": {{{}}}}}",
+                entries.join(", ")
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let maximum = Bound::NestedModuleResolutions.maximum();
+    let message = Bound::NestedModuleResolutions.message(maximum);
+    let text = check_on_compile_stack(&fan_out(3), Budget::new()).unwrap();
+    assert!(text.contains("TS2307"), "{text}");
+    for steps in [5, 40] {
+        assert_eq!(
+            limit_of(check_on_compile_stack(&fan_out(steps), Budget::new())),
+            (CompilerStage::Parse, message.clone())
+        );
+    }
+}
+
+// Conditions nested inside one target recurse once per level of the JSON
+// (the decoder admits 10,000): each level counts against
+// `Bound::ModuleResolutionDepth`; 200 levels resolve, 300 do not.
+#[test]
+fn nested_conditions_meet_the_module_resolution_depth() {
+    let nested = |levels: usize| {
+        let dir = source("import { v } from \"#a\";\nexport {};\n");
+        std::fs::write(dir.join("b.ts"), "export const v = 1;\n").unwrap();
+        let target = format!(
+            "{}\"./b.ts\"{}",
+            "{\"default\": ".repeat(levels),
+            "}".repeat(levels)
+        );
+        std::fs::write(
+            dir.join("package.json"),
+            format!("{{\"name\": \"p\", \"imports\": {{\"#a\": {target}}}}}"),
+        )
+        .unwrap();
+        dir
+    };
+    let text = check_on_compile_stack(&nested(200), Budget::new()).unwrap();
+    assert!(!text.contains("TS2307"), "{text}");
+    let maximum = Bound::ModuleResolutionDepth.maximum();
+    assert_eq!(
+        limit_of(check_on_compile_stack(&nested(300), Budget::new())),
+        (
+            CompilerStage::Parse,
+            Bound::ModuleResolutionDepth.message(maximum)
+        )
+    );
+}
+
+// A pattern target puts the subpath at each of its stars, an `imports` target
+// naming another specifier passes the result on, and an array of targets makes
+// a name for each: `"#kN/*": "#kN+1/**"` doubled the name at each step (24
+// steps took 1.2 GB), one target of 20,000 stars made a 400 MB name, and an
+// array of 30,000 targets made, normalized and probed a 30,000-byte name for
+// each (1.3 T instructions). The bytes of the names one resolution makes count
+// against `Bound::ResolutionNameBytes` before each is made; a one-star pattern
+// and a short array resolve.
+#[test]
+fn pattern_targets_meet_the_resolution_name_bytes() {
+    let message = Bound::ResolutionNameBytes.message(Bound::ResolutionNameBytes.maximum());
+    let with_imports = |import: &str, imports: &str| {
+        let dir = source(&format!(
+            "import {{ v }} from \"{import}\";\nexport {{}};\n"
+        ));
+        std::fs::write(
+            dir.join("package.json"),
+            format!("{{\"name\": \"p\", \"imports\": {{{imports}}}}}"),
+        )
+        .unwrap();
+        dir
+    };
+    let doubling: Vec<String> = (0..24)
+        .map(|i| format!("\"#k{i}/*\": \"#k{}/**\"", i + 1))
+        .chain(std::iter::once(
+            "\"#k24/*\": \"./missing/*.js\"".to_string(),
+        ))
+        .collect();
+    let long = "x".repeat(2_000);
+    let array = |targets: usize| format!("\"#a/*\": [{}]", vec!["\"./*.js\""; targets].join(", "));
+    for dir in [
+        with_imports("#k0/xxxxxxxxxx", &doubling.join(", ")),
+        with_imports(
+            &format!("#a/{long}"),
+            &format!("\"#a/*\": \"./{}.js\"", "*".repeat(1_000)),
+        ),
+        with_imports(&format!("#a/{long}"), &array(1_000)),
+    ] {
+        assert_eq!(
+            limit_of(check_on_compile_stack(&dir, Budget::new())),
+            (CompilerStage::Parse, message.clone())
+        );
+    }
+    let short_array = with_imports(&format!("#a/{long}"), &array(10));
+    let text = check_on_compile_stack(&short_array, Budget::new()).unwrap();
+    assert!(text.contains("TS2307"), "{text}");
+
+    // The bytes count within one resolution: 20 specifiers that each make
+    // about 60 KB (1.2 MB in all) resolve.
+    let many = with_imports(&format!("#a/0{long}"), &array(30));
+    let imports: String = (0..20)
+        .map(|i| format!("import {{ v as v{i} }} from \"#a/{i}{long}\";\n"))
+        .collect();
+    std::fs::write(many.join("a.ts"), imports).unwrap();
+    let text = check_on_compile_stack(&many, Budget::new()).unwrap();
+    assert_eq!(text.matches("TS2307").count(), 20, "{text}");
+
+    let one = with_imports("#a/b", "\"#a/*\": \"./*.ts\"");
+    std::fs::write(one.join("b.ts"), "export const v = 1;\n").unwrap();
+    let text = check_on_compile_stack(&one, Budget::new()).unwrap();
+    assert!(!text.contains("TS2307"), "{text}");
+}
+
+// Each diagnostic walks back over the blank and comment lines above its line
+// looking for a comment directive (Go `getDiagnosticsWithPrecedingDirectives`),
+// so n diagnostics on a line below B blank lines walked n × B lines (8,000 and
+// 512,000: 166 G instructions in the base). Each line costs units of
+// `Counter::LineWalk`.
+#[test]
+fn the_walk_back_to_a_directive_meets_the_line_walk() {
+    let file = |blank_lines: usize, diagnostics: usize| {
+        source(&format!(
+            "export {{}};{}{}\n// @ts-expect-error\nlet z: number = 1;\n",
+            "\n".repeat(blank_lines),
+            "y;".repeat(diagnostics)
+        ))
+    };
+    let low = || Budget::with_limits(Limits::PRODUCT.with_counter(Counter::LineWalk, 100_000));
+    let text = check_on_compile_stack(&file(10, 5), low()).unwrap();
+    assert_eq!(text.matches("TS2304").count(), 5, "{text}");
+    assert_eq!(
+        limit_of(check_on_compile_stack(&file(2_000, 50), low())),
+        (CompilerStage::Infer, Counter::LineWalk.message(100_000))
+    );
+}
+
+/// `dir` with `node_modules/pkg/package.json` mapping every subpath through
+/// `typesVersions` to the substitutions `substitutions`.
+fn with_types_versions(dir: &Source, substitutions: &[&str]) {
+    let package = dir.join("node_modules/pkg");
+    std::fs::create_dir_all(&package).unwrap();
+    let substitutions: Vec<String> = substitutions.iter().map(|s| format!("\"{s}\"")).collect();
+    std::fs::write(
+        package.join("package.json"),
+        format!(
+            "{{\"name\": \"pkg\", \"version\": \"1.0.0\", \"typesVersions\": {{\"*\": {{\"*\": [{}]}}}}}}",
+            substitutions.join(", ")
+        ),
+    )
+    .unwrap();
+}
+
+// Each `typesVersions` substitution loads the package's directory, which tries
+// every substitution again, so m substitutions made m² candidates within one
+// resolution (m = 20,000: 3.65 T instructions in the base). Each candidate's
+// bytes count against `Bound::ResolutionNameBytes` before it is made (D-076),
+// and the count starts anew with each resolution, so many that each map a long
+// name through one substitution resolve.
+#[test]
+fn types_versions_substitutions_meet_the_resolution_name_bytes() {
+    let message = Bound::ResolutionNameBytes.message(Bound::ResolutionNameBytes.maximum());
+    let name = "n".repeat(100);
+    let fan_out = source(&format!("import \"pkg/{name}\";\nexport {{}};\n"));
+    with_types_versions(&fan_out, &vec!["*"; 2_000]);
+    assert_eq!(
+        limit_of(check_on_compile_stack(&fan_out, Budget::new())),
+        (CompilerStage::Parse, message.clone())
+    );
+
+    // An empty substitution, or one that is not a string (read as empty),
+    // makes an empty name that still loads the package's directory: each
+    // name counts its probes beside its length (review round 8).
+    for substitution in ["\"\"", "0"] {
+        let empty = source("import \"pkg/index\";\nexport {};\n");
+        let package = empty.join("node_modules/pkg");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            format!(
+                "{{\"name\": \"pkg\", \"version\": \"1.0.0\", \"typesVersions\": {{\"*\": {{\"index\": [{}]}}}}}}",
+                vec![substitution; 1_000].join(", ")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            limit_of(check_on_compile_stack(&empty, Budget::new())),
+            (CompilerStage::Parse, message.clone()),
+            "{substitution}"
+        );
+    }
+
+    let one = source("import { v } from \"pkg/b\";\nexport {};\n");
+    with_types_versions(&one, &["types/*"]);
+    std::fs::create_dir_all(one.join("node_modules/pkg/types")).unwrap();
+    std::fs::write(
+        one.join("node_modules/pkg/types/b.d.ts"),
+        "export declare const v: number;\n",
+    )
+    .unwrap();
+    let text = check_on_compile_stack(&one, Budget::new()).unwrap();
+    assert_eq!(text, "");
+
+    let long = "x".repeat(30_000);
+    let many = source(
+        &(0..40)
+            .map(|i| format!("import \"pkg/{i}{long}\";\n"))
+            .collect::<String>(),
+    );
+    with_types_versions(&many, &["*"]);
+    let text = check_on_compile_stack(&many, Budget::new()).unwrap();
+    assert_eq!(text.matches("TS2882").count(), 40, "{text}");
+}
+
+// Each casing of a file's name reports the file with every reason it is
+// included: the loader copies the reasons to check the casing, and the
+// diagnostic explains them, so n casings of a name imported k times made n
+// diagnostics of about k reasons (n = k = 4,000: 18.8 GB in the base). The
+// reasons count against `Counter::IncludeReasonCopies`. The files of each
+// casing are written, so a file system that tells casings apart sees n files
+// whose names differ only in casing, each reported with the k reasons of the
+// first.
+#[test]
+fn file_name_casings_meet_the_include_reason_copies() {
+    let low = |max: u64| {
+        Budget::with_limits(Limits::PRODUCT.with_counter(Counter::IncludeReasonCopies, max))
+    };
+    let casings = |imports: usize, casings: usize| {
+        let name = "abcdefghij";
+        let casing = |i: usize| -> String {
+            name.chars()
+                .enumerate()
+                .map(|(bit, c)| {
+                    if (i >> bit) & 1 == 1 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+        let mut text = format!("import \"./{name}\";\n").repeat(imports);
+        let dir = source("");
+        for i in 1..=casings {
+            text.push_str(&format!("import \"./{}\";\n", casing(i)));
+        }
+        text.push_str("export {};\n");
+        std::fs::write(dir.join("a.ts"), text).unwrap();
+        for i in 0..=casings {
+            std::fs::write(dir.join(format!("{}.ts", casing(i))), "export {};\n").unwrap();
+        }
+        dir
+    };
+    let text = check_on_compile_stack(&casings(3, 3), low(1_000)).unwrap();
+    assert!(text.contains("only in casing"), "{text}");
+    // The loader's copies end the load; with room for them, the
+    // explanations end the program after the check.
+    assert_eq!(
+        limit_of(check_on_compile_stack(&casings(50, 50), low(1_000))),
+        (
+            CompilerStage::Parse,
+            Counter::IncludeReasonCopies.message(1_000)
+        )
+    );
+    assert_eq!(
+        limit_of(check_on_compile_stack(&casings(50, 50), low(4_000))),
+        (
+            CompilerStage::Infer,
+            Counter::IncludeReasonCopies.message(4_000)
+        )
+    );
+    assert!(check_on_compile_stack(&casings(50, 50), Budget::new()).is_ok());
+}
+
+// One resolution walks the `node_modules` of each ancestor directory, and in
+// each a package's `exports` target may fail, which enters and leaves a
+// target level, before `@types` maps the name through `typesVersions`. The
+// names count over the whole resolution (`begin_resolution` alone starts the
+// count): restarting it when the outermost level was left gave each ancestor
+// a fresh allowance (review round 7), so the names one resolution made grew
+// with the depth of its directory.
+#[test]
+fn a_resolution_counts_its_names_across_ancestors() {
+    let message = Bound::ResolutionNameBytes.message(Bound::ResolutionNameBytes.maximum());
+    let dir = source("import \"./d/d/d/d/d/d/d/b\";\nexport {};\n");
+    let mut ancestor = dir.to_path_buf();
+    for level in 0..8 {
+        let exports = ancestor.join("node_modules/pkg");
+        std::fs::create_dir_all(&exports).unwrap();
+        std::fs::write(
+            exports.join("package.json"),
+            "{\"name\": \"pkg\", \"exports\": {\"./*\": \"./missing/*\"}}",
+        )
+        .unwrap();
+        let types = ancestor.join("node_modules/@types/pkg");
+        std::fs::create_dir_all(&types).unwrap();
+        let substitutions = vec!["\"*\""; 60].join(", ");
+        std::fs::write(
+            types.join("package.json"),
+            format!(
+                "{{\"name\": \"@types/pkg\", \"version\": \"1.0.0\", \"typesVersions\": {{\"*\": {{\"*\": [{substitutions}]}}}}}}"
+            ),
+        )
+        .unwrap();
+        if level < 7 {
+            ancestor = ancestor.join("d");
+        }
+    }
+    std::fs::write(
+        ancestor.join("b.ts"),
+        format!("import \"pkg/{}\";\nexport {{}};\n", "n".repeat(100)),
+    )
+    .unwrap();
+    assert_eq!(
+        limit_of(check_on_compile_stack(&dir, Budget::new())),
+        (CompilerStage::Parse, message)
+    );
+    // One ancestor's names are within the bound.
+    std::fs::write(
+        dir.join("a.ts"),
+        format!("import \"pkg/{}\";\nexport {{}};\n", "n".repeat(100)),
+    )
+    .unwrap();
+    let text = check_on_compile_stack(&dir, Budget::new()).unwrap();
+    assert!(text.contains("TS2882"), "{text}");
+}
+
+// Each load of a package's directory builds and scans its whole
+// `typesVersions` table again (Go `TryParsePatterns(versionPaths.GetPaths())`),
+// and each substitution loads the directory, so a table of K keys cost about
+// 4,096 × K within one resolution (review round 9: K = 160,000, 1.36 T
+// instructions). Each load counts the table's size with the resolution's
+// names: 30 substitutions beside 10,000 other keys reach the bound, and
+// beside none they do not.
+#[test]
+fn a_types_versions_table_counts_at_each_load() {
+    let message = Bound::ResolutionNameBytes.message(Bound::ResolutionNameBytes.maximum());
+    let table = |keys: usize, substitutions: usize| {
+        let dir = source("import \"pkg/x/foo\";\nexport {};\n");
+        let package = dir.join("node_modules/pkg");
+        std::fs::create_dir_all(&package).unwrap();
+        let mut entries = vec![format!(
+            "\"x/*\": [{}]",
+            vec!["\"\""; substitutions].join(", ")
+        )];
+        entries.extend((0..keys).map(|k| format!("\"k{k}/*\": []")));
+        std::fs::write(
+            package.join("package.json"),
+            format!(
+                "{{\"name\": \"pkg\", \"version\": \"1.0.0\", \"typesVersions\": {{\"*\": {{{}}}}}}}",
+                entries.join(", ")
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let text = check_on_compile_stack(&table(0, 30), Budget::new()).unwrap();
+    assert!(text.contains("TS2882"), "{text}");
+    assert_eq!(
+        limit_of(check_on_compile_stack(&table(10_000, 30), Budget::new())),
+        (CompilerStage::Parse, message)
+    );
+    // The lookup that maps the specifier counts the table too: a
+    // substitution that names a file loads no directory (a bound lowered
+    // below the table's 12 KB).
+    let resolved = |keys: usize| {
+        let dir = source("import { v } from \"pkg/x/foo\";\nexport {};\n");
+        let package = dir.join("node_modules/pkg");
+        std::fs::create_dir_all(package.join("types")).unwrap();
+        std::fs::write(
+            package.join("types/foo.d.ts"),
+            "export declare const v: number;\n",
+        )
+        .unwrap();
+        let mut entries = vec!["\"x/*\": [\"types/*\"]".to_string()];
+        entries.extend((0..keys).map(|k| format!("\"k{k}/*\": []")));
+        std::fs::write(
+            package.join("package.json"),
+            format!(
+                "{{\"name\": \"pkg\", \"version\": \"1.0.0\", \"typesVersions\": {{\"*\": {{{}}}}}}}",
+                entries.join(", ")
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let low = || Budget::with_limits(Limits::PRODUCT.with_bound(Bound::ResolutionNameBytes, 4_096));
+    assert_eq!(check_on_compile_stack(&resolved(0), low()).unwrap(), "");
+    assert_eq!(
+        limit_of(check_on_compile_stack(&resolved(1_000), low())),
+        (
+            CompilerStage::Parse,
+            Bound::ResolutionNameBytes.message(4_096)
+        )
+    );
 }

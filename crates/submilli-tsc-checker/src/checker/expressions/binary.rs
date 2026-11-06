@@ -1699,7 +1699,7 @@ mod binary_chain_tests {
         let config = dir.join("tsconfig.json").to_string_lossy().into_owned();
         let run = move || {
             let program = crate::program::load_input(
-                crate::frontend::compiler::test_config::input_of(&config),
+                crate::frontend::compiler::test_config::input_of(&config).unwrap(),
             )
             .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
             let ast = program.ast();

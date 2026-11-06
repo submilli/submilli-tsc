@@ -4,49 +4,6 @@ Defects found outside the current issue's scope. Each entry: ID, minimal
 repro, observed behavior, the pin's behavior, owning issue. The issue that
 fixes an entry removes it in the same change. IDs are never reused.
 
-## I-003 — A build info diagnostic with a negative position panics
-
-- Repro: a valid `.tsbuildinfo` of an incremental project whose
-  `semanticDiagnosticsPerFile` entry has a diagnostic with `"pos": -5,
-  "end": 3`; run `tsgo -p tsconfig.json` again so that the diagnostic is
-  reported from the build info (found by the DEL-001 review, 2026-10-28; the
-  base `794113e5` and the candidate behave the same).
-- Observed: panic "index out of range [-1]" at
-  `crates/submilli-tsc/src/scanner_util.rs:1621` (the line and column of the
-  position), with or without a `source` field.
-- Pin behavior: Go gets line -1 from `scanner.ComputeLineOfPosition`
-  (scanner.go:2656) and panics on `lineMap[line]`; the port reproduces that
-  panic on purpose (`go_panic` in `ecma_utf16_character_of_line_position`).
-  It is a Go-emulation panic on input, which the product must not have.
-- Owner: DEL-004 deletes incremental build info; if it is still read by then,
-  SAF-006 makes the position conversion fallible.
-- Resolved by DEL-004 (2026-10-29): the incremental program and its build
-  info reader are deleted, so no diagnostic is read from a build info. The
-  position conversion itself is SAF-006's.
-
-## I-004 — A build info diagnostic with an unknown message key panics
-
-- Repro: a valid `.tsbuildinfo` of an incremental `noEmit` project whose
-  `semanticDiagnosticsPerFile` entry has a diagnostic with a `messageKey`
-  that is not in the catalog (for example `floatingEffect_377001`, as a
-  tsc-rs build before its effectfix2 fix wrote with the Effect plugin on);
-  run `tsgo -p tsconfig.json` again so that the diagnostic is reported from
-  the build info (found by the DEL-002 review, 2026-10-29).
-- Observed: `panic: Unknown diagnostic message: <key>` at
-  `crates/submilli-tsc/src/diagnostics_loc.rs:242` when the diagnostic is
-  printed; exit 2. The base `f7777c38` panics the same way on any unknown
-  key, and also rebuilt (did not reuse) a file that had an `effect` member;
-  since DEL-002 (D-035) such a file is reused, as tsgo at the pin reuses it.
-- Pin behavior: Go `diagnostics.Localize` (diagnostics.go:88) panics with
-  the same message; `tsctests::build_info_corrupt::unknown_message_key_panics_when_printed`
-  pins it. It is a Go-emulation panic on input, which the product must not
-  have.
-- Owner: DEL-004 deletes incremental build info; if it is still read by then,
-  SAF-006 makes the lookup fallible.
-- Resolved by DEL-004 (2026-10-29): the incremental program and its build
-  info reader are deleted, so no message key is read from a build info.
-  The lookup itself is SAF-006's.
-
 ## I-005 — Nested array literals take superlinear time
 
 - Repro: a file `let x = ` followed by n `[` and n `]` and `;`, checked with
@@ -160,18 +117,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   program's `Budget` (SAF-002, D-069) at the suggestion with a maximum measured on the
   corpus.
 
-## I-014 — A `package.json` import that maps to itself overflows the stack
-
-- Repro: `package.json` with `{"name":"p","imports":{"#a":"#a"}}` beside `a.ts` with
-  `import {v} from "#a";`, checked with `submilli-tsc check a.ts` (found by the ARC-005
-  review, 2026-11-02).
-- Observed, on the base and on ARC-005 alike: "has overflowed its stack", exit 134, in
-  0.14 s at 1.1 GB resident. The recursion is `load_module_from_target_export_or_import`
-  (`frontend/module/resolver.rs`). A chain `#a0` to `#a1` and on passes to about
-  318,000 entries.
-- Pin behavior: `resolver.go:961` has the same recursion with no guard; read, not run.
-- Owner: SAF-006, which frees the loader of panics, with SAF-002's depth budget.
-
 ## I-015 — A long reversed chain of `extends` takes gigabytes
 
 - Repro: `class C0 extends C1 {}`, `class C1 extends C2 {}` and on, 4,000 lines, checked
@@ -195,15 +140,18 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: Go's maps hash with a per-process random seed (`runtime.memhash`), so
   the pin is not exposed to chosen collisions.
 - Owner: the area issue that makes each module free of panics and bounded (SAF-003 to
-  SAF-006 for the front end and the program, SAF-007 to SAF-014 for the checker)
+  SAF-006 and SAF-016 for the front end and the program, SAF-007 to SAF-014 for the
+  checker)
   converts its source-keyed maps to `KeyedHashMap` or `KeyedHashSet`
   (`submilli_tsc_core::hashing`) with the program's keys, measuring hot ones. SAF-003
   converted the scanner's number caches and the regular-expression group maps
   (D-070); the parser has no other text-keyed map. SAF-004 (D-071): the tree's
   identifier set (`FileCaches::identifier_sets`, which the printer's unique-name
   check reads) is keyed; the name table and the declaration map stay unkeyed, as no
-  production code reads them (I-019); `ProgramFiles::by_path` is the program's
-  (SAF-006).
+  production code reads them (I-019). SAF-006 (D-075) moved the maps of the program
+  crate (73, `ProgramFiles::by_path` and the module resolution and package.json
+  caches among them) to SAF-016, which keys them with the core crate's JSON and path
+  layer that builds most of their texts.
 
 ## I-017 — Parser lookahead and recovery reread the text quadratically
 
@@ -254,20 +202,42 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Repro: one line `var x;` followed by `let x;` repeated 100,000 times (600 KB), or
   `export {};` followed by `y;` repeated 300,000 times, checked with
   `submilli-tsc check` (found by the SAF-005 review, 2026-11-06): 186 G and 554 G
-  instructions, where the bind alone takes 0.03 s (the first ends in the binder's
-  work limit before rendering since SAF-005; the second, with checker diagnostics,
-  does not).
+  instructions, where the bind alone takes 0.03 s.
 - Observed: `get_ecma_line_and_utf16_character_of_position`
   (`scanner_util.rs`) walks from the start of the line for each rendered
   diagnostic, so n diagnostics on a line of length L cost n × L.
 - Pin behavior: the same walk (Go `GetECMALineAndCharacterOfPosition` counts
   UTF-16 units from the line start); read from the source, Go not run.
-- The same review round 8 measured the cost of a diagnostic once made: one
-  million strict-mode diagnostics (8 MB of `static;`) take 36 G instructions and
-  1.03 GB in the CLI to collect, sort and render (about 26,000 instructions each),
-  where the bind takes 0.1 s; so about 11 MB of such input passes the crash
-  corpus's slow line. Base not measured.
-- Owner: SAF-006 (the position conversion left in `scanner_util`, I-003, D-070),
-  bounding the walk or charging it, with a test on a long line; and a budget for the
-  diagnostics a program collects (count and bytes), with HRD-002.
+- SAF-006 (D-075) charges the walk to `Counter::LineWalk` (2^30 bytes a
+  program), so the second repro ends in one `STC0002`. What remains is the cost
+  of a diagnostic once made: one million strict-mode diagnostics (8 MB of
+  `static;`) take 36 G instructions and 1.03 GB in the CLI to collect, sort and
+  render (about 26,000 instructions each), where the bind takes 0.1 s; so about
+  11 MB of such input passes the crash corpus's slow line. Base not measured.
+- Owner: HRD-002 (budgets and adversarial closure), with a budget for the
+  diagnostics a program collects (count and bytes).
+
+## I-023 — Module resolution scans every pattern key for each specifier
+
+- Repro: a package.json whose `imports` holds K keys `"#k000000/*"` ... and a file
+  with N distinct `import "#zz/<i>"` (found by the SAF-006 review, round 4,
+  2026-11-06; generator `gen_many.py K N`): K = N = 2,000 8.4 G instructions,
+  4,000 29.7 G, 8,000 114 G (about 1.5 MB of input at 40,000 would take minutes).
+- Observed: each resolution of a specifier that is not an exact key collects,
+  sorts and scans every pattern key (`load_module_from_exports_or_imports`); each
+  resolution is linear in the package.json, the program quadratic. The base gives
+  28.7 G at 4,000.
+- Also (SAF-006 review, round 8): one resolution may cost up to
+  `Bound::ResolutionNameBytes` (1 MiB, 256 a name beside its length), which
+  `typesVersions` substitutions that each try all again reach with a small
+  package.json; just under it (`{"*": {"*": [""] * 40}}`) each distinct
+  `import "pkg/x<i>"` costs about 60 M instructions, so 1,000 imports take
+  61 G (2.4 s). Before the round 8 charge the base took 222 G for 100 imports
+  of `[""] * 250`. The program-wide cost is the number of specifiers times this
+  ceiling, which HRD-002's budget has to price.
+- Pin behavior: the same algorithm (Go `loadModuleFromExportsOrImports` sorts
+  the expanding keys per call); read, not run.
+- Owner: HRD-002 (budgets and adversarial closure), with a program-wide work
+  budget for module resolution measured on real projects (SAF-006 dropped a
+  per-program counter that a large monorepo could reach, D-076).
 

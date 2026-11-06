@@ -778,7 +778,7 @@ impl CompilationResult<'_> {
 #[test]
 fn an_ad_hoc_diagnostic_has_its_text_and_the_code_minus_one() {
     let diagnostic = new_ad_hoc_compiler_diagnostic("the text".to_string());
-    assert_eq!(diagnostic.formatted_text(), "the text");
+    assert_eq!(diagnostic.formatted_text().unwrap(), "the text");
     assert_eq!(diagnostic.code(), -1);
     assert_eq!(
         diagnostic.category(),

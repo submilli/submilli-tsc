@@ -217,7 +217,7 @@ pub fn publish_parsed_text(
     ast: &Ast,
     file_name: &str,
     text: impl Into<FileText>,
-) -> Result<Node, String> {
+) -> Result<Node, submilli_tsc_core::failure::InternalError> {
     let options = SourceFileParseOptions {
         file_name: file_name.to_string(),
         path: TsPath(file_name.to_string()),
@@ -249,7 +249,7 @@ pub(crate) fn publish_parse(ast: &Ast, file_name: &str, text: impl Into<FileText
 ///
 /// `publish_file_stores`'s, when the `Ast` published before.
 #[cfg(any(test, feature = "test-support"))]
-pub fn publish_built_stores(ast: &Ast) -> Result<(), String> {
+pub fn publish_built_stores(ast: &Ast) -> Result<(), submilli_tsc_core::failure::InternalError> {
     publish_file_stores(ast, loaded_files_of_built_stores(ast))
 }
 

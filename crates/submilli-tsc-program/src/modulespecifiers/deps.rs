@@ -42,11 +42,11 @@ pub fn get_package_name_from_types_package_name(mangled_name: &str) -> String {
 
 // Go: module/util.go:65 MangleScopedPackageName
 pub fn mangle_scoped_package_name(package_name: &str) -> String {
-    if package_name.starts_with('@') {
-        let Some(idx) = package_name.find('/') else {
+    if let Some(scoped) = package_name.strip_prefix('@') {
+        let Some((scope, name)) = scoped.split_once('/') else {
             return package_name.to_string();
         };
-        return format!("{}__{}", &package_name[1..idx], &package_name[idx + 1..]);
+        return format!("{scope}__{name}");
     }
     package_name.to_string()
 }
@@ -80,7 +80,7 @@ pub fn get_conditions(
         resolution_mode = ModuleKind::ES_NEXT;
     }
     let custom_conditions = options.custom_conditions.as_deref().unwrap_or_default();
-    let mut conditions: Vec<String> = Vec::with_capacity(3 + custom_conditions.len());
+    let mut conditions: Vec<String> = Vec::with_capacity(custom_conditions.len().saturating_add(3));
     if resolution_mode == ModuleKind::ES_NEXT {
         conditions.push("import".to_string());
     } else {
@@ -100,45 +100,56 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    /// The text before the star and after it, or `None` for no star
+    /// (`star_index` -1) or an index that is not a char boundary of the text.
+    fn around_star(&self) -> Option<(&str, &str)> {
+        let star = usize::try_from(self.star_index).ok()?;
+        let (prefix, rest) = self.text.split_at_checked(star)?;
+        Some((prefix, rest.get(1..)?))
+    }
+
     // Go: core/pattern.go:18 IsValid
     pub fn is_valid(&self) -> bool {
-        self.star_index == -1 || (self.star_index as usize) < self.text.len()
+        self.star_index == -1
+            || usize::try_from(self.star_index).is_ok_and(|star| star < self.text.len())
     }
 
     // Go: core/pattern.go:22 Matches
     // PORT: Go compares bytes. `text` and `candidate` are port forms, so
     // this compares their Go bytes (see `scanner_util::UNIT_MARKER`).
-    // `star_index` is the port offset of the star.
+    // `star_index` is the port offset of the star. A pattern that is not
+    // valid (Go slices out of range there) matches nothing.
     pub fn matches(&self, candidate: &str) -> bool {
         if self.star_index == -1 {
             return self.text == candidate;
         }
-        let star = self.star_index as usize;
-        byte_len(candidate) + 1 >= byte_len(&self.text)
-            && has_byte_prefix(candidate, &self.text[..star])
-            && has_byte_suffix(candidate, &self.text[star + 1..])
+        let Some((prefix, suffix)) = self.around_star() else {
+            return false;
+        };
+        byte_len(candidate).saturating_add(1) >= byte_len(&self.text)
+            && has_byte_prefix(candidate, prefix)
+            && has_byte_suffix(candidate, suffix)
     }
 
     /// Go `StarIndex`: the Go byte offset of the star, or -1.
     fn byte_star_index(&self) -> isize {
-        if self.star_index == -1 {
-            return -1;
+        match self.around_star() {
+            Some((prefix, _)) => isize::try_from(byte_len(prefix)).unwrap_or(isize::MAX),
+            None => -1,
         }
-        byte_len(&self.text[..self.star_index as usize]) as isize
     }
 }
 
 // Go: core/pattern.go:10 TryParsePattern
 pub fn try_parse_pattern(pattern: &str) -> Pattern {
-    let star_index = pattern.find('*');
-    match star_index {
+    match pattern.split_once('*') {
         None => Pattern {
             text: pattern.to_string(),
             star_index: -1,
         },
-        Some(i) if !pattern[i + 1..].contains('*') => Pattern {
+        Some((before, after)) if !after.contains('*') => Pattern {
             text: pattern.to_string(),
-            star_index: i as isize,
+            star_index: isize::try_from(before.len()).unwrap_or(isize::MAX),
         },
         Some(_) => Pattern::default(),
     }
@@ -206,7 +217,7 @@ pub fn match_pattern_or_exact(patterns: &ParsedPatterns, candidate: &str) -> Pat
 pub fn index_after(s: &str, pattern: &str, start_index: usize) -> isize {
     match s.get(start_index..).and_then(|rest| rest.find(pattern)) {
         None => -1,
-        Some(matched) => (matched + start_index) as isize,
+        Some(matched) => isize::try_from(matched.saturating_add(start_index)).unwrap_or(isize::MAX),
     }
 }
 
@@ -230,10 +241,8 @@ pub fn has_prefix(s: &str, prefix: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         return s.starts_with(&prefix);
     }
-    if prefix.len() > s.len() {
-        return false;
-    }
-    s[..prefix.len()].eq_ignore_ascii_case(&prefix)
+    s.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
 }
 
 // Go: stringutil/compare.go:84 HasSuffix
@@ -243,10 +252,10 @@ pub fn has_suffix(s: &str, suffix: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         return s.ends_with(&suffix);
     }
-    if suffix.len() > s.len() {
-        return false;
-    }
-    s[s.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
+    s.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| s.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
 }
 // PORT: Go uses strings.EqualFold (Unicode simple folding). This compares
 // ASCII case only, which matches for the ASCII paths in practice.
@@ -258,7 +267,7 @@ pub fn has_prefix_and_suffix_without_overlap(
     suffix: &str,
     case_sensitive: bool,
 ) -> bool {
-    if byte_len(prefix) + byte_len(suffix) > byte_len(s) {
+    if byte_len(prefix).saturating_add(byte_len(suffix)) > byte_len(s) {
         return false;
     }
     has_prefix(s, prefix, case_sensitive) && has_suffix(s, suffix, case_sensitive)

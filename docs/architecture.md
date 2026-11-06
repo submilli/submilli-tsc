@@ -417,6 +417,45 @@ The binder is bounded and free of panics (SAF-005, D-072):
   budget holds a failure (`boundary::with_pool`, `boundary::bind_diagnostics`),
   and checks the budget before it sorts the diagnostics.
 
+The program, its loader and the diagnostics plumbing are bounded and free of
+panics (SAF-006, D-075):
+
+- The load and the publish return `InternalError` (`Program::load*`,
+  `process_all_program_files`, `publish_program`, `publish_file_stores`); the
+  boundary reports it as the program's failure of stage `Parse`.
+- The module resolver holds the program's budget (`ResolverOptions::budget`,
+  from `Ast::shared_budget`) and latches there (`ResolutionState::fail`). Every
+  level of its recursion over package.json targets counts against
+  `Bound::ModuleResolutionDepth` (256, `DefaultResolver::enter_resolution_level`),
+  and each resolution that an `imports` target naming another specifier starts,
+  the one place where a resolution starts another, counts against
+  `Bound::NestedModuleResolutions` (32 within one outermost resolution,
+  `enter_nested_resolution`), so a fan-out of such targets costs at most 33
+  resolutions; each name or path a pattern target makes counts its length
+  against the bytes one outermost resolution may make
+  (`Bound::ResolutionNameBytes`, 1 MiB, 256 a name beside its length, and the
+  `typesVersions` table at each load of a package's directory) before it
+  is made (`charge_name_bytes`
+  from `target_with_subpath` and each `paths` or `typesVersions` substitution;
+  the count starts anew at each outermost resolution) (D-076, D-077). The loader's walk over the program's files (`collect_files`) is a
+  work stack in Go's order.
+- The program's `RefCell` state is read through `cells::CellAccess`
+  (`try_borrow` with a closure): a cache that is lent reads as a miss and keeps
+  nothing; other state latches an internal error. The resolver's tracer keeps
+  its list in a `Cell`.
+- The walk back from a diagnostic to a comment directive charges
+  `Counter::LineWalk` 64 units a line beside its blanks.
+- The include reasons that the loader copies to check a file name's casing,
+  and that a diagnostic explaining a file renders, count against
+  `Counter::IncludeReasonCopies` (2^16 a program, D-077).
+- The position conversion of `scanner_util` charges the bytes it walks from a
+  line start to `Counter::LineWalk` (2^30 a program); past the allowance and once
+  the budget holds a failure it walks nothing, so the boundary locates a failure
+  with a budget of its own. A position outside the text latches an internal
+  error.
+- The renderers latch where Go panics on a message (`formatted_text_or_fail`)
+  and on a negative repeat; `Category` is an enum.
+
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
 cost of each step is in D-050 and in the work items of ARC-010 and ARC-003.

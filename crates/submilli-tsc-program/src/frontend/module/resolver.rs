@@ -4,8 +4,8 @@
 //! PORT: shapes shared with `loading.rs`:
 //! - Go `*resolved` is `Option<Resolved>`. `nil` (`continueSearching()`) is
 //!   `None`. `shouldContinueSearching()` is `is_none()`.
-//! - Go `*tracer` is `Option<Rc<RefCell<Tracer>>>`. The resolver shares it
-//!   with the state. `trace_write!` keeps the Go `if r.tracer != nil` form.
+//! - Go `*tracer` is `Option<Rc<Tracer>>`. The resolver shares it
+//!   with the state, and the tracer keeps its list in a `Cell`. `trace_write!` keeps the Go `if r.tracer != nil` form.
 //! - Go `*packagejson.InfoCacheEntry` is `Option<Rc<InfoCacheEntry>>`. Go
 //!   embedding is nesting (`contents.fields.path_fields.exports.json_value`).
 //! - Go `*core.CompilerOptions` is `Rc<CompilerOptions>`. The state compares
@@ -15,12 +15,14 @@
 
 use crate::frontend::prelude::*;
 use std::borrow::Cow;
+use std::cell::Cell;
+use submilli_tsc_core::budget::Bound;
 
 /// Go `if r.tracer != nil { r.tracer.write(diag, args...) }`.
 macro_rules! trace_write {
     ($state:expr, $msg:expr $(, $arg:expr)* $(,)?) => {
         if let Some(tracer) = &$state.tracer {
-            tracer.borrow_mut().write($msg, args![$($arg),*]);
+            tracer.write($msg, args![$($arg),*]);
         }
     };
 }
@@ -33,6 +35,12 @@ fn resolved_is_resolved(resolved: &Option<Resolved>) -> bool {
 /// Go `(*packagejson.InfoCacheEntry).Exists` on a possibly nil entry.
 fn entry_exists(info: &Option<Rc<InfoCacheEntry>>) -> bool {
     info.as_ref().is_some_and(|p| p.exists())
+}
+
+/// The contents of an entry that exists (`entry_exists`): Go reads
+/// `GetContents()` of such an entry, which is never nil.
+fn contents_of(info: &Option<Rc<InfoCacheEntry>>) -> Option<&Rc<PackageJson>> {
+    info.as_ref()?.contents.as_ref()
 }
 
 // Go: module/resolver.go:20 resolved
@@ -219,9 +227,20 @@ pub type ResolutionKindSpecificLoader<'s> =
     dyn FnMut(&mut ResolutionState<'s>, Extensions, &str) -> Option<Resolved>;
 
 // Go: module/resolver.go:225 tracer
-#[derive(Clone, Debug, Default)]
+/// The traces of one resolution. The state and the resolver share it, so
+/// the list is in a `Cell` that each method takes and puts back: no borrow
+/// can fail.
+#[derive(Default)]
 pub struct Tracer {
-    pub traces: Vec<DiagAndArgs>,
+    traces: std::cell::Cell<Vec<DiagAndArgs>>,
+}
+
+impl std::fmt::Debug for Tracer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tracer")
+            .field("traces", &self.get_traces())
+            .finish()
+    }
 }
 
 // Go: module/resolver.go:229 DiagAndArgs
@@ -236,25 +255,30 @@ pub struct DiagAndArgs {
 impl Tracer {
     // Go: module/resolver.go:234 tracer.write
     // PORT: the Go nil check is on the caller side (`trace_write!`).
-    pub fn write(&mut self, diag: &'static crate::diagnostics::Message, args: Vec<String>) {
-        self.traces.push(DiagAndArgs {
+    pub fn write(&self, diag: &'static crate::diagnostics::Message, args: Vec<String>) {
+        let mut traces = self.traces.take();
+        traces.push(DiagAndArgs {
             message: diag,
             args,
         });
+        self.traces.set(traces);
     }
 
     // Go: module/resolver.go:240 tracer.getTraces
     // PORT: a nil tracer gives an empty `Vec` (see `traces_of`).
     #[must_use]
     pub fn get_traces(&self) -> Vec<DiagAndArgs> {
-        self.traces.clone()
+        let traces = self.traces.take();
+        let copy = traces.clone();
+        self.traces.set(traces);
+        copy
     }
 }
 
 /// Go `traceBuilder.getTraces()` on a possibly nil `*tracer`.
-fn traces_of(tracer: &Option<Rc<RefCell<Tracer>>>) -> Vec<DiagAndArgs> {
+fn traces_of(tracer: &Option<Rc<Tracer>>) -> Vec<DiagAndArgs> {
     match tracer {
-        Some(tracer) => tracer.borrow().get_traces(),
+        Some(tracer) => tracer.get_traces(),
         None => Vec::new(),
     }
 }
@@ -262,7 +286,7 @@ fn traces_of(tracer: &Option<Rc<RefCell<Tracer>>>) -> Vec<DiagAndArgs> {
 // Go: module/resolver.go:247 resolutionState
 pub struct ResolutionState<'a> {
     pub resolver: &'a DefaultResolver,
-    pub tracer: Option<Rc<RefCell<Tracer>>>,
+    pub tracer: Option<Rc<Tracer>>,
 
     // request fields
     pub name: String,
@@ -317,10 +341,11 @@ pub fn new_resolution_state<'a>(
     resolution_mode: ResolutionMode,
     compiler_options: &Rc<CompilerOptions>,
     resolver: &'a DefaultResolver,
-    trace_builder: Option<Rc<RefCell<Tracer>>>,
+    trace_builder: Option<Rc<Tracer>>,
 ) -> ResolutionState<'a> {
     // PORT: Go takes a `redirectedReference` and uses its options
     // (`GetCompilerOptionsWithRedirect`); DEL-012 deleted project references.
+    resolver.begin_resolution();
     let mut state = ResolutionState::zero(resolver, compiler_options.clone());
     state.name = name.to_string();
     state.containing_directory = containing_directory.to_string();
@@ -351,6 +376,21 @@ pub struct DefaultResolver {
     pub host: Rc<dyn ResolutionHost>,
     // reportDiagnostic: DiagnosticReporter
     pub caches: Caches,
+    /// The program's budget (`ResolverOptions::budget`).
+    pub budget: Rc<Budget>,
+    /// The levels of `load_module_from_target_export_or_import` open now,
+    /// against `Bound::ModuleResolutionDepth` (I-014).
+    resolution_depth: Cell<u64>,
+    /// The resolutions that `imports` targets naming another specifier
+    /// started within the outermost resolution, against
+    /// `Bound::NestedModuleResolutions` (D-076); 0 when one starts
+    /// (`begin_resolution`).
+    nested_resolutions: Cell<u64>,
+    /// The bytes of the names that package.json targets and `paths` or
+    /// `typesVersions` substitutions made within the outermost resolution
+    /// (`ResolutionState::charge_name_bytes`), against
+    /// `Bound::ResolutionNameBytes`; 0 when one starts (`begin_resolution`).
+    name_bytes: Cell<u64>,
 }
 
 impl std::ops::Deref for DefaultResolver {
@@ -362,26 +402,46 @@ impl std::ops::Deref for DefaultResolver {
 }
 
 // Go: module/resolver.go:350 ResolverOptions
-// PORT: the Go nil `Host` and `CompilerOptions` are `None`. Go copies the
-// struct by value; this is `Clone`.
-#[derive(Clone, Default)]
+// PORT: Go copies the struct by value; this is `Clone`. Go's `Host` and
+// `CompilerOptions` can be nil, and `NewResolver` panics at their first use;
+// here they are required (`ResolverOptions::new`), so that state is not
+// representable.
+#[derive(Clone)]
 pub struct ResolverOptions {
-    pub host: Option<Rc<dyn ResolutionHost>>,
-    pub compiler_options: Option<Rc<CompilerOptions>>,
+    pub host: Rc<dyn ResolutionHost>,
+    pub compiler_options: Rc<CompilerOptions>,
     pub typings_location: String,
     pub project_name: String,
     pub extra_extensions: Vec<String>,
     pub package_json_cache: Option<Rc<InfoCache>>,
+    /// The budget of the program that resolves (`Ast::shared_budget`): the
+    /// resolver checks `Bound::ModuleResolutionDepth` there and latches its
+    /// internal errors. A resolver of no program has a budget of its own.
+    pub budget: Rc<Budget>,
+}
+
+impl ResolverOptions {
+    /// The options of a resolver on `host` with `compiler_options`, the Go
+    /// zero value for the others and a budget of its own.
+    #[must_use]
+    pub fn new(host: Rc<dyn ResolutionHost>, compiler_options: Rc<CompilerOptions>) -> Self {
+        ResolverOptions {
+            host,
+            compiler_options,
+            typings_location: String::new(),
+            project_name: String::new(),
+            extra_extensions: Vec::new(),
+            package_json_cache: None,
+            budget: Rc::default(),
+        }
+    }
 }
 
 // Go: module/resolver.go:363 NewResolver (ts#64519)
-// PORT: Go keeps a nil `Host` or `CompilerOptions` and panics at the first
-// use; `DefaultResolver` has no nil for them, so this panics now.
 #[must_use]
 pub fn new_resolver(opts: ResolverOptions) -> DefaultResolver {
     let data = Rc::new(new_resolution_data(&opts));
-    let host = opts.host.expect("module.NewResolver: nil Host");
-    data.new_resolver(host)
+    data.new_resolver_in(opts.host, opts.budget)
 }
 
 impl ResolutionData {
@@ -393,11 +453,78 @@ impl ResolutionData {
     // no typed paths.
     #[must_use]
     pub fn new_resolver(self: &Rc<Self>, host: Rc<dyn ResolutionHost>) -> DefaultResolver {
+        self.new_resolver_in(host, Rc::default())
+    }
+
+    /// `new_resolver` charging `budget`, the program's (`ResolverOptions`).
+    fn new_resolver_in(
+        self: &Rc<Self>,
+        host: Rc<dyn ResolutionHost>,
+        budget: Rc<Budget>,
+    ) -> DefaultResolver {
         DefaultResolver {
             resolution_data: self.clone(),
             host,
             caches: Caches::default(),
+            budget,
+            resolution_depth: Cell::new(0),
+            nested_resolutions: Cell::new(0),
+            name_bytes: Cell::new(0),
         }
+    }
+}
+
+impl DefaultResolver {
+    /// Enters one level of a resolution's recursion over package.json
+    /// targets (I-014): the new depth, or `None` past
+    /// `Bound::ModuleResolutionDepth` (latched) and once the program's budget
+    /// holds a failure.
+    pub(crate) fn enter_resolution_level(&self) -> Option<u64> {
+        let depth = self.resolution_depth.get().saturating_add(1);
+        self.budget
+            .check(Bound::ModuleResolutionDepth, depth)
+            .ok()?;
+        self.resolution_depth.set(depth);
+        Some(depth)
+    }
+
+    /// Counts one more resolution that an `imports` target naming another
+    /// specifier starts (`resolve_node_like` from
+    /// `load_module_from_target_export_or_import`), the one place where a
+    /// resolution starts another: false past `Bound::NestedModuleResolutions`
+    /// within one outermost resolution (latched) and once the program's
+    /// budget holds a failure. A fan-out of such targets
+    /// (`"#aN": ["#aN+1", "#aN+1"]`) tried 2^N resolutions, each as costly as
+    /// any (D-076).
+    pub(crate) fn enter_nested_resolution(&self) -> bool {
+        let nested = self.nested_resolutions.get().saturating_add(1);
+        if self
+            .budget
+            .check(Bound::NestedModuleResolutions, nested)
+            .is_err()
+        {
+            return false;
+        }
+        self.nested_resolutions.set(nested);
+        true
+    }
+
+    /// Starts the counts of an outermost resolution (`new_resolution_state`,
+    /// the entrypoint walk): with no level open, no resolution is under way,
+    /// so the nested resolutions and name bytes of the last one are gone. A
+    /// state made inside a level keeps them.
+    pub(crate) fn begin_resolution(&self) {
+        if self.resolution_depth.get() == 0 {
+            self.nested_resolutions.set(0);
+            self.name_bytes.set(0);
+        }
+    }
+
+    /// Leaves the level that `enter_resolution_level` gave `depth`. The
+    /// counts of the resolution go on: it may enter more levels, in another
+    /// ancestor's `node_modules` (`begin_resolution` starts them anew).
+    pub(crate) fn leave_resolution_level(&self, depth: u64) {
+        self.resolution_depth.set(depth.saturating_sub(1));
     }
 }
 
@@ -410,9 +537,9 @@ impl DefaultResolver {
 
     // Go: module/resolver.go:401 newTraceBuilder
     #[must_use]
-    pub fn new_trace_builder(&self) -> Option<Rc<RefCell<Tracer>>> {
+    pub fn new_trace_builder(&self) -> Option<Rc<Tracer>> {
         if self.compiler_options.trace_resolution == Tristate::True {
-            return Some(Rc::new(RefCell::new(Tracer::default())));
+            return Some(Rc::new(Tracer::default()));
         }
         None
     }
@@ -469,7 +596,6 @@ impl DefaultResolver {
         let (type_roots, from_config) =
             compiler_options.get_effective_type_roots(self.host.get_current_directory());
         if let Some(trace_builder) = &trace_builder {
-            let mut trace_builder = trace_builder.borrow_mut();
             trace_builder.write(
                 diag::Resolving_type_reference_directive_0_containing_file_1_root_directory_2,
                 args![
@@ -497,7 +623,6 @@ impl DefaultResolver {
 
         if let Some(trace_builder) = &trace_builder {
             trace_builder
-                .borrow_mut()
                 .trace_type_reference_directive_result(type_reference_directive_name, &result);
         }
 
@@ -581,14 +706,14 @@ impl DefaultResolver {
 
         let compiler_options = &self.compiler_options;
         if let Some(trace_builder) = &trace_builder {
-            trace_builder.borrow_mut().write(
+            trace_builder.write(
                 diag::Resolving_module_0_from_1,
                 args![module_name, containing_file],
             );
         }
 
         if let Some(trace_builder) = &trace_builder {
-            trace_builder.borrow_mut().write(
+            trace_builder.write(
                 diag::Module_resolution_kind_is_not_specified_using_0,
                 args!["Bundler"],
             );
@@ -608,7 +733,6 @@ impl DefaultResolver {
         };
 
         if let Some(trace_builder) = &trace_builder {
-            let mut trace_builder = trace_builder.borrow_mut();
             if result.is_resolved() {
                 if !result.package_id.name.is_empty() {
                     trace_builder.write(
@@ -677,7 +801,7 @@ impl DefaultResolver {
         module_name: &str,
         containing_directory: &str,
         original_result: ResolvedModule,
-        trace_builder: &Option<Rc<RefCell<Tracer>>>,
+        trace_builder: &Option<Rc<Tracer>>,
     ) -> ResolvedModule {
         if self.typings_location.is_empty()
             || is_external_module_name_relative(module_name)
@@ -700,7 +824,7 @@ impl DefaultResolver {
             trace_builder.clone(),
         );
         if let Some(trace_builder) = trace_builder {
-            trace_builder.borrow_mut().write(
+            trace_builder.write(
                 diag::Auto_discovery_for_typings_is_enabled_in_project_0_Running_extra_resolution_pass_for_module_1_using_cache_location_2,
                 args![self.project_name, module_name, self.typings_location],
             );
@@ -724,7 +848,7 @@ impl DefaultResolver {
 impl Tracer {
     // Go: module/resolver.go:585 tracer.traceTypeReferenceDirectiveResult
     pub fn trace_type_reference_directive_result(
-        &mut self,
+        &self,
         type_reference_directive_name: &str,
         result: &ResolvedTypeReferenceDirective,
     ) {
@@ -753,6 +877,79 @@ impl Tracer {
                 ],
             );
         }
+    }
+}
+
+/// What each name a resolution makes counts beside its length
+/// (`ResolutionState::charge_name_bytes`): the probes of the file system that
+/// follow it, which cost the same for an empty name (review round 8: 4,000
+/// empty `typesVersions` substitutions, each loading the package's directory,
+/// charged nothing and took 562 G instructions).
+const NAME_PROBE_BYTES: usize = 256;
+
+impl ResolutionState<'_> {
+    /// Adds `length`, the bytes of a name about to be made, and
+    /// `NAME_PROBE_BYTES` for the probes that follow it, to the bytes the
+    /// outermost resolution made, against `Bound::ResolutionNameBytes`
+    /// (D-076, D-077): false past it (latched) and once the program's budget
+    /// holds a failure.
+    pub(crate) fn charge_name_bytes(&self, length: usize) -> bool {
+        self.charge_resolution_bytes(length.saturating_add(NAME_PROBE_BYTES))
+    }
+
+    /// Adds `charge` to the bytes the outermost resolution made, against
+    /// `Bound::ResolutionNameBytes`: what `charge_name_bytes` counts for a
+    /// name, or the size of a table or of traces a load reads again.
+    pub(crate) fn charge_resolution_bytes(&self, charge: usize) -> bool {
+        let made = self
+            .resolver
+            .name_bytes
+            .get()
+            .saturating_add(u64::try_from(charge).unwrap_or(u64::MAX));
+        if self
+            .resolver
+            .budget
+            .check(Bound::ResolutionNameBytes, made)
+            .is_err()
+        {
+            return false;
+        }
+        self.resolver.name_bytes.set(made);
+        true
+    }
+
+    /// `target` with `subpath` at each `*` of a pattern (Go
+    /// `strings.ReplaceAll`), or after it otherwise: the name or path a
+    /// package.json target maps a specifier to. Its length, `target` plus
+    /// `subpath` for each star, is charged (`charge_name_bytes`) before the
+    /// name is made: a target of many stars multiplied the subpath, an
+    /// `imports` target naming another specifier passes the result on as the
+    /// next subpath, and an array of targets makes a name for each, which the
+    /// resolution then normalizes and probes. `None` past the bound.
+    fn target_with_subpath(&self, target: &str, subpath: &str, is_pattern: bool) -> Option<String> {
+        let copies = if is_pattern {
+            target.matches('*').count()
+        } else {
+            1
+        };
+        let length = target
+            .len()
+            .saturating_add(copies.saturating_mul(subpath.len()));
+        if !self.charge_name_bytes(length) {
+            return None;
+        }
+        Some(if is_pattern {
+            target.replace('*', subpath)
+        } else {
+            format!("{target}{subpath}")
+        })
+    }
+
+    /// Latches an internal error on the program's budget: a state Go panics
+    /// on. The resolution goes on with the neutral value the caller picks.
+    #[cold]
+    pub(crate) fn fail(&self, message: &'static str) {
+        let _ = self.resolver.budget.fail(InternalError::new(message));
     }
 }
 
@@ -1054,23 +1251,13 @@ impl ResolutionState<'_> {
             self.resolver.host.get_current_directory(),
         );
         let scope = self.get_package_scope_for_path(&directory_path);
-        if !entry_exists(&scope)
-            || scope
-                .as_ref()
-                .unwrap()
-                .contents
-                .as_ref()
-                .unwrap()
-                .fields
-                .path_fields
-                .exports
-                .json_value
-                .is_falsy()
-        {
+        let Some(contents) = contents_of(&scope)
+            .filter(|contents| !contents.fields.path_fields.exports.json_value.is_falsy())
+            .cloned()
+        else {
             // !!! falsy check seems wrong?
             return continue_searching();
-        }
-        let contents = scope.as_ref().unwrap().contents.clone().unwrap();
+        };
         let (name, ok) = contents.fields.header_fields.name.get_value();
         if !ok {
             return continue_searching();
@@ -1081,10 +1268,9 @@ impl ResolutionState<'_> {
         let package_name = normalize_slashes_cow(&name);
         let parts = get_path_component_refs(&module_name);
         let name_parts = get_path_component_refs(&package_name);
-        if parts.len() < name_parts.len() || name_parts[..] != parts[..name_parts.len()] {
+        let Some(trailing_parts) = parts.strip_prefix(&name_parts[..]) else {
             return continue_searching();
-        }
-        let trailing_parts = &parts[name_parts.len()..];
+        };
         let subpath = if !trailing_parts.is_empty() {
             combine_paths(".", trailing_parts)
         } else {
@@ -1138,8 +1324,13 @@ impl ResolutionState<'_> {
             );
             return continue_searching();
         }
-        let scope = scope.unwrap();
-        let contents = scope.contents.clone().unwrap();
+        // The scope exists, so it has contents.
+        let Some((scope, contents)) = scope.and_then(|scope| {
+            let contents = scope.contents.clone()?;
+            Some((scope, contents))
+        }) else {
+            return continue_searching();
+        };
         let imports = &contents.fields.path_fields.imports;
         if imports.json_value.type_ != JSONValueType::OBJECT {
             // !!! Old compiler only checks for undefined, but then assumes `imports` is an object if present.
@@ -1152,12 +1343,16 @@ impl ResolutionState<'_> {
             return continue_searching();
         }
 
+        // An object (tested above) holds its map.
+        let Some(imports_object) = imports.as_object() else {
+            return continue_searching();
+        };
         let extensions = self.extensions;
         let name = self.name.clone();
         let result = self.load_module_from_exports_or_imports(
             extensions,
             &name,
-            imports.as_object(),
+            imports_object,
             &scope,
             true, /*isImports*/
         );
@@ -1182,23 +1377,17 @@ impl ResolutionState<'_> {
         subpath: &str,
     ) -> Option<Resolved> {
         // !!! This is ported exactly, but the falsy check seems wrong
-        if !entry_exists(package_info)
-            || package_info
-                .as_ref()
-                .unwrap()
-                .contents
-                .as_ref()
-                .unwrap()
-                .fields
-                .path_fields
-                .exports
-                .json_value
-                .is_falsy()
+        if contents_of(&package_info)
+            .is_none_or(|contents| contents.fields.path_fields.exports.json_value.is_falsy())
         {
             return continue_searching();
         }
-        let package_info = package_info.clone().unwrap();
-        let contents = package_info.contents.clone().unwrap();
+        let Some((package_info, contents)) = package_info.clone().and_then(|package_info| {
+            let contents = package_info.contents.clone()?;
+            Some((package_info, contents))
+        }) else {
+            return continue_searching();
+        };
         let exports = &contents.fields.path_fields.exports;
 
         if subpath == "." {
@@ -1210,7 +1399,7 @@ impl ResolutionState<'_> {
                 JSONValueType::OBJECT => {
                     if exports.is_conditions() {
                         main_export = exports.clone();
-                    } else if let Some(dot) = exports.as_object().get(".") {
+                    } else if let Some(dot) = exports.as_object().and_then(|o| o.get(".")) {
                         main_export = dot.clone();
                     }
                 }
@@ -1228,11 +1417,14 @@ impl ResolutionState<'_> {
                     ".",
                 );
             }
-        } else if exports.json_value.type_ == JSONValueType::OBJECT && exports.is_subpaths() {
+        } else if exports.json_value.type_ == JSONValueType::OBJECT
+            && exports.is_subpaths()
+            && let Some(exports_object) = exports.as_object()
+        {
             let result = self.load_module_from_exports_or_imports(
                 ext,
                 subpath,
-                exports.as_object(),
+                exports_object,
                 &package_info,
                 false, /*isImports*/
             );
@@ -1287,18 +1479,27 @@ impl ResolutionState<'_> {
         // this works on their Go bytes (see `scanner_util::UNIT_MARKER`).
         let module_name_len = byte_len(module_name);
         for potential_target in expanding_keys {
+            // `expanding_keys` holds keys of `lookup_table`.
+            let Some(target) = lookup_table.get(potential_target) else {
+                continue;
+            };
             if self
                 .features
                 .intersects(NodeResolutionFeatures::EXPORTS_PATTERN_TRAILERS)
                 && matches_pattern_with_trailer(potential_target, module_name)
             {
-                let target = &lookup_table[potential_target];
-                let star = potential_target.find('*').unwrap();
-                let star_pos = byte_len(&potential_target[..star]);
+                // A key that matches with a trailer has its one `*`.
+                let Some((before_star, _)) = potential_target.split_once('*') else {
+                    continue;
+                };
+                let star_pos = byte_len(before_star);
+                let trailer_len = byte_len(potential_target)
+                    .saturating_sub(1)
+                    .saturating_sub(star_pos);
                 let subpath = byte_slice(
                     module_name,
                     star_pos,
-                    module_name_len - (byte_len(potential_target) - 1 - star_pos),
+                    module_name_len.saturating_sub(trailer_len),
                 );
                 return self.load_module_from_target_export_or_import(
                     extensions,
@@ -1310,12 +1511,14 @@ impl ResolutionState<'_> {
                     true,
                     potential_target,
                 );
-            } else if potential_target.ends_with('*')
-                && has_byte_prefix(module_name, &potential_target[..potential_target.len() - 1])
+            } else if let Some(prefix) = potential_target.strip_suffix('*')
+                && has_byte_prefix(module_name, prefix)
             {
-                let target = &lookup_table[potential_target];
-                let subpath =
-                    byte_slice(module_name, byte_len(potential_target) - 1, module_name_len);
+                let subpath = byte_slice(
+                    module_name,
+                    byte_len(potential_target).saturating_sub(1),
+                    module_name_len,
+                );
                 return self.load_module_from_target_export_or_import(
                     extensions,
                     module_name,
@@ -1327,7 +1530,6 @@ impl ResolutionState<'_> {
                     potential_target,
                 );
             } else if has_byte_prefix(module_name, potential_target) {
-                let target = &lookup_table[potential_target];
                 let subpath = byte_slice(module_name, byte_len(potential_target), module_name_len);
                 return self.load_module_from_target_export_or_import(
                     extensions,
@@ -1346,6 +1548,12 @@ impl ResolutionState<'_> {
     }
 
     // Go: module/resolver.go:950 loadModuleFromTargetExportOrImport
+    /// Every level of the resolver's recursion passes here: the conditions
+    /// and arrays of a target, and an `imports` target that names another
+    /// specifier, whose resolution can come back (I-014: `"#a": "#a"` never
+    /// ends in Go). Each level counts against `Bound::ModuleResolutionDepth`;
+    /// past it, and once the program's budget holds a failure, the target
+    /// resolves to nothing and the search stops.
     #[allow(clippy::too_many_arguments)]
     pub fn load_module_from_target_export_or_import(
         &mut self,
@@ -1358,9 +1566,44 @@ impl ResolutionState<'_> {
         is_pattern: bool,
         key: &str,
     ) -> Option<Resolved> {
+        let resolver = self.resolver;
+        let Some(depth) = resolver.enter_resolution_level() else {
+            return unresolved();
+        };
+        let result = self.load_module_from_target_export_or_import_level(
+            extensions,
+            module_name,
+            scope,
+            is_imports,
+            target,
+            subpath,
+            is_pattern,
+            key,
+        );
+        resolver.leave_resolution_level(depth);
+        result
+    }
+
+    /// One level of `load_module_from_target_export_or_import`.
+    #[allow(clippy::too_many_arguments)]
+    fn load_module_from_target_export_or_import_level(
+        &mut self,
+        extensions: Extensions,
+        module_name: &str,
+        scope: &Rc<InfoCacheEntry>,
+        is_imports: bool,
+        target: &ExportsOrImports,
+        subpath: &str,
+        is_pattern: bool,
+        key: &str,
+    ) -> Option<Resolved> {
         match target.json_value.type_ {
             JSONValueType::STRING => {
-                let target_string: String = target.json_value.as_string().to_string();
+                let target_string: String = target
+                    .json_value
+                    .as_string()
+                    .unwrap_or_default()
+                    .to_string();
                 if !is_pattern && !subpath.is_empty() && !target_string.ends_with('/') {
                     trace_write!(
                         self,
@@ -1376,10 +1619,10 @@ impl ResolutionState<'_> {
                         && !target_string.starts_with('/')
                         && !is_rooted_disk_path(&target_string)
                     {
-                        let combined_lookup = if is_pattern {
-                            target_string.replace('*', subpath)
-                        } else {
-                            format!("{target_string}{subpath}")
+                        let Some(combined_lookup) =
+                            self.target_with_subpath(&target_string, subpath, is_pattern)
+                        else {
+                            return unresolved();
                         };
                         let scope_containing_directory =
                             ensure_trailing_directory_separator(&scope.package_directory);
@@ -1396,6 +1639,10 @@ impl ResolutionState<'_> {
                             combined_lookup,
                             scope_containing_directory
                         );
+                        // The one resolution that starts another (D-076).
+                        if !self.resolver.enter_nested_resolution() {
+                            return unresolved();
+                        }
                         // PORT: Go restores `name` and `containingDirectory` with `defer`.
                         let name = std::mem::replace(&mut self.name, combined_lookup);
                         let containing_directory = std::mem::replace(
@@ -1430,12 +1677,14 @@ impl ResolutionState<'_> {
                 // each one twice.
                 let target_normal = normalize_slashes_cow(&target_string);
                 let target_parts = get_path_component_refs(&target_normal);
+                // A component list starts with the root ("" for a relative
+                // path), so these slices are Go's `[1:]` of non-empty lists.
                 let parts = if path_is_relative(&target_string) {
-                    &target_parts[1..]
+                    target_parts.get(1..).unwrap_or_default()
                 } else {
                     &target_parts[..]
                 };
-                let parts_after_first = &parts[1..];
+                let parts_after_first = parts.get(1..).unwrap_or_default();
                 if parts_after_first
                     .iter()
                     .any(|p| matches!(*p, ".." | "." | "node_modules"))
@@ -1464,28 +1713,21 @@ impl ResolutionState<'_> {
                     return continue_searching();
                 }
 
-                if self.tracer.is_some() {
-                    let message_target = if is_pattern {
-                        target_string.replace('*', subpath)
-                    } else {
-                        format!("{target_string}{subpath}")
-                    };
-                    trace_write!(
-                        self,
-                        diag::Using_0_subpath_1_with_target_2,
-                        if is_imports { "imports" } else { "exports" },
-                        key,
-                        message_target
-                    );
-                }
                 // ts#64544: the target is resolved against the package
                 // directory, and a target that ends with "/" stays a
                 // directory path.
-                let target_path = if is_pattern {
-                    target_string.replace('*', subpath)
-                } else {
-                    format!("{target_string}{subpath}")
+                let Some(target_path) =
+                    self.target_with_subpath(&target_string, subpath, is_pattern)
+                else {
+                    return unresolved();
                 };
+                trace_write!(
+                    self,
+                    diag::Using_0_subpath_1_with_target_2,
+                    if is_imports { "imports" } else { "exports" },
+                    key,
+                    target_path
+                );
                 let final_path = resolve_path_for_module(
                     &scope.package_directory,
                     &target_path,
@@ -1505,7 +1747,7 @@ impl ResolutionState<'_> {
             }
             JSONValueType::OBJECT => {
                 trace_write!(self, diag::Entering_conditional_exports);
-                for (condition, sub_target) in target.as_object() {
+                for (condition, sub_target) in target.as_object().into_iter().flatten() {
                     if self.condition_matches(condition) {
                         trace_write!(
                             self,
@@ -1544,7 +1786,7 @@ impl ResolutionState<'_> {
                 return continue_searching();
             }
             JSONValueType::ARRAY => {
-                if target.as_array().is_empty() {
+                if target.as_array().is_none_or(<[_]>::is_empty) {
                     trace_write!(
                         self,
                         diag::X_package_json_scope_0_has_invalid_type_for_target_of_specifier_1,
@@ -1553,7 +1795,7 @@ impl ResolutionState<'_> {
                     );
                     return continue_searching();
                 }
-                for elem in target.as_array() {
+                for elem in target.as_array().into_iter().flatten() {
                     let result = self.load_module_from_target_export_or_import(
                         extensions,
                         module_name,
@@ -1791,20 +2033,9 @@ impl ResolutionState<'_> {
             if self.features.intersects(NodeResolutionFeatures::EXPORTS) {
                 root_package_info = self.get_package_json_info(&package_directory);
             }
-            if !entry_exists(&root_package_info)
-                || root_package_info
-                    .as_ref()
-                    .unwrap()
-                    .contents
-                    .as_ref()
-                    .unwrap()
-                    .fields
-                    .path_fields
-                    .exports
-                    .json_value
-                    .type_
-                    == JSONValueType::NOT_PRESENT
-            {
+            if contents_of(&root_package_info).is_none_or(|contents| {
+                contents.fields.path_fields.exports.json_value.type_ == JSONValueType::NOT_PRESENT
+            }) {
                 let from_file = self.load_module_from_file(ext, &candidate);
                 if from_file.is_some() {
                     return from_file;
@@ -1858,18 +2089,9 @@ impl ResolutionState<'_> {
         if package_info.is_some() {
             self.resolved_package_directory = true;
             if self.features.intersects(NodeResolutionFeatures::EXPORTS)
-                && entry_exists(&package_info)
-                && !package_info
-                    .as_ref()
-                    .unwrap()
-                    .contents
-                    .as_ref()
-                    .unwrap()
-                    .fields
-                    .path_fields
-                    .exports
-                    .json_value
-                    .is_falsy()
+                && contents_of(&package_info).is_some_and(|contents| {
+                    !contents.fields.path_fields.exports.json_value.is_falsy()
+                })
             {
                 // package exports are higher priority than file/directory/typesVersions lookups and (and, if there's exports present*, blocks them)
                 // *Well, weirdly enough a top-level `"exports": null` does NOT block fallback resolution.
@@ -1881,7 +2103,15 @@ impl ResolutionState<'_> {
                 );
             }
             if !rest.is_empty() && entry_exists(&package_info) {
-                let contents = package_info.as_ref().unwrap().contents.clone().unwrap();
+                let Some(contents) = contents_of(&package_info).cloned() else {
+                    return continue_searching();
+                };
+                // A tracer is given the version traces again at each load.
+                if self.tracer.is_some()
+                    && !self.charge_resolution_bytes(contents.version_trace_bytes())
+                {
+                    return unresolved();
+                }
                 let version_paths = contents.get_version_paths(self.get_trace_func());
                 if version_paths.exists() {
                     trace_write!(
@@ -1891,6 +2121,12 @@ impl ResolutionState<'_> {
                         version(),
                         rest
                     );
+                    // Each load of the package's directory builds and scans the
+                    // whole table again (Go `TryParsePatterns(GetPaths())`), so
+                    // its size counts with the resolution's names (D-077).
+                    if !self.charge_name_bytes(version_paths.table_bytes()) {
+                        return unresolved();
+                    }
                     let paths = version_paths.get_paths();
                     let path_patterns = try_parse_patterns(paths);
                     let from_paths = self.try_load_module_using_paths(
@@ -1915,9 +2151,18 @@ impl ResolutionState<'_> {
 // PORT: Go uses `vfstest.FromMap`; these tests write the files to a
 // temporary directory and use the OS file system, as `cache.rs` tests do.
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod internal_tests {
     use super::*;
     use crate::frontend::vfs::osvfs_fs;
+    use submilli_tsc_core::budget::{Budget, Limits};
 
     struct TestHost {
         fs: Rc<dyn Fs>,
@@ -1951,11 +2196,63 @@ mod internal_tests {
             fs: osvfs_fs(),
             current_directory: dir.to_string(),
         });
-        new_resolver(ResolverOptions {
-            host: Some(host),
-            compiler_options: Some(Rc::new(options)),
-            ..Default::default()
-        })
+        new_resolver(ResolverOptions::new(host, Rc::new(options)))
+    }
+
+    // A resolution that traces is given the traces of the `typesVersions`
+    // keys before the one that matches again at each load of the package's
+    // directory (review round 10: 10,000 keys, 18.4 G instructions and
+    // 1.15 GB); with a tracer it charges them, at the lookup that maps a
+    // subpath (`pkg/x/foo`) and at the load of the directory (`pkg`).
+    #[test]
+    fn traced_version_traces_count_at_each_load() {
+        let keys: Vec<String> = (0..2_000).map(|k| format!("\"!k{k}\": {{}}")).collect();
+        let package_json = format!(
+            "{{\"name\": \"pkg\", \"version\": \"1.0.0\", \"typesVersions\": {{{}, \">=0\": {{\"x/*\": [\"types/*\"]}}}}}}",
+            keys.join(", ")
+        );
+        let dir = write_files(
+            "traced_version_traces",
+            &[
+                ("node_modules/pkg/package.json", &package_json),
+                ("node_modules/pkg/types/foo.d.ts", "export {};"),
+                ("node_modules/pkg/index.d.ts", "export {};"),
+            ],
+        );
+        for specifier in ["pkg/x/foo", "pkg"] {
+            for trace in [false, true] {
+                let host: Rc<dyn ResolutionHost> = Rc::new(TestHost {
+                    fs: osvfs_fs(),
+                    current_directory: dir.clone(),
+                });
+                let options = CompilerOptions {
+                    trace_resolution: if trace {
+                        Tristate::True
+                    } else {
+                        Tristate::Unknown
+                    },
+                    ..CompilerOptions::default()
+                };
+                let budget = Rc::new(Budget::with_limits(
+                    Limits::PRODUCT.with_bound(Bound::ResolutionNameBytes, 8_192),
+                ));
+                let resolver = new_resolver(ResolverOptions {
+                    budget: budget.clone(),
+                    ..ResolverOptions::new(host, Rc::new(options))
+                });
+                let (resolved, _, _) = resolver.resolve_module_name(
+                    specifier,
+                    &format!("{dir}/a.ts"),
+                    ModuleKind::ES_NEXT,
+                );
+                if trace {
+                    assert!(budget.failure().is_some(), "{specifier}");
+                } else {
+                    assert_eq!(budget.failure(), None, "{specifier}");
+                    assert!(resolved.is_resolved(), "{specifier}");
+                }
+            }
+        }
     }
 
     // Go: module/resolver_internal_test.go:85 TestPackageJSONPathWithTrailingSeparatorDoesNotResolveAsFile

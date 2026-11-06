@@ -133,28 +133,40 @@ fn test_exports() {
     json_unmarshal(json_string.as_bytes(), &mut e, &[]).expect("unmarshal");
 
     assert!(e.exports.is_subpaths());
-    assert_eq!(e.exports.as_object().len(), 3);
-    let dot = get_or_zero(e.exports.as_object(), ".");
+    assert_eq!(e.exports.as_object().unwrap().len(), 3);
+    let dot = get_or_zero(e.exports.as_object().unwrap(), ".");
     assert!(dot.is_conditions());
-    assert!(get_or_zero(dot.as_object(), "import").json_value.type_ == JSONValueType::STRING);
+    assert!(
+        get_or_zero(dot.as_object().unwrap(), "import")
+            .json_value
+            .type_
+            == JSONValueType::STRING
+    );
     assert_eq!(
-        get_or_zero(e.exports.as_object(), "./test").as_array()[2]
+        get_or_zero(e.exports.as_object().unwrap(), "./test")
+            .as_array()
+            .unwrap()[2]
             .json_value
             .type_,
         JSONValueType::NULL
     );
     assert!(
-        get_or_zero(e.exports.as_object(), "./null")
+        get_or_zero(e.exports.as_object().unwrap(), "./null")
             .json_value
             .type_
             == JSONValueType::NULL
     );
 
     assert!(e.imports.is_imports());
-    assert_eq!(e.imports.as_object().len(), 1);
-    let foo = get_or_zero(e.imports.as_object(), "#foo");
+    assert_eq!(e.imports.as_object().unwrap().len(), 1);
+    let foo = get_or_zero(e.imports.as_object().unwrap(), "#foo");
     assert!(foo.is_conditions());
-    assert!(get_or_zero(foo.as_object(), "import").json_value.type_ == JSONValueType::STRING);
+    assert!(
+        get_or_zero(foo.as_object().unwrap(), "import")
+            .json_value
+            .type_
+            == JSONValueType::STRING
+    );
 }
 
 // Go: jsonvalue_test.go:19 packageJson
@@ -226,23 +238,23 @@ fn test_json_value() {
     assert!(matches!(p.version.value, JsonAny::Number(n) if n == 2.0));
 
     assert_eq!(p.exports.type_, JSONValueType::OBJECT);
-    assert_eq!(p.exports.as_object().len(), 3);
-    let dot = get_or_zero(p.exports.as_object(), ".");
+    assert_eq!(p.exports.as_object().unwrap().len(), 3);
+    let dot = get_or_zero(p.exports.as_object().unwrap(), ".");
     assert_eq!(dot.type_, JSONValueType::OBJECT);
     assert_eq!(
-        value_str(&get_or_zero(dot.as_object(), "import")),
+        value_str(&get_or_zero(dot.as_object().unwrap(), "import")),
         Some("./test.ts")
     );
 
-    let test = get_or_zero(p.exports.as_object(), "./test");
+    let test = get_or_zero(p.exports.as_object().unwrap(), "./test");
     assert_eq!(test.type_, JSONValueType::ARRAY);
-    assert_eq!(test.as_array().len(), 3);
-    assert_eq!(value_str(&test.as_array()[0]), Some("./test1.ts"));
-    assert_eq!(value_str(&test.as_array()[1]), Some("./test2.ts"));
-    assert_eq!(test.as_array()[2].type_, JSONValueType::NULL);
+    assert_eq!(test.as_array().unwrap().len(), 3);
+    assert_eq!(value_str(&test.as_array().unwrap()[0]), Some("./test1.ts"));
+    assert_eq!(value_str(&test.as_array().unwrap()[1]), Some("./test2.ts"));
+    assert_eq!(test.as_array().unwrap()[2].type_, JSONValueType::NULL);
 
     assert_eq!(
-        get_or_zero(p.exports.as_object(), "./null").type_,
+        get_or_zero(p.exports.as_object().unwrap(), "./null").type_,
         JSONValueType::NULL
     );
 

@@ -44,7 +44,11 @@ fn test_localize() {
     let mut failures = Failures::new("TestLocalize");
     for (name, message, args, expected) in tests {
         let args: Vec<String> = args.into_iter().map(String::from).collect();
-        failures.check_eq(name, message_text(message, &args), expected.to_string());
+        failures.check_eq(
+            name,
+            message_text(message, &args).unwrap(),
+            expected.to_string(),
+        );
     }
     failures.finish();
 }
@@ -71,7 +75,7 @@ fn test_localize_by_key() {
         let args: Vec<String> = args.into_iter().map(String::from).collect();
         failures.check_eq(
             name,
-            message_or_key_text(None, key, &args),
+            message_or_key_text(None, key, &args).unwrap(),
             expected.to_string(),
         );
     }

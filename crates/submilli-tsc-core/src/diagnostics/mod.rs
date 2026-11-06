@@ -2,30 +2,49 @@
 //! was the `ts_diagnostics` crate; `catalog.rs` comes from
 //! `tools/ts_diagnostics_codegen`.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
 mod catalog;
 pub mod text;
 
+use std::borrow::Cow;
 use std::{error::Error, fmt};
 
 pub use catalog::CATALOG;
 
-/// Go `diagnostics.Category`, an `int32`. The four named values are
-/// TypeScript's diagnostic severity categories. A bad `.tsbuildinfo` can
-/// give any other value. Go keeps it: it sorts as an int and is written to
-/// the build info again as it was read. Go panics only when the diagnostic
-/// is printed ("Unhandled diagnostic category").
-// PORT: a newtype with associated consts, so `Category::Error` reads as the
-// Go `diagnostics.CategoryError`.
-#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Category(pub i32);
+/// Go `diagnostics.Category`, an `int32`, of which TypeScript names four
+/// values, in this order (they sort as Go's ints do).
+// PORT: Go keeps any `int32`, which only a `.tsbuildinfo` could give, and
+// panics when such a diagnostic is printed ("Unhandled diagnostic
+// category"). DEL-004 deleted the build info, so every category comes from
+// a message or a constant here, and an enum rules the other values out
+// (SAF-006, D-075).
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub enum Category {
+    Warning = 0,
+    Error = 1,
+    Suggestion = 2,
+    Message = 3,
+}
 
-#[allow(non_upper_case_globals)]
 impl Category {
-    pub const Warning: Self = Self(0);
-    pub const Error: Self = Self(1);
-    pub const Suggestion: Self = Self(2);
-    pub const Message: Self = Self(3);
-
     // Go: diagnostics/diagnostics.go:26 (Category).Name
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -34,21 +53,6 @@ impl Category {
             Self::Error => "error",
             Self::Suggestion => "suggestion",
             Self::Message => "message",
-            _ => crate::panic_value::go_panic("Unhandled diagnostic category".to_string()),
-        }
-    }
-}
-
-/// Prints a named value as the old enum did (`Error`), and any other value
-/// as `Category(999)`.
-impl fmt::Debug for Category {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::Warning => formatter.write_str("Warning"),
-            Self::Error => formatter.write_str("Error"),
-            Self::Suggestion => formatter.write_str("Suggestion"),
-            Self::Message => formatter.write_str("Message"),
-            Self(raw) => write!(formatter, "Category({raw})"),
         }
     }
 }
@@ -63,9 +67,8 @@ impl fmt::Display for Category {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Message {
     code: u32,
-    /// The `Category` as a byte (`category_byte`): a catalog entry is 40
-    /// bytes, not 48.
-    category: u8,
+    /// One byte (`repr(u8)`): a catalog entry is 40 bytes, not 48.
+    category: Category,
     /// The key of a message made with `Message::new`. `None` in a catalog
     /// entry: `key` makes its key from the text.
     key: Option<&'static str>,
@@ -90,14 +93,12 @@ impl Message {
         elided_in_compatibility_pyramid: bool,
         reports_deprecated: bool,
     ) -> Self {
-        // `message_by_key` finds a message by the code that ends its key.
-        assert!(
-            code == 0 || !key.is_empty(),
-            "a message with a code has a key"
-        );
+        // `message_by_key` finds a message by the code that ends its key, so
+        // a message with a code has a key (test
+        // `every_message_made_outside_the_catalog_has_its_key`).
         Self {
             code,
-            category: category_byte(category),
+            category,
             key: Some(key),
             text,
             reports_unnecessary,
@@ -123,7 +124,7 @@ impl Message {
         let _ = key;
         Self {
             code,
-            category: category_byte(category),
+            category,
             key: None,
             text,
             reports_unnecessary,
@@ -139,19 +140,20 @@ impl Message {
 
     #[must_use]
     pub const fn category(self) -> Category {
-        Category(self.category as i32)
+        self.category
     }
 
     /// The localization key. A catalog entry makes it from its text as
-    /// Go's generator does (`message_key`), on its first read.
+    /// Go's generator does (`message_key`), at each read.
     // PORT: Go stores the key in each message. Most runs read no catalog
     // key: key lookups and the compare of two diagnostics at one place with
-    // one code read them.
+    // one code read them. The port cached each made key in a process-wide
+    // table, a global that SAF-006 removed (D-075).
     #[must_use]
-    pub fn key(self) -> &'static str {
+    pub fn key(self) -> Cow<'static, str> {
         match self.key {
-            Some(key) => key,
-            None => catalog_key(self.code),
+            Some(key) => Cow::Borrowed(key),
+            None => Cow::Owned(message_key(self.text, self.code)),
         }
     }
 
@@ -188,16 +190,17 @@ impl Message {
 
         let mut output = String::with_capacity(text.len());
         let mut remaining = text;
-        while let Some(open) = remaining.find('{') {
-            output.push_str(&remaining[..open]);
-            remaining = &remaining[open + 1..];
+        while let Some((before, after)) = remaining.split_once('{') {
+            output.push_str(before);
+            remaining = after;
             let digits = remaining.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 || remaining.as_bytes().get(digits) != Some(&b'}') {
+            let placeholder = remaining
+                .split_at_checked(digits)
+                .and_then(|(index_text, rest)| Some((index_text, rest.strip_prefix('}')?)));
+            let Some((index_text, rest)) = placeholder.filter(|_| digits != 0) else {
                 output.push('{');
                 continue;
-            }
-
-            let index_text = &remaining[..digits];
+            };
             let Ok(index) = index_text.parse::<usize>() else {
                 output.push('{');
                 continue;
@@ -209,7 +212,7 @@ impl Message {
                 });
             };
             output.push_str(argument);
-            remaining = &remaining[digits + 1..];
+            remaining = rest;
         }
         output.push_str(remaining);
         Ok(output)
@@ -296,6 +299,19 @@ impl fmt::Display for FormatError {
 
 impl Error for FormatError {}
 
+/// The entry of `CATALOG` at `index`: the generated statics of `diag.rs`
+/// name their message by its index, as `&CATALOG[index]` did, without an
+/// indexing that could panic. The generator gives only indices of entries;
+/// an index past the catalog gives a message of code 0, which no entry has.
+#[must_use]
+pub const fn catalog_entry(index: usize) -> &'static Message {
+    const NO_ENTRY: Message = Message::catalog(0, Category::Error, "", "", false, false, false);
+    match CATALOG.split_at_checked(index) {
+        Some((_, [entry, ..])) => entry,
+        _ => &NO_ENTRY,
+    }
+}
+
 /// Looks up a diagnostic message by its stable TypeScript code.
 #[must_use]
 pub fn message_by_code(code: u32) -> Option<&'static Message> {
@@ -318,29 +334,6 @@ pub fn message_by_key(key: &str) -> Option<&'static Message> {
     message_by_code(code.parse().ok()?).filter(|message| message.key() == key)
 }
 
-/// `category` as the byte that a `Message` keeps. Every message has one of
-/// the four named categories.
-const fn category_byte(category: Category) -> u8 {
-    match category {
-        Category::Warning => 0,
-        Category::Error => 1,
-        Category::Suggestion => 2,
-        Category::Message => 3,
-        _ => panic!("a message has a named category"),
-    }
-}
-
-/// The key of the `CATALOG` message with `code`, made on its first read.
-fn catalog_key(code: u32) -> &'static str {
-    static KEYS: std::sync::OnceLock<Box<[std::sync::OnceLock<Box<str>>]>> =
-        std::sync::OnceLock::new();
-    let index = CATALOG
-        .binary_search_by_key(&code, |message| message.code)
-        .expect("a catalog message");
-    let keys = KEYS.get_or_init(|| CATALOG.iter().map(|_| std::sync::OnceLock::new()).collect());
-    keys[index].get_or_init(|| message_key(CATALOG[index].text(), code).into_boxed_str())
-}
-
 /// The key of a message with `text` and `code`: Go's
 /// `internal/diagnostics/generate.go` `convertPropertyName`. Each `*`,
 /// `/` and `:` becomes a word, each other character that is not a letter
@@ -354,8 +347,7 @@ fn catalog_key(code: u32) -> &'static str {
 // `is_ascii_alphanumeric`, which needs no Unicode tables in the binary. A
 // byte of a non-ASCII character becomes `_`, and the run joins into one.
 fn message_key(text: &str, code: u32) -> String {
-    use std::fmt::Write as _;
-    let mut key = String::with_capacity(text.len() + 16);
+    let mut key = String::with_capacity(text.len().saturating_add(16));
     for &byte in text.as_bytes() {
         let word = match byte {
             b'*' => "_Asterisk",
@@ -368,25 +360,123 @@ fn message_key(text: &str, code: u32) -> String {
             _ => "_",
         };
         // `_+` -> `_`: each word starts with the `_` that joins a `_` before it.
-        key.push_str(if key.ends_with('_') { &word[1..] } else { word });
+        let joined = if key.ends_with('_') {
+            word.strip_prefix('_').unwrap_or(word)
+        } else {
+            word
+        };
+        key.push_str(joined);
     }
     // `^_+(\D)` -> `$1` (after the join there is at most one `_`)
-    if key.starts_with('_') && key[1..].starts_with(|c: char| !c.is_ascii_digit()) {
-        key.remove(0);
+    if let Some(rest) = key.strip_prefix('_')
+        && rest.starts_with(|c: char| !c.is_ascii_digit())
+    {
+        key = rest.to_owned();
     }
     // `_$` -> ``
     if key.ends_with('_') {
         key.pop();
     }
-    // The key is ASCII, so 100 bytes end on a char boundary.
-    key.truncate(100);
-    write!(key, "_{code}").expect("write to a String");
+    // Cut to 100 bytes; the key is ASCII, so they end on a char boundary.
+    if let Some(head) = key.get(..100) {
+        key = head.to_owned();
+    }
+    key.push('_');
+    key.push_str(&code.to_string());
     key
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
-    use super::{CATALOG, Category, Diagnostic, message_by_code, message_by_key, message_key};
+    use super::{
+        CATALOG, Category, Diagnostic, catalog_entry, message_by_code, message_by_key, message_key,
+    };
+
+    /// The statics of `diag.rs` name their message by its index; the index
+    /// gives that entry, and an index past the catalog the message of code 0.
+    #[test]
+    fn catalog_entries_are_the_catalog_messages() {
+        for (index, message) in CATALOG.iter().enumerate() {
+            assert!(std::ptr::eq(catalog_entry(index), message));
+        }
+        assert_eq!(catalog_entry(CATALOG.len()).code(), 0);
+        assert_eq!(catalog_entry(usize::MAX).code(), 0);
+        assert_eq!(crate::diag::Identifier_expected, &CATALOG[1]);
+        assert_eq!(crate::diag::JSDoc_comment, &CATALOG[2_228]);
+    }
+
+    /// `&CATALOG[i]` in a static was checked when the static was built; a
+    /// `catalog_entry(i)` past the catalog gives the code-0 message instead,
+    /// so every index the generated `diag.rs` names is checked here: each is
+    /// an entry, and no two statics name one.
+    #[test]
+    fn every_generated_static_names_a_catalog_entry() {
+        let source = include_str!("../diag.rs");
+        let mut indices: Vec<usize> = source
+            .split("catalog_entry(")
+            .skip(1)
+            .filter_map(|rest| rest.split(')').next()?.trim().parse().ok())
+            .collect();
+        // The import line names the function without an index.
+        assert_eq!(indices.len(), CATALOG.len());
+        assert!(indices.iter().all(|&index| index < CATALOG.len()));
+        indices.sort_unstable();
+        indices.dedup();
+        assert_eq!(indices.len(), CATALOG.len());
+    }
+
+    /// `Message::new` no longer checks its key: every message made outside
+    /// the catalog (the removed messages of `diag.rs`) has a key that ends
+    /// with its code, so `message_by_key` and `key_to_message` find it.
+    #[test]
+    fn every_message_made_outside_the_catalog_has_its_key() {
+        let source = include_str!("../diag.rs");
+        let mut lines = source.lines();
+        let mut count = 0;
+        while let Some(line) = lines.next() {
+            if !line.trim_end().ends_with("&Message::new(") {
+                continue;
+            }
+            let code: u32 = lines
+                .next()
+                .unwrap()
+                .trim()
+                .trim_end_matches(',')
+                .replace('_', "")
+                .parse()
+                .unwrap();
+            let _category = lines.next();
+            let key = lines
+                .next()
+                .unwrap()
+                .trim()
+                .trim_end_matches(',')
+                .trim_matches('"');
+            assert!(key.ends_with(&format!("_{code}")), "{key}");
+            let message = crate::diag::key_to_message(key).unwrap();
+            assert_eq!(message.code(), code);
+            assert_eq!(message.key(), key);
+            count += 1;
+        }
+        assert!(count > 0);
+    }
+
+    /// The key of a long text is cut to 100 bytes before its code.
+    #[test]
+    fn message_key_cuts_at_one_hundred_bytes() {
+        let key = message_key(&"a".repeat(150), 7);
+        assert_eq!(key, format!("{}_7", "a".repeat(100)));
+        assert_eq!(message_key("_x y", 1), "x_y_1");
+        assert_eq!(message_key("_1 *", 2), "_1_Asterisk_2");
+    }
 
     /// A catalog entry makes its key from its text (`message_key`); it must
     /// give the generated key of every message: the key argument of its
@@ -623,7 +713,7 @@ mod tests {
     fn lookup_by_key_finds_every_message() {
         for message in CATALOG.iter() {
             assert!(std::ptr::eq(
-                message_by_key(message.key()).unwrap(),
+                message_by_key(&message.key()).unwrap(),
                 message
             ));
         }

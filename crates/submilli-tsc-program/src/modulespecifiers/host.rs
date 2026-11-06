@@ -42,12 +42,16 @@ impl PackageJsonCopies {
         key: tspath::Path,
         package_json: &crate::frontend::packagejson::PackageJson,
     ) -> Rc<PackageJson> {
-        Rc::clone(
-            self.copies
-                .borrow_mut()
-                .entry(key)
-                .or_insert_with(|| Rc::new(PackageJson::of_frontend(package_json))),
-        )
+        // A lent table keeps nothing; the copy is the same.
+        self.copies
+            .write(|copies| {
+                Rc::clone(
+                    copies
+                        .entry(key.clone())
+                        .or_insert_with(|| Rc::new(PackageJson::of_frontend(package_json))),
+                )
+            })
+            .unwrap_or_else(|| Rc::new(PackageJson::of_frontend(package_json)))
     }
 }
 
@@ -146,6 +150,14 @@ impl ModuleSpecifierGenerationHost for ProgramHost<'_> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -173,9 +185,10 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let dir = dir.to_string_lossy().replace('\\', "/");
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &format!("{dir}/tsconfig.json"),
-        ))
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json"))
+                .unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         let pkg = format!("{dir}/node_modules/pkg");
         let host = ProgramHost::new(&program);
@@ -222,9 +235,10 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let dir = dir.to_string_lossy().replace('\\', "/");
-        let program = crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-            &format!("{dir}/tsconfig.json"),
-        ))
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&format!("{dir}/tsconfig.json"))
+                .unwrap(),
+        )
         .unwrap_or_else(|e| panic!("cannot load {dir}: {e}"));
         std::fs::write(format!("{dir}/package.json"), r#"{"name":"imp"}"#).unwrap();
         let package_json = format!("{dir}/package.json");

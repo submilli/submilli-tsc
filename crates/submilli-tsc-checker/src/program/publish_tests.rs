@@ -65,13 +65,14 @@ fn a_parse_of_an_earlier_program_is_refused_among_new_parses() {
                 "import { o } from \"./other\";\nexport const x: number = o;\n",
             ),
         ],
-    );
+    )
+    .unwrap();
     let config = format!("{dir}/tsconfig.json");
     std::thread::spawn(move || {
         let cwd = current_directory().unwrap();
         let options = || {
             program_options_of(
-                crate::frontend::compiler::test_config::input_of(&config),
+                crate::frontend::compiler::test_config::input_of(&config).unwrap(),
                 &cwd,
             )
         };
@@ -88,7 +89,9 @@ fn a_parse_of_an_earlier_program_is_refused_among_new_parses() {
             panic!("the second program is not refused");
         };
         assert!(
-            refused.ends_with("/index.ts belongs to an earlier program"),
+            refused
+                .message()
+                .ends_with("/index.ts belongs to an earlier program"),
             "{refused}"
         );
     })
@@ -111,13 +114,14 @@ fn a_parse_of_an_earlier_program_is_refused() {
             ),
             ("index.ts", "export const x: number = 1;\n"),
         ],
-    );
+    )
+    .unwrap();
     let config = format!("{dir}/tsconfig.json");
     std::thread::spawn(move || {
         let cwd = current_directory().unwrap();
         let options = || {
             program_options_of(
-                crate::frontend::compiler::test_config::input_of(&config),
+                crate::frontend::compiler::test_config::input_of(&config).unwrap(),
                 &cwd,
             )
         };
@@ -134,7 +138,9 @@ fn a_parse_of_an_earlier_program_is_refused() {
             panic!("the second program is not refused");
         };
         assert!(
-            refused.ends_with("/index.ts belongs to an earlier program"),
+            refused
+                .message()
+                .ends_with("/index.ts belongs to an earlier program"),
             "{refused}"
         );
         let mut pool = CheckerPool::new(&program);
@@ -166,14 +172,16 @@ fn a_program_drops_after_the_thread_locals() {
             ),
             ("index.ts", "export const x: string = 1;\n"),
         ],
-    );
+    )
+    .unwrap();
     let config = format!("{dir}/tsconfig.json");
     std::thread::spawn(move || {
         // First on the thread, so that it is the last to go.
         HELD.with(|held| held.borrow_mut().take());
-        let program =
-            crate::program::load_input(crate::frontend::compiler::test_config::input_of(&config))
-                .unwrap();
+        let program = crate::program::load_input(
+            crate::frontend::compiler::test_config::input_of(&config).unwrap(),
+        )
+        .unwrap();
         let mut pool = CheckerPool::new(&program);
         let diagnostics = source_files(&program)
             .into_iter()
@@ -237,7 +245,7 @@ fn include_diagnostics_are_built_before_the_checker_reads() {
         let config = config_of(name, single_threaded);
         let messages = std::thread::spawn(move || {
             let program = crate::program::load_input_checked(
-                crate::frontend::compiler::test_config::input_of(&config),
+                crate::frontend::compiler::test_config::input_of(&config).unwrap(),
             )
             .unwrap_or_else(|e| panic!("cannot load {config}: {e}"));
             let built = || program.include_diagnostics_built();

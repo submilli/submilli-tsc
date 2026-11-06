@@ -117,7 +117,7 @@ pub fn extension_is_ts(ext: &str) -> bool {
         || ext == EXTENSION_DMTS
         || ext == EXTENSION_CTS
         || ext == EXTENSION_DCTS
-        || b.len() >= 7 && &b[..3] == b".d." && &b[b.len() - 3..] == b".ts"
+        || b.len() >= 7 && b.starts_with(b".d.") && b.ends_with(b".ts")
 }
 
 // Go: tspath/extension.go:43 extensionsToRemove
@@ -159,8 +159,14 @@ pub fn try_get_extension_from_path(p: &str) -> &'static str {
 }
 
 // Go: tspath/extension.go:75 RemoveExtension
+/// Go slices `path[:len(path)-len(extension)]`, which panics for an
+/// extension longer than the path; the callers pass an extension of the path,
+/// and another cut gives the path.
 pub fn remove_extension<'a>(path: &'a str, extension: &str) -> &'a str {
-    &path[..path.len() - extension.len()]
+    path.len()
+        .checked_sub(extension.len())
+        .and_then(|end| path.get(..end))
+        .unwrap_or(path)
 }
 
 // Go: tspath/extension.go:79 FileExtensionIsOneOf
@@ -224,7 +230,7 @@ pub fn get_declaration_file_extension(file_name: &str) -> String {
     }
     if base.ends_with(EXTENSION_TS) {
         if let Some(index) = base.find(".d.") {
-            return base[index..].to_string();
+            return base.get(index..).unwrap_or_default().to_string();
         }
     }
     String::new()
@@ -264,7 +270,7 @@ pub fn change_any_extension(
 ) -> String {
     let pathext = get_any_extension_from_path(path, extensions, ignore_case);
     if !pathext.is_empty() {
-        let result = &path[..path.len() - pathext.len()];
+        let result = remove_extension(path, &pathext);
         if ext.is_empty() {
             return result.to_string();
         }
@@ -300,7 +306,7 @@ pub fn change_full_extension(path: &str, new_extension: &str) -> String {
         } else {
             new_extension.to_string()
         };
-        return format!("{}{ext}", &path[..path.len() - declaration_extension.len()]);
+        return format!("{}{ext}", remove_extension(path, &declaration_extension));
     }
     change_extension(path, new_extension)
 }

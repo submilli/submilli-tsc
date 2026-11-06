@@ -18,7 +18,6 @@ use crate::diagnostics::Message;
 use crate::frontend::json_ext::unmarshal_struct_fields;
 use crate::frontend::prelude::*;
 use std::cell::OnceCell;
-use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------
 // jsonvalue.go
@@ -101,47 +100,43 @@ impl JSONValue {
             // PORT: Go `v.Value == 0` compares `any(float64)` with `any(int)`.
             // The dynamic types differ, so a number is never falsy in Go.
             JSONValueType::NUMBER => false,
-            JSONValueType::BOOLEAN => match &self.value {
-                JsonAny::Bool(b) => !b,
-                _ => panic!("interface conversion: interface {{}} is not bool"),
-            },
+            // Go's type assertion panics on another value: the decoder stores
+            // a bool with this type (`unmarshal_json_value_from`; a later
+            // duplicate of another kind is a fatal error, which drops the
+            // fields), so it does not happen, and such a value is not falsy.
+            JSONValueType::BOOLEAN => matches!(&self.value, JsonAny::Bool(false)),
             _ => false,
         }
     }
 
     // Go: jsonvalue.go:65 AsObject
+    /// `None` where Go panics: a value of another type. The callers test the
+    /// type first.
     #[must_use]
-    pub fn as_object(&self) -> &IndexMap<String, JSONValue> {
-        if self.type_ != JSONValueType::OBJECT {
-            panic!("expected object, got {}", self.type_.string());
-        }
-        match &self.value {
-            JsonAny::Object(o) => o,
-            _ => panic!("interface conversion: value is not *OrderedMap[string, JSONValue]"),
+    pub fn as_object(&self) -> Option<&IndexMap<String, JSONValue>> {
+        match (&self.value, self.type_) {
+            (JsonAny::Object(o), JSONValueType::OBJECT) => Some(o),
+            _ => None,
         }
     }
 
     // Go: jsonvalue.go:72 AsArray
+    /// `None` where Go panics: a value of another type.
     #[must_use]
-    pub fn as_array(&self) -> &[JSONValue] {
-        if self.type_ != JSONValueType::ARRAY {
-            panic!("expected array, got {}", self.type_.string());
-        }
-        match &self.value {
-            JsonAny::Array(a) => a,
-            _ => panic!("interface conversion: value is not []JSONValue"),
+    pub fn as_array(&self) -> Option<&[JSONValue]> {
+        match (&self.value, self.type_) {
+            (JsonAny::Array(a), JSONValueType::ARRAY) => Some(a),
+            _ => None,
         }
     }
 
     // Go: jsonvalue.go:79 AsString
+    /// `None` where Go panics: a value of another type.
     #[must_use]
-    pub fn as_string(&self) -> &str {
-        if self.type_ != JSONValueType::STRING {
-            panic!("expected string, got {}", self.type_.string());
-        }
-        match &self.value {
-            JsonAny::String(s) => s,
-            _ => panic!("interface conversion: value is not string"),
+    pub fn as_string(&self) -> Option<&str> {
+        match (&self.value, self.type_) {
+            (JsonAny::String(s), JSONValueType::STRING) => Some(s),
+            _ => None,
         }
     }
 }
@@ -260,7 +255,10 @@ fn unmarshal_any(dec: &mut JsonDecoder<'_>, value: &mut JsonAny) -> Result<(), J
                 *value = JsonAny::Number(n);
                 err
             }
-            b'{' | b'[' => unreachable!("unmarshalJSONValueV2 decodes objects and arrays itself"),
+            // `unmarshalJSONValueV2` decodes objects and arrays itself.
+            b'{' | b'[' => Err(JsonError::new(
+                "unmarshal_any: an object or an array as a scalar value",
+            )),
             _ => {
                 // An invalid kind: ReadValue reports the syntax error.
                 dec.read_value()?;
@@ -349,7 +347,7 @@ impl<T: UnmarshalerFrom + ExpectedJsonKind + Default + Clone> Expected<T> {
         if json_unmarshal(data, &mut self.value, &[]).is_ok() {
             self.valid = true;
         }
-        self.actual_json_type = match data[0] {
+        self.actual_json_type = match data.first().copied().unwrap_or_default() {
             b'"' => "string",
             b't' | b'f' => "boolean",
             b'[' => "array",
@@ -450,26 +448,23 @@ impl UnmarshalerFrom for ExportsOrImports {
 
 impl ExportsOrImports {
     // Go: exportsorimports.go:29 AsObject
+    /// `None` where Go panics: a value of another type. The callers test the
+    /// type first.
     #[must_use]
-    pub fn as_object(&self) -> &IndexMap<String, ExportsOrImports> {
-        if self.json_value.type_ != JSONValueType::OBJECT {
-            panic!("expected object");
-        }
-        match &self.json_value.value {
-            JsonAny::ExportsObject(o) => o,
-            _ => panic!("interface conversion: value is not *OrderedMap[string, ExportsOrImports]"),
+    pub fn as_object(&self) -> Option<&IndexMap<String, ExportsOrImports>> {
+        match (&self.json_value.value, self.json_value.type_) {
+            (JsonAny::ExportsObject(o), JSONValueType::OBJECT) => Some(o),
+            _ => None,
         }
     }
 
     // Go: exportsorimports.go:36 AsArray
+    /// `None` where Go panics: a value of another type.
     #[must_use]
-    pub fn as_array(&self) -> &[ExportsOrImports] {
-        if self.json_value.type_ != JSONValueType::ARRAY {
-            panic!("expected array");
-        }
-        match &self.json_value.value {
-            JsonAny::ExportsArray(a) => a,
-            _ => panic!("interface conversion: value is not []ExportsOrImports"),
+    pub fn as_array(&self) -> Option<&[ExportsOrImports]> {
+        match (&self.json_value.value, self.json_value.type_) {
+            (JsonAny::ExportsArray(a), JSONValueType::ARRAY) => Some(a),
+            _ => None,
         }
     }
 
@@ -504,8 +499,7 @@ impl ExportsOrImports {
     fn init_object_kind(&mut self) {
         if self.object_kind == ObjectKind::Unknown && self.json_value.type_ == JSONValueType::OBJECT
         {
-            let obj = self.as_object();
-            if !obj.is_empty() {
+            if let Some(obj) = self.as_object().filter(|obj| !obj.is_empty()) {
                 let (mut seen_dot, mut seen_hash, mut seen_other) = (false, false, false);
                 for k in obj.keys() {
                     if let Some(&c) = k.as_bytes().first() {
@@ -641,7 +635,10 @@ impl DependencyFields {
         let deps = &self.dependencies.value;
         let peer_deps = &self.peer_dependencies.value;
         let opt_deps = &self.optional_dependencies.value;
-        let count = deps.len() + peer_deps.len() + opt_deps.len();
+        let count = deps
+            .len()
+            .saturating_add(peer_deps.len())
+            .saturating_add(opt_deps.len());
         let mut names = FxHashSet::default();
         names.reserve(count);
         for name in deps.keys() {
@@ -815,8 +812,9 @@ fn unmarshal_fields_object<T: Default>(
                 Some(FxHashSet::default())
             };
             while dec.peek_kind() != b'}' {
+                // The decoder reads only strings as object names.
                 let JsonToken::String(name) = dec.read_token()? else {
-                    unreachable!("the decoder only reads strings as object names")
+                    return Err(JsonError::new("an object name that is not a string"));
                 };
                 if let Some(seen) = &mut seen
                     && !seen.insert(name.clone())
@@ -889,8 +887,12 @@ impl UnmarshalerFrom for ParsedFields {
 // ---------------------------------------------------------------------------
 
 // Go: cache.go:13 typeScriptVersion
-static TYPE_SCRIPT_VERSION: LazyLock<Version> =
-    LazyLock::new(|| must_parse_version(crate::core::version()));
+/// Go's process-wide `typeScriptVersion`, parsed where it is read (once per
+/// package.json with `typesVersions`): no global. The constant version
+/// parses; were it not to, it is the zero version.
+fn type_script_version() -> Version {
+    try_parse_version(crate::core::version()).unwrap_or_default()
+}
 
 // Go: cache.go:15 PackageJson
 // PORT: Go `sync.Once` plus the `versionPaths` and `versionTraces` fields is
@@ -935,6 +937,22 @@ impl PackageJson {
         version_paths.clone()
     }
 
+    /// The size of the traces that `get_version_paths` replays to a tracer at
+    /// each call (one for each `typesVersions` key before the one that
+    /// matches): the bytes of their arguments, plus one for each. A
+    /// resolution that traces charges it at each load (D-077).
+    #[must_use]
+    pub fn version_trace_bytes(&self) -> usize {
+        let (_, version_traces) = self
+            .version_paths
+            .get_or_init(|| self.compute_version_paths());
+        version_traces.iter().fold(0, |total: usize, trace| {
+            trace.args.iter().fold(total.saturating_add(1), |sum, arg| {
+                sum.saturating_add(arg.len())
+            })
+        })
+    }
+
     // PORT: the body of the Go `p.once.Do` closure in GetVersionPaths.
     fn compute_version_paths(&self) -> (VersionPaths, Vec<DiagnosticAndArgs>) {
         let mut version_traces = Vec::new();
@@ -960,7 +978,8 @@ impl PackageJson {
             args: args!["typesVersions"],
         });
 
-        for (key, value) in types_versions.as_object() {
+        let type_script_version = type_script_version();
+        for (key, value) in types_versions.as_object().into_iter().flatten() {
             let (key_range, ok) = try_parse_version_range(key);
             if !ok {
                 version_traces.push(DiagnosticAndArgs {
@@ -969,7 +988,7 @@ impl PackageJson {
                 });
                 continue;
             }
-            if key_range.test(&TYPE_SCRIPT_VERSION) {
+            if key_range.test(&type_script_version) {
                 if value.type_ != JSONValueType::OBJECT {
                     version_traces.push(DiagnosticAndArgs {
                         message: diag::Expected_type_of_0_field_in_package_json_to_be_1_got_2,
@@ -981,8 +1000,10 @@ impl PackageJson {
                     });
                     return (VersionPaths::default(), version_traces);
                 }
+                // An object JSONValue holds an object (Go's type assertion
+                // panics on another value; see `JSONValue::as_object`).
                 let JsonAny::Object(paths_json) = &value.value else {
-                    unreachable!("an object JSONValue holds an object")
+                    return (VersionPaths::default(), version_traces);
                 };
                 let version_paths = VersionPaths {
                     version: key.clone(),
@@ -1019,6 +1040,32 @@ impl VersionPaths {
         !self.version.is_empty() && self.paths_json.is_some()
     }
 
+    /// The size of the table `get_paths` builds: the bytes of each key and of
+    /// each string of its array, plus one for each key and element. A
+    /// resolution builds and scans the table at each load of the package's
+    /// directory and charges this first (D-077).
+    #[must_use]
+    pub fn table_bytes(&self) -> usize {
+        let Some(paths_json) = self.paths_json.as_ref().filter(|_| self.exists()) else {
+            return 0;
+        };
+        paths_json.iter().fold(0, |total: usize, (key, value)| {
+            let elements =
+                value
+                    .as_array()
+                    .unwrap_or_default()
+                    .iter()
+                    .fold(0, |sum: usize, element| {
+                        sum.saturating_add(element.as_string().map_or(0, str::len))
+                            .saturating_add(1)
+                    });
+            total
+                .saturating_add(key.len())
+                .saturating_add(1)
+                .saturating_add(elements)
+        })
+    }
+
     // Go: cache.go:98 GetPaths
     #[must_use]
     pub fn get_paths(&self) -> Option<&IndexMap<String, Option<Vec<String>>>> {
@@ -1032,14 +1079,11 @@ impl VersionPaths {
                 if value.type_ != JSONValueType::ARRAY {
                     continue;
                 }
-                let arr = value.as_array();
-                let mut slice = vec![String::new(); arr.len()];
-                for (i, path) in arr.iter().enumerate() {
-                    if path.type_ != JSONValueType::STRING {
-                        continue;
-                    }
-                    slice[i] = path.as_string().to_string();
-                }
+                let arr = value.as_array().unwrap_or_default();
+                let slice: Vec<String> = arr
+                    .iter()
+                    .map(|path| path.as_string().unwrap_or_default().to_string())
+                    .collect();
                 paths.insert(key.clone(), Some(slice));
             }
             paths
@@ -1127,7 +1171,8 @@ pub fn new_info_cache(current_directory: &str, use_case_sensitive_file_names: bo
 impl Clone for InfoCache {
     fn clone(&self) -> Self {
         InfoCache {
-            cache: RefCell::new(self.cache.borrow().clone()),
+            // A lent table copies as empty: the copy is a cache.
+            cache: RefCell::new(self.cache.read(Clone::clone).unwrap_or_default()),
             current_directory: self.current_directory.clone(),
             use_case_sensitive_file_names: self.use_case_sensitive_file_names,
         }
@@ -1147,7 +1192,7 @@ impl InfoCache {
             &self.current_directory,
             self.use_case_sensitive_file_names,
         );
-        self.cache.borrow().get(&*key).cloned()
+        self.cache.read(|cache| cache.get(&*key).cloned()).flatten()
     }
 
     // Go: cache.go:254 Set
@@ -1158,7 +1203,10 @@ impl InfoCache {
             &self.current_directory,
             self.use_case_sensitive_file_names,
         );
-        self.cache.borrow_mut().entry(key).or_insert(info).clone()
+        // A lent table keeps nothing; the entry stays the one given.
+        self.cache
+            .write(|cache| cache.entry(key).or_insert_with(|| info.clone()).clone())
+            .unwrap_or(info)
     }
 
     // Go: cache.go:259 Range
@@ -1168,10 +1216,13 @@ impl InfoCache {
     pub fn range(&self, mut f: impl FnMut(&Path, &Rc<InfoCacheEntry>) -> bool) {
         let entries: Vec<(Path, Rc<InfoCacheEntry>)> = self
             .cache
-            .borrow()
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
+            .read(|cache| {
+                cache
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         for (key, value) in &entries {
             if !f(key, value) {
                 return;
@@ -1181,6 +1232,14 @@ impl InfoCache {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod info_cache_tests {
     use super::*;
 

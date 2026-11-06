@@ -11,7 +11,7 @@ use crate::frontend::prelude::*;
 macro_rules! trace_write {
     ($state:expr, $msg:expr $(, $arg:expr)* $(,)?) => {
         if let Some(tracer) = &$state.tracer {
-            tracer.borrow_mut().write($msg, args![$($arg),*]);
+            tracer.write($msg, args![$($arg),*]);
         }
     };
 }
@@ -93,10 +93,13 @@ impl ResolutionState<'_> {
         let mut resolved_type_reference_directive = ResolvedTypeReferenceDirective::default();
         resolved_type_reference_directive.resolution_diagnostics = self.diagnostics.clone();
 
-        if is_resolved(&resolved) {
-            let resolved = resolved.unwrap();
+        if let Some(resolved) = resolved.filter(|resolved| !resolved.path.is_empty()) {
             if !extension_is_ts(&resolved.extension) {
-                panic!("expected a TypeScript file extension");
+                // Go panics: a type reference resolves only to TypeScript files.
+                self.fail(
+                    "ResolutionState::create_resolved_type_reference_directive: expected a \
+                     TypeScript file extension",
+                );
             }
             resolved_type_reference_directive.resolved_file_name = resolved.path.clone();
             resolved_type_reference_directive.primary = primary;
@@ -214,7 +217,13 @@ impl ResolutionState<'_> {
     ) -> Option<Resolved> {
         let matched_pattern = match_pattern_or_exact(path_patterns, module_name);
         if matched_pattern.is_valid() {
-            let matched_star = matched_pattern.matched_text(module_name);
+            // A valid pattern from `match_pattern_or_exact` matches the name.
+            let Some(matched_star) = matched_pattern.matched_text(module_name) else {
+                self.fail(
+                    "ResolutionState::try_load_module_using_paths: candidate does not match pattern",
+                );
+                return continue_searching();
+            };
             trace_write!(
                 self,
                 diag::Module_name_0_matched_pattern_1,
@@ -229,6 +238,12 @@ impl ResolutionState<'_> {
                 .flatten()
                 .unwrap_or_default();
             for subst in &substitutions {
+                // The candidate is charged before it is made (D-076): each
+                // substitution of a package's `typesVersions` loads the
+                // package's directory, which tries every substitution again.
+                if !self.charge_name_bytes(subst.len().saturating_add(matched_star.len())) {
+                    return unresolved();
+                }
                 // PORT: Go joins the bytes (see `scanner_util::value_form`).
                 let path = value_form_owned(subst.replacen('*', &matched_star, 1));
                 let candidate = resolve_path_for_module(
@@ -327,8 +342,8 @@ impl ResolutionState<'_> {
                 is_longest_matching_prefix
             );
 
-            if is_longest_matching_prefix {
-                matched_relative = relative.unwrap().into_owned();
+            if is_longest_matching_prefix && let Some(relative) = relative {
+                matched_relative = relative.into_owned();
                 matched_normalized_root = normalized_root;
                 matched_root_dir = root_dir.clone();
             }
@@ -538,12 +553,18 @@ impl ResolutionState<'_> {
             let mut extension =
                 get_longest_extension_from_path(path, &self.resolver.extra_extensions, false);
             if extension.is_empty() {
-                extension = path[path.rfind('.').unwrap()..].to_string();
+                // The base name has a `.`, so the path has one.
+                extension = path
+                    .rfind('.')
+                    .and_then(|dot| path.get(dot..))
+                    .unwrap_or_default()
+                    .to_string();
             }
             extensionless = remove_extension(path, &extension);
         }
 
-        let extension = &path[extensionless.len()..];
+        // `extensionless` is a prefix of `path`.
+        let extension = path.get(extensionless.len()..).unwrap_or_default();
         trace_write!(
             self,
             diag::File_name_0_has_a_1_extension_stripping_it,
@@ -817,8 +838,15 @@ impl ResolutionState<'_> {
     ) -> Option<Resolved> {
         let mut package_file = String::new();
         let mut version_paths = VersionPaths::default();
-        if let Some(info) = package_info.as_ref().filter(|p| p.exists()) {
-            let contents = info.contents.clone().unwrap();
+        if let Some(info) = package_info.as_ref().filter(|p| p.exists())
+            && let Some(contents) = info.contents.clone()
+        {
+            // A tracer is given the version traces again at each load.
+            if self.tracer.is_some()
+                && !self.charge_resolution_bytes(contents.version_trace_bytes())
+            {
+                return unresolved();
+            }
             version_paths = contents.get_version_paths(self.get_trace_func());
             let options = ComparePathsOptions {
                 use_case_sensitive_file_names: self
@@ -899,6 +927,12 @@ impl ResolutionState<'_> {
                 version(),
                 module_name
             );
+            // Each load of the package's directory builds and scans the
+            // whole table again (Go `TryParsePatterns(GetPaths())`), so
+            // its size counts with the resolution's names (D-077).
+            if !self.charge_name_bytes(version_paths.table_bytes()) {
+                return unresolved();
+            }
             let paths = version_paths.get_paths();
             let path_patterns = try_parse_patterns(paths);
             let result = self.try_load_module_using_paths(
@@ -912,7 +946,10 @@ impl ResolutionState<'_> {
             if let Some(result) = result {
                 if !result.package_id.name.is_empty() {
                     // !!! are these asserts really necessary?
-                    panic!("expected packageId to be empty");
+                    self.fail(
+                        "ResolutionState::load_node_module_from_directory_worker: expected \
+                         packageId to be empty",
+                    );
                 }
                 return Some(result);
             }
@@ -923,7 +960,10 @@ impl ResolutionState<'_> {
             if let Some(package_file_result) = package_file_result {
                 if !package_file_result.package_id.name.is_empty() {
                     // !!! are these asserts really necessary?
-                    panic!("expected packageId to be empty");
+                    self.fail(
+                        "ResolutionState::load_node_module_from_directory_worker: expected \
+                         packageId to be empty",
+                    );
                 }
                 return Some(package_file_result);
             }
@@ -983,11 +1023,14 @@ impl ResolutionState<'_> {
         extensions: Extensions,
         package_info: &Option<Rc<InfoCacheEntry>>,
     ) -> (String, bool) {
-        if !info_exists(package_info) {
+        // An entry that exists has contents.
+        let Some((package_info, contents)) = package_info
+            .as_ref()
+            .filter(|_| info_exists(package_info))
+            .and_then(|package_info| Some((package_info, package_info.contents.clone()?)))
+        else {
             return (String::new(), false);
-        }
-        let package_info = package_info.as_ref().unwrap();
-        let contents = package_info.contents.clone().unwrap();
+        };
         let path_fields = &contents.fields.path_fields;
         if extensions.intersects(Extensions::DECLARATION) {
             let (package_file, ok) = self.get_package_json_path_field(
@@ -1091,9 +1134,10 @@ impl ResolutionState<'_> {
         resolved_file_name: &str,
         package_info: &Option<Rc<InfoCacheEntry>>,
     ) -> PackageId {
-        if info_exists(package_info) {
-            let package_info = package_info.as_ref().unwrap();
-            let package_json_content = package_info.contents.clone().unwrap();
+        if info_exists(package_info)
+            && let Some(package_info) = package_info.as_ref()
+            && let Some(package_json_content) = package_info.contents.clone()
+        {
             let (name, ok) = package_json_content.fields.header_fields.name.get_value();
             if ok {
                 let (version, ok) = package_json_content
@@ -1105,7 +1149,8 @@ impl ResolutionState<'_> {
                     let mut sub_module_name = String::new();
                     if resolved_file_name.len() > package_info.package_directory.len() {
                         sub_module_name = resolved_file_name
-                            [package_info.package_directory.len() + 1..]
+                            .get(package_info.package_directory.len().saturating_add(1)..)
+                            .unwrap_or_default()
                             .to_string();
                     }
                     return PackageId {
@@ -1125,7 +1170,9 @@ impl ResolutionState<'_> {
         &mut self,
         package_json_info: &Rc<InfoCacheEntry>,
     ) -> String {
-        let contents = package_json_info.contents.clone().unwrap();
+        let Some(contents) = package_json_info.contents.clone() else {
+            return String::new();
+        };
         let peer_dependencies = &contents.fields.dependency_fields.peer_dependencies;
         let ok = self.validate_package_json_field("peerDependencies", peer_dependencies);
         if !ok || peer_dependencies.value.is_empty() {
@@ -1138,7 +1185,9 @@ impl ResolutionState<'_> {
         };
         let node_modules = format!(
             "{}/",
-            &package_directory[..node_modules_index + "/node_modules".len()]
+            package_directory
+                .get(..node_modules_index.saturating_add("/node_modules".len()))
+                .unwrap_or_default()
         );
         let mut names: Vec<String> = peer_dependencies.value.keys().cloned().collect();
         // PORT: Go sorts by the bytes of the names (see `compare_text_bytes`).
@@ -1152,16 +1201,11 @@ impl ResolutionState<'_> {
                 self.get_package_json_info(remove_trailing_directory_separator(
                     &resolve_path_for_module(&node_modules, name, true),
                 ));
-            if let Some(peer_package_json) = peer_package_json.filter(|p| p.exists()) {
-                let version = peer_package_json
-                    .contents
-                    .as_ref()
-                    .unwrap()
-                    .fields
-                    .header_fields
-                    .version
-                    .value
-                    .clone();
+            if let Some(contents) = peer_package_json
+                .filter(|p| p.exists())
+                .and_then(|p| p.contents.clone())
+            {
+                let version = contents.fields.header_fields.version.value.clone();
                 builder.push('+');
                 builder.push_str(name);
                 builder.push('@');
@@ -1259,7 +1303,7 @@ impl ResolutionState<'_> {
     ) -> Option<Box<dyn Fn(&'static crate::diagnostics::Message, Vec<String>)>> {
         if let Some(tracer) = &self.tracer {
             let tracer = tracer.clone();
-            return Some(Box::new(move |m, args| tracer.borrow_mut().write(m, args)));
+            return Some(Box::new(move |m, args| tracer.write(m, args)));
         }
         None
     }
@@ -1272,7 +1316,7 @@ pub fn get_conditions(options: &CompilerOptions, resolution_mode: ResolutionMode
         resolution_mode = ModuleKind::ES_NEXT;
     }
     let custom_conditions = options.custom_conditions.as_deref().unwrap_or_default();
-    let mut conditions: Vec<String> = Vec::with_capacity(3 + custom_conditions.len());
+    let mut conditions: Vec<String> = Vec::with_capacity(custom_conditions.len().saturating_add(3));
     if resolution_mode == ModuleKind::ES_NEXT {
         conditions.push("import".to_string());
     } else {
@@ -1307,7 +1351,8 @@ pub fn move_to_next_directory_separator_if_available(
     prev_separator_index: i32,
     is_folder: bool,
 ) -> i32 {
-    let offset = (prev_separator_index + 1) as usize;
+    // A negative index (Go's -1) gives offset 0; a lower one no offset.
+    let offset = usize::try_from(prev_separator_index.saturating_add(1)).unwrap_or(usize::MAX);
     // PORT: Go slices bytes. `offset` is one byte after the start of the
     // package name, which can be inside a multi-byte character.
     let next_separator_index = path
@@ -1317,11 +1362,13 @@ pub fn move_to_next_directory_separator_if_available(
     match next_separator_index {
         None => {
             if is_folder {
-                return path.len() as i32;
+                return i32::try_from(path.len()).unwrap_or(i32::MAX);
             }
             prev_separator_index
         }
-        Some(next_separator_index) => (next_separator_index + offset) as i32,
+        Some(next_separator_index) => {
+            i32::try_from(next_separator_index.saturating_add(offset)).unwrap_or(i32::MAX)
+        }
     }
 }
 
@@ -1344,13 +1391,8 @@ pub fn normalize_path_for_cjs_resolution(containing_directory: &str, module_name
     );
     // PORT: Go builds `GetPathComponents(combined, "")` only to read its last
     // entry. `last_path_component` reads that entry in place.
+    // Test `last_path_component_is_the_last_component`.
     let last_part = last_path_component(&combined);
-    debug_assert_eq!(
-        Some(last_part),
-        get_path_components(&combined, "")
-            .last()
-            .map(String::as_str)
-    );
     if last_part == "." || last_part == ".." {
         return ensure_trailing_directory_separator(&normalize_path(&combined));
     }
@@ -1364,13 +1406,13 @@ pub fn normalize_path_for_cjs_resolution(containing_directory: &str, module_name
 // removed, and a path that is only a root (or is empty) ends with the root.
 fn last_path_component(path: &str) -> &str {
     let root_length = get_root_length(path);
-    let rest = &path[root_length..];
+    let (root, rest) = path.split_at_checked(root_length).unwrap_or((path, ""));
     if rest.is_empty() {
-        return &path[..root_length];
+        return root;
     }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
-    match memchr::memrchr(b'/', rest.as_bytes()) {
-        Some(index) => &rest[index + 1..],
+    match rest.rsplit_once('/') {
+        Some((_, last)) => last,
         None => rest,
     }
 }
@@ -1458,4 +1500,52 @@ pub fn get_automatic_type_directive_names(
         }
     }
     deduplicate(result)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use super::last_path_component;
+    use crate::frontend::tspath::get_path_components;
+
+    /// `last_path_component` reads in place the last entry of
+    /// `get_path_components(path, "")`, which `normalize_path_for_cjs_resolution`
+    /// tested in debug builds before SAF-006: the same on roots, a trailing
+    /// separator, `.` and `..`, URLs and drive letters.
+    #[test]
+    fn last_path_component_is_the_last_component() {
+        for path in [
+            "",
+            "/",
+            "/a",
+            "/a/b",
+            "/a/b/",
+            "/a/.",
+            "/a/..",
+            "a/b",
+            ".",
+            "..",
+            "c:",
+            "c:/",
+            "c:/a/b",
+            "//server/share/x",
+            "file:///a/b",
+            "https://h/x/",
+            "/a/node_modules/@s/p",
+        ] {
+            let last = get_path_components(path, "");
+            assert_eq!(
+                Some(last_path_component(path)),
+                last.last().map(String::as_str),
+                "{path:?}"
+            );
+        }
+    }
 }

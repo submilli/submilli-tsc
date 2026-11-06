@@ -4,6 +4,7 @@
 use crate::frontend::prelude::*;
 use rustc_hash::FxBuildHasher;
 use std::rc::Weak;
+use submilli_tsc_core::budget::Counter;
 
 // Go: filesparser.go:19 parseTask
 // PORT: Go `*parseTask` is shared by the root task list, sub task lists,
@@ -115,9 +116,11 @@ impl ParseTask {
 
         loader
             .total_file_count
-            .set(loader.total_file_count.get() + 1);
+            .set(loader.total_file_count.get().saturating_add(1));
         if self.lib_file.is_some() {
-            loader.lib_file_count.set(loader.lib_file_count.get() + 1);
+            loader
+                .lib_file_count
+                .set(loader.lib_file_count.get().saturating_add(1));
             // Default lib files are all scripts; we can safely skip looking up their package.json
             // to avoid adding spurious lookups to file watcher tracking.
             self.metadata = SourceFileMetaData {
@@ -140,7 +143,10 @@ impl ParseTask {
         // from its virtual file name (tsgo#4712); DEL-001 deleted the content
         // mappers.
         self.sub_tasks = Vec::with_capacity(
-            file.referenced_files.len() + file.imports.len() + file.module_augmentations.len(),
+            file.referenced_files
+                .len()
+                .saturating_add(file.imports.len())
+                .saturating_add(file.module_augmentations.len()),
         );
 
         let compiler_options = loader.opts.config.compiler_options();
@@ -152,10 +158,15 @@ impl ParseTask {
                     self.processing_diagnostics.push(processing_diagnostic);
                     continue;
                 }
-                self.add_sub_task(
-                    resolved_ref.expect("resolved reference without a diagnostic"),
-                    None,
-                );
+                // A reference without a diagnostic resolved.
+                let Some(resolved_ref) = resolved_ref else {
+                    loader.ast.fail(
+                        "ParseTask::load: a triple-slash reference resolved to nothing without \
+                         a diagnostic",
+                    );
+                    continue;
+                };
+                self.add_sub_task(resolved_ref, None);
             }
 
             loader.resolve_type_reference_directives(self);
@@ -251,15 +262,16 @@ fn set_task_path(loader: &FileLoader, task: &mut ParseTask) {
             loader.compare_paths_options.use_case_sensitive_file_names,
         );
     } else {
-        debug_assert_eq!(
-            task.path,
-            to_path(
-                &task.normalized_file_path,
-                &loader.compare_paths_options.current_directory,
-                loader.compare_paths_options.use_case_sensitive_file_names,
-            ),
-            "path of task {}",
-            task.normalized_file_path
+        loader.ast.debug_ensure(
+            || {
+                task.path
+                    == to_path(
+                        &task.normalized_file_path,
+                        &loader.compare_paths_options.current_directory,
+                        loader.compare_paths_options.use_case_sensitive_file_names,
+                    )
+            },
+            "files_parser::set_task_path: the path of a task is not its file name's",
         );
     }
 }
@@ -306,12 +318,16 @@ struct ParseTaskLinks(TaskDataByPath);
 
 impl Drop for ParseTaskLinks {
     fn drop(&mut self) {
+        // Nothing else holds a borrow at a drop; a lent cell keeps its links.
         for data in self.0.values() {
-            for task in data.borrow().tasks.values() {
-                let mut task = task.borrow_mut();
-                task.sub_tasks = Vec::new();
-                task.loaded_task = None;
-            }
+            let _ = data.read(|data| {
+                for task in data.tasks.values() {
+                    let _ = task.write(|task| {
+                        task.sub_tasks = Vec::new();
+                        task.loaded_task = None;
+                    });
+                }
+            });
         }
     }
 }
@@ -319,9 +335,12 @@ impl Drop for ParseTaskLinks {
 // Go: filesparser.go:247 getParseTaskData
 // PORT: Go takes the value from `parseTaskDataPool`; `putParseTaskData`
 // (filesparser.go:226) returns an unused one. No pool is needed here.
-fn get_parse_task_data(task: &ParseTaskRef) -> Rc<RefCell<ParseTaskData>> {
+fn get_parse_task_data(ast: &Ast, task: &ParseTaskRef) -> Rc<RefCell<ParseTaskData>> {
     let mut tasks = IndexMap::with_capacity(1);
-    tasks.insert(task.borrow().normalized_file_path.clone(), task.clone());
+    tasks.insert(
+        task.read_or_fail(ast, |task| task.normalized_file_path.clone()),
+        task.clone(),
+    );
     Rc::new(RefCell::new(ParseTaskData {
         tasks,
         // PORT: Go `math.MaxInt`. Depths are small, so `i32::MAX` gives the same comparisons.
@@ -363,25 +382,26 @@ impl FilesParser {
 
     // Go: filesparser.go:273 (*filesParser).start
     pub fn start(&mut self, loader: &FileLoader, tasks: &[ParseTaskRef], depth: i32) {
+        let ast = loader.ast;
         for task in tasks {
             // ts#64159 (filesparser.go:275): Go panics on a task without a
             // path. PORT: the tasks that Go gives a path when it makes them
             // and the port does not (root, lib, automatic type directive
             // and redirect tasks) get it here.
-            set_task_path(loader, &mut task.borrow_mut());
+            task.write_or_fail(ast, |task| set_task_path(loader, task));
             // Go `taskDataByPath.LoadOrStore(task.path, ..)`
             // (filesparser.go:279), the load part.
-            let existing = self.task_data_by_path.get(&task.borrow().path).cloned();
+            let path = task.read_or_fail(ast, |task| task.path.clone());
+            let existing = self.task_data_by_path.get(&path).cloned();
             let (data, loaded) = match existing {
                 Some(data) => (data, true),
                 None => {
-                    let candidate = get_parse_task_data(task);
-                    let path = task.borrow().path.clone();
+                    let candidate = get_parse_task_data(ast, task);
                     self.task_data_by_path.insert(path, candidate.clone());
                     (candidate, false)
                 }
             };
-            task.borrow_mut().data = Rc::downgrade(&data);
+            task.write_or_fail(ast, |task| task.data = Rc::downgrade(&data));
 
             self.queue.push(QueuedParseTask {
                 task: task.clone(),
@@ -402,13 +422,11 @@ impl FilesParser {
             depth,
         } = queued;
 
+        let ast = loader.ast;
         let mut start_subtasks = false;
         if loaded {
-            let existing_task = data
-                .borrow()
-                .tasks
-                .get(&task.borrow().normalized_file_path)
-                .cloned();
+            let name = task.read_or_fail(ast, |task| task.normalized_file_path.clone());
+            let existing_task = data.read_or_fail(ast, |data| data.tasks.get(&name).cloned());
             if let Some(existing_task) = existing_task {
                 // Go: tasks[i].loadedTask = existingTask (tasks[i] is task)
                 // PORT: a restart of started subtasks (see below) queues the
@@ -416,78 +434,87 @@ impl FilesParser {
                 // sets `task.loadedTask = task`, which `collectFiles` resolves
                 // to the same task. Skip it here so no `Rc` cycle forms.
                 if !Rc::ptr_eq(&existing_task, &task) {
-                    task.borrow_mut().loaded_task = Some(existing_task);
+                    task.write_or_fail(ast, |task| task.loaded_task = Some(existing_task));
                 }
             } else {
-                let name = task.borrow().normalized_file_path.clone();
-                let mut d = data.borrow_mut();
-                d.tasks.insert(name, task.clone());
-                // This is new task for file name - so load subtasks if there was loading for any other casing
-                start_subtasks = d.started_sub_tasks;
+                start_subtasks = data.write_or_fail(ast, |d| {
+                    d.tasks.insert(name, task.clone());
+                    // This is new task for file name - so load subtasks if there was loading for any other casing
+                    d.started_sub_tasks
+                });
             }
         }
 
-        {
-            let mut d = data.borrow_mut();
-            // Propagate packageId to data if we have one and data doesn't yet
-            let t = task.borrow();
-            if d.package_id.name.is_empty() && !t.package_id.name.is_empty() {
-                d.package_id = t.package_id.clone();
+        // Propagate packageId to data if we have one and data doesn't yet
+        let (package_id, increase_depth) =
+            task.read_or_fail(ast, |t| (t.package_id.clone(), t.increase_depth));
+        data.write_or_fail(ast, |d| {
+            if d.package_id.name.is_empty() && !package_id.name.is_empty() {
+                d.package_id = package_id;
             }
-        }
+        });
 
-        let current_depth = if task.borrow().increase_depth {
-            depth + 1
+        let current_depth = if increase_depth {
+            depth.saturating_add(1)
         } else {
             depth
         };
-        let lowered;
-        {
-            let mut d = data.borrow_mut();
-            lowered = current_depth < d.lowest_depth;
+        let lowered = data.write_or_fail(ast, |d| {
+            let lowered = current_depth < d.lowest_depth;
             if lowered {
                 // If we're seeing this task at a lower depth than before,
                 // reprocess its subtasks to ensure they are loaded.
                 d.lowest_depth = current_depth;
-                start_subtasks = true;
                 d.started_sub_tasks = true;
             }
+            lowered
+        });
+        if lowered {
+            start_subtasks = true;
         }
 
         // PORT: Go does not change `data.tasks` in this loop, so an index
         // walks the same tasks. PERF (parload1 step 4): no copy of the list.
-        let count = data.borrow().tasks.len();
+        let count = data.read_or_fail(ast, |d| d.tasks.len());
         for index in 0..count {
-            let task_by_file_name = data.borrow().tasks[index].clone();
-            let mut load_sub_tasks = start_subtasks;
-            if !task_by_file_name.borrow().loaded {
-                task_by_file_name.borrow_mut().load(loader);
+            let Some(task_by_file_name) = data.read_or_fail(ast, |d| {
+                d.tasks.get_index(index).map(|(_, task)| task.clone())
+            }) else {
+                ast.fail("files_parser::run_queued: a task of the data is gone");
+                break;
+            };
+            let load_sub_tasks = start_subtasks;
+            if !task_by_file_name.read_or_fail(ast, |task| task.loaded) {
+                task_by_file_name.write_or_fail(ast, |task| task.load(loader));
                 // PORT: Go always loads the subtask of a redirected task
                 // here; DEL-012 deleted project references.
             }
             // ts#64632: a later arrival that lowers the depth starts the
             // subtasks again at the new depth, so each file ends at its
             // lowest depth over all paths, in every run order.
-            if load_sub_tasks && (lowered || !task_by_file_name.borrow().started_sub_tasks) {
-                task_by_file_name.borrow_mut().started_sub_tasks = true;
-                let lowest_depth = data.borrow().lowest_depth;
+            if load_sub_tasks
+                && (lowered || !task_by_file_name.read_or_fail(ast, |task| task.started_sub_tasks))
+            {
+                task_by_file_name.write_or_fail(ast, |task| task.started_sub_tasks = true);
+                let lowest_depth = data.read_or_fail(ast, |d| d.lowest_depth);
                 // PERF (parload1 step 4): no copy of the list. `start`
                 // borrows only the subtasks, which are tasks of their own.
-                let parent = task_by_file_name.borrow();
-                self.start(loader, &parent.sub_tasks, lowest_depth);
+                task_by_file_name.read_or_fail(ast, |parent| {
+                    self.start(loader, &parent.sub_tasks, lowest_depth);
+                });
             }
         }
     }
 
     // Go: filesparser.go:337 (*filesParser).getProcessedFiles
     pub fn get_processed_files(&self, loader: &FileLoader) -> ProcessedFiles {
-        let total_file_count = loader.total_file_count.get() as usize;
-        let lib_file_count = loader.lib_file_count.get() as usize;
+        let total_file_count = usize::try_from(loader.total_file_count.get()).unwrap_or_default();
+        let lib_file_count = usize::try_from(loader.lib_file_count.get()).unwrap_or_default();
 
         let mut missing_files: Vec<String> = Vec::new();
         let mut duplicate_source_files: Vec<DuplicateSourceFile> = Vec::new();
         let mut files: Vec<Rc<ParsedSourceFile>> =
-            Vec::with_capacity(total_file_count - lib_file_count);
+            Vec::with_capacity(total_file_count.saturating_sub(lib_file_count));
         // totalFileCount here since we append files to it later to construct the final list
         let mut lib_files: Vec<Rc<ParsedSourceFile>> = Vec::with_capacity(total_file_count);
 
@@ -556,8 +583,16 @@ impl FilesParser {
             reasons: Vec<Rc<FileIncludeReason>>,
         }
 
-        // PORT: the Go closure `collectFiles` is an explicit recursive
-        // function over a struct that holds its captured variables.
+        /// A file that `Collector::visit` saw first, kept until its subtasks
+        /// are walked.
+        struct Visited {
+            task: ParseTaskRef,
+            file: Option<Rc<ParsedSourceFile>>,
+            data_lowest_depth: i32,
+        }
+
+        // PORT: the Go closure `collectFiles` is a walk with a work stack
+        // over a struct that holds its captured variables.
         struct Collector<'a, 'b> {
             loader: &'a FileLoader<'b>,
             // PORT: Go `seen map[*parseTaskData]string` is keyed by pointer.
@@ -609,7 +644,10 @@ impl FilesParser {
             /// The index of the slot of task data `key`, made on first use.
             fn slot_of(&mut self, key: *const RefCell<ParseTaskData>) -> usize {
                 let next = self.slots.len();
-                let index = *self.slot_index.entry(key).or_insert(next as u32) as usize;
+                // The slots number the task data, fewer than 2^32.
+                let number = u32::try_from(next).unwrap_or(u32::MAX);
+                let index =
+                    usize::try_from(*self.slot_index.entry(key).or_insert(number)).unwrap_or(next);
                 if index == next {
                     self.slots.push(WalkSlot {
                         seen: None,
@@ -635,7 +673,13 @@ impl FilesParser {
                 task: &ParseTaskRef,
                 reason: &Rc<FileIncludeReason>,
             ) {
-                let slot = &mut self.slots[index];
+                // `index` is a slot that `slot_of` made.
+                let Some(slot) = self.slots.get_mut(index) else {
+                    self.loader
+                        .ast
+                        .fail("files_parser::push_reason: no slot at the index");
+                    return;
+                };
                 slot.owner.get_or_insert_with(|| task.clone());
                 slot.reasons.push(reason.clone());
             }
@@ -645,298 +689,423 @@ impl FilesParser {
             /// casing check, includeprocessor.go:65). `finish` puts them
             /// again at the end.
             fn sync_reasons(&mut self, key: *const RefCell<ParseTaskData>) {
-                let Some(&index) = self.slot_index.get(&key) else {
+                let Some(slot) = self
+                    .slot_index
+                    .get(&key)
+                    .and_then(|&index| usize::try_from(index).ok())
+                    .and_then(|index| self.slots.get(index))
+                else {
                     return;
                 };
-                let slot = &self.slots[index as usize];
+                // Each casing of a file's name copies its reasons, and its
+                // diagnostic explains them (D-076).
+                let copies = u64::try_from(slot.reasons.len()).unwrap_or(u64::MAX);
+                if self
+                    .loader
+                    .ast
+                    .budget()
+                    .charge(Counter::IncludeReasonCopies, copies)
+                    .is_err()
+                {
+                    return;
+                }
                 if let Some(owner) = &slot.owner {
+                    let path = owner.read_or_fail(self.loader.ast, |owner| owner.path.clone());
                     self.include_processor
                         .file_include_reasons
-                        .insert(owner.borrow().path.clone(), slot.reasons.clone());
+                        .insert(path, slot.reasons.clone());
                 }
             }
 
             /// Go's `fileIncludeReasons` after the walk: the reasons of each
             /// slot under its data's path.
             fn finish(self) {
+                let ast = self.loader.ast;
                 let reasons = &mut self.include_processor.file_include_reasons;
                 for slot in self.slots {
                     if let Some(owner) = slot.owner {
-                        reasons.insert(owner.borrow().path.clone(), slot.reasons);
+                        reasons.insert(
+                            owner.read_or_fail(ast, |owner| owner.path.clone()),
+                            slot.reasons,
+                        );
                     }
                 }
             }
 
             // Go: filesparser.go:386 collectFiles
-            fn collect_files(&mut self, tasks: &[ParseTaskRef]) {
-                let loader = self.loader;
-                // PERF (collect1): the task of the list, its loaded task and
-                // its include reason are borrowed, not cloned (Go copies
-                // pointers). The reason is cloned once, when it is stored.
-                for listed in tasks {
-                    // Exclude automatic type directive tasks from include reason processing,
-                    // as these are internal implementation details and should not contribute
-                    // to the reasons for including files.
-                    let (loaded_task, add_reason) = {
-                        let l = listed.borrow();
-                        if l.is_for_automatic_type_directive {
-                            (None, false)
-                        } else {
-                            (l.loaded_task.clone(), true)
-                        }
-                    };
-                    let task = loaded_task.as_ref().unwrap_or(listed);
-                    // Go: `addIncludeReason` before the `loaded` check. Only
-                    // a loaded task gets the reason, below, through the slot
-                    // that the visit looks up anyway.
-                    if !task.borrow().loaded {
-                        continue;
-                    }
-                    let data_key = Self::data_key(&task.borrow());
-                    let index = self.slot_of(data_key);
-                    if add_reason && let Some(reason) = &listed.borrow().include_reason {
-                        self.push_reason(index, task, reason);
-                    }
-
-                    // ensure we only walk each task once
-                    // PERF (collect1): a visit of the stored task (most
-                    // visits: Go's `loadedTask`) has the stored name, so Go's
-                    // name check below is false and is skipped.
-                    let slot = &mut self.slots[index];
-                    let checked = match &slot.seen {
-                        Some(seen) if Rc::ptr_eq(seen, task) => continue,
-                        Some(seen) => Some(seen.clone()),
-                        None => {
-                            slot.seen = Some(task.clone());
-                            None
-                        }
-                    };
-                    if let Some(checked) = checked {
-                        let checked = checked.borrow();
-                        let t = task.borrow();
-                        let checked_name = &checked.normalized_file_path;
-                        let normalized_file_path = &t.normalized_file_path;
-                        if checked_name != normalized_file_path {
-                            if let Some(file) = &t.file
-                                && self
-                                    .recorded_duplicates
-                                    .entry(data_key)
-                                    .or_default()
-                                    .insert(normalized_file_path.clone())
-                            {
-                                self.duplicate_source_files.push(DuplicateSourceFile {
-                                    parse_options: file.parse_options().clone(),
-                                    text: file.text.clone(),
-                                    hash: file.hash.get(),
-                                    script_kind: file.script_kind,
-                                });
+            // PORT: Go recurses into the subtasks of each file it collects,
+            // so its depth follows the depth-first walk of the import graph,
+            // which grows with the program. Here the walk is a work stack in
+            // the same order: a file's visit (`visit`), the walk of its
+            // subtasks, then its maps (`finish`), before the next file of its
+            // list.
+            fn collect_files(&mut self, roots: &[ParseTaskRef]) {
+                enum Step {
+                    /// The rest of a list of tasks, from `next`.
+                    List {
+                        tasks: Vec<ParseTaskRef>,
+                        next: usize,
+                    },
+                    /// The maps of a visited file, once its subtasks are walked.
+                    Finish(Visited),
+                }
+                let mut steps = vec![Step::List {
+                    tasks: roots.to_vec(),
+                    next: 0,
+                }];
+                while let Some(step) = steps.last_mut() {
+                    match step {
+                        Step::List { tasks, next } => {
+                            let Some(listed) = tasks.get(*next).cloned() else {
+                                steps.pop();
+                                continue;
+                            };
+                            *next = next.saturating_add(1);
+                            if let Some((visited, sub_tasks)) = self.visit(&listed) {
+                                steps.push(Step::Finish(visited));
+                                if !sub_tasks.is_empty() {
+                                    steps.push(Step::List {
+                                        tasks: sub_tasks,
+                                        next: 0,
+                                    });
+                                }
                             }
-                            // PORT: equal names give equal absolute paths, so
-                            // the check below only runs for different names.
-                            if !loader
-                                .opts
-                                .config
-                                .compiler_options()
-                                .force_consistent_casing_in_file_names
-                                .is_false()
-                            {
-                                // Check if it differs only in drive letters its ok to ignore that error:
-                                let checked_absolute_path =
-                                    get_normalized_absolute_path_without_root(
-                                        checked_name,
-                                        &loader.compare_paths_options.current_directory,
-                                    );
-                                let input_absolute_path = get_normalized_absolute_path_without_root(
-                                    normalized_file_path,
-                                    &loader.compare_paths_options.current_directory,
-                                );
-                                if checked_absolute_path != input_absolute_path {
-                                    self.sync_reasons(data_key);
-                                    self.include_processor
+                        }
+                        Step::Finish(_) => {
+                            if let Some(Step::Finish(visited)) = steps.pop() {
+                                self.finish_file(visited);
+                            }
+                        }
+                    }
+                }
+            }
+
+            /// The visit of `listed` in `collectFiles`, up to the walk of its
+            /// subtasks: `None` when the walk goes on with the next task of the
+            /// list (Go's `continue`), else the file to finish and the
+            /// subtasks to walk first (a copy of the list of `Rc`s, as the
+            /// task is not borrowed across the walk).
+            fn visit(&mut self, listed: &ParseTaskRef) -> Option<(Visited, Vec<ParseTaskRef>)> {
+                let loader = self.loader;
+                let ast = loader.ast;
+                // Exclude automatic type directive tasks from include reason processing,
+                // as these are internal implementation details and should not contribute
+                // to the reasons for including files.
+                let (loaded_task, add_reason, listed_reason) = listed.read_or_fail(ast, |l| {
+                    if l.is_for_automatic_type_directive {
+                        (None, false, l.include_reason.clone())
+                    } else {
+                        (l.loaded_task.clone(), true, l.include_reason.clone())
+                    }
+                });
+                let task = loaded_task.as_ref().unwrap_or(listed);
+                // Go: `addIncludeReason` before the `loaded` check. Only
+                // a loaded task gets the reason, below, through the slot
+                // that the visit looks up anyway.
+                let Some((loaded, data_key)) = task
+                    .read(|task| (task.loaded, Self::data_key(task)))
+                    .or_else(|| {
+                        ast.fail("files_parser::collect_files: a task is lent");
+                        None
+                    })
+                else {
+                    return None;
+                };
+                if !loaded {
+                    return None;
+                }
+                let index = self.slot_of(data_key);
+                if add_reason && let Some(reason) = &listed_reason {
+                    self.push_reason(index, task, reason);
+                }
+
+                // ensure we only walk each task once
+                // PERF (collect1): a visit of the stored task (most
+                // visits: Go's `loadedTask`) has the stored name, so Go's
+                // name check below is false and is skipped.
+                let Some(slot) = self.slots.get_mut(index) else {
+                    ast.fail("files_parser::collect_files: no slot at the index");
+                    return None;
+                };
+                let checked = match &slot.seen {
+                    Some(seen) if Rc::ptr_eq(seen, task) => return None,
+                    Some(seen) => Some(seen.clone()),
+                    None => {
+                        slot.seen = Some(task.clone());
+                        None
+                    }
+                };
+                if let Some(checked) = checked {
+                    let (Ok(checked), Ok(t)) = (checked.try_borrow(), task.try_borrow()) else {
+                        ast.fail("files_parser::collect_files: a task is lent");
+                        return None;
+                    };
+                    let checked_name = &checked.normalized_file_path;
+                    let normalized_file_path = &t.normalized_file_path;
+                    if checked_name != normalized_file_path {
+                        if let Some(file) = &t.file
+                            && self
+                                .recorded_duplicates
+                                .entry(data_key)
+                                .or_default()
+                                .insert(normalized_file_path.clone())
+                        {
+                            self.duplicate_source_files.push(DuplicateSourceFile {
+                                parse_options: file.parse_options().clone(),
+                                text: file.text.clone(),
+                                hash: file.hash.get(),
+                                script_kind: file.script_kind,
+                            });
+                        }
+                        // PORT: equal names give equal absolute paths, so
+                        // the check below only runs for different names.
+                        if !loader
+                            .opts
+                            .config
+                            .compiler_options()
+                            .force_consistent_casing_in_file_names
+                            .is_false()
+                        {
+                            // Check if it differs only in drive letters its ok to ignore that error:
+                            let checked_absolute_path = get_normalized_absolute_path_without_root(
+                                checked_name,
+                                &loader.compare_paths_options.current_directory,
+                            );
+                            let input_absolute_path = get_normalized_absolute_path_without_root(
+                                normalized_file_path,
+                                &loader.compare_paths_options.current_directory,
+                            );
+                            if checked_absolute_path != input_absolute_path {
+                                self.sync_reasons(data_key);
+                                // Go dereferences a nil reason: only the
+                                // automatic type directive root task has
+                                // none, and it is not a duplicate.
+                                match listed_reason.clone() {
+                                    Some(reason) => self
+                                        .include_processor
                                         .add_processing_diagnostics_for_file_casing(
                                             &t.path,
                                             checked_name,
                                             normalized_file_path,
-                                            listed
-                                                .borrow()
-                                                .include_reason
-                                                .clone()
-                                                .expect("nil pointer dereference: includeReason"),
-                                        );
+                                            reason,
+                                        ),
+                                    None => ast.fail(
+                                        "files_parser::collect_files: nil pointer \
+                                         dereference: includeReason",
+                                    ),
                                 }
                             }
                         }
-                        continue;
                     }
+                    return None;
+                }
 
-                    // PERF (collect1): the first visit reads the task's name,
-                    // path and package id in place; only the values that a
-                    // map or a list keeps are copied.
-                    let t = task.borrow();
-                    if let Some(tasks_seen_by_name_ignore_case) =
-                        self.tasks_seen_by_name_ignore_case.as_mut()
-                    {
-                        let path_lower_case = t.path.case_insensitive_key();
-                        // PERF (collect1): one lookup (Go: a get, then a set).
-                        let first = match tasks_seen_by_name_ignore_case.entry(path_lower_case) {
-                            std::collections::hash_map::Entry::Occupied(entry) => {
-                                Some(entry.get().clone())
+                // PERF (collect1): the first visit reads the task's name,
+                // path and package id in place; only the values that a
+                // map or a list keeps are copied.
+                let Ok(t) = task.try_borrow() else {
+                    ast.fail("files_parser::collect_files: a task is lent");
+                    return None;
+                };
+                if let Some(tasks_seen_by_name_ignore_case) =
+                    self.tasks_seen_by_name_ignore_case.as_mut()
+                {
+                    let path_lower_case = t.path.case_insensitive_key();
+                    // PERF (collect1): one lookup (Go: a get, then a set).
+                    let first = match tasks_seen_by_name_ignore_case.entry(path_lower_case) {
+                        std::collections::hash_map::Entry::Occupied(entry) => {
+                            Some(entry.get().clone())
+                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(task.clone());
+                            None
+                        }
+                    };
+                    if let Some(first) = first {
+                        match (first.try_borrow(), listed_reason.clone()) {
+                            (Ok(other), Some(reason)) => {
+                                self.sync_reasons(Self::data_key(&other));
+                                self.include_processor
+                                    .add_processing_diagnostics_for_file_casing(
+                                        &other.path,
+                                        &other.normalized_file_path,
+                                        &t.normalized_file_path,
+                                        reason,
+                                    );
                             }
-                            std::collections::hash_map::Entry::Vacant(entry) => {
-                                entry.insert(task.clone());
-                                None
-                            }
-                        };
-                        if let Some(first) = first {
-                            let other = first.borrow();
-                            self.sync_reasons(Self::data_key(&other));
-                            self.include_processor
-                                .add_processing_diagnostics_for_file_casing(
-                                    &other.path,
-                                    &other.normalized_file_path,
-                                    &t.normalized_file_path,
-                                    listed
-                                        .borrow()
-                                        .include_reason
-                                        .clone()
-                                        .expect("nil pointer dereference: includeReason"),
-                                );
+                            // Go dereferences a nil reason.
+                            _ => ast.fail(
+                                "files_parser::collect_files: nil pointer dereference: \
+                                 includeReason",
+                            ),
                         }
                     }
+                }
 
-                    for trace in &t.type_resolutions_trace {
-                        loader.host.trace(trace.message, trace.args.clone());
-                    }
-                    for trace in &t.resolutions_trace {
-                        loader.host.trace(trace.message, trace.args.clone());
-                    }
+                for trace in &t.type_resolutions_trace {
+                    loader.host.trace(trace.message, trace.args.clone());
+                }
+                for trace in &t.resolutions_trace {
+                    loader.host.trace(trace.message, trace.args.clone());
+                }
 
-                    let file = t.file.clone();
-                    // PERF (parload1 step 4): the task's link to its data
-                    // (`ParseTask::data`, see `data_key`), not a lookup by
-                    // path.
-                    let data = t
-                        .data
-                        .upgrade()
-                        .expect("loaded parse task without task data");
-                    let data = data.borrow();
-                    let data_lowest_depth = data.lowest_depth;
-                    if let Some(package_id_to_source_file) = self.package_id_to_source_file.as_mut()
-                        && !data.package_id.name.is_empty()
+                let file = t.file.clone();
+                // PERF (parload1 step 4): the task's link to its data
+                // (`ParseTask::data`, see `data_key`), not a lookup by
+                // path.
+                // `start` links a task to its data, which the parser keeps.
+                let Some(data) = t.data.upgrade() else {
+                    ast.fail("files_parser::collect_files: a loaded task without task data");
+                    return None;
+                };
+                let Ok(data) = data.try_borrow() else {
+                    ast.fail("files_parser::collect_files: a task data is lent");
+                    return None;
+                };
+                let data_lowest_depth = data.lowest_depth;
+                if let Some(package_id_to_source_file) = self.package_id_to_source_file.as_mut()
+                    && !data.package_id.name.is_empty()
+                {
+                    if let Some(package_id_file) =
+                        package_id_to_source_file.get(&data.package_id).cloned()
                     {
-                        if let Some(package_id_file) =
-                            package_id_to_source_file.get(&data.package_id).cloned()
-                        {
-                            if let Some(file) = &file {
-                                // Package deduplication keeps the first package instance in the
-                                // program, but we still parsed this file and acquired it through
-                                // the host, so snapshot disposal must release that extra owner.
-                                self.duplicate_source_files.push(DuplicateSourceFile {
-                                    parse_options: file.parse_options().clone(),
-                                    text: file.text.clone(),
-                                    hash: file.hash.get(),
-                                    script_kind: file.script_kind,
-                                });
-                            }
-                            self.redirect_targets_map
-                                .as_mut()
-                                .expect("redirectTargetsMap is set with packageIdToSourceFile")
+                        if let Some(file) = &file {
+                            // Package deduplication keeps the first package instance in the
+                            // program, but we still parsed this file and acquired it through
+                            // the host, so snapshot disposal must release that extra owner.
+                            self.duplicate_source_files.push(DuplicateSourceFile {
+                                parse_options: file.parse_options().clone(),
+                                text: file.text.clone(),
+                                hash: file.hash.get(),
+                                script_kind: file.script_kind,
+                            });
+                        }
+                        // Go sets `redirectTargetsMap` with
+                        // `packageIdToSourceFile`, and so does this.
+                        match self.redirect_targets_map.as_mut() {
+                            Some(redirect_targets_map) => redirect_targets_map
                                 .entry(package_id_file.path().clone())
                                 .or_default()
-                                .push(t.normalized_file_path.clone());
-                            let redirect_files_by_path =
-                                self.redirect_files_by_path.get_or_insert_with(|| {
-                                    FxHashMap::with_capacity_and_hasher(
-                                        self.total_file_count,
-                                        Default::default(),
-                                    )
-                                });
-                            let index = (self.files.len() + redirect_files_by_path.len()) as i32;
-                            redirect_files_by_path.insert(
-                                t.path.clone(),
-                                RedirectsFile {
-                                    index,
-                                    file_name: t.normalized_file_path.clone(),
-                                    path: t.path.clone(),
-                                    target: package_id_file.path().clone(),
-                                },
-                            );
-                            self.files_by_path.insert(t.path.clone(), package_id_file);
-                            if data_lowest_depth > 0 {
-                                self.file_maps.add(FileMapEntry::Found(t.path.clone()));
-                            }
-                            continue;
-                        } else if let Some(file) = &file {
-                            package_id_to_source_file.insert(data.package_id.clone(), file.clone());
+                                .push(t.normalized_file_path.clone()),
+                            None => ast.fail(
+                                "files_parser::collect_files: redirectTargetsMap is not set \
+                                 with packageIdToSourceFile",
+                            ),
                         }
-                    }
-                    drop(data);
-
-                    // PERF: walks the subtasks in place (no copy of the
-                    // list). Collecting only reads tasks.
-                    if !t.sub_tasks.is_empty() {
-                        self.collect_files(&t.sub_tasks);
-                    }
-                    drop(t);
-
-                    // PERF: the loader does not read a task after its file
-                    // is collected, so the per-file maps move out of it
-                    // instead of being copied (Go stores the map values).
-                    // Each task data is walked once (`seen`), so no outer
-                    // walk borrows this task now.
-                    let mut t = task.borrow_mut();
-                    // PORT: Go records the source of a redirected task's
-                    // output here (`outputFileToProjectReferenceSource`);
-                    // DEL-012 deleted project references.
-
-                    if t.is_for_automatic_type_directive {
-                        let type_resolutions = std::mem::take(&mut t.type_resolutions_in_file);
-                        self.type_resolutions_in_file
-                            .insert(t.path.clone(), type_resolutions);
-                        if !t.processing_diagnostics.is_empty() {
-                            let diagnostics = std::mem::take(&mut t.processing_diagnostics);
-                            self.include_processor
-                                .processing_diagnostics
-                                .extend(diagnostics);
+                        let redirect_files_by_path =
+                            self.redirect_files_by_path.get_or_insert_with(|| {
+                                FxHashMap::with_capacity_and_hasher(
+                                    self.total_file_count,
+                                    Default::default(),
+                                )
+                            });
+                        let index = i32::try_from(
+                            self.files
+                                .len()
+                                .saturating_add(redirect_files_by_path.len()),
+                        )
+                        .unwrap_or(i32::MAX);
+                        redirect_files_by_path.insert(
+                            t.path.clone(),
+                            RedirectsFile {
+                                index,
+                                file_name: t.normalized_file_path.clone(),
+                                path: t.path.clone(),
+                                target: package_id_file.path().clone(),
+                            },
+                        );
+                        self.files_by_path.insert(t.path.clone(), package_id_file);
+                        if data_lowest_depth > 0 {
+                            self.file_maps.add(FileMapEntry::Found(t.path.clone()));
                         }
-                        continue;
+                        return None;
+                    } else if let Some(file) = &file {
+                        package_id_to_source_file.insert(data.package_id.clone(), file.clone());
                     }
+                }
+                drop(data);
 
-                    let path = t.path.clone();
+                let sub_tasks = t.sub_tasks.clone();
+                drop(t);
+                Some((
+                    Visited {
+                        task: task.clone(),
+                        file,
+                        data_lowest_depth,
+                    },
+                    sub_tasks,
+                ))
+            }
 
+            /// The rest of `collectFiles` for a visited file, once its subtasks
+            /// are walked: its per-file maps.
+            fn finish_file(&mut self, visited: Visited) {
+                let Visited {
+                    task,
+                    file,
+                    data_lowest_depth,
+                } = visited;
+                let ast = self.loader.ast;
+                // PERF: the loader does not read a task after its file
+                // is collected, so the per-file maps move out of it
+                // instead of being copied (Go stores the map values).
+                // Each task data is walked once (`seen`), so no outer
+                // walk borrows this task now.
+                let Ok(mut t) = task.try_borrow_mut() else {
+                    ast.fail("files_parser::collect_files: a task is lent");
+                    return;
+                };
+                // PORT: Go records the source of a redirected task's
+                // output here (`outputFileToProjectReferenceSource`);
+                // DEL-012 deleted project references.
+
+                if t.is_for_automatic_type_directive {
+                    let type_resolutions = std::mem::take(&mut t.type_resolutions_in_file);
+                    self.type_resolutions_in_file
+                        .insert(t.path.clone(), type_resolutions);
                     if !t.processing_diagnostics.is_empty() {
                         let diagnostics = std::mem::take(&mut t.processing_diagnostics);
                         self.include_processor
                             .processing_diagnostics
                             .extend(diagnostics);
                     }
-
-                    let Some(file) = file else {
-                        self.missing_files.push(t.normalized_file_path.clone());
-                        continue;
-                    };
-
-                    if let Some(lib_file) = &t.lib_file {
-                        self.lib_files.push(file.clone());
-                        self.lib_files_map.insert(path.clone(), lib_file.clone());
-                    } else {
-                        self.files.push(file.clone());
-                    }
-                    self.files_by_path.insert(path.clone(), file);
-                    let resolutions = std::mem::take(&mut t.resolutions_in_file);
-                    self.type_resolutions_in_file.insert(
-                        path.clone(),
-                        std::mem::take(&mut t.type_resolutions_in_file),
-                    );
-                    let meta = std::mem::take(&mut t.metadata);
-
-                    self.file_maps.add(FileMapEntry::File {
-                        path,
-                        resolutions,
-                        meta,
-                        found_searching_node_modules: data_lowest_depth > 0,
-                    });
+                    return;
                 }
+
+                let path = t.path.clone();
+
+                if !t.processing_diagnostics.is_empty() {
+                    let diagnostics = std::mem::take(&mut t.processing_diagnostics);
+                    self.include_processor
+                        .processing_diagnostics
+                        .extend(diagnostics);
+                }
+
+                let Some(file) = file else {
+                    self.missing_files.push(t.normalized_file_path.clone());
+                    return;
+                };
+
+                if let Some(lib_file) = &t.lib_file {
+                    self.lib_files.push(file.clone());
+                    self.lib_files_map.insert(path.clone(), lib_file.clone());
+                } else {
+                    self.files.push(file.clone());
+                }
+                self.files_by_path.insert(path.clone(), file);
+                let resolutions = std::mem::take(&mut t.resolutions_in_file);
+                self.type_resolutions_in_file.insert(
+                    path.clone(),
+                    std::mem::take(&mut t.type_resolutions_in_file),
+                );
+                let meta = std::mem::take(&mut t.metadata);
+
+                self.file_maps.add(FileMapEntry::File {
+                    path,
+                    resolutions,
+                    meta,
+                    found_searching_node_modules: data_lowest_depth > 0,
+                });
             }
         }
 
@@ -973,12 +1142,12 @@ impl FilesParser {
         });
         loader.sort_libs(&mut lib_files);
 
-        let lib_files_len = lib_files.len() as i32;
+        let lib_files_len = i32::try_from(lib_files.len()).unwrap_or(i32::MAX);
         let mut all_files = lib_files;
         all_files.extend(files);
         if let Some(redirect_files_by_path) = redirect_files_by_path.as_mut() {
             for redirect_file in redirect_files_by_path.values_mut() {
-                redirect_file.index += lib_files_len;
+                redirect_file.index = redirect_file.index.saturating_add(lib_files_len);
             }
         }
 

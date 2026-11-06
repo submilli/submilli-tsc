@@ -73,7 +73,7 @@ What this repository adds to submilli-tsc2's list:
   `debug::fail`, `debug::assert_failed`,
   `debug::assert_never` and `debug::fail_bad_syntax_kind`; and every
   other function of the production crates that returns `!`
-  (`type_cast_panic`, `panic_past_text`, `arena_chunk_full`): each call of one is a panic path that no lint sees.
+  (`type_cast_panic`, `arena_chunk_full`): each call of one is a panic path that no lint sees.
   Their entries carry `allow-invalid = true`, because a crate below the
   defining one cannot resolve the path and Clippy would warn. So the ratchet
   checks three things itself, with a scanner that skips comments and
@@ -86,7 +86,8 @@ What this repository adds to submilli-tsc2's list:
   `fn` inside a block or an inline module, may return `!` (its calls could
   not be counted by a path the ratchet can check). An entry goes when its last site and its definition go
   (SAF-002 to SAF-014; SAF-002 removed `unported!`, `go_panic_typed`,
-  `go_repanic`, `resume_go_panic`, `go_recover` and `go_after_recover`, D-069).
+  `go_repanic`, `resume_go_panic`, `go_recover` and `go_after_recover`, D-069;
+  SAF-006 removed `panic_past_text`, D-075).
 
 The list is curated. It grows when code starts using another panicking,
 leaking or global-state API (see the review-only list below).
@@ -251,7 +252,11 @@ member, call and `T[]` chains and a `||` condition (200,000 links each), which t
 parser builds in loops and the binder's depth bound or work allowance stops, and the
 other shapes of that allowance (a 50,000-case `switch`, 200,000 declarations of one
 name, 3,000 conflicting ones, 100,000 pattern parameters, long qualified names in
-type queries; D-072). Since SAF-003 the deep
+type queries; D-072); and SAF-006's package.json `imports` that name
+themselves, chain past the module resolution depth or fan out past the nested resolutions (also through a pattern beside thousands of keys, 300 directories deep, or into 2,000 `typesVersions` patterns), pattern targets whose names double or carry 20,000 stars or an array of 30,000 `exports` targets, 8,000 diagnostics below 512,000 blank lines, 20,000 `typesVersions` substitutions that each try all again, one resolution through the `node_modules` of 100 ancestors, a `typesVersions` table of 160,000 keys, 4,000 casings of one file name, a chain of 5,000 files
+that import each other, and 300,000 diagnostics on one line (D-075). A
+shape's `.json` files are not given as roots; the program reads them through
+resolution. Since SAF-003 the deep
 shapes end in the parser's nesting limit (`STC0002`), the chains in the binder's. Invalid UTF-8 goes in as raw bytes and lone surrogates both as escapes and as
 a UTF-16 file, since the CLI reads files. A canary shape with one type
 error must end `ok` and report TS2322, and a complete run must include it,

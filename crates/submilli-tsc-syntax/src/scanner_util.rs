@@ -12,11 +12,31 @@
 //! that hold WTF-8 lone-surrogate sentinels cannot exist in a Rust `&str`, so
 //! the surrogate helpers take `u32` code points.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
 use std::borrow::Cow;
 
 use crate::frontend::scanner::source_file_scanner::get_scanner_for_source_file;
-use crate::frontend::scanner::state::{text_index, text_position};
+pub use crate::frontend::scanner::state::{text_index, text_position};
 use crate::prelude::*;
+use submilli_tsc_core::budget::{Budget, Counter};
+use submilli_tsc_core::failure::{Fatal, InternalError};
 
 // ---------------------------------------------------------------------------
 // Go `unicode/utf8` helpers (private).
@@ -1569,119 +1589,157 @@ pub fn get_ecma_line_of_position(ast: &Ast, source_file: Node, pos: i32) -> i32 
 // a real U+FFFD as three single bytes in a non-Unicode pattern, as Go does,
 // and reports errors there. Go `range` reads each byte of the cut char as
 // one RuneError, which is one UTF-16 unit.
+/// A position outside the text latches an internal error and gives `(0, 0)`
+/// (`ecma_utf16_character_of_line_position`).
 pub fn get_ecma_line_and_utf16_character_of_position(
     ast: &Ast,
     source_file: Node,
     pos: i32,
 ) -> (i32, i32) {
     let (line, line_start) = with_ecma_line_starts(ast, source_file, |line_map| {
-        let line = compute_line_of_position(line_map, pos);
-        (line, usize::try_from(line).map_or(0, |line| line_map[line]))
+        line_and_start_of_position(line_map, pos)
     });
-    ecma_utf16_character_of_line_position(
+    match ecma_utf16_character_of_line_position(
+        ast.budget(),
         &source_file_text(ast, source_file),
-        line,
         line_start,
         pos,
-    )
-}
-
-/// The Go panic of `text[i:pos]` (the slice in Go
-/// `GetECMALineAndUTF16CharacterOfPosition`) for a Go int `go_pos` (a Go
-/// byte offset, see `text_byte_offset`) past the end of `text`.
-pub fn panic_past_text(text: &str, go_pos: i64) -> ! {
-    let byte_len = byte_len(text);
-    crate::core::go_panic(format!(
-        "runtime error: slice bounds out of range [:{go_pos}] with length {byte_len}"
-    ))
+    ) {
+        Some(character) => (line, character),
+        None => (0, 0),
+    }
 }
 
 /// Go `GetECMALineAndUTF16CharacterOfPosition` (scanner.go:2684) on a text
-/// and its ECMA line map, for the port forms that have no file node.
+/// and its ECMA line map, for the port forms that have no file node. A
+/// position outside the text latches an internal error on `budget` and gives
+/// `(0, 0)`.
 pub fn ecma_line_and_utf16_character_of_text_position(
+    budget: &Budget,
     line_map: &[i32],
     text: &str,
     pos: i32,
 ) -> (i32, i32) {
-    let line = compute_line_of_position(line_map, pos);
-    let line_start = usize::try_from(line).map_or(0, |line| line_map[line]);
-    ecma_utf16_character_of_line_position(text, line, line_start, pos)
+    let (line, line_start) = line_and_start_of_position(line_map, pos);
+    match ecma_utf16_character_of_line_position(budget, text, line_start, pos) {
+        Some(character) => (line, character),
+        None => (0, 0),
+    }
 }
 
-/// The end of Go `GetECMALineAndUTF16CharacterOfPosition`: `line` and
+/// The line of `pos` (Go `ComputeLineOfPosition`) and its start
+/// (`lineMap[line]`), which a position before the text (line -1) lacks.
+fn line_and_start_of_position(line_map: &[i32], pos: i32) -> (i32, Option<i32>) {
+    let line = compute_line_of_position(line_map, pos);
+    let start = usize::try_from(line)
+        .ok()
+        .and_then(|index| line_map.get(index))
+        .copied();
+    (line, start)
+}
+
+/// The end of Go `GetECMALineAndUTF16CharacterOfPosition`:
 /// `core.UTF16Len(text[lineMap[line]:pos])`, where `line_start` is
-/// `lineMap[line]` (any value for line -1). A `pos` inside a char counts
-/// each byte of the cut char as one unit (see
-/// `get_ecma_line_and_utf16_character_of_position`).
-// A `pos` before the text (line -1) or past its end comes only from a bad
-// position in the input (a diagnostic in a `.tsbuildinfo`). Go
-// `lineMap[line]` and `text[lineMap[line]:pos]` panic there
-// (`panic_past_text`).
+/// `lineMap[line]`. A `pos` inside a char counts each byte of the cut char as
+/// one unit (see `get_ecma_line_and_utf16_character_of_position`).
+///
+/// The walk from the line start charges its bytes to `Counter::LineWalk`
+/// (I-022: many diagnostics on one long line walk it once each); past the
+/// allowance, and once `budget` holds any failure, nothing is walked and the
+/// column is 0. A position before the text (no `line_start`) or past its end,
+/// where Go `lineMap[line]` and `text[lineMap[line]:pos]` panic, latches an
+/// internal error and gives `None`: it came only from a bad position in a
+/// `.tsbuildinfo` before DEL-004 (I-003).
 fn ecma_utf16_character_of_line_position(
+    budget: &Budget,
     text: &str,
-    line: i32,
-    line_start: i32,
+    line_start: Option<i32>,
     pos: i32,
-) -> (i32, i32) {
-    if line < 0 {
-        crate::core::go_panic(format!("runtime error: index out of range [{line}]"));
-    }
-    let end = pos as usize;
-    if end > text.len() {
-        panic_past_text(text, i64::from(text_byte_offset(text, pos)));
-    }
+) -> Option<i32> {
+    let start = line_start.and_then(|start| usize::try_from(start).ok());
+    let end = usize::try_from(pos).ok().filter(|&end| end <= text.len());
+    let (Some(start), Some(end)) = (start, end) else {
+        let _ = budget.fail(InternalError::new(format!(
+            "scanner_util::get_ecma_line_and_utf16_character_of_position: position {pos} is \
+             outside a text of {} bytes",
+            text.len()
+        )));
+        return None;
+    };
     let mut boundary = end;
     while !text.is_char_boundary(boundary) {
-        boundary -= 1;
+        boundary = boundary.saturating_sub(1);
     }
-    let character = utf16_len(&text[line_start as usize..boundary]) + (end - boundary) as i32;
-    (line, character)
+    let Some(prefix) = text.get(start..boundary) else {
+        let _ = budget.fail(InternalError::new(format!(
+            "scanner_util::get_ecma_line_and_utf16_character_of_position: line start {start} \
+             is past position {pos}"
+        )));
+        return None;
+    };
+    if budget.failure().is_some() || charge_line_walk(budget, prefix.len()).is_err() {
+        return Some(0);
+    }
+    let cut = i32::try_from(end.saturating_sub(boundary)).unwrap_or(0);
+    Some(utf16_len(prefix).saturating_add(cut))
+}
+
+/// Charges `bytes` of a walk along a line to `Counter::LineWalk`.
+fn charge_line_walk(budget: &Budget, bytes: usize) -> Result<(), Fatal> {
+    budget.charge(Counter::LineWalk, u64::try_from(bytes).unwrap_or(u64::MAX))
 }
 
 // Go: scanner/scanner.go:2695 GetECMALineAndByteOffsetOfPosition
-// GetECMALineAndByteOffsetOfPosition returns the 0-based line number and the
-// raw UTF-8 byte offset from the start of that line for the given byte position.
-pub fn get_ecma_line_and_byte_offset_of_position(
-    ast: &Ast,
-    source_file: Node,
-    pos: i32,
-) -> (i32, i32) {
-    with_ecma_line_starts(ast, source_file, |line_map| {
-        let line = compute_line_of_position(line_map, pos);
-        let byte_offset = pos - line_map[line as usize];
-        (line, byte_offset)
-    })
-}
+// PORT: no caller; SAF-006 deleted it.
 
 // Go: scanner/scanner.go:2702 GetECMAEndLinePosition
+/// The walk along the line charges its bytes to `Counter::LineWalk`; past the
+/// allowance, once the budget holds a failure, and for a line the file does
+/// not have (where Go panics, latched as an internal error), it gives the
+/// line's start, or 0.
 pub fn get_ecma_end_line_position(ast: &Ast, source_file: Node, line: i32) -> i32 {
     let text = source_file_text(ast, source_file);
-    let mut pos = get_ecma_line_starts(ast, source_file)[line as usize] as usize;
+    let start = with_ecma_line_starts(ast, source_file, |line_map| {
+        usize::try_from(line)
+            .ok()
+            .and_then(|index| line_map.get(index))
+            .copied()
+    });
+    let Some(start) = start.and_then(|start| usize::try_from(start).ok()) else {
+        ast.fail(format!(
+            "scanner_util::get_ecma_end_line_position: line {line} is not a line of the file"
+        ));
+        return 0;
+    };
+    if ast.budget().failure().is_some() {
+        return text_position(start);
+    }
+    let mut pos = start;
     loop {
         let (ch, size) = decode_rune_at(&text, pos);
         if size == 0 || is_line_break(ch) {
-            return pos as i32 - 1;
+            if charge_line_walk(ast.budget(), pos.saturating_sub(start)).is_err() {
+                return text_position(start);
+            }
+            return text_position(pos).saturating_sub(1);
         }
-        pos += size;
+        pos = pos.saturating_add(size);
     }
 }
 
 // Go: scanner/scanner.go:2730 ComputePositionOfLineAndByteOffset
 // ComputePositionOfLineAndByteOffset computes a byte position from a line and
 // raw byte offset from the line start. This is a simple addition with validation.
+/// `None` for a line that `line_starts` does not have, where Go panics ("Bad
+/// line number").
+#[must_use]
 pub fn compute_position_of_line_and_byte_offset(
     line_starts: &[i32],
     line: i32,
     byte_offset: i32,
-) -> i32 {
-    if line < 0 || line as usize >= line_starts.len() {
-        panic!(
-            "Bad line number. Line: {}, lineStarts.length: {}.",
-            line,
-            line_starts.len()
-        );
-    }
-    line_starts[line as usize] + byte_offset
+) -> Option<i32> {
+    let start = line_starts.get(usize::try_from(line).ok()?)?;
+    Some(start.saturating_add(byte_offset))
 }
 
 // ---------------------------------------------------------------------------
@@ -3756,10 +3814,53 @@ static UNICODE_CASE_IGNORABLE_RANGES: &[(u32, u32, u32)] = &[
 
 // Go: scanner/scanner_test.go tests of the private JSDoc type text helpers (tsgo#4839).
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod scanner_test;
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
+    /// `n` as an `i32`, for test values that fit.
+    fn i32_of(n: usize) -> i32 {
+        i32::try_from(n).unwrap()
+    }
+
+    /// `n` as a `usize`, for test values that fit.
+    fn usize_of<T: TryInto<usize>>(n: T) -> usize
+    where
+        T::Error: std::fmt::Debug,
+    {
+        n.try_into().unwrap()
+    }
+
+    /// `n` as an `f64`, exact for test sizes.
+    fn f64_of(n: usize) -> f64 {
+        f64::from(u32::try_from(n).unwrap())
+    }
+
+    /// An integral `x` as a `usize`, saturating at 0 as `as usize` does.
+    fn usize_of_f64(x: f64) -> usize {
+        if x <= 0.0 {
+            0
+        } else {
+            format!("{x:.0}").parse().unwrap()
+        }
+    }
+
     use super::{
         LevenshteinBuffers, get_spelling_suggestion_for_strings,
         get_spelling_suggestion_with_max_candidate_count, levenshtein_with_max, unicode_to_lower,
@@ -3802,7 +3903,7 @@ mod tests {
             let mut runes = Vec::new();
             for _ in 0..(bits % 5) {
                 bits = bits.rotate_right(7) ^ seed;
-                runes.push(RUNES[(bits % RUNES.len() as u64) as usize]);
+                runes.push(RUNES[usize_of(bits % u64::try_from(RUNES.len()).unwrap())]);
             }
             let text: String = runes.iter().map(|&r| encode_js_string_rune(r)).collect();
             // Each value decodes back to the same runes.
@@ -3811,7 +3912,7 @@ mod tests {
             while i < text.len() {
                 let (r, size) = decode_js_string_rune(&text[i..]);
                 decoded.push(r);
-                i += size as usize;
+                i += usize_of(size);
             }
             assert_eq!(decoded, runes, "{text:?}");
             values.push((text, runes));
@@ -3878,7 +3979,9 @@ mod tests {
         bytes
             .utf8_chunks()
             .map(|chunk| chunk.valid().encode_utf16().count() + chunk.invalid().len())
-            .sum::<usize>() as i32
+            .sum::<usize>()
+            .try_into()
+            .unwrap()
     }
 
     fn random_byte_string(seed: &mut u64) -> Vec<u8> {
@@ -3889,7 +3992,9 @@ mod tests {
         let mut out = Vec::new();
         for _ in 0..(bits % 7) {
             bits = bits.rotate_right(5) ^ *seed;
-            out.extend_from_slice(GO_PIECES[(bits % GO_PIECES.len() as u64) as usize]);
+            out.extend_from_slice(
+                GO_PIECES[usize_of(bits % u64::try_from(GO_PIECES.len()).unwrap())],
+            );
         }
         out
     }
@@ -3906,8 +4011,8 @@ mod tests {
             assert_eq!(&*text_bytes(&text), &bytes[..], "{text:?}");
             assert_eq!(utf16_len(&text), utf16_len_of_bytes(&bytes), "{text:?}");
             assert_eq!(
-                text_byte_offset(&text, text.len() as i32),
-                bytes.len() as i32
+                text_byte_offset(&text, i32_of(text.len())),
+                i32_of(bytes.len())
             );
             // Walk the units forward, check offsets and the backward read.
             let mut boundaries = vec![0usize];
@@ -3919,15 +4024,15 @@ mod tests {
                 boundaries.push(i);
             }
             for &at in &boundaries {
-                let go = text_byte_offset(&text, at as i32);
-                assert_eq!(port_byte_offset(&text, go), at as i32, "{text:?} at {at}");
-                assert_eq!(&*text_bytes(&text[..at]), &bytes[..go as usize]);
+                let go = text_byte_offset(&text, i32_of(at));
+                assert_eq!(port_byte_offset(&text, go), i32_of(at), "{text:?} at {at}");
+                assert_eq!(&*text_bytes(&text[..at]), &bytes[..usize_of(go)]);
             }
             // An offset `k` bytes into a unit of `g` Go bytes is Go offset
             // `min(k, g)` in the unit, and each Go offset maps back.
             for pos in 0..=text.len() {
                 let unit_start = *boundaries.iter().rfind(|&&b| b <= pos).unwrap();
-                let base = text_byte_offset(&text, unit_start as i32) as usize;
+                let base = usize_of(text_byte_offset(&text, i32_of(unit_start)));
                 let cut = unit_cut_at(&text, pos);
                 let go = if unit_start == pos {
                     assert_eq!(cut, None, "{text:?} at {pos}");
@@ -3938,12 +4043,12 @@ mod tests {
                     base + (pos - unit_start).min(unit.byte_len())
                 };
                 assert_eq!(
-                    text_byte_offset(&text, pos as i32),
-                    go as i32,
+                    text_byte_offset(&text, i32_of(pos)),
+                    i32_of(go),
                     "{text:?} at {pos}"
                 );
             }
-            for go in 0..=bytes.len() as i32 {
+            for go in 0..=i32_of(bytes.len()) {
                 let pos = port_byte_offset(&text, go);
                 assert_eq!(text_byte_offset(&text, pos), go, "{text:?} at Go {go}");
             }
@@ -4014,11 +4119,11 @@ mod tests {
         for bytes in texts {
             let s = port_form_from_bytes(bytes.clone());
             for start in 0..=s.len() {
-                let go_start = text_byte_offset(&s, start as i32) as usize;
+                let go_start = usize_of(text_byte_offset(&s, i32_of(start)));
                 for end in start..=s.len() + 1 {
-                    let go_end = text_byte_offset(&s, end as i32) as usize;
+                    let go_end = usize_of(text_byte_offset(&s, i32_of(end)));
                     let go = utf16_len_of_bytes(&bytes[go_start..go_end.min(bytes.len())])
-                        + go_end.saturating_sub(bytes.len()) as i32;
+                        + i32_of(go_end.saturating_sub(bytes.len()));
                     assert_eq!(
                         utf16_len_of_range(&s, start, end),
                         go,
@@ -4152,7 +4257,7 @@ mod tests {
                 continue;
             }
             let crlf = ch == '\r' && chars.next_if(|&(_, next)| next == '\n').is_some();
-            starts.push((i + ch.len_utf8() + usize::from(crlf)) as i32);
+            starts.push(i32_of(i + ch.len_utf8() + usize::from(crlf)));
         }
         starts
     }
@@ -4228,8 +4333,9 @@ mod tests {
         max_candidates: i32,
     ) -> String {
         let rune_name: Vec<char> = name.chars().collect();
-        let maximum_length_difference = 2.max((rune_name.len() as f64 * 0.34) as usize);
-        let mut best_distance = (rune_name.len() as f64 * 0.4).floor() + 0.9;
+        let maximum_length_difference =
+            2.max(usize_of_f64((f64_of(rune_name.len()) * 0.34).floor()));
+        let mut best_distance = (f64_of(rune_name.len()) * 0.4).floor() + 0.9;
         let mut best_candidate = String::new();
         let mut has_best = false;
         let mut checked_candidates = 0;
@@ -4281,13 +4387,13 @@ mod tests {
         let mut current = vec![0.0; s2.len() + 1];
         let big = max_value + 0.01;
         for (i, slot) in previous.iter_mut().enumerate() {
-            *slot = i as f64;
+            *slot = f64_of(i);
         }
         for i in 1..=s1.len() {
             let c1 = s1[i - 1];
-            let min_j = ((i as f64 - max_value).ceil() as usize).max(1);
-            let max_j = ((max_value + i as f64).floor() as usize).min(s2.len());
-            let mut col_min = i as f64;
+            let min_j = usize_of_f64((f64_of(i) - max_value).ceil()).max(1);
+            let max_j = usize_of_f64((max_value + f64_of(i)).floor()).min(s2.len());
+            let mut col_min = f64_of(i);
             current[0] = col_min;
             for slot in &mut current[1..min_j] {
                 *slot = big;
@@ -4589,27 +4695,30 @@ mod tests {
 }
 
 #[cfg(test)]
-mod position_panic_tests {
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod position_tests {
     use super::{
-        compute_ecma_line_starts, ecma_line_and_utf16_character_of_text_position,
+        compute_ecma_line_starts, compute_position_of_line_and_byte_offset,
+        ecma_line_and_utf16_character_of_text_position, get_ecma_end_line_position,
         get_ecma_line_and_utf16_character_of_position,
     };
-    use crate::core::go_panic_text;
     use crate::frontend::parser::{SourceFileParseOptions, parse_source_file};
     use crate::frontend::tspath::Path;
     use crate::prelude::*;
+    use submilli_tsc_core::budget::{Budget, Counter, Limits};
+    use submilli_tsc_core::failure::Fatal;
+    use submilli_tsc_core::hashing::KeyedState;
 
-    // Go `GetECMALineAndUTF16CharacterOfPosition` (scanner.go:2684) on a
-    // `pos` out of the text: `lineMap[-1]` and `text[lineMap[line]:pos]`
-    // panic with these runtime texts (the pin N oracle gives the same for a
-    // bad diagnostic pos in a `.tsbuildinfo`, tsctests::build_info_corrupt).
-    // Both port forms (a file node, and a text with its line map) panic as
-    // Go, not with a Rust index panic.
-    #[test]
-    fn a_position_out_of_the_text_panics_as_go() {
-        let ast = &Ast::for_tests();
-        let text = "let a = 1;\nlet é = 2;\n";
-        let file = parse_source_file(
+    fn parse(ast: &Ast, text: &str) -> Node {
+        let text = crate::ast::store::FileText::Shared(std::rc::Rc::new(text.to_string()));
+        parse_source_file(
             ast,
             &SourceFileParseOptions {
                 file_name: "/a.ts".to_string(),
@@ -4619,31 +4728,112 @@ mod position_panic_tests {
             text,
             ScriptKind::TS,
         )
-        .root;
-        let line_map = compute_ecma_line_starts(text);
-        let both = |pos: i32| {
-            let node = go_panic_text(move || {
-                get_ecma_line_and_utf16_character_of_position(ast, file, pos);
-            });
-            let line_map = line_map.clone();
-            let plain = go_panic_text(move || {
-                ecma_line_and_utf16_character_of_text_position(&line_map, text, pos);
-            });
-            assert_eq!(node, plain, "pos {pos}");
-            node
-        };
-        assert_eq!(both(-1), "runtime error: index out of range [-1]");
-        assert_eq!(
-            both(30),
-            "runtime error: slice bounds out of range [:30] with length 23"
-        );
+        .root
+    }
+
+    // Go `GetECMALineAndUTF16CharacterOfPosition` (scanner.go:2684) on a
+    // `pos` out of the text: `lineMap[-1]` and `text[lineMap[line]:pos]`
+    // panic (a bad diagnostic pos in a `.tsbuildinfo`, I-003). Both port
+    // forms (a file node, and a text with its line map) latch an internal
+    // error instead and give `(0, 0)`.
+    #[test]
+    fn a_position_out_of_the_text_is_an_internal_error() {
+        let text = "let a = 1;\nlet é = 2;\n";
+        for pos in [-1, 24, 30, i32::MAX] {
+            let ast = &Ast::for_tests();
+            let file = parse(ast, text);
+            assert_eq!(
+                get_ecma_line_and_utf16_character_of_position(ast, file, pos),
+                (0, 0)
+            );
+            assert!(
+                matches!(ast.budget().failure(), Some(Fatal::Internal(_))),
+                "pos {pos}"
+            );
+            let budget = Budget::new();
+            let line_map = compute_ecma_line_starts(text);
+            assert_eq!(
+                ecma_line_and_utf16_character_of_text_position(&budget, &line_map, text, pos),
+                (0, 0)
+            );
+            assert!(
+                matches!(budget.failure(), Some(Fatal::Internal(_))),
+                "pos {pos}"
+            );
+        }
+        let ast = &Ast::for_tests();
+        let file = parse(ast, text);
         assert_eq!(
             get_ecma_line_and_utf16_character_of_position(ast, file, 23),
             (2, 0)
         );
+        let budget = Budget::new();
+        let line_map = compute_ecma_line_starts(text);
         assert_eq!(
-            ecma_line_and_utf16_character_of_text_position(&line_map, text, 17),
+            ecma_line_and_utf16_character_of_text_position(&budget, &line_map, text, 17),
             (1, 5)
         );
+        assert!(budget.failure().is_none() && ast.budget().failure().is_none());
+    }
+
+    /// I-022: each column walks its line from the start, so many positions on
+    /// one long line cost their count times its length. The walk charges
+    /// `Counter::LineWalk` and stops at its allowance; past it a column is 0.
+    #[test]
+    fn the_line_walk_is_charged_and_stops_at_its_allowance() {
+        let text = format!("let x = {};\n", "a + ".repeat(1_000));
+        let line_map = compute_ecma_line_starts(&text);
+        let budget = Budget::new();
+        assert_eq!(
+            ecma_line_and_utf16_character_of_text_position(&budget, &line_map, &text, 4_000),
+            (0, 4_000)
+        );
+        assert_eq!(budget.spent(Counter::LineWalk), 4_000);
+
+        let limits = Limits::PRODUCT.with_counter(Counter::LineWalk, 10_000);
+        let budget = Budget::with_limits(limits);
+        for _ in 0..2 {
+            assert_eq!(
+                ecma_line_and_utf16_character_of_text_position(&budget, &line_map, &text, 4_000),
+                (0, 4_000)
+            );
+        }
+        assert_eq!(
+            ecma_line_and_utf16_character_of_text_position(&budget, &line_map, &text, 4_000),
+            (0, 0)
+        );
+        assert!(matches!(budget.failure(), Some(Fatal::Limit(_))));
+        assert_eq!(budget.spent(Counter::LineWalk), 8_000);
+
+        let ast = &Ast::new(KeyedState::for_tests(), Budget::with_limits(limits));
+        let file = parse(ast, &text);
+        assert_eq!(get_ecma_end_line_position(ast, file, 0), 4_008);
+        assert_eq!(ast.budget().spent(Counter::LineWalk), 4_009);
+        assert_eq!(get_ecma_end_line_position(ast, file, 0), 4_008);
+        assert_eq!(get_ecma_end_line_position(ast, file, 0), 0);
+        assert!(matches!(ast.budget().failure(), Some(Fatal::Limit(_))));
+    }
+
+    /// Go panics on a line the map does not have; here it is `None`, and the
+    /// end of such a line an internal error.
+    #[test]
+    fn a_line_past_the_map_is_none() {
+        let line_map = compute_ecma_line_starts("a\nb\n");
+        assert_eq!(
+            compute_position_of_line_and_byte_offset(&line_map, 1, 1),
+            Some(3)
+        );
+        assert_eq!(
+            compute_position_of_line_and_byte_offset(&line_map, 3, 0),
+            None
+        );
+        assert_eq!(
+            compute_position_of_line_and_byte_offset(&line_map, -1, 0),
+            None
+        );
+        let ast = &Ast::for_tests();
+        let file = parse(ast, "a\nb\n");
+        assert_eq!(get_ecma_end_line_position(ast, file, 7), 0);
+        assert!(matches!(ast.budget().failure(), Some(Fatal::Internal(_))));
     }
 }

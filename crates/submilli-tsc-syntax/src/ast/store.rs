@@ -1501,6 +1501,12 @@ impl Ast {
         self.names.budget()
     }
 
+    /// The program's budget, shared (`Names::shared_budget`).
+    #[must_use]
+    pub fn shared_budget(&self) -> Rc<submilli_tsc_core::budget::Budget> {
+        self.names.shared_budget()
+    }
+
     /// Latches an internal error with `message` (`Budget::fail`): a read or
     /// write of the syntax tree met a broken invariant, such as a handle
     /// that names no node, a field read on a kind without the field or a
@@ -3427,24 +3433,30 @@ pub fn file_store_parser_flags(ast: &Ast, file: usize) -> Vec<NodeFlags> {
 /// while a store is borrowed, and when `loaded_files` has not one `LoadedFile` per store.
 // PORT: Go needs no publish; its nodes are heap objects. The publish also
 // computes `NodeHeader::source_file_is_root` for `get_source_file_of_node`.
-pub fn publish_file_stores(ast: &Ast, loaded_files: Vec<LoadedFile>) -> Result<(), String> {
+pub fn publish_file_stores(
+    ast: &Ast,
+    loaded_files: Vec<LoadedFile>,
+) -> Result<(), submilli_tsc_core::failure::InternalError> {
+    use submilli_tsc_core::failure::InternalError;
     let count = ast.build.len.get();
     if ast.blocks.get().is_some() {
-        return Err("an Ast publishes once".to_string());
+        return Err(InternalError::new(
+            "publish_file_stores: an Ast publishes once",
+        ));
     }
     if loaded_files.len() != count {
-        return Err(format!(
-            "a publish needs one LoadedFile per store ({count} stores, {} LoadedFiles)",
+        return Err(InternalError::new(format!(
+            "publish_file_stores: a publish needs one LoadedFile per store ({count} stores, {} \
+             LoadedFiles)",
             loaded_files.len()
-        ));
+        )));
     }
     if count == 0 {
         return Ok(());
     }
-    let stores = ast
-        .build
-        .take_all()
-        .ok_or("a publish needs no store borrowed")?;
+    let stores = ast.build.take_all().ok_or_else(|| {
+        InternalError::new("publish_file_stores: a publish needs no store borrowed")
+    })?;
     let blocks: Box<[FileBlock]> = stores
         .into_iter()
         .zip(loaded_files)
@@ -3457,7 +3469,7 @@ pub fn publish_file_stores(ast: &Ast, loaded_files: Vec<LoadedFile>) -> Result<(
     drop(ast.build.idents.take());
     ast.blocks
         .set(blocks)
-        .map_err(|_| "an Ast publishes once".to_string())
+        .map_err(|_| InternalError::new("publish_file_stores: an Ast publishes once"))
 }
 
 /// Sets `store.root_slot` and `NodeHeader::source_file_is_root` of each node
@@ -7313,8 +7325,10 @@ mod tests {
         let loaded_files = crate::ast::loaded_files_of_built_stores(ast);
         let held = unpublished_store(ast, file).expect("the store").borrow();
         assert_eq!(
-            publish_file_stores(ast, loaded_files).unwrap_err(),
-            "a publish needs no store borrowed"
+            publish_file_stores(ast, loaded_files)
+                .unwrap_err()
+                .message(),
+            "publish_file_stores: a publish needs no store borrowed"
         );
         drop(held);
         assert_eq!(unpublished_file_ids(ast), 0..2, "nothing taken");

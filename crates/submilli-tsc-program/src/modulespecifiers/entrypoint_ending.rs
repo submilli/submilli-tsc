@@ -38,7 +38,11 @@ pub fn process_entrypoint_ending(
         allowed_endings = &computed_endings;
     }
 
-    let preferred_ending = allowed_endings[0];
+    // The preferred order lists at least one ending (Go indexes it).
+    let Some(&preferred_ending) = allowed_endings.first() else {
+        ast.fail("modulespecifiers::process_ending: no allowed ending");
+        return specifier;
+    };
 
     // Handle declaration file extensions
     let dts_extension = tspath::get_declaration_file_extension(&specifier);

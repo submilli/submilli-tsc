@@ -507,7 +507,6 @@ disallowed-methods = [
     # The port's other functions that always panic (`-> !`): each call is a
     # panic path. scripts/safety-ratchet.sh requires an entry for every
     # production function returning `!`.
-    { path = "submilli_tsc_syntax::scanner_util::panic_past_text", reason = "always panics: return Err(InternalError) or bound the read", allow-invalid = true },
     { path = "submilli_tsc_checker::checker::types::model::type_cast_panic", reason = "a type read as the wrong kind: match on the type data", allow-invalid = true },
     { path = "submilli_tsc_checker::checker::types::model::arena_chunk_full", reason = "always panics: return Err(InternalError) or a budget", allow-invalid = true },
     # The constructors of std's maps and sets with its default RandomState

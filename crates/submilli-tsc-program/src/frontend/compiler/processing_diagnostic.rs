@@ -2,16 +2,18 @@
 //! files are loaded. They become real diagnostics after the program is built.
 
 use crate::frontend::prelude::*;
+use submilli_tsc_core::budget::Counter;
 
 /// Go `processingDiagnosticKind`.
-// PORT: Go `int` enum with iota constants, kept as a newtype like
-// `FileIncludeKind`.
+// PORT: Go `int` enum with iota constants, an enum like `FileIncludeKind`
+// (a kind Go does not name is not representable). The variants keep the Go
+// constant names.
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ProcessingDiagnosticKind(pub i32);
-
-impl ProcessingDiagnosticKind {
-    pub const UNKNOWN_REFERENCE: ProcessingDiagnosticKind = ProcessingDiagnosticKind(0);
-    pub const EXPLAINING_FILE_INCLUDE: ProcessingDiagnosticKind = ProcessingDiagnosticKind(1);
+pub enum ProcessingDiagnosticKind {
+    #[default]
+    UNKNOWN_REFERENCE = 0,
+    EXPLAINING_FILE_INCLUDE = 1,
 }
 
 /// Go `processingDiagnostic.data any`.
@@ -48,14 +50,25 @@ impl ProcessingDiagnostic {
     pub fn to_diagnostic(&self, ast: &Ast, program: &Program) -> Diagnostic {
         match self.kind {
             ProcessingDiagnosticKind::UNKNOWN_REFERENCE => {
-                let r = self.as_file_include_reason();
-                let loc = r.get_referenced_location(ast, program);
+                let Some(r) = self.as_file_include_reason() else {
+                    ast.fail(
+                        "ProcessingDiagnostic::to_diagnostic: the data is not a FileIncludeReason",
+                    );
+                    return nil_diagnostic();
+                };
+                // `get_referenced_location` latched its own failure.
+                let Some(loc) = r.get_referenced_location(ast, program) else {
+                    return nil_diagnostic();
+                };
                 // PORT: Go reads `loc.ref.FileName`; `ref` is not nil for
-                // these kinds. `None` panics like a Go nil dereference.
-                let reference = loc
-                    .ref_
-                    .as_ref()
-                    .expect("reference location has no file reference");
+                // these kinds. Where it is, Go dereferences nil.
+                let ReferenceAt::Reference(reference) = &loc.at else {
+                    ast.fail(
+                        "ProcessingDiagnostic::to_diagnostic: the reference location has no file \
+                         reference",
+                    );
+                    return nil_diagnostic();
+                };
                 match r.kind {
                     FileIncludeKind::TYPE_REFERENCE_DIRECTIVE => loc.diagnostic_at(
                         ast,
@@ -79,41 +92,46 @@ impl ProcessingDiagnostic {
                         };
                         loc.diagnostic_at(ast, message, args![lib_name, suggestion])
                     }
-                    _ => panic!("unknown include kind"),
+                    _ => {
+                        // Go panics: only these kinds are unknown references.
+                        ast.fail("ProcessingDiagnostic::to_diagnostic: unknown include kind");
+                        nil_diagnostic()
+                    }
                 }
             }
             ProcessingDiagnosticKind::EXPLAINING_FILE_INCLUDE => {
                 self.create_diagnostic_explaining_file(ast, program)
             }
-            _ => panic!("unknown processingDiagnosticKind"),
         }
     }
 
     // Go: processingDiagnostic.go:28 (*processingDiagnostic).asFileIncludeReason
-    // PORT: Go panics on the failed type assertion; so does this.
-    pub fn as_file_include_reason(&self) -> &Rc<FileIncludeReason> {
+    /// `None` where Go's type assertion panics.
+    pub fn as_file_include_reason(&self) -> Option<&Rc<FileIncludeReason>> {
         match &self.data {
-            ProcessingDiagnosticData::FileIncludeReason(r) => r,
-            ProcessingDiagnosticData::IncludeExplaining(_) => {
-                panic!("processing diagnostic data is not a FileIncludeReason")
-            }
+            ProcessingDiagnosticData::FileIncludeReason(r) => Some(r),
+            ProcessingDiagnosticData::IncludeExplaining(_) => None,
         }
     }
 
     // Go: processingDiagnostic.go:39 (*processingDiagnostic).asIncludeExplainingDiagnostic
-    // PORT: Go panics on the failed type assertion; so does this.
-    pub fn as_include_explaining_diagnostic(&self) -> &IncludeExplainingDiagnostic {
+    /// `None` where Go's type assertion panics.
+    pub fn as_include_explaining_diagnostic(&self) -> Option<&IncludeExplainingDiagnostic> {
         match &self.data {
-            ProcessingDiagnosticData::IncludeExplaining(d) => d,
-            ProcessingDiagnosticData::FileIncludeReason(_) => {
-                panic!("processing diagnostic data is not an includeExplainingDiagnostic")
-            }
+            ProcessingDiagnosticData::IncludeExplaining(d) => Some(d),
+            ProcessingDiagnosticData::FileIncludeReason(_) => None,
         }
     }
 
     // Go: processingDiagnostic.go:70 (*processingDiagnostic).createDiagnosticExplainingFile
     pub fn create_diagnostic_explaining_file(&self, ast: &Ast, program: &Program) -> Diagnostic {
-        let diag = self.as_include_explaining_diagnostic();
+        let Some(diag) = self.as_include_explaining_diagnostic() else {
+            ast.fail(
+                "ProcessingDiagnostic::create_diagnostic_explaining_file: the data is not an \
+                 includeExplainingDiagnostic",
+            );
+            return nil_diagnostic();
+        };
         // PORT: Go nil slices are `None`, so the `!= nil` checks stay exact.
         let mut include_details: Option<Vec<Diagnostic>> = None;
         let mut related_info: Option<Vec<Diagnostic>> = None;
@@ -172,6 +190,19 @@ impl ProcessingDiagnostic {
                 .get(&diag.file)
                 .cloned()
                 .unwrap_or_default();
+            // Each diagnostic about a file explains every reason the file
+            // has, which for n casings of its name is n diagnostics of n
+            // reasons (D-076).
+            if ast
+                .budget()
+                .charge(
+                    Counter::IncludeReasonCopies,
+                    u64::try_from(reasons.len()).unwrap_or(u64::MAX),
+                )
+                .is_err()
+            {
+                return nil_diagnostic();
+            }
             include_details = Some(Vec::with_capacity(reasons.len()));
             for reason in &reasons {
                 process_include(
@@ -216,11 +247,16 @@ impl ProcessingDiagnostic {
 
         let mut result: Option<Diagnostic> = None;
         if let Some(preferred_location) = &preferred_location {
+            // `get_reference_location` latched its own failure.
             result = Some(
-                program
-                    .include_processor
-                    .get_reference_location(ast, preferred_location, program)
-                    .diagnostic_at(ast, diag.message, diag.args.clone()),
+                match program.include_processor.get_reference_location(
+                    ast,
+                    preferred_location,
+                    program,
+                ) {
+                    Some(location) => location.diagnostic_at(ast, diag.message, diag.args.clone()),
+                    None => nil_diagnostic(),
+                },
             );
         }
         let mut result =

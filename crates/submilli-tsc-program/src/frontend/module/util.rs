@@ -3,13 +3,14 @@
 //! Package name helpers: roots, scoped names, `@types` names.
 
 use crate::frontend::prelude::*;
-use std::sync::LazyLock;
 
 // Go: module/util.go:13 typeScriptVersion
-// PORT: Go package-level var is a `LazyLock`. It stays private, because
-// packagejson has its own copy with the same Go name.
-static TYPE_SCRIPT_VERSION: LazyLock<Version> =
-    LazyLock::new(|| must_parse_version(crate::core::version()));
+// PORT: Go's package-level var, parsed where it is read: no global. It
+// stays private, because packagejson has its own copy with the same Go
+// name. The constant version parses; were it not to, it is the zero version.
+fn type_script_version() -> Version {
+    try_parse_version(crate::core::version()).unwrap_or_default()
+}
 
 // Go: module/util.go:15 InferredTypesContainingFile
 pub const INFERRED_TYPES_CONTAINING_FILE: &str = "__inferred type names__.ts";
@@ -17,14 +18,14 @@ pub const INFERRED_TYPES_CONTAINING_FILE: &str = "__inferred type names__.ts";
 // Go: module/util.go:17 IsApplicableVersionedTypesKey
 #[must_use]
 pub fn is_applicable_versioned_types_key(key: &str) -> bool {
-    if !key.starts_with("types@") {
+    let Some(range_text) = key.strip_prefix("types@") else {
         return false;
-    }
-    let (range, ok) = try_parse_version_range(&key["types@".len()..]);
+    };
+    let (range, ok) = try_parse_version_range(range_text);
     if !ok {
         return false;
     }
-    range.test(&TYPE_SCRIPT_VERSION)
+    range.test(&type_script_version())
 }
 
 // Go: module/util.go:28 NodeModulePackageRootForFile (ts#64544)
@@ -50,13 +51,16 @@ fn parse_node_module_package_root(path: &str, is_directory: bool) -> String {
     };
 
     // PORT: Go `int` indexes are `i32` to match `move_to_next_directory_separator_if_available`.
-    let index_after_node_modules = (idx + "/node_modules/".len()) as i32;
+    let after_node_modules = idx.saturating_add("/node_modules/".len());
+    let index_after_node_modules = i32::try_from(after_node_modules).unwrap_or(i32::MAX);
     let mut index_after_package_name = move_to_next_directory_separator_if_available(
         &path,
         index_after_node_modules,
         is_directory,
     );
-    if path.as_bytes()[index_after_node_modules as usize] == b'@' {
+    // A normalized path has no trailing separator, so a name follows
+    // "/node_modules/" (Go indexes the byte; past the text it panics).
+    if path.as_bytes().get(after_node_modules) == Some(&b'@') {
         index_after_package_name = move_to_next_directory_separator_if_available(
             &path,
             index_after_package_name,
@@ -68,7 +72,11 @@ fn parse_node_module_package_root(path: &str, is_directory: bool) -> String {
     // root keeps its separator.
     // PORT: Go's panic for a path that is not absolute is not ported: a Go
     // rooted path is always absolute.
-    let root = get_normalized_absolute_path(&path[..index_after_package_name as usize], "");
+    let package_root = usize::try_from(index_after_package_name)
+        .ok()
+        .and_then(|end| path.get(..end))
+        .unwrap_or_default();
+    let root = get_normalized_absolute_path(package_root, "");
     if get_root_length(&root) == root.len() {
         return ensure_trailing_directory_separator(&root);
     }
@@ -79,28 +87,34 @@ fn parse_node_module_package_root(path: &str, is_directory: bool) -> String {
 #[must_use]
 pub fn parse_package_name(module_name: &str) -> (String, String) {
     let mut idx: Option<usize> = module_name.find('/');
-    if !module_name.is_empty() && module_name.as_bytes()[0] == b'@' {
+    if module_name.starts_with('@') {
         // PORT: Go `idx + 1` with `idx == -1` gives offset 0.
-        let offset = idx.map_or(0, |i| i + 1);
-        idx = module_name[offset..].find('/').map(|i| i + offset);
+        let offset = idx.map_or(0, |i| i.saturating_add(1));
+        idx = module_name
+            .get(offset..)
+            .and_then(|rest| rest.find('/'))
+            .map(|i| i.saturating_add(offset));
     }
-    match idx {
+    // `idx` is the offset of a `/`, so both sides are on char boundaries.
+    match idx.and_then(|idx| {
+        Some((
+            module_name.get(..idx)?,
+            module_name.get(idx.saturating_add(1)..)?,
+        ))
+    }) {
         None => (module_name.to_string(), String::new()),
-        Some(idx) => (
-            module_name[..idx].to_string(),
-            module_name[idx + 1..].to_string(),
-        ),
+        Some((name, rest)) => (name.to_string(), rest.to_string()),
     }
 }
 
 // Go: module/util.go:65 MangleScopedPackageName
 #[must_use]
 pub fn mangle_scoped_package_name(package_name: &str) -> String {
-    if !package_name.is_empty() && package_name.as_bytes()[0] == b'@' {
-        let Some(idx) = package_name.find('/') else {
+    if let Some(scoped) = package_name.strip_prefix('@') {
+        let Some((scope, name)) = scoped.split_once('/') else {
             return package_name.to_string();
         };
-        return format!("{}__{}", &package_name[1..idx], &package_name[idx + 1..]);
+        return format!("{scope}__{name}");
     }
     package_name.to_string()
 }
@@ -136,8 +150,12 @@ pub fn get_package_name_from_types_package_name(mangled_name: &str) -> String {
 pub fn compare_pattern_keys(a: &str, b: &str) -> i32 {
     let a_pattern_index = a.find('*');
     let b_pattern_index = b.find('*');
-    let base_len_a = a_pattern_index.map_or(byte_len(a), |i| byte_len(&a[..i]) + 1);
-    let base_len_b = b_pattern_index.map_or(byte_len(b), |i| byte_len(&b[..i]) + 1);
+    let base_len = |key: &str, star: Option<usize>| match star {
+        None => byte_len(key),
+        Some(i) => key.get(..i).map_or(0, byte_len).saturating_add(1),
+    };
+    let base_len_a = base_len(a, a_pattern_index);
+    let base_len_b = base_len(b, b_pattern_index);
 
     if base_len_a > base_len_b {
         return -1;

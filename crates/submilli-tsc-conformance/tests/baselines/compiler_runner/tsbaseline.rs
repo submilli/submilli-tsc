@@ -151,9 +151,9 @@ pub fn get_error_baseline(
 }
 
 /// Go `diagnosticwriter.FlattenDiagnosticMessage(d, newLine, locale.Default)`.
-fn flatten_diagnostic_message(diagnostic: &Diagnostic, new_line: &str) -> String {
+fn flatten_diagnostic_message(ast: &Ast, diagnostic: &Diagnostic, new_line: &str) -> String {
     capture_writer(|w| {
-        write_flattened_diagnostic_message(w, diagnostic, new_line);
+        write_flattened_diagnostic_message(ast, w, diagnostic, new_line);
     })
 }
 
@@ -235,7 +235,7 @@ fn iterate_error_baseline(
                              first_line: &mut bool,
                              errors_reported: &mut i64,
                              total: &mut i64| {
-        let message = flatten_diagnostic_message(diag, HARNESS_NEW_LINE);
+        let message = flatten_diagnostic_message(ast, diag, HARNESS_NEW_LINE);
 
         let mut err_lines: Vec<String> = Vec::new();
         for line in remove_test_path_prefixes(&message, false).split('\n') {
@@ -267,7 +267,7 @@ fn iterate_error_baseline(
             err_lines.push(format!(
                 "!!! related TS{}{location}: {}",
                 info.code,
-                flatten_diagnostic_message(info, HARNESS_NEW_LINE)
+                flatten_diagnostic_message(ast, info, HARNESS_NEW_LINE)
             ));
         }
 

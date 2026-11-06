@@ -10,8 +10,27 @@
 //! below. A `Program` owns everything of its compilation, and its drop frees
 //! what its checker made, after the pool that borrows it is gone.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
 use crate::frontend::tspath;
 use crate::prelude::*;
+use submilli_tsc_core::budget::Counter;
 pub use submilli_tsc_program::program::*;
 
 // ---------------------------------------------------------------------------
@@ -230,9 +249,10 @@ pub fn get_program_diagnostics(program: &Program) -> Vec<Diagnostic> {
     diagnostics.extend(
         program
             .include_processor
-            .get_diagnostics(ast, program)
-            .borrow_mut()
-            .get_global_diagnostics(ast),
+            .with_diagnostics(ast, program, |collection| {
+                collection.get_global_diagnostics(ast)
+            })
+            .unwrap_or_default(),
     );
     sort_and_deduplicate_diagnostics(ast, diagnostics)
 }
@@ -405,7 +425,7 @@ fn get_diagnostics_with_preceding_directives(
             filtered.push(diagnostic);
             continue;
         }
-        let mut line = compute_line_of_position(line_starts, diagnostic.pos) - 1;
+        let mut line = compute_line_of_position(line_starts, diagnostic.pos).saturating_sub(1);
         while line >= 0 {
             // If line contains a @ts-ignore or @ts-expect-error directive, ignore this diagnostic and change
             // the directive kind to @ts-ignore to indicate it was used.
@@ -415,10 +435,35 @@ fn get_diagnostics_with_preceding_directives(
                 break;
             }
             // Stop searching backwards when we encounter a line that isn't blank or a comment.
-            if !is_comment_or_blank_line(&text, line_starts[line as usize] as usize) {
+            // The line is in the map: `compute_line_of_position` gives one.
+            let line_start = usize::try_from(line)
+                .ok()
+                .and_then(|line| line_starts.get(line))
+                .and_then(|&start| usize::try_from(start).ok());
+            // Each line walked back over costs `DIRECTIVE_LINE_STEP_UNITS` and
+            // the bytes the check reads (its leading blanks) to
+            // `Counter::LineWalk`: n diagnostics on a line below B blank or
+            // comment lines walked n × B lines (SAF-006, D-076). Past the
+            // allowance, and once the budget holds a failure, the walk stops.
+            let read = line_start
+                .and_then(|start| text.as_bytes().get(start..))
+                .map_or(0, |rest| {
+                    rest.iter()
+                        .take_while(|&&b| b == b' ' || b == b'\t')
+                        .count()
+                })
+                .saturating_add(DIRECTIVE_LINE_STEP_UNITS);
+            if ast
+                .budget()
+                .charge(Counter::LineWalk, u64::try_from(read).unwrap_or(u64::MAX))
+                .is_err()
+            {
                 break;
             }
-            line -= 1;
+            if !line_start.is_some_and(|start| is_comment_or_blank_line(&text, start)) {
+                break;
+            }
+            line = line.saturating_sub(1);
         }
         if !ignore_diagnostic {
             filtered.push(diagnostic);
@@ -426,6 +471,12 @@ fn get_diagnostics_with_preceding_directives(
     }
     (filtered, directives_by_line)
 }
+
+/// The units of `Counter::LineWalk` that one line of the walk back to a
+/// comment directive costs beside the blanks it reads: a step (the line
+/// lookup and the directive map) costs about as much as 64 bytes of a column
+/// walk.
+const DIRECTIVE_LINE_STEP_UNITS: usize = 64;
 
 // Go: compiler/program.go:1671 getSuggestionDiagnosticsWithChecker
 fn get_suggestion_diagnostics_with_checker(
@@ -442,14 +493,27 @@ fn get_suggestion_diagnostics_with_checker(
 }
 
 // Go: compiler/program.go:1679 isCommentOrBlankLine
-fn is_comment_or_blank_line(text: &str, mut pos: usize) -> bool {
-    let text = text.as_bytes();
-    while pos < text.len() && (text[pos] == b' ' || text[pos] == b'\t') {
-        pos += 1;
-    }
-    pos == text.len()
-        || pos < text.len() && (text[pos] == b'\r' || text[pos] == b'\n')
-        || pos + 1 < text.len() && text[pos] == b'/' && text[pos + 1] == b'/'
+fn is_comment_or_blank_line(text: &str, pos: usize) -> bool {
+    let Some(rest) = text.as_bytes().get(pos..) else {
+        return false;
+    };
+    let blanks = rest
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    let rest = rest.get(blanks..).unwrap_or_default();
+    rest.is_empty() || matches!(rest.first(), Some(b'\r' | b'\n')) || rest.starts_with(b"//")
+}
+
+/// `index` of a list that `sort_and_deduplicate_diagnostics` numbers in
+/// `u32` (it has fewer than 2^32 entries), as a `usize`.
+fn slot(index: u32) -> usize {
+    usize::try_from(index).unwrap_or(usize::MAX)
+}
+
+/// The number of an entry of such a list.
+fn slot_number(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
 }
 
 // Go: compiler/program.go:1688 SortAndDeduplicateDiagnostics
@@ -464,19 +528,25 @@ pub fn sort_and_deduplicate_diagnostics(
     ast: &Ast,
     diagnostics: Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
+    // The indexes are `u32`; a list of 2^32 diagnostics or more (about 1 TB
+    // of them) is an internal error, and stays unsorted.
+    let Ok(len) = u32::try_from(diagnostics.len()) else {
+        ast.fail("program::sort_and_deduplicate_diagnostics: 2^32 diagnostics or more");
+        return diagnostics;
+    };
     let paths = DiagnosticPaths::new(ast, &diagnostics);
-    let len = u32::try_from(diagnostics.len()).expect("under 4G diagnostics");
     let mut order: Vec<u32> = (0..len).collect();
     // Go: compiler/program.go:1690 slices.SortFunc(diagnostics, ast.CompareDiagnostics)
     crate::gostd::slices::sort_func(&mut order, |&a, &b| {
-        let (a, b) = (a as usize, b as usize);
+        let (a, b) = (slot(a), slot(b));
         if a == b {
             return 0;
         }
         match paths.rank(a).cmp(&paths.rank(b)) {
-            std::cmp::Ordering::Equal => {
-                compare_diagnostics_after_path(ast, &diagnostics[a], &diagnostics[b])
-            }
+            std::cmp::Ordering::Equal => match (diagnostics.get(a), diagnostics.get(b)) {
+                (Some(a), Some(b)) => compare_diagnostics_after_path(ast, a, b),
+                _ => 0,
+            },
             order => order as i32,
         }
     });
@@ -513,39 +583,53 @@ impl<'a> DiagnosticPaths<'a> {
                     let name = get_diagnostic_path(ast, d);
                     *by_name.entry(name).or_insert_with(|| {
                         names.push(name);
-                        (names.len() - 1) as u32
+                        slot_number(names.len().saturating_sub(1))
                     })
                 });
                 last = Some((file, index));
                 index
             })
             .collect();
-        let mut sorted: Vec<u32> = (0..names.len() as u32).collect();
+        let name_of = |index: u32| names.get(slot(index)).copied().unwrap_or_default();
+        let mut sorted: Vec<u32> = (0..slot_number(names.len())).collect();
         crate::gostd::slices::stable_sort_by(&mut sorted, |&a, &b| {
-            compare_text_bytes(names[a as usize], names[b as usize])
+            compare_text_bytes(name_of(a), name_of(b))
         });
         let mut ranks = vec![0; names.len()];
-        let mut rank = 0;
-        for (i, &index) in sorted.iter().enumerate() {
-            if i > 0
-                && compare_text_bytes(names[sorted[i - 1] as usize], names[index as usize]).is_ne()
+        let mut rank: u32 = 0;
+        let mut previous: Option<u32> = None;
+        for &index in &sorted {
+            if let Some(previous) = previous
+                && compare_text_bytes(name_of(previous), name_of(index)).is_ne()
             {
-                rank += 1;
+                rank = rank.saturating_add(1);
             }
-            ranks[index as usize] = rank;
+            if let Some(slot) = ranks.get_mut(slot(index)) {
+                *slot = rank;
+            }
+            previous = Some(index);
         }
         Self { path, names, ranks }
     }
 
+    /// The path of diagnostic `i`, an index into `names` and `ranks`.
+    fn path_of(&self, i: usize) -> Option<usize> {
+        self.path.get(i).map(|&path| slot(path))
+    }
+
     /// The rank of the path of diagnostic `i`.
     fn rank(&self, i: usize) -> u32 {
-        self.ranks[self.path[i] as usize]
+        self.path_of(i)
+            .and_then(|path| self.ranks.get(path))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Whether diagnostics `a` and `b` have the same path (Go `==` of the
     /// paths in `equal_diagnostics_no_related_info`).
     fn same(&self, a: usize, b: usize) -> bool {
-        self.names[self.path[a] as usize] == self.names[self.path[b] as usize]
+        let name = |i: usize| self.path_of(i).and_then(|path| self.names.get(path));
+        name(a) == name(b)
     }
 }
 
@@ -562,26 +646,42 @@ fn compact_and_merge_related_infos(
     order: &[u32],
     paths: &DiagnosticPaths<'_>,
 ) -> Vec<Diagnostic> {
+    // `order` is a permutation of the indexes of `slots`, so each slot is
+    // read before it is taken, and taken once; a broken order latches an
+    // internal error and drops the diagnostic.
     let mut slots: Vec<Option<Diagnostic>> = diagnostics.into_iter().map(Some).collect();
     let mut result = Vec::with_capacity(order.len());
-    let mut i = 0;
-    while i < order.len() {
-        let first = order[i] as usize;
-        let mut n = 1;
-        while let Some(&next) = order.get(i + n)
-            && paths.same(first, next as usize)
-            && equal_diagnostics_no_related_info_after_path(
-                slots[first].as_ref().expect("a diagnostic not taken yet"),
-                slots[next as usize].as_ref().expect("a later diagnostic"),
-            )
+    let mut i: usize = 0;
+    while let Some(&first) = order.get(i) {
+        let first = slot(first);
+        let mut n: usize = 1;
+        while let Some(&next) = order.get(i.saturating_add(n))
+            && paths.same(first, slot(next))
+            && match (
+                slots.get(first).and_then(Option::as_ref),
+                slots.get(slot(next)).and_then(Option::as_ref),
+            ) {
+                (Some(a), Some(b)) => equal_diagnostics_no_related_info_after_path(a, b),
+                _ => false,
+            }
         {
-            n += 1;
+            n = n.saturating_add(1);
         }
-        let mut d = slots[first].take().expect("each diagnostic is kept once");
+        let group = order
+            .get(i.saturating_add(1)..i.saturating_add(n))
+            .unwrap_or_default();
+        i = i.saturating_add(n);
+        let Some(mut d) = slots.get_mut(first).and_then(Option::take) else {
+            ast.fail("program::compact_and_merge_related_infos: a diagnostic taken twice");
+            continue;
+        };
         if n > 1 {
             let mut related_infos: Vec<Diagnostic> = std::mem::take(&mut d.related_information);
-            for &other in &order[i + 1..i + n] {
-                let other = slots[other as usize].take().expect("a merged diagnostic");
+            for &other in group {
+                let Some(other) = slots.get_mut(slot(other)).and_then(Option::take) else {
+                    ast.fail("program::compact_and_merge_related_infos: a diagnostic taken twice");
+                    continue;
+                };
                 related_infos.extend(other.related_information);
             }
             // PORT: Go tests `relatedInfos != nil`; appending empty slices
@@ -596,7 +696,6 @@ fn compact_and_merge_related_infos(
             d.set_related_info(related_infos);
         }
         result.push(d);
-        i += n;
     }
     result
 }
@@ -641,7 +740,7 @@ pub fn symbol_count(pool: &mut CheckerPool<'_>) -> i32 {
     for value in for_each_checker_parallel(pool, |_, c| c.symbol_count) {
         count = count.wrapping_add(value);
     }
-    count as i32
+    count.cast_signed()
 }
 
 // Go: compiler/program.go:1756 TypeCount
@@ -650,7 +749,7 @@ pub fn type_count(pool: &mut CheckerPool<'_>) -> i32 {
     for value in for_each_checker_parallel(pool, |_, c| c.type_count) {
         val = val.wrapping_add(value);
     }
-    val as i32
+    val.cast_signed()
 }
 
 // Go: compiler/program.go:1764 InstantiationCount
@@ -659,7 +758,7 @@ pub fn instantiation_count(pool: &mut CheckerPool<'_>) -> i32 {
     for value in for_each_checker_parallel(pool, |_, c| c.total_instantiation_count) {
         val = val.wrapping_add(value);
     }
-    val as i32
+    val.cast_signed()
 }
 
 // Go: compiler/program.go:2046 GetDiagnosticsOfAnyProgram
@@ -752,8 +851,8 @@ pub fn format_diagnostic(program: &Program, diagnostic: &Diagnostic) -> String {
         output.push_str(&format!(
             "{}({},{}): ",
             tspath::convert_to_relative_path(file_name, &compare_options),
-            line + 1,
-            character + 1
+            line.saturating_add(1),
+            character.saturating_add(1)
         ));
     }
     output.push_str(&format!(
@@ -762,7 +861,7 @@ pub fn format_diagnostic(program: &Program, diagnostic: &Diagnostic) -> String {
         diagnostic_prefix(diagnostic),
         diagnostic.code
     ));
-    write_flattened_diagnostic_message(&mut output, diagnostic, "\n");
+    write_flattened_diagnostic_message(ast, &mut output, diagnostic, "\n");
     output.push('\n');
     output
 }
@@ -792,10 +891,17 @@ pub fn write_format_diagnostics(
 // Go: diagnosticwriter/diagnosticwriter.go:366 WriteFlattenedDiagnosticMessage
 // PORT: this writer has no Go `FormattingOptions`; the text is English, Go's
 // `locale.Default` (the messages are English only, D-045).
-fn write_flattened_diagnostic_message(writer: &mut String, diagnostic: &Diagnostic, newline: &str) {
-    writer.push_str(&diagnostic.formatted_text());
+// The recursion follows the message chain, one level per elaboration step
+// of the checker, which bounds it where it builds the chain (SAF-009, D-071).
+fn write_flattened_diagnostic_message(
+    ast: &Ast,
+    writer: &mut String,
+    diagnostic: &Diagnostic,
+    newline: &str,
+) {
+    writer.push_str(&diagnostic.formatted_text_or_fail(ast));
     for chain in &diagnostic.message_chain {
-        flatten_diagnostic_message_chain(writer, chain, newline, 1);
+        flatten_diagnostic_message_chain(ast, writer, chain, newline, 1);
     }
 }
 
@@ -805,6 +911,7 @@ fn write_flattened_diagnostic_message(writer: &mut String, diagnostic: &Diagnost
 
 // Go: diagnosticwriter/diagnosticwriter.go:374 flattenDiagnosticMessageChain
 fn flatten_diagnostic_message_chain(
+    ast: &Ast,
     writer: &mut String,
     chain: &Diagnostic,
     new_line: &str,
@@ -814,13 +921,21 @@ fn flatten_diagnostic_message_chain(
     for _ in 0..level {
         writer.push_str("  ");
     }
-    writer.push_str(&chain.formatted_text());
+    writer.push_str(&chain.formatted_text_or_fail(ast));
     for child in &chain.message_chain {
-        flatten_diagnostic_message_chain(writer, child, new_line, level + 1);
+        flatten_diagnostic_message_chain(ast, writer, child, new_line, level.saturating_add(1));
     }
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -897,13 +1012,14 @@ mod tests {
             seed % bound
         };
         let mut make = |next: &mut dyn FnMut(u64) -> u64| {
-            let file = files[next(files.len() as u64) as usize];
-            let pos = next(4) as i32;
-            let message = messages[next(messages.len() as u64) as usize];
-            let args = vec![["x", "y"][next(2) as usize].to_string()];
+            let file = files[usize::try_from(next(u64::try_from(files.len()).unwrap())).unwrap()];
+            let pos = i32::try_from(next(4)).unwrap();
+            let message =
+                messages[usize::try_from(next(u64::try_from(messages.len()).unwrap())).unwrap()];
+            let args = vec![["x", "y"][usize::try_from(next(2)).unwrap()].to_string()];
             new_diagnostic(
                 file,
-                TextRange::new(pos, pos + next(2) as i32),
+                TextRange::new(pos, pos + i32::try_from(next(2)).unwrap()),
                 message,
                 args,
             )
@@ -963,7 +1079,8 @@ mod tests {
         let config = dir.join("tsconfig.json");
         let names: Vec<String> = std::thread::spawn(move || {
             let program = crate::program::load_input(
-                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy())
+                    .unwrap(),
             )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let ast = program.ast();
@@ -1039,7 +1156,8 @@ mod tests {
         let config = dir.join("tsconfig.json");
         std::thread::spawn(move || {
             let program = crate::program::load_input(
-                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy())
+                    .unwrap(),
             )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let slots = crate::ast::synthetic_live_slot_count(program.ast());
@@ -1103,7 +1221,8 @@ mod tests {
         let config = dir.join("tsconfig.json");
         std::thread::spawn(move || {
             let program = crate::program::load_input(
-                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy())
+                    .unwrap(),
             )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let ast = program.ast();
@@ -1143,9 +1262,10 @@ mod tests {
         let config = dir.join("tsconfig.json");
         std::thread::spawn(move || {
             let load = || {
-                crate::program::load_input(crate::frontend::compiler::test_config::input_of(
-                    &config.to_string_lossy(),
-                ))
+                crate::program::load_input(
+                    crate::frontend::compiler::test_config::input_of(&config.to_string_lossy())
+                        .unwrap(),
+                )
                 .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()))
             };
             for first_goes in [true, false] {
@@ -1214,7 +1334,8 @@ mod tests {
         let config = dir.join("tsconfig.json");
         let names = move || {
             let program = crate::program::load_input(
-                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy())
+                    .unwrap(),
             )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let ast = program.ast();
@@ -1310,7 +1431,8 @@ mod tests {
             .unwrap();
             std::thread::spawn(move || {
                 let program = crate::program::load_input(
-                    crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                    crate::frontend::compiler::test_config::input_of(&config.to_string_lossy())
+                        .unwrap(),
                 )
                 .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
                 let ast = program.ast();
@@ -1402,7 +1524,8 @@ mod tests {
         .unwrap();
         let messages = std::thread::spawn(move || {
             let program = crate::program::load_input(
-                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy()),
+                crate::frontend::compiler::test_config::input_of(&config.to_string_lossy())
+                    .unwrap(),
             )
             .unwrap_or_else(|e| panic!("cannot load {}: {e}", config.display()));
             let mut pool = CheckerPool::new(&program);
@@ -1430,10 +1553,34 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod modulespecifiers_tests;
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod names_tests;
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod publish_tests;
